@@ -14,6 +14,13 @@ pub struct Wakeup {
     pub at_ms: i64,
 }
 
+/// Where a worker asked for a wakeup: its epoch, and the event in it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Asked {
+    pub epoch: String,
+    pub seq: u64,
+}
+
 impl Wakeup {
     /// What it is as a draft that only a person sends.
     #[must_use]
@@ -35,9 +42,16 @@ type Done = Result<(), Refusal>;
 impl Turn<'_> {
     pub(super) fn wakes_up(&mut self, command: Command) -> Done {
         match command {
-            Command::ArmWakeup { id, at_ms } => self.arm_wakeup(id, at_ms),
+            Command::ArmWakeup { id, at_ms, asked } => self.arm_wakeup(id, at_ms, asked),
             Command::WakeupDue { id, at_ms, cmid } => {
                 self.wakeup_due(&id, at_ms, cmid);
+                Ok(())
+            }
+            Command::RetireWakeup { id, at_ms } => {
+                if self.is_wakeup_due(&id, at_ms) {
+                    self.drop_wakeup();
+                    self.events.push(Event::WakeupRetired);
+                }
                 Ok(())
             }
             Command::HumanTurn => {
@@ -49,9 +63,16 @@ impl Turn<'_> {
     }
 
     /// Also while a move into the Trash is only reserved: its end decides.
-    fn arm_wakeup(&mut self, id: String, at_ms: i64) -> Done {
+    fn arm_wakeup(&mut self, id: String, at_ms: i64, asked: Option<Asked>) -> Done {
         if self.s.trash.trashed.is_some() || self.s.trash.closing {
             return Err(Refusal::Trashed);
+        }
+        if let Some(asked) = asked {
+            let heard = |last: &Asked| last.epoch == asked.epoch && last.seq >= asked.seq;
+            if self.s.asked.as_ref().is_some_and(heard) {
+                return Ok(());
+            }
+            self.s.asked = Some(asked);
         }
         self.drop_wakeup();
         self.put(&id);
@@ -66,15 +87,19 @@ impl Turn<'_> {
         }
     }
 
+    /// Whether this is the wakeup that is held, and it is this session's to end.
+    fn is_wakeup_due(&self, id: &str, at_ms: i64) -> bool {
+        let due = |held: &Wakeup| held.id == id && held.at_ms == at_ms;
+        // One that a handoff took over is the other session's to settle.
+        self.s.wakeup.as_ref().is_some_and(due)
+            && self.refuse_trashed().is_ok()
+            && self.facts.context != Context::TakenOver
+    }
+
     /// Its time has come. It stays on record while the session is on its way to
     /// the Trash or waits for a person; whoever ends that arms it again.
     fn wakeup_due(&mut self, id: &str, at_ms: i64, cmid: String) {
-        let due = |held: &&Wakeup| held.id == id && held.at_ms == at_ms;
-        if self.s.wakeup.as_ref().filter(due).is_none() {
-            return;
-        }
-        // One that a handoff took over is the other session's to settle.
-        if self.refuse_trashed().is_err() || self.facts.context == Context::TakenOver {
+        if !self.is_wakeup_due(id, at_ms) {
             return;
         }
         let count = self.s.unattended.saturating_add(1);

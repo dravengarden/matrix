@@ -1297,16 +1297,11 @@ mod tests {
         open(&url, dir, capture).await
     }
 
-    /// The empty database that `just test-postgres` made for this test.
-    pub(super) async fn postgres(dir: &Path, capture: bool) -> Store {
-        let (_, url) = std::env::vars()
-            .find(|(key, _)| key.ends_with("_TEST_POSTGRES_URL"))
-            .expect("run nix develop -c just test-postgres");
-        open(&url, dir, capture).await
-    }
-
     async fn open(url: &str, dir: &Path, capture: bool) -> Store {
-        let store = Store::connect(url, dir.into()).await.unwrap();
+        let patience = std::time::Duration::from_secs(600);
+        let connect = Store::connect(url, dir.into());
+        let store = crate::store::sqlite::PATIENCE.scope(patience, connect);
+        let store = store.await.unwrap();
         prepare(&store, capture).await.unwrap();
         store
     }
@@ -1314,7 +1309,7 @@ mod tests {
     #[tokio::test]
     async fn the_answers_of_the_sql_tables_are_unchanged() {
         let mut found = Vec::new();
-        for (seed, capture, _) in ANSWERS {
+        for (seed, capture, expected) in ANSWERS {
             let dir = tempfile::tempdir().unwrap();
             let store = short_id::seeded(seed, store(dir.path(), capture)).await;
             let lines = run(&store, seed).await.unwrap();
@@ -1354,6 +1349,16 @@ mod tests {
                 );
             }
             let digest = crate::digest::hex_sha256(lines.join("\n").as_bytes());
+            if digest != expected {
+                // A digest names no line. If the same seed answers otherwise now, the
+                // answers depend on more than the seed, and these lines say on what.
+                let dir = tempfile::tempdir().unwrap();
+                let store = short_id::seeded(seed, self::store(dir.path(), capture)).await;
+                let again = run(&store, seed).await.unwrap();
+                for (line, again) in lines.iter().zip(&again).filter(|(a, b)| a != b).take(5) {
+                    eprintln!("{seed}: first  {line}\n{seed}: second {again}");
+                }
+            }
             found.push((seed, capture, digest));
         }
         let expected = ANSWERS.map(|(seed, capture, digest)| (seed, capture, digest.to_owned()));

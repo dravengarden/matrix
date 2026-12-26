@@ -15,6 +15,7 @@ type Decided = Result<Outcome<State, Event, Effect>, Refusal>;
 
 fn open() -> Facts {
     Facts {
+        prompts_held: false,
         open: true,
         context: Context::Open,
         unread: false,
@@ -110,6 +111,7 @@ fn an_unconfirmed_prompt_holds_the_queue_until_there_is_evidence() {
         &state,
         Command::NoTrace {
             epoch: 1,
+            own: vec!["c-a".into()],
             absent: vec!["c-a".into()],
         },
     )
@@ -168,6 +170,7 @@ fn a_prompt_that_may_have_left_needs_a_new_message_id() {
         Command::Unconfirmed { epoch: 1 },
         Command::NoTrace {
             epoch: 1,
+            own: vec!["c-a".into()],
             absent: vec!["c-a".into()],
         },
     ]);
@@ -194,6 +197,102 @@ fn a_prompt_that_may_have_left_needs_a_new_message_id() {
     assert_eq!(decide(&state, schedule), Err(Refusal::Missing));
     let sent = decide(&state, send(Some("c-new"))).unwrap();
     assert_eq!(sends(&sent), 1);
+}
+
+#[test]
+fn a_prompt_that_is_shown_takes_back_only_a_draft_that_nobody_changed() {
+    let parked = after([
+        submit("a"),
+        Command::Unconfirmed { epoch: 1 },
+        Command::NoTrace {
+            epoch: 1,
+            own: vec!["c-a".into()],
+            absent: vec!["c-a".into()],
+        },
+    ]);
+    let shown = |cmid: &str, origin: Origin| Command::Shown {
+        cmid: cmid.into(),
+        origin: Some(origin),
+    };
+    let left = |state: &State, command| decide(state, command).unwrap().state.drafts.len();
+    assert_eq!(left(&parked, shown("c-a", Origin::Owner)), 0);
+    assert_eq!(left(&parked, shown("c-b", Origin::Owner)), 1);
+    assert_eq!(left(&parked, shown("c-a", Origin::Automation)), 1);
+    // The Hub does not remember every prompt.
+    let unknown = |cmid: &str| Command::Shown {
+        cmid: cmid.into(),
+        origin: None,
+    };
+    assert_eq!(left(&parked, unknown("c-a")), 0);
+    // It did not leave under its own message ID.
+    let renamed = after([
+        submit("a"),
+        Command::Unconfirmed { epoch: 1 },
+        Command::NoTrace {
+            epoch: 1,
+            absent: vec!["c-a".into(), "attempt".into()],
+            own: vec!["attempt".into()],
+        },
+    ]);
+    assert_eq!(left(&renamed, unknown("c-a")), 1);
+    assert_eq!(left(&renamed, unknown("attempt")), 0);
+    for command in [
+        Command::EditDraft {
+            id: "a".into(),
+            text: Text::Given,
+            by: Origin::Owner,
+        },
+        Command::Edit {
+            id: Some("a".into()),
+            token: None,
+        },
+    ] {
+        let held = decide(&parked, command).unwrap().state;
+        assert_eq!(left(&held, shown("c-a", Origin::Owner)), 1);
+    }
+}
+
+/// Its own message ID belonged to another prompt, so it left under another one.
+#[test]
+fn a_draft_goes_when_its_prompt_is_shown_under_the_id_that_it_left_as() {
+    let new = |cmid: Option<&str>| New {
+        id: "attempt".into(),
+        cmid: cmid.map(Into::into),
+        kind: Kind::Prompt,
+        text: Text::Given,
+    };
+    let came_back = |cmid| Command::CameBack {
+        epoch: 9,
+        new: new(cmid),
+        origin: None,
+        by: None,
+        parked: true,
+        stored: None,
+    };
+    let absent = vec!["c-a".into(), "attempt".into()];
+    let no_trace = [
+        submit("a"),
+        Command::Unconfirmed { epoch: 1 },
+        Command::NoTrace {
+            epoch: 1,
+            own: absent.clone(),
+            absent,
+        },
+    ];
+    for parked in [
+        after(no_trace),
+        after([came_back(None)]),
+        after([came_back(Some("c-b"))]),
+    ] {
+        assert_eq!(parked.drafts.len(), 1);
+        let shown = |cmid: &str| {
+            let (cmid, origin) = (cmid.into(), None);
+            let next = decide(&parked, Command::Shown { cmid, origin }).unwrap();
+            (next.state.drafts.len(), next.state.untouched.len())
+        };
+        assert_eq!(shown("attempt"), (0, 0));
+        assert_eq!(shown("another"), (1, 1));
+    }
 }
 
 const STOP: Command = Command::AskStop {
@@ -455,6 +554,7 @@ fn an_edited_timer_stays_a_timer() {
 #[test]
 fn nothing_leaves_while_the_controller_sees_no_way() {
     let facts = Facts {
+        prompts_held: false,
         open: false,
         ..open()
     };
@@ -473,6 +573,7 @@ fn nothing_leaves_while_the_controller_sees_no_way() {
 #[test]
 fn nothing_leaves_while_the_history_cannot_be_read() {
     let facts = Facts {
+        prompts_held: false,
         unread: true,
         ..open()
     };
@@ -488,6 +589,7 @@ fn nothing_leaves_while_the_history_cannot_be_read() {
         command: None,
     };
     let facts = Facts {
+        prompts_held: false,
         unread: true,
         ..open()
     };
@@ -640,6 +742,9 @@ fn command(state: &State, n: usize, what: u8, pick: usize) -> Command {
         18 | 19 => Command::Unconfirmed { epoch },
         20 => Command::NoTrace {
             epoch,
+            own: (state.sent.iter())
+                .filter_map(|sent| sent.item.cmid.clone())
+                .collect(),
             absent: (state.sent.iter())
                 .filter_map(|sent| sent.item.cmid.clone())
                 .collect(),
@@ -975,6 +1080,76 @@ fn a_stop_is_over_when_its_turn_ends_or_the_session_starts_anew() {
     assert!(paused.state.stop_asked);
     // Nothing runs, so there is nothing to remember.
     assert!(!after([STOP]).stop_asked);
+}
+
+/// The late answer to a stop ends the turn, not the stop: the prompt that came
+/// back stays, also where it could go on with the execution Machine.
+#[test]
+fn a_stop_that_is_answered_after_the_interruption_waits_for_a_person() {
+    for awaits_target in [false, true] {
+        let mut state = came_back(true, [STOP]);
+        state.requests.awaits_target = awaits_target;
+        let stopped = Command::StatusChanged {
+            to: Status::Interrupted,
+            reason: stop::Reason::Other,
+            by_restart: false,
+        };
+        let end = |normal| Command::TurnEnded { turn: None, normal };
+        for command in [stopped, end(false)] {
+            state = decide(&state, command).unwrap().state;
+        }
+        assert!(state.waits_for_a_person(), "{awaits_target}");
+        assert_eq!(sends(&decide(&state, RETRY).unwrap()), 0);
+        // The turn finished before the stop reached it.
+        assert!(!decide(&state, end(true)).unwrap().state.stop_asked);
+    }
+}
+
+/// A turn that finishes before a stop reaches it lets the queue go on, whether
+/// or not a restart came between.
+#[test]
+fn a_normal_end_after_a_stop_lets_the_queue_go_on_as_without_a_restart() {
+    let status = |to| Command::StatusChanged {
+        to,
+        reason: stop::Reason::Other,
+        by_restart: true,
+    };
+    let automatic = Command::Submit {
+        new: new("w"),
+        origin: Some(Origin::Automation),
+        by: Origin::controller("wakeup"),
+        front: false,
+        managed: false,
+    };
+    let works = [
+        submit("a"),
+        Command::Delivered {
+            epoch: 1,
+            from_seq: None,
+        },
+        status(Status::Busy),
+        automatic,
+        STOP,
+    ];
+    let end = Command::TurnEnded {
+        turn: None,
+        normal: true,
+    };
+    let undisturbed = vec![end.clone()];
+    let in_time = vec![status(Status::Running), end.clone()];
+    let late = vec![status(Status::Interrupted), status(Status::Running), end];
+    for (way, rest) in [undisturbed, in_time, late].into_iter().enumerate() {
+        let mut state = after(works.clone());
+        let mut sent = 0;
+        // The worker is idle after every end.
+        for command in rest.into_iter().chain([status(Status::Running)]) {
+            let outcome = decide(&state, command).unwrap();
+            sent += sends(&outcome);
+            state = outcome.state;
+        }
+        assert_eq!(sent, 1, "{way}: {state:?}");
+        assert!(!state.stop_asked);
+    }
 }
 
 /// H11: until one prompt arrived, only a retry sends the head, whichever it is.
@@ -1388,6 +1563,7 @@ fn a_prompt_that_comes_back_after_its_turn_sends_nothing_by_itself() {
 fn a_delivered_prompt_without_a_trace_becomes_a_draft() {
     let no_trace = || Command::NoTrace {
         epoch: 1,
+        own: vec!["c-a".into()],
         absent: vec!["c-a".into()],
     };
     let sent = after([submit("a"), submit("b")]);
@@ -1505,6 +1681,7 @@ fn a_session_whose_automatic_prompts_wait_was_not_only_cut_off() {
     let arm = Command::ArmWakeup {
         id: "wakeup".into(),
         at_ms: 900,
+        asked: None,
     };
     let due = Command::WakeupDue {
         id: "wakeup".into(),

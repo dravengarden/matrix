@@ -2,7 +2,7 @@
 use anyhow::Result;
 
 use super::ledger::ExperimentTables;
-use crate::store::{Store, eval_sources::read_source, observed_sql as sql};
+use crate::store::{Store, observed_sql as sql};
 
 #[derive(sqlx::FromRow)]
 pub struct ExperimentTransition {
@@ -33,16 +33,14 @@ impl Store {
                 })
                 .collect());
         }
-        Ok(read_source!(self, |pool, _postgres| {
-            sql::query_as(
-                "SELECT id, experiment_id, after_revision, action, ts_ms FROM experiment_audit_log
+        Ok(sql::query_as(
+            "SELECT id, experiment_id, after_revision, action, ts_ms FROM experiment_audit_log
                  WHERE id > $1
                  ORDER BY id LIMIT $2",
-            )
-            .bind(after)
-            .bind(limit)
-            .fetch_all(pool)
-            .await
-        })?)
+        )
+        .bind(after)
+        .bind(limit)
+        .fetch_all(&self.sqlite().pool)
+        .await?)
     }
 }

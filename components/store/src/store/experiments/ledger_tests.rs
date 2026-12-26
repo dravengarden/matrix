@@ -535,15 +535,6 @@ async fn both_places_give_the_same_answers() {
     both_places(None).await;
 }
 
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_experiments_move_there_and_back() {
-    let (_, url) = std::env::vars()
-        .find(|(key, _)| key.ends_with("_TEST_POSTGRES_URL"))
-        .expect("the PostgreSQL gate names an isolated empty database");
-    both_places(Some(&url)).await;
-}
-
 async fn started(host: &Host) -> String {
     super::tests::start_experiment_for_test(&host.store, OWNER, &spec(0, 0), "first").await
 }
@@ -771,15 +762,6 @@ async fn a_ledger_that_can_be_read_again_needs_no_restart() {
 #[tokio::test]
 async fn deleting_a_user_deletes_his_experiments_in_the_ledger() {
     deletion_of_a_user(None).await;
-}
-
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_deleting_a_user() {
-    let (_, url) = std::env::vars()
-        .find(|(key, _)| key.ends_with("_TEST_POSTGRES_URL"))
-        .expect("the PostgreSQL gate names an isolated empty database");
-    deletion_of_a_user(Some(&url)).await;
 }
 
 async fn deletion_of_a_user(url: Option<&str>) {

@@ -12,7 +12,7 @@ use crate::file_origin::{DataFile, Origins, has_table};
 
 use super::{
     Checkpoint, CheckpointController, EffectIntent, LocalCas, ObjectRef, TurnMeta, core_rows,
-    delivery, history,
+    delivery, guard, history,
 };
 
 pub(super) const DAY: i64 = 86_400_000;
@@ -342,6 +342,7 @@ impl HomeWriter {
         upgrade_schema(&tx)?;
         delivery::install(&tx)?;
         history::install(&tx)?;
+        guard::install(&tx)?;
         // A restored intent is not proof of non-dispatch. Mark uncertainty
         // before any tombstone can release its reservation.
         super::effects::recover(&tx, restore)?;
@@ -547,6 +548,7 @@ impl HomeWriter {
             .optional()?
             .unwrap_or(0);
         ensure!(current == t.expected_revision, "stale revision");
+        let paying = guard::enter(&tx, t.actor, &meta, current == 0, now)?;
         let revision = current
             .checked_add(1)
             .ok_or_else(|| anyhow::anyhow!("revision exhausted"))?;
@@ -565,7 +567,7 @@ impl HomeWriter {
             "INSERT INTO seen_ops VALUES(?,?,?,?,?)",
             params![scope, t.op_id, t.request_digest, now, id],
         )?;
-        delivery::record_turn(&tx, t.actor, meta)?;
+        delivery::record_turn(&tx, t.actor, &meta)?;
         for m in t.messages {
             delivery::send(&tx, id, t.actor, m.recipient, m.payload)?;
         }
@@ -585,6 +587,7 @@ impl HomeWriter {
         for effect in t.effects {
             effect.prepare(&tx, id, now / DAY)?;
         }
+        paying.pay_turn(&tx, t, now)?;
         #[cfg(test)]
         super::tests::crash_at("before-intent");
         tx.commit()?;

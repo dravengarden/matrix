@@ -293,7 +293,11 @@ async fn a_very_old_repeat_is_seen_and_a_returned_prompt_is_not_a_repeat() -> Re
     .await?;
     let absent = absent(&state(&host));
     assert_eq!(absent.len(), 2, "its own, and that of the attempt");
-    let no_trace = Rule::NoTrace { epoch, absent };
+    let no_trace = Rule::NoTrace {
+        epoch,
+        own: absent.clone(),
+        absent,
+    };
     give(&host, "worker/3", &command(no_trace, None)).await?;
     for cmid in [None, Some("a".to_owned())] {
         let error = give(&host, "client/s2", &send(cmid)).await.unwrap_err();
@@ -468,7 +472,7 @@ async fn a_due_draft_joins_the_queue_and_leaves_with_the_next_drain() -> Result<
     };
     give(&host, "client/1", &schedule(now_ms() + 3_600_000)).await?;
     give(&host, "client/2", &schedule(now_ms())).await?;
-    while host.deliver_due().await? > 0 {}
+    host.deliver_all().await?;
     assert_eq!(
         (state(&host).drafts.len(), state(&host).queue.len()),
         (0, 1)
@@ -486,7 +490,7 @@ async fn a_due_draft_joins_the_queue_and_leaves_with_the_next_drain() -> Result<
         home.db().execute("UPDATE deliveries SET due_at_ms=0", [])?;
         Ok(())
     })?;
-    while host.deliver_due().await? > 0 {}
+    host.deliver_all().await?;
     assert_eq!(host.diagnostics()?.deliveries.parked, 0);
     assert_eq!(stages(&host).len(), 1);
     check(&host);
@@ -633,6 +637,7 @@ fn random(state: &State, n: usize, dice: &mut StdRng) -> (Rule, bool) {
         14 => (
             Rule::NoTrace {
                 epoch,
+                own: absent(state),
                 absent: absent(state),
             },
             false,

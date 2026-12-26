@@ -43,6 +43,8 @@ impl Automations {
         let config = serde_json::to_vec(&config).unwrap();
         let opened = open(&config, dir.path(), state).await;
         http(&opened, DEPLOY, request(&pack, None), StatusCode::OK).await;
+        // Automations work under the storm guard, whether or not a session has moved.
+        opened.guard().await;
         automations::install(state, &opened.service).await;
         Self {
             dir,

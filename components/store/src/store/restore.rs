@@ -6,9 +6,11 @@ use sqlx::{Sqlite, pool::PoolConnection};
 
 #[cfg(test)]
 mod benchmark;
+pub(super) mod columns;
 mod history;
 mod pins;
 
+pub use columns::holds_session;
 pub use history::{RestoreHistory, TranscriptUnavailable};
 
 /// The first row of a native fork: its context already has a prompt.
@@ -35,6 +37,32 @@ pub struct RestoreIndexRow {
     /// Why the transcript cannot be read now. What this row says about it is
     /// then not known, and the session gets no tail.
     pub unavailable: Option<String>,
+    /// The columns that have something else than this release can read. Here
+    /// they look empty, so nothing may be stored over them.
+    pub unreadable: Vec<&'static str>,
+    /// It has a Provider behavior that this release cannot read.
+    pub behavior_unreadable: bool,
+}
+
+impl Store {
+    /// The sessions whose row says that a worker starts, or runs without a turn.
+    pub async fn sessions_stored_as_started(&self) -> Result<Vec<String>> {
+        macro_rules! read {
+            ($db:expr, $deleted:literal) => {
+                sql::query_scalar::<_, String>(concat!(
+                    "SELECT id FROM sessions WHERE ",
+                    $deleted,
+                    " IS NULL AND status IN ('starting','running') ORDER BY id"
+                ))
+                .fetch_all(&$db.pool)
+                .await?
+            };
+        }
+        Ok(match &self.backend {
+            StorageBackend::Postgres(db) => read!(db, "deleted_at"),
+            StorageBackend::Sqlite(db) => read!(db, "deleted_at_ms"),
+        })
+    }
 }
 
 /// A loaded bounded canonical transcript. An empty vector here really means
@@ -167,13 +195,13 @@ impl Store {
     async fn load_startup_index(
         &self,
         left_out: &HashSet<String>,
-    ) -> Result<(Vec<RestoreIndexRow>, Vec<SessionMeta>)> {
+    ) -> Result<(Vec<RestoreIndexRow>, Vec<RestoreIndexRow>)> {
         let index = self.read_startup_index().await?;
         let (old, mut index): (Vec<_>, Vec<_>) = index
             .into_iter()
             .partition(|row| left_out.contains(&row.meta.id));
         self.complete_index(&mut index).await?;
-        Ok((index, old.into_iter().map(|row| row.meta).collect()))
+        Ok((index, old))
     }
 
     async fn read_startup_index(&self) -> Result<Vec<RestoreIndexRow>> {
@@ -219,12 +247,12 @@ impl Store {
     }
 
     /// The same without the sessions in `left_out`. Of these the caller gets
-    /// only what a list shows.
+    /// only the rows of the index, without what the transcript says.
     pub async fn load_startup_beside(
         &self,
         pinned: &HashSet<String>,
         left_out: &HashSet<String>,
-    ) -> Result<(Vec<StartupSession>, Vec<SessionMeta>)> {
+    ) -> Result<(Vec<StartupSession>, Vec<RestoreIndexRow>)> {
         let (index, old) = self.load_startup_index(left_out).await?;
         let loaded = self.load_tails(index, |index| index.requires_tail(pinned));
         Ok((loaded.await?, old))
@@ -331,7 +359,7 @@ impl PostgresStorage {
         .context("SELECT sessions")?;
 
         let mut out = Vec::with_capacity(session_rows.len());
-        for row in session_rows {
+        for mut row in session_rows {
             let id = row.id.clone();
             let Ok(account_id) = row.provider_account_id.clone().try_into() else {
                 tracing::warn!(session_id = %id, "Skipping session with invalid Provider account identity");
@@ -340,12 +368,10 @@ impl PostgresStorage {
             let event_count = u64::try_from(row.event_count).unwrap_or(0);
             let last_event_at_ms = row.last_event_at_ms;
             let next_seq = u64::try_from(row.next_seq).unwrap_or(0);
-            // Tolerate a malformed/legacy payload by degrading to empty rather
-            // than failing the whole restore for one bad row.
-            let queue: Vec<QueuedMessage> =
-                serde_json::from_value(row.queue.clone()).unwrap_or_default();
-            let drafts: Vec<QueuedMessage> =
-                serde_json::from_value(row.drafts.clone()).unwrap_or_default();
+            let mut columns = columns::Columns::default();
+            let queue = columns.messages("queue", Some(row.queue.take()));
+            let drafts = columns.messages("drafts", Some(row.drafts.take()));
+            let last_usage = columns.usage(row.last_usage.take());
             let config_options = row.config_options.clone();
             let config_preferences = if row.config_preferences.is_object() {
                 row.config_preferences.clone()
@@ -360,7 +386,10 @@ impl PostgresStorage {
                 awaiting_provider_recovery: row.awaiting_provider_recovery,
                 first_event_seq: row.first_event_seq.and_then(|seq| u64::try_from(seq).ok()),
                 last_event_seq: row.last_event_seq.and_then(|seq| u64::try_from(seq).ok()),
-                meta: row.into_meta(account_id),
+                behavior_unreadable: session_metadata::is_behavior_unreadable(
+                    row.provider_behavior.as_ref(),
+                ),
+                meta: row.into_meta(account_id, last_usage),
                 event_count,
                 next_seq,
                 queue,
@@ -371,6 +400,7 @@ impl PostgresStorage {
                 folder_id,
                 last_event_at_ms,
                 unavailable: None,
+                unreadable: columns.unreadable(),
             });
         }
         Ok(out)

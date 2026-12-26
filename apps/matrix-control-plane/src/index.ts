@@ -13,6 +13,7 @@ export default {
   },
 
   async scheduled(_controller, env): Promise<void> {
-    await env.FLEET.getByName("fleet").look();
+    const drained = await env.FLEET.getByName("fleet").look();
+    console.log(JSON.stringify({ event: "alarm_outbox", drained }));
   },
 } satisfies ExportedHandler<Env>;

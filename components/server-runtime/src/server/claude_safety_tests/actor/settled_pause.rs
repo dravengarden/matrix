@@ -83,7 +83,8 @@ async fn a_wakeup_of_a_settled_actor_waits_for_a_person() {
     let actors = settled(directory.path(), &machine).await;
     for session in [ASLEEP, RUNS] {
         let (id, at_ms) = ("w-1".to_owned(), soon());
-        let arm = decide(Rule::ArmWakeup { id, at_ms }, Some("wakeup"));
+        let asked = None;
+        let arm = decide(Rule::ArmWakeup { id, at_ms, asked }, Some("wakeup"));
         give(&actors.host, session, "arm", &arm).await;
     }
     waits_for_a_person(&actors, &machine, "__wake__").await;

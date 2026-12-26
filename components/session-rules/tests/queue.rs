@@ -244,7 +244,8 @@ proptest! {
     fn a_drain_sends_only_from_a_ready_session(
         gate in gate(), queue in queue(), revive: bool, context: bool, reserved: bool,
     ) {
-        for by in [Drain::Automatic, Drain::Retry, Drain::Requested, Drain::RepeatedRequest] {
+        let unasked = [Drain::Automatic, Drain::WorkerBack, Drain::SlowRetry];
+        for by in unasked.into_iter().chain([Drain::Retry, Drain::Requested, Drain::RepeatedRequest]) {
             let decision = drain(gate, queue, by, revive, || context, || reserved);
             if decision == Decision::Dispatch {
                 prop_assert!(gate.free && !gate.trashed && !gate.delivery_hold);
@@ -253,7 +254,7 @@ proptest! {
                 prop_assert!(context && !reserved && !queue.empty);
                 prop_assert!(by.requested() || !queue.paused);
                 prop_assert!(
-                    by != Drain::Automatic || !(queue.awaits_target || queue.head_requested)
+                    !by.automatic() || !(queue.awaits_target || queue.head_requested)
                 );
             }
         }

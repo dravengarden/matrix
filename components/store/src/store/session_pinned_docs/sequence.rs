@@ -680,20 +680,4 @@ mod tests {
             ]
         );
     }
-
-    macro_rules! postgres {
-        ($name:ident, $index:literal) => {
-            #[tokio::test]
-            #[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-            async fn $name() {
-                let url = std::env::var("MATRIX_TEST_POSTGRES_URL").expect("isolated database URL");
-                let dir = tempfile::tempdir().unwrap();
-                let (seed, large, digest) = ANSWERS[$index];
-                let lines = answers(seed, large, &url, dir.path()).await;
-                assert_eq!(recorded(seed, large, &lines), digest);
-            }
-        };
-    }
-    postgres!(postgres_pinned_docs_answers_are_unchanged, 0);
-    postgres!(postgres_large_pinned_docs_answers_are_unchanged, 3);
 }

@@ -152,6 +152,8 @@ async fn open_home_with_packs(
     })
     .await
     .unwrap();
+    // It works under the storm guard, whether or not a session has moved.
+    opened.guard().await;
     deploy_pack(&opened, &quota, None).await;
     if let Some(pack) = supervisor_pack {
         deploy_pack(&opened, pack, Some(COMPONENT)).await;

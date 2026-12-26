@@ -303,6 +303,12 @@ impl ApiError {
         if error.is::<serde_json::Error>() {
             return Self(StatusCode::BAD_GATEWAY, "invalid_pack_output");
         }
+        if error.is::<crate::actor_ledger::GuardRefused>() {
+            return Self(StatusCode::TOO_MANY_REQUESTS, "actor_held");
+        }
+        if error.is::<crate::actor_ledger::OwnerReleases>() {
+            return Self(StatusCode::CONFLICT, "owner_releases");
+        }
         let error = match error.downcast::<AdmissionError>() {
             Ok(error) => return Self::runtime(error),
             Err(error) => error,
