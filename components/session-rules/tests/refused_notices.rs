@@ -321,3 +321,19 @@ fn nobody_passes_another_notice() {
         assert_eq!(step(&mut state, false, repeated).as_deref(), Some("n"));
     }
 }
+
+/// The owner asks for the notice itself while a prompt of theirs waits as well.
+#[test]
+fn an_owner_who_asks_for_the_notice_gets_the_notice() {
+    let mut state = with(Row::Refused, Kind::Notice, false);
+    for command in [Command::Pause { on: true }, mine("p")] {
+        assert_eq!(step(&mut state, false, command), None);
+    }
+    let asks = Command::SendNow {
+        id: "n".to_owned(),
+        by: Origin::Owner,
+        command: None,
+    };
+    assert_eq!(step(&mut state, false, asks).as_deref(), Some("n"));
+    assert_eq!(queue(&state), ["p"]);
+}
