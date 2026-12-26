@@ -33,8 +33,31 @@ pub async fn api_artifact(
         return StatusCode::NOT_FOUND.into_response();
     };
     match tokio::fs::read(path).await {
-        Ok(bytes) => {
-            let content_type = mime_guess::from_path(&name)
+        Ok(bytes) => artifact_response(&name, bytes),
+        Err(error) => {
+            tracing::warn!(%error, artifact = %name, "reading artifact failed");
+            StatusCode::NOT_FOUND.into_response()
+        }
+    }
+}
+
+/// The same authenticated route for a Home with an image reader. Kept
+/// unregistered until the format is released.
+pub async fn api_home_artifact(
+    State(reader): State<crate::artifacts::images_cas::ImageReader>,
+    Extension(_authenticated): Extension<AuthenticatedProductRequest>,
+    Path(name): Path<String>,
+) -> Response {
+    let lookup = name.clone();
+    match tokio::task::spawn_blocking(move || reader.read(&lookup)).await {
+        Ok(Ok(Some(bytes))) => artifact_response(&name, bytes),
+        Ok(Ok(None)) => StatusCode::NOT_FOUND.into_response(),
+        _ => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
+}
+
+fn artifact_response(name: &str, bytes: Vec<u8>) -> Response {
+            let content_type = mime_guess::from_path(name)
                 .first_or_octet_stream()
                 .to_string();
             (
@@ -54,12 +77,6 @@ pub async fn api_artifact(
             )
                 .into_response()
         }
-        Err(error) => {
-            tracing::warn!(%error, artifact = %name, "reading artifact failed");
-            StatusCode::NOT_FOUND.into_response()
-        }
-    }
-}
 
 pub async fn plugin_release_artifact(
     State(state): State<Arc<AppState>>,

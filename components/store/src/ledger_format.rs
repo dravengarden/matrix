@@ -83,6 +83,8 @@ pub const AUTH: u32 = 1015;
 /// The holds of the accounts are in the ledger, with the fences owed to Machines and
 /// the restores dealt with.
 pub const HOLDS: u32 = 1016;
+/// Image names and their exact CAS objects.
+pub const IMAGES: u32 = 1021;
 /// Everything that writes notices.
 pub const NOTICE_WRITERS: &[u32] = &[WORK];
 
@@ -108,6 +110,7 @@ const KINDS: &[u32] = &[
     MACHINES,
     AUTH,
     HOLDS,
+    IMAGES,
 ];
 
 /// The newest format this release reads.

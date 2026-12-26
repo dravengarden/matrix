@@ -16,7 +16,7 @@ use super::{SqliteStorage, StorageBackend, Store, observed_sql as sql};
 
 /// A key of the Store itself, outside the Hub's settings, as in
 /// `creation_receipts`.
-const IN_USE: &str = "transcript_ledger:in_use";
+use crate::artifacts::images_cas::IN_USE;
 
 type Read = Arc<dyn Fn() -> Result<HashSet<String>> + Send + Sync>;
 
