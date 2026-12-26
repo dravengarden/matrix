@@ -300,7 +300,8 @@ move, the existing protected write does this job
 **The last check before the frame.** Its latest end is fixed before anything is waited
 for. The check runs on a thread of its own, and the connection waits for its answer.
 Then it looks again at the worker, the key and the time, and awaits nothing until the
-first write. A check that ends too late writes nothing, and no write begins or goes on
+first write. If a hold or a pause of any account changed since before the check, or is
+being changed, nothing is written. A check that ends too late writes nothing, and no write begins or goes on
 after that end. A change of the account that has waited for a second ends the wait.
 Whoever changes an account, revokes it or stores its key takes the same lock in the
 Controller. A command in another process changes none of these.

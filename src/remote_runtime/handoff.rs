@@ -7,6 +7,7 @@ use super::{BROKER_FRAME_SEND_TIMEOUT, CoreCommand, Frame, Ordering, RemoteRunti
 use super::{WorkerState, mpsc, native_admission, oneshot};
 use crate::provider_account::ProviderAccountId;
 use crate::runtime_wire::{CRASHED_WORKER_DRAIN_RUNTIME_PROTOCOL_VERSION, MAX_FRAME_BYTES};
+use crate::store::account_controls::AdmissionSeen;
 use crate::store::provider_accounts::portable::AccountUse;
 use anyhow::Context as _;
 use parking_lot::Mutex;
@@ -66,8 +67,12 @@ pub struct Credential {
 /// the time of the write is over, nothing is written whatever it still answers. So its
 /// answer alone does not say that the prompt left, only the [`Outcome`] does.
 ///
-/// The connection waits for the answer. Then it looks again at the worker, the key and
-/// the time, and awaits nothing until it asks the writer to take the first byte.
+/// The connection waits for the answer. Then it looks again at the worker, the key, the
+/// time, and whether any hold or pause changed since before the gate, and awaits nothing
+/// until it asks the writer to take the first byte. Whatever else the gate decides by has
+/// to take [`Store::changing_admission`] when it changes.
+///
+/// [`Store::changing_admission`]: crate::store::Store::changing_admission
 pub type FinalGate = Box<dyn FnOnce() -> Result<(), String> + Send>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -367,6 +372,7 @@ async fn last_look<W: tokio::io::AsyncWrite + Unpin + Send>(
 /// Ask the gate, and look again at what may have changed while it was waited for.
 async fn admitted(shared: &Shared, last: &Last, gate: FinalGate) -> Result<(), NotWritten> {
     ready(shared, &last.prompt)?;
+    let admission = admission_seen(shared)?;
     // Dropping it takes back a gate that no thread has begun yet.
     let mut asked = tokio::task::JoinSet::new();
     asked.spawn_blocking(gate);
@@ -381,7 +387,23 @@ async fn admitted(shared: &Shared, last: &Last, gate: FinalGate) -> Result<(), N
         native_admission::vault(shared, provider, account, credential.auth_generation)
             .ok_or(NotWritten::Worker(UNUSABLE))?;
     }
+    if admission_seen(shared)? != admission {
+        return Err(NotWritten::Worker(ADMISSION_CHANGED));
+    }
     last.in_time()
+}
+
+const ADMISSION_CHANGED: &str = "a hold or a pause of an account changed meanwhile";
+
+/// Asked for every Provider, also for one whose accounts cannot be held today. Without a
+/// Store there are no holds, and no named account passes.
+fn admission_seen(shared: &Shared) -> Result<Option<AdmissionSeen>, NotWritten> {
+    let store = shared.native_store.lock();
+    let Some((_, store)) = store.as_ref() else {
+        return Ok(None);
+    };
+    let seen = store.admission_seen();
+    seen.map(Some).ok_or(NotWritten::Worker(ADMISSION_CHANGED))
 }
 
 /// Once `cutoff` is there the writer is not asked again, even if it is ready just then.

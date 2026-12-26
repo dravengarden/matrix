@@ -13,9 +13,9 @@
 //! Controller has one for each database, under its lock file.
 //!
 //! The commands `machine-enroll` and `machine-revoke` open a Store beside it in a process
-//! of their own, where this lock does not reach. They migrate, repair what belongs to
-//! creations and agents of sessions, and write a Machine or its token. None of it changes
-//! a registry, a sign-in or a key. A test holds that for the migrations.
+//! of their own, where this lock does not reach. Nothing that they do, not even a
+//! migration, changes a registry, a sign-in or a key. A test holds that for migrations.
+use crate::store::account_controls::changes::Changes;
 use anyhow::{Context as _, Result, bail};
 use parking_lot::Mutex;
 use std::{
@@ -37,7 +37,11 @@ struct Owner {
 }
 
 #[derive(Default)]
-pub(in crate::store) struct Owners(Mutex<HashMap<String, Arc<Owner>>>);
+pub(in crate::store) struct Owners {
+    owners: Mutex<HashMap<String, Arc<Owner>>>,
+    /// Kept here because it is shared in the same way.
+    pub(in crate::store) admission: Arc<Changes>,
+}
 
 static DATABASES: LazyLock<Mutex<HashMap<PathBuf, Weak<Owners>>>> = LazyLock::new(Mutex::default);
 
@@ -73,7 +77,7 @@ impl Owners {
     }
 
     fn of(&self, owner: &str) -> Arc<Owner> {
-        Arc::clone(self.0.lock().entry(owner.to_owned()).or_default())
+        Arc::clone(self.owners.lock().entry(owner.to_owned()).or_default())
     }
 
     /// Take it before any transaction, and keep it until the commit.

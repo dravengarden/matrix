@@ -276,6 +276,7 @@ impl Store {
         let registries = self.registries_of_owners().await?;
         let accounts = restored_accounts(used, registries)?;
         let with = With { accounts, now_ms };
+        let _changing = self.changing_admission();
         // Whoever changes a hold, or decides by one, holds the place that this takes alone.
         self.settle::<HoldTables>(keep, accept, &with).await
     }

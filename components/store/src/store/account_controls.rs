@@ -23,11 +23,13 @@ use anyhow::{Context as _, Result};
 use std::collections::{BTreeMap, BTreeSet};
 use tokio::sync::RwLockReadGuard;
 
+pub(super) mod changes;
 pub(super) mod ledger;
 #[cfg(test)]
 mod ledger_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_home;
+pub use changes::{AdmissionSeen, Changing};
 
 /// Ask the ledger if it has the holds, and otherwise the main Store. The place is held
 /// meanwhile, so a move waits, and a hold that is taken during one waits for its end.
@@ -42,6 +44,7 @@ macro_rules! holds {
     }};
     // The same for a change. In the main Store its lock does what the other one does.
     ($store:expr, change $ask:ident($($value:expr),*), $main:expr $(,)?) => {{
+        let _changing = $store.changing_admission();
         let stay = $store.stay::<HoldTables>().await?;
         match stay.home() {
             Some(home) => {
@@ -383,6 +386,7 @@ impl Store {
         now_ms: i64,
     ) -> Result<Vec<String>> {
         let files = file_origins(self.origins());
+        let _changing = self.changing_admission();
         let stay = self.stay::<HoldTables>().await?;
         if let Some(home) = stay.home() {
             let registries = self.registries_of_owners().await?;

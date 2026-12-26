@@ -754,3 +754,44 @@ async fn a_refused_move_installs_no_guard() {
     let guards: i64 = db.query_row(guards, [], |row| row.get(0)).unwrap();
     assert_eq!(guards, 0);
 }
+
+/// Whoever read the holds before sees every later change, from before its commit on.
+#[tokio::test]
+async fn a_change_of_a_hold_shows_before_it_is_committed() {
+    let (main, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (moved, _ledger) = moved(home.path()).await;
+    for store in [main_store(main.path()).await, moved.clone()] {
+        let machines = ["mach-a".to_owned()];
+        let mut seen = store.admission_seen().unwrap();
+        let mut changed = |store: &Store| {
+            let now = store.admission_seen().unwrap();
+            assert_ne!(std::mem::replace(&mut seen, now), now);
+            assert_eq!(store.admission_seen().unwrap(), now);
+        };
+        set(&store, HELD, Blocked).await.unwrap();
+        changed(&store);
+        signal(&store, FREE).await.unwrap();
+        changed(&store);
+        let control = store.account_control(HELD).await.unwrap().unwrap();
+        store.put_back_account_control(&control).await.unwrap();
+        changed(&store);
+        (store.add_missing_stop_fences(HELD, &machines, 1, 30).await).unwrap();
+        changed(&store);
+        for fence in store.account_fences().await.unwrap() {
+            (store.record_account_fence(&fence, true, "", 40).await).unwrap();
+            changed(&store);
+        }
+        store.hold_claude_after_restore(&[], 50).await.unwrap();
+        changed(&store);
+    }
+    // Somebody decides by the holds, so the change cannot be committed yet.
+    let before = moved.admission_seen();
+    let deciding = moved.moved.hold_changes.read().await;
+    let mut change = Box::pin(set(&moved, HELD, Open));
+    let early = tokio::time::timeout(Duration::from_millis(100), &mut change).await;
+    assert!(early.is_err());
+    assert_eq!(moved.admission_seen(), None);
+    drop(deciding);
+    change.await.unwrap();
+    assert!(moved.admission_seen().is_some() && moved.admission_seen() != before);
+}

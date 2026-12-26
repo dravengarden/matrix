@@ -3,9 +3,11 @@ use super::super::super::custody::tests::package;
 use super::super::super::native_admission::tests::{OWNER, fixture_store, meta, persist};
 use super::*;
 use crate::{
+    account_controls::AccountState,
     provider_service::ProviderAuthService,
     store::{
         Store,
+        account_controls::{Changing, Raise},
         provider_accounts::{
             Change, Mutation, MutationResult,
             portable::{PortableCall, Use},
@@ -206,6 +208,77 @@ async fn a_gate_that_blocks_stops_no_change() {
     wrote.unwrap();
     assert!(wire.is_empty());
     assert_eq!(awaiting.outcome().await.outcome, UNUSABLE);
+}
+
+/// Of whatever account: today none of those that are handed over can be held.
+#[tokio::test]
+async fn a_hold_that_is_raised_during_the_gate_stops_the_prompt() {
+    let it = Named::new().await;
+    let store = it.store.clone();
+    let gate = Box::new(move || {
+        let raise = Raise {
+            account_id: "held",
+            owner_user_id: OWNER,
+            provider_id: "claude-code",
+            state: (AccountState::VerificationRequired, "fixture", None),
+            stop_units: false,
+            machines: &[],
+            now_ms: 1,
+        };
+        let raised = tokio::runtime::Handle::current().block_on(store.raise_account_state(&raise));
+        assert!(raised.unwrap());
+        Ok(())
+    });
+    let (wire, outcome) = written(&it.runtime, it.prompt("hold"), gate).await;
+    assert!(wire.is_empty());
+    let changed = NotWritten::Worker(ADMISSION_CHANGED);
+    assert_eq!(outcome, Outcome::NotWritten(changed));
+    let (wire, _) = written(&it.runtime, it.prompt("after-the-hold"), open_gate()).await;
+    let sent = next_prompt(&mut wire.as_slice()).await;
+    assert_eq!(sent.as_deref(), Some("after-the-hold"));
+}
+
+/// Pauses an account when the gate has said yes and gives up what it held.
+struct PausesAfterwards(Store, mpsc::UnboundedSender<Changing>);
+
+impl Drop for PausesAfterwards {
+    fn drop(&mut self) {
+        self.1.send(self.0.changing_admission()).unwrap();
+    }
+}
+
+/// The admission keeps its pauses in memory. One may be over or still being made.
+#[tokio::test]
+async fn a_pause_after_the_yes_of_the_gate_begins_no_write() {
+    let it = Named::new().await;
+    for still_being_made in [true, false] {
+        let (pausing, mut paused) = mpsc::unbounded_channel();
+        let pauses = PausesAfterwards(it.store.clone(), pausing);
+        let gate = Box::new(move || {
+            let _pauses = pauses;
+            Ok(())
+        });
+        let mut line = Attached::new(&it.runtime.shared);
+        let id = format!("paused-{still_being_made}");
+        let awaiting = it.runtime.hand_off(it.prompt(&id), gate);
+        let taken = line.next().await.unwrap();
+        let mut wire = Vec::new();
+        let mut writing = Box::pin(write(&it.runtime.shared, &mut wire, taken));
+        let pause = tokio::select! {
+            biased;
+            pause = paused.recv() => pause.unwrap(),
+            _ = &mut writing => panic!("the pause came after the write"),
+        };
+        let pause = still_being_made.then_some(pause);
+        writing.await.unwrap();
+        drop(pause);
+        assert!(wire.is_empty());
+        let changed = NotWritten::Worker(ADMISSION_CHANGED);
+        assert_eq!(
+            awaiting.outcome().await.outcome,
+            Outcome::NotWritten(changed)
+        );
+    }
 }
 
 /// The key goes while the gate is asked.
