@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context as _, Result, bail, ensure};
+use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use rusqlite::{Connection, OpenFlags};
 use tokio::{
     sync::{Mutex, RwLock, RwLockWriteGuard},
@@ -609,7 +609,13 @@ impl Home {
             };
             match home.ledger.get() {
                 Some(ledger) => ledger.read(checked),
-                None => checked(&open_read_only(&home.path)?.context("the ledger is gone")?),
+                None => {
+                    let db = open_read_only(&home.path)?.context("the ledger is gone")?;
+                    // Until the Home is open, each read can find another file.
+                    let copy = D::COPY_IN_DOUBT && has::<D>(&db)? && is_copy::<D>(&db, &home.path)?;
+                    ensure!(!copy, "{} lost: {OLDER_COPY}", D::NAME);
+                    checked(&db)
+                }
             }
         })
         .await?
@@ -933,13 +939,31 @@ impl Store {
         }
     }
 
-    /// Whether anything can read it, after another look at a ledger that could not be read.
-    /// Waits for a move.
+    /// Whether it can be read. Reads every row of the ledger, and looks again at one that
+    /// could not be read. One that fails now is `Unreadable` from here on, so requests
+    /// look again, and a person can choose. Waits for a move.
     pub(in crate::store) async fn is_available<D: Domain>(&self) -> bool {
-        // The place says what came of the look.
-        let _ = self.stay::<D>().await;
-        let place = self.place_of::<D>().await;
-        matches!(place, DomainPlace::Main | DomainPlace::Home)
+        let home = match self.stay::<D>().await {
+            Ok(stay) => stay.home().cloned(),
+            Err(_) => return false,
+        };
+        let Some(home) = home else {
+            return true;
+        };
+        let read = home.read::<D, _>(|db| D::read(db).map(drop));
+        let Err(error) = read.await else {
+            return true;
+        };
+        let mut source = D::place(self).source.write().await;
+        if matches!(&*source, Source::Home(now) if Arc::ptr_eq(now, &home)) {
+            let reason = format!("{error:#}");
+            tracing::error!(reason, domain = D::NAME, "a moved domain is unavailable");
+            *source = Source::Unreadable {
+                home: home.path.clone(),
+                reason: reason.into(),
+            };
+        }
+        matches!(&*source, Source::Main | Source::Home(_))
     }
 
     /// Where the domain is. Hold it while reading or writing, so that a move
@@ -1086,12 +1110,21 @@ impl Store {
         let home = self.stay::<D>().await?.home().cloned();
         if let Some(home) = home {
             let look = ledger.clone();
-            let opened =
-                spawn_blocking(move || look.read(|db| check::<D>(db, home.generation.as_deref())));
-            if let Err(error) = opened.await? {
-                // Another file than the one that `locate_domain` has read.
-                self.close_domain::<D>(ANOTHER_MOVE).await;
-                return Err(error);
+            let opened = spawn_blocking(move || {
+                look.read(|db| {
+                    check::<D>(db, home.generation.as_deref())?;
+                    Ok(D::COPY_IN_DOUBT && is_copy::<D>(db, &home.path)?)
+                })
+            });
+            // Another file than the one that `locate_domain` has read.
+            let (reason, error) = match opened.await? {
+                Ok(false) => (None, None),
+                Ok(true) => (Some(OLDER_COPY), None),
+                Err(error) => (Some(ANOTHER_MOVE), Some(error)),
+            };
+            if let Some(reason) = reason {
+                self.close_domain::<D>(reason).await;
+                return Err(error.unwrap_or_else(|| anyhow!("{} lost: {reason}", D::NAME)));
             }
             let install = ledger.clone();
             spawn_blocking(move || install.install_core::<D>()).await??;

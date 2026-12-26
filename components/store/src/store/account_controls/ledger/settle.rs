@@ -1,6 +1,6 @@
 //! Which holds go on after a restore left nobody certain about them. Every named Claude
 //! account is held then, and only the owner releases one.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::Context as _;
 use serde_json::{Value, json};
@@ -44,6 +44,12 @@ fn state(row: &ControlRow) -> Result<AccountState> {
     AccountState::parse(&row.3).context("unknown stored account state")
 }
 
+/// Whether the units of the account may not run.
+fn stops(controls: &BTreeMap<String, ControlRow>, account: &str) -> Result<bool> {
+    let state = controls.get(account).map(state).transpose()?;
+    Ok(state.is_some_and(AccountState::stops_units))
+}
+
 /// The stricter state of both sides, and a hold for each Claude account.
 fn joined(kept: Rows, other: Option<&Rows>, with: &With) -> Result<Rows> {
     let mut controls: BTreeMap<_, _> = kept
@@ -73,6 +79,7 @@ fn joined(kept: Rows, other: Option<&Rows>, with: &With) -> Result<Rows> {
         let next = raise_row(controls.remove(account), &raise, 0)?;
         controls.insert(account.clone(), next);
     }
+    let mut differ = BTreeSet::new();
     let mut fences: BTreeMap<_, _> = kept
         .fences
         .into_iter()
@@ -80,29 +87,51 @@ fn joined(kept: Rows, other: Option<&Rows>, with: &With) -> Result<Rows> {
         .collect();
     for row in other.map_or(&[][..], |other| &other.fences) {
         let key = (row.0.clone(), row.1.clone());
-        if row.2 == "stop" {
+        // The Machine refuses a command that is older than the last one it got, and only
+        // the other side may know that one.
+        if fences.get(&key).is_some_and(|own| own != row) {
+            differ.insert(key.clone());
+        }
+        if row.2 == "stop" || stops(&controls, &row.0)? {
             fences.entry(key).or_insert_with(|| row.clone());
         }
     }
-    // An account that must not run is stopped again wherever a side knew it.
-    for ((account, machine), row) in &mut fences {
-        let Some(control) = controls.get(account) else {
+    // Wherever a side knew an account that must not run, it is stopped again, and so is
+    // one that a side has stopped if the other one differs.
+    let mut above = BTreeSet::new();
+    for (key, row) in &mut fences {
+        let (account, machine) = key;
+        let again = stops(&controls, account)? || row.2 == "stop" && differ.contains(key);
+        let Some(control) = controls.get_mut(account).filter(|_| again) else {
             continue;
         };
-        if state(control)?.stops_units() && row.2 != "stop" {
-            let stop = AccountFenceAction::Stop;
-            action_name(stop).clone_into(&mut row.2);
-            row.3 = fence_operation_id(account, machine, stop, control.7);
-            "pending".clone_into(&mut row.4);
-            row.5 = String::new();
-            row.6 = with.now_ms;
+        // Its own revision, above those of both sides.
+        if above.insert(account.clone()) {
+            control.7 = control.7.saturating_add(1);
         }
+        let stop = AccountFenceAction::Stop;
+        action_name(stop).clone_into(&mut row.2);
+        row.3 = fence_operation_id(account, machine, stop, control.7);
+        "pending".clone_into(&mut row.4);
+        row.5 = String::new();
+        row.6 = with.now_ms;
     }
     Ok(Rows {
         controls: controls.into_values().collect(),
         fences: fences.into_values().collect(),
         dealt: kept.dealt,
     })
+}
+
+/// Both sides can have the same.
+fn once(all: impl Iterator<Item = Value>) -> Vec<Value> {
+    let mut once = Vec::new();
+    for one in all {
+        if !once.contains(&one) {
+            once.push(one);
+        }
+    }
+    once
 }
 
 impl Settle for HoldTables {
@@ -130,16 +159,37 @@ impl Settle for HoldTables {
         })
     }
 
-    fn loses(kept: &Rows, other: &Rows) -> Value {
-        let own: BTreeMap<_, _> = kept.controls.iter().map(|row| (&row.0, row)).collect();
-        let less_strict = other.controls.iter().filter_map(|row| {
-            let own = own.get(&row.0)?;
-            let severity =
-                |row: &ControlRow| AccountState::parse(&row.3).map(AccountState::severity);
-            (severity(row) < severity(own))
-                .then(|| json!({"account": row.0, "state": row.3, "instead": own.3}))
-        });
-        json!({"released_accounts": less_strict.collect::<Vec<_>>()})
+    fn loses(joined: &Rows, sides: &[&Rows]) -> Value {
+        let controls: BTreeMap<_, _> = joined.controls.iter().map(|row| (&row.0, row)).collect();
+        let less_strict = sides
+            .iter()
+            .flat_map(|side| &side.controls)
+            .filter_map(|row| {
+                let goes_on = controls.get(&row.0)?;
+                let severity =
+                    |row: &ControlRow| AccountState::parse(&row.3).map(AccountState::severity);
+                (severity(row) < severity(goes_on))
+                    .then(|| json!({"account": row.0, "state": row.3, "instead": goes_on.3}))
+            });
+        let fences: BTreeMap<_, _> = joined
+            .fences
+            .iter()
+            .map(|row| ((&row.0, &row.1), row))
+            .collect();
+        let commands = sides
+            .iter()
+            .flat_map(|side| &side.fences)
+            .filter_map(|row| {
+                let goes_on = fences.get(&(&row.0, &row.1));
+                goes_on.is_none_or(|goes_on| goes_on.3 != row.3).then(|| {
+                    json!({"account": row.0, "machine": row.1, "action": row.2, "state": row.4,
+                    "instead": goes_on.map(|goes_on| &goes_on.2)})
+                })
+            });
+        json!({
+            "released_accounts": once(less_strict),
+            "commands": once(commands),
+        })
     }
 
     async fn change_main(db: &mut sqlx::SqliteConnection, rows: &Rows) -> Result<()> {
@@ -189,7 +239,10 @@ impl Store {
     /// # Errors
     /// When the main Store cannot be read.
     pub async fn holds_doubt(&self) -> Result<Option<Value>> {
-        self.doubt::<HoldTables>().await
+        // The other accounts of `settle_holds` have no record that could be lost.
+        let accounts = restored_accounts(&[], self.registries_of_owners().await?)?;
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        self.doubt::<HoldTables>(&With { accounts, now_ms }).await
     }
 
     /// Go on with the holds of one side. Every named Claude account is held afterwards.
@@ -209,7 +262,7 @@ impl Store {
         let registries = self.registries_of_owners().await?;
         let accounts = restored_accounts(used, registries)?;
         let with = With { accounts, now_ms };
-        let _alone = self.moved.hold_changes.write().await;
+        // Whoever changes a hold, or decides by one, holds the place that this takes alone.
         self.settle::<HoldTables>(keep, accept, &with).await
     }
 }

@@ -271,7 +271,7 @@ fn file_origins(origins: &Origins) -> [FileOrigin; 2] {
 }
 
 /// The restores after which the accounts were held already.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
 struct Dealt {
     restores: BTreeMap<String, i64>,
     /// Files that no start could observe, for which they were held once.
