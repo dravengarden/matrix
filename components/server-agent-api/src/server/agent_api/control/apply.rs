@@ -403,6 +403,21 @@ fn prefer_async_receipt(
 }
 
 #[cfg(test)]
+pub(super) fn test_auth(parent: &SessionMeta) -> web::AuthenticatedProductRequest {
+    web::AuthenticatedProductRequest {
+        principal: crate::product_auth::ProductPrincipal {
+            user_id: web::capability_exposure::test_support::OWNER_ID.into(),
+            username: "owner".into(),
+            role: crate::admin::AdminRole::Owner,
+        },
+        caller: crate::prompt_origin::RequestCaller::agent(&parent.id),
+        cookie_session: None,
+        device_identity: None,
+        permissions: None,
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use web::capability_exposure::test_support::{Fixture, OWNER_ID};
@@ -699,7 +714,7 @@ mod tests {
         let fixture = Fixture::new(Arc::new(crate::server::agent_api::Bridge)).await;
         let state = &fixture.state;
         let caller = fixture.add("caller", "codex", false).await;
-        let auth = identity(state, &caller, true).await.unwrap();
+        let auth = test_auth(&caller);
         state
             .hub
             .sync_apply_as(
@@ -793,17 +808,7 @@ mod tests {
             )
             .await
             .unwrap();
-        let auth = web::AuthenticatedProductRequest {
-            principal: crate::product_auth::ProductPrincipal {
-                user_id: OWNER_ID.into(),
-                username: "owner".into(),
-                role: crate::admin::AdminRole::Owner,
-            },
-            caller: crate::prompt_origin::RequestCaller::agent(&parent.id),
-            cookie_session: None,
-            device_identity: None,
-            permissions: None,
-        };
+        let auth = test_auth(&parent);
 
         // Omitted runtime_machine_id clears the placeholder and records the pin.
         let mut omitted = Apply {

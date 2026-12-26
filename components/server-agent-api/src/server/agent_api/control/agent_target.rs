@@ -220,7 +220,7 @@ mod tests {
             .await
             .unwrap();
         let parent = fixture.add("caller", "claude-code", false).await;
-        let user = identity(state, &parent, true).await.unwrap().principal;
+        let user = apply::test_auth(&parent).principal;
         let full = format!("codex/{}", preset.id);
         for _ in 0..2 {
             web::agents::startup(state).await;

@@ -225,7 +225,7 @@ mod sidebar_parent_tests {
         let state = &fixture.state;
         let caller = fixture.add("caller", "codex", false).await;
         let mut input = json!({"body":{}});
-        let user = identity(state, &caller, true).await.unwrap().principal;
+        let user = apply::test_auth(&caller).principal;
         agent_target::select(state, &caller, &user, "sessions.create", &mut input)
             .await
             .unwrap();
