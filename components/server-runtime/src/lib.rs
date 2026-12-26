@@ -16,7 +16,7 @@ pub use cowboy::{
     automations, browser_device, client_auth, code_adapter, code_buffer_read, code_cache,
     code_review, composition, config, context_rollover, core, core_passkeys, core_security,
     deepseek_cache, diff_snapshot, digest, durable_state, execution_environment,
-    execution_protocol, file_origin, files, generation_retention, ledger_format, logs,
+    execution_protocol, file_origin, files, generation_retention, home_start, ledger_format, logs,
     machine_auth, machine_control, machine_convergence, machine_lanes, machine_protocol,
     machine_transport, managed_calls, managed_config, matrix_session_rules, mcp_binding,
     memory_observability, model, native_mcp_launch, observability, oidc, operation_budget, otlp,

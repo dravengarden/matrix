@@ -3,6 +3,7 @@
 use super::{rows::Rows, *};
 use crate::store::{Keep, ledger_place::Settle, session_lineage::purge_list::SessionRows};
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 
 // Outside the range of real audience timestamps, including the epoch.
 pub(super) const UNCERTAIN: i64 = -1;
@@ -15,22 +16,21 @@ fn retain_missing(kept: &mut Vec<Value>, other: &[Value], key: &str) {
     kept.dedup_by(|a, b| a[key] == b[key]);
 }
 
-impl Settle for Outbox {
-    type With = Option<String>;
-    const AFTER: &'static str = "Choosing Main leaves rows of missing sessions and purged delegations in the evidence copy. Unexpanded pending occurrences stay on hold for inspection. No push or route is dispatched by a choice.";
-
-    async fn read_main_for_choice(store: &Store, home: Option<&Rows>) -> Result<Rows> {
-        let mut main = Self::read_main(store).await?;
-        let Some(home) = home else { return Ok(main) };
-        let mut ids = std::collections::BTreeSet::new();
-        for row in &home.intents {
+impl Rows {
+    pub(super) async fn missing_sessions(
+        &self,
+        store: &Store,
+    ) -> Result<(BTreeSet<String>, BTreeSet<String>)> {
+        let (mut absent_ids, mut purged_ids) = (BTreeSet::new(), BTreeSet::new());
+        let mut ids = BTreeSet::new();
+        for row in &self.intents {
             ids.insert(
                 row["session_id"]
                     .as_str()
                     .context("intent without session")?,
             );
         }
-        for row in &home.receipts {
+        for row in &self.receipts {
             ids.insert(
                 row["parent_session_id"]
                     .as_str()
@@ -53,12 +53,54 @@ impl Settle for Outbox {
             .await?;
         for (id, absent, purged) in found {
             if absent {
-                main.absent.insert(id.clone());
+                absent_ids.insert(id.clone());
             }
             if purged {
-                main.purged.insert(id);
+                purged_ids.insert(id);
             }
         }
+        Ok((absent_ids, purged_ids))
+    }
+
+    // Only the rows read_main can read belong in the active set.
+    pub(super) fn take_excluded(&mut self) -> Self {
+        let absent = std::mem::take(&mut self.absent);
+        let purged = std::mem::take(&mut self.purged);
+        let mut excluded = Self::default();
+        if !absent.is_empty() || !purged.is_empty() {
+            excluded.intents = self
+                .intents
+                .extract_if(.., |row| {
+                    row["session_id"]
+                        .as_str()
+                        .is_some_and(|id| absent.contains(id))
+                })
+                .collect();
+            excluded.receipts = self
+                .receipts
+                .extract_if(.., |row| {
+                    row["parent_session_id"]
+                        .as_str()
+                        .is_some_and(|id| absent.contains(id))
+                        || (row["execution_kind"] == "delegation"
+                            && row["execution_id"]
+                                .as_str()
+                                .is_some_and(|id| purged.contains(id)))
+                })
+                .collect();
+        }
+        excluded
+    }
+}
+
+impl Settle for Outbox {
+    type With = Option<String>;
+    const AFTER: &'static str = "Choosing Main leaves rows of missing sessions and purged delegations in the evidence copy. Unexpanded pending occurrences stay on hold for inspection. No push or route is dispatched by a choice.";
+
+    async fn read_main_for_choice(store: &Store, home: Option<&Rows>) -> Result<Rows> {
+        let mut main = Self::read_main(store).await?;
+        let Some(home) = home else { return Ok(main) };
+        (main.absent, main.purged) = home.missing_sessions(store).await?;
         Ok(main)
     }
 
@@ -67,24 +109,8 @@ impl Settle for Outbox {
             retain_missing(&mut kept.intents, &other.intents, "dedupe_key");
             retain_missing(&mut kept.receipts, &other.receipts, "execution_id");
         }
-        // Match read_main. Leave the original Home rows intact for loses and
-        // the complete pre-choice copy. Never recreate a purged session.
-        let absent = std::mem::take(&mut kept.absent);
-        let purged = std::mem::take(&mut kept.purged);
-        kept.intents.retain(|row| {
-            row["session_id"]
-                .as_str()
-                .is_some_and(|id| !absent.contains(id))
-        });
-        kept.receipts.retain(|row| {
-            row["parent_session_id"]
-                .as_str()
-                .is_some_and(|id| !absent.contains(id))
-                && !(row["execution_kind"] == "delegation"
-                    && row["execution_id"]
-                        .as_str()
-                        .is_some_and(|id| purged.contains(id)))
-        });
+        // The shared choice already saves both originals before changing either.
+        kept.take_excluded();
         kept.returned.clone_from(returned);
         for row in &mut kept.intents {
             if row["state"] == "pending" && row["expanded_at_ms"].is_null() {

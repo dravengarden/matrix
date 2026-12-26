@@ -2,19 +2,21 @@
 //! A receipt with no caller stays in main. A missing execution for a living
 //! caller is different: silently omitting it would change escalation.
 use super::{
-    Back, Connection, CoreTx, Domain, Outbox, Place, Result, Store, Table, delivery_present,
-    delivery_ready, ensure, ensure_empty, last_return, ledger_format, main_return, return_id, sql,
+    Back, Connection, CoreTables as _, CoreTx, Domain, Outbox, Place, Result, Store, Table,
+    delivery_present, delivery_ready, ensure, ensure_empty, last_return, ledger_format,
+    main_return, return_id, sql,
 };
 use crate::store::managed_calls::ledger::CallTables;
+use anyhow::Context as _;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
-#[derive(Clone, PartialEq, serde::Serialize)]
+#[derive(Clone, Default, PartialEq, serde::Serialize)]
 pub(in crate::store) struct Rows {
     pub(super) intents: Vec<Value>,
     pub(super) receipts: Vec<Value>,
     pub(super) returned: Option<String>,
-    // Only the Main side of a restore choice carries these observations.
+    // Only used while choosing or returning to Main.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub(super) absent: BTreeSet<String>,
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
@@ -204,6 +206,34 @@ impl Back for Outbox {
         delivery_ready(db)?;
         let mut rows = Self::read(db)?;
         rows.returned = Some(return_id(db)?);
+        Ok(rows)
+    }
+
+    async fn prepare_return(
+        store: &Store,
+        home: Option<std::path::PathBuf>,
+        mut rows: Rows,
+    ) -> Result<Rows> {
+        use crate::store::ledger_place::{Settle, copies::write_copy};
+
+        (rows.absent, rows.purged) = rows.missing_sessions(store).await?;
+        let omitted = rows.take_excluded();
+        if omitted.intents.is_empty() && omitted.receipts.is_empty() {
+            return Ok(rows);
+        }
+        let home = home.context("missing Home for outbox return evidence")?;
+        let path = tokio::task::spawn_blocking(move || {
+            let copy = json!({
+                "domain": Self::NAME,
+                "at_ms": chrono::Utc::now().timestamp_millis(),
+                "operation": "return",
+                "loses": Self::loses(&Rows::default(), &[&omitted]),
+                "home": omitted,
+            });
+            write_copy(&home, Self::NAME, copy)
+        })
+        .await??;
+        tracing::warn!(copy = %path.display(), "outbox rows with missing sessions are only in the return copy");
         Ok(rows)
     }
 

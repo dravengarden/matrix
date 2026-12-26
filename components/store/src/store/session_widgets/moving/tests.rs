@@ -847,6 +847,60 @@ async fn failed_ledger_purge_stops_widget_start_and_return() -> Result<()> {
     Ok(())
 }
 
+/// Creation keys belong to no domain, so digests that stay in them keep none closed.
+#[tokio::test]
+async fn failed_cleaning_of_old_creation_keys_stops_no_widget_start_or_return() -> Result<()> {
+    use crate::store::session_marks::births::keyed::Keys;
+    let dir = tempfile::tempdir()?;
+    let h = Host::open(dir.path()).await?;
+    h.seed().await?;
+    h.take().await?;
+    h.ledger.install_core::<Keys>()?;
+    h.ledger
+        .core::<Keys, _>(WriteClass::Control, |tx| {
+            tx.execute(
+                "INSERT INTO core_birth_keys VALUES('key','a','digest','plan',1)",
+                [],
+            )?;
+            Ok(tx.execute_batch(
+                "CREATE TRIGGER keep_keys BEFORE UPDATE ON core_birth_keys
+                 BEGIN SELECT RAISE(ABORT, 'the key cannot be cleaned'); END;",
+            )?)
+        })
+        .await?;
+    h.db.execute_batch("PRAGMA foreign_keys=ON; DELETE FROM sessions WHERE id='a';")?;
+    drop(h);
+
+    let h = Host::open(dir.path()).await?;
+    h.store.open_session_ledger(&h.ledger);
+    let request = || {
+        let query = "SELECT request FROM core_birth_keys";
+        h.ledger
+            .read(|db| Ok(db.query_row(query, [], |row| row.get::<_, String>(0))?))
+    };
+    assert_eq!(h.start().await?, DomainPlace::Home);
+    assert_eq!(h.ledger.read(WidgetTables::sessions)?, ["b"]);
+    // The maintenance pass says how many are left.
+    let error = h.store.forget_purged_session_rows().await.unwrap_err();
+    let error = format!("{error:#}");
+    assert!(
+        error.contains("1 old creation keys keep") && error.contains("cannot be cleaned"),
+        "{error}"
+    );
+    h.back().await?;
+    assert_eq!(h.start().await?, DomainPlace::Main);
+    assert_eq!(request()?, "digest");
+
+    h.ledger
+        .core::<Keys, _>(WriteClass::Control, |tx| {
+            Ok(tx.execute_batch("DROP TRIGGER keep_keys")?)
+        })
+        .await?;
+    h.store.forget_purged_session_rows().await?;
+    assert_eq!(request()?, "purged", "the next pass finished it");
+    Ok(())
+}
+
 #[tokio::test]
 async fn committed_queue_survives_a_failed_widget_acknowledgement() -> Result<()> {
     let dir = tempfile::tempdir()?;

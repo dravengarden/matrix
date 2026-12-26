@@ -34,6 +34,40 @@ pub enum Keep {
     Home,
 }
 
+// The final admission proof also spans Main and Home, but lives outside
+// the ordinary domain routing table. Share the review and decision protocol.
+pub(crate) fn present_choice(
+    shown: &mut Value,
+    accept: String,
+    after: &str,
+    main: Value,
+    home: Value,
+) {
+    shown["accept"] = accept.into();
+    shown["after"] = after.into();
+    shown["main"] = main;
+    shown["home"] = home;
+}
+
+pub(crate) fn confirm_choice(
+    domain: &str,
+    keep: Keep,
+    generation: Option<&str>,
+    expected: &str,
+    accept: &str,
+) -> Result<Value> {
+    ensure!(
+        expected == accept,
+        "the {domain} have changed; look at them again"
+    );
+    Ok(json!({
+        "keep": keep,
+        "generation": generation,
+        "accept": accept,
+        "at_ms": chrono::Utc::now().timestamp_millis(),
+    }))
+}
+
 const REPAIR: &str = "The ledger file cannot be read, so nobody can choose yet. Repair or \
      restore it. If it is lost for good, put it aside, restart, and look again.";
 const NO_LEDGER: &str = "The ledger that this Controller finds has no such rows. If they ever \
@@ -243,15 +277,18 @@ impl Store {
                 return Ok(Some(shown));
             }
         };
-        shown["accept"] = both.accept()?.into();
-        shown["after"] = D::AFTER.into();
-        if both.home.is_some() {
-            shown["main"] = both.shown(Keep::Main, TO_MAIN, with);
-            shown["home"] = both.shown(Keep::Home, TO_HOME, with);
+        let (text, home) = if both.home.is_some() {
+            (TO_MAIN, both.shown(Keep::Home, TO_HOME, with))
         } else {
-            shown["main"] = both.shown(Keep::Main, NO_LEDGER, with);
-            shown["home"] = Value::Null;
-        }
+            (NO_LEDGER, Value::Null)
+        };
+        present_choice(
+            &mut shown,
+            both.accept()?,
+            D::AFTER,
+            both.shown(Keep::Main, text, with),
+            home,
+        );
         Ok(Some(shown))
     }
 
@@ -303,11 +340,13 @@ impl Store {
             D::NAME
         );
         let both = self.both_sides::<D>().await?.context(REPAIR)?;
-        ensure!(
-            both.accept()? == accept,
-            "the {} have changed; look at them again",
-            D::NAME
-        );
+        let mut choice = confirm_choice(
+            D::NAME,
+            keep,
+            both.home.as_ref().map(|home| home.generation.as_str()),
+            &both.accept()?,
+            accept,
+        )?;
         let rows = both.joined(keep, with)?;
         let ledger = D::place(self).opened();
         ensure!(
@@ -315,12 +354,6 @@ impl Store {
             "the ledger has these {} and is not open, so they cannot be removed there",
             D::NAME
         );
-        let mut choice = json!({
-            "keep": keep,
-            "generation": both.home.as_ref().map(|home| &home.generation),
-            "accept": accept,
-            "at_ms": chrono::Utc::now().timestamp_millis(),
-        });
         // Without rows in a ledger nothing is dropped.
         let both = if let Some(home) = D::place(self).looked().filter(|_| both.home.is_some()) {
             let mut copy = choice.clone();
@@ -333,6 +366,10 @@ impl Store {
                 Ok((path, both))
             });
             let (path, both) = write.await?.context("keep a copy of both sides")?;
+            #[cfg(test)]
+            faults::hit("after the evidence is durable")?;
+            #[cfg(test)]
+            faults::hit("after the private choice copy")?;
             choice["both_sides"] = path.display().to_string().into();
             both
         } else {
@@ -346,6 +383,8 @@ impl Store {
             }
             Keep::Home => Source::Home(self.settle_on_home(both, rows).await?),
         };
+        #[cfg(test)]
+        faults::hit("after the final choice mark")?;
         D::settled(self, keep);
         *place = settled;
         tracing::warn!(domain = D::NAME, ?keep, "a person has settled a domain");
@@ -403,6 +442,8 @@ impl Store {
         if both.mark.as_deref() != Some(UNREADABLE) {
             self.note_found::<D>(UNREADABLE).await?;
         }
+        #[cfg(test)]
+        faults::hit("before the chosen ledger rows")?;
         let now = chrono::Utc::now().timestamp_millis();
         let (there, known) = (last.generation.clone(), last.generation.clone());
         let home = path.clone();

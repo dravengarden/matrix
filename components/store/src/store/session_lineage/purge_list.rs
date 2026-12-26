@@ -6,7 +6,7 @@
 //! a crash. Transcripts and work are not here. They have passes of their own.
 use std::collections::BTreeSet;
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use futures::future::BoxFuture;
 use tokio::task::spawn_blocking;
 
@@ -18,6 +18,7 @@ use crate::{
         Store,
         by_session::{self, SessionDomain},
         ledger_place::{Domain, Source, copies, has},
+        session_lineage::moved_purge::birth,
     },
 };
 
@@ -165,57 +166,117 @@ impl Store {
             return Ok(0);
         }
         let forgotten = self.forget_purged_in_domains().await;
+        let births = self.forget_purged_births().await;
         if !include_copies {
+            // Digests that stay for now keep no domain closed. The next pass tries again.
+            if let Err(error) = births {
+                let error = format!("{error:#}");
+                tracing::warn!(
+                    error,
+                    "a domain opens or returns before old creation keys are clean"
+                );
+            }
             return forgotten;
         }
+        let forgotten = births.and(forgotten);
         // Whatever a person has left between the files keeps no row in the ledger.
         self.forget_purged_in_copies().await.and(forgotten)
     }
 
+    /// What stops one session or one domain does not stop the others. The last error comes
+    /// back once all of them had their turn.
     async fn forget_purged_in_domains(&self) -> Result<usize> {
-        let mut forgotten = 0;
+        let (mut forgotten, mut failed) = (0, None);
         for domain in DOMAINS {
-            let Some((_stay, ledger)) = (domain.open)(self) else {
-                continue;
-            };
-            let look = ledger.clone();
-            let mut sessions = spawn_blocking(move || look.read(domain.sessions)).await??;
-            if domain.marks.is_some() {
-                sessions.extend(self.marked_sessions(domain.name).await?);
-                sessions.sort_unstable();
-                sessions.dedup();
-            }
-            let missing = self.missing_sessions(sessions).await?;
-            if !missing.unknown.is_empty() {
-                tracing::warn!(
-                    domain = domain.name,
-                    sessions = missing.unknown.len(),
-                    "the ledger has rows of sessions that are missing without a purge; they stay"
-                );
-            }
-            if missing.purged.is_empty() {
-                continue;
-            }
-            let purged: BTreeSet<String> = missing.purged.into_iter().collect();
-            let gone = ledger
-                .core::<SessionTables, _>(WriteClass::Control, move |tx| {
-                    let mut gone = BTreeSet::new();
-                    for session in purged {
-                        if !lives_here(tx, &session)? {
-                            (domain.forget)(tx, &session)?;
-                            gone.insert(session);
-                        }
-                    }
-                    Ok(gone)
-                })
-                .await?;
-            if let Some(clear) = domain.marks {
-                // Only now, or the rest in the ledger would look like that of another line.
-                clear(self, &gone).await?;
-            }
-            forgotten += gone.len();
+            let done = self.forget_purged_in(domain, &mut forgotten).await;
+            failed = done.err().or(failed);
         }
-        Ok(forgotten)
+        failed.map_or(Ok(forgotten), Err)
+    }
+
+    async fn forget_purged_in(&self, domain: &'static Entry, forgotten: &mut usize) -> Result<()> {
+        let Some((_stay, ledger)) = (domain.open)(self) else {
+            return Ok(());
+        };
+        let look = ledger.clone();
+        let mut sessions = spawn_blocking(move || look.read(domain.sessions)).await??;
+        if domain.marks.is_some() {
+            sessions.extend(self.marked_sessions(domain.name).await?);
+            sessions.sort_unstable();
+            sessions.dedup();
+        }
+        let missing = self.missing_sessions(sessions).await?;
+        if !missing.unknown.is_empty() {
+            tracing::warn!(
+                domain = domain.name,
+                sessions = missing.unknown.len(),
+                "the ledger has rows of sessions that are missing without a purge; they stay"
+            );
+        }
+        let (mut gone, mut failed) = (BTreeSet::new(), None);
+        for session in missing.purged {
+            let id = session.clone();
+            // Each in its own commit, or one that is refused would keep the rows of all.
+            let done = ledger
+                .core::<SessionTables, _>(WriteClass::Control, move |tx| {
+                    let goes = !lives_here(tx, &id)?;
+                    if goes {
+                        (domain.forget)(tx, &id)?;
+                    }
+                    Ok(goes)
+                })
+                .await;
+            match done {
+                Ok(true) => {
+                    gone.insert(session);
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    tracing::warn!(
+                        domain = domain.name,
+                        session,
+                        error = %format_args!("{error:#}"),
+                        "the rows of a purged session stay in the ledger for now"
+                    );
+                    failed = Some(error);
+                }
+            }
+        }
+        *forgotten += gone.len();
+        if let Some(clear) = domain.marks
+            && !gone.is_empty()
+        {
+            // Only now, or the rest in the ledger would look like that of another line.
+            clear(self, &gone).await?;
+        }
+        failed.map_or(Ok(()), Err)
+    }
+
+    /// The digests in the creation keys of sessions that went back and were purged there.
+    async fn forget_purged_births(&self) -> Result<()> {
+        let Some(ledger) = self.moved.sessions.ledger() else {
+            return Ok(());
+        };
+        let look = ledger.clone();
+        let sessions = spawn_blocking(move || look.read(birth::with_digests)).await??;
+        let purged = self
+            .missing_sessions(sessions.into_iter().collect())
+            .await?;
+        if purged.purged.is_empty() {
+            return Ok(());
+        }
+        let count = purged.purged.len();
+        ledger
+            .core::<SessionTables, _>(WriteClass::Control, move |tx| {
+                for session in &purged.purged {
+                    if !lives_here(tx, session)? {
+                        birth::forget(tx, session)?;
+                    }
+                }
+                Ok(())
+            })
+            .await
+            .with_context(|| format!("{count} old creation keys keep their digests for now"))
     }
 
     /// Remove the purged sessions from what a person can still read of earlier choices,
