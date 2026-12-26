@@ -192,7 +192,16 @@ class Gate:
         }
         if not NIX.exists():
             install = [str(self.tool("nix")), "--daemon", "--yes", "--no-channel-add", "--no-modify-profile"]
-            self.timed("install-nix", install, env)
+            # The sandbox has umask 077, but the build users must read the store that the installer copies.
+            subprocess.run(["chmod", "-R", "a+rX", str(Path(install[0]).parent)], check=True)
+            # The installer starts over after a failure, except for the shell profiles it had changed.
+            for saved in Path("/etc").glob("*.backup-before-nix"):
+                subprocess.run(["sudo", "mv", str(saved), str(saved.with_suffix(""))], check=True)
+            mask = os.umask(0o022)
+            try:
+                self.timed("install-nix", install, env)
+            finally:
+                os.umask(mask)
         shell = [str(NIX), "develop", "./actors", "-c"]
         report["build_ms"] = self.timed("shell", [*shell, "true"], env)
         shutil.rmtree(ROOT / "actors/node_modules", ignore_errors=True)
