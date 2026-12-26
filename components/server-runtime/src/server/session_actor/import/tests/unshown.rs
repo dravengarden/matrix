@@ -196,6 +196,8 @@ async fn delivery_a4_return_lets_a_late_echo_take_the_draft() {
         }
         let shown = sought(S, 1, &sent).remove(0);
         desk.echo(Some(&shown), TEXT);
+        // The connection of a Machine does so with every echo.
+        desk.hub.withdraw_echoed_drafts(S, &[shown]);
         desk.flushed().await;
         let left = desk.main().await.drafts().unwrap();
         assert_eq!(left.len(), usize::from(changed), "{cmid:?}");
@@ -290,9 +292,15 @@ async fn delivery_a4_return_ends_the_record_of_its_attempt() {
                 if killed {
                     let (state, _) = desk.moves().export(S).await.unwrap();
                     assert_eq!(desk.commands().await, ["its"], "the actor may need it");
+                    // As a return marks it before its commit.
+                    let moving =
+                        "UPDATE settings SET value='{\"state\":\"moving\",\"generation\":1}'
+                         WHERE key='session_ledger:session:sess-1'";
+                    desk.sql(moving).await;
                     desk.moves().hand_over(S, &state).await.unwrap();
                     assert_eq!(desk.commands().await, ["its"], "{case}");
                     desk = desk.restarted().await;
+                    assert!(desk.hub.session_info(S).is_some(), "{case}");
                     assert!(desk.hub.lost_handoffs().is_empty(), "{case}");
                 } else {
                     desk.moves().to_hub(S).await.unwrap();
