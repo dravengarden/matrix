@@ -1,0 +1,110 @@
+//! Stateless, scoped computation. No live registration. The caller supplies a
+//! verified module and descriptor, never an artifact chosen by a request.
+#![cfg(target_os = "linux")]
+
+mod contract;
+mod wire;
+mod worker;
+
+use crate::product_auth::ProductPrincipal;
+use serde_json::{Value, json};
+use std::{path::Path, time::Duration};
+use tokio::{sync::Semaphore, time::timeout};
+
+const DEADLINE: Duration = Duration::from_secs(10);
+const BODY: usize = 1024 * 1024;
+const ROWS: usize = 4096;
+
+/// The only outward failure. Never reflect a Pack error, fact or query to the client.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Unavailable;
+
+impl std::fmt::Display for Unavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("view unavailable")
+    }
+}
+
+impl std::error::Error for Unavailable {}
+
+/// Trusted Rust readers project public fields and attach the actual owner
+/// from storage. Never serialize the row itself, only the checked projection.
+pub struct Fact {
+    owner: String,
+    fields: Value,
+}
+
+impl Fact {
+    pub fn new(owner: String, fields: Value) -> Self {
+        Self { owner, fields }
+    }
+}
+
+/// One admitted version. A different component never waits on this capacity.
+pub struct View {
+    contract: contract::Contract,
+    worker: worker::Worker,
+    slots: Semaphore,
+}
+
+impl View {
+    /// The caller checks the release and capability ceiling before preparation.
+    /// No configuration, release key or module is discovered by this API.
+    pub async fn prepare(
+        binary: &Path,
+        module: String,
+        descriptor: &[u8],
+        memory_mb: u32,
+    ) -> Result<Self, Unavailable> {
+        let contract = contract::Contract::parse(descriptor)?;
+        let worker = timeout(DEADLINE, worker::Worker::prepare(binary, module, memory_mb))
+            .await
+            .map_err(|_| Unavailable)??;
+        Ok(Self { contract, worker, slots: Semaphore::new(2) })
+    }
+
+    /// A stopped or unregistered component has no current version. The read
+    /// is a bounded host query, not an operation the worker can invoke.
+    pub async fn answer(
+        active: Option<&Self>,
+        principal: &ProductPrincipal,
+        read: impl AsyncFnOnce(&str) -> Result<Vec<Fact>, Unavailable>,
+    ) -> Result<Value, Unavailable> {
+        let view = active.ok_or(Unavailable)?;
+        let user = principal.user_id.as_str();
+        if user.trim().is_empty() {
+            return Err(Unavailable);
+        }
+        let _slot = view.slots.try_acquire().map_err(|_| Unavailable)?;
+        timeout(DEADLINE, async {
+            let rows = read(user).await?;
+            let body = view.contract.command(user, rows, chrono::Utc::now().timestamp_millis())?;
+            let bytes = view.worker.run(&body).await?;
+            view.contract.answer(&bytes)
+        }).await.map_err(|_| Unavailable)?
+    }
+}
+
+impl contract::Contract {
+    fn command(&self, user: &str, rows: Vec<Fact>, now: i64) -> Result<Vec<u8>, Unavailable> {
+        let mut facts = Vec::new();
+        for row in rows.into_iter().filter(|row| row.owner == user) {
+            if facts.len() == ROWS {
+                return Err(Unavailable);
+            }
+            facts.push(row.fields);
+        }
+        let mut command = json!({"nowMs":now});
+        command["facts"] = Value::Array(facts);
+        self.check("Command", &command)?;
+        let mut body = vec![0; BODY];
+        let mut buffer = body.as_mut_slice();
+        serde_json::to_writer(&mut buffer, &command).map_err(|_| Unavailable)?;
+        let written = BODY - buffer.len();
+        body.truncate(written);
+        Ok(body)
+    }
+}
+
+#[cfg(test)]
+mod tests;
