@@ -370,3 +370,14 @@ mod tests {
         assert_stats(&without, 0, 0).await;
     }
 }
+
+#[cfg(test)]
+impl Store {
+    pub(in crate::store) async fn drill_translations(
+        &self,
+        ledger: &Ledger,
+        forward: bool,
+    ) -> Result<()> {
+        self.connect_doc_translations_as(ledger, forward).await
+    }
+}

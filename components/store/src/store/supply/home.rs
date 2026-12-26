@@ -358,3 +358,24 @@ impl Collection {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+impl Collection {
+    pub(in crate::store) async fn drill(
+        &self,
+        store: &Store,
+        home: &Path,
+        ledger: &Ledger,
+        floor: &Path,
+    ) -> Result<()> {
+        run!(
+            *self,
+            send,
+            store,
+            home,
+            ledger,
+            floor,
+            &[ledger_format::SUPPLY_PORTOLAN]
+        )
+    }
+}

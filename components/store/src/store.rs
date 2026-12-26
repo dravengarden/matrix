@@ -97,6 +97,8 @@ mod ledger_place;
     allow(dead_code, reason = "no writer until session migration ends")
 )]
 mod small_homes;
+#[cfg(test)]
+mod move_rehearsal_tests;
 pub use in_flight_prompts::{
     InFlightPromptMutation, InFlightPromptOp, PersistedInFlightRow, PersistedInFlightState,
     apply_mutation_to_state, apply_op_to_state, encode_persisted_in_flight_state,

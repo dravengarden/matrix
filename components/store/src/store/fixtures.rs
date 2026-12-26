@@ -745,3 +745,6 @@ pub(crate) async fn behind_writer<T>(store: &Store, work: impl Future<Output = T
     };
     tokio::join!(work, release).0
 }
+
+/// Private worker protocol for the offline move rehearsal.
+pub mod drill;
