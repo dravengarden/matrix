@@ -4,7 +4,7 @@ use rusqlite::params;
 use super::*;
 use crate::store::managed_calls::Leased;
 
-const TABLES: [&str; 17] = [
+const TABLES: [&str; 12] = [
     "managed_agent_calls",
     "managed_review_inputs",
     "managed_review_sources",
@@ -13,13 +13,8 @@ const TABLES: [&str; 17] = [
     "background_commands",
     "standalone_browsers",
     "standalone_browser_operations",
-    "workflows",
-    "workflow_agents",
-    "workflow_rpc_receipts",
-    "workflow_events",
     "managed_call_notices",
     "background_command_notices",
-    "workflow_notices",
     "peer_notices",
     "approval_notices",
 ];
@@ -47,30 +42,9 @@ const OVER: &str = r#"
         start_url,position,created_ms,revision)
     VALUES('o','brw-1','x','host-a','i','https://example.com',1,1,4);
     INSERT INTO standalone_browser_operations VALUES('o','op','h','{"a":[1,"b"]}',5);
-    INSERT INTO workflows(workflow_id,run_incarnation,parent_session_id,owner_user_id,
-        runtime_machine_id,target_machine_id,operation_id,args_hash,description,cwd,state,
-        cleanup_state,target_cleanup_confirmed,handoff_state,exit_code,output_tail,deadline_ms,
-        created_at_ms,started_at_ms,finished_at_ms,updated_at_ms)
-    VALUES('w','run','a','o','host-a','host-b','op','h','what','/tmp','completed','confirmed',1,
-           'async_enqueued',0,'out',99,1,2,5,5);
-    INSERT INTO workflow_agents(agent_id,workflow_id,parent_session_id,session_id,owner_user_id,
-        runtime_machine_id,target_machine_id,create_rpc_id,type_name,workspace_mode,
-        workspace_path,model,state,runtime_cleanup_confirmed,target_cleanup_confirmed,
-        session_soft_deleted,cleanup_state,turn_count,created_at_ms,updated_at_ms,closed_at_ms)
-    VALUES('g2','w','a','s2','o','host-a','host-b','rpc-1','t','inherit','/w','m','killed',1,1,1,
-           'confirmed',1,2,4,4),
-          ('g1','w','a','s1','o','host-a','host-b','rpc-2','t','inherit','/w','m','failed',1,1,1,
-           'confirmed',1,3,4,4);
-    INSERT INTO workflow_rpc_receipts VALUES
-        ('w','rpc-1','agent_run','h','completed','{"x":1}','g2',2,3),
-        ('w','rpc-2','agent_run','h','failed',NULL,'g1',2,3);
-    INSERT INTO workflow_events VALUES('w',1,'phase','one','begin',2),('w',2,'log',NULL,'x',3);
     INSERT INTO background_command_notices(completion_id,command_id,parent_session_id,
         clear_generation,state,echo_seq,reason,notice_text,created_at_ms,updated_at_ms)
     VALUES('bg-command-notice:m1','m1','a',2,'consumed',7,'turn_completed','done "m1"',3,4);
-    INSERT INTO workflow_notices(completion_id,workflow_id,parent_session_id,clear_generation,
-        state,reason,notice_text,created_at_ms,updated_at_ms)
-    VALUES('workflow-notice:w','w','a',0,'consumed','result_read','over',5,6);
     INSERT INTO peer_notices(completion_id,parent_session_id,notice_kind,state,echo_seq,reason,
         notice_text,delivery_cmid,created_at_ms,updated_at_ms)
     VALUES('session-notice:1','b','single','consumed',8,'turn_completed','x','session-notice:2',5,6);
@@ -324,11 +298,6 @@ async fn open_work_in_the_ledger_refuses_the_way_back() {
             "background command",
         ),
         (
-            "UPDATE core_workflows_runs SET held=1",
-            "UPDATE core_workflows_runs SET held=0",
-            "workflow",
-        ),
-        (
             "UPDATE core_tasks_browsers SET pending=1",
             "UPDATE core_tasks_browsers SET pending=0",
             "browser",
@@ -452,4 +421,26 @@ async fn a_killed_way_back_leaves_the_work_on_one_side() {
         }
         assert_eq!(dump(&host.db), before, "{point}");
     }
+}
+
+#[tokio::test]
+async fn retired_orchestration_reopens_the_original_work_schema() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, _) = Host::moved(dir.path()).await;
+    drop(host);
+    let host = Host::open(dir.path()).await;
+    assert_eq!(host.store.work_place().await, DomainPlace::Home);
+    let sql = "SELECT length(generation) FROM core_workflows_moved";
+    let size: i64 = host
+        .ledger_file()
+        .query_row(sql, [], |row| row.get(0))
+        .unwrap();
+    assert!(size > 0);
+    use crate::store::{ledger_place::Back, workflows::ledger::WorkflowTables};
+    let db = host.ledger_file();
+    db.execute("INSERT INTO core_workflows_events VALUES('w', 1, '{}')", [])
+        .unwrap();
+    assert!(WorkflowTables::for_main(&db).is_err());
+    db.execute("DELETE FROM core_workflows_events", []).unwrap();
+    host.goes(DomainPlace::Main).await;
 }

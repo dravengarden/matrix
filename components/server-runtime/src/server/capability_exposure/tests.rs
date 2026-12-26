@@ -227,15 +227,12 @@ fn inheritance_copies_override_at_revision_zero_without_overwriting_edits() {
     use crate::core::{PersistenceHealth, StoreSink, StoreWrite};
     let (sink, mut writes) = StoreSink::channel(8, Arc::new(PersistenceHealth::default()));
     let hub = Hub::with_store(Some(sink));
-    let document =
-        json!({"schema":1,"revision":17,"commands":false,"post_edit":"inject"});
+    let document = json!({"schema":1,"revision":17,"commands":false,"post_edit":"inject"});
     hub.load_settings(vec![(key("source"), document.clone())]);
     inherit(&hub, "source", "target");
     assert_eq!(
         hub.setting(&key("target")),
-        Some(
-            json!({"schema":1,"revision":0,"commands":false,"post_edit":"inject"})
-        )
+        Some(json!({"schema":1,"revision":0,"commands":false,"post_edit":"inject"}))
     );
     assert_eq!(hub.setting(&key("source")), Some(document));
     assert!(matches!(
@@ -293,7 +290,10 @@ fn retired_orchestration_settings_keep_the_session_restricted() {
     let meta = register(&hub, "old", "antigravity", true);
     let legacy = json!({"schema":1,"revision":4,"subagents":true,"workflows":true,"swarm":false});
     let current = decode(Some(legacy)).unwrap();
-    assert_eq!(json!(current), json!({"schema":1,"revision":4,"swarm":false}));
+    assert_eq!(
+        json!(current),
+        json!({"schema":1,"revision":4,"swarm":false})
+    );
     hub.set_setting(
         "session_workflow_agent_identity:old".into(),
         json!({"workflow_id":"w","parent_session_id":"parent","agent_id":"a"}),
@@ -301,7 +301,7 @@ fn retired_orchestration_settings_keep_the_session_restricted() {
     hub.set_setting(
         "session_workflow_agent_policy:old".into(),
         json!({"workflow_id":"w","parent_session_id":"parent","agent_id":"a",
-               "read_only":false,"allow_mcp":true,"depth":1}),
+               "type_name":"self","enable_write_tools":true,"enable_mcp_tools":true}),
     );
     hub.restore_workflow_agent_identities();
     let child = hub.session_info(&meta.id).unwrap().meta;
@@ -309,4 +309,7 @@ fn retired_orchestration_settings_keep_the_session_restricted() {
     assert!(child.closing);
     assert!(child.workflow_agent_policy.is_none());
     assert!(fenced(&hub, &child));
+    let defaults = CapabilityPolicy::defaults(&Config::defaults(Scope::Service), &child);
+    let effective = defaults.effective(Some(&current), &child, fenced(&hub, &child));
+    assert!(!effective.commands && !effective.swarm);
 }

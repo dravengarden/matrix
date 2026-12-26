@@ -661,7 +661,8 @@ pub(super) async fn canonical_notice_payload(
             .approval_notice(session_id, cmid)
             .await?
             .map(|n| (n.ledger.state, n.ledger.notice_text)),
-        Some(NoticeKind::Call | NoticeKind::Swarm | NoticeKind::Workflow) | None => None,
+        Some(NoticeKind::Workflow) => store.legacy_workflow_notice(session_id, cmid).await?,
+        Some(NoticeKind::Call | NoticeKind::Swarm) | None => None,
     };
     if NoticeKind::from_cmid(cmid).is_some_and(|kind| kind != NoticeKind::Call) {
         return Ok(stored.and_then(|(state, text)| {

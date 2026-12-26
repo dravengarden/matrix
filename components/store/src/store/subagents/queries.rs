@@ -1,5 +1,4 @@
-//! PostgreSQL and SQLite query implementations for durable Tier B subagents
-//! (`subagent_definitions`, `subagent_sessions`, `subagent_turns`, `subagent_notices`).
+//! Storage queries for Swarm worker sessions, turns and notices.
 
 use crate::store::observed_sql as sql;
 use crate::store::session_fence::HAS_LEFT;
@@ -7,12 +6,10 @@ use anyhow::Result;
 
 use super::types::{
     AdmitSubagentStart, AdmitSubagentStartOutcome, AdmitSubagentTurn, AdmitSubagentTurnOutcome,
-    DESCRIPTION_MAX_BYTES, ERROR_MAX_BYTES, MAX_ACTIVE_TIER_B_PER_PARENT,
-    MAX_DEFINED_TYPES_PER_PARENT, MAX_TOTAL_TIER_B_PER_PARENT, NOTICE_TEXT_MAX_BYTES,
-    PROMPT_PREVIEW_MAX_BYTES, REPORT_MAX_BYTES, ROLE_MAX_BYTES, SYSTEM_PROMPT_MAX_BYTES,
-    SettleSubagentTurn, SubagentCleanupState, SubagentDefinitionRecord, SubagentNoticeRecord,
-    SubagentSessionRecord, SubagentState, SubagentTurnRecord, SubagentTurnState,
-    SubagentWorkspaceMode, UpsertSubagentDefinition, UpsertSubagentDefinitionOutcome,
+    ERROR_MAX_BYTES, MAX_ACTIVE_TIER_B_PER_PARENT, MAX_TOTAL_TIER_B_PER_PARENT,
+    NOTICE_TEXT_MAX_BYTES, PROMPT_PREVIEW_MAX_BYTES, REPORT_MAX_BYTES, ROLE_MAX_BYTES,
+    SettleSubagentTurn, SubagentCleanupState, SubagentNoticeRecord, SubagentSessionRecord,
+    SubagentState, SubagentTurnRecord, SubagentTurnState, SubagentWorkspaceMode,
     completion_id_for_subagent_turn,
 };
 use crate::store::NoticeDeliveryState;
@@ -22,10 +19,7 @@ use crate::store::child_capacity::{
     check_machine_child_caps_pg, check_machine_child_caps_sqlite, lock_runtime_machine_cap_pg,
     lock_runtime_machine_cap_sqlite,
 };
-use crate::store::{PostgresStorage, SqliteStorage, workflows::rules::Load};
-
-const DEF_COLS: &str = "parent_session_id, name, description, system_prompt, \
-    enable_write_tools, enable_mcp_tools, created_at_ms, updated_at_ms";
+use crate::store::{PostgresStorage, SqliteStorage, workflows::Load};
 
 const SESSION_COLS: &str = "subagent_id, parent_session_id, child_session_id, operation_id, \
     args_hash, owner_user_id, provider_account_id, runtime_machine_id, target_machine_id, \
@@ -41,33 +35,6 @@ const NOTICE_COLS: &str = "completion_id, subagent_id, turn_seq, parent_session_
     clear_generation, state, dispatch_started_at_ms, dispatch_command_id, \
     dispatch_worker_epoch, echo_seq, reason, last_undelivered_key, notice_text, \
     created_at_ms, updated_at_ms";
-
-#[derive(sqlx::FromRow)]
-struct DefRow {
-    parent_session_id: String,
-    name: String,
-    description: String,
-    system_prompt: String,
-    enable_write_tools: bool,
-    enable_mcp_tools: bool,
-    created_at_ms: i64,
-    updated_at_ms: i64,
-}
-
-impl DefRow {
-    fn decode(self) -> SubagentDefinitionRecord {
-        SubagentDefinitionRecord {
-            parent_session_id: self.parent_session_id,
-            name: self.name,
-            description: self.description,
-            system_prompt: self.system_prompt,
-            enable_write_tools: self.enable_write_tools,
-            enable_mcp_tools: self.enable_mcp_tools,
-            created_at_ms: self.created_at_ms,
-            updated_at_ms: self.updated_at_ms,
-        }
-    }
-}
 
 #[derive(sqlx::FromRow)]
 struct SessionRow {
@@ -242,93 +209,6 @@ macro_rules! subagent_queries_impl {
         $check_machine_caps_fn:path
     ) => {
         impl $backend {
-            pub(super) async fn upsert_subagent_definition(
-                &self,
-                req: UpsertSubagentDefinition,
-            ) -> Result<UpsertSubagentDefinitionOutcome> {
-                let mut tx = sql::labeled_begin(&self.pool, $begin, "subagents::upsert_subagent_definition").await?;
-                let exists: Option<i32> = sql::query_scalar(
-                    "SELECT 1 FROM subagent_definitions WHERE parent_session_id = $1 AND name = $2",
-                )
-                .bind(&req.parent_session_id)
-                .bind(&req.name)
-                .fetch_optional(&mut *tx)
-                .await?;
-                if exists.is_none() {
-                    let count: i64 = sql::query_scalar(
-                        "SELECT COUNT(*) FROM subagent_definitions WHERE parent_session_id = $1",
-                    )
-                    .bind(&req.parent_session_id)
-                    .fetch_one(&mut *tx)
-                    .await?;
-                    if count >= MAX_DEFINED_TYPES_PER_PARENT {
-                        sql::rollback(tx).await?;
-                        return Ok(UpsertSubagentDefinitionOutcome::CapacityExceeded);
-                    }
-                }
-                let description = sanitize_store_text(&req.description, DESCRIPTION_MAX_BYTES);
-                let system_prompt =
-                    sanitize_store_text(&req.system_prompt, SYSTEM_PROMPT_MAX_BYTES);
-                let sql = format!(
-                    "INSERT INTO subagent_definitions \
-                     (parent_session_id, name, description, system_prompt, \
-                      enable_write_tools, enable_mcp_tools, created_at_ms, updated_at_ms) \
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, $7) \
-                     ON CONFLICT (parent_session_id, name) DO UPDATE SET \
-                      description = excluded.description, \
-                      system_prompt = excluded.system_prompt, \
-                      enable_write_tools = excluded.enable_write_tools, \
-                      enable_mcp_tools = excluded.enable_mcp_tools, \
-                      updated_at_ms = {}(subagent_definitions.updated_at_ms + 1, excluded.updated_at_ms) \
-                     RETURNING {DEF_COLS}",
-                    $max_fn
-                );
-                let row = sql::query_as::<_, DefRow>(&sql)
-                    .bind(&req.parent_session_id)
-                    .bind(&req.name)
-                    .bind(&description)
-                    .bind(&system_prompt)
-                    .bind(req.enable_write_tools)
-                    .bind(req.enable_mcp_tools)
-                    .bind(req.now_ms)
-                    .fetch_one(&mut *tx)
-                    .await?;
-                sql::commit(tx).await?;
-                Ok(UpsertSubagentDefinitionOutcome::Saved(row.decode()))
-            }
-
-            pub(super) async fn get_subagent_definition(
-                &self,
-                parent_session_id: &str,
-                name: &str,
-            ) -> Result<Option<SubagentDefinitionRecord>> {
-                let sql = format!(
-                    "SELECT {DEF_COLS} FROM subagent_definitions \
-                     WHERE parent_session_id = $1 AND name = $2"
-                );
-                let row = sql::query_as::<_, DefRow>(&sql)
-                    .bind(parent_session_id)
-                    .bind(name)
-                    .fetch_optional(&self.pool)
-                    .await?;
-                Ok(row.map(DefRow::decode))
-            }
-
-            pub(super) async fn list_subagent_definitions(
-                &self,
-                parent_session_id: &str,
-            ) -> Result<Vec<SubagentDefinitionRecord>> {
-                let sql = format!(
-                    "SELECT {DEF_COLS} FROM subagent_definitions \
-                     WHERE parent_session_id = $1 ORDER BY name ASC"
-                );
-                let rows = sql::query_as::<_, DefRow>(&sql)
-                    .bind(parent_session_id)
-                    .fetch_all(&self.pool)
-                    .await?;
-                Ok(rows.into_iter().map(DefRow::decode).collect())
-            }
-
             pub(super) async fn admit_subagent_start(
                 &self,
                 req: AdmitSubagentStart,
@@ -1054,35 +934,6 @@ macro_rules! subagent_queries_impl {
                     .fetch_optional(&self.pool)
                     .await?;
                 row.map(NoticeRow::decode).transpose()
-            }
-
-            pub(super) async fn withdraw_subagent_notices_up_to(
-                &self,
-                parent_session_id: &str,
-                subagent_id: &str,
-                max_turn_seq: i64,
-                reason: &str,
-                now_ms: i64,
-            ) -> Result<u64> {
-                let sql = format!(
-                    "UPDATE subagent_notices \
-                     SET state = 'consumed', reason = $4, \
-                         dispatch_started_at_ms = NULL, dispatch_command_id = NULL, \
-                         dispatch_worker_epoch = NULL, \
-                         updated_at_ms = {}(updated_at_ms + 1, $5) \
-                     WHERE parent_session_id = $1 AND subagent_id = $2 \
-                       AND turn_seq <= $3 AND state = 'enqueued'",
-                    $max_fn
-                );
-                let res = sql::query(&sql)
-                    .bind(parent_session_id)
-                    .bind(subagent_id)
-                    .bind(max_turn_seq)
-                    .bind(reason)
-                    .bind(now_ms)
-                    .execute(&self.pool)
-                    .await?;
-                Ok(res.rows_affected())
             }
 
             pub(super) async fn unsettled_subagent_notices_page(

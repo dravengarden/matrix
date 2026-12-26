@@ -1,5 +1,4 @@
-//! Domain types and constants for durable Controller-owned Tier B subagents
-//! (`docs/antigravity-m3-complete-subagents.md` §5.1).
+//! Types and limits for Swarm workers.
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -7,19 +6,16 @@ use serde::{Deserialize, Serialize};
 use crate::agent_model::SUBAGENT_NOTICE_PREFIX;
 use crate::store::NoticeDeliveryState;
 
-/// Maximum active (`starting | running`) Tier B subagents per parent session.
+/// Maximum active (`starting | running`) Swarm workers per parent session.
 pub const MAX_ACTIVE_TIER_B_PER_PARENT: i64 = 4;
-/// Maximum non-killed (`state <> 'killed'`) Tier B subagents per parent session.
+/// Maximum non-killed (`state <> 'killed'`) Swarm workers per parent session.
 pub const MAX_TOTAL_TIER_B_PER_PARENT: i64 = 16;
-/// Maximum active (`starting | running`) Tier B subagents per runtime Machine.
+/// Maximum active (`starting | running`) Swarm workers per runtime Machine.
 pub const MAX_ACTIVE_TIER_B_PER_MACHINE: i64 = 8;
-/// Maximum non-killed (`state <> 'killed'`) Tier B subagents per runtime Machine.
+/// Maximum non-killed (`state <> 'killed'`) Swarm workers per runtime Machine.
 pub const MAX_TOTAL_TIER_B_PER_MACHINE: i64 = 32;
 /// Maximum custom subagent type definitions per parent session.
-pub const MAX_DEFINED_TYPES_PER_PARENT: i64 = 32;
 
-pub const DESCRIPTION_MAX_BYTES: usize = 512;
-pub const SYSTEM_PROMPT_MAX_BYTES: usize = 32 * 1024;
 pub const ROLE_MAX_BYTES: usize = 128;
 pub const PROMPT_PREVIEW_MAX_BYTES: usize = 512;
 pub const REPORT_MAX_BYTES: usize = 16 * 1024;
@@ -155,35 +151,6 @@ impl SubagentTurnState {
             other => anyhow::bail!("unknown subagent_turns state {other:?}"),
         }
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SubagentDefinitionRecord {
-    pub parent_session_id: String,
-    pub name: String,
-    pub description: String,
-    pub system_prompt: String,
-    pub enable_write_tools: bool,
-    pub enable_mcp_tools: bool,
-    pub created_at_ms: i64,
-    pub updated_at_ms: i64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct UpsertSubagentDefinition {
-    pub parent_session_id: String,
-    pub name: String,
-    pub description: String,
-    pub system_prompt: String,
-    pub enable_write_tools: bool,
-    pub enable_mcp_tools: bool,
-    pub now_ms: i64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum UpsertSubagentDefinitionOutcome {
-    Saved(SubagentDefinitionRecord),
-    CapacityExceeded,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

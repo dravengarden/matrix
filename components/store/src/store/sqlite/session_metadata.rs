@@ -294,13 +294,12 @@ async fn clear_work(
     calls_before_ms: i64,
     now: i64,
 ) -> Result<()> {
-    use crate::store::{background_commands, managed_calls, notices, workflows};
+    use crate::store::{background_commands, managed_calls, notices};
     if notices::note_work_clear(tx, session, calls_before_ms, now).await? {
         return Ok(());
     }
     managed_calls::clear_calls_on_transcript_clear_sqlite(tx, session, calls_before_ms).await?;
-    background_commands::clear_on_transcript_clear_sqlite(tx, session, now).await?;
-    workflows::clear_on_transcript_clear_sqlite(tx, session, now).await
+    background_commands::clear_on_transcript_clear_sqlite(tx, session, now).await
 }
 
 #[cfg(test)]

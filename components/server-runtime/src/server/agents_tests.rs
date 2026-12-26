@@ -717,8 +717,21 @@ async fn api_key_accounts_refuse_every_agent_initiated_entry_point() -> Result<(
             .code,
         "agent_initiated_use_denied"
     );
-    let sub: crate::server::subagents::StartSubagentRequest =
-        serde_json::from_value(json!({"prompt":"work","workspace":"share"}))?;
+    let sub = crate::server::subagents::StartSubagentRequest {
+        prompt: "work".into(),
+        role: None,
+        workspace: "share".into(),
+        model: None,
+        swarm: crate::runtime_wire::SwarmLaunchPolicy {
+            swarm_id: "swarm".into(),
+            coordinator_session_id: "parent".into(),
+            member_id: "member".into(),
+            member_name: "worker".into(),
+            depth: 1,
+            enable_write_tools: false,
+            enable_mcp_tools: false,
+        },
+    };
     let err = crate::server::subagents::start_subagent(state, "parent", "op-sub", sub)
         .await
         .unwrap_err();

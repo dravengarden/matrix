@@ -15,7 +15,6 @@ use crate::{
             ApprovalNoticeOutcome, ApprovalNoticeRecord, NoticeLedgerFields, PeerNoticeKind,
             PeerNoticeRecord,
         },
-        workflows::types::WorkflowNoticeRecord,
     },
 };
 
@@ -181,36 +180,6 @@ pub fn of_command(
     }))
 }
 
-/// # Errors
-/// See [`delivery`].
-pub fn of_workflow(
-    db: &Connection,
-    session: &str,
-    id: &str,
-) -> Result<Option<WorkflowNoticeRecord>> {
-    let Some(shown) = named(db, session, id, NoticeKind::Workflow)? else {
-        return Ok(None);
-    };
-    let workflow_id = shown.subject.clone();
-    let of = shown.fields();
-    Ok(Some(WorkflowNoticeRecord {
-        completion_id: of.completion_id,
-        workflow_id,
-        parent_session_id: of.parent_session_id,
-        clear_generation: of.clear_generation,
-        state: of.state,
-        dispatch_started_at_ms: of.dispatch_started_at_ms,
-        dispatch_command_id: of.dispatch_command_id,
-        dispatch_worker_epoch: of.dispatch_worker_epoch,
-        echo_seq: of.echo_seq,
-        reason: of.reason,
-        last_undelivered_key: of.last_undelivered_key,
-        notice_text: of.notice_text,
-        created_at_ms: of.created_at_ms,
-        updated_at_ms: of.updated_at_ms,
-    }))
-}
-
 /// What the ID says about a notice that a watch wrote.
 pub(super) fn kind_of(id: &str) -> PeerNoticeKind {
     let rest = id.strip_prefix(PEER_NOTICE_PREFIX).unwrap_or_default();
@@ -279,4 +248,15 @@ pub fn of_approval(
 pub fn ended_as(db: &Connection, session: &str, id: &str, reason: &str) -> Result<bool> {
     let which = "session=? AND notice=? AND state='unknown' AND reason=?";
     Ok(!shown(db, which, [session, id, reason])?.is_empty())
+}
+
+pub(in crate::store) fn workflow_payload(
+    db: &Connection,
+    session: &str,
+    id: &str,
+) -> Result<Option<(State, String)>> {
+    Ok(named(db, session, id, NoticeKind::Workflow)?.map(|row| {
+        let fields = row.fields();
+        (fields.state, fields.notice_text)
+    }))
 }

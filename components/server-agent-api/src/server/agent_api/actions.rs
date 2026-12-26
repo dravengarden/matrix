@@ -670,7 +670,12 @@ fn retired_orchestration_adapter_gets_a_terminal_reply() {
     for action in ["workflows.start", "subagents.start", "subagents.read"] {
         let reply = retired_action(action).unwrap();
         assert_eq!(reply["error"]["code"], "orchestration_removed");
-        assert!(reply["error"]["message"].as_str().unwrap().contains("Do not retry"));
+        assert!(
+            reply["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("Do not retry")
+        );
         assert!(!super::manifest::is_declared_action(action));
     }
     assert!(retired_action("swarm.add").is_none());
@@ -1473,6 +1478,35 @@ async fn receipt(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retired_orchestration_child_cannot_mutate_even_with_a_permissive_saved_policy() {
+        use crate::server::capability_exposure::test_support::register;
+        let hub = crate::core::Hub::new();
+        let meta = register(&hub, "legacy", "antigravity", true);
+        let identity = json!({"workflow_id":"w","parent_session_id":"p","agent_id":"a"});
+        let mut policy = identity.clone();
+        policy["type_name"] = json!("self");
+        policy["enable_write_tools"] = json!(true);
+        policy["enable_mcp_tools"] = json!(true);
+        hub.set_setting("session_workflow_agent_identity:legacy".into(), identity);
+        hub.set_setting("session_workflow_agent_policy:legacy".into(), policy);
+        hub.restore_workflow_agent_identities();
+        let child = hub.session_info(&meta.id).unwrap().meta;
+        for action in [
+            "sessions.create",
+            "commands.start",
+            "swarm.post",
+            "code.post_edit",
+            "receipts.get",
+            "workflows.agent_finish",
+        ] {
+            assert_eq!(
+                check_orchestrated_child_action(&child, action, &json!({"domain":"swarm"})),
+                Err("workflow_agent_mutation_forbidden")
+            );
+        }
+    }
 
     #[tokio::test]
     async fn sol_delegation_preference_scope_refuses_agents_in_both_writers() {

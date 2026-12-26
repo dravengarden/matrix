@@ -51,14 +51,13 @@ pub mod background_commands;
 #[cfg(feature = "machine-host")]
 mod boot_identity;
 #[cfg(feature = "machine-host")]
-mod failure_signals;
-#[cfg(feature = "machine-host")]
-
 #[cfg(feature = "machine-host")]
 pub mod code_observer;
 pub mod dialer;
 #[cfg(feature = "machine-host")]
 pub mod execution_host;
+#[cfg(feature = "machine-host")]
+mod failure_signals;
 #[cfg(feature = "machine-host")]
 pub mod launch_ledger;
 #[cfg(feature = "machine-host")]

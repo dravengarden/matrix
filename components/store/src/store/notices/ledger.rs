@@ -484,6 +484,10 @@ impl Back for NoticeTables {
         let gone: std::collections::HashSet<(String, String)> = gone.collect::<Result<_, _>>()?;
         let mut rows = Vec::new();
         for mut row in Self::read(db)? {
+            ensure!(
+                !row.notice.starts_with(NoticeKind::Workflow.prefix()),
+                "retired workflow notice in the ledger"
+            );
             if gone.contains(&(row.session.clone(), row.notice.clone())) {
                 continue;
             }

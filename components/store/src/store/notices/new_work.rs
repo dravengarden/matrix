@@ -7,7 +7,6 @@ use crate::{
     store::{
         agent_api_operations::peer_watches::{PeerWatch, PeerWatchAdmission},
         background_commands::{AdmitBackgroundCommand, AdmitBackgroundCommandOutcome},
-        workflows::{steps::Reply, types::AdmitWorkflow},
     },
 };
 
@@ -31,9 +30,6 @@ pub trait NewWork: Send + Sync {
         new: AdmitBackgroundCommand,
         refused: Option<(&'static str, String)>,
     ) -> Said<'_, AdmitBackgroundCommandOutcome>;
-    /// `None`: the session cannot have new work now. After [`Reply::Workflow`] with
-    /// `first`, the caller asks the Machine, once.
-    fn workflow(&self, new: AdmitWorkflow) -> Said<'_, Option<Reply>>;
     /// The first call of this request.
     fn call<'a>(&'a self, new: NewCall<'a>) -> Said<'a, String>;
     /// Before a call starts. False: its session has given it up, so it never starts.

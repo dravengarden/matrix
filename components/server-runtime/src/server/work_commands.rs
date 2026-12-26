@@ -168,7 +168,6 @@ impl TaskCommands for Actors {
     }
 }
 
-
 impl NoticeCommands for Actors {
     fn clear<'a>(&'a self, session: &'a str, generation: u64) -> Said<'a, ()> {
         Box::pin(async move {

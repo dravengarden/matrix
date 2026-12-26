@@ -311,7 +311,7 @@ pub(super) fn action_hint(action: &str, code: &str) -> String {
         "invalid_model" => "use a currently advertised model option or omit the model override",
         "model_retired" => "GPT 6.2 is retired for new Codex work: name an astra-6-3-* preset (astra-6-3-medium by default, astra-6-3-high only for the critical class); existing 6.2 children can still be continued",
         "astra_max_approval_required" => "Astra efforts above high (xhigh, max, ultra, persistent) need the owner's explicit request or approval in this turn; use astra-6-3-medium (or astra-6-3-high for the critical class), or ask the owner in chat first",
-        "invalid_args" | "schema_validation_failed" | "invalid_policy" => "validate the structured arguments, result and policy against the declared workflow schema",
+        "invalid_args" | "schema_validation_failed" | "invalid_policy" => "validate the structured arguments, result and policy against the declared schema",
         "workspace_prepare_failed" | "runtime_prepare_failed" | "invalid_preparation" | "worker_registration_failed" | "child_registration_failed" => "the child could not be prepared; inspect the permitted execution placement and original receipt",
         "environment_error" | "spawn_failed" => "check the command's allowed working directory and environment on the Target Machine; inspect its original receipt before retrying",
         "read_timeout" => "read a smaller command output window or wait for the command to finish",

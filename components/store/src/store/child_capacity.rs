@@ -14,15 +14,15 @@
 //! until the commit.
 
 use super::{
-    StorageBackend, Store,
-    ledger_place::{Stay, main},
+    Store,
+    ledger_place::Stay,
     observed_sql as sql,
     workflows::{
+        Load,
         ledger::{WorkflowTables, load},
-        rules::Load,
     },
 };
-use anyhow::{Context as _, Result};
+use anyhow::Result;
 use tokio::sync::MutexGuard;
 
 use crate::store::account_controls::ReadHold as _;
@@ -54,28 +54,6 @@ pub async fn lock_runtime_machine_cap_pg(
         .bind(format!("cowboy_machine_child_cap:{runtime_machine_id}"))
         .execute(&mut **tx)
         .await?;
-    Ok(())
-}
-
-/// Acquire the per-`target_machine_id` advisory transaction lock on PostgreSQL
-/// for `workflows.start` admission (step 1 of the total lock order; never nested
-/// with `lock_runtime_machine_cap_pg` and never taken by Clear/Trash/Revocation/Stop).
-pub async fn lock_target_workflow_cap_pg(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    target_machine_id: &str,
-) -> Result<()> {
-    sql::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-        .bind(format!("cowboy_target_workflow_cap:{target_machine_id}"))
-        .execute(&mut **tx)
-        .await?;
-    Ok(())
-}
-
-/// No-op on SQLite (`BEGIN IMMEDIATE` already serializes write transactions).
-pub async fn lock_target_workflow_cap_sqlite(
-    _tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    _target_machine_id: &str,
-) -> Result<()> {
     Ok(())
 }
 
@@ -393,11 +371,7 @@ pub(in crate::store) struct Admission<'a> {
     workflows: Stay<'a>,
 }
 
-impl<'a> Admission<'a> {
-    pub(in crate::store) fn workflows(&self) -> &Stay<'a> {
-        &self.workflows
-    }
-
+impl Admission<'_> {
     /// The agents of workflows on the Machine, if they are in the ledger.
     pub(in crate::store) async fn moved(&self, machine: &str) -> Result<Option<Load>> {
         let Some(home) = self.workflows.home() else {
@@ -418,39 +392,6 @@ impl Store {
         Ok(Admission {
             _one: self.moved.admissions.lock().await,
             workflows: self.stay::<WorkflowTables>().await?,
-        })
-    }
-
-    /// The children on a Machine that are not agents of a workflow. They stay in
-    /// the main Store. Only true while the `Admission` is held.
-    pub(in crate::store) async fn other_children(
-        &self,
-        _held: &Admission<'_>,
-        machine: &str,
-    ) -> Result<Load> {
-        const COUNT: &str = "SELECT \
-            COUNT(CASE WHEN state IN ('starting', 'running', 'working') THEN 1 END), \
-            COUNT(CASE WHEN NOT (state IN ('killed', 'failed') \
-                AND cleanup_state = 'confirmed') THEN 1 END), \
-            COUNT(CASE WHEN state IN ('starting', 'running', 'working') \
-                OR (state = 'stopping' AND cleanup_state <> 'confirmed') THEN 1 END) \
-            FROM (SELECT state, cleanup_state FROM subagent_sessions WHERE runtime_machine_id = $1 \
-                UNION ALL \
-                SELECT state, cleanup_state FROM swarm_members WHERE runtime_machine_id = $1) \
-            AS children";
-        let (active, total, progressing): (i64, i64, i64) = main!(
-            self,
-            db,
-            sql::query_as(COUNT)
-                .bind(machine)
-                .fetch_one(&db.pool)
-                .await
-                .context("count the children on a Machine")?
-        );
-        Ok(Load {
-            active,
-            total,
-            progressing: progressing > 0,
         })
     }
 }

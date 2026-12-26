@@ -594,7 +594,6 @@ mod tests {
                     anyhow::bail!("fixture error must not leak into public report")
                 },
                 |_| async { true },
-                |_| async { true },
             ),
             ack_next(&runtime, true)
         );
@@ -613,7 +612,6 @@ mod tests {
             OWNER,
             "revoke",
             |_| std::future::pending::<Result<()>>(),
-            |_| async { true },
             |_| async { true },
         )
         .await
@@ -639,7 +637,6 @@ mod tests {
                 "other-owner",
                 "revoke",
                 |_| async { panic!("wrong owner cannot cancel") },
-                |_| async { true },
                 |_| async { true },
             )
             .await

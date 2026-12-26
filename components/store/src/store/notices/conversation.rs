@@ -15,10 +15,6 @@ use crate::store::{
     managed_calls::ledger::{self as calls, CallTables},
     observed_sql as sql,
     tasks::{TaskTables, commands as tasks, steps::Step},
-    workflows::{
-        ledger::{self as workflows, WorkflowTables},
-        steps as workflow,
-    },
 };
 
 const KEY: &str = "work_ledger:clear:";
@@ -162,22 +158,6 @@ impl Store {
             }
         }
         drop(stay);
-        let of = session.to_owned();
-        let stay = self.stay::<WorkflowTables>().await?;
-        let home = stay.home().context("the workflows are not in the ledger")?;
-        let read = move |db: &_| workflows::of_parent(db, &of);
-        for run in home.read::<WorkflowTables, _>(read).await? {
-            // It counts its own Clears, but only the first one makes a difference
-            // once it is over.
-            let known = run.clear_generation > 0 && !run.is_held();
-            if !known && run.created_at_ms <= at_ms {
-                let commands = self.moved.workflow_commands.get()?;
-                let step = workflow::Step::Cleared;
-                let command = workflow::Command { at_ms, step };
-                commands.step(&run.workflow_id, command).await?;
-            }
-        }
-        drop(stay);
         self.notice_commands()?.clear(session, generation).await
     }
 
@@ -204,19 +184,6 @@ impl Store {
         self.forget_gone::<TaskTables>(
             "SELECT DISTINCT session FROM core_tasks_commands",
             &["DELETE FROM core_tasks_commands WHERE session=?1 AND NOT held"],
-        )
-        .await?;
-        self.forget_gone::<WorkflowTables>(
-            "SELECT DISTINCT parent FROM core_workflows_runs",
-            &[
-                "DELETE FROM core_workflows_agents WHERE workflow IN (
-                     SELECT workflow FROM core_workflows_runs WHERE parent=?1 AND NOT held)",
-                "DELETE FROM core_workflows_receipts WHERE workflow IN (
-                     SELECT workflow FROM core_workflows_runs WHERE parent=?1 AND NOT held)",
-                "DELETE FROM core_workflows_events WHERE workflow IN (
-                     SELECT workflow FROM core_workflows_runs WHERE parent=?1 AND NOT held)",
-                "DELETE FROM core_workflows_runs WHERE parent=?1 AND NOT held",
-            ],
         )
         .await?;
         self.forget_gone::<WatchTables>(

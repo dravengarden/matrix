@@ -13,11 +13,8 @@ use crate::{
             AdmitBackgroundCommand, BackgroundCleanupState as Cleanup,
             BackgroundCommandState as Command, SettleBackgroundCommand,
         },
-        fixtures::{managed_call, managed_call_in, session, workflow, workflow_agent},
+        fixtures::{managed_call, managed_call_in, session},
         standalone_browsers::NewBrowser,
-        workflows::types::{
-            AdmitWorkflowAgentOutcome, RecordWorkflowEvent, WorkflowEventKind, WorkflowRpcKind,
-        },
     },
 };
 
@@ -77,7 +74,7 @@ async fn calls(store: &Store) {
     }
 }
 
-/// Commands, browsers and workflows in every state that the questions tell apart.
+/// Commands and browsers in every state that the questions tell apart.
 async fn fill(store: &Store, db: &rusqlite::Connection) {
     for id in SESSIONS.into_iter().take(2) {
         store.insert_session(&session(id)).await.unwrap();
@@ -133,56 +130,6 @@ async fn fill(store: &Store, db: &rusqlite::Connection) {
     reset.await.unwrap().unwrap();
     let deleted = store.begin_standalone_browser_delete("other", ("d", "h"), ("brw-3", 1), 6);
     deleted.await.unwrap();
-
-    for (at, id) in ["w0", "w1", "w2"].into_iter().enumerate() {
-        let new = workflow(id, SESSIONS[at % 2], 5);
-        store.admit_workflow(new.clone()).await.unwrap();
-        let run = store.mark_workflow_running(id, &new.run_incarnation, 6);
-        run.await.unwrap().unwrap();
-        for number in 0..3 {
-            let event = RecordWorkflowEvent {
-                workflow_id: id.into(),
-                rpc_id: format!("say-{number}"),
-                args_hash: "h".into(),
-                kind: WorkflowEventKind::Phase,
-                phase_name: Some("first".into()),
-                body: "é".into(),
-                now_ms: 7,
-            };
-            store.record_workflow_event(event).await.unwrap();
-        }
-        // Eight of them are the limit of a Machine.
-        for number in 0..[3, 3, 2][at] {
-            let rpc = format!("ask-{number}");
-            let reserved =
-                store.check_or_reserve_workflow_rpc(id, &rpc, WorkflowRpcKind::AgentRun, "h", 8);
-            reserved.await.unwrap();
-            // Two at the same time, so that the ID decides about their order.
-            let agent = format!("agent-{id}-{}", 2 - number);
-            let new = workflow_agent(&agent, &new, &rpc, 9);
-            let admitted = store.admit_workflow_agent_run(new).await.unwrap();
-            assert!(matches!(admitted, AdmitWorkflowAgentOutcome::Admitted(_)));
-            if number > 0 {
-                let child = format!("child-{agent}");
-                let who = (agent.as_str(), child.as_str());
-                let sent = store.record_workflow_agent_dispatch(who, 1, "turn", None, Some(4), 10);
-                assert!(sent.await.unwrap());
-            }
-        }
-    }
-    // The states that the agents and workflows can be in otherwise.
-    db.execute_batch(
-        "UPDATE workflow_agents SET state='waiting' WHERE agent_id='agent-w0-0';
-         UPDATE workflow_agents SET state='failed' WHERE agent_id='agent-w0-1';
-         UPDATE workflow_agents SET state='killed', cleanup_state='confirmed',
-             runtime_cleanup_confirmed=1, target_cleanup_confirmed=1
-             WHERE agent_id='agent-w1-0';
-         UPDATE workflow_agents SET provider_account_id='acc' WHERE agent_id='agent-w1-1';
-         UPDATE workflows SET provider_account_id='acc', updated_at_ms=1 WHERE workflow_id='w2';
-         UPDATE workflows SET state='completed', cleanup_state='confirmed', finished_at_ms=30
-             WHERE workflow_id='w1';",
-    )
-    .unwrap();
 }
 
 macro_rules! ask {
@@ -227,35 +174,6 @@ async fn since(store: &Store, all: &mut Vec<(String, Value)>) {
     }
 }
 
-async fn of_workflows(store: &Store, all: &mut Vec<(String, Value)>) {
-    for id in ["w0", "w1", "w2", "w9"] {
-        let operation = workflow(id, "a", 5).operation_id;
-        ask!(
-            all,
-            store.get_workflow("a", id),
-            store.get_workflow("b", id),
-            store.get_workflow_by_id(id),
-            store.get_workflow_by_operation("a", &operation),
-            store.list_workflow_events(id, 2),
-            store.list_workflow_events(id, 100),
-            store.list_workflow_agents(id),
-        );
-        for number in 0..3 {
-            let (rpc, agent) = (format!("ask-{number}"), format!("agent-{id}-{number}"));
-            let child = format!("child-{agent}");
-            let created = format!("create-{agent}");
-            ask!(
-                all,
-                store.workflow_rpc_receipt(id, &rpc),
-                store.workflow_agent_by_create_rpc_id(id, &created),
-                store.workflow_agent_by_id(&agent),
-                store.workflow_agent_by_child_session(&child),
-                store.session_is_workflow_agent(&child),
-            );
-        }
-    }
-}
-
 /// All answers, each with its question.
 async fn answers(store: &Store) -> Vec<(String, Value)> {
     let mut all = Vec::new();
@@ -267,7 +185,6 @@ async fn answers(store: &Store) -> Vec<(String, Value)> {
             store.list_background_commands(session, None, 100),
             store.list_background_commands(session, Some(Command::Running), 100),
             store.list_background_commands(session, Some(Command::Completed), 1),
-            store.list_workflows(session),
             store.card_call_index(session),
             store.cache_open_peer_watch(session, "owner"),
             store.cache_open_peer_watch(session, "other"),
@@ -299,8 +216,6 @@ async fn answers(store: &Store) -> Vec<(String, Value)> {
         ask!(
             all,
             store.active_or_unconfirmed_background_commands_for_account(account),
-            store.active_or_unconfirmed_workflows_for_account(account),
-            store.active_or_unconfirmed_workflow_agents_for_account(account),
         );
     }
     let sessions = store.active_or_unconfirmed_background_command_sessions();
@@ -342,13 +257,7 @@ async fn answers(store: &Store) -> Vec<(String, Value)> {
         store.active_task_session_ids(),
         store.retained_session_ids(),
         store.standalone_browsers_pending(),
-        store.non_terminal_or_unconfirmed_workflows(),
-        store.non_confirmed_workflow_agents(),
-        store.running_workflow_agents_with_dispatch(),
-        store.list_workflows_pending_target_purge(1),
-        store.list_workflows_pending_target_purge(10),
     );
-    of_workflows(store, &mut all).await;
     all
 }
 
@@ -402,8 +311,6 @@ async fn every_question_has_the_same_answer_after_the_move() {
     // The old rows say something else from now on.
     db.execute_batch(
         "DELETE FROM background_commands; DELETE FROM standalone_browsers;
-         DELETE FROM workflow_agents; DELETE FROM workflow_events;
-         DELETE FROM workflow_rpc_receipts; DELETE FROM workflows;
          DELETE FROM managed_review_sources; DELETE FROM managed_review_inputs;
          DELETE FROM managed_call_notices; DELETE FROM managed_agent_calls;
          DELETE FROM peer_watches;",
@@ -416,17 +323,8 @@ async fn every_question_has_the_same_answer_after_the_move() {
     images.sort_unstable();
     let expected = [3, 4, 5].map(|n| format!("/api/artifacts/{n}.png"));
     assert_eq!(images, expected);
-    let home = store.stay::<WorkflowTables>().await.unwrap();
-    for (account, holds) in [("acc", true), ("none", false)] {
-        let read = move |db: &_| workflows::holds_account(db, account);
-        let home = home.home().unwrap();
-        assert_eq!(home.read::<WorkflowTables, _>(read).await.unwrap(), holds);
-    }
-    drop(home);
     // No actor is there to make a change. It does not look like one with nothing to do.
     let refused = store.mark_background_command_stopping("bg-7", 50).await;
-    assert!(format!("{:#}", refused.unwrap_err()).contains("the Home is not open"));
-    let refused = store.mark_workflow_cancelling("w0", false, 50).await;
     assert!(format!("{:#}", refused.unwrap_err()).contains("the Home is not open"));
     let refused = store.settle_standalone_browser_reset("owner", "brw-1", "r", None);
     assert!(format!("{:#}", refused.await.unwrap_err()).contains("the Home is not open"));
@@ -465,9 +363,6 @@ const NOTICES: &str = "
     INSERT INTO subagent_notices(completion_id,subagent_id,parent_session_id,turn_seq,
         clear_generation,state,reason,notice_text,created_at_ms,updated_at_ms)
     VALUES ('subagent-notice:s:1','s','a',1,0,'unknown','echo_unreadable','',3,4);
-    INSERT INTO workflow_notices(completion_id,workflow_id,parent_session_id,
-        clear_generation,state,reason,notice_text,created_at_ms,updated_at_ms)
-    VALUES ('workflow-notice:w','w','a',0,'unknown','dispatch_unconfirmed','',3,4);
     INSERT INTO peer_notices(completion_id,parent_session_id,notice_kind,membership_available,
         member_keys_json,startup_failure_json,clear_generation,state,echo_seq,reason,
         notice_text,delivery_cmid,created_at_ms,updated_at_ms)
@@ -480,7 +375,7 @@ const NOTICES: &str = "
         clear_generation,state,notice_text,created_at_ms,updated_at_ms)
     VALUES ('approval-notice:apr-1:declined','apr-1','a','declined',0,'enqueued','no',1,1);";
 
-const IDS: [&str; 13] = [
+const IDS: [&str; 12] = [
     "call-notice:1",
     "call-notice:2",
     "call-notice:3",
@@ -488,7 +383,6 @@ const IDS: [&str; 13] = [
     "bg-command-notice:c",
     "bg-command-notice:d",
     "subagent-notice:s:1",
-    "workflow-notice:w",
     "session-notice:p",
     "session-notice:p2",
     "session-notice:wave:1",
@@ -557,7 +451,6 @@ async fn answers_about_notices(store: &Store) -> Vec<(String, Value)> {
                 all,
                 store.call_notice_by_parent_completion_id(session, id),
                 store.background_command_notice(session, id),
-                store.workflow_notice(session, id),
                 store.peer_notice(session, id),
                 store.approval_notice(session, id),
             );
@@ -653,9 +546,9 @@ async fn only_open_work_in_the_ledger_holds_a_session() {
          INSERT INTO peer_watches(sender,target,prompt,kind,started_at_ms,generation,
              sender_created_at_ms,target_created_at_ms)
              VALUES ('runs','watched','p','submit',1,'last',1,1);
-         INSERT INTO workflow_notices(completion_id,workflow_id,parent_session_id,
-             clear_generation,state,notice_text,created_at_ms,updated_at_ms)
-         VALUES ('workflow-notice:w','w','told',0,'enqueued','done',3,4);",
+         INSERT INTO peer_notices(completion_id,parent_session_id,notice_kind,state,
+             notice_text,created_at_ms,updated_at_ms)
+         VALUES ('session-notice:told','told','single','enqueued','done',3,4);",
     )
     .unwrap();
     let _ledger = move_there(&store, dir.path()).await;

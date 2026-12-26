@@ -1,5 +1,4 @@
-//! Durable persistence for Controller-owned Tier B Antigravity subagents
-//! (`subagent_definitions`, `subagent_sessions`, `subagent_turns`, `subagent_notices`).
+//! Swarm workers use the legacy child session, turn and notice tables.
 
 mod cancel;
 mod queries;
@@ -14,19 +13,16 @@ use anyhow::Result;
 use super::{StorageBackend, Store, ledger_place::main};
 pub use types::{
     AdmitSubagentStart, AdmitSubagentStartOutcome, AdmitSubagentTurn, AdmitSubagentTurnOutcome,
-    DESCRIPTION_MAX_BYTES, ERROR_MAX_BYTES, MAX_ACTIVE_TIER_B_PER_MACHINE,
-    MAX_ACTIVE_TIER_B_PER_PARENT, MAX_DEFINED_TYPES_PER_PARENT, MAX_TOTAL_TIER_B_PER_MACHINE,
-    MAX_TOTAL_TIER_B_PER_PARENT, NOTICE_TEXT_MAX_BYTES, PROMPT_PREVIEW_MAX_BYTES, REPORT_MAX_BYTES,
-    ROLE_MAX_BYTES, SYSTEM_PROMPT_MAX_BYTES, SettleSubagentTurn, SubagentCleanupState,
-    SubagentDefinitionRecord, SubagentNoticeRecord, SubagentSessionRecord, SubagentState,
-    SubagentTurnRecord, SubagentTurnState, SubagentWorkspaceMode, UpsertSubagentDefinition,
-    UpsertSubagentDefinitionOutcome, completion_id_for_subagent_turn,
+    ERROR_MAX_BYTES, MAX_ACTIVE_TIER_B_PER_MACHINE, MAX_ACTIVE_TIER_B_PER_PARENT,
+    MAX_TOTAL_TIER_B_PER_MACHINE, MAX_TOTAL_TIER_B_PER_PARENT, NOTICE_TEXT_MAX_BYTES,
+    PROMPT_PREVIEW_MAX_BYTES, REPORT_MAX_BYTES, ROLE_MAX_BYTES, SettleSubagentTurn,
+    SubagentCleanupState, SubagentNoticeRecord, SubagentSessionRecord, SubagentState,
+    SubagentTurnRecord, SubagentTurnState, SubagentWorkspaceMode, completion_id_for_subagent_turn,
 };
 
 /// Fast DB-only Clear under `order_session_clear` (PostgreSQL):
 /// - Withdraws enqueued `subagent_notices` (`consumed`, `session_cleared`) and
 ///   marks `accepted` notices `unknown` (`transcript_cleared`).
-/// - Deletes `subagent_definitions` owned by `parent_session_id`.
 /// - Transitions all non-killed `subagent_sessions` for `parent_session_id` to
 ///   `stopping` so the async reconciler stops keepers & soft-deletes children.
 pub(in crate::store) async fn clear_on_transcript_clear_pg(
@@ -56,10 +52,6 @@ pub(in crate::store) async fn clear_on_transcript_clear_pg(
     .bind(now_ms)
     .execute(&mut **tx)
     .await?;
-    sql::query("DELETE FROM subagent_definitions WHERE parent_session_id = $1")
-        .bind(session_id)
-        .execute(&mut **tx)
-        .await?;
     sql::query(
         "UPDATE subagent_sessions \
          SET state = 'stopping', updated_at_ms = GREATEST(updated_at_ms + 1, $2) \
@@ -101,10 +93,6 @@ pub(in crate::store) async fn clear_on_transcript_clear_sqlite(
     .bind(now_ms)
     .execute(&mut **tx)
     .await?;
-    sql::query("DELETE FROM subagent_definitions WHERE parent_session_id = ?1")
-        .bind(session_id)
-        .execute(&mut **tx)
-        .await?;
     sql::query(
         "UPDATE subagent_sessions \
          SET state = 'stopping', updated_at_ms = MAX(updated_at_ms + 1, ?2) \
@@ -141,28 +129,6 @@ impl Store {
                 .await
             }
         )?)
-    }
-
-    pub async fn upsert_subagent_definition(
-        &self,
-        req: UpsertSubagentDefinition,
-    ) -> Result<UpsertSubagentDefinitionOutcome> {
-        dispatch!(self, upsert_subagent_definition(req))
-    }
-
-    pub async fn get_subagent_definition(
-        &self,
-        parent_session_id: &str,
-        name: &str,
-    ) -> Result<Option<SubagentDefinitionRecord>> {
-        dispatch!(self, get_subagent_definition(parent_session_id, name))
-    }
-
-    pub async fn list_subagent_definitions(
-        &self,
-        parent_session_id: &str,
-    ) -> Result<Vec<SubagentDefinitionRecord>> {
-        dispatch!(self, list_subagent_definitions(parent_session_id))
     }
 
     pub async fn admit_subagent_start(
@@ -312,26 +278,6 @@ impl Store {
         completion_id: &str,
     ) -> Result<Option<SubagentNoticeRecord>> {
         dispatch!(self, subagent_notice(parent_session_id, completion_id))
-    }
-
-    pub async fn withdraw_subagent_notices_up_to(
-        &self,
-        parent_session_id: &str,
-        subagent_id: &str,
-        max_turn_seq: i64,
-        reason: &str,
-        now_ms: i64,
-    ) -> Result<u64> {
-        dispatch!(
-            self,
-            withdraw_subagent_notices_up_to(
-                parent_session_id,
-                subagent_id,
-                max_turn_seq,
-                reason,
-                now_ms
-            )
-        )
     }
 
     pub async fn unsettled_subagent_notices_page(

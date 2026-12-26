@@ -1,4 +1,4 @@
-//! Conformance tests for `subagent_definitions`, `subagent_sessions`,
+//! Conformance tests for `subagent_sessions`,
 //! `subagent_turns`, and `subagent_notices` across SQLite and PostgreSQL.
 
 use std::collections::HashMap;
@@ -64,66 +64,10 @@ fn start_req(
     }
 }
 
-async fn run_definitions_and_clear_tests(store: &Store, suffix: &str) {
+async fn run_clear_tests(store: &Store, suffix: &str) {
     let parent = format!("parent-def-{suffix}");
     insert_session(store, &parent).await;
 
-    for idx in 0..MAX_DEFINED_TYPES_PER_PARENT {
-        let outcome = store
-            .upsert_subagent_definition(UpsertSubagentDefinition {
-                parent_session_id: parent.clone(),
-                name: format!("type_{idx}"),
-                description: format!("desc {idx}\0nul"),
-                system_prompt: format!("prompt {idx}"),
-                enable_write_tools: idx % 2 == 0,
-                enable_mcp_tools: false,
-                now_ms: 1_000 + idx,
-            })
-            .await
-            .unwrap();
-        let UpsertSubagentDefinitionOutcome::Saved(rec) = outcome else {
-            panic!("expected Saved for idx {idx}");
-        };
-        assert_eq!(rec.description, format!("desc {idx}nul"));
-    }
-    // Updating existing name succeeds even at cap.
-    let updated = store
-        .upsert_subagent_definition(UpsertSubagentDefinition {
-            parent_session_id: parent.clone(),
-            name: "type_0".to_owned(),
-            description: "updated".to_owned(),
-            system_prompt: "updated prompt".to_owned(),
-            enable_write_tools: false,
-            enable_mcp_tools: true,
-            now_ms: 2_000,
-        })
-        .await
-        .unwrap();
-    assert!(matches!(updated, UpsertSubagentDefinitionOutcome::Saved(_)));
-    // 33rd distinct name hits cap.
-    let overflow = store
-        .upsert_subagent_definition(UpsertSubagentDefinition {
-            parent_session_id: parent.clone(),
-            name: "type_overflow".to_owned(),
-            description: "overflow".to_owned(),
-            system_prompt: "overflow".to_owned(),
-            enable_write_tools: false,
-            enable_mcp_tools: false,
-            now_ms: 2_001,
-        })
-        .await
-        .unwrap();
-    assert_eq!(overflow, UpsertSubagentDefinitionOutcome::CapacityExceeded);
-    assert_eq!(
-        store
-            .list_subagent_definitions(&parent)
-            .await
-            .unwrap()
-            .len(),
-        usize::try_from(MAX_DEFINED_TYPES_PER_PARENT).unwrap()
-    );
-
-    // Clear removes definitions and transitions non-killed subagents to stopping.
     let child = format!("child-def-{suffix}");
     let sub_id = format!("sub-def-{suffix}");
     insert_session(store, &child).await;
@@ -135,13 +79,6 @@ async fn run_definitions_and_clear_tests(store: &Store, suffix: &str) {
         .clear_conversation(&parent, 1_020_000, None, None, None)
         .await
         .unwrap();
-    assert!(
-        store
-            .list_subagent_definitions(&parent)
-            .await
-            .unwrap()
-            .is_empty()
-    );
     let after_clear = store
         .subagent_session(&parent, &sub_id)
         .await
@@ -351,13 +288,6 @@ async fn run_lifecycle_and_notice_tests(store: &Store, suffix: &str) {
     let cid2 = completion_id_for_subagent_turn(&sub_id, 2);
     assert_eq!(
         store
-            .withdraw_subagent_notices_up_to(&parent, &sub_id, 1, "result_read", 1_000_750)
-            .await
-            .unwrap(),
-        0
-    );
-    assert_eq!(
-        store
             .subagent_notice(&parent, &cid2)
             .await
             .unwrap()
@@ -365,20 +295,6 @@ async fn run_lifecycle_and_notice_tests(store: &Store, suffix: &str) {
             .state,
         NoticeDeliveryState::Enqueued
     );
-    assert_eq!(
-        store
-            .withdraw_subagent_notices_up_to(&parent, &sub_id, 2, "result_read", 1_000_760)
-            .await
-            .unwrap(),
-        1
-    );
-    let withdrawn = store
-        .subagent_notice(&parent, &cid2)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(withdrawn.state, NoticeDeliveryState::Consumed);
-    assert_eq!(withdrawn.reason.as_deref(), Some("result_read"));
 }
 
 async fn run_hard_delete_and_caps_tests(store: &Store, suffix: &str) {
@@ -623,7 +539,7 @@ async fn run_swarm_worker_tests(store: &Store, suffix: &str) {
 async fn run_conformance(url: &str) {
     let store = open_store(url).await;
     let suffix = uuid::Uuid::new_v4().simple().to_string();
-    run_definitions_and_clear_tests(&store, &suffix).await;
+    run_clear_tests(&store, &suffix).await;
     run_lifecycle_and_notice_tests(&store, &suffix).await;
     run_hard_delete_and_caps_tests(&store, &suffix).await;
     run_failed_cleanup_tests(&store, &suffix).await;

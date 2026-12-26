@@ -241,12 +241,11 @@ fn may_say(from: &str, session: &str, command: &ToSession) -> bool {
     match work.kind {
         WorkKind::Call => is(call_actor::PREFIX),
         WorkKind::Command => is(task_actor::PREFIX),
-        WorkKind::Workflow => false,
         // The notices of the session that watches keep the watch, and its target has
         // the same lease. `may_end` compares the two.
         WorkKind::Watch => notices.is_some(),
         // The Controller asks for these itself.
-        WorkKind::Subagent | WorkKind::Swarm | WorkKind::Automation => false,
+        WorkKind::Workflow | WorkKind::Subagent | WorkKind::Swarm | WorkKind::Automation => false,
     }
 }
 

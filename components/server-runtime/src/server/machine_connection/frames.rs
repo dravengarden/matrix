@@ -364,7 +364,7 @@ impl MachineLink<'_> {
         } = event
         {
             self.state.machine_control.send_workflow_rpc_reply(
-                self.connection.machine_id(),
+                self.connection,
                 workflow_id,
                 run_incarnation,
                 rpc_id,

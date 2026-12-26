@@ -421,13 +421,9 @@ fn by_producer(session: &str, input: ActorInput<Command>) -> Result<ActorInput<C
             ActorInput::Command(command)
         }
         ActorInput::Delivered(Delivered::Message { from, payload })
-            if [
-                task_actor::PREFIX,
-                call_actor::PREFIX,
-                approvals::PREFIX,
-            ]
-            .iter()
-            .any(|prefix| from.starts_with(prefix)) =>
+            if [task_actor::PREFIX, call_actor::PREFIX, approvals::PREFIX]
+                .iter()
+                .any(|prefix| from.starts_with(prefix)) =>
         {
             let command = Command::deserialize(payload)?;
             ensure!(

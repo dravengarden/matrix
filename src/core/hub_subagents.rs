@@ -91,7 +91,6 @@ impl Hub {
         });
     }
 
-
     #[must_use]
     pub fn is_swarm_worker(&self, session_id: &str) -> bool {
         self.inner
@@ -165,8 +164,8 @@ impl Hub {
         }
     }
 
-    /// Restore persisted `session_workflow_agent_identity:` and
-    /// `session_workflow_agent_policy:` onto live sessions at Controller boot.
+    /// Preserve the identity fence. With no workflow runner to attest the old
+    /// policy, the child stays closing just as it did without a durable row.
     pub fn restore_workflow_agent_identities(&self) {
         let sessions = self.session_list();
         for meta in &sessions {

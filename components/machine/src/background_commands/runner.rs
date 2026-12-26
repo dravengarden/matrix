@@ -787,14 +787,6 @@ impl Drop for ScratchDirGuard {
     }
 }
 
-/// Format a boot-scoped monotonic lease deadline (`<boot_id>:<mono_deadline_ms>\n`).
-#[must_use]
-pub(crate) fn format_monotonic_lease_deadline(lease_ttl_ms: u64) -> String {
-    let boot = current_boot_id();
-    let deadline = monotonic_now_ms().saturating_add(lease_ttl_ms);
-    format!("{boot}:{deadline}\n")
-}
-
 /// Fail-closed check: returns `true` ONLY when `lease_path` is readable, valid,
 /// matches the current kernel boot ID, and has not expired on `CLOCK_MONOTONIC`.
 #[cfg(target_os = "linux")]
@@ -814,42 +806,30 @@ pub(crate) fn lease_is_valid(lease_path: &Path) -> bool {
     monotonic_now_ms() < deadline_mono_ms
 }
 
+#[cfg(target_os = "linux")]
 fn current_boot_id() -> String {
-    #[cfg(target_os = "linux")]
-    {
-        fs::read_to_string("/proc/sys/kernel/random/boot_id")
-            .ok()
-            .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "unknown-boot".to_owned())
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        "non-linux".to_owned()
-    }
+    fs::read_to_string("/proc/sys/kernel/random/boot_id")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "unknown-boot".to_owned())
 }
 
 #[allow(unsafe_code)]
+#[cfg(target_os = "linux")]
 fn monotonic_now_ms() -> u64 {
-    #[cfg(target_os = "linux")]
-    {
-        let mut ts = libc::timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        };
-        // SAFETY: `ts` is a valid out-pointer to `libc::timespec`.
-        let rc = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
-        if rc != 0 || ts.tv_sec < 0 || ts.tv_nsec < 0 {
-            return u64::MAX;
-        }
-        (ts.tv_sec as u64)
-            .saturating_mul(1_000)
-            .saturating_add((ts.tv_nsec as u64) / 1_000_000)
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `ts` is a valid out-pointer to `libc::timespec`.
+    let rc = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
+    if rc != 0 || ts.tv_sec < 0 || ts.tv_nsec < 0 {
+        return u64::MAX;
     }
-    #[cfg(not(target_os = "linux"))]
-    {
-        0
-    }
+    (ts.tv_sec as u64)
+        .saturating_mul(1_000)
+        .saturating_add((ts.tv_nsec as u64) / 1_000_000)
 }
 
 #[cfg(target_os = "linux")]
