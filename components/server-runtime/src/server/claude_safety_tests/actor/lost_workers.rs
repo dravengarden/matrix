@@ -446,7 +446,7 @@ async fn a_late_echo_under_the_id_of_the_attempt_takes_back_the_draft() {
 async fn a_notice_that_was_lost_with_its_connection_is_a_draft_of_the_actor() {
     use super::super::login::MACHINE;
     use super::notices::tell;
-    use crate::remote_runtime::notice_recovery::recover_notices_of_connection;
+    use crate::remote_runtime::notice_recovery::{Look, recover_notices_of_connection};
 
     const NOTICE: &str = "call-notice:lost";
     for restart in [false, true] {
@@ -482,8 +482,9 @@ async fn a_notice_that_was_lost_with_its_connection_is_a_draft_of_the_actor() {
         let runtime = actors.hub.state().runtime_router.runtime(MACHINE).unwrap();
         let mut evidence = Evidence::default();
         until_drafted(&actors, &mut evidence, async || {
-            let unseen = |_: String, _: String| async { Ok(false) };
-            recover_notices_of_connection(&hub, &store, &runtime, MACHINE, unseen).await;
+            let unseen = |_: String, _: String| async { Ok(Some(false)) };
+            let look = &mut Look::default();
+            recover_notices_of_connection(&hub, &store, &runtime, MACHINE, look, unseen).await;
         })
         .await;
         let draft = (Kind::Recovery, Some(format!("text of {NOTICE}")));

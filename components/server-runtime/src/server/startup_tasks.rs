@@ -342,23 +342,19 @@ async fn look_at_connections(
     if !notices_ready(store.as_ref(), &mut shutdown).await {
         return;
     }
-    let settled =
-        |machine: &str| runtime_machine_settled(&machine_control, &router, machine, false);
-    let owner = |session: &crate::core::SessionMeta| {
-        if router.connected(&session.machine_id) {
-            lost_handoffs::owner(&router, &settled, session)
-        } else {
-            crate::core::HandoffOwner::Unknown
-        }
-    };
     let look = async {
         let mut machines = reconnects::Reconnects::default();
         loop {
             for (machine, runtime) in machines.due(&router) {
-                let store = store.as_ref();
+                // A worker can come back later than its Machine.
+                if !runtime_machine_settled(&machine_control, &router, &machine, false) {
+                    continue;
+                }
+                let (store, look) = (store.as_ref(), machines.look(&machine));
                 let again =
-                    super::delivery_checks::after_reconnect(&hub, store, &runtime, &machine, owner);
-                machines.looked(&machine, again.await);
+                    super::delivery_checks::after_reconnect(&hub, store, &runtime, &machine, look);
+                let again = again.await;
+                machines.looked(&machine, again);
             }
             tokio::select! {
                 () = tokio::time::sleep(MACHINE_RECONNECT_SWEEP_INTERVAL) => {}

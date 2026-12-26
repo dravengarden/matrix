@@ -7,7 +7,8 @@ use super::{Hub, SessionMeta};
 use crate::agent_model::is_runtime_ledger_notice_cmid;
 use crate::runtime_wire::{WorkerSnapshot, WorkerState};
 use crate::store::{
-    InFlightPromptMutation, parse_persisted_in_flight_state, persisted_in_flight_key,
+    InFlightPromptMutation, PersistedInFlightRow, parse_persisted_in_flight_state,
+    persisted_in_flight_key,
 };
 
 /// What is known about the worker of a session.
@@ -68,8 +69,15 @@ pub(super) struct Left {
     /// The same for a notice.
     notices: tokio::sync::Notify,
     /// Those of notices whose wait is in the log, and since when.
-    told: parking_lot::Mutex<std::collections::HashMap<(String, String), std::time::Instant>>,
+    told: parking_lot::Mutex<std::collections::HashMap<(String, String), Told>>,
+    /// The sessions that have in-flight records, so that nobody walks through all sessions
+    /// to find them. One that has none any more goes when somebody looks. Changed only
+    /// while the settings are locked.
+    open: parking_lot::Mutex<std::collections::BTreeSet<String>>,
 }
+
+/// Since when a notice waits, and the reasons that the log has.
+type Told = (std::time::Instant, Vec<&'static str>);
 
 #[derive(serde::Deserialize)]
 struct Handoff {
@@ -174,17 +182,73 @@ impl Hub {
         self.inner.left_handoffs.notices.notified().await;
     }
 
-    /// How long the notice of this command has been known to wait. None: not before now.
+    /// This session has an in-flight record now. The settings are still locked.
+    pub(super) fn note_open_handoff(&self, session_id: &str) {
+        let mut open = self.inner.left_handoffs.open.lock();
+        if !open.contains(session_id) {
+            open.insert(session_id.to_owned());
+        }
+    }
+
+    /// Load settings, with the in-flight records among them.
+    pub(super) fn extend_settings(
+        &self,
+        settings: &mut std::collections::HashMap<String, serde_json::Value>,
+        entries: Vec<(String, serde_json::Value)>,
+    ) {
+        for (key, value) in &entries {
+            let session = key.strip_prefix(super::settings_keys::SESSION_IN_FLIGHT_PROMPTS_PREFIX);
+            if let Some(session) = session.filter(|_| !value.is_null()) {
+                self.note_open_handoff(session);
+            }
+        }
+        settings.extend(entries);
+    }
+
+    /// The first session with in-flight records behind `after`, by ID.
+    pub(crate) fn next_open_handoff(&self, after: Option<&str>) -> Option<String> {
+        use std::ops::Bound::{Excluded, Unbounded};
+        let open = self.inner.left_handoffs.open.lock();
+        let from = after.map_or(Unbounded, Excluded);
+        open.range::<str, _>((from, Unbounded)).next().cloned()
+    }
+
+    /// The in-flight records of a session, if it is one of this Machine.
+    pub(crate) fn handoffs_on(&self, session_id: &str, machine: &str) -> Vec<PersistedInFlightRow> {
+        let there = self.inspect_session(session_id, |s| s.meta.machine_id == machine);
+        let key = persisted_in_flight_key(session_id);
+        let rows = {
+            let settings = self.inner.settings.lock();
+            let rows = parse_persisted_in_flight_state(settings.get(&key)).prompts;
+            if rows.is_empty() {
+                self.inner.left_handoffs.open.lock().remove(session_id);
+            }
+            rows
+        };
+        if there == Some(true) {
+            rows
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// How long the notice of this command has been known to wait, None if not before now,
+    /// and whether the log has this reason already.
     pub(crate) fn has_waited(
         &self,
         session_id: &str,
         command_id: &str,
-    ) -> Option<std::time::Duration> {
+        why: &'static str,
+    ) -> (Option<std::time::Duration>, bool) {
         let key = (session_id.to_owned(), command_id.to_owned());
         let mut told = self.inner.left_handoffs.told.lock();
-        let since = told.get(&key).map(std::time::Instant::elapsed);
-        told.entry(key).or_insert_with(std::time::Instant::now);
-        since
+        let waited = told.get(&key).map(|(since, _)| since.elapsed());
+        let (_, reasons) = (told.entry(key)).or_insert_with(|| (std::time::Instant::now(), vec![]));
+        let known = reasons.contains(&why);
+        if !known {
+            reasons.push(why);
+        }
+        (waited, known)
     }
 
     /// The notice of this command no longer waits.

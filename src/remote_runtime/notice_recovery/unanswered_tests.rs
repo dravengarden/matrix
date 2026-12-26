@@ -1,16 +1,15 @@
 //! The stop of Matrix while a Machine still owes the answer for a notice.
 use super::tests::seed_deferred_notice_fixture;
-use super::{Left, recover_notices_of_connection, recover_unanswered_notices};
-use crate::core::{
-    HandoffOwner, Hub, PersistenceHealth, SessionMeta, StoreSink, StoreWrite, WorkOwner,
-};
+use super::unanswered::{LOOKS, TRIES};
+use super::{Left, Look, recover_notices_of_connection};
+use crate::core::{Hub, PersistenceHealth, StoreSink, StoreWrite, WorkOwner};
 use crate::remote_runtime::{RemoteRuntime, prompt_tracking, tests::snapshot};
 use crate::store::{
     DispatchClaim, NewPeerNotice, NoticeDeliveryState, PeerNoticeKind, Store,
     persisted_in_flight_key,
 };
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const S: &str = "sess-parent";
 const NOTICE: &str = "call-notice:call-1";
@@ -93,20 +92,26 @@ async fn first(directory: &std::path::Path) -> (Start, Store) {
     (start(hub, writes, &store, "cmd-1"), store)
 }
 
-fn gone(_: &SessionMeta) -> HandoffOwner {
-    HandoffOwner::Gone
-}
-
 impl Start {
-    async fn recover(
+    /// The first round of a new connection whose Machine has no worker. Whether nothing is
+    /// left.
+    async fn recover(&self, store: &Store, shown: Result<bool, &'static str>) -> bool {
+        let runtime = connection(&self.hub, Vec::new());
+        self.ask(store, &runtime, &mut Look::default(), shown).await == Left::Nothing
+    }
+
+    async fn ask(
         &self,
         store: &Store,
-        owner: impl Fn(&SessionMeta) -> HandoffOwner,
+        runtime: &RemoteRuntime,
+        look: &mut Look,
         shown: Result<bool, &'static str>,
-    ) -> bool {
-        let echoed =
-            |_: String, _: String| async move { shown.map_err(|error| anyhow::anyhow!(error)) };
-        recover_unanswered_notices(&self.hub, store, owner, echoed).await
+    ) -> Left {
+        let machine = self.hub.session_info(S).unwrap().meta.machine_id;
+        let shown = |_: String, _: String| async move {
+            shown.map(Some).map_err(|error| anyhow::anyhow!(error))
+        };
+        recover_notices_of_connection(&self.hub, store, runtime, &machine, look, shown).await
     }
 
     /// The texts of the drafts. Nothing is queued, and no draft has a time.
@@ -118,7 +123,8 @@ impl Start {
     }
 
     fn record(&self) -> bool {
-        !super::unanswered::records(&self.hub, S).is_empty()
+        let machine = self.hub.session_info(S).unwrap().meta.machine_id;
+        !self.hub.handoffs_on(S, &machine).is_empty()
     }
 }
 
@@ -132,7 +138,7 @@ async fn state(store: &Store) -> (NoticeDeliveryState, Option<String>) {
 async fn delivery_a1_x1_a_notice_without_an_answer_becomes_one_draft_after_a_restart() {
     let directory = tempfile::tempdir().unwrap();
     let (start_one, store) = first(directory.path()).await;
-    assert!(start_one.recover(&store, gone, Ok(false)).await);
+    assert!(start_one.recover(&store, Ok(false)).await);
     assert_eq!(start_one.drafts(), ["the whole notice"]);
     let parked = (
         NoticeDeliveryState::Unknown,
@@ -140,7 +146,7 @@ async fn delivery_a1_x1_a_notice_without_an_answer_becomes_one_draft_after_a_res
     );
     assert_eq!(state(&store).await, parked);
     assert!(!start_one.record());
-    assert!(start_one.recover(&store, gone, Ok(false)).await);
+    assert!(start_one.recover(&store, Ok(false)).await);
     assert_eq!(start_one.drafts().len(), 1);
 
     // The process stopped before the record went: the row says what became of it.
@@ -157,7 +163,7 @@ async fn delivery_a1_x1_a_notice_without_an_answer_becomes_one_draft_after_a_res
         false,
     );
     let again = start(hub, writes, &store, "cmd-1");
-    assert!(again.recover(&store, gone, Ok(false)).await);
+    assert!(again.recover(&store, Ok(false)).await);
     assert!(again.drafts().is_empty());
     assert!(!again.record());
 }
@@ -167,27 +173,34 @@ async fn delivery_a1_x1_nothing_is_decided_while_somebody_may_still_answer() {
     let directory = tempfile::tempdir().unwrap();
     let (start, store) = first(directory.path()).await;
     let before = state(&store).await;
-    let unknown = |_: &SessionMeta| HandoffOwner::Unknown;
-    assert!(!start.recover(&store, unknown, Ok(false)).await);
-    let busy = |_: &SessionMeta| {
-        let mut worker = snapshot(S);
-        worker.state = crate::runtime_wire::WorkerState::Busy;
-        worker.current_turn_id = Some("turn-1".into());
-        HandoffOwner::Reported(Box::new(worker))
+    // The Machine is away, or has not told yet which workers it has.
+    let runtime = connection(&start.hub, Vec::new());
+    runtime.shared.connected.store(false, Ordering::Release);
+    assert!(waits(start.round(&store, &runtime).await));
+    let runtime = connection(&start.hub, Vec::new());
+    (runtime.shared.inventory_seen).store(false, Ordering::Release);
+    assert!(waits(start.round(&store, &runtime).await));
+    let mut worker = snapshot(S);
+    worker.state = crate::runtime_wire::WorkerState::Busy;
+    worker.current_turn_id = Some("turn-1".into());
+    let runtime = connection(&start.hub, vec![worker]);
+    assert!(waits(start.round(&store, &runtime).await));
+    // The transcript cannot be read, or does not say it clearly.
+    assert!(!start.recover(&store, Err("closed")).await);
+    let runtime = connection(&start.hub, Vec::new());
+    let machine = start.hub.session_info(S).unwrap().meta.machine_id;
+    let (hub, look) = (&start.hub, &mut Look::default());
+    let unclear = |_: String, _: String| async { Ok(None) };
+    let left = recover_notices_of_connection(hub, &store, &runtime, &machine, look, unclear);
+    assert!(waits(left.await));
+    // The connection ends while the transcript is read.
+    let ends = |_: String, _: String| {
+        runtime.shared.connected.store(false, Ordering::Release);
+        async { Ok(Some(false)) }
     };
-    assert!(!start.recover(&store, busy, Ok(false)).await);
-    // The transcript cannot be read.
-    assert!(!start.recover(&store, gone, Err("closed")).await);
-    // A worker is reported while the transcript is read.
-    let asked = AtomicBool::new(false);
-    let late = |_: &SessionMeta| {
-        if asked.swap(true, Ordering::SeqCst) {
-            HandoffOwner::Unknown
-        } else {
-            HandoffOwner::Gone
-        }
-    };
-    assert!(!start.recover(&store, late, Ok(false)).await);
+    let look = &mut Look::default();
+    let left = recover_notices_of_connection(hub, &store, &runtime, &machine, look, ends);
+    assert!(waits(left.await));
     assert!(start.drafts().is_empty());
     assert!(start.record());
     assert_eq!(state(&store).await, before);
@@ -199,10 +212,10 @@ async fn delivery_a1_x1_a_refused_write_is_tried_on_the_next_round() {
     let (start, store) = first(directory.path()).await;
     let before = state(&store).await;
     start.refuse.store(1, Ordering::SeqCst);
-    assert!(!start.recover(&store, gone, Ok(false)).await);
+    assert!(!start.recover(&store, Ok(false)).await);
     assert!(start.drafts().is_empty() && start.record());
     assert_eq!(state(&store).await, before);
-    assert!(start.recover(&store, gone, Ok(false)).await);
+    assert!(start.recover(&store, Ok(false)).await);
     assert_eq!(start.drafts().len(), 1);
 }
 
@@ -215,7 +228,7 @@ async fn delivery_a1_x1_a_shown_notice_or_another_command_makes_no_draft() {
         let store = seed_deferred_notice_fixture(directory.path(), &hub).await;
         let start = start(hub, writes, &store, command);
         let before = state(&store).await;
-        assert!(start.recover(&store, gone, Ok(shown)).await, "{command}");
+        assert!(start.recover(&store, Ok(shown)).await, "{command}");
         assert!(start.drafts().is_empty(), "{command}");
         assert!(!start.record(), "{command}");
         assert_eq!(state(&store).await, before, "{command}");
@@ -237,7 +250,7 @@ async fn delivery_a1_x1_an_end_without_a_place_for_the_text_makes_one_draft() {
             .await
             .unwrap();
         for _ in 0..2 {
-            assert!(start.recover(&store, gone, Ok(false)).await, "{reason}");
+            assert!(start.recover(&store, Ok(false)).await, "{reason}");
             assert_eq!(start.drafts(), ["the whole notice"], "{reason}");
             // As if the process had stopped before the record went.
             start.hub.load_settings(vec![record("cmd-1")]);
@@ -341,7 +354,7 @@ async fn delivery_a1_x1_no_source_tells_a_notice_with_a_draft_again() {
     let handed = [("cmd-1", NOTICE), ("cmd-2", &command), ("cmd-3", &peer)];
     for (command, cmid) in handed {
         start.hub.load_settings(vec![record_of(command, cmid)]);
-        assert!(start.recover(&store, gone, Ok(false)).await, "{cmid}");
+        assert!(start.recover(&store, Ok(false)).await, "{cmid}");
     }
     assert_eq!(start.drafts(), ["the whole notice"; 3]);
     assert_eq!(open(&store).await, [0; 5]);
@@ -358,16 +371,15 @@ async fn delivery_a1_x1_a_session_that_goes_to_an_actor_gets_no_draft() {
     let directory = tempfile::tempdir().unwrap();
     let (start, store) = first(directory.path()).await;
     let before = state(&store).await;
-    let looks = AtomicUsize::new(0);
-    let moves = |_: &SessionMeta| {
-        // The second look is the one under the commit lock.
-        if looks.fetch_add(1, Ordering::SeqCst) == 1 {
-            start.hub.show_actor(S, None);
-        }
-        HandoffOwner::Gone
+    let runtime = connection(&start.hub, Vec::new());
+    let machine = start.hub.session_info(S).unwrap().meta.machine_id;
+    let (hub, look) = (&start.hub, &mut Look::default());
+    let moves = |_: String, _: String| {
+        hub.show_actor(S, None);
+        async { Ok(Some(false)) }
     };
-    assert!(!start.recover(&store, moves, Ok(false)).await);
-    assert_eq!(looks.load(Ordering::SeqCst), 2);
+    let left = recover_notices_of_connection(hub, &store, &runtime, &machine, look, moves);
+    assert!(waits(left.await));
     assert!(start.record());
     assert_eq!(state(&store).await, before);
 }
@@ -419,7 +431,7 @@ async fn delivery_a1_x1_a_notice_that_waits_in_the_queue_gets_no_draft() {
     start.hub.set_paused(S, true);
     (start.hub).submit_call_notice(S, "call-1", "the whole notice".into());
     for _ in 0..2 {
-        assert!(start.recover(&store, gone, Ok(false)).await);
+        assert!(start.recover(&store, Ok(false)).await);
         let (queue, drafts) = start.hub.queue_and_drafts(S, |_| true).unwrap();
         assert_eq!((queue.len(), drafts.len()), (1, 0));
         assert_eq!(queue[0].cmid.as_deref(), Some(NOTICE));
@@ -433,13 +445,13 @@ async fn delivery_a1_x1_the_same_text_of_another_notice_does_not_count() {
     let directory = tempfile::tempdir().unwrap();
     let (start, store) = first(directory.path()).await;
     let [_, peer] = command_and_peer(&store).await;
-    assert!(start.recover(&store, gone, Ok(false)).await);
+    assert!(start.recover(&store, Ok(false)).await);
     assert_eq!(start.drafts(), ["the whole notice"]);
     start.hub.set_paused(S, true);
     (start.hub).submit_call_notice(S, "call-2", "the whole notice".into());
     for _ in 0..2 {
         start.hub.load_settings(vec![record_of("cmd-3", &peer)]);
-        assert!(start.recover(&store, gone, Ok(false)).await);
+        assert!(start.recover(&store, Ok(false)).await);
         let (queue, drafts) = start.hub.queue_and_drafts(S, |_| true).unwrap();
         assert_eq!(queue.len(), 1);
         let ids: Vec<_> = drafts.iter().map(|draft| draft.id.as_str()).collect();
@@ -462,9 +474,7 @@ fn connection(hub: &Hub, workers: Vec<crate::runtime_wire::WorkerSnapshot>) -> A
 
 impl Start {
     async fn round(&self, store: &Store, runtime: &RemoteRuntime) -> Left {
-        let machine = self.hub.session_info(S).unwrap().meta.machine_id;
-        let shown = |_: String, _: String| async { Ok(false) };
-        recover_notices_of_connection(&self.hub, store, runtime, &machine, shown).await
+        (self.ask(store, runtime, &mut Look::default(), Ok(false))).await
     }
 }
 
@@ -506,8 +516,12 @@ async fn a_full_round_leaves_the_rest_for_the_next() {
         .hub
         .load_settings(vec![(persisted_in_flight_key(S), all)]);
     let runtime = connection(&start.hub, Vec::new());
+    let mut look = Look::default();
     for (left, drafts) in [(Left::More, 16), (Left::More, 32), (Left::Nothing, 40)] {
-        assert_eq!(start.round(&store, &runtime).await, left);
+        assert_eq!(
+            start.ask(&store, &runtime, &mut look, Ok(false)).await,
+            left
+        );
         assert_eq!(start.drafts().len(), drafts);
     }
     assert!(!start.record());
@@ -527,7 +541,8 @@ async fn what_a_worker_has_not_repeated_yet_may_be_the_answer() {
         assert!(start.drafts().is_empty() && start.record());
     }
     // It was said once, not in every round.
-    assert!(start.hub.has_waited(S, "cmd-1").is_some());
+    let why = "its worker repeats what it did";
+    assert!(start.hub.has_waited(S, "cmd-1", why).1);
     let key = (S.to_owned(), worker.worker_epoch);
     runtime.shared.highwaters.lock().advance(key, 9);
     assert_eq!(start.round(&store, &runtime).await, Left::Nothing);
@@ -546,7 +561,6 @@ async fn a_notice_waits_while_the_session_moves_to_its_actor() {
     assert_eq!(start.hub.work_owner(S), WorkOwner::Nobody);
     for _ in 0..2 {
         assert!(waits(start.round(&store, &runtime).await));
-        assert!(!start.recover(&store, gone, Ok(false)).await);
         assert_eq!(
             (state(&store).await, start.record()),
             (before.clone(), true)
@@ -556,7 +570,6 @@ async fn a_notice_waits_while_the_session_moves_to_its_actor() {
     start.hub.admit_left_out([S]);
     assert_eq!(start.hub.work_owner(S), WorkOwner::Actor);
     assert_eq!(start.round(&store, &runtime).await, Left::Nothing);
-    assert!(start.recover(&store, gone, Ok(false)).await);
     // What becomes of it is up to the actor.
     assert_eq!(
         (state(&store).await, start.record()),
@@ -575,10 +588,130 @@ async fn a_notice_that_an_actor_sent_gets_no_draft_in_a_session_of_the_hub() {
     let before = state(&store).await;
     assert!(!start.hub.is_actor_session(S));
     let runtime = connection(&start.hub, Vec::new());
-    assert!(start.recover(&store, gone, Ok(false)).await);
     assert!(waits(start.round(&store, &runtime).await));
     assert!(start.drafts().is_empty() && start.record());
     assert_eq!(state(&store).await, before);
     // The log has it.
-    assert!(start.hub.has_waited(S, "cmd-1").is_some());
+    assert!(start.hub.has_waited(S, "cmd-1", "").0.is_some());
+}
+
+/// Sixteen whose rows cannot be read fill the tries of a round, and the last one is not
+/// among them.
+#[tokio::test]
+async fn notices_that_keep_failing_leave_the_others_their_turn() {
+    let directory = tempfile::tempdir().unwrap();
+    let (start, store) = first(directory.path()).await;
+    let ids: Vec<_> = (0..=TRIES)
+        .map(|n| format!("call-notice:many-{n:02}"))
+        .collect();
+    let prompts: Vec<_> = (ids.iter().enumerate())
+        .map(|(n, id)| record_of(&format!("cmd-{n}"), id).1["prompts"][0].clone())
+        .collect();
+    let all = serde_json::json!({ "prompts": prompts });
+    (start.hub).load_settings(vec![(persisted_in_flight_key(S), all)]);
+    let runtime = connection(&start.hub, Vec::new());
+    let machine = start.hub.session_info(S).unwrap().meta.machine_id;
+    let asked = AtomicUsize::new(0);
+    let shown = |_: String, id: String| {
+        asked.fetch_add(1, Ordering::SeqCst);
+        let last = id == ids[TRIES];
+        async move {
+            if last {
+                Ok(Some(false))
+            } else {
+                Err(anyhow::anyhow!("closed"))
+            }
+        }
+    };
+    let (hub, mut look) = (&start.hub, Look::default());
+    let mut round = async || {
+        recover_notices_of_connection(hub, &store, &runtime, &machine, &mut look, shown).await
+    };
+    assert_eq!(round().await, Left::More);
+    assert!(start.drafts().is_empty());
+    assert!(waits(round().await));
+    assert_eq!(start.drafts(), ["the whole notice"]);
+    // Until one is due, nobody asks the Store again.
+    assert_eq!(asked.load(Ordering::SeqCst), TRIES + 1);
+    assert!(waits(round().await));
+    assert_eq!(asked.load(Ordering::SeqCst), TRIES + 1);
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_secs(61)).await;
+    tokio::time::resume();
+    round().await;
+    assert_eq!(asked.load(Ordering::SeqCst), 2 * TRIES + 1);
+    assert!(start.record());
+}
+
+/// Neither the sessions without a record nor the records of others make a round longer.
+#[tokio::test]
+async fn a_round_looks_at_a_fixed_number_of_records() {
+    for sessions in [100, 3_000] {
+        let directory = tempfile::tempdir().unwrap();
+        let (start, store) = first(directory.path()).await;
+        let hub = &start.hub;
+        // Half of them run a prompt of a person, which is no notice.
+        let mut settings = Vec::new();
+        for n in 0..sessions {
+            let id = format!("sess-{n:04}");
+            hub.create_local_session(
+                id.clone(),
+                "codex".into(),
+                "/tmp".into(),
+                "t".into(),
+                crate::model::SessionOrigin::Web,
+                false,
+            );
+            let one = record_of("cmd-other", "from-a-person").1;
+            let value = if n < 200 {
+                one
+            } else {
+                serde_json::Value::Null
+            };
+            settings.push((persisted_in_flight_key(&id), value));
+        }
+        hub.load_settings(settings);
+        let runtime = connection(hub, Vec::new());
+        let copies = hub.full_snapshot_read_counts();
+        let (mut look, mut looked) = (Look::default(), Vec::new());
+        loop {
+            let left = start.ask(&store, &runtime, &mut look, Ok(false)).await;
+            looked.push(look.looked);
+            if left == Left::Nothing {
+                break;
+            }
+            assert_eq!(left, Left::More);
+        }
+        assert!(looked.iter().all(|n| *n <= LOOKS), "{looked:?}");
+        // One for each session with a record, among them the notice.
+        assert_eq!(looked.iter().sum::<usize>(), sessions.min(200) + 1);
+        assert_eq!(hub.full_snapshot_read_counts(), copies);
+        assert_eq!(start.drafts().len(), 1);
+    }
+}
+
+/// The message of a person has the ID of the notice. It proves nothing in the memory of
+/// this process either, so the text is not dropped.
+#[tokio::test]
+async fn a_message_of_somebody_else_does_not_show_a_notice() {
+    use crate::prompt_origin::{PromptOrigin, origin_from_cmid};
+    for (its_own, drafts) in [(false, 1), (true, 0)] {
+        let directory = tempfile::tempdir().unwrap();
+        let (start, store) = first(directory.path()).await;
+        let [_, peer] = command_and_peer(&store).await;
+        start.hub.load_settings(vec![record_of("cmd-3", &peer)]);
+        let origin = if its_own {
+            origin_from_cmid(Some(&peer))
+        } else {
+            PromptOrigin::human_composer()
+        };
+        let update = serde_json::json!({ "sessionUpdate": "user_message_chunk",
+            "content": { "type": "text", "text": "something else" }, "promptOrigin": origin });
+        let event = crate::core::Event::Update { update };
+        start.hub.push_tagged(S, event, Some(peer.clone()));
+        assert_eq!(start.hub.shows_notice(S, &peer), Some(drafts == 0));
+        assert!(start.recover(&store, Ok(false)).await);
+        assert_eq!(start.drafts().len(), drafts, "its own: {its_own}");
+        assert!(!start.record());
+    }
 }

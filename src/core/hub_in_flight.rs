@@ -427,6 +427,7 @@ impl Hub {
                 settings.remove(&key);
             } else {
                 settings.insert(key, encoded);
+                self.note_open_handoff(session_id);
             }
         }
     }
@@ -530,6 +531,7 @@ impl Hub {
                     settings.remove(&key);
                 } else {
                     settings.insert(key, encoded);
+                    self.note_open_handoff(session_id);
                 }
             }
             changed
@@ -634,6 +636,7 @@ impl Hub {
                         settings.remove(&key);
                     } else {
                         settings.insert(key, encoded);
+                        self.note_open_handoff(&session_id);
                     }
                 }
                 applied

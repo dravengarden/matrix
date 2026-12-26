@@ -4,47 +4,44 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use futures::{FutureExt as _, future::BoxFuture};
-
-use super::startup_tasks::lost_handoffs::echoed;
 use crate::{
     core::{HandoffOwner, Hub, SessionMeta},
     remote_runtime::{
         RemoteRuntime,
-        notice_recovery::{Left, recover_notices_of_connection, recover_unanswered_notices},
+        notice_recovery::{Left, Look, recover_notices_of_connection},
     },
     store::Store,
 };
 
-/// The Machines told what they have and lost handoffs were judged once more. Outstanding
-/// notices come first, then what the main Store says about them. True when nothing is
-/// left; it is asked again otherwise. `owner`: who may still show what a session was sent.
+/// The Machines told what they have and lost handoffs were judged once more. False keeps
+/// the reconciliation of the start going, every second and without a limit. So only a
+/// domain answers it that needs just another round. What waits for a Machine or a worker
+/// belongs to [`after_reconnect`], as the notices without an answer do. `owner`: who may
+/// still show what a session was sent.
 pub(super) async fn after_replay(
-    hub: &Hub,
-    store: Option<&Store>,
-    owner: impl Fn(&SessionMeta) -> HandoffOwner,
+    _hub: &Hub,
+    _store: Option<&Store>,
+    _owner: impl Fn(&SessionMeta) -> HandoffOwner,
 ) -> bool {
-    let Some(store) = store else {
-        return true;
-    };
-    recover_unanswered_notices(hub, store, owner, shown_in(store)).await
+    true
 }
 
 /// This Machine has a new connection, maybe its first one. None when nothing is left for
 /// it, otherwise when to ask again. It can run beside [`after_replay`], and it ends
 /// early when the Controller stops. `runtime` is that of the connection, and can end
-/// while this runs. `owner` answers `Unknown` until the Machine told what it has; that
-/// does not say that its workers repeated their events.
+/// while this runs. It knows which workers did not repeat their events yet. `look`: where
+/// the last round stopped.
 pub(super) async fn after_reconnect(
     hub: &Hub,
     store: Option<&Store>,
     runtime: &Arc<RemoteRuntime>,
     machine: &str,
-    _owner: impl Fn(&SessionMeta) -> HandoffOwner,
+    look: &mut Look,
 ) -> Option<Duration> {
     let store = store?;
-    // The connection itself knows more than `owner`: what its workers did not repeat yet.
-    match recover_notices_of_connection(hub, store, runtime, machine, shown_in(store)).await {
+    let shown =
+        |session: String, cmid: String| async move { store.shows_notice(&session, &cmid).await };
+    match recover_notices_of_connection(hub, store, runtime, machine, look, shown).await {
         Left::Nothing => None,
         Left::More => Some(Duration::from_secs(1)),
         Left::Waits(wait) => Some(wait),
@@ -56,13 +53,4 @@ pub(super) async fn after_reconnect(
 /// asked, so what happens meanwhile has to be remembered.
 pub(super) async fn something_left(hub: &Hub) {
     hub.notice_left().await;
-}
-
-/// Whether the stored transcript of a session shows a message ID.
-fn shown_in(store: &Store) -> impl Fn(String, String) -> BoxFuture<'static, anyhow::Result<bool>> {
-    let store = store.clone();
-    move |session, cmid| {
-        let store = store.clone();
-        async move { echoed(Some(&store), &session, &cmid).await }.boxed()
-    }
 }

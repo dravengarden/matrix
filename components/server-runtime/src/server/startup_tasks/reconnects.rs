@@ -5,12 +5,19 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-use crate::remote_runtime::RemoteRuntime;
+use crate::remote_runtime::{RemoteRuntime, notice_recovery::Look};
 use crate::runtime_router::RuntimeRouter;
 
-/// By Machine: its connection, and when to look at it, unless that is done.
+/// By Machine: its connection.
 #[derive(Default)]
-pub(in crate::server) struct Reconnects(HashMap<String, (Weak<RemoteRuntime>, Option<Instant>)>);
+pub(in crate::server) struct Reconnects(HashMap<String, Connection>);
+
+struct Connection {
+    runtime: Weak<RemoteRuntime>,
+    /// When to look at it, unless that is done.
+    at: Option<Instant>,
+    look: Look,
+}
 
 impl Reconnects {
     /// The Machines to look at now. Each connection has a runtime of its own.
@@ -26,29 +33,40 @@ impl Reconnects {
         for (machine, runtime) in connected {
             let connection = Arc::downgrade(&runtime);
             let known = self.0.get(&machine);
-            if known.is_none_or(|(known, _)| !known.ptr_eq(&connection)) {
-                self.0.insert(machine.clone(), (connection, Some(now)));
+            if known.is_none_or(|known| !known.runtime.ptr_eq(&connection)) {
+                let new = Connection {
+                    runtime: connection,
+                    at: Some(now),
+                    look: Look::default(),
+                };
+                self.0.insert(machine.clone(), new);
             }
-            if self.0[&machine].1.is_some_and(|at| at <= now) {
+            if self.0[&machine].at.is_some_and(|at| at <= now) {
                 due.push((machine, runtime));
             }
         }
         due
     }
 
+    /// Where the looks at one of [`Self::due`] stand.
+    pub(in crate::server) fn look(&mut self, machine: &str) -> &mut Look {
+        &mut self.0.get_mut(machine).expect("it is due").look
+    }
+
     /// `again`: when to look once more, if something is left. A connection that came
     /// meanwhile is still new.
     pub(in crate::server) fn looked(&mut self, machine: &str, again: Option<Duration>) {
-        if let Some((_, at)) = self.0.get_mut(machine) {
-            *at = again.map(|wait| Instant::now() + wait);
+        if let Some(connection) = self.0.get_mut(machine) {
+            connection.at = again.map(|wait| Instant::now() + wait);
         }
     }
 
-    /// Look at each connection again, also at one that had nothing left.
+    /// Look at each connection again from the beginning, also at one that had nothing left.
     pub(in crate::server) fn look_again(&mut self) {
         let now = Instant::now();
-        for (_, at) in self.0.values_mut() {
-            *at = Some(now);
+        for connection in self.0.values_mut() {
+            connection.at = Some(now);
+            connection.look = Look::default();
         }
     }
 }

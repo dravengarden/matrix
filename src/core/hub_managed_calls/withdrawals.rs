@@ -5,11 +5,40 @@ use super::types::{DeferredPendingFlush, affected_row_ids, apply_withdrawal_to_l
 use super::*;
 use crate::core::hub_queue::LateCancel;
 
-/// Whether the transcript has the prompt `cmid`.
+/// Whether the transcript has the prompt `cmid`, or may have it.
 fn is_shown(s: &Session, cmid: &str) -> bool {
-    (s.dispatched_cmids.iter()).any(|seen| seen.cmid == cmid && seen.echoed)
-        || (s.log.iter())
-            .any(|entry| entry.cmid.as_deref() == Some(cmid) && is_user_message_chunk(entry))
+    shows(s, cmid) != Some(false)
+}
+
+/// The rule of `Store::shows_notice` for what this process has in memory: a message that
+/// names a notice but came from somebody else says nothing about it. None: not clear.
+fn shows(s: &Session, cmid: &str) -> Option<bool> {
+    let named =
+        |entry: &&Envelope| entry.cmid.as_deref() == Some(cmid) && is_user_message_chunk(entry);
+    let was_shown = (s.dispatched_cmids.iter()).any(|seen| seen.cmid == cmid && seen.echoed);
+    let kind = crate::agent_model::NoticeKind::from_cmid(cmid).filter(|kind| kind.rebindable());
+    let Some(kind) = kind else {
+        return Some(was_shown || s.log.iter().any(|entry| named(&entry)));
+    };
+    let mut others = false;
+    for entry in s.log.iter().filter(named) {
+        let Event::Update { update } = &entry.event else {
+            continue;
+        };
+        if crate::store::Store::is_echo_of_notice(kind, update) {
+            let origin = s.dispatched_origins.get(cmid).map(|sent| &sent.origin);
+            let ours =
+                origin.is_none_or(|origin| crate::store::Store::is_origin_of_notice(kind, origin));
+            return ours.then_some(true);
+        }
+        others = true;
+    }
+    // The message itself may be gone from memory. Then nobody knows whose it was.
+    if was_shown && !others {
+        None
+    } else {
+        Some(false)
+    }
 }
 
 /// Whether this notice no longer depends on `command`: it is queued, or claimed by another
@@ -654,6 +683,12 @@ impl Hub {
         true
     }
 
+    /// Whether the transcript of this process shows a notice. None: not clear.
+    pub(crate) fn shows_notice(&self, session_id: &str, cmid: &str) -> Option<bool> {
+        self.inspect_session(session_id, |s| shows(s, cmid))
+            .unwrap_or(Some(false))
+    }
+
     /// Keep the notice of `command` as a draft, in one write with the end of its delivery.
     /// Until that write is stored the claim stays, so the notice is not lost with this
     /// process, and nothing shows a draft that the Store does not have. True: a draft was
@@ -667,7 +702,7 @@ impl Hub {
     ) -> Option<bool> {
         // A return to the queue or a withdrawal that is being stored ends before this.
         let _guard = self.pending_commit_lock(session_id).await;
-        if !decided() {
+        if !decided() || self.shows_notice(session_id, &notice.3).is_none() {
             return None;
         }
         let (mut preview, stored) =
@@ -679,7 +714,7 @@ impl Hub {
         let made = !preview.added_drafts.is_empty();
         self.commit_park_recovery_notices(&mut preview);
         // The echo came while the draft was being stored.
-        if made && self.is_cmid_already_echoed(session_id, &notice.3) {
+        if made && self.shows_notice(session_id, &notice.3) == Some(true) {
             self.withdraw_echoed_draft(session_id, &notice.3);
         }
         Some(made)

@@ -470,7 +470,14 @@ impl Shown {
     /// After the transcript has it: until then a draft can still be made of it.
     pub(super) fn withdraw_draft(self, shared: &Shared, session_id: &str) {
         if let Some(cmid) = self.0 {
-            shared.hub.withdraw_echoed_draft(session_id, &cmid);
+            // A message of somebody else under the same ID does not show the notice.
+            let hub = &shared.hub;
+            if !crate::agent_model::is_runtime_ledger_notice_cmid(&cmid)
+                || hub.is_actor_session(session_id)
+                || hub.shows_notice(session_id, &cmid) == Some(true)
+            {
+                hub.withdraw_echoed_draft(session_id, &cmid);
+            }
         }
     }
 }
