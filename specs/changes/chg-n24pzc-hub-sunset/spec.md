@@ -2084,7 +2084,11 @@ the turn.
 
 The Hub's drain and the actor's drain both decide this from the state they hold
 when they take the head. Maintenance may have read the session before it was
-interrupted, so its own answer is not the last one.
+interrupted, so its own answer is not the last one. In the Hub a prompt counts
+as returned before its row is back, and the end of an earlier send does not clear
+the wait of a prompt that came back since
+(`a_retry_that_meets_a_returning_prompt_knows_that_it_came_back`,
+`the_late_end_of_a_send_keeps_the_wait_of_its_returned_prompt`).
 
 This rule is for a prompt that came back. A new wakeup, completion notice or
 other automatic prompt still starts an interrupted session, also one that a
