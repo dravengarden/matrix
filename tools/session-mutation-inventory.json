@@ -699,6 +699,7 @@
     "call:move_notifications": 1,
     "call:move_pins": 1,
     "call:move_receipts": 1,
+    "call:move_to_home": 1,
     "call:settle_catalog": 1,
     "call:settle_pins": 1
   },
@@ -2587,6 +2588,9 @@
     "sql:insert_into:provider_accounts": 1,
     "sql:update:provider_account_registries": 1,
     "sql:update:provider_accounts": 1
+  },
+  "components/store/src/store/supply/home.rs": {
+    "call:move_domain": 1
   },
   "components/store/src/store/task_notifications.rs": {
     "call:record_occurrence_inserted": 1
