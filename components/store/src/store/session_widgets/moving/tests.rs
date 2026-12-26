@@ -273,3 +273,30 @@ async fn widget_crashes_on_both_paths() -> Result<()> {
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn purge_after_widget_move_removes_both_copies() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let h = Host::open(dir.path()).await?;
+    h.seed().await?;
+    h.take().await?;
+    h.store.delete_session("a").await?;
+    assert_eq!(h.store.purge_deleted(-1).await?, 1);
+    for table in TABLES {
+        let sql = format!("SELECT count(*) FROM {table} WHERE session_id='a'");
+        assert_eq!(h.db.query_row(&sql, [], |r| r.get::<_, i64>(0))?, 0, "{table}");
+    }
+    h.ledger.read(|db| {
+        for table in ["sessions", "documents", "clicks"] {
+            let sql = format!("SELECT count(*) FROM core_widgets_{table} WHERE session_id='a'");
+            assert_eq!(db.query_row(&sql, [], |r| r.get::<_, i64>(0))?, 0, "{table}");
+        }
+        let held = "SELECT count(*) FROM core_objects WHERE domain='widgets'";
+        assert_eq!(db.query_row(held, [], |r| r.get::<_, i64>(0))?, 0);
+        Ok(())
+    })?;
+    h.back().await?;
+    let left = "SELECT session_id FROM session_widgets";
+    assert_eq!(h.db.query_row(left, [], |r| r.get::<_, String>(0))?, "b");
+    Ok(())
+}
