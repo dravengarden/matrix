@@ -1,6 +1,6 @@
 //! Background commands and standalone browsers as rows of the Home ledger, for
 //! the actor `task:<id>`. Nothing in production uses this yet.
-use anyhow::{Result, bail, ensure};
+use anyhow::{Result, ensure};
 use rusqlite::params;
 use serde_json::json;
 

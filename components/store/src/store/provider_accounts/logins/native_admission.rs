@@ -1,5 +1,5 @@
 //! Current binding checks under the same locks as cancellation and revocation.
-use super::{NativeCompletion, Receipt, Registry, Result, StorageBackend, Store};
+use super::{NativeCompletion, Receipt, Registry, Result, Store};
 use crate::store::native_conversation_purges::writers::track_agent_session_id_change_sqlite as track_sq;
 use crate::store::observed_sql as sql;
 
@@ -786,13 +786,19 @@ impl Store {
             .identity
             .fingerprint(&profile.provider_id)
             .map_err(anyhow::Error::msg)?;
-        if let StorageBackend::Sqlite(db) = &self.backend
-            && matches!(
+        if matches!(
+            usage,
+            BindingUse::Existing(..) | BindingUse::ExistingWithDonor(..)
+        ) {
+            return sqlite_existing(
+                &self.sqlite().pool,
+                owner,
+                operation,
+                completion,
                 usage,
-                BindingUse::Existing(..) | BindingUse::ExistingWithDonor(..)
+                action,
             )
-        {
-            return sqlite_existing(&db.pool, owner, operation, completion, usage, action).await;
+            .await;
         }
         {
             let mut tx = sql::begin(&self.sqlite().pool).await?;

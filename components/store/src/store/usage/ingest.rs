@@ -1,10 +1,9 @@
 //! Transactional Provider usage batch ingestion with optional durable Machine
 //! connection-epoch verification.
 
-use crate::store::observed_sql as sql;
 use anyhow::{Context, Result};
 
-use super::super::{Store, valid_machine_id};
+use super::super::Store;
 use super::event::validate_provider_usage_event;
 
 impl Store {

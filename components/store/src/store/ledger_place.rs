@@ -515,14 +515,12 @@ macro_rules! from_place {
 }
 pub(in crate::store) use from_place;
 
-/// Run one query on either kind of main Store.
+/// Run one query on the main Store.
 macro_rules! main {
-    ($store:expr, $db:ident, $body:expr) => {
-        match &$store.backend {
-            StorageBackend::Postgres($db) => $body,
-            StorageBackend::Sqlite($db) => $body,
-        }
-    };
+    ($store:expr, $db:ident, $body:expr) => {{
+        let $db = $store.sqlite();
+        $body
+    }};
 }
 pub(in crate::store) use main;
 

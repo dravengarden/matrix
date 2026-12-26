@@ -1,6 +1,6 @@
 //! What another domain may ask about the session that its rows belong to.
 use anyhow::{Context as _, Result};
-use sqlx::{Postgres, Sqlite, Transaction};
+use sqlx::{Sqlite, Transaction};
 
 use super::{Store, ledger_place::main, observed_sql as sql};
 

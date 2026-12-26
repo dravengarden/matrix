@@ -9,8 +9,8 @@
 //! (`account-<id>`) is visible only to its owner. That filter runs in SQL, before
 //! the row limit, so another owner's rows can never displace or reveal the caller's.
 use super::{
-    DiagnosticLogDetail, DiagnosticLogSection, SqliteStorage, Store, diagnostic_field,
-    diagnostic_title, optional_diagnostic_field,
+    DiagnosticLogDetail, DiagnosticLogSection, PostgresStorage, SqliteStorage, Store,
+    diagnostic_field, diagnostic_title, optional_diagnostic_field,
 };
 use crate::store::observed_sql as sql;
 use anyhow::{Context as _, Result};
@@ -101,6 +101,20 @@ impl ProviderActionLog {
 }
 
 impl SqliteStorage {
+    /// A Service-lane row, for the Service-wide diagnostics view.
+    pub(super) async fn service_action_log(&self, id: i64) -> Result<Option<ProviderActionLog>> {
+        let row: Option<Row> = sql::query_as(&format!(
+            "{COLUMNS} WHERE id = $1 AND provider NOT LIKE 'account-%'"
+        ))
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .context("load automation diagnostic detail")?;
+        Ok(row.map(into_log))
+    }
+}
+
+impl PostgresStorage {
     /// A Service-lane row, for the Service-wide diagnostics view.
     pub(super) async fn service_action_log(&self, id: i64) -> Result<Option<ProviderActionLog>> {
         let row: Option<Row> = sql::query_as(&format!(

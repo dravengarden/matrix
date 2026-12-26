@@ -302,17 +302,6 @@ fn sanitized_json_string<T: serde::Serialize + ?Sized>(value: &T, label: &str) -
     serde_json::to_string(&json).with_context(|| format!("encode {label}"))
 }
 
-type PgReceiptRow = (
-    String,
-    String,
-    i64,
-    Option<String>,
-    Option<bool>,
-    String,
-    i64,
-    i64,
-);
-
 type SqliteReceiptRow = (
     String,
     String,

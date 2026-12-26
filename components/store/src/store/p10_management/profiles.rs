@@ -9,7 +9,7 @@ use super::types::{
 };
 use crate::digest::hex_sha256;
 use crate::store::{
-    Store, observed_sql as sql,
+    SqliteStorage, Store, observed_sql as sql,
     portolan::{BlueprintCommit, Edit},
 };
 use anyhow::{Context as _, Result, ensure};

@@ -9,7 +9,7 @@
 //! A position that is missing, or beyond the end of the ledger, is an error. To
 //! begin at zero would tell the owner about the whole history again.
 
-use anyhow::{Context as _, Result, bail, ensure};
+use anyhow::{Context as _, Result, ensure};
 
 use super::{Find, Kind, Snapshot, Store, Stored, Transcript};
 use super::{bound, content, decoded, sql};

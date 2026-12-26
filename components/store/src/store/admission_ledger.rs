@@ -137,9 +137,9 @@ pub use types::*;
 
 use types::{
     ADMISSION_COLS, AdmissionRow, FREEZE_COLS, FreezeRow, RESERVATION_COLS, RESERVATION_WHERE,
-    ReservationRow, collect_freeze_pairs, decode_freeze_pairs, encode_freeze_pairs,
-    freeze_lock_keys, is_lower_hex64, next_reservation_state, prepare_reservation_batch,
-    valid_text, validate_admission_input, verify_legacy_session_cohort,
+    ReservationRow, collect_freeze_pairs, decode_freeze_pairs, encode_freeze_pairs, is_lower_hex64,
+    next_reservation_state, prepare_reservation_batch, valid_text, validate_admission_input,
+    verify_legacy_session_cohort,
 };
 
 struct DowngradeSnapshot {

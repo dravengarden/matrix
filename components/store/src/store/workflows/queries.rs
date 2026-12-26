@@ -18,9 +18,7 @@ use super::types::{
 };
 use crate::store::NoticeDeliveryState;
 use crate::store::background_commands::sanitize_store_text;
-use crate::store::child_capacity::{
-    check_account_active_pg, check_account_active_sqlite, lock_target_workflow_cap_sqlite,
-};
+use crate::store::child_capacity::{check_account_active_sqlite, lock_target_workflow_cap_sqlite};
 use crate::store::sqlite::SqliteStorage;
 
 pub(super) const WORKFLOW_COLS: &str = "workflow_id, run_incarnation, parent_session_id, \

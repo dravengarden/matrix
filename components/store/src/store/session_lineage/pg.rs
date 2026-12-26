@@ -9,9 +9,8 @@ use futures::TryStreamExt as _;
 use sqlx::{Postgres, Row as _, Transaction};
 
 use super::{
-    ArchivedLineageSegment, ChildDisplayLineage, LineageEdge, LineageHistoryOutcome,
-    LineageHistoryPage, MAX_MATERIALIZED_HOPS, decode_lineage_events, empty_sealed_page,
-    next_segment_id, to_i64_seq,
+    ArchivedLineageSegment, LineageEdge, LineageHistoryPage, decode_lineage_events,
+    empty_sealed_page, next_segment_id, to_i64_seq,
 };
 use crate::store::PostgresStorage;
 use crate::store::eval_sources::pre_delete::Prepared;

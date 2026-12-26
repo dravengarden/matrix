@@ -23,7 +23,7 @@ use super::{
 };
 use crate::store::{
     Store,
-    child_capacity::{check_account_active_pg, check_account_active_sqlite},
+    child_capacity::check_account_active_sqlite,
     ledger_place::{Home, Stay, main},
     observed_sql as sql,
 };

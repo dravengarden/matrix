@@ -18,8 +18,8 @@ use super::types::{
 use crate::store::NoticeDeliveryState;
 use crate::store::background_commands::sanitize_store_text;
 use crate::store::child_capacity::{
-    MachineChildCapRejection, check_account_active_pg, check_account_active_sqlite,
-    check_machine_child_caps_sqlite, lock_runtime_machine_cap_sqlite,
+    MachineChildCapRejection, check_account_active_sqlite, check_machine_child_caps_sqlite,
+    lock_runtime_machine_cap_sqlite,
 };
 use crate::store::{SqliteStorage, workflows::rules::Load};
 

@@ -1,6 +1,6 @@
 //! Somebody took a change of the agent back, and the messages are with the actors
 //! of the two sessions. What is left for the main Store is written at once.
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result};
 
 use super::Store;
 use crate::{model::settings_keys::SESSION_CONTINUED_FROM_PREFIX, store::observed_sql as sql};

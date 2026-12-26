@@ -617,21 +617,6 @@ impl Store {
     }
 }
 
-/// A PostgreSQL transaction holding the owner's standalone browser lock
-/// until it ends, so the per-owner limit and receipts are read under it.
-/// (SQLite serializes through `BEGIN IMMEDIATE`.)
-async fn pg_owner_tx(
-    pool: &::sqlx::PgPool,
-    owner: &str,
-) -> Result<::sqlx::Transaction<'static, ::sqlx::Postgres>> {
-    let mut tx = sql::begin(pool).await?;
-    sql::query("SELECT pg_advisory_xact_lock(hashtextextended('standalone_browsers:' || $1, 0))")
-        .bind(owner)
-        .execute(&mut *tx)
-        .await?;
-    Ok(tx)
-}
-
 #[cfg(test)]
 #[path = "standalone_browsers_tests.rs"]
 mod tests;

@@ -93,6 +93,7 @@ pub async fn lock_runtime_machine_cap_sqlite(
 /// Step 2 of the global lock order (PostgreSQL): lock `provider_account_registries`
 /// and confirm `provider_account_id` is enabled, not revoking, and not stopped by
 /// `provider_account_controls`.
+#[cfg(test)]
 pub async fn check_account_active_pg(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     owner_user_id: &str,

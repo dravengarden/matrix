@@ -625,6 +625,20 @@ macro_rules! purge_sessions {
     }};
 }
 
+impl PostgresStorage {
+    async fn gc_snapshots_tx(tx: &mut Transaction<'_, Postgres>, owner: &str) -> Result<()> {
+        sql::query(&format!(
+            "DELETE FROM session_doc_snapshots WHERE owner_user_id = $1 \
+             AND NOT {REFERENCED_SNAPSHOTS}",
+        ))
+        .bind(owner)
+        .execute(&mut **tx)
+        .await
+        .context("GC unreferenced pinned doc snapshots")?;
+        Ok(())
+    }
+}
+
 pub(in crate::store) async fn purge_session_pins_pg(
     tx: &mut Transaction<'_, Postgres>,
     purged: &[(String, Option<String>)],

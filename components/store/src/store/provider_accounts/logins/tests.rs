@@ -1516,13 +1516,11 @@ async fn setup_sqlite_native_donor_fixture() -> SqliteNativeDonorFixture {
         .unwrap();
     store.migrate().await.unwrap();
     let owner = "login-owner";
-    if let StorageBackend::Sqlite(db) = &store.backend {
-        sql::query("INSERT INTO users (id,username,password_algo,password_hash) VALUES ($1,$1,'fixture','fixture')")
-            .bind(owner)
-            .execute(&db.pool)
-            .await
-            .unwrap();
-    }
+    sql::query("INSERT INTO users (id,username,password_algo,password_hash) VALUES ($1,$1,'fixture','fixture')")
+        .bind(owner)
+        .execute(&store.sqlite().pool)
+        .await
+        .unwrap();
     let created = create_account(&store).await;
     let machine_id = "native-machine";
     let key = base64::engine::general_purpose::STANDARD.encode(

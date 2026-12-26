@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result};
 use futures::TryStreamExt as _;
 
 use super::{SqliteStorage, Store, sql};
