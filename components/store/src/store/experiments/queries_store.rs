@@ -17,6 +17,7 @@ use super::types::{
     FactBatchIngestResult, ProposalState, SessionExperimentAdmission,
     SessionExperimentAssignmentRecord, salted_owner_hash,
 };
+use crate::store::turn_cache_facts::with_facts;
 use crate::store::{LedgerUnavailable, StorageBackend, Store, ledger_place::Stay};
 
 impl Store {
@@ -837,19 +838,15 @@ impl Store {
         &self,
         facts: &[ExperimentMcpCallFact],
     ) -> Result<FactBatchIngestResult> {
-        match &self.backend {
-            StorageBackend::Postgres(db) => db.insert_experiment_mcp_call_facts_batch(facts).await,
-            StorageBackend::Sqlite(db) => db.insert_experiment_mcp_call_facts_batch(facts).await,
-        }
+        with_facts!(self, place: writer, |db| {
+            db.insert_experiment_mcp_call_facts_batch(place, facts).await
+        })
     }
 
     pub async fn prune_experiment_mcp_call_facts(&self, retention_days: i64) -> Result<u64> {
-        match &self.backend {
-            StorageBackend::Postgres(db) => {
-                db.prune_experiment_mcp_call_facts(retention_days).await
-            }
-            StorageBackend::Sqlite(db) => db.prune_experiment_mcp_call_facts(retention_days).await,
-        }
+        with_facts!(self, place: writer, |db| {
+            db.prune_experiment_mcp_call_facts(place, retention_days).await
+        })
     }
 
     pub async fn insert_experiment_decision_snapshot(
@@ -913,30 +910,18 @@ impl Store {
         }
         .ok_or_else(|| anyhow::anyhow!("not_found"))?;
         let cutoff = cutoff_ms.unwrap_or_else(now_ms);
-        match &self.backend {
-            StorageBackend::Postgres(db) => {
-                db.compute_experiment_metrics_report(
-                    definition,
-                    mode,
-                    provider_filter,
-                    floors,
-                    facts_loss_detected,
-                    cutoff,
-                )
-                .await
-            }
-            StorageBackend::Sqlite(db) => {
-                db.compute_experiment_metrics_report(
-                    definition,
-                    mode,
-                    provider_filter,
-                    floors,
-                    facts_loss_detected,
-                    cutoff,
-                )
-                .await
-            }
-        }
+        with_facts!(self, place: readers, |db| {
+                    db.compute_experiment_metrics_report(
+        place,
+                            definition,
+                            mode,
+                            provider_filter,
+                            floors,
+                            facts_loss_detected,
+                            cutoff,
+                        )
+        .await
+                })
     }
 
     #[cfg(any(test, feature = "test-support"))]

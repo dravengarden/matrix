@@ -9,6 +9,15 @@ use crate::model::{Envelope, SessionMeta, SessionOrigin};
 use crate::provider_account::ProviderAccountId;
 use crate::store::{ProductUser, Store};
 
+mod place;
+
+fn facts(store: &Store) -> &sqlx::SqlitePool {
+    match store.facts_pool() {
+        crate::store::fixtures::TestPool::Sqlite(pool) => pool,
+        crate::store::fixtures::TestPool::Postgres(_) => panic!("a SQLite Store"),
+    }
+}
+
 fn sample_user(id: &str, username: &str) -> ProductUser {
     ProductUser {
         id: id.to_owned(),
@@ -1179,14 +1188,11 @@ async fn startup_reconcile_repairs_rollback_inserted_unmetered_zero_cache_writes
         .await
         .expect("startup reconcile");
 
-    let StorageBackend::Sqlite(db) = &store.backend else {
-        unreachable!();
-    };
     let rows: Vec<(String, Option<i64>, Option<i64>)> = sql::query_as(
         "SELECT session_id, cache_write_tokens, other_uncached_input_tokens
          FROM turn_cache_facts ORDER BY session_id",
     )
-    .fetch_all(&db.pool)
+    .fetch_all(facts(&store))
     .await
     .expect("read repaired rows");
 
@@ -1412,8 +1418,6 @@ fn phase4c_classify_resume_cause_distinguishes_all_boundaries_without_guessing()
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn sqlite_phase4c_resume_cause_attribution_and_aggregation() {
-    use crate::store::StorageBackend;
-
     let (_dir, store) = sqlite_test_store().await;
     let owner = "ffffffffffffffffffffffffffffffff";
     let acct = "66666666-6666-6666-6666-666666666666";
@@ -1807,9 +1811,6 @@ async fn sqlite_phase4c_resume_cause_attribution_and_aggregation() {
         )
         .await
         .expect("replay seq 1");
-    let StorageBackend::Sqlite(db) = &store.backend else {
-        unreachable!();
-    };
     let (replayed_thread, replayed_gen, replayed_model, replayed_cause): (
         Option<String>,
         String,
@@ -1818,7 +1819,7 @@ async fn sqlite_phase4c_resume_cause_attribution_and_aggregation() {
     ) = sql::query_as(
         "SELECT agent_session_id, provider_generation_digest, model, resume_cause          FROM turn_cache_facts WHERE session_id = 'sess-800' AND turn_end_seq = 1",
     )
-    .fetch_one(&db.pool)
+    .fetch_one(facts(&store))
     .await
     .expect("read replayed seq 1");
     assert_eq!(replayed_thread.as_deref(), Some("native-a"));
@@ -2001,14 +2002,11 @@ async fn r2_f17_f18_f19_preference_switch_live_refusal_and_null_replay_safety() 
     // F19: Simulate a pre-migration row whose agent_session_id IS NULL while
     // provider_generation_digest and model are populated, then change the
     // session's current thread & model and replay seq 1's TurnEnd!
-    let crate::store::StorageBackend::Sqlite(db) = &store.backend else {
-        unreachable!();
-    };
     sql::query(
         "UPDATE turn_cache_facts SET agent_session_id = NULL, model = 'model-legacy' \
          WHERE session_id = 'sess-r2-tcf' AND turn_end_seq = 1",
     )
-    .execute(&db.pool)
+    .execute(facts(&store))
     .await
     .expect("seed pre-migration null agent_session_id");
 
@@ -2053,7 +2051,7 @@ async fn r2_f17_f18_f19_preference_switch_live_refusal_and_null_replay_safety() 
         "SELECT agent_session_id, provider_generation_digest, model, resume_cause \
          FROM turn_cache_facts WHERE session_id = 'sess-r2-tcf' AND turn_end_seq = 1",
     )
-    .fetch_one(&db.pool)
+    .fetch_one(facts(&store))
     .await
     .expect("read replayed row");
     assert_eq!(
@@ -2118,7 +2116,7 @@ async fn r2_f17_f18_f19_preference_switch_live_refusal_and_null_replay_safety() 
     sql::query(
         "DELETE FROM turn_cache_facts WHERE session_id = 'sess-r2-tcf' AND turn_end_seq = 1",
     )
-    .execute(&db.pool)
+    .execute(facts(&store))
     .await
     .expect("simulate unprojected historical TurnEnd");
     store
@@ -2146,7 +2144,7 @@ async fn r2_f17_f18_f19_preference_switch_live_refusal_and_null_replay_safety() 
         "SELECT provider_version, provider_generation_digest, model, agent_session_id, resume_cause \
          FROM turn_cache_facts WHERE session_id = 'sess-r2-tcf' AND turn_end_seq = 1",
     )
-    .fetch_one(&db.pool)
+    .fetch_one(facts(&store))
     .await
     .expect("read unprojected replayed row");
     assert_eq!(
@@ -2373,9 +2371,9 @@ async fn resume_attribution_compares_turns_of_the_same_agent_contract(url: &str)
             .fetch_all(&db.pool)
             .await
             .unwrap(),
-        crate::store::StorageBackend::Sqlite(db) => sql::query_as(query)
+        crate::store::StorageBackend::Sqlite(_) => sql::query_as(query)
             .bind(id)
-            .fetch_all(&db.pool)
+            .fetch_all(facts(&store))
             .await
             .unwrap(),
     };

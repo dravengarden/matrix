@@ -199,6 +199,35 @@ impl Store {
         query.fetch_all(&db.pool).await.unwrap()
     }
 
+    /// Where the facts of turns are.
+    #[must_use]
+    pub fn facts_pool(&self) -> TestPool<'_> {
+        TestPool::Sqlite(self.eval_ledger().unwrap().writer())
+    }
+
+    /// The same as [`Self::texts`], of the facts.
+    pub async fn fact_texts(&self, query: &str) -> Vec<String> {
+        let TestPool::Sqlite(pool) = self.facts_pool() else {
+            panic!("a SQLite Store");
+        };
+        let query = super::observed_sql::query_scalar::<sqlx::Sqlite, _>(query);
+        query.fetch_all(pool).await.unwrap()
+    }
+
+    /// Change the facts.
+    pub async fn execute_facts(&self, statement: &str) {
+        match self.facts_pool() {
+            TestPool::Postgres(pool) => {
+                let query = super::observed_sql::query(statement);
+                query.execute(pool).await.unwrap();
+            }
+            TestPool::Sqlite(pool) => {
+                let query = super::observed_sql::query(statement);
+                query.execute(pool).await.unwrap();
+            }
+        }
+    }
+
     /// Take the transcript of `id` away to a ledger this process does not
     /// have, or bring it back.
     pub async fn hide_transcript(&self, id: &str, hidden: bool) -> anyhow::Result<()> {

@@ -7,6 +7,8 @@
 
 import { Database } from "bun:sqlite";
 import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { normalizeTurnCacheUsage } from "../../../../tools/context-rollover-report.ts";
 
 export const SHADOW_IDLE_GAP_BUCKETS: ReadonlyArray<readonly [string, number]> = [
@@ -659,6 +661,44 @@ function classifyOpenerOrigin(payloadJson: string | null): string {
   }
 }
 
+const FACT_COLUMNS = [
+  "session_id",
+  "session_created_at_ms",
+  "turn_end_seq",
+  "occurred_at_ms",
+  "provider",
+  "provider_version",
+  "model",
+  "stop_reason",
+  "prompt_origin",
+  "idle_gap_ms",
+  "renewed",
+  "usage_observed",
+  "inclusive_input_tokens",
+  "cached_read_tokens",
+  "cache_write_tokens",
+].join(", ");
+
+/** The service writes the facts to `evals.sqlite` beside its database. Older
+ * ones can still be only in the database. Reads see both as one table. */
+function joinFactFiles(db: Database, database: string): void {
+  const evals = join(dirname(database), "evals.sqlite");
+  if (!existsSync(evals)) return;
+  db.query("ATTACH ? AS evals").run(evals);
+  const has = (schema: string) =>
+    db
+      .query(`SELECT 1 FROM ${schema}.sqlite_master WHERE type = 'table' AND name = 'turn_cache_facts'`)
+      .get() !== null;
+  if (!has("evals") || !has("main")) return;
+  db.exec(`CREATE TEMP VIEW turn_cache_facts AS
+    SELECT ${FACT_COLUMNS} FROM evals.turn_cache_facts
+    UNION ALL
+    SELECT ${FACT_COLUMNS} FROM main.turn_cache_facts o WHERE NOT EXISTS (
+      SELECT 1 FROM evals.turn_cache_facts n WHERE n.session_id = o.session_id
+        AND n.session_created_at_ms = o.session_created_at_ms
+        AND n.turn_end_seq = o.turn_end_seq)`);
+}
+
 export function readCacheTelemetryAudit(
   database: string,
   days: number,
@@ -670,6 +710,7 @@ export function readCacheTelemetryAudit(
   const db = new Database(database, { readonly: true });
   let inTx = false;
   try {
+    joinFactFiles(db, database);
     db.exec("PRAGMA query_only = 1");
     db.exec("BEGIN DEFERRED");
     inTx = true;

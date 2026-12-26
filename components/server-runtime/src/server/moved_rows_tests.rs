@@ -108,14 +108,17 @@ impl World {
         all.concat()
     }
 
-    /// Everything that the rows leave in the main Store.
+    /// Everything that the rows leave outside of the ledger.
     async fn effects(&self) -> (String, Vec<String>, Vec<String>, Vec<String>) {
         (
             self.position().await,
             self.intents().await,
             self.texts("SELECT id || state FROM runtime_incidents ORDER BY id")
                 .await,
-            self.texts("SELECT session_id || ':' || turn_end_seq FROM turn_cache_facts ORDER BY 1")
+            self.store
+                .fact_texts(
+                    "SELECT session_id || ':' || turn_end_seq FROM turn_cache_facts ORDER BY 1",
+                )
                 .await,
         )
     }

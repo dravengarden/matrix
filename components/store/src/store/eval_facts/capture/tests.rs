@@ -109,27 +109,24 @@ pub(super) async fn mode_off_contract(store: &Store) {
         use crate::store::fixtures::TestPool;
         const FACTS: &str = "SELECT COUNT(*) FROM experiment_mcp_call_facts";
         const EXPOSURE: &str = "SELECT exposure_state FROM session_experiment_assignments";
-        match store.test_pool() {
-            TestPool::Postgres(pool) => (
-                sql::query_scalar::<_, i64>(FACTS)
-                    .fetch_one(pool)
-                    .await
-                    .unwrap(),
-                sql::query_scalar::<_, String>(EXPOSURE)
-                    .fetch_one(pool)
-                    .await
-                    .unwrap(),
-            ),
-            TestPool::Sqlite(pool) => (
-                sql::query_scalar::<_, i64>(FACTS)
-                    .fetch_one(pool)
-                    .await
-                    .unwrap(),
-                sql::query_scalar::<_, String>(EXPOSURE)
-                    .fetch_one(pool)
-                    .await
-                    .unwrap(),
-            ),
+        macro_rules! count {
+            ($facts:expr, $main:expr) => {
+                (
+                    sql::query_scalar::<_, i64>(FACTS)
+                        .fetch_one($facts)
+                        .await
+                        .unwrap(),
+                    sql::query_scalar::<_, String>(EXPOSURE)
+                        .fetch_one($main)
+                        .await
+                        .unwrap(),
+                )
+            };
+        }
+        match (store.facts_pool(), store.test_pool()) {
+            (TestPool::Postgres(facts), TestPool::Postgres(main)) => count!(facts, main),
+            (TestPool::Sqlite(facts), TestPool::Sqlite(main)) => count!(facts, main),
+            _ => unreachable!(),
         }
     };
     assert_eq!(check.await, (1, "exposed".to_owned()));

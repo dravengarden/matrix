@@ -42,12 +42,12 @@ async fn contract(url: &str, artifacts: &std::path::Path) {
                     .unwrap()
             };
         }
-        match &store.backend {
-            StorageBackend::Postgres(db) => {
-                write!(db.pool);
+        match store.facts_pool() {
+            crate::store::fixtures::TestPool::Postgres(pool) => {
+                write!(*pool);
             }
-            StorageBackend::Sqlite(db) => {
-                write!(db.pool);
+            crate::store::fixtures::TestPool::Sqlite(pool) => {
+                write!(*pool);
             }
         }
         let mut evidence = quota();
@@ -101,10 +101,10 @@ async fn contract(url: &str, artifacts: &std::path::Path) {
 }
 
 async fn check_identity_usage(store: &Store) {
-    store.execute_for_test("UPDATE turn_cache_facts SET agent_id=CASE WHEN turn_end_seq=3 THEN 'archived' ELSE 'one' END,agent_revision=turn_end_seq WHERE turn_end_seq<=3").await.unwrap();
-    store.execute_for_test("INSERT INTO turn_cache_facts(session_id,session_created_at_ms,turn_end_seq,owner_user_id,provider,provider_account_id,occurred_at_ms,stop_reason,usage_observed,inclusive_input_tokens,output_tokens,agent_id,agent_revision)
+    store.execute_facts("UPDATE turn_cache_facts SET agent_id=CASE WHEN turn_end_seq=3 THEN 'archived' ELSE 'one' END,agent_revision=turn_end_seq WHERE turn_end_seq<=3").await;
+    store.execute_facts("INSERT INTO turn_cache_facts(session_id,session_created_at_ms,turn_end_seq,owner_user_id,provider,provider_account_id,occurred_at_ms,stop_reason,usage_observed,inclusive_input_tokens,output_tokens,agent_id,agent_revision)
         SELECT session_id,12,turn_end_seq,owner_user_id,'sibling-runtime',provider_account_id,occurred_at_ms,stop_reason,TRUE,12,2,agent_id,8
-        FROM turn_cache_facts WHERE turn_end_seq=1").await.unwrap();
+        FROM turn_cache_facts WHERE turn_end_seq=1").await;
     let report = store
         .identity_usage(
             "owner",

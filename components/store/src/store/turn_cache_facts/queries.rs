@@ -11,6 +11,8 @@ use std::collections::BTreeMap;
 
 #[path = "break_segments.rs"]
 mod break_segments;
+#[path = "place.rs"]
+pub(in crate::store) mod place;
 #[path = "transactions.rs"]
 mod transactions;
 #[path = "turns.rs"]
@@ -25,7 +27,8 @@ use transactions::{
     begin_read_tx_pg, begin_read_tx_sqlite, begin_write_tx_pg, begin_write_tx_sqlite,
 };
 
-use turns::{KNOWN_PG, KNOWN_SQLITE, ended, missing};
+use place::with_facts;
+use turns::{KNOWN_PG, ended, missing};
 use window::Window;
 
 use super::{
@@ -39,7 +42,7 @@ use crate::agent_model::{Event, TurnUsage};
 use crate::model::Envelope;
 use crate::store::transcript_steps::{SEGMENTS, Segments, TURN_END};
 use crate::store::transcripts::{Find, Within};
-use crate::store::{PostgresStorage, SqliteStorage, StorageBackend, Store};
+use crate::store::{PostgresStorage, SqliteStorage, Store};
 
 /// Older turns get no fact.
 fn retained_since() -> i64 {
@@ -100,7 +103,24 @@ struct SessionSnapshot {
     model: Option<String>,
 }
 
+/// A turn with all that its fact takes from the main database.
+#[derive(Debug)]
+pub(in crate::store) struct ReadyFact {
+    session_id: String,
+    session: SessionSnapshot,
+    turn: Turn,
+    mode: ProjectionMode,
+}
+
+#[cfg(test)]
+impl ReadyFact {
+    pub(in crate::store) fn told(&self) -> (i64, &'static str) {
+        (self.turn.seq, normalize_stop_reason(&self.turn.stop_reason))
+    }
+}
+
 /// A completed turn, as its transcript has it.
+#[derive(Debug)]
 struct Turn {
     seq: i64,
     at_ms: i64,
@@ -340,9 +360,8 @@ pub(in crate::store) async fn upsert_event_row_sqlite(
 
 macro_rules! impl_turn_cache_backend {
     (
-        $project_fn:ident,
-        $project_missing_session_fn:ident,
-        $project_one_fn:ident,
+        $ready_fn:ident,
+        $ready_one_fn:ident,
         $write_fact_fn:ident,
         $session_snapshot_fn:ident,
         $decode_agg_fn:ident,
@@ -353,7 +372,6 @@ macro_rules! impl_turn_cache_backend {
         $storage:ty,
         $row_ty:ty,
         $sess_created_expr:literal,
-        $known:expr,
         $bool_true:literal,
         $owner_eq_expr:literal
     ) => {
@@ -504,12 +522,12 @@ macro_rules! impl_turn_cache_backend {
         }
 
         /// Read the turn from rows that `tx` may just have written.
-        async fn $project_one_fn(
+        async fn $ready_one_fn(
             tx: &mut sqlx::Transaction<'_, $db>,
             session_id: &str,
             turn_end: u64,
             mode: ProjectionMode,
-        ) -> Result<bool> {
+        ) -> Result<Option<ReadyFact>> {
             let segments = Segments(
                 sql::query_as(SEGMENTS).bind(session_id).fetch_all(&mut **tx).await?,
             );
@@ -519,22 +537,23 @@ macro_rules! impl_turn_cache_backend {
                 Within::Moved => None,
             };
             let Some(turn) = turn else {
-                return Ok(false);
+                return Ok(None);
             };
-            let Some(session) = $session_snapshot_fn(tx, session_id, turn.seq).await? else {
-                return Ok(false);
-            };
-            $write_fact_fn(tx, session_id, &session, &turn, mode).await
+            let session = $session_snapshot_fn(tx, session_id, turn.seq).await?;
+            Ok(session.map(|session| ReadyFact {
+                session_id: session_id.to_owned(),
+                session,
+                turn,
+                mode,
+            }))
         }
 
         #[allow(clippy::too_many_lines)]
         async fn $write_fact_fn(
             tx: &mut sqlx::Transaction<'_, $db>,
-            session_id: &str,
-            session: &SessionSnapshot,
-            turn: &Turn,
-            mode: ProjectionMode,
+            fact: &ReadyFact,
         ) -> Result<bool> {
+            let ReadyFact { session_id, session, turn, mode } = fact;
             let Turn { seq, at_ms: occurred_at_ms, stop_reason, usage, window } = turn;
             let (seq, occurred_at_ms, usage) = (*seq, *occurred_at_ms, usage.as_ref());
             let prev_turn_seq = window.previous.map(|(seq, _)| seq);
@@ -682,19 +701,18 @@ macro_rules! impl_turn_cache_backend {
             Ok(done.rows_affected() > 0)
         }
 
-        pub(in crate::store) async fn $project_fn(
+        /// What the turns of `events` leave behind. `tx` has just written them.
+        pub(in crate::store) async fn $ready_fn(
             tx: &mut sqlx::Transaction<'_, $db>,
             events: &[Envelope],
             newly_inserted_turn_ends: &std::collections::HashSet<(String, u64)>,
-        ) -> Result<()> {
+        ) -> Result<Vec<ReadyFact>> {
             let mut turn_ends: Vec<&Envelope> = events
                 .iter()
                 .filter(|envelope| matches!(envelope.event, Event::TurnEnd { .. }))
                 .collect();
-            if turn_ends.is_empty() {
-                return Ok(());
-            }
             turn_ends.sort_by_key(|envelope| (&envelope.session_id, envelope.seq));
+            let mut ready = Vec::new();
             for envelope in turn_ends {
                 let mode = if newly_inserted_turn_ends
                     .contains(&(envelope.session_id.clone(), envelope.seq))
@@ -703,48 +721,16 @@ macro_rules! impl_turn_cache_backend {
                 } else {
                     ProjectionMode::Replay
                 };
-                $project_one_fn(tx, &envelope.session_id, envelope.seq, mode).await?;
+                ready.extend($ready_one_fn(tx, &envelope.session_id, envelope.seq, mode).await?);
             }
-            Ok(())
-        }
-
-        /// Preserve any retained unprojected `TurnEnd` rows for `session_id`
-        /// inside the caller's transaction before `Clear` or session purge
-        /// removes `events`.
-        pub(in crate::store) async fn $project_missing_session_fn(
-            tx: &mut sqlx::Transaction<'_, $db>,
-            session_id: &str,
-        ) -> Result<usize> {
-            let segments = Segments(
-                sql::query_as(SEGMENTS).bind(session_id).fetch_all(&mut **tx).await?,
-            );
-            let known: Vec<(i64,)> =
-                sql::query_as($known).bind(session_id).fetch_all(&mut **tx).await?;
-            let ends = Find { kinds: &[TURN_END], limit: usize::MAX, ..Find::default() };
-            let (turns, _, _) = match Store::transcript_in(&mut **tx, session_id).await? {
-                Within::Here(mut rows) => {
-                    missing(&mut rows, &segments, &known, retained_since(), &ends).await?
-                }
-                // `eval_sources::pre_delete` did it before the transaction.
-                Within::Moved => return Ok(0),
-            };
-            let mut inserted = 0usize;
-            for turn in &turns {
-                let Some(session) = $session_snapshot_fn(tx, session_id, turn.seq).await? else {
-                    break;
-                };
-                let mode = ProjectionMode::BackfillMissing;
-                inserted +=
-                    usize::from($write_fact_fn(tx, session_id, &session, turn, mode).await?);
-            }
-            Ok(inserted)
+            Ok(ready)
         }
 
         impl $storage {
             /// Repair any zero-defaulted unmetered `cache_write_tokens` rows
             /// inserted by an older Controller during a temporary rollback.
-            async fn repair_unmetered_cache_writes(&self) -> Result<()> {
-                let mut tx = $begin_tx_fn(&self.pool).await?;
+            async fn repair_unmetered_cache_writes(&self, facts: &sqlx::Pool<$db>) -> Result<()> {
+                let mut tx = $begin_tx_fn(facts).await?;
                 sql::query(
                     "UPDATE turn_cache_facts                      SET cache_write_tokens = NULL,                          other_uncached_input_tokens = NULL                      WHERE cache_write_tokens = 0                        AND provider IN (                            'codex', 'antigravity', 'claude-deepseek',                            'codex-deepseek', 'deepseek-harness', 'grok'                        )",
                 )
@@ -758,6 +744,7 @@ macro_rules! impl_turn_cache_backend {
             #[allow(clippy::too_many_lines)]
             pub(in crate::store) async fn backfill_turn_cache_facts_batch(
                 &self,
+                facts: &sqlx::Pool<$db>,
                 store: &Store,
                 scan_limit: usize,
                 retention_days: i64,
@@ -779,19 +766,13 @@ macro_rules! impl_turn_cache_backend {
                     now_ms.saturating_sub(retention_days.max(1).saturating_mul(86_400_000));
                 let scan = store.unprojected_turns(&state, limit, cutoff_ms).await?;
                 let completed = scan.completed;
-                let mut tx = $begin_tx_fn(&self.pool).await?;
                 let mut projected = 0usize;
-                for (session_id, turn) in &scan.turns {
-                    let session = $session_snapshot_fn(&mut tx, session_id, turn.seq).await?;
-                    let mode = ProjectionMode::BackfillMissing;
-                    if let Some(session) = session
-                        && $write_fact_fn(&mut tx, session_id, &session, turn, mode).await?
-                    {
-                        projected += 1;
-                    }
+                let turns = scan.turns.into_iter();
+                let ready = self.ready_turn_facts(turns, ProjectionMode::BackfillMissing).await?;
+                for written in self.write_turn_facts(facts, &ready).await? {
+                    projected += usize::from(written);
                 }
 
-                sql::commit(tx).await?;
                 *store.turn_cache_backfill().lock() = BackfillState {
                     cursor_session_id: scan.cursor.0.clone(),
                     cursor_seq: scan.cursor.1,
@@ -807,26 +788,45 @@ macro_rules! impl_turn_cache_backend {
                 })
             }
 
-            async fn write_turn_cache_fact(
+            /// Without the turns of sessions that are gone.
+            async fn ready_turn_facts(
                 &self,
-                session_id: &str,
-                turn: &Turn,
+                turns: impl Iterator<Item = (String, Turn)>,
                 mode: ProjectionMode,
-            ) -> Result<bool> {
-                let mut tx = $begin_tx_fn(&self.pool).await?;
-                let session = $session_snapshot_fn(&mut tx, session_id, turn.seq).await?;
-                let written = match session {
-                    Some(session) => {
-                        $write_fact_fn(&mut tx, session_id, &session, turn, mode).await?
+            ) -> Result<Vec<ReadyFact>> {
+                let mut tx = $begin_read_tx_fn(&self.pool).await?;
+                let mut ready = Vec::new();
+                for (session_id, turn) in turns {
+                    let session = $session_snapshot_fn(&mut tx, &session_id, turn.seq).await?;
+                    if let Some(session) = session {
+                        ready.push(ReadyFact { session_id, session, turn, mode });
                     }
-                    None => false,
-                };
+                }
+                let _ = sql::rollback(tx).await;
+                Ok(ready)
+            }
+
+            /// Whether each fact was written: one that a backfill finds stays.
+            async fn write_turn_facts(
+                &self,
+                facts: &sqlx::Pool<$db>,
+                ready: &[ReadyFact],
+            ) -> Result<Vec<bool>> {
+                let mut written = Vec::with_capacity(ready.len());
+                if ready.is_empty() {
+                    return Ok(written);
+                }
+                let mut tx = $begin_tx_fn(facts).await?;
+                for fact in ready {
+                    written.push($write_fact_fn(&mut tx, fact).await?);
+                }
                 sql::commit(tx).await?;
                 Ok(written)
             }
 
             pub(in crate::store) async fn prune_turn_cache_facts(
                 &self,
+                facts: &sqlx::Pool<$db>,
                 retention_days: i64,
             ) -> Result<u64> {
                 let cutoff_ms = chrono::Utc::now()
@@ -834,7 +834,7 @@ macro_rules! impl_turn_cache_backend {
                     .saturating_sub(retention_days.max(1).saturating_mul(86_400_000));
                 let result = sql::query("DELETE FROM turn_cache_facts WHERE occurred_at_ms < $1")
                     .bind(cutoff_ms)
-                    .execute(&self.pool)
+                    .execute(facts)
                     .await
                     .context("prune expired turn_cache_facts")?;
                 Ok(result.rows_affected())
@@ -843,6 +843,7 @@ macro_rules! impl_turn_cache_backend {
             #[allow(clippy::too_many_arguments)]
             pub(in crate::store) async fn account_cache_metrics(
                 &self,
+                facts: &sqlx::Pool<$db>,
                 backfill: &BackfillState,
                 owner_user_id: &str,
                 provider: &str,
@@ -851,7 +852,7 @@ macro_rules! impl_turn_cache_backend {
                 to_ms: i64,
                 window: &str,
             ) -> Result<AccountCacheMetrics> {
-                let mut tx = $begin_read_tx_fn(&self.pool).await?;
+                let mut tx = $begin_read_tx_fn(facts).await?;
                 let totals_sql = concat!(
                     "SELECT ", agg_select_exprs!($bool_true), " \
                      FROM turn_cache_facts \
@@ -941,8 +942,10 @@ macro_rules! impl_turn_cache_backend {
             session_break_segments!($db, $row_ty, $owner_eq_expr);
 
             #[allow(clippy::too_many_lines)]
+            #[allow(clippy::too_many_arguments)]
             pub(in crate::store) async fn session_cache_metrics(
                 &self,
+                facts: &sqlx::Pool<$db>,
                 backfill: &BackfillState,
                 session_id: &str,
                 owner_user_id: Option<&str>,
@@ -950,15 +953,15 @@ macro_rules! impl_turn_cache_backend {
                 provider_account_id: &str,
                 recent_turn_limit: usize,
             ) -> Result<SessionCacheMetrics> {
-                let mut tx = $begin_read_tx_fn(&self.pool).await?;
                 let created_sql = concat!(
                     "SELECT ", $sess_created_expr, " FROM sessions WHERE id = $1"
                 );
                 let live_incarnation: Option<i64> = sql::query_scalar(created_sql)
                     .bind(session_id)
-                    .fetch_optional(&mut *tx)
+                    .fetch_optional(&self.pool)
                     .await
                     .context("read live session incarnation for cache metrics")?;
+                let mut tx = $begin_read_tx_fn(facts).await?;
 
                 let totals_sql = concat!(
                     "SELECT ", agg_select_exprs!($bool_true), " \
@@ -1086,9 +1089,8 @@ macro_rules! impl_turn_cache_backend {
 }
 
 impl_turn_cache_backend!(
-    project_events_pg,
-    project_missing_for_session_pg,
-    project_turn_end_pg,
+    ready_events_pg,
+    ready_turn_end_pg,
     write_fact_pg,
     session_snapshot_pg,
     decode_agg_pg,
@@ -1099,15 +1101,13 @@ impl_turn_cache_backend!(
     PostgresStorage,
     sqlx::postgres::PgRow,
     "round(extract(epoch FROM created_at) * 1000)::bigint",
-    KNOWN_PG,
     "TRUE",
     "owner_user_id IS NOT DISTINCT FROM $4"
 );
 
 impl_turn_cache_backend!(
-    project_events_sqlite,
-    project_missing_for_session_sqlite,
-    project_turn_end_sqlite,
+    ready_events_sqlite,
+    ready_turn_end_sqlite,
     write_fact_sqlite,
     session_snapshot_sqlite,
     decode_agg_sqlite,
@@ -1118,21 +1118,100 @@ impl_turn_cache_backend!(
     SqliteStorage,
     sqlx::sqlite::SqliteRow,
     "created_at_ms",
-    KNOWN_SQLITE,
     "1",
     "owner_user_id IS $4"
 );
 
+/// PostgreSQL keeps its facts in the transaction of their events.
+pub(in crate::store) async fn project_events_pg(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    events: &[Envelope],
+    newly_inserted_turn_ends: &std::collections::HashSet<(String, u64)>,
+) -> Result<()> {
+    for fact in ready_events_pg(tx, events, newly_inserted_turn_ends).await? {
+        write_fact_pg(tx, &fact).await?;
+    }
+    Ok(())
+}
+
+/// Preserve any retained unprojected `TurnEnd` rows for `session_id` inside the
+/// caller's transaction before `Clear` or session purge removes `events`. For
+/// SQLite `eval_sources::pre_delete` does it before the transaction.
+pub(in crate::store) async fn project_missing_for_session_pg(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    session_id: &str,
+) -> Result<()> {
+    let segments = Segments(
+        sql::query_as(SEGMENTS)
+            .bind(session_id)
+            .fetch_all(&mut **tx)
+            .await?,
+    );
+    let known: Vec<(i64,)> = sql::query_as(KNOWN_PG)
+        .bind(session_id)
+        .fetch_all(&mut **tx)
+        .await?;
+    let ends = Find {
+        kinds: &[TURN_END],
+        ..Find::default()
+    };
+    let (turns, _, _) = match Store::transcript_in(&mut **tx, session_id).await? {
+        Within::Here(mut rows) => {
+            missing(&mut rows, &segments, &known, retained_since(), &ends).await?
+        }
+        // `eval_sources::pre_delete` did it before the transaction.
+        Within::Moved => return Ok(()),
+    };
+    for turn in turns {
+        let Some(session) = session_snapshot_pg(tx, session_id, turn.seq).await? else {
+            break;
+        };
+        let fact = ReadyFact {
+            session_id: session_id.to_owned(),
+            session,
+            turn,
+            mode: ProjectionMode::BackfillMissing,
+        };
+        write_fact_pg(tx, &fact).await?;
+    }
+    Ok(())
+}
+
 impl Store {
+    /// Write the facts of turns that have been committed. The caller goes on
+    /// without them after an error: the next start, or a clear or purge of the
+    /// session, finds the turns without a fact.
+    pub(in crate::store) async fn write_ready_facts(&self, ready: &[ReadyFact]) {
+        if ready.is_empty() {
+            return;
+        }
+        let write = async {
+            with_facts!(self, facts: writer, |db| db.write_turn_facts(facts, ready).await)
+        };
+        if let Err(error) = write.await {
+            tracing::warn!(
+                error = %format_args!("{error:#}"),
+                turns = ready.len(),
+                "the facts of ended turns are not written yet"
+            );
+        }
+    }
+
+    async fn write_turn(&self, session_id: &str, turn: Turn, mode: ProjectionMode) -> Result<bool> {
+        let turn = std::iter::once((session_id.to_owned(), turn));
+        let written = with_facts!(self, facts: writer, |db| {
+            let ready = db.ready_turn_facts(turn, mode).await?;
+            db.write_turn_facts(facts, &ready).await?
+        });
+        Ok(written.contains(&true))
+    }
+
     /// Reset the reconciliation cursor on startup so turns written during a
     /// temporary Controller rollback are repaired on redeploy without
     /// overwriting live-projected facts.
     pub async fn begin_turn_cache_reconcile(&self) -> Result<()> {
         *self.turn_cache_backfill().lock() = BackfillState::default();
-        match &self.backend {
-            StorageBackend::Postgres(db) => db.repair_unmetered_cache_writes().await,
-            StorageBackend::Sqlite(db) => db.repair_unmetered_cache_writes().await,
-        }
+        with_facts!(self, facts: writer, |db| db.repair_unmetered_cache_writes(facts).await)
     }
 
     /// Run one bounded keyset-paginated backfill batch from `events` into
@@ -1142,24 +1221,17 @@ impl Store {
         scan_limit: usize,
         retention_days: i64,
     ) -> Result<BackfillProgress> {
-        match &self.backend {
-            StorageBackend::Postgres(db) => {
-                db.backfill_turn_cache_facts_batch(self, scan_limit, retention_days)
-                    .await
-            }
-            StorageBackend::Sqlite(db) => {
-                db.backfill_turn_cache_facts_batch(self, scan_limit, retention_days)
-                    .await
-            }
-        }
+        with_facts!(self, facts: writer, |db| {
+            db.backfill_turn_cache_facts_batch(facts, self, scan_limit, retention_days)
+                .await
+        })
     }
 
     /// Delete `turn_cache_facts` older than `retention_days`.
     pub async fn prune_turn_cache_facts(&self, retention_days: i64) -> Result<u64> {
-        match &self.backend {
-            StorageBackend::Postgres(db) => db.prune_turn_cache_facts(retention_days).await,
-            StorageBackend::Sqlite(db) => db.prune_turn_cache_facts(retention_days).await,
-        }
+        with_facts!(self, facts: writer, |db| {
+            db.prune_turn_cache_facts(facts, retention_days).await
+        })
     }
 
     /// Read SQL-aggregated turn-level cache efficiency metrics strictly scoped
@@ -1174,9 +1246,8 @@ impl Store {
         window: &str,
     ) -> Result<AccountCacheMetrics> {
         let backfill = self.turn_cache_backfill().lock().clone();
-        match &self.backend {
-            StorageBackend::Postgres(db) => {
-                db.account_cache_metrics(
+        with_facts!(self, facts: readers, |db| {
+            db.account_cache_metrics(facts,
                     &backfill,
                     owner_user_id,
                     provider,
@@ -1185,21 +1256,8 @@ impl Store {
                     to_ms,
                     window,
                 )
-                .await
-            }
-            StorageBackend::Sqlite(db) => {
-                db.account_cache_metrics(
-                    &backfill,
-                    owner_user_id,
-                    provider,
-                    provider_account_id,
-                    from_ms,
-                    to_ms,
-                    window,
-                )
-                .await
-            }
-        }
+            .await
+        })
     }
 
     /// Read SQL-aggregated turn-level cache efficiency metrics and bounded
@@ -1214,9 +1272,8 @@ impl Store {
         recent_turn_limit: usize,
     ) -> Result<SessionCacheMetrics> {
         let backfill = self.turn_cache_backfill().lock().clone();
-        match &self.backend {
-            StorageBackend::Postgres(db) => {
-                db.session_cache_metrics(
+        with_facts!(self, facts: readers, |db| {
+            db.session_cache_metrics(facts,
                     &backfill,
                     session_id,
                     owner_user_id,
@@ -1224,19 +1281,7 @@ impl Store {
                     provider_account_id,
                     recent_turn_limit,
                 )
-                .await
-            }
-            StorageBackend::Sqlite(db) => {
-                db.session_cache_metrics(
-                    &backfill,
-                    session_id,
-                    owner_user_id,
-                    provider,
-                    provider_account_id,
-                    recent_turn_limit,
-                )
-                .await
-            }
-        }
+            .await
+        })
     }
 }

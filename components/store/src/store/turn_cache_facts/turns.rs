@@ -20,18 +20,12 @@ pub(super) struct Scan {
     pub(super) completed: bool,
 }
 
-macro_rules! known {
-    ($created:literal) => {
-        concat!(
-            "SELECT f.turn_end_seq FROM turn_cache_facts f \
-             JOIN sessions s ON s.id = f.session_id \
-             WHERE s.id = $1 AND f.session_created_at_ms = ",
-            $created
-        )
-    };
-}
-pub(super) const KNOWN_PG: &str = known!("round(extract(epoch FROM s.created_at) * 1000)::bigint");
-pub(super) const KNOWN_SQLITE: &str = known!("s.created_at_ms");
+pub(super) const KNOWN_PG: &str = "SELECT f.turn_end_seq FROM turn_cache_facts f \
+     JOIN sessions s ON s.id = f.session_id \
+     WHERE s.id = $1 AND f.session_created_at_ms = \
+     round(extract(epoch FROM s.created_at) * 1000)::bigint";
+const KNOWN_SQLITE: &str = "SELECT turn_end_seq FROM turn_cache_facts \
+     WHERE session_id = $1 AND session_created_at_ms = $2";
 
 macro_rules! all {
     ($store:expr, $query:expr $(, $value:expr)*) => {
@@ -127,10 +121,7 @@ impl Store {
         } else {
             ProjectionMode::Replay
         };
-        match &self.backend {
-            StorageBackend::Postgres(db) => db.write_turn_cache_fact(session_id, &turn, mode).await,
-            StorageBackend::Sqlite(db) => db.write_turn_cache_fact(session_id, &turn, mode).await,
-        }
+        self.write_turn(session_id, turn, mode).await
     }
 
     /// Record the turns without a fact, before a clear or purge takes their rows
@@ -146,16 +137,9 @@ impl Store {
             let mut rows = self.transcript(session_id).await?;
             missing(&mut rows, &segments, &known, retained_since(), &ends).await?
         };
-        for turn in &turns {
-            let mode = ProjectionMode::BackfillMissing;
-            match &self.backend {
-                StorageBackend::Postgres(db) => {
-                    db.write_turn_cache_fact(session_id, turn, mode).await?
-                }
-                StorageBackend::Sqlite(db) => {
-                    db.write_turn_cache_fact(session_id, turn, mode).await?
-                }
-            };
+        for turn in turns {
+            self.write_turn(session_id, turn, ProjectionMode::BackfillMissing)
+                .await?;
         }
         Ok(())
     }
@@ -193,12 +177,28 @@ impl Store {
         Ok(missing)
     }
 
+    /// Also those that only the main database has: who reads beside the Controller
+    /// copies nothing.
     async fn known_turns(&self, session_id: &str) -> Result<Vec<(i64,)>> {
-        let known = match &self.backend {
-            StorageBackend::Postgres(_) => KNOWN_PG,
-            StorageBackend::Sqlite(_) => KNOWN_SQLITE,
+        let db = match &self.backend {
+            StorageBackend::Postgres(db) => {
+                let known = sql::query_as(KNOWN_PG).bind(session_id);
+                return Ok(known.fetch_all(&db.pool).await?);
+            }
+            StorageBackend::Sqlite(db) => db,
         };
-        Ok(all!(self, known, session_id)?)
+        let created: Option<i64> =
+            sql::query_scalar("SELECT created_at_ms FROM sessions WHERE id = $1")
+                .bind(session_id)
+                .fetch_optional(&db.pool)
+                .await?;
+        let known = |pool| {
+            let known = sql::query_as::<_, (i64,)>(KNOWN_SQLITE).bind(session_id);
+            known.bind(created).fetch_all(pool)
+        };
+        let mut turns = known(&db.pool).await?;
+        turns.extend(known(self.facts_beside(&db.pool).await?).await?);
+        Ok(turns)
     }
 
     /// The turns without a fact in the next `limit` rows after the cursor. A

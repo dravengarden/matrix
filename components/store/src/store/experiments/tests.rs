@@ -1181,14 +1181,14 @@ async fn delayed_experiment_fact_keeps_admitted_agent() {
             .inserted,
         1
     );
-    let crate::store::StorageBackend::Sqlite(db) = &store.backend else {
+    let crate::store::fixtures::TestPool::Sqlite(pool) = store.facts_pool() else {
         unreachable!()
     };
     let agent: i32 = crate::store::observed_sql::query_scalar(
         "SELECT agent_no FROM experiment_mcp_call_facts WHERE session_id=$1",
     )
     .bind(id)
-    .fetch_one(&db.pool)
+    .fetch_one(pool)
     .await
     .unwrap();
     assert_eq!(agent, 1);

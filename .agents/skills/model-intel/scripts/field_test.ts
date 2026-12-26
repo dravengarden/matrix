@@ -540,6 +540,15 @@ test("readCacheTelemetryAudit detects unprojected rollback turns despite stale c
     db.query("DELETE FROM turn_cache_facts WHERE turn_end_seq = 5").run();
     const missing = readCacheTelemetryAudit(dbPath, 14, now);
     assertEquals([missing.projection, missing.moved_sessions], ["incomplete", 1]);
+    // The service writes new facts beside the database, and copies old ones there.
+    db.query("ATTACH ? AS evals").run(join(dir, "evals.sqlite"));
+    db.exec("CREATE TABLE evals.turn_cache_facts AS SELECT * FROM main.turn_cache_facts");
+    db.query("INSERT INTO evals.turn_cache_facts VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run(
+      "s1", 1000, 5, inWindow, "codex", "3.6.32", "gpt-6.2-sol", "end_turn", "human", null, 0, 1, 2000, 1800, null,
+    );
+    const both = readCacheTelemetryAudit(dbPath, 14, now, () => 0);
+    assertEquals([both.projection, both.source], ["complete", "turn_cache_facts"]);
+    assertEquals(both.providers[0]?.turns, 2);
     db.close();
     assertEquals(audit.providers[0]?.turns, 2);
     assertEquals(audit.providers[0]?.renewed_turns, 0);

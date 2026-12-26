@@ -1052,7 +1052,7 @@ impl SqliteStorage {
         highwaters: &HashMap<String, u64>,
         anchors: &[crate::transcript_anchors::AnchorWrite],
         occurrences: &[crate::task_notifications::Occurrence],
-    ) -> Result<()> {
+    ) -> Result<Vec<super::turn_cache_facts::ReadyFact>> {
         let mut prepared = Vec::with_capacity(events.len());
         for envelope in events {
             let mut payload = crate::persistence::persisted_event_payload(envelope)
@@ -1129,7 +1129,7 @@ impl SqliteStorage {
         }
         super::managed_calls::project_events_sqlite(&mut transaction, events, now_ms(), None)
             .await?;
-        super::turn_cache_facts::project_events_sqlite(
+        let ready = super::turn_cache_facts::ready_events_sqlite(
             &mut transaction,
             events,
             &newly_inserted_turn_ends,
@@ -1138,7 +1138,7 @@ impl SqliteStorage {
         sql::commit(transaction)
             .await
             .context("commit SQLite event batch")?;
-        Ok(())
+        Ok(ready)
     }
 
     pub(super) fn artifact_path(&self, name: &str) -> Option<std::path::PathBuf> {
@@ -1845,13 +1845,19 @@ mod event_batch_tests {
         ];
         let intent = Occurrence::permission("s", 8);
         for next in [132, 12] {
-            db.upsert_event_batch(
-                &events,
-                &HashMap::from([("s".into(), next)]),
-                &anchors,
-                std::slice::from_ref(&intent),
-            )
-            .await?;
+            let ready = db
+                .upsert_event_batch(
+                    &events,
+                    &HashMap::from([("s".into(), next)]),
+                    &anchors,
+                    std::slice::from_ref(&intent),
+                )
+                .await?;
+            let facts: Vec<_> = ready
+                .iter()
+                .map(crate::store::turn_cache_facts::ReadyFact::told)
+                .collect();
+            assert_eq!(facts, [(130, "end_turn"), (131, "end_turn")]);
         }
         let actual: Vec<(i64, String)> =
             sql::query_as("SELECT seq,payload FROM events ORDER BY seq")
@@ -1879,15 +1885,6 @@ mod event_batch_tests {
                 intent.category.delay_ms(),
                 intent.category.ttl_ms()
             )]
-        );
-        let facts: Vec<(i64, String)> = sql::query_as(
-            "SELECT turn_end_seq,stop_reason FROM turn_cache_facts ORDER BY turn_end_seq",
-        )
-        .fetch_all(&db.pool)
-        .await?;
-        assert_eq!(
-            facts,
-            vec![(130, "end_turn".into()), (131, "end_turn".into())]
         );
         Ok(())
     }

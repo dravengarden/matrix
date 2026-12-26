@@ -163,7 +163,7 @@ group(
   "plugin-journals",
   "plugin_install_operations plugin_install_staging_resolutions plugin_uninstall_operations plugin_uninstall_resolutions telemetry_binding_journal",
 );
-group("Cache facts", "partial", "cache-facts", "experiment_mcp_call_facts turn_cache_facts");
+group("Cache facts", "moved", "cache-facts", "experiment_mcp_call_facts turn_cache_facts");
 group("Cache events", "moved", "cache-facts", "session_cache_events");
 group(
   "Marks of the moves",

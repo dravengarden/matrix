@@ -1482,6 +1482,10 @@ const PUBLISHED_EVALS_SQLITE_MIGRATIONS: &[(&str, &str)] = &[
         "0004_session_cache_events.sql",
         "d4de81c498f8451fc7ec180a9a467f76e52ca4172d3c270ee56ed1bfb318f144",
     ),
+    (
+        "0005_turn_facts.sql",
+        "b8fde943236b956c246624b75d2058d50b9c2af719d2725cc279c16f45ca8c1a",
+    ),
 ];
 
 #[test]

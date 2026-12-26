@@ -774,8 +774,6 @@ pub(in crate::store) async fn purge_deleted_sqlite(
     }
     let mut native_scopes = std::collections::HashMap::new();
     for session_id in &purging {
-        crate::store::turn_cache_facts::project_missing_for_session_sqlite(&mut tx, session_id)
-            .await?;
         let scopes =
             crate::store::native_conversation_purges::writers::collect_purging_session_scope_sqlite(
                 &mut tx, session_id, prepared.get(session_id).and_then(Prepared::children),
