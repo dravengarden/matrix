@@ -43,13 +43,17 @@ fn start_ui_logs(
 }
 
 fn service_configuration(
-    data_dir: &std::path::Path,
+    args: &ServeArgs,
 ) -> anyhow::Result<(PathBuf, crate::config::Handle, tokio::task::JoinHandle<()>)> {
     startup_phases::done("controller_hosts");
+    anyhow::ensure!(
+        args.product_auth_enabled,
+        "Device authentication is mandatory; authentication cannot be disabled"
+    );
     // An invalid Service configuration refuses startup before any state is
     // touched, so a rolling update keeps the previous instance serving.
     let scope = crate::config::Scope::Service;
-    let path = scope.path_in(data_dir);
+    let path = scope.path_in(&args.data_dir);
     let config = crate::config::Handle::new(crate::config::load(scope, &path)?);
     let watcher = config.watch(scope, path.clone());
     Ok((path, config, watcher))
@@ -113,12 +117,8 @@ pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
             println!("{}", serde_json::to_string_pretty(&report)?);
             return Ok(());
         }
-        anyhow::ensure!(
-            args.product_auth_enabled,
-            "Device authentication is mandatory; authentication cannot be disabled"
-        );
         let (service_config_path, service_config, _service_config_watch) =
-            service_configuration(&args.data_dir)?;
+            service_configuration(&args)?;
         plugin_catalog.initialize()?;
         let plugin_dir = crate::plugin_dir::PluginDir::open(&args.data_dir)
             .context("opening plugin directory")?;
