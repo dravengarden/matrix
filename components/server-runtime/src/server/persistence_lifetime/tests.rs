@@ -37,7 +37,7 @@ impl Fixture {
         }
     }
 
-    async fn start(&mut self, store: &Store) {
+    async fn try_start(&mut self, store: &Store) -> anyhow::Result<()> {
         self.owner
             .start_writer(
                 store.clone(),
@@ -47,7 +47,10 @@ impl Fixture {
                 self.health.clone(),
             )
             .await
-            .unwrap();
+    }
+
+    async fn start(&mut self, store: &Store) {
+        self.try_start(store).await.unwrap();
         assert!(self.runtime.is_healthy(true));
     }
 
@@ -322,6 +325,36 @@ async fn sqlite_persistence_claim_keeps_scoped_main_timeout_classification() {
     assert_eq!(observed.pool_timed_out, [1, 0, 0, 0]);
     assert_eq!((observed.busy, observed.busy_snapshot), (0, 0));
     drop(held);
+    f.owner.finish(Ok(())).await.unwrap();
+}
+
+/// A busy database during the start: the first read gets a connection, and the list of
+/// the moved sessions gets none. Without that list there is no store writer, so there is
+/// no start either.
+#[tokio::test]
+async fn sqlite_persistence_a_start_that_cannot_list_the_moved_sessions_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = wal_store(&dir).await;
+    let mut f = Fixture::new(&dir);
+    let TestPool::Sqlite(pool) = store.test_pool() else {
+        panic!("expected SQLite");
+    };
+    let mut held = Vec::new();
+    for _ in 0..pool.options().get_max_connections() {
+        held.push(pool.acquire().await.unwrap());
+    }
+    // The pool serves those who wait in their order: the first read of the start, and
+    // then this test again.
+    let (started, last) = tokio::join!(biased; f.try_start(&store), async {
+        let next = pool.acquire();
+        tokio::pin!(next);
+        assert!(futures::poll!(next.as_mut()).is_pending());
+        held.pop();
+        next.await.unwrap()
+    });
+    assert!(started.is_err(), "it goes on without a store writer");
+    assert!(f.owner.domain.is_none());
+    drop((held, last));
     f.owner.finish(Ok(())).await.unwrap();
 }
 
