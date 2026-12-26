@@ -89,7 +89,7 @@ pub(super) fn requested(request: &Request) -> bool {
 }
 
 pub(super) fn mint_call_id(request: &Request) -> String {
-    cowboy::model::short_id::mint_m(if requested(request) {
+    crate::model::short_id::mint_m(if requested(request) {
         "viewcall"
     } else {
         "call"
