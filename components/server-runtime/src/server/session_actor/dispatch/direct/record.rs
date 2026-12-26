@@ -5,6 +5,7 @@ use super::{
     Connection, CoreTables, EffectReply, EffectRequest, Expected, Prompt, Stage, Text, binding,
     rows,
 };
+use crate::remote_runtime::handoff::ID_PREFIX;
 use crate::session_binding::workers::Fit;
 use anyhow::{Context as _, Result, ensure};
 use serde_json::Value;
@@ -93,7 +94,7 @@ impl Flight {
             worker: workers.current().context("no current worker")?.to_owned(),
             prompt: p.epoch,
         };
-        let command_id = format!("handoff:{}", request.effect_id);
+        let command_id = format!("{ID_PREFIX}{}", request.effect_id);
         let flight = Self {
             request,
             prompt,

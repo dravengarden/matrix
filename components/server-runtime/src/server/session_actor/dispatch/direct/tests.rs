@@ -201,6 +201,7 @@ enum Mode {
     Repeated,
     Refused,
     Disconnected,
+    Expired,
     Policy,
     ClearAtGate,
     OutdatedAtGate,
@@ -389,6 +390,7 @@ impl Transport for Fake {
             let outcome = match mode {
                 Mode::Repeated => Outcome::NotWritten(NotWritten::Repeated),
                 Mode::Disconnected => Outcome::NotWritten(NotWritten::NotConnected),
+                Mode::Expired => Outcome::NotWritten(NotWritten::TooLate),
                 _ => match gate() {
                     Err(reason) => Outcome::NotWritten(NotWritten::Gate(reason)),
                     Ok(()) => {
@@ -489,6 +491,7 @@ async fn refuses_claude_named_accounts_and_pause_and_rechecks_final_gates() -> R
         (Mode::ClearAtGate, false),
         (Mode::OutdatedAtGate, false),
         (Mode::Disconnected, false),
+        (Mode::Expired, false),
         (Mode::ForeignAdmission, false),
         (Mode::Normal, true),
         (Mode::Hold, false),

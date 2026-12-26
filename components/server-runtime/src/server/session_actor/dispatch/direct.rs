@@ -271,6 +271,7 @@ impl<T: Ports> Direct<T> {
             },
             Outcome::NotWritten(reason) => Ok(refused(match reason {
                 NotWritten::NotConnected => "worker not connected",
+                NotWritten::TooLate => "handoff expired",
                 NotWritten::Worker(r) | NotWritten::Unsupported(r) => r,
                 NotWritten::Repeated | NotWritten::Gate(_) => unreachable!(),
             })),
