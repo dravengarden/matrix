@@ -23,9 +23,16 @@ fn checked(db: &Connection, owner: &str) -> Result<Option<Registry>> {
 
 impl Binding<'_> {
     pub(super) fn current(&self, db: &Connection) -> Result<bool> {
-        if self.hold_allows != Some(true) {
-            return Ok(false);
-        }
+        Ok(self.hold_allows == Some(true) && self.available(db, true)?)
+    }
+
+    // Sign-in can repair an account under a hold. Only child admission
+    // requires the hold and a current child binding.
+    pub(super) fn login_available(&self, db: &Connection) -> Result<bool> {
+        self.available(db, false)
+    }
+
+    fn available(&self, db: &Connection, child: bool) -> Result<bool> {
         let Some(row) = checked(db, self.owner)? else {
             return Ok(false);
         };
@@ -33,10 +40,9 @@ impl Binding<'_> {
             .accounts
             .iter()
             .filter(|a| a.id.as_str() == self.account);
-        Ok(matches
-            .next()
-            .is_some_and(|a| a.available() && a.admits_binding(self.revision, row.revision))
-            && matches.next().is_none())
+        Ok(matches.next().is_some_and(|a| {
+            a.available() && (!child || a.admits_binding(self.revision, row.revision))
+        }) && matches.next().is_none())
     }
 }
 

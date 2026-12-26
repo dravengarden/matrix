@@ -89,7 +89,7 @@ fn progress(tx: &Tx<'_>) -> Result<()> {
         WHERE owner_user_id=? AND operation_id='login'",
         [login.to_string(), OWNER.into()],
     )?;
-    let grant = request("g").resolve_grant(tx, &binding(), Some(1))?;
+    let grant = request("g").resolve_grant(tx, &serde_json::from_str(PREPARED)?, Some(1))?;
     assert_eq!(document(&grant)?["phase"]["state"], "committed");
     tx.execute(
         "UPDATE core_account_registry_provider_native_login_renewals
@@ -198,19 +198,10 @@ fn check(tx: &Tx<'_>) -> Result<()> {
     insert(tx, OWNER, SLOT, "one", "raw")?;
     assert!(insert(tx, OWNER, SLOT, "two", "other").is_err());
     assert!(replace(tx, OWNER, SLOT, "different", "new").is_err());
-    assert!(remove_retirement(tx, OWNER, "stop", "hash").is_err());
-    assert!(remove_retirement(tx, OWNER, SLOT, "two").is_err());
-    remove_retirement(tx, OWNER, SLOT, "one")?;
+    assert!(confirm_retirement(tx, OWNER, "stop", "hash").is_err());
+    assert!(confirm_retirement(tx, OWNER, SLOT, "two").is_err());
+    confirm_retirement(tx, OWNER, SLOT, "one")?;
     assert!(operation(tx, OWNER, SLOT)?.is_none());
-    let held = Binding {
-        hold_allows: Some(false),
-        ..binding()
-    };
-    assert!(
-        request("held")
-            .reserve_native(tx, &held, MACHINE, "request", LOGIN)
-            .is_err()
-    );
     let old = request("login").reserve_native(tx, &binding(), MACHINE, "unused", "unused")?;
     assert_eq!(old, (LOGIN.into(), false));
     assert!(
@@ -221,24 +212,20 @@ fn check(tx: &Tx<'_>) -> Result<()> {
         .reserve_native(tx, &binding(), MACHINE, "unused", LOGIN)
         .is_err()
     );
-    assert!(
-        request("new")
-            .reserve_native(tx, &binding(), MACHINE, "request", LOGIN)
-            .is_err()
-    );
-    let raw = LOGIN
-        .replace(":1,", ":2,")
-        .replace("\"request\"", "\"next\"");
-    assert!(
-        request("new")
-            .reserve_native(tx, &binding(), MACHINE, "next", &raw)?
-            .1
+    let raw = LOGIN.replace("request\"", "next\"");
+    let (saved, fresh) = request("new").reserve_native(tx, &binding(), MACHINE, "next", &raw)?;
+    assert!(fresh);
+    assert_eq!(document(&saved)?["native_generation"], 2);
+    assert_eq!(document(&saved)?["future"], 17);
+    assert_eq!(
+        request("new").reserve_native(tx, &binding(), MACHINE, "next", &raw)?,
+        (saved, false)
     );
     assert_eq!(capacity::generation(tx, OWNER, ACCOUNT, MACHINE)?, 2);
-    let cancelled = request("g").resolve_grant(tx, &binding(), None)?;
+    let cancelled = request("g").resolve_grant(tx, &serde_json::from_str(PREPARED)?, None)?;
     assert_eq!(document(&cancelled)?["phase"]["state"], "cancelled");
     assert_eq!(
-        request("g").resolve_grant(tx, &binding(), Some(1))?,
+        request("g").resolve_grant(tx, &serde_json::from_str(PREPARED)?, Some(1))?,
         cancelled
     );
     assert!(Tables::read(tx)?["provider_grant_routes"].is_empty());
@@ -343,5 +330,135 @@ fn registry_operations_preserve_progress_and_reject_conflicts() -> Result<()> {
     let mut other = main.clone();
     other.get_mut("provider_account_operations").unwrap()[0][2] = json!("second");
     assert!(Tables::join(main, Some(&other), &()).is_err());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn registry_operations_hold_blocks_children_but_allows_repair() -> Result<()> {
+    for hold_allows in [None, Some(false)] {
+        let dir = tempfile::tempdir()?;
+        let (store, ledger) = start::<Tables>(dir.path()).await;
+        seed(&store).await?;
+        move_out::<Tables>(dir.path(), &store, &ledger).await;
+        let handle = Handle::acquire(&store).await?;
+        handle
+            .write(async { bail!("unexpected Main") }, move |tx| {
+                let held = Binding {
+                    hold_allows,
+                    ..binding()
+                };
+                assert!(!held.current(tx)?);
+                let login = LOGIN.replace("request\"", "repair\"");
+                let (saved, fresh) =
+                    request("repair").reserve_native(tx, &held, MACHINE, "repair", &login)?;
+                assert!(fresh);
+                assert_eq!(document(&saved)?["native_generation"], 2);
+                let intent = serde_json::from_str(PREPARED)?;
+                let grant = request("g").resolve_grant(tx, &intent, Some(1))?;
+                assert_eq!(document(&grant)?["phase"]["state"], "committed");
+                assert!(!held.current(tx)?);
+                Ok(())
+            })
+            .await?;
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn registry_operations_refuse_wrong_generation_and_changed_grant_intent() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (store, ledger) = start::<Tables>(dir.path()).await;
+    seed(&store).await?;
+    move_out::<Tables>(dir.path(), &store, &ledger).await;
+    let handle = Handle::acquire(&store).await?;
+    handle
+        .write(async { bail!("unexpected Main") }, |tx| {
+            let mut intent = serde_json::from_str(PREPARED)?;
+            let grant = request("g");
+            assert_eq!(
+                grant
+                    .resolve_grant(tx, &intent, Some(2))
+                    .unwrap_err()
+                    .to_string(),
+                "grant_receipt_mismatch"
+            );
+            intent.candidate_fingerprint = "different".into();
+            assert_eq!(
+                grant
+                    .resolve_grant(tx, &intent, Some(1))
+                    .unwrap_err()
+                    .to_string(),
+                "grant_receipt_mismatch"
+            );
+            assert_eq!(grant.grant(tx)?.as_deref(), Some(PREPARED));
+            assert!(Tables::read(tx)?["provider_grant_routes"].is_empty());
+            let original = serde_json::from_str(PREPARED)?;
+            let committed = grant.resolve_grant(tx, &original, Some(1))?;
+            assert!(grant.resolve_grant(tx, &intent, None).is_err());
+            assert_eq!(grant.resolve_grant(tx, &original, None)?, committed);
+            Ok(())
+        })
+        .await
+}
+
+#[test]
+fn registry_operations_keep_rebound_login_and_cleared_renewal() -> Result<()> {
+    let earlier = r#"{"dispatch_registry_revision":4,"cancel_requested":true}"#;
+    let later = r#"{"dispatch_registry_revision":5,"cancel_requested":false}"#;
+    for (first, second) in [(earlier, later), (later, earlier)] {
+        let raw = merge_text("provider_login_operations", first, second)?;
+        let login = document(&raw)?;
+        assert_eq!(login["dispatch_registry_revision"], 5);
+        assert_eq!(login["cancel_requested"], true);
+    }
+    let observation = json!([OWNER, ACCOUNT, MACHINE, 1, "id", "failed", 20, 1, 0, 0, 0]);
+    let mut cleared = observation.clone();
+    cleared[6] = 10.into();
+    cleared[7] = 0.into();
+    cleared[8] = 20.into();
+    for (first, second) in [(&observation, &cleared), (&cleared, &observation)] {
+        let mut merged = first.as_array().unwrap().clone();
+        renewal(&mut merged, second.as_array().unwrap())?;
+        assert_eq!(merged[7], 0);
+        assert_eq!(merged[8], 20);
+    }
+    Ok(())
+}
+
+#[test]
+fn registry_operations_keep_latest_retirement_and_show_superseded_claim() -> Result<()> {
+    let snapshot = |id: &str, rev: u64| {
+        let mut rows: Rows = super::super::TABLES
+            .iter()
+            .map(|t| (t.name.into(), Vec::new()))
+            .collect();
+        let result = json!({"retirement":{"operation_id":id,"before_revision":rev}});
+        rows.get_mut("provider_account_operations")
+            .unwrap()
+            .push(vec![
+                json!(OWNER),
+                json!(SLOT),
+                json!(id),
+                json!(result.to_string()),
+            ]);
+        rows
+    };
+    let old = snapshot("old", 3);
+    let new = snapshot("new", 4);
+    let mut confirmed = old.clone();
+    confirmed
+        .get_mut("provider_account_operations")
+        .unwrap()
+        .clear();
+    for (first, second, side) in [(&old, &new, 0), (&new, &old, 1)] {
+        let joined = Tables::join(first.clone(), Some(second), &())?;
+        assert_eq!(joined, new);
+        assert_eq!(
+            Tables::loses(&joined, &[first, second]),
+            json!([{"side":side,"table":"provider_account_operations","row":0}])
+        );
+    }
+    assert_eq!(Tables::join(confirmed, Some(&old), &())?, old);
+    assert!(Tables::join(old, Some(&snapshot("different", 3)), &()).is_err());
     Ok(())
 }

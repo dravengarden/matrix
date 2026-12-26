@@ -87,7 +87,7 @@ pub(super) fn replace(
     Ok(())
 }
 
-pub(super) fn remove_retirement(tx: &Tx<'_>, owner: &str, slot: &str, hash: &str) -> Result<()> {
+pub(super) fn confirm_retirement(tx: &Tx<'_>, owner: &str, slot: &str, hash: &str) -> Result<()> {
     ensure!(
         slot.starts_with("browser-retire:")
             && tx.execute(
@@ -131,22 +131,27 @@ impl Request<'_> {
     fn resolve_grant(
         &self,
         tx: &Tx<'_>,
-        binding: &capacity::Binding<'_>,
+        intent: &super::super::grants::Receipt,
         generation: Option<u64>,
     ) -> Result<String> {
         use super::super::grants::{Phase, Receipt};
+        ensure!(
+            intent.operation_id == self.id
+                && intent.phase == Phase::Prepared
+                && generation.is_none_or(|n| intent.expected_generation.checked_add(1) == Some(n)),
+            "grant_receipt_mismatch"
+        );
         let raw = self.grant(tx)?.context("missing grant")?;
         let receipt: Receipt =
             serde_json::from_str(&raw).map_err(|error| invalid("grant", &error))?;
-        ensure!(receipt.operation_id == self.id, "wrong grant operation");
+        let mut prepared = receipt.clone();
+        prepared.phase = Phase::Prepared;
+        ensure!(&prepared == intent, "grant_receipt_mismatch");
         if receipt.phase != Phase::Prepared {
             return Ok(raw);
         }
         let mut value = document(&raw)?;
-        let current = binding.owner == self.owner
-            && binding.account == receipt.account_id.as_str()
-            && binding.current(tx)?
-            && capacity::grant_current(tx, self.owner, &receipt)?;
+        let current = capacity::grant_current(tx, self.owner, &receipt)?;
         value["phase"] = if let Some(generation) = generation.filter(|_| current) {
             tx.execute(
                 "INSERT INTO core_account_registry_provider_grant_routes
@@ -191,10 +196,10 @@ impl Request<'_> {
         if let Some(value) = self.prior(old)? {
             return Ok((value, false));
         }
-        let value = document(raw)?;
+        let mut value = document(raw)?;
         ensure!(
             self.owner == binding.owner
-                && binding.current(tx)?
+                && binding.login_available(tx)?
                 && value["input"]["account_id"] == binding.account
                 && value["input"]["machine_id"] == machine
                 && value["request_id"] == request_id,
@@ -203,10 +208,10 @@ impl Request<'_> {
         let next = capacity::generation(tx, self.owner, binding.account, machine)?
             .checked_add(1)
             .context("generation exhausted")?;
-        ensure!(
-            value["native_generation"] == next,
-            "stale native generation"
-        );
+        // The generation belongs to the first committed reservation. A caller
+        // need not predict how many other reservations committed ahead of it.
+        value["native_generation"] = next.into();
+        let raw = value.to_string();
         tx.execute(
             "INSERT INTO core_account_registry_provider_native_generations
             (owner_user_id,account_id,machine_id,generation) VALUES(?,?,?,?)
@@ -217,9 +222,9 @@ impl Request<'_> {
         tx.execute(
             "INSERT INTO core_account_registry_provider_login_operations
             (owner_user_id,operation_id,request_hash,request_id,value) VALUES(?,?,?,?,?)",
-            [self.owner, self.id, self.hash, request_id, raw],
+            [self.owner, self.id, self.hash, request_id, &raw],
         )?;
-        Ok((raw.into(), true))
+        Ok((raw, true))
     }
 }
 
@@ -268,10 +273,21 @@ fn merge_text(table: &str, a: &str, b: &str) -> Result<String> {
         }
         "provider_login_operations" => {
             flag(&mut out, &mut other, "cancel_requested")?;
+            // The first identity bind can advance this same login's admission.
+            let key = "dispatch_registry_revision";
+            if out[key] != other[key] {
+                if out[key].is_null() || other[key].is_null() {
+                    added(&mut out, &mut other, key)?;
+                } else {
+                    let left = out[key].as_i64().context("invalid login revision")?;
+                    let right = other[key].as_i64().context("invalid login revision")?;
+                    out[key] = left.max(right).into();
+                    other[key] = out[key].clone();
+                }
+            }
             for key in [
                 "dispatch_rejection",
                 "dispatch_recipient_fingerprint",
-                "dispatch_registry_revision",
                 "native_completion",
                 "native_logout",
                 "native_binding_revision",
@@ -440,7 +456,7 @@ fn renewal(a: &mut Row, b: &Row) -> Result<()> {
         merged[8] = number(a, 8)?.max(number(b, 8)?).into();
     }
     if number(&merged, 9)? > number(&merged, 3)?
-        || number(&merged, 8)? > number(&merged, 6)?
+        || number(&merged, 8)? >= number(&merged, 6)?
         || (same && chosen[6] == old[6] && old[7] == 0)
     {
         merged[7] = 0.into();
@@ -449,9 +465,38 @@ fn renewal(a: &mut Row, b: &Row) -> Result<()> {
     Ok(())
 }
 
+// A confirmed slot can reappear from an older Main. Keeping the original
+// operation ID makes a later confirmation a retry of that same retirement.
+// A new claim at a later profile revision supersedes the earlier slot.
+fn retirement_revision(row: &[Value]) -> Result<u64> {
+    let result = document(row[3].as_str().context("invalid retirement receipt")?)?;
+    let claim = &result["retirement"];
+    ensure!(
+        row[2].is_string() && claim["operation_id"] == row[2],
+        "retirement claim changed"
+    );
+    claim["before_revision"]
+        .as_u64()
+        .context("invalid retirement revision")
+}
+
 pub(super) fn merge(table: &Table, a: &mut Row, b: &Row) -> Result<()> {
     if table.name == "provider_native_login_renewals" {
         return renewal(a, b);
+    }
+    if table.name == "provider_account_operations"
+        && a[1]
+            .as_str()
+            .is_some_and(|slot| slot.starts_with("browser-retire:"))
+        && a[2] != b[2]
+    {
+        let old = retirement_revision(a)?;
+        let new = retirement_revision(b)?;
+        ensure!(new != old, "conflicting retirement claims at one revision");
+        if new > old {
+            a.clone_from(b);
+        }
+        return Ok(());
     }
     let last = a.len() - 1;
     ensure!(a[..last] == b[..last], "request identity differs");
@@ -573,6 +618,6 @@ impl super::browser::Operations for Tables {
     }
 
     fn confirm_retirement(tx: &Tx<'_>, owner: &str, slot: &str, hash: &str) -> Result<()> {
-        remove_retirement(tx, owner, slot, hash)
+        confirm_retirement(tx, owner, slot, hash)
     }
 }
