@@ -1,0 +1,277 @@
+#!/usr/bin/env python3
+"""Run from a clean, disposable Matrix worktree, once the ledger users agree.
+
+    python3 tools/move-ledger.py
+    python3 tools/move-ledger.py --check
+
+Never commits, pushes or changes a database. Re-run on the merged source
+rather than applying a patch made against an older directory. Old branches
+can merge the move commit with Git rename detection enabled (merge -Xfind-renames).
+"""
+import argparse
+import hashlib
+import re
+import subprocess
+import tomllib
+from pathlib import Path
+
+STORE = Path("components/store")
+DEST = Path("components/ledger")
+SRC = STORE / "src"
+OUT = DEST / "src"
+OLD = "actor_ledger"
+
+
+def require(ok, detail):
+    if not ok:
+        raise SystemExit(detail)
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args], text=True).strip()
+
+
+def replace(path, old, new, count=1):
+    path = Path(path)
+    text = path.read_text()
+    require(text.count(old) == count, f"{path}: expected {count} occurrences of {old!r}")
+    path.write_text(text.replace(old, new))
+
+
+def hashes(root):
+    return {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
+            for p in sorted(root.rglob("*.sql"))}
+
+
+def manifests():
+    # Match the versions and feature selections already used in Store.
+    store = STORE / "Cargo.toml"
+    text = store.read_text()
+    deps = "anyhow chrono libc parking_lot rusqlite rustix semver serde serde_json sha2 tempfile tokio tracing".split()
+    dev = ["futures", "tokio"]
+    manifest = '''[package]
+name = "matrix-ledger"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT"
+rust-version = "1.102.0"
+
+[features]
+test-support = []
+
+[dependencies]
+'''
+    dependencies = text.split("[dependencies]\n")[1].split("[dev-dependencies]")[0]
+    for name in deps:
+        line = next(line for line in dependencies.splitlines() if line.startswith(name + " = "))
+        manifest += line.replace(", optional = true", "") + "\n"
+    manifest += '\n[dev-dependencies]\nfutures = "0.3"\ntokio = { version = "1", features = ["test-util"] }\n\n'
+    manifest += text[text.index("[lints.rust]"):]
+    (DEST / "Cargo.toml").write_text(manifest)
+    replace(store, "full = [\n", 'full = [\n  "dep:matrix-ledger",\n')
+    replace(store, 'test-support = [', 'test-support = ["matrix-ledger?/test-support", ')
+    replace(store, '[dependencies]\n', '[dependencies]\nmatrix-ledger = { version = "0.1.0", path = "../ledger", optional = true }\n')
+    replace("Cargo.toml", '"components/store",', '"components/ledger", "components/store",')
+    lock = Path("Cargo.lock")
+    package = next(p for p in tomllib.loads(lock.read_text())["package"] if p["name"] == "matrix-store")
+    names = set(deps + dev)
+    versions = [x for x in package["dependencies"] if x.split()[0] in names]
+    require(len(versions) == len(names), "review dependency selection in Cargo.lock")
+    block = '[[package]]\nname = "matrix-ledger"\nversion = "0.1.0"\ndependencies = [\n'
+    block += "".join(f' "{v}",\n' for v in versions) + "]\n\n"
+    anchor = '[[package]]\nname = "matrix-machine"'
+    replace(lock, anchor, block + anchor)
+    before, tail = lock.read_text().split('name = "matrix-store"\n')
+    lock.write_text(before + 'name = "matrix-store"\n' +
+                    tail.replace(' "matrix-wire",', ' "matrix-ledger",\n "matrix-wire",', 1))
+
+
+def inventories():
+    replace("justfile", '-p matrix-codeact-runtime -p matrix-store ',
+            '-p matrix-codeact-runtime -p matrix-ledger -p matrix-store ')
+    replace("tools/check-module-layers.ts", '  matrix_store: "components/store/src",',
+            '  matrix_ledger: "components/ledger/src",\n  matrix_store: "components/store/src",')
+    replace("flake.nix", '        ./components/sqlite-observe\n',
+            '        ./components/ledger\n        ./components/sqlite-observe\n')
+    replace("flake.nix", '        ./components/sqlite-observe/Cargo.toml\n',
+            '        ./components/ledger/Cargo.toml\n        ./components/ledger/src/lib.rs\n'
+            '        ./components/sqlite-observe/Cargo.toml\n', 2)
+    replace("flake.nix", '"-p" "matrix-store"', '"-p" "matrix-ledger" "-p" "matrix-store"')
+    # Keep the retained-worker comparison. Its pin advances separately.
+    for path in Path("tools").glob("*.json"):
+        text = path.read_text()
+        for part in (OLD, "ledger"):
+            text = text.replace(f"{SRC}/{part}/", f"{OUT}/{part}/")
+        if text != path.read_text():
+            path.write_text(text)
+    check = OUT / "ledger/check-api.sh"
+    text = check.read_text().replace("components/store/", "components/ledger/")
+    check.write_text(text.replace("matrix-store", "matrix-ledger").replace("matrix_store", "matrix_ledger"))
+
+
+def extract(text, begin, end):
+    start = text.index(begin)
+    return text[start:text.index(end, start)]
+
+
+def registration():
+    # These constants belong to the host. Preserve the build's exact values,
+    # and check them against Store so a later change cannot silently drift.
+    engine = OUT / OLD
+    origin = (SRC / "file_origin.rs").read_text()
+    version = (SRC / "ledger_format.rs").read_text()
+    snapshot = extract(origin, "pub const SNAPSHOT_ID:", "\n")
+    floor = extract(version, "pub const GUARD:", "\n")
+    marker = extract(version, "pub(crate) fn has_table(", "/// Record that this ledger")
+    config = engine / "guard/host.rs"
+    data = config.read_text().replace("use super::Policy;", "use crate::actor_ledger::Policy;")
+    data = data.replace("crate::ledger_format::GUARD", "GUARD").replace(
+        "crate::ledger_format::required_reader", "crate::required_reader")
+    (DEST / "host.rs").write_text(data + "\n" + snapshot + "\n" + floor + "\n")
+    config.unlink()
+    replace(engine / "guard.rs", "mod host;\npub(super) use host::POLICY;", "pub(super) use crate::host::POLICY;")
+    replace(engine / "mod.rs", "mod guard;", "mod guard;\npub(crate) use guard::Policy;")
+    # Move the marker reader as a unit, sharing the original query.
+    replace(SRC / "ledger_format.rs", marker, "pub use matrix_ledger::required_reader;\n"
+            "pub(crate) use matrix_ledger::has_table;\n\n")
+    marker = marker.replace("pub(crate) fn has_table", "pub fn has_table")
+    (SRC / "digest.rs").rename(OUT / "digest.rs")
+    replace(SRC / "lib.rs", "pub mod digest;", "pub use matrix_ledger::digest;")
+    (OUT / "lib.rs").write_text('''//! Atomic ledger and its host registration.
+use anyhow::{Context as _, Result};
+use rusqlite::Connection;
+
+pub mod actor_ledger;
+pub mod digest;
+#[path = "../host.rs"]
+mod host;
+pub mod ledger;
+
+''' + marker)
+    replace(engine / "ledger.rs", "pub use crate::file_origin::SNAPSHOT_ID;\nuse crate::file_origin::{DataFile, Origins, has_table};",
+            "use crate::has_table;\npub use crate::host::SNAPSHOT_ID;")
+    # This equality belongs to Store. Leave no Store dependency in crate tests.
+    test = engine / "tests/guard.rs"
+    case = extract(test.read_text(), "#[test]\nfn the_lower_limit_covers", "\n\n")
+    replace(test, case + "\n\n", "")
+    replace(engine / "mod.rs", "mod alarms;", """mod alarms;
+pub const RESTRICTED_KEYS: &[&str] = crate::host::POLICY.restricted;
+pub const GUARD_FLOOR: u32 = crate::host::POLICY.guard_floor;""")
+    code = case.replace("guard::POLICY.restricted", "crate::actor_ledger::RESTRICTED_KEYS")
+    return """const _: () = {
+    assert!(crate::ledger_format::GUARD == crate::actor_ledger::GUARD_FLOOR);
+    assert!(crate::file_origin::SNAPSHOT_ID == crate::actor_ledger::SNAPSHOT_ID);
+};
+
+""" + code
+
+
+def observer():
+    # Preserve observation inside the transaction and publication only after
+    # COMMIT. The observation and its owner never need to cross into the crate.
+    ledger = OUT / OLD / "ledger.rs"
+    replace(ledger, 'impl HomeWriter {', '''pub trait Observer {
+    fn observe(&self, db: &Connection, marked: bool, empty: bool) -> Option<impl FnOnce() + '_>;
+}
+
+impl Observer for () {
+    fn observe(&self, _: &Connection, _: bool, _: bool) -> Option<fn()> {
+        None
+    }
+}
+
+impl HomeWriter {'''.replace("-> Option<fn()> {\n        None", "-> Option<impl FnOnce() + '_> {\n        None::<fn()>"))
+    replace(ledger, "startup, evidence, None)", "startup, evidence, None::<&()>)")
+    replace(ledger, "origins: Option<&Origins>", "origins: Option<&impl Observer>")
+    replace(ledger, "origins.and_then(|it| Some((it, it.observe_ledger(&tx, marked, empty)?)))",
+            "origins.and_then(|it| it.observe(&tx, marked, empty))")
+    replace(ledger, "if let Some((origins, observed)) = observed {\n            origins.committed(DataFile::Ledger, observed);",
+            "if let Some(committed) = observed {\n            committed();")
+    replace(OUT / OLD / "mod.rs", "LedgerOrigin, Message,", "LedgerOrigin, Message, Observer,")
+    return """impl crate::actor_ledger::Observer for crate::file_origin::Origins {
+    fn observe(&self, db: &rusqlite::Connection, marked: bool, empty: bool) -> Option<impl FnOnce() + '_> {
+        let observed = self.observe_ledger(db, marked, empty)?;
+        Some(move || self.committed(crate::file_origin::DataFile::Ledger, observed))
+    }
+}
+"""
+
+
+def callers():
+    # Only Store retains the blocking legacy reader. The object-only caller
+    # needs the path, never the writer's CAS operations.
+    (SRC / "ledger").mkdir()
+    (OUT / "ledger/readers.rs").rename(SRC / "ledger/readers.rs")
+    replace(OUT / "ledger/mod.rs", "pub(crate) mod readers;\n", "")
+    replace(SRC / "lib.rs", "pub mod actor_ledger;", "pub use matrix_ledger::actor_ledger;")
+    store = SRC / "store"
+    place = store / "ledger_place.rs"
+    replace(place, "Ledger, LocalCas, ObjectRef", "Ledger, ObjectRef")
+    replace(place, "LocalCas::reader(&home.path).read(&digest)", "crate::ledger::read_object(&home.path, &digest)")
+    transcript = store / "transcripts.rs"
+    replace(transcript, "use crate::actor_ledger::LocalCas;\n", "")
+    replace(transcript, "LocalCas::reader(&home)", "home")
+    replace(transcript, "LocalCas", "PathBuf", 3)
+    replace(transcript, "objects.read(&digest)", "crate::ledger::read_object(&objects, &digest)")
+    # Loan the target domain to a closure. Do not export CoreTx::of or
+    # permit the borrowed transaction to escape through its result.
+    core = OUT / OLD / "core_rows.rs"
+    replace(core, "pub(crate) const fn of<E: CoreTables>(&self) -> CoreTx<'a, E> {\n        CoreTx {",
+            """pub fn with_tables<E: CoreTables, T>(&self, work: impl FnOnce(&CoreTx<'_, E>) -> Result<T>) -> Result<T> {
+        work(&CoreTx {""")
+    replace(core, "tables: PhantomData,\n        }\n    }", "tables: PhantomData,\n        })\n    }")
+    for path, start, stop, target in [
+        (place, "let tx = tx.of::<D>();", "\n        };", "D"),
+        (store / "ledger_place/together_back.rs", "let tx = tx.of::<D>();", "\n    });", "D"),
+        (store / "runtime_incidents/with_rows.rs", "let tx = &tx.of::<SignalTables>();", "\n}", "SignalTables"),
+    ]:
+        block = extract(path.read_text(), start, stop)
+        body = block[len(start):].replace("&tx", "tx")
+        replace(path, block, f"tx.with_tables::<{target}, _>(|tx| {{" + body + "\n})")
+
+
+def separate():
+    host = registration()
+    binding = observer()
+    callers()
+    (SRC / "ledger/mod.rs").write_text("pub use matrix_ledger::ledger::*;\npub(crate) mod readers;\n\n" +
+                                       binding + "\n" + host + "\n")
+
+
+def check():
+    require(not (SRC / OLD).exists(), "old implementation still present")
+    require((OUT / OLD / "mod.rs").is_file(), "missing implementation")
+    for directory in (DEST, STORE, Path(".")):
+        tomllib.loads((directory / "Cargo.toml").read_text())
+    tomllib.loads(Path("Cargo.lock").read_text())
+    require('matrix-ledger' in Path("justfile").read_text(), "test graph missing ledger")
+    subprocess.run(["sha256sum", "--check", "../ledger/schema.sha256"], cwd=OUT / OLD, check=True)
+    require(len((OUT / "ledger/api.txt").read_text().splitlines()) <= 300, "review ledger API")
+    print("SQL", hashes(OUT / OLD))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", action="store_true")
+    args = parser.parse_args()
+    if args.check or DEST.exists():
+        check()
+        return
+    require(not git("status", "--porcelain"), "use a clean, disposable worktree")
+    require(any(line.startswith("gitdir:") for line in Path(".git").read_text().splitlines()),
+            "use a linked worktree")
+    require(git("branch", "--show-current") not in ("main", "master"), "use a trial branch")
+    before = hashes(SRC / OLD)
+    OUT.mkdir(parents=True)
+    for part in (OLD, "ledger"):
+        (SRC / part).rename(OUT / part)
+    manifests()
+    inventories()
+    separate()
+    require(hashes(OUT / OLD) == before, "SQL changed")
+    check()
+
+
+if __name__ == "__main__":
+    main()
