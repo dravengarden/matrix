@@ -49,6 +49,7 @@ pub use matrix_server_auth::server::secure_transport;
 pub mod actor_commands;
 pub mod actor_settings;
 pub mod colocated_preparation;
+pub mod delivery_checks;
 pub mod send_delivery;
 pub mod session_actor;
 pub mod session_births;

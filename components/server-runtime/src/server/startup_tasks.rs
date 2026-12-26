@@ -9,6 +9,7 @@ use super::{
 };
 
 pub(super) mod lost_handoffs;
+mod reconnects;
 mod stored_status;
 
 /// `--check-plugin-catalog`: report the Catalog releases this Controller can
@@ -270,6 +271,12 @@ pub(super) fn keep_reconciling(
         Arc::clone(router),
         shutdown.clone(),
     );
+    let looks = {
+        let (hub, store, shutdown) = (hub.clone(), store.clone(), shutdown.clone());
+        let (control, router) = (Arc::clone(&machine_control), Arc::clone(&router));
+        look_at_connections(hub, store, control, router, shutdown)
+    };
+    tokio::spawn(looks);
     tokio::spawn(async move {
         let mut wait = grace;
         loop {
@@ -291,6 +298,49 @@ pub(super) fn keep_reconciling(
             }
         }
     })
+}
+
+/// Ask after each new connection of a Machine what became of what was sent to it, also
+/// long after the start.
+async fn look_at_connections(
+    hub: Hub,
+    store: Option<Store>,
+    machine_control: Arc<MachineControl>,
+    router: Arc<crate::runtime_router::RuntimeRouter>,
+    mut shutdown: watch::Receiver<bool>,
+) {
+    if !notices_ready(store.as_ref(), &mut shutdown).await {
+        return;
+    }
+    let settled =
+        |machine: &str| runtime_machine_settled(&machine_control, &router, machine, false);
+    let owner = |session: &crate::core::SessionMeta| {
+        if router.connected(&session.machine_id) {
+            lost_handoffs::owner(&router, &settled, session)
+        } else {
+            crate::core::HandoffOwner::Unknown
+        }
+    };
+    let look = async {
+        let mut machines = reconnects::Reconnects::default();
+        loop {
+            for (machine, runtime) in machines.due(&router) {
+                let store = store.as_ref();
+                let again =
+                    super::delivery_checks::after_reconnect(&hub, store, &runtime, &machine, owner);
+                machines.looked(&machine, again.await);
+            }
+            tokio::select! {
+                () = tokio::time::sleep(MACHINE_RECONNECT_SWEEP_INTERVAL) => {}
+                () = super::delivery_checks::something_left(&hub) => machines.look_again(),
+            }
+        }
+    };
+    tokio::select! {
+        biased;
+        _ = shutdown.wait_for(|stop| *stop) => {}
+        () = look => {}
+    }
 }
 
 /// [`spawn_runtime_reconciliation`] with the time that workers have to come back.
@@ -345,7 +395,16 @@ pub(super) fn reconcile_runtimes(
             let next = handoffs
                 .settle(&hub, store.as_ref(), &router, settled)
                 .await;
-            let waits = statuses.settle(&hub, store.as_ref(), settled).await;
+            // A notice waits for its Machine, however long that is away.
+            let owner = |session: &crate::core::SessionMeta| {
+                if router.connected(&session.machine_id) {
+                    lost_handoffs::owner(&router, &settled, session)
+                } else {
+                    crate::core::HandoffOwner::Unknown
+                }
+            };
+            let checked = super::delivery_checks::after_replay(&hub, store.as_ref(), owner).await;
+            let waits = statuses.settle(&hub, store.as_ref(), settled).await || !checked;
             wait = if hub.runtime_reconciliation_pending() || waits {
                 MACHINE_RECONNECT_SWEEP_INTERVAL
             } else if let Some(next) = next {
