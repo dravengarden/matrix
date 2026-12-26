@@ -17,7 +17,7 @@ use crate::{
     },
 };
 
-mod settle;
+pub(in crate::store) mod settle;
 #[cfg(test)]
 mod tests;
 
@@ -148,7 +148,11 @@ async fn last_return<D: Domain>(ledger: &Ledger) -> Result<Option<String>> {
     .await?
 }
 
-async fn locate<D: Domain>(store: &Store, home: &Path, ledger: &Ledger) -> Result<DomainPlace> {
+pub(in crate::store) async fn locate<D: Domain>(
+    store: &Store,
+    home: &Path,
+    ledger: &Ledger,
+) -> Result<DomainPlace> {
     ensure!(
         matches!(store.backend, StorageBackend::Sqlite(_)),
         "SQLite only"
@@ -169,7 +173,7 @@ async fn locate<D: Domain>(store: &Store, home: &Path, ledger: &Ledger) -> Resul
     Ok(place)
 }
 
-async fn back<D: Return>(store: &Store, ledger: &Ledger) -> Result<()> {
+pub(in crate::store) async fn back<D: Return>(store: &Store, ledger: &Ledger) -> Result<()> {
     let mark = store
         .moved_mark::<D>()
         .await?

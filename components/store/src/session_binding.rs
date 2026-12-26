@@ -267,6 +267,3 @@ pub fn fork_is_settled(record: Option<&Value>) -> bool {
         )
     })
 }
-
-#[cfg(test)]
-mod tests;

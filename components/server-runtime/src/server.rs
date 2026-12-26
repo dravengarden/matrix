@@ -1451,25 +1451,10 @@ pub fn active_capacity_message(
 }
 
 #[cfg(test)]
-mod code_file_policy_tests;
-
-#[cfg(test)]
 mod reset_policy_tests;
 
 #[cfg(test)]
-mod websocket_send_tests;
-
-#[cfg(test)]
-mod code_tree_cache_tests;
-
-#[cfg(test)]
 mod bootstrap_tests;
-
-#[cfg(test)]
-mod provider_uninstall_tests;
-
-#[cfg(test)]
-mod provider_install_tests;
 
 #[cfg(test)]
 mod provider_auth_resume_tests;

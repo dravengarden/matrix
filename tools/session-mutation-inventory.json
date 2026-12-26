@@ -2914,6 +2914,16 @@
     "main:delete from:provider_account_reset_schedules:Store::withdraw_restored_resets:d06998654d30f582": 1,
     "main:delete from:scheduled_provider_actions:Store::withdraw_restored_resets:07eae519f7ad8ddd": 1
   },
+  "components/store/src/store/retained_settings.rs": {
+    "call:move_domain": 1
+  },
+  "components/store/src/store/retained_settings/recovery.rs": {
+    "main:delete from:settings:Tables::change_main:bc819b6cdd60f722": 1,
+    "main:insert into:settings:Tables::change_main:f004a48e9bd4dad9": 1,
+    "ordering:sessions": 1,
+    "sql:delete_from:settings": 1,
+    "sql:insert_into:settings": 1
+  },
   "components/store/src/store/runtime_incidents.rs": {
     "call:recover_incident_at": 1,
     "call:upsert_incident_at": 1,

@@ -1418,6 +1418,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_session_approval_stays_valid_until_its_policy_is_stored() {
+        let fixture = durable_fixture().await;
+        let state = &fixture.state;
+        let req = request("pending-policy");
+        let ask = || {
+            gate_policy(
+                state,
+                PARENT,
+                &req,
+                ("codex", "codex"),
+                None,
+                "calls_disabled",
+            )
+        };
+        let (gate, id) = ask().await.unwrap();
+        assert_eq!(gate, Gate::Pending);
+        let id = id.unwrap();
+        decide_then_crash(state, &id, Durable::Session).await;
+        store(state)
+            .execute_for_test(
+                "UPDATE managed_call_approvals SET created_at_ms=1, decided_at_ms=1, expires_at_ms=2",
+            )
+            .await
+            .unwrap();
+        forget_projection(state);
+        store(state)
+            .expire_approvals(durable::now_ms())
+            .await
+            .unwrap();
+        assert_eq!(
+            row(state, &id).await.policy_apply_state,
+            Some(PolicyApplyState::Pending)
+        );
+        assert_eq!(ask().await.unwrap(), (Gate::Approved, Some(id.clone())));
+        recovery::recover(state, store(state), never_dispatch).await;
+        assert_eq!(
+            row(state, &id).await.policy_apply_state,
+            Some(PolicyApplyState::Applied)
+        );
+        store(state)
+            .expire_approvals(durable::now_ms())
+            .await
+            .unwrap();
+        assert_eq!(row(state, &id).await.state, ApprovalState::Expired);
+    }
+
+    #[tokio::test]
     async fn pause_auto_delete_retained_approvals_are_history_only() {
         let fixture = durable_fixture().await;
         let state = &fixture.state;

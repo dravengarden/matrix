@@ -1,8 +1,5 @@
 //! Two on-disk stores and the Machine observations kept outside them.
-use crate::{
-    actor_ledger::Ledger,
-    store::{Store, by_session::choice_tests::start, fixtures::session},
-};
+use crate::store::{Store, by_session::choice_tests::start, fixtures::session};
 use anyhow::Result;
 
 #[derive(Default)]
@@ -25,7 +22,6 @@ impl Worker {
 
 pub(in crate::store) struct Pair {
     pub store: Store,
-    pub ledger: Ledger,
     pub dir: tempfile::TempDir,
     pub clock_ms: i64,
     pub worker: Worker,
@@ -35,13 +31,13 @@ pub(in crate::store) struct Pair {
 impl Pair {
     pub async fn new() -> Result<Self> {
         let dir = tempfile::tempdir()?;
-        let (store, ledger) = start(dir.path()).await;
+        // The Store retains the connection for the lifetime of this fixture.
+        let (store, _) = start(dir.path()).await;
         let mut row = session("sample");
         row.title = "stale".into();
         store.insert_session(&row).await?;
         Ok(Self {
             store,
-            ledger,
             dir,
             clock_ms: 100,
             worker: Worker::default(),
@@ -52,17 +48,15 @@ impl Pair {
     pub async fn restart(self) -> Self {
         let Self {
             store,
-            ledger,
             dir,
             clock_ms,
             worker,
             claim,
         } = self;
-        drop((store, ledger));
-        let (store, ledger) = start(dir.path()).await;
+        drop(store);
+        let (store, _) = start(dir.path()).await;
         Self {
             store,
-            ledger,
             dir,
             clock_ms,
             worker,

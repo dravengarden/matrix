@@ -49,6 +49,12 @@ pub use product_auth_api::*;
 pub use types::*;
 
 #[cfg(test)]
+mod websocket_send_tests;
+
+#[cfg(test)]
+mod provider_uninstall_tests;
+
+#[cfg(test)]
 mod auth_decisions_tests;
 #[cfg(test)]
 mod product_auth_api_tests;
