@@ -16,7 +16,6 @@ pub(crate) struct Policy {
     pub guard_floor: u32,
     pub required_reader: fn(&rusqlite::Connection) -> Result<Option<u32>>,
     pub restricted: &'static [&'static str],
-    pub digest: fn(&[u8]) -> String,
 }
 
 pub(super) mod prompts;

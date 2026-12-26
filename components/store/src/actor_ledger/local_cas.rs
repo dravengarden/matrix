@@ -11,7 +11,7 @@ use anyhow::{Result, ensure};
 use rusqlite::Connection;
 use tempfile::NamedTempFile;
 
-use super::guard::POLICY;
+use crate::digest::hex_sha256;
 
 pub(super) const GRACE_MS: i64 = 7 * 86_400_000;
 const GRACE: Duration = Duration::from_millis(GRACE_MS.unsigned_abs());
@@ -85,7 +85,7 @@ impl LocalCas {
     pub fn read(&self, digest: &str) -> Result<Vec<u8>> {
         let mut data = Vec::new();
         self.object(digest)?.read_to_end(&mut data)?;
-        ensure!((POLICY.digest)(&data) == digest, "CAS digest mismatch");
+        ensure!(hex_sha256(&data) == digest, "CAS digest mismatch");
         Ok(data)
     }
 
@@ -93,7 +93,7 @@ impl LocalCas {
         let dir = self.snapshot_pin()?;
         let mut tmp = NamedTempFile::with_prefix_in(".stage-", &self.root)?;
         tmp.write_all(bytes)?;
-        let digest = (POLICY.digest)(bytes);
+        let digest = hex_sha256(bytes);
         tmp.as_file().sync_all()?;
         #[cfg(test)]
         super::tests::crash_at("file-sync");
