@@ -554,6 +554,7 @@ impl Hub {
 
     /// The same for the prompt of `command`. False when no draft is needed: the
     /// transcript shows this notice, or it is back in the queue or has left again since.
+    /// The in-flight record of any other prompt goes once its text is stored elsewhere.
     pub(crate) fn park_dispatched_draft(
         &self,
         session_id: &str,
@@ -566,6 +567,8 @@ impl Hub {
             let reason = "nobody knows whether the prompt reached the agent".to_owned();
             let end = ActorPromptEnd::Unconfirmed { reason };
             if self.end_actor_prompt(session_id, Of::Message(id, None), end) {
+                // The actor keeps the text itself.
+                self.retire_handoff(session_id, command);
                 return true;
             }
         }
@@ -586,7 +589,7 @@ impl Hub {
                 initiator: None,
                 explicit: None,
             };
-            self.park_ordinary_recovery_draft(session_id, cmid.clone(), draft);
+            self.park_ordinary_recovery_draft(session_id, cmid.clone(), draft, command);
             if let Some(cmid) = cmid.filter(|cmid| self.forget_cancel(session_id, cmid)) {
                 self.report_uncertain_cancel(session_id, &cmid);
             }
@@ -646,10 +649,10 @@ impl Hub {
             let sid = session_id.to_owned();
             self.spawn_teardown_requeue(async move {
                 let _guard = hub.pending_commit_lock(&sid).await;
-                hub.park_ordinary_recovery_draft(&sid, Some(original), draft);
+                hub.park_ordinary_recovery_draft(&sid, Some(original), draft, None);
             });
         } else {
-            self.park_ordinary_recovery_draft(session_id, Some(original), draft);
+            self.park_ordinary_recovery_draft(session_id, Some(original), draft, None);
         }
     }
 
@@ -704,6 +707,7 @@ impl Hub {
         session_id: &str,
         cmid: Option<String>,
         draft: QueuedMessage,
+        command: Option<&str>,
     ) {
         let ack_rx = {
             let mut sessions = self.inner.sessions.lock();
@@ -725,6 +729,7 @@ impl Hub {
                 {
                     drop(claims);
                     drop(sessions);
+                    self.retire_handoff(session_id, command);
                     self.confirm_recovery_park(session_id, cid);
                     return;
                 }
@@ -755,6 +760,7 @@ impl Hub {
                 if committed && !cleared_handoff {
                     drop(claims);
                     drop(sessions);
+                    self.retire_handoff(session_id, command);
                     self.confirm_recovery_park(session_id, cid);
                     return;
                 }
@@ -798,7 +804,7 @@ impl Hub {
                 None
             }
         };
-        self.wait_recovery_park_commit(session_id, cmid, ack_rx);
+        self.wait_recovery_park_commit(session_id, cmid, ack_rx, command);
     }
 
     /// Which draft an echo of this prompt makes a duplicate: the new one, or the
@@ -836,11 +842,14 @@ impl Hub {
         session_id: &str,
         cmid: Option<String>,
         ack_rx: Option<StoreAckRx>,
+        command: Option<&str>,
     ) {
         if !self.has_store_writer() {
             self.finish_committed_recovery_park(session_id, cmid.as_deref());
+            self.retire_handoff(session_id, command);
             return;
         }
+        let command = command.map(str::to_owned);
         let hub = self.clone();
         let sid = session_id.to_owned();
         self.spawn_teardown_requeue(async move {
@@ -862,6 +871,8 @@ impl Hub {
                 match rx.await {
                     Ok(Ok(true)) => {
                         hub.finish_committed_recovery_park(&sid, cmid.as_deref());
+                        // Until now a restart would have made the draft of the record.
+                        hub.retire_handoff(&sid, command.as_deref());
                         return;
                     }
                     Ok(Ok(false)) => return,

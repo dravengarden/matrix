@@ -28,9 +28,9 @@ pub(super) use teardown::{
     is_ambiguous_prompt_rejection, park_ambiguous_prompt_command,
     park_and_retire_ambiguous_pending, recover_pending_prompts_on_disconnect,
     replacement_worker_superseded_epoch, requeue_rejected_command,
-    requeue_unsent_notices_on_disconnect, retire_superseded_prompts_for_snapshot,
-    retire_unbound_prompts_after_reset, revive_and_try_prompt, set_connected,
-    set_connected_if_active,
+    requeue_unsent_notices_on_disconnect, retire_settled_prompt,
+    retire_superseded_prompts_for_snapshot, retire_unbound_prompts_after_reset,
+    revive_and_try_prompt, set_connected, set_connected_if_active,
 };
 
 /// Per-session execution-recovery send fence owned exclusively by
@@ -258,18 +258,19 @@ pub(super) fn handle_rejected_ack(
             "prompt delivery across worker change is unresolved; retained as draft".to_owned()
         });
         if let Some(cmd) = command {
-            park_ambiguous_prompt_command(shared, session_id, cmd, &message);
-        } else {
-            shared
-                .hub
-                .broadcast_error(Some(session_id.to_owned()), message);
+            return park_ambiguous_prompt_command(shared, session_id, cmd, &message);
         }
+        shared
+            .hub
+            .broadcast_error(Some(session_id.to_owned()), message);
     } else {
         requeue_rejected_command(shared, session_id, command, reason);
     }
-    // What an earlier process wrote keeps its record: the text is only there.
     if known {
         super::prompt_tracking::retire_command(shared, session_id, command_id);
+    } else {
+        // What an earlier process wrote: its text may be only there.
+        shared.hub.unknown_refused(session_id, command_id);
     }
 }
 
@@ -821,7 +822,7 @@ pub(super) async fn settle_undelivered_notice(
     )
     .await?;
     if let Some(command) = command {
-        teardown::retire_settled_notice(shared, &session, &cmid, &command);
+        retire_settled_prompt(shared, &session, &cmid, &command);
     }
     Ok(())
 }

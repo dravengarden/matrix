@@ -27,6 +27,7 @@ mod notices;
 mod refusals;
 mod renamed;
 mod repeated;
+mod rewritten;
 mod settled_pause;
 mod slow_retry;
 mod storms;

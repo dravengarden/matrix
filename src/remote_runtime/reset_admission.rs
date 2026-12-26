@@ -608,6 +608,20 @@ pub(super) async fn denied(
         (removed, claimed_reset, attempted_delivery)
     };
     settle_denied_steer(shared, removed.as_ref(), attempted_delivery);
+    // Only this write was denied. The agent may have the prompt from an earlier one.
+    let parked = match &removed {
+        Some(prompt @ CoreCommand::Prompt { .. }) if attempted_delivery => {
+            super::notice_recovery::park_ambiguous_prompt_command(
+                shared,
+                &session_id,
+                prompt.clone(),
+                "the agent may already have this prompt, which was sent before; retained as draft \
+                 (Worker launch admission denied)",
+            );
+            true
+        }
+        _ => false,
+    };
     let reason = if let Some((denied_session, stop_id, cancel_gen)) = claimed_reset {
         let target = (
             denied_session.provider_version.as_str(),
@@ -629,7 +643,7 @@ pub(super) async fn denied(
         false,
         Some(reason.into()),
         removed,
-        false,
+        parked,
     )
     .await;
     Ok(())
@@ -2551,6 +2565,52 @@ pub(super) mod tests {
                 .provider_version,
             "3.6.58"
         );
+    }
+
+    #[tokio::test]
+    async fn a_denied_prompt_goes_back_only_when_it_was_never_written() {
+        for provider in ["claude-code", "codex"] {
+            for attempted in [false, true] {
+                let hub = Hub::new();
+                let (id, cwd) = ("denied-prompt", "/tmp".to_owned());
+                hub.create_local_session(
+                    id.into(),
+                    provider.into(),
+                    cwd,
+                    id.into(),
+                    crate::core::SessionOrigin::Api,
+                    false,
+                );
+                hub.set_paused(id, true);
+                let runtime = RemoteRuntime::for_test(hub.clone(), vec![]);
+                let content = vec![serde_json::json!({"type": "text", "text": "do it"})];
+                let key = runtime.prompt(id, content, Some("a".into()));
+                if attempted {
+                    let mut sends = runtime.shared.attempted_sends.lock();
+                    sends.insert(key.clone());
+                }
+                let (command, version) = {
+                    let pending = runtime.shared.pending.lock();
+                    let command = pending.get(&key).cloned().unwrap();
+                    (command, pending.version(&key).unwrap())
+                };
+                denied(&runtime.shared, key.clone(), version, &command)
+                    .await
+                    .unwrap();
+                let (queue, drafts) = hub.queue_and_drafts(id, |_| true).unwrap();
+                let texts = [queue, drafts].map(|rows| {
+                    let texts = rows.into_iter().map(|row| row.text);
+                    texts.collect::<Vec<_>>()
+                });
+                let expected = if attempted {
+                    [vec![], vec!["do it".to_owned()]]
+                } else {
+                    [vec!["do it".to_owned()], vec![]]
+                };
+                assert_eq!(texts, expected, "{provider}, attempted {attempted}");
+                assert!(!runtime.shared.pending.lock().contains_key(&key));
+            }
+        }
     }
 
     #[test]

@@ -630,8 +630,14 @@ pub(in crate::remote_runtime) fn park_ambiguous_prompt_command(
         ..
     } = command
     {
-        super::super::prompt_tracking::retire_command(shared, session_id, &command_id);
         let notice = cmid.as_deref().is_some_and(is_runtime_ledger_notice_cmid);
+        if notice {
+            super::super::prompt_tracking::retire_command(shared, session_id, &command_id);
+        } else {
+            // Its record is the only stored copy of the text until the draft is stored.
+            let tracked = &shared.in_flight_prompts;
+            tracked.lock().retire_command(&command_id);
+        }
         let end = || ActorPromptEnd::Unconfirmed {
             reason: reason.to_owned(),
         };
@@ -789,8 +795,14 @@ fn note_superseded_notices(shared: &Shared, worker: &WorkerSnapshot) {
     });
 }
 
-/// What became of the notice of this command is stored: nothing waits for it any more.
-pub(super) fn retire_settled_notice(shared: &Shared, session: &str, cmid: &str, key: &str) {
+/// What became of the prompt of this command is stored: nothing waits for it any more, and
+/// a later refusal says nothing new about it.
+pub(in crate::remote_runtime) fn retire_settled_prompt(
+    shared: &Shared,
+    session: &str,
+    cmid: &str,
+    key: &str,
+) {
     let mut pending = shared.pending.lock();
     let same = matches!(pending.get(key), Some(CoreCommand::Prompt { session_id, cmid: Some(id), .. })
         if session_id == session && id == cmid);

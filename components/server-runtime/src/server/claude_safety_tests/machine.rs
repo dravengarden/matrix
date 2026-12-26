@@ -1225,6 +1225,7 @@ fn command_received(state: &mut State, command: CoreCommand) {
                 "sessionUpdate": "user_message_chunk", "content": content.first(),
             });
             if state.silent {
+                state.lost_prompt = Some(command_id);
                 return;
             }
             let worker = state.workers.get_mut(&session_id).unwrap();

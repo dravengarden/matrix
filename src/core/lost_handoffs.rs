@@ -248,12 +248,31 @@ impl Hub {
         self.forget_cancel(&lost.session.id, lost.cmid());
         let key = (lost.session.id.clone(), lost.command_id.clone());
         self.inner.left_handoffs.commands.lock().remove(&key);
-        self.mutate_in_flight_prompts(
-            &lost.session.id,
-            InFlightPromptMutation::RetireCommand {
-                command_id: lost.command_id.clone(),
-            },
-        );
+        self.retire_handoff(&lost.session.id, Some(&lost.command_id));
+    }
+
+    /// The text of this command's prompt is stored elsewhere, or nobody needs it.
+    pub(super) fn retire_handoff(&self, session: &str, command: Option<&str>) {
+        if let Some(command) = command {
+            let command_id = command.to_owned();
+            let retired = InFlightPromptMutation::RetireCommand { command_id };
+            self.mutate_in_flight_prompts(session, retired);
+        }
+    }
+
+    /// The Machine refused a command that this process does not know. What it wrote to
+    /// a session stays on record for [`Self::lost_handoffs`], which passes over a prompt
+    /// of the Controller itself: the ledger that made that one settles it.
+    pub(crate) fn unknown_refused(&self, session: &str, command: &str) {
+        let stored = self.setting(&persisted_in_flight_key(session));
+        let of_ledger = parse_persisted_in_flight_state(stored.as_ref())
+            .prompts
+            .iter()
+            .filter(|row| row.command_id == command)
+            .any(|row| row.prompt["cmid"].as_str().is_some_and(has_ledger));
+        if of_ledger {
+            self.retire_handoff(session, Some(command));
+        }
     }
 
     /// The transcript does not have it. The prompt keeps its record until the
@@ -312,6 +331,11 @@ impl Hub {
         for cmid in left_as {
             self.withdraw_echoed_draft(session, cmid);
         }
+    }
+
+    /// Parked, and the store does not have the draft yet.
+    pub(crate) fn is_draft_on_its_way(&self, session: &str, cmid: &str) -> bool {
+        self.is_cmid_parked_or_fenced(session, cmid) && !self.recovery_draft_stored(session, cmid)
     }
 
     /// Unlike [`Self::is_cmid_parked_or_fenced`], not before the store has it.
