@@ -234,7 +234,7 @@ export interface SessionMeta extends AgentBinding {
   btw?: BtwCapabilities;
   created_at_ms?: number;
   parent_session_id?: string;
-  /** Presentation-only override when the original parent was Replaced. */
+  /** Presentation-only Replace override or owner attachment of an independent row. */
   sidebar_parent_id?: string;
   /** Explicit Trash root of this still-trashed batch member. */
   trashed_with?: string;
