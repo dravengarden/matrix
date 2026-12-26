@@ -796,114 +796,146 @@ async fn echo_parent_notice(store: &Store, parent: &str, cid: &str, text: &str) 
     );
 }
 
+async fn running_child(store: &Store, parent: &str, child: &str, id: &str) {
+    insert_session(store, parent).await;
+    insert_session(store, child).await;
+    store
+        .admit_subagent_start(start_req(id, parent, child, "start", "runtime"))
+        .await
+        .unwrap();
+    store
+        .mark_subagent_running(id, 1, None, None, 1_000_100)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_running_child_can_still_be_killed() {
+    let store = open_store("sqlite::memory:").await;
+    running_child(&store, "parent", "child", "sub").await;
+    store
+        .mark_subagent_stopping("parent", "sub", 1_000_400)
+        .await
+        .unwrap()
+        .unwrap();
+    let killed = store
+        .confirm_subagent_killed("sub", 1_000_600)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(killed.state, SubagentState::Killed);
+}
+
 #[tokio::test]
 async fn confirmed_failure_keeps_parent_notice_after_late_cleanup() {
-    for in_flight in [false, true] {
-        let dir = tempfile::tempdir().unwrap();
-        let url = format!(
-            "sqlite://{}?mode=rwc",
-            dir.path().join("store.db").display()
-        );
-        let store = open_store(&url).await;
-        let (parent, child, id) = ("parent", "child", "sub");
-        insert_session(&store, parent).await;
-        insert_session(&store, child).await;
+    check_failure_notice(true, false).await;
+    check_failure_notice(true, true).await;
+}
+
+#[tokio::test]
+async fn failure_keeps_parent_notice_when_revocation_confirms_first() {
+    check_failure_notice(false, false).await;
+    check_failure_notice(false, true).await;
+}
+
+async fn check_failure_notice(confirmed: bool, in_flight: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let url = format!(
+        "sqlite://{}?mode=rwc",
+        dir.path().join("store.db").display()
+    );
+    let store = open_store(&url).await;
+    let (parent, child, id) = ("parent", "child", "sub");
+    running_child(&store, parent, child, id).await;
+    let text = "Child failed\nFull report with details and a final line.";
+    store
+        .settle_subagent_turn(SettleSubagentTurn {
+            subagent_id: id.into(),
+            expected_turn_seq: 1,
+            next_session_state: SubagentState::Failed,
+            turn_state: SubagentTurnState::Failed,
+            report: None,
+            error: Some("failed".into()),
+            notice_text: Some(text.into()),
+            current_parent_clear_generation: 0,
+            now_ms: 1_000_200,
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    let cid = completion_id_for_subagent_turn(id, 1);
+    if in_flight {
+        assert!(matches!(
+            store
+                .begin_call_notice_dispatch(parent, &cid, "first", 1_000_300)
+                .await
+                .unwrap(),
+            DispatchClaim::Claimed(_)
+        ));
+    }
+    if confirmed {
         store
-            .admit_subagent_start(start_req(id, parent, child, "start", "runtime"))
-            .await
-            .unwrap();
-        store
-            .mark_subagent_running(id, 1, None, None, 1_000_100)
-            .await
-            .unwrap()
-            .unwrap();
-        let text = "Child failed\nFull report with details and a final line.";
-        store
-            .settle_subagent_turn(SettleSubagentTurn {
-                subagent_id: id.into(),
-                expected_turn_seq: 1,
-                next_session_state: SubagentState::Failed,
-                turn_state: SubagentTurnState::Failed,
-                report: None,
-                error: Some("failed".into()),
-                notice_text: Some(text.into()),
-                current_parent_clear_generation: 0,
-                now_ms: 1_000_200,
-            })
-            .await
-            .unwrap()
-            .unwrap();
-        let cid = completion_id_for_subagent_turn(id, 1);
-        if in_flight {
-            assert!(matches!(
-                store
-                    .begin_call_notice_dispatch(parent, &cid, "first", 1_000_300)
-                    .await
-                    .unwrap(),
-                DispatchClaim::Claimed(_)
-            ));
-        }
-        store
-            .mark_subagent_stopping(parent, id, 1_000_400)
-            .await
-            .unwrap()
-            .unwrap();
-        let failed = store
             .mark_subagent_failed_confirmed(id, "failed", 1_000_500)
             .await
             .unwrap()
             .unwrap();
-        // A stop already in progress finishes after failure cleanup.
-        store.confirm_subagent_killed(id, 1_000_600).await.unwrap();
-        drop(store);
+    }
+    let failed = store.subagent_session(parent, id).await.unwrap().unwrap();
+    // Revocation observed Running before the failure and closes the child later.
+    store
+        .mark_subagent_stopping(parent, id, 1_000_550)
+        .await
+        .unwrap();
+    store.confirm_subagent_killed(id, 1_000_600).await.unwrap();
+    drop(store);
 
-        let store = open_store(&url).await;
-        let notices = store
-            .unsettled_subagent_notices_page(None, 10)
-            .await
-            .unwrap();
-        assert_eq!(notices.len(), 1, "parent lost the failure notice");
-        assert_eq!(notices[0].completion_id, cid);
-        assert_eq!(notices[0].notice_text, text);
-        assert_eq!(notices[0].dispatch_started_at_ms.is_some(), in_flight);
-        let row = store.subagent_session(parent, id).await.unwrap().unwrap();
-        assert_eq!(row.state, SubagentState::Failed);
-        assert_eq!(row.snapshot_revision, failed.snapshot_revision);
-        if !in_flight {
-            assert!(matches!(
-                store
-                    .begin_call_notice_dispatch(parent, &cid, "first", 1_000_700)
-                    .await
-                    .unwrap(),
-                DispatchClaim::Claimed(_)
-            ));
-        }
+    let store = open_store(&url).await;
+    let notices = store
+        .unsettled_subagent_notices_page(None, 10)
+        .await
+        .unwrap();
+    assert_eq!(notices.len(), 1, "parent lost the failure notice");
+    assert_eq!(notices[0].completion_id, cid);
+    assert_eq!(notices[0].notice_text, text);
+    assert_eq!(notices[0].dispatch_started_at_ms.is_some(), in_flight);
+    let row = store.subagent_session(parent, id).await.unwrap().unwrap();
+    assert_eq!(row.state, SubagentState::Failed);
+    assert_eq!(row.snapshot_revision, failed.snapshot_revision);
+    if !in_flight {
         assert!(matches!(
             store
-                .begin_call_notice_dispatch(parent, &cid, "second", 1_000_800)
+                .begin_call_notice_dispatch(parent, &cid, "first", 1_000_700)
                 .await
                 .unwrap(),
-            DispatchClaim::AlreadyHandled(_)
+            DispatchClaim::Claimed(_)
         ));
-        if !in_flight {
-            echo_parent_notice(&store, parent, &cid, &notices[0].notice_text).await;
-            drop(store);
-            let reopened = open_store(&url).await;
-            let delivered = reopened
-                .subagent_notice(parent, &cid)
+    }
+    assert!(matches!(
+        store
+            .begin_call_notice_dispatch(parent, &cid, "second", 1_000_800)
+            .await
+            .unwrap(),
+        DispatchClaim::AlreadyHandled(_)
+    ));
+    if !in_flight {
+        echo_parent_notice(&store, parent, &cid, &notices[0].notice_text).await;
+        drop(store);
+        let reopened = open_store(&url).await;
+        let delivered = reopened
+            .subagent_notice(parent, &cid)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(delivered.state, NoticeDeliveryState::Consumed);
+        assert_eq!(delivered.echo_seq, Some(10));
+        assert_eq!(delivered.notice_text, text);
+        assert!(
+            reopened
+                .unsettled_subagent_notices_page(None, 10)
                 .await
                 .unwrap()
-                .unwrap();
-            assert_eq!(delivered.state, NoticeDeliveryState::Consumed);
-            assert_eq!(delivered.echo_seq, Some(10));
-            assert_eq!(delivered.notice_text, text);
-            assert!(
-                reopened
-                    .unsettled_subagent_notices_page(None, 10)
-                    .await
-                    .unwrap()
-                    .is_empty()
-            );
-        }
+                .is_empty()
+        );
     }
 }
