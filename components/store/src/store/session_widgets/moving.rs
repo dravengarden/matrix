@@ -126,17 +126,12 @@ impl Domain for WidgetTables {
         // A restore review must not stage Main bytes over a missing Home Object.
         drop(clears);
         let ledger = match Self::place(store).opened() {
-            Some(ledger)
-                if settle::CHOOSING.try_with(|()| ()).is_err()
-                    && !ledger.read(has::<Self>)?
-                    && store
-                        .moved_mark::<Self>()
-                        .await?
-                        .is_some_and(|mark| mark.starts_with("moving:")) =>
+            Some(open)
+                if settle::CHOOSING.try_with(|()| ()).is_ok() || open.read(has::<Self>)? =>
             {
-                Some(ledger)
+                None
             }
-            _ => None,
+            other => other,
         };
         let mut docs = sql::query_as::<_, WidgetRow>(
             "SELECT * FROM session_widgets ORDER BY session_id,widget_id",
