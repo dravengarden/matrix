@@ -276,8 +276,10 @@ async fn an_update_waits_for_a_prompt_and_its_turn_and_repeats_neither() {
         assert!(hub.provider_update_when_idle(session), "the wish is kept");
 
         // The worker takes it and works. The update waits for the end of the turn.
+        let mut first = None;
         if session == ACTOR {
             let epoch = test.desk.state().sent.unwrap().epoch;
+            first = Some(epoch);
             let from_seq = None;
             test.desk.worker(Rule::Delivered { epoch, from_seq }).await;
         }
@@ -317,6 +319,14 @@ async fn an_update_waits_for_a_prompt_and_its_turn_and_repeats_neither() {
             test.desk.drain().await;
         }
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert_eq!(
+            test.desk.scalar("SELECT count(*) FROM effects"),
+            i64::from(session == ACTOR),
+            "nothing left a second time"
+        );
+        if let Some(sent) = test.desk.state().sent {
+            assert_eq!(Some(sent.epoch), first, "it is no new attempt");
+        }
         assert_eq!(test.sent(), None, "{session}: once only");
         assert!(test.desk.ids(session, "queue").is_empty());
         assert_eq!(

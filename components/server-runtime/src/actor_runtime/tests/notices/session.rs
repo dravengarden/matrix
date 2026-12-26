@@ -171,6 +171,12 @@ fn happens(session: &Held, n: usize, generation: &mut u64) -> Rule {
             operation: "op".into(),
             to: Release::GiveUp,
         },
+        17..=18 => Rule::Shown {
+            cmid: (session.sent.as_ref())
+                .and_then(|sent| sent.item.cmid.clone())
+                .unwrap_or_default(),
+            origin: None,
+        },
         _ => drain(),
     }
 }
@@ -210,7 +216,7 @@ async fn the_session_and_its_notices_agree_in_any_order() -> Result<()> {
                 })?,
                 8..=15 => {
                     let before = held(&host);
-                    let rule = happens(&before, rng.gen_range(0..20), &mut generation);
+                    let rule = happens(&before, rng.gen_range(0..22), &mut generation);
                     // The Clear counts also if the actor hears of it later.
                     does(&host, &format!("s/{step}"), rule, None).await?;
                 }
@@ -310,6 +316,10 @@ async fn a_notice_reaches_the_agent_and_ends_its_lease() -> Result<()> {
         Rule::Delivered {
             epoch: 1,
             from_seq: None,
+        },
+        Rule::Shown {
+            cmid: id(0),
+            origin: None,
         },
         Rule::Over { epoch: Some(1) },
     ] {
