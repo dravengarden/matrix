@@ -211,7 +211,7 @@ async fn forged_turns_and_changed_authority_commit_nothing() -> Result<()> {
                 Ok(Some(serde_json::to_vec(&forged)?))
             })
             .await;
-        assert!(result.is_err(), "{field}");
+        assert_eq!(result?, Answer::Choice(Some("private-0".into())), "{field}");
     }
     for bit in [&scope.available, &scope.active] {
         let result = registry
@@ -226,6 +226,10 @@ async fn forged_turns_and_changed_authority_commit_nothing() -> Result<()> {
         assert!(result.is_err());
         bit.store(true, Ordering::SeqCst);
     }
+    assert_empty(&ledger)
+}
+
+fn assert_empty(ledger: &Ledger) -> Result<()> {
     let count: i64 = ledger.read(|db| {
         Ok(db.query_row(
             "SELECT count(*) FROM core_pack_operations_replies",
@@ -288,7 +292,7 @@ async fn replay_is_scoped_bound_to_input_and_rechecked_after_restart() -> Result
     Ok(())
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn new_query_by_descriptor_only_and_no_fractional_answers() -> Result<()> {
     // A new tag with a different input and answer. No dispatch code for it.
     let mut descriptor: Value = serde_json::from_slice(CONTRACT)?;
@@ -344,6 +348,15 @@ async fn new_query_by_descriptor_only_and_no_fractional_answers() -> Result<()> 
             .await
             .is_err()
     );
+    for failure in FAILURES {
+        assert!(
+            registry
+                .route(&ledger, &scope, query(), |wire| failure.execute(wire))
+                .await
+                .is_err()
+        );
+    }
+    assert_empty(&ledger)?;
     for total in [json!(0.25), json!(2)] {
         let result = registry
             .route(&ledger, &scope, query(), |input| async move {
@@ -403,4 +416,97 @@ async fn simultaneous_answers_return_the_same_committed_winner() -> Result<()> {
         answer
     );
     Ok(())
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Failure {
+    Timeout,
+    Transport,
+    Garbage,
+    Forged,
+    Missing,
+}
+
+const FAILURES: [Failure; 5] = [
+    Failure::Timeout,
+    Failure::Transport,
+    Failure::Garbage,
+    Failure::Forged,
+    Failure::Missing,
+];
+
+impl Failure {
+    async fn execute(self, wire: Value) -> Result<Option<Vec<u8>>> {
+        match self {
+            Self::Timeout => std::future::pending().await,
+            Self::Transport => anyhow::bail!("offline"),
+            Self::Garbage => Ok(Some(b"malformed".to_vec())),
+            Self::Forged => {
+                let mut forged = reply(&wire, json!({"choice":0}));
+                forged["effects"] = json!([{}]);
+                Ok(Some(serde_json::to_vec(&forged)?))
+            }
+            Self::Missing => Ok(None),
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn selection_failure_keeps_current_without_a_receipt() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let ledger = open(&root)?;
+    let registry = registry()?;
+    let scope = caller("first");
+    let allowed = pool();
+    for failure in FAILURES {
+        for current in [Some(1), None] {
+            let req = Request {
+                current,
+                ..request(&allowed)
+            };
+            let start = tokio::time::Instant::now();
+            let answer = registry
+                .route(&ledger, &scope, req, |wire| failure.execute(wire))
+                .await?;
+            assert_eq!(
+                answer,
+                Answer::Choice(current.map(|_| "private-1".into())),
+                "{failure:?}"
+            );
+            assert!(start.elapsed() < std::time::Duration::from_secs(1));
+            assert_empty(&ledger)?;
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn selection_failure_cannot_restore_lost_rights() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let ledger = open(&root)?;
+    let registry = registry()?;
+    let scope = caller("first");
+    let allowed = pool();
+    for failure in FAILURES {
+        for (bit, current) in [(&scope.active, None), (&scope.available, Some(1))] {
+            let req = Request {
+                current,
+                ..request(&allowed)
+            };
+            let result = registry
+                .route(&ledger, &scope, req, |wire| async move {
+                    tokio::task::yield_now().await;
+                    bit.store(false, Ordering::SeqCst);
+                    failure.execute(wire).await
+                })
+                .await;
+            assert_eq!(
+                result.unwrap_err().to_string(),
+                "operation denied",
+                "{failure:?}"
+            );
+            bit.store(true, Ordering::SeqCst);
+        }
+    }
+    assert_empty(&ledger)
 }
