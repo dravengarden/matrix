@@ -271,6 +271,53 @@ async fn older_main(root: &Path, part: Collection) -> (PathBuf, Rows, Rows) {
     (restored, old, new)
 }
 
+async fn incompatible_main(setup: &str, reason: &str) {
+    let part = Collection::Supply;
+    let dir = tempfile::tempdir().unwrap();
+    let (restored, _, _) = older_main(dir.path(), part).await;
+    let host = Host::open(&restored).await;
+    host.db().execute_batch(setup).unwrap();
+    let main = rows::main::<Supply>(&host.store).await.unwrap();
+    assert!(host.locate(part).await.is_err());
+    assert!(part.connect(&host.store, &host.ledger).await.is_err());
+    let shown = part.doubt(&host.store).await.unwrap().unwrap();
+    assert!(shown["home"]["refused"].as_str().unwrap().contains(reason));
+    assert!(shown["main"]["refused"].is_null());
+    let token = shown["accept"].as_str().unwrap();
+    let error = part
+        .settle(&host.store, Keep::Home, token)
+        .await
+        .unwrap_err();
+    assert!(format!("{error:#}").contains(reason));
+    assert!(host.store.last_choice::<Supply>().await.unwrap().is_none());
+    assert!(part.read(&host.store).await.is_err());
+    part.settle(&host.store, Keep::Main, token).await.unwrap();
+    assert_eq!(host.read(part).await, main);
+}
+
+#[tokio::test]
+async fn supply_refuses_a_shortlist_without_its_agent_revision_before_choice() {
+    incompatible_main(
+        "INSERT INTO agent_revisions VALUES('u','a',2,1,'{}');
+         UPDATE agents SET current_revision=2;
+         UPDATE agent_offering_shortlists SET agent_revision=2;
+         DELETE FROM agent_revisions WHERE revision=1;",
+        "agent revision",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn supply_refuses_to_orphan_a_tool_grant_before_choice() {
+    incompatible_main(
+        "INSERT INTO offerings VALUES('u','o',2,'p',1,'m',1,'{}');
+         INSERT INTO specialized_tool_grants VALUES(
+           'u','grant','a',1,'tool',1,'apply','o',2,'account',1,'entitlement',10,1,0,0,0,1,NULL);",
+        "tool grant",
+    )
+    .await;
+}
+
 #[tokio::test]
 async fn an_older_main_copy_requires_a_fresh_explicit_choice() {
     for part in BOTH {
