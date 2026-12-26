@@ -50,7 +50,7 @@ impl Kept {
         }
     }
 
-    fn add_read(&mut self, place: &str, note: Result<Value>) {
+    fn read_note(&mut self, place: &str, note: Result<Value>) {
         match note {
             Ok(note) => self.add(note),
             Err(error) => self.unreadable.push(format!("{place}: {error:#}")),
@@ -128,12 +128,12 @@ impl Store {
         for (session, unread) in noted {
             let unread = serde_json::from_str(&unread).map_err(Into::into);
             let kept = kept.entry(session).or_default();
-            kept.add_read("the note of the purge", unread);
+            kept.read_note("the note of the purge", unread);
         }
         let mut db = db.pool.acquire().await?;
         for (key, session, note) in decisions(&mut db).await? {
             let unread = note.map(|mut note| note[UNREAD].take());
-            kept.entry(session).or_default().add_read(&key, unread);
+            kept.entry(session).or_default().read_note(&key, unread);
         }
         kept.retain(|_, kept| kept.texts > 0 || !kept.unreadable.is_empty());
         Ok(kept)
