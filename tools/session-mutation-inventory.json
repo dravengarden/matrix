@@ -3332,6 +3332,15 @@
     "ordering:settings": 1,
     "setting:SESSION_CONTINUED_FROM_PREFIX": 1
   },
+  "src/core/session_continuation/home/moving.rs": {
+    "setting:SESSION_CONTEXT_PREFIX": 1,
+    "setting:SESSION_FORK_PREFIX": 1,
+    "sql:delete_from:session_context_moves": 1,
+    "sql:delete_from:settings": 1,
+    "sql:insert_into:session_context_moves": 1,
+    "sql:insert_into:settings": 1,
+    "sql:update:session_context_moves": 2
+  },
   "src/core/session_fork.rs": {
     "call:set_forked_from": 1,
     "call:set_setting": 3,

@@ -94,7 +94,9 @@ fn every_commit_of_a_move_and_return_survives_a_restart() -> Result<()> {
                 w.core::<SessionTables, _>(|tx| leave(tx, AT))?;
             }
             if stop >= 6 {
-                w.core::<SessionTables, _>(|db| commit(&mut main, |tx| put_back(tx, db, AT)))?;
+                w.core::<SessionTables, _>(|db| {
+                    commit(&mut main, |tx| restore_context_rows(tx, db, AT, "back"))
+                })?;
             }
             if stop >= 7 {
                 w.core::<SessionTables, _>(|tx| finish_return(tx, &main, AT))?;
@@ -151,7 +153,9 @@ fn empty_payload_still_needs_a_generation_and_an_old_store_is_refused() -> Resul
         assert!(At { owner: 2, ..AT }.read(tx).is_err());
         leave(tx, AT)
     })?;
-    w.core::<SessionTables, _>(|db| commit(&mut main, |tx| put_back(tx, db, AT)))?;
+    w.core::<SessionTables, _>(|db| {
+        commit(&mut main, |tx| restore_context_rows(tx, db, AT, "back"))
+    })?;
     w.core::<SessionTables, _>(|tx| finish_return(tx, &main, AT))?;
     assert!(recover(&mut w, &mut old).is_err());
     assert_eq!(recover(&mut w, &mut main)?, Place::Main);
@@ -159,7 +163,7 @@ fn empty_payload_still_needs_a_generation_and_an_old_store_is_refused() -> Resul
         generation: "third",
         ..AT
     };
-    commit(&mut main, |tx| begin(tx, again, "next"))?;
+    commit(&mut main, |tx| begin(tx, again, "back"))?;
     w.core::<SessionTables, _>(|tx| import(tx, &main, again))?;
     assert_eq!(recover(&mut w, &mut main)?, Place::Actor);
     w.core::<SessionTables, _>(|tx| {
@@ -291,6 +295,56 @@ fn renewal_joins_the_binding_commit_and_cannot_repeat_a_prompt() -> Result<()> {
             .is_err()
         );
         assert_eq!(AT.read(tx)?, current);
+        Ok(())
+    })
+}
+
+#[test]
+fn an_uncertain_context_delivery_has_no_dispatch_exception_after_restart() -> Result<()> {
+    use crate::matrix_session_rules::session::Context as Gate;
+    use crate::session_context::{Delivery, Injection};
+    let dir = tempfile::tempdir()?;
+    let mut main = main_db(&dir.path().join("main"))?;
+    let mut w = writer(dir.path());
+    initialize(&mut w)?;
+    commit(&mut main, |tx| begin(tx, AT, "first"))?;
+    w.core::<SessionTables, _>(|tx| import(tx, &main, AT))?;
+    assert_eq!(recover(&mut w, &mut main)?, Place::Actor);
+    w.core::<SessionTables, _>(|tx| {
+        let rows = AT.read(tx)?;
+        let mut context = rows.context()?;
+        context.injection = Some(Injection {
+            cmid: "context-op".into(),
+            sources: vec![],
+            follows_first_prompt: true,
+        });
+        context.delivery = Some(Delivery {
+            operation: "op".into(),
+            session_id: "s".into(),
+            state: "preparing".into(),
+            ..Default::default()
+        });
+        AT.change(tx, &rows, &context)?;
+        assert_eq!(
+            AT.dispatch_context(tx, false, false)?,
+            Gate::Held {
+                except: Some("context-op".into())
+            }
+        );
+        let rows = AT.read(tx)?;
+        context.delivery.as_mut().unwrap().state = "unknown".into();
+        AT.change(tx, &rows, &context)
+    })?;
+    drop(w);
+    let mut w = writer(dir.path());
+    w.core::<SessionTables, _>(|tx| {
+        assert!(sessions_to_check(&main, tx)?.contains("s"));
+        assert_eq!(
+            AT.dispatch_context(tx, false, false)?,
+            Gate::Held { except: None }
+        );
+        assert!(leave(tx, AT).is_err());
+        assert!(session_rows::all_used(tx, "s")?.is_empty());
         Ok(())
     })
 }

@@ -286,3 +286,44 @@ pub fn fork_cut(
     };
     Ok((cut, None))
 }
+
+impl At<'_> {
+    /// The gate used by a queue turn. A lost reply never creates a new
+    /// exception. Only the bootstrap of a preparing delivery can pass, and
+    /// only before the ledger has a possibly delivered prompt of that ID.
+    pub fn dispatch_context(
+        self,
+        db: &Connection,
+        editing_or_advancing: bool,
+        taken_over: bool,
+    ) -> Result<crate::matrix_session_rules::session::Context> {
+        use crate::matrix_session_rules::session::Context as Gate;
+        let rows = self.read(db)?;
+        let context = rows.context()?;
+        if editing_or_advancing
+            || context.revision != context.applied_revision
+            || rows.fork()?.is_some_and(|r| r.state.holds_launch())
+        {
+            return Ok(Gate::Held { except: None });
+        }
+        if let Some(delivery) = context.delivery
+            && matches!(delivery.state.as_str(), "preparing" | "unknown")
+        {
+            let mut except = None;
+            if delivery.state == "preparing"
+                && delivery.session_id == self.session
+                && let Some(injection) = context.injection
+                && injection.cmid == format!("context-{}", delivery.operation)
+                && !session_rows::used(db, self.session, &injection.cmid, session_rows::Use::Ever)?
+            {
+                except = Some(injection.cmid);
+            }
+            return Ok(Gate::Held { except });
+        }
+        Ok(if taken_over {
+            Gate::TakenOver
+        } else {
+            Gate::Open
+        })
+    }
+}
