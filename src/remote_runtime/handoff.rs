@@ -158,7 +158,9 @@ struct Live {
 
 impl Live {
     /// Whether a prompt of `session` still waits for its answer. One whose time is over
-    /// does not: it is unknown, and says so when it is dropped.
+    /// does not: it is unknown, and says so when it is dropped. One that was written and
+    /// that nobody waits for any more counts until then as well, because the worker may
+    /// have it: the next prompt rather waits than overtakes it.
     fn is_open(&mut self, session: &str) -> bool {
         let now = Instant::now();
         self.open.retain(|_, (_, open)| now < open.deadline);

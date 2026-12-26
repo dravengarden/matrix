@@ -406,7 +406,16 @@ async fn an_unanswered_prompt_does_not_hold_up_the_next_one_for_ever() {
         write(shared, &mut wire, taken).await.unwrap();
         assert_eq!(next_prompt(&mut wire.as_slice()).await.unwrap(), id);
         drop(next);
-        tokio::time::advance(LIMIT).await;
+        // The worker may have it, so until its time is over nothing else is written.
+        tokio::time::advance(LIMIT.mul_f64(0.9)).await;
+        let early = runtime.hand_off(prompt("s", &format!("early-{id}")), open_gate());
+        let taken = line.next().await.unwrap();
+        wire.clear();
+        write(shared, &mut wire, taken).await.unwrap();
+        assert!(wire.is_empty());
+        let busy = NotWritten::Worker("another command is on its way");
+        assert_eq!(early.outcome().await.outcome, Outcome::NotWritten(busy));
+        tokio::time::advance(LIMIT.mul_f64(0.1)).await;
     }
     // Its late answer settles neither itself nor the one that waits now.
     let waits = runtime.hand_off(prompt("s", "waits"), open_gate());
