@@ -38,9 +38,7 @@ pub(super) async fn finish_turn(
     else {
         return Step::Wait(Duration::from_secs(1));
     };
-    let release = request
-        .as_ref()
-        .is_some_and(super::super::release::requested);
+    let release = super::super::release::recorded(record);
     let wants_schema = release
         || request
             .as_ref()

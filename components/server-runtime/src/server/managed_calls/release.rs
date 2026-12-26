@@ -36,13 +36,13 @@ fn oid(id: &str) -> bool {
 fn fixed(commit: &str, operation: &str) -> Result<Request> {
     ensure!(oid(commit), "full commit required");
     Request::parse(&serde_json::to_vec(&json!({
-        "schema":1, "view_release":commit,"request_id":operation, "purpose":"review","instruction":PROMPT,
+        "schema":1, "request_id":operation, "purpose":"review","instruction":PROMPT,
         "context":{"scope":"current-worktree"},"conversation":{"mode":"fresh"},"access":"read-only",
         "labels":{(LABEL):commit,"review_risk":"high","selection_reason":"Release rules could hide upgrade evidence."}
     }))?).map_err(|cause| anyhow::anyhow!("invalid release review {cause:?}"))
 }
 
-pub fn action(args: &Value, operation: &str) -> Option<Action> {
+fn action(args: &Value, operation: &str) -> Option<Action> {
     let commit = args.get("commit")?.as_str()?;
     if args != &json!({"purpose":PURPOSE,"commit":commit}) {
         return None;
@@ -55,8 +55,49 @@ pub fn action(args: &Value, operation: &str) -> Option<Action> {
     })
 }
 
+// Only the dedicated dispatch sets this scope, and only for the exact fixed
+// request. The Controller mints the call ID. Its prefix persists with the
+// record across restart without changing the retained worker protocol.
+tokio::task_local! { static ADMISSION: String; }
+
+pub async fn dispatch(
+    state: &std::sync::Arc<crate::server::AppState>,
+    meta: &crate::core::SessionMeta,
+    ledger: &crate::managed_calls::service::Ledger,
+    args: &Value,
+    operation: &str,
+    origin: &crate::server::background_tasks::CallOrigin,
+) -> Option<Value> {
+    let call = action(args, operation)?;
+    let Action::Start { request, .. } = &call else {
+        return None;
+    };
+    Some(
+        ADMISSION
+            .scope(
+                request.digest(),
+                super::dispatch_calls_with_options(state, meta, ledger, call, origin, false),
+            )
+            .await,
+    )
+}
+
 pub(super) fn requested(request: &Request) -> bool {
-    request.view_release.is_some()
+    ADMISSION
+        .try_with(|digest| *digest == request.digest())
+        .unwrap_or(false)
+}
+
+pub(super) fn mint_call_id(request: &Request) -> String {
+    cowboy::model::short_id::mint_m(if requested(request) {
+        "viewcall"
+    } else {
+        "call"
+    })
+}
+
+pub(super) fn recorded(record: &Record) -> bool {
+    record.call_id.starts_with("viewcall-")
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -87,7 +128,8 @@ impl Claim {
     }
 
     fn matches(&self, record: &Record) -> bool {
-        self.purpose == PURPOSE
+        recorded(record)
+            && self.purpose == PURPOSE
             && self.call == record.call_id
             && self.parent == record.placement.parent_session_id
             && self.provider == record.provider
@@ -169,9 +211,14 @@ pub(super) async fn prepare(
     preset: Option<String>,
     call: &str,
 ) -> Result<Option<Claim>> {
-    let Some(commit) = &request.view_release else {
+    if !requested(request) {
         return Ok(None);
-    };
+    }
+    let commit = request
+        .labels
+        .get(LABEL)
+        .context("missing release commit")?;
+    ensure!(call.starts_with("viewcall-"), "missing release marker");
     ensure!(
         *request == fixed(commit, &request.request_id)?,
         "invalid release review"
@@ -218,9 +265,9 @@ pub(super) async fn reserve(state: &crate::server::AppState, claim: Option<Claim
 pub(super) fn documents(record: &Record, request: &Request) -> Result<Vec<ContextDocument>> {
     let claim = Claim::load(
         request
-            .view_release
-            .as_deref()
-            .context("missing release marker")?,
+            .labels
+            .get(LABEL)
+            .context("missing release commit")?,
         &record.call_id,
     )?;
     ensure!(
@@ -235,7 +282,11 @@ pub(super) fn independent_presets(
     provider: &str,
     runnable: &mut Value,
 ) -> Result<()> {
-    if let Some(commit) = &request.view_release {
+    if requested(request) {
+        let commit = request
+            .labels
+            .get(LABEL)
+            .context("missing release commit")?;
         policy()?;
         let book = Journal::open(Path::new(ROOT))?;
         filter_vendor(provider, runnable, book.first_vendor(commit))?;
