@@ -2323,10 +2323,14 @@
   },
   "components/store/src/store/quota_admission.rs": {
     "call:move_together": 1,
+    "call:persist_protections": 1,
     "call:reset_timers_may_run": 1,
     "call:set_mark": 3,
     "call:set_moved_mark": 1,
     "call:settle_as": 1
+  },
+  "components/store/src/store/quota_admission/rows.rs": {
+    "sql:delete_from:provider_account_reset_schedules": 1
   },
   "components/store/src/store/restore/benchmark.rs": {
     "call:insert_session": 1,

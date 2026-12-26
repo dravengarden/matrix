@@ -1442,6 +1442,8 @@ mod tests {
                 "store/portolan.rs",
                 "store/portolan/baseline.rs",
                 "store/portolan/routes.rs",
+                // Seeds the agent revision referenced by a tool grant.
+                "store/quota_admission/tests.rs",
                 // The revision that a new session is bound to.
                 "store/session_agents.rs",
                 // The agent that a shortlist or a tool grant is for.

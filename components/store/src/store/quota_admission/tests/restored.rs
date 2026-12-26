@@ -146,8 +146,8 @@ async fn check(start: &Start, group: Group, keep: Keep, expected: &str) -> Resul
     };
     let record = match group {
         Group::Resets => {
-            for table in group.schedules() {
-                assert!(chosen[*table].is_empty());
+            for &(table, _) in group.schedules() {
+                assert!(chosen[table].is_empty());
             }
             assert_eq!(chosen["provider_action_logs"][0]["message"], expected);
             assert_eq!(chosen["provider_action_logs"][0]["status"], "unknown");
