@@ -201,7 +201,9 @@ impl Store {
         if self.locate_outbox(home, ledger).await? == DomainPlace::Home {
             return Ok(());
         }
-        sql::query(RETURN_TABLE).execute(&self.sqlite().pool).await?;
+        sql::query(RETURN_TABLE)
+            .execute(&self.sqlite().pool)
+            .await?;
         let look = ledger.clone();
         tokio::task::spawn_blocking(move || look.read(delivery_ready)).await??;
         self.move_domain::<Outbox>(home, ledger, floor, writes)
@@ -229,7 +231,9 @@ impl Store {
         if self.locate_outbox(home, ledger).await? == DomainPlace::Main {
             return Ok(());
         }
-        sql::query(RETURN_TABLE).execute(&self.sqlite().pool).await?;
+        sql::query(RETURN_TABLE)
+            .execute(&self.sqlite().pool)
+            .await?;
         let back = self.go_back::<Outbox>().await?;
         // A backup made after an abandoned main commit must not match a retry.
         ledger
