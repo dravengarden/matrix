@@ -231,8 +231,6 @@ components/store/src/store/tasks/commands.rs
 components/store/src/store/tasks/tests.rs
 components/store/src/store/transcripts.rs
 components/store/src/store/workflows/ledger.rs
-components/store/src/store/workflows/ledger_tests.rs
-components/store/src/store/workflows/rules_tests.rs
 components/store/src/transcript/forks.rs
 components/store/src/transcript/import.rs
 components/store/src/transcript/import/moving.rs
