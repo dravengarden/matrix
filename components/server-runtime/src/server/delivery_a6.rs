@@ -11,7 +11,7 @@ use crate::matrix_session_rules::{
     queue::Drain,
     session::{
         Command, Context, Effect, Facts, Identity, Input, Kind, New, NoticeRow, Origin, Session,
-        State, Text,
+        Stage, State, Text,
     },
     stop,
     work::NoticeSource,
@@ -374,6 +374,15 @@ impl Node {
                 local.env.proved[item] = true;
                 assert_eq!(local.sink, self.sink);
                 visit(local);
+                // The agent showed an earlier attempt, so this one writes nothing.
+                if self.home.state.sent.as_ref().unwrap().stage != Stage::Leaving {
+                    let nothing = Command::Dropped {
+                        epoch,
+                        retired: false,
+                    };
+                    visit(self.apply("stopped", nothing, Phase::Ready));
+                    return self.observations(item, epoch, number, cmid, visit);
+                }
                 let mut sent = self.next("write");
                 sent.sink
                     .write(number, env.worker, self.home.bodies[item].unwrap());
@@ -717,6 +726,7 @@ fn delivery_a6_committed_decisions() {
             "silence",
             "stale",
             "local veto",
+            "stopped",
             "unclear refusal",
             "broker refusal",
             "connected refusal",
