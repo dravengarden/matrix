@@ -109,7 +109,7 @@ test("Case 1: confirmed quota hold with waiting work surfaces notice and propose
     makeSnapshot({ sessionRev: 3, accountControlRev: 2, hasWaitingWork: true, quotaHold: NO_HOLD }),
   );
   home.commit(ended);
-  assertEquals(home.snapshot.state?.notice, null);
+  assertEquals(home.snapshot.state?.notice === null, true);
   assertEquals(home.snapshot.state?.pendingNotifications, []);
 });
 
@@ -122,7 +122,7 @@ test("idle session, unknown facts, and expired holds stay inert", () => {
       makeSnapshot({ hasWaitingWork: false, quotaHold: CONFIRMED_HOLD }),
     ),
   );
-  assertEquals(home.snapshot.state?.notice, null);
+  assertEquals(home.snapshot.state?.notice === null, true);
   assertEquals(home.snapshot.state?.pendingNotifications, []);
 
   home.commit(
@@ -136,7 +136,7 @@ test("idle session, unknown facts, and expired holds stay inert", () => {
       }),
     ),
   );
-  assertEquals(home.snapshot.state?.notice, null);
+  assertEquals(home.snapshot.state?.notice === null, true);
   assertEquals(home.snapshot.state?.pendingNotifications, []);
 
   home.commit(
@@ -150,7 +150,7 @@ test("idle session, unknown facts, and expired holds stay inert", () => {
       }),
     ),
   );
-  assertEquals(home.snapshot.state?.notice, null);
+  assertEquals(home.snapshot.state?.notice === null, true);
   assertEquals(home.snapshot.state?.pendingNotifications, []);
 });
 
@@ -174,7 +174,7 @@ test("Case 2: delegated child waiting >= 10m on confirmed quota hold notifies pa
       makeSnapshot({ watchedChildren: [childWatch] }),
     ),
   );
-  assertEquals(home.snapshot.state?.notice, null);
+  assertEquals(home.snapshot.state?.notice === null, true);
   assertEquals(home.snapshot.state?.pendingNotifications, []);
 
   // At 10 minutes: fires Case 2 once.
@@ -203,7 +203,7 @@ test("Case 2: delegated child waiting >= 10m on confirmed quota hold notifies pa
       }),
     ),
   );
-  assertEquals(home.snapshot.state?.notice, null);
+  assertEquals(home.snapshot.state?.notice === null, true);
   assertEquals(home.snapshot.state?.pendingNotifications, []);
 });
 
@@ -255,7 +255,7 @@ test("replay, stale revisions, wrong sessionId, and clearGen are handled safely"
     ),
   );
   assertEquals(home.snapshot.state?.clearGen, 1);
-  assertEquals(home.snapshot.state?.notice, null);
+  assertEquals(home.snapshot.state?.notice === null, true);
 
   // Stale pre-clear snapshot is ignored.
   home.commit(
@@ -271,7 +271,7 @@ test("replay, stale revisions, wrong sessionId, and clearGen are handled safely"
     ),
   );
   assertEquals(home.snapshot.state?.clearGen, 1);
-  assertEquals(home.snapshot.state?.notice, null);
+  assertEquals(home.snapshot.state?.notice === null, true);
 
   // Wrong sessionId is refused.
   assertThrows(
@@ -342,7 +342,8 @@ test("Finding 1: switching session account with lower accountControlRev applies 
 
 test("committed session-supervisor Pack artifact matches source build", async () => {
   const built = await buildSessionSupervisorPack();
-  const parsed = JSON.parse(built);
+  const parsed: unknown = JSON.parse(built);
+  assert(parsed !== null && typeof parsed === "object" && "component_id" in parsed && "capabilities" in parsed && "generation_id" in parsed);
   assertEquals(parsed.component_id, SUPERVISOR_COMPONENT_ID);
   assertEquals(parsed.capabilities, ["read"]);
   assert(typeof parsed.generation_id === "string" && parsed.generation_id.length === 64);

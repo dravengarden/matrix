@@ -202,7 +202,7 @@ function updateMember(
   change: (member: SwarmMember) => Partial<SwarmMember>,
 ): SwarmMember {
   const found = draft.state.members.find((member) => member.member_id === id);
-  if (!found) throw new Refusal("member_not_found");
+  if (found === undefined) throw new Refusal("member_not_found");
   const updated = { ...found, ...change(found), updated_at_ms: now };
   draft.state = {
     ...draft.state,
@@ -234,7 +234,7 @@ function stopWorker(draft: Draft, member: SwarmMember, opId: string, kill: boole
  */
 function wakeMembers(draft: Draft, now: number): void {
   for (const member of draft.state.members) {
-    if (member.status !== "running" || member.held || member.pending) continue;
+    if (member.status !== "running" || member.held || member.pending !== null) continue;
     if (draft.state.prompts + PROMPTS_PER_TURN > MAX_PROMPTS) return;
     const unread = draft.state.messages.filter(
       (message) =>
@@ -370,7 +370,7 @@ function claim(draft: Draft, by: Participant, channel: string | null, now: numbe
   const next = draft.state.tasks.find(
     (task) => task.status === "pending" && (channel === null || task.channel === channel),
   );
-  if (!next) return null;
+  if (next === undefined) return null;
   draft.state = {
     ...draft.state,
     tasks: draft.state.tasks.map((task) =>
@@ -394,7 +394,7 @@ function complete(
   now: number,
 ): number {
   const found = draft.state.tasks.find((task) => task.task_id === task_id);
-  if (!found) throw new Refusal("task_not_found");
+  if (found === undefined) throw new Refusal("task_not_found");
   if (found.status !== "in_progress") throw new Refusal("task_not_in_progress");
   if (found.claimed_by_id !== by.id) throw new Refusal("task_not_claimed_by_caller");
   draft.state = {
@@ -417,17 +417,17 @@ function settle(
 ): void {
   // The members of an earlier swarm of this session are gone, and so are their workers.
   const found = draft.state.members.find((member) => member.pending?.effect_id === effectId);
-  if (!found?.pending) return;
+  if (found?.pending == null) return;
   const { through } = found.pending;
   const applied = outcome === "applied";
   const text = (value: Json | undefined) => (typeof value === "string" ? value : null);
   const error = applied
     ? null
-    : (text(result?.error) ?? `the host reported the outcome ${outcome}`);
+    : (text(result?.["error"]) ?? `the host reported the outcome ${outcome}`);
   const member = updateMember(draft, found.member_id, now, (was) => ({
     pending: null,
-    worker_id: was.worker_id ?? text(result?.worker_id),
-    session_id: was.session_id ?? text(result?.session_id),
+    worker_id: was.worker_id ?? text(result?.["worker_id"]),
+    session_id: was.session_id ?? text(result?.["session_id"]),
     // Messages a refused wake named stay on the board for the member to read.
     delivered_seq: Math.max(was.delivered_seq, through),
     error,
@@ -439,7 +439,7 @@ function settle(
   if (found.worker_id === null && !live(member)) stopWorker(draft, member, opId, true);
 }
 
-function apply(draft: Draft, input: SwarmInput, opId: string, now: number): SwarmResult {
+function apply(draft: Draft, input: Exclude<SwarmInput, { type: "matrix.effect" }>, opId: string, now: number): SwarmResult {
   const done = (more: Partial<SwarmResult> = {}): SwarmResult => ({
     op: opId,
     action: input.type,

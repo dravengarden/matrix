@@ -129,7 +129,6 @@ function cand(overrides: Partial<CandidateInput> & { agentId: string }): Candida
 
 const CODEX_T2_ON_PACE = cand({ agentId: "codex-t2", tier: "T2" });
 const CODEX_T1_ON_PACE = cand({ agentId: "codex-t1", tier: "T1" });
-const CODEX_T3_ON_PACE = cand({ agentId: "codex-t3", tier: "T3" });
 const CODEX_T2_SCARCE = cand({
   agentId: "codex-t2-scarce",
   tier: "T2",
@@ -203,7 +202,7 @@ function makeInput(
     nowMs: SCENARIO_NOW,
     ownerId: "owner-r0",
     rustDifficultyFloor: difficulty,
-    requestedDifficulty,
+    ...(requestedDifficulty === undefined ? {} : { requestedDifficulty }),
     source: baseSource(sourceOverrides),
     hysteresis: baseHysteresis(hysteresisOverrides),
     candidates,

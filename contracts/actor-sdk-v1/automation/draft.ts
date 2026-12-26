@@ -99,7 +99,7 @@ export function samePlacement(caller: Placement | null, revision: Placement): vo
   );
 }
 
-export function remember({ s }: Draft, input: Operation, action: string, value: Json, now: number) {
+export function remember({ s }: Draft, input: Operation, action: string, value: Json, now: number): void {
   const receipt: Receipt = {
     operation_id: input.operation_id,
     action,

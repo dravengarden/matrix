@@ -23,17 +23,23 @@ function describe(value: unknown): string {
 
 /** Catch this to repair one specific input. value preserves the original invalid data. */
 export class ActorSdkValidationError extends Error {
+  readonly field: string;
+  readonly constraint: string;
+  readonly value: unknown;
   constructor(
-    readonly field: string,
-    readonly constraint: string,
-    readonly value: unknown,
+    field: string,
+    constraint: string,
+    value: unknown,
   ) {
     super(`${field} must ${constraint}, received ${describe(value)}`);
+    this.field = field;
+    this.constraint = constraint;
+    this.value = value;
     this.name = "ActorSdkValidationError";
   }
 }
 export function validateIdentifier(field: string, value: string): void {
-  if (typeof value !== "string" || !value.trim())
+  if (typeof value !== "string" || value.trim() === "")
     throw new ActorSdkValidationError(field, "be a nonblank string", value);
 }
 export function validateNonnegativeInteger(field: string, value: number): void {
@@ -55,7 +61,7 @@ export function validateObjectRef(ref: ObjectRef, field = "object"): void {
 export function canonicalJson(
   value: unknown,
   field = "envelope",
-  parents = new Set<object>(),
+  parents: Set<object> = new Set<object>(),
 ): string {
   if (
     value === null ||
@@ -85,8 +91,8 @@ export function canonicalJson(
             JSON.stringify(key) +
             ":" +
             canonicalJson(
-              (value as Record<string, unknown>)[key],
-              field ? field + "." + key : key,
+              Reflect.get(value, key),
+              field !== "" ? field + "." + key : key,
               parents,
             ),
         )
@@ -161,14 +167,15 @@ export function validateTransition(t: TransitionEnvelope<unknown>): string {
   const resourceIds = new Set<string>();
   t.resources.forEach((change, i) => {
     const field = `resources[${i}]`;
-    if (change?.type === "bind") {
+    const kind = change?.type;
+    if (kind === "bind") {
       const b = change.binding;
       unique(bindings, field + ".binding.bindingKey", b?.bindingKey);
       unique(resourceIds, field + ".binding.resourceId", b.resourceId);
       validateIdentifier(field + ".binding.kind", b.kind);
       validateNonnegativeInteger(field + ".binding.expiresAtMs", b.expiresAtMs);
       canonicalJson(b.metadata, field + ".binding.metadata");
-    } else if (change?.type === "release") {
+    } else if (kind === "release") {
       unique(bindings, field + ".bindingKey", change.bindingKey);
       unique(resourceIds, field + ".resourceId", change.resourceId);
       if (!Number.isSafeInteger(change.generation) || change.generation < 1)
@@ -181,7 +188,7 @@ export function validateTransition(t: TransitionEnvelope<unknown>): string {
       throw new ActorSdkValidationError(
         field + ".type",
         "be bind or release",
-        (change as { type?: unknown } | null)?.type,
+        kind,
       );
   });
   // Only declared optional fields can be omitted. Undefined payloads remain invalid.
@@ -199,44 +206,50 @@ export class TransitionBuilder<TState = Json> {
   private readonly reservations: BudgetReservation[] = [];
   private readonly objects: ObjectRef[] = [];
   private update: { state?: TState } = {};
+  private readonly actorId: string;
+  private readonly expectedVersion: number;
+  private readonly opId: string;
   constructor(
-    private readonly actorId: string,
-    private readonly expectedVersion: number,
-    private readonly opId: string,
-  ) {}
-  setState(state: TState) {
+    actorId: string,
+    expectedVersion: number,
+    opId: string,
+  ) {
+    this.actorId = actorId;
+    this.expectedVersion = expectedVersion;
+    this.opId = opId;}
+  setState(state: TState): this {
     this.update = { state };
     return this;
   }
-  appendLog(event: Json) {
+  appendLog(event: Json): this {
     this.events.push(event);
     return this;
   }
-  emitMessage(message: ActorMessage) {
+  emitMessage(message: ActorMessage): this {
     this.messages.push(message);
     return this;
   }
-  scheduleWake(wake: WakeTimer) {
+  scheduleWake(wake: WakeTimer): this {
     this.wakes.push(wake);
     return this;
   }
-  reserveEffect(effect: EffectIntent) {
+  reserveEffect(effect: EffectIntent): this {
     this.effects.push(effect);
     return this;
   }
-  bindResource(binding: ResourceRequest) {
+  bindResource(binding: ResourceRequest): this {
     this.resources.push({ type: "bind", binding });
     return this;
   }
-  releaseResource(resourceId: string, bindingKey: string, generation: number) {
+  releaseResource(resourceId: string, bindingKey: string, generation: number): this {
     this.resources.push({ type: "release", resourceId, bindingKey, generation });
     return this;
   }
-  reserveBudget(hold: BudgetReservation) {
+  reserveBudget(hold: BudgetReservation): this {
     this.reservations.push(hold);
     return this;
   }
-  referenceObject(object: ObjectRef) {
+  referenceObject(object: ObjectRef): this {
     this.objects.push(object);
     return this;
   }
@@ -258,6 +271,6 @@ export class TransitionBuilder<TState = Json> {
     return structuredClone(proposal);
   }
 }
-export function transition<TState = Json>(actorId: string, expectedVersion: number, opId: string) {
+export function transition<TState = Json>(actorId: string, expectedVersion: number, opId: string): TransitionBuilder<TState> {
   return new TransitionBuilder<TState>(actorId, expectedVersion, opId);
 }

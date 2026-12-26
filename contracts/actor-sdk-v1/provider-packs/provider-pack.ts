@@ -12,12 +12,18 @@ type Snapshot = ActorSnapshot<QuotaHoldState>;
 type Proposal = TransitionEnvelope<QuotaHoldState>;
 
 export class ProviderPackError extends Error {
+  readonly accountId: string;
+  readonly modelGroup: string | null;
+  readonly untilMs: number;
   constructor(
-    readonly accountId: string,
-    readonly modelGroup: string | null,
-    readonly untilMs: number,
+    accountId: string,
+    modelGroup: string | null,
+    untilMs: number,
   ) {
     super(`Dispatch held until ${untilMs}`);
+    this.accountId = accountId;
+    this.modelGroup = modelGroup;
+    this.untilMs = untilMs;
     this.name = "ProviderPackError";
   }
 }
@@ -36,7 +42,7 @@ function proposeHold(
   event: "rate_limited" | "quota_extended",
 ): Proposal {
   const resetAtMs = quotaGroup === null ? state.accountWideHoldUntilMs : state.holds[quotaGroup];
-  if (resetAtMs === null) throw new Error("Missing quota deadline");
+  if (resetAtMs === null || resetAtMs === undefined) throw new Error("Missing quota deadline");
   const hold: QuotaHold = { accountId: state.accountId, quotaGroup, resetAtMs };
   return transition<QuotaHoldState>(snapshot.actorId, snapshot.version, opId)
     .setState(state)

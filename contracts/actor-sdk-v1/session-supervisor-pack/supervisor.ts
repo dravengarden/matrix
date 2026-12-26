@@ -7,7 +7,7 @@ import {
 import type { ActorSnapshot, TransitionEnvelope } from "../types.ts";
 
 export const SUPERVISOR_COMPONENT_ID = "session-supervisor";
-export const DELEGATED_QUOTA_WAIT_MS = 10 * 60 * 1_000;
+export const DELEGATED_QUOTA_WAIT_MS: number = 10 * 60 * 1_000;
 const MAX_NOTIFIED_CAUSES = 64;
 
 export type QuotaHoldStatus = "confirmed" | "none" | "unknown";
@@ -140,7 +140,7 @@ export function activeConfirmedHold(
   fact: QuotaHoldFact | null | undefined,
   nowMs: number,
 ): ConfirmedHold | null {
-  if (!fact || fact.status !== "confirmed") return null;
+  if (fact == null || fact.status !== "confirmed") return null;
   if (
     !nonEmptyString(fact.causeId) ||
     !nonEmptyString(fact.causeEpoch) ||
@@ -162,11 +162,12 @@ export function activeConfirmedHold(
 }
 
 function sanitizeUsableAgents(raw: readonly UsableAgentFact[] | undefined): UsableAgentFact[] {
-  if (!Array.isArray(raw)) return [];
+  if (raw === undefined || !Array.isArray(raw)) return [];
   const seen = new Set<string>();
   const out: UsableAgentFact[] = [];
-  for (const agent of raw) {
-    if (!agent || !nonEmptyString(agent.agentId) || !nonEmptyString(agent.name)) continue;
+  const agents: readonly UsableAgentFact[] = raw;
+  for (const agent of agents) {
+    if (agent == null || !nonEmptyString(agent.agentId) || !nonEmptyString(agent.name)) continue;
     if (!nonEmptyString(agent.providerId) || !nonEmptyString(agent.accountId)) continue;
     if (seen.has(agent.agentId)) continue;
     seen.add(agent.agentId);
@@ -184,10 +185,11 @@ function activeDelegatedBlocks(
   children: readonly DelegatedChildWatchFact[] | undefined,
   nowMs: number,
 ): ActiveDelegatedBlock[] {
-  if (!Array.isArray(children)) return [];
+  if (children === undefined || !Array.isArray(children)) return [];
   const out: ActiveDelegatedBlock[] = [];
-  for (const child of children) {
-    if (!child || !child.promptStillQueued) continue;
+  const watches: readonly DelegatedChildWatchFact[] = children;
+  for (const child of watches) {
+    if (child == null || !child.promptStillQueued) continue;
     if (!nonEmptyString(child.childSessionId) || !nonEmptyString(child.promptId)) continue;
     if (
       !Number.isSafeInteger(child.startedAtMs) ||
@@ -199,7 +201,7 @@ function activeDelegatedBlocks(
     const waitingMs = nowMs - child.startedAtMs;
     if (waitingMs < DELEGATED_QUOTA_WAIT_MS) continue;
     const hold = activeConfirmedHold(child.quotaHold, nowMs);
-    if (!hold) continue;
+    if (hold === null) continue;
     out.push({
       childSessionId: child.childSessionId,
       childTitle: nonEmptyString(child.childTitle) ? child.childTitle : child.childSessionId,
@@ -217,10 +219,12 @@ function activeDelegatedBlocks(
     });
   }
   out.sort(
-    (left, right) =>
-      left.startedAtMs - right.startedAtMs ||
-      left.childSessionId.localeCompare(right.childSessionId) ||
-      left.promptId.localeCompare(right.promptId),
+    (left, right) => {
+      const time = left.startedAtMs - right.startedAtMs;
+      if (time !== 0) return time;
+      const session = left.childSessionId.localeCompare(right.childSessionId);
+      return session !== 0 ? session : left.promptId.localeCompare(right.promptId);
+    },
   );
   return out;
 }
@@ -236,12 +240,12 @@ function rememberCause(existing: readonly string[], key: string): string[] {
 }
 
 function validateSnapshot(actorId: string, input: SupervisionSnapshot): void {
-  if (!input || input.type !== "observe") {
-    throw new ActorSdkValidationError("Unknown supervisor input");
+  if (input == null || input.type !== "observe") {
+    throw new ActorSdkValidationError("type", "be observe", input?.type);
   }
   validateIdentifier("sessionId", input.sessionId);
   if (actorId !== `supervisor:${input.sessionId}`) {
-    throw new ActorSdkValidationError("Supervisor actorId does not match sessionId");
+    throw new ActorSdkValidationError("actorId", "match sessionId", actorId);
   }
   validateNonnegativeInteger("incarnation", input.incarnation);
   validateNonnegativeInteger("clearGen", input.clearGen);
@@ -249,7 +253,7 @@ function validateSnapshot(actorId: string, input: SupervisionSnapshot): void {
   validateNonnegativeInteger("accountControlRev", input.accountControlRev);
   validateNonnegativeInteger("nowMs", input.nowMs);
   if (input.nowMs <= 0) {
-    throw new ActorSdkValidationError("nowMs must be positive");
+    throw new ActorSdkValidationError("nowMs", "be positive", input.nowMs);
   }
 }
 
@@ -337,8 +341,8 @@ export function proposeSupervision(
       reason: directHold.reason,
       resetAtMs: directHold.resetAtMs,
     });
-  } else if (delegatedChildren.length > 0) {
-    const first = delegatedChildren[0]!;
+  } else if (delegatedChildren[0] !== undefined) {
+    const first = delegatedChildren[0];
     notice = {
       caseKind: "delegated_quota_hold",
       causeId: first.causeId,
@@ -397,7 +401,7 @@ export function proposeSupervision(
   return transition<SupervisorState>(actorId, version, opId)
     .setState(nextState)
     .appendLog({
-      event: notice ? notice.caseKind : "observed_clear",
+      event: notice !== null ? notice.caseKind : "observed_clear",
       sessionId: input.sessionId,
       clearGen: input.clearGen,
       notifyCount: pendingNotifications.length,

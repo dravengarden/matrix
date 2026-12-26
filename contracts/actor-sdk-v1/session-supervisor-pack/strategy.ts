@@ -167,15 +167,15 @@ export interface CandidateInput {
   readonly contextWindowFits: boolean;
   readonly riskAvoidBlocked: boolean;
   /** Claude C1/C3/C5/C10 specific L0 flags (ignored for non-Claude). */
-  readonly claudeSwitchFlagEnabled?: boolean;
-  readonly claudeOvhReady?: boolean;
-  readonly claudeObservationSlotAvailable?: boolean;
+  readonly claudeSwitchFlagEnabled?: boolean | undefined;
+  readonly claudeOvhReady?: boolean | undefined;
+  readonly claudeObservationSlotAvailable?: boolean | undefined;
   /** Optional explicit observation key for Claude C5 1-per-observation tracking. */
   readonly claudeObservationKey?: string | null;
   /** Optional max concurrent assignments this account's headroom allows in one tick/reply. */
   readonly maxAssignmentsPerTick?: number;
   /** Antigravity req-zvd62w admission flags (ignored for non-Antigravity). */
-  readonly antigravityAdmittedNamedOnly?: boolean;
+  readonly antigravityAdmittedNamedOnly?: boolean | undefined;
   /** Paid API USD budget check (ignored for subscriptions). */
   readonly apiBudgetRemainingUsd?: number;
   readonly estimatedSwitchCostUsd?: number;
@@ -355,7 +355,7 @@ export function enforceDifficultyFloor(
   rustFloor: DifficultyLevel,
   requested?: DifficultyLevel,
 ): DifficultyLevel {
-  if (!requested) return rustFloor;
+  if (requested === undefined) return rustFloor;
   return DIFFICULTY_ORDER[requested] >= DIFFICULTY_ORDER[rustFloor] ? requested : rustFloor;
 }
 
@@ -403,7 +403,7 @@ export function reconcileOutageId(
     readonly quotaGroup: string | null;
     readonly resetAtMs: number | null;
   },
-  toleranceMs = 10 * MIN,
+  toleranceMs: number = 10 * MIN,
 ): string {
   const normalizedGroup = normalizeQuotaGroup(incoming.quotaGroup);
   for (const active of activeOutages) {
@@ -433,7 +433,7 @@ export function reconcileOutageId(
 }
 
 export function normalizeQuotaGroup(raw: string | null | undefined): string {
-  if (!raw || raw.trim().length === 0) return "all";
+  if (raw == null || raw.trim().length === 0) return "all";
   const lower = raw.trim().toLowerCase();
   if (lower.includes("five_hour") || lower === "5h" || lower === "primary") return "short";
   if (lower.includes("seven_day") || lower.includes("weekly") || lower === "secondary") {
@@ -451,7 +451,7 @@ export function classifyWindow(
   difficulty: DifficultyLevel,
   thresholds: StrategyThresholds = DEFAULT_THRESHOLDS,
 ): WindowScarcity {
-  if (window.notApplicable) return "on_pace";
+  if (window.notApplicable === true) return "on_pace";
   if (window.stale) return "blocked";
   if (window.remainingPct === null || !Number.isFinite(window.remainingPct)) return "blocked";
   if (window.observedAtMs === null || !Number.isFinite(window.observedAtMs)) return "blocked";
@@ -552,7 +552,7 @@ export function aggregateCandidateScarcity(
       };
     }
   }
-  const activeWindows = candidate.windows.filter((w) => !w.notApplicable);
+  const activeWindows = candidate.windows.filter((w) => w.notApplicable !== true);
   if (activeWindows.length === 0) {
     return { scarcity: "blocked", minRemainingPct: 0, earliestResetInMs: Number.MAX_SAFE_INTEGER };
   }
@@ -613,9 +613,6 @@ function l0RejectReason(
   nowMs: number,
   thresholds: StrategyThresholds,
 ): string | null {
-  if (!isAllowedCustodyFamily(candidate.custodyFamily)) return "unknown_custody_family";
-  if (candidate.tier === "T4") return "gated_tier_never_grantable";
-  if (candidate.tier === "unmapped") return "unmapped_model_tier";
   if (!candidate.ownerListed) return "not_owner_listed";
   if (!candidate.switchAgentsGranted) return "missing_switch_agents_grant";
   if (!candidate.agentInitiatedAllowed) return "agent_initiated_use_denied";
@@ -759,9 +756,8 @@ function classifyPoolAndTie(
   }
 
   let tieState: TieState = "clear_winner";
-  if (bucket.length >= 2) {
-    const c1 = bucket[0]!;
-    const c2 = bucket[1]!;
+  const [c1, c2] = bucket;
+  if (c1 !== undefined && c2 !== undefined) {
     const distinctFamily = c1.custodyFamily !== c2.custodyFamily;
     const sameScarcityAndTier = c1.scarcity === c2.scarcity && c1.tier === c2.tier;
     const closeRemaining =
@@ -824,7 +820,7 @@ export function decideFromTable(params: TableDecisionParams): StrategyOutcome {
     case "grey_warm":
       switch (poolClass) {
         case "cheap_exact_or_surplus":
-          if (topCandidate) {
+          if (topCandidate !== null) {
             return {
               action: "escalate_l3",
               reasonCode: "grey_warm_cheap_tradeoff",
@@ -862,7 +858,7 @@ export function decideFromTable(params: TableDecisionParams): StrategyOutcome {
             admissibleCandidateIds,
           };
         case "cheap_exact_or_surplus":
-          if (!topCandidate) {
+          if (topCandidate === null) {
             return {
               action: "wait",
               reasonCode: "grey_cold_no_target",
@@ -886,7 +882,7 @@ export function decideFromTable(params: TableDecisionParams): StrategyOutcome {
             admissibleCandidateIds,
           };
         case "scarce_exact":
-          if (topCandidate) {
+          if (topCandidate !== null) {
             return {
               action: "escalate_l3",
               reasonCode: "grey_cold_scarce_exact",
@@ -937,7 +933,7 @@ export function decideFromTable(params: TableDecisionParams): StrategyOutcome {
             suggestCandidateIds: weakerCandidateIds,
           };
         case "cheap_exact_or_surplus":
-          if (!topCandidate) {
+          if (topCandidate === null) {
             return {
               action: "pause_ask",
               reasonCode: "all_exhausted",
@@ -953,7 +949,7 @@ export function decideFromTable(params: TableDecisionParams): StrategyOutcome {
             admissibleCandidateIds,
           };
         case "scarce_exact":
-          if (!topCandidate) {
+          if (topCandidate === null) {
             return {
               action: "pause_ask",
               reasonCode: "all_exhausted",
@@ -996,7 +992,7 @@ export function decideFromTable(params: TableDecisionParams): StrategyOutcome {
               suggestCandidateIds: admissibleCandidateIds,
             };
           }
-          if (topCandidate) {
+          if (topCandidate !== null) {
             return {
               action: "escalate_l3",
               reasonCode: "switch_long_overprovisioned_tradeoff",
@@ -1137,12 +1133,20 @@ export function evaluateSwitchStrategy(
   const scarceStrongForEasyIds: string[] = [];
 
   for (const candidate of candidates) {
+    const tier = candidate.tier;
+    if (!isAllowedCustodyFamily(candidate.custodyFamily)) {
+      rejectedReasons[candidate.agentId] = "unknown_custody_family";
+      continue;
+    }
+    if (tier === "T4" || tier === "unmapped") {
+      rejectedReasons[candidate.agentId] = tier === "T4" ? "gated_tier_never_grantable" : "unmapped_model_tier";
+      continue;
+    }
     const reject = l0RejectReason(candidate, source, hysteresis, nowMs, thresholds);
     if (reject !== null) {
       rejectedReasons[candidate.agentId] = reject;
       continue;
     }
-    const tier = candidate.tier as CapabilityTier;
     const agg = aggregateCandidateScarcity(candidate, nowMs, effectiveDifficulty, thresholds);
     if (agg.scarcity === "blocked") {
       rejectedReasons[candidate.agentId] = "headroom_or_freshness_blocked";
@@ -1165,7 +1169,7 @@ export function evaluateSwitchStrategy(
       continue;
     }
     const firstObserved = candidate.windows.find(
-      (w) => !w.notApplicable && w.observedAtMs !== null,
+      (w) => w.notApplicable !== true && w.observedAtMs !== null,
     )?.observedAtMs;
     const observationKey =
       candidate.claudeObservationKey ??
@@ -1253,9 +1257,9 @@ export interface AcceptedTickAssignment {
 }
 
 function candidateObservationKey(candidate: CandidateInput): string | null {
-  if (candidate.claudeObservationKey) return candidate.claudeObservationKey;
+  if (candidate.claudeObservationKey != null && candidate.claudeObservationKey !== "") return candidate.claudeObservationKey;
   const firstObserved = candidate.windows.find(
-    (w) => !w.notApplicable && w.observedAtMs !== null,
+    (w) => w.notApplicable !== true && w.observedAtMs !== null,
   )?.observedAtMs;
   return firstObserved !== null && firstObserved !== undefined ? String(firstObserved) : null;
 }
@@ -1270,13 +1274,12 @@ export function extractAcceptedL1Assignments(
   decisions: readonly StrategyDecision[],
 ): readonly AcceptedTickAssignment[] {
   const out: AcceptedTickAssignment[] = [];
-  for (let i = 0; i < decisions.length; i += 1) {
-    const decision = decisions[i]!;
+  for (const [i, decision] of decisions.entries()) {
     const input = inputs[i];
-    if (!input || decision.outcome.action !== "switch") continue;
+    if (input === undefined || decision.outcome.action !== "switch") continue;
     const chosenId = decision.outcome.candidateId;
     const ranked = decision.rankedAdmissible.find((c) => c.agentId === chosenId);
-    if (!ranked) continue;
+    if (ranked === undefined) continue;
     out.push({
       sessionId: input.source.sessionId,
       agentId: ranked.agentId,
@@ -1344,7 +1347,7 @@ export function evaluateSwitchStrategyBatch(
     if (decision.outcome.action === "switch") {
       const chosenId = decision.outcome.candidateId;
       const chosen = adjustedCandidates.find((c) => c.agentId === chosenId);
-      if (chosen) {
+      if (chosen != null) {
         const acctKey = `${chosen.custodyFamily}:${chosen.accountId}`;
         usedPerAccount.set(acctKey, (usedPerAccount.get(acctKey) ?? 0) + 1);
         if (chosen.custodyFamily === "anthropic") {

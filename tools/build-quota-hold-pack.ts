@@ -5,7 +5,7 @@ import { writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 const directory = new URL("../contracts/actor-sdk-v1/provider-packs/", import.meta.url);
-export const packPath = fileURLToPath(new URL("quota-hold.pack.json", directory));
+export const packPath: string = fileURLToPath(new URL("quota-hold.pack.json", directory));
 
 export async function buildQuotaHoldPack(): Promise<string> {
   const built = await Bun.build({
@@ -15,7 +15,9 @@ export async function buildQuotaHoldPack(): Promise<string> {
     minify: true,
   });
   if (!built.success) throw new AggregateError(built.logs, "quota hold Pack build failed");
-  const source = await built.outputs[0].text();
+  const [output] = built.outputs;
+  if (output === undefined) throw new Error("Pack build produced no output");
+  const source = await output.text();
   const pack = {
     schema: "dravengarden.matrix.actor-pack/v1",
     host_id: "hawk",

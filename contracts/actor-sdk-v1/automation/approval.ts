@@ -155,7 +155,7 @@ export function confirm(draft: Draft, input: Of<"confirm">): Json {
 export function pause(draft: Draft, input: Of<"pause">): Json {
   const { automation, revisions } = draft.s;
   check(automation.state !== "archived", "automation_archived");
-  if (input.caller) {
+  if (input.caller !== null) {
     const id = automation.active_revision_id ?? automation.pending_revision_id;
     const revision = revisions.find((other) => other.id === id);
     check(revision !== undefined, "cross_machine_denied");
@@ -191,7 +191,7 @@ export function unstage({ s }: Draft, input: Of<"unstage">): Json {
   s.revisions = s.revisions.filter((revision) => revision.id !== input.revision_id);
   s.receipts = s.receipts.filter(
     ({ action, value }) =>
-      action !== "stage" || (value as { revision_id: string }).revision_id !== input.revision_id,
+      action !== "stage" || value === null || typeof value !== "object" || !("revision_id" in value) || value["revision_id"] !== input["revision_id"],
   );
   s.automation.pending_revision_id = input.previous;
   touch(s.automation, input.now_ms);

@@ -1,5 +1,5 @@
 import { transition, validateIdentifier, validateNonnegativeInteger } from "../transition.ts";
-import type { ActorSnapshot, TransitionEnvelope } from "../types.ts";
+import type { HostRequest, ActorSnapshot, TransitionEnvelope } from "../types.ts";
 import {
   initialQuotaState,
   onPostExpiryDispatchResult,
@@ -71,18 +71,20 @@ export function proposeQuotaChange(
     .build();
 }
 
+type TransitionRequest = {
+  readonly snapshot: ActorSnapshot<QuotaActorState | null>;
+  readonly op_id: string;
+  readonly input: QuotaInput;
+};
+
 export default {
-  async fetch(request: Request): Promise<Response> {
+  async fetch(request: HostRequest<TransitionRequest>): Promise<Response> {
     const { pathname } = new URL(request.url);
     if (pathname === "/healthz") return new Response("ok");
     if (request.method !== "POST" || pathname !== "/transition")
       return new Response(null, { status: 400 });
     try {
-      const { snapshot, op_id, input } = (await request.json()) as {
-        snapshot: ActorSnapshot<QuotaActorState | null>;
-        op_id: string;
-        input: QuotaInput;
-      };
+      const { snapshot, op_id, input } = await request.json();
       return new Response(JSON.stringify(proposeQuotaChange(snapshot, op_id, input)));
     } catch {
       return new Response(null, { status: 422 });

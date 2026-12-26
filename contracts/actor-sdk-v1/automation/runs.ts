@@ -46,13 +46,15 @@ function capacityBlock({ s }: Draft, run: Run, capacity: Capacity): string | nul
     : null;
 }
 
+type AdmissionResult = { readonly outcome: string; readonly [key: string]: Json };
+
 function admit(
   draft: Draft,
   revision: Revision,
   trigger: "scheduled" | "manual",
   slot: Slot | null,
   input: Admission,
-): Json {
+): AdmissionResult {
   const { s } = draft;
   const now = input.now_ms;
   const run: Run = {
@@ -96,7 +98,7 @@ function admit(
     updated_at_ms: now,
   };
   const previous = s.runs.find((other) => PRIMARY.includes(other.state));
-  const queue = (stopping: string | null): Json => {
+  const queue = (stopping: string | null): AdmissionResult => {
     s.runs.push({
       ...run,
       state: "queued_followup",
@@ -104,14 +106,14 @@ function admit(
     });
     return { outcome: "queued_followup", run_id: run.id, stopping_previous_run_id: stopping };
   };
-  const skip = (code: string): Json => {
+  const skip = (code: string): AdmissionResult => {
     end(run, "skipped", code, now);
     run.updated_at_ms = now;
     s.runs.push(run);
     return { outcome: "skipped_overlap", run_id: run.id };
   };
   let cancelled: string | null = null;
-  if (previous) {
+  if (previous !== undefined) {
     if (input.overlap_policy === "queue_one") {
       const full = s.runs.some((other) => other.state === "queued_followup");
       return full ? skip("overlap_queue_full") : queue(null);
@@ -152,15 +154,15 @@ export function takeSlot(draft: Draft, input: Of<"slot">): Json {
     automation.next_due_at_ms !== input.expected.due
   )
     return { outcome: "stale_snapshot" };
-  let outcome: Json = { outcome: "advanced" };
+  let outcome: AdmissionResult = { outcome: "advanced" };
   let next = input.next;
   if (input.claim) {
     if (runs.some((run) => run.scheduled_slot_ms === input.nominal.slot))
       return { outcome: "slot_already_claimed" };
     const revision = revisionOf(draft, input.expected_revision_id);
     outcome = admit(draft, revision, "scheduled", input.nominal, input);
-    const skipped = (outcome as { outcome: string }).outcome === "skipped_overlap";
-    if (skipped && input.next_on_skip) next = input.next_on_skip;
+    const skipped = outcome.outcome === "skipped_overlap";
+    if (skipped && input.next_on_skip !== null) next = input.next_on_skip;
   }
   automation.last_scheduled_slot_ms = input.nominal.slot;
   setSchedule(automation, next);
@@ -345,7 +347,7 @@ function settle(draft: Draft, run: Run, input: Of<"settle">): Json {
     cancelQueued(draft, circuit ? "circuit_opened" : "automation_not_active", now);
   } else {
     const queued = s.runs.find((other) => other.state === "queued_followup");
-    if (queued) {
+    if (queued !== undefined) {
       queued.state = "admitted";
       queued.base_state_version = automation.state_version;
       queued.started_at_ms = null;
