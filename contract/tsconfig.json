@@ -1,5 +1,9 @@
 {
   "extends": "../actors/tsconfig.json",
-  "compilerOptions": {"types":["bun"], "allowImportingTsExtensions":true},
-  "include": ["./*.ts"]
+  "compilerOptions": {
+    "types": ["node"],
+    "exactOptionalPropertyTypes": false,
+    "allowImportingTsExtensions": true
+  },
+  "include": ["build.ts"]
 }

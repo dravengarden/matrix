@@ -1,20 +1,32 @@
 import { parse, SyntaxKind as K, type Node } from "@typespec/compiler/ast";
 import { check, identifier, validate, type Descriptor, type Shape } from "./ir.ts";
 
-const reserved = new Set(["Text","Int","Token","Bool","Int64","Nullable","List","Map"]);
+const reserved = new Set(["Text", "Int", "Token", "Bool", "Int64", "Nullable", "List", "Map"]);
 
 function bare(n: Node): void {
-  check(!n.directives?.length && !("decorators" in n && n.decorators.length)
-    && !("templateParameters" in n && n.templateParameters.length), "unsupported annotation or template");
+  check(
+    !n.directives?.length &&
+      !("decorators" in n && n.decorators.length) &&
+      !("templateParameters" in n && n.templateParameters.length),
+    "unsupported annotation or template",
+  );
 }
 
 function reference(n: Node | undefined): string {
-  check(n?.kind === K.TypeReference && n.target.kind === K.Identifier && n.arguments.length === 0, "expected named type");
+  check(
+    n?.kind === K.TypeReference && n.target.kind === K.Identifier && n.arguments.length === 0,
+    "expected named type",
+  );
   return identifier(n.target.sv);
 }
 
 function number(n: Node | undefined): number {
-  check(n?.kind === K.NumericLiteral && /^-?(0|[1-9][0-9]*)$/.test(n.valueAsString) && Number.isSafeInteger(n.value), "expected plain integer");
+  check(
+    n?.kind === K.NumericLiteral &&
+      /^-?(0|[1-9][0-9]*)$/.test(n.valueAsString) &&
+      Number.isSafeInteger(n.value),
+    "expected plain integer",
+  );
   return n.value;
 }
 
@@ -24,51 +36,85 @@ function literal(n: Node | undefined): string {
 }
 
 function alias(n: Node): Shape {
-  if (n.kind === K.StringLiteral) return {kind:"const",value:literal(n)};
+  if (n.kind === K.StringLiteral) return { kind: "const", value: literal(n) };
   check(n.kind === K.TypeReference && n.target.kind === K.Identifier, "unsupported alias");
-  const args = n.arguments.map(a => {
+  const args = n.arguments.map((a) => {
     check(a.name === undefined, "named argument");
     return a.argument;
   });
   const arity = (count: number): void => check(args.length === count, "wrong argument count");
-  switch(n.target.sv) {
-    case "Text": arity(1); return {kind:"text",max:number(args[0])};
-    case "Token": arity(3); return {kind:"token",first:literal(args[0]),rest:literal(args[1]),max:number(args[2])};
-    case "Int": arity(2); return {kind:"int",min:number(args[0]),max:number(args[1])};
-    case "Bool": arity(0); return {kind:"bool"};
-    case "Int64": arity(0); return {kind:"int64"};
-    case "Nullable": arity(1); return {kind:"nullable",item:reference(args[0])};
-    case "List": case "Map":
+  switch (n.target.sv) {
+    case "Text":
+      arity(1);
+      return { kind: "text", max: number(args[0]) };
+    case "Token":
+      arity(3);
+      return {
+        kind: "token",
+        first: literal(args[0]),
+        rest: literal(args[1]),
+        max: number(args[2]),
+      };
+    case "Int":
       arity(2);
-      return {kind:n.target.sv === "List" ? "list" : "map",item:reference(args[0]),max:number(args[1])};
-    default: return {kind:"ref",item:reference(n)};
+      return { kind: "int", min: number(args[0]), max: number(args[1]) };
+    case "Bool":
+      arity(0);
+      return { kind: "bool" };
+    case "Int64":
+      arity(0);
+      return { kind: "int64" };
+    case "Nullable":
+      arity(1);
+      return { kind: "nullable", item: reference(args[0]) };
+    case "List":
+    case "Map":
+      arity(2);
+      return {
+        kind: n.target.sv === "List" ? "list" : "map",
+        item: reference(args[0]),
+        max: number(args[1]),
+      };
+    default:
+      return { kind: "ref", item: reference(n) };
   }
 }
 
 function shape(n: Node): Shape {
   bare(n);
   switch (n.kind) {
-    case K.AliasStatement: return alias(n.value);
+    case K.AliasStatement:
+      return alias(n.value);
     case K.ModelStatement:
       check(!n.extends && !n.is, "model inheritance");
-      return {kind:"object",fields:n.properties.map(p => {
-        bare(p);
-        check(p.kind === K.ModelProperty && !p.default, "spread or default");
-        return {name:identifier(p.id.sv),type:reference(p.value),optional:p.optional};
-      })};
+      return {
+        kind: "object",
+        fields: n.properties.map((p) => {
+          bare(p);
+          check(p.kind === K.ModelProperty && !p.default, "spread or default");
+          return { name: identifier(p.id.sv), type: reference(p.value), optional: p.optional };
+        }),
+      };
     case K.UnionStatement:
-      return {kind:"union",variants:n.options.map(o => {
-        bare(o);
-        check(!o.id,"named variant");
-        return reference(o.value);
-      })};
+      return {
+        kind: "union",
+        variants: n.options.map((o) => {
+          bare(o);
+          check(!o.id, "named variant");
+          return reference(o.value);
+        }),
+      };
     case K.EnumStatement:
-      return {kind:"enum",values:n.members.map(m => {
-        bare(m);
-        check(m.kind === K.EnumMember && !m.value, "expected simple enum");
-        return identifier(m.id.sv);
-      })};
-    default: throw new Error("unsupported declaration");
+      return {
+        kind: "enum",
+        values: n.members.map((m) => {
+          bare(m);
+          check(m.kind === K.EnumMember && !m.value, "expected simple enum");
+          return identifier(m.id.sv);
+        }),
+      };
+    default:
+      throw new Error("unsupported declaration");
   }
 }
 
@@ -76,18 +122,24 @@ export function lower(source: string): Descriptor {
   check(new TextEncoder().encode(source).length <= 262144, "source too large");
   const ast = parse(source);
   check(ast.parseDiagnostics.length === 0, ast.parseDiagnostics[0]?.message ?? "invalid TypeSpec");
-  const [ns,...rest] = ast.statements;
-  check(ns?.kind === K.NamespaceStatement && !ns.statements,"expected namespace");
+  const [ns, ...rest] = ast.statements;
+  check(ns?.kind === K.NamespaceStatement && !ns.statements, "expected namespace");
   bare(ns);
   const entries = new Map<string, Shape>();
   for (const n of rest) {
-    check(n.kind === K.ModelStatement || n.kind === K.UnionStatement || n.kind === K.EnumStatement || n.kind === K.AliasStatement, "unsupported declaration");
+    check(
+      n.kind === K.ModelStatement ||
+        n.kind === K.UnionStatement ||
+        n.kind === K.EnumStatement ||
+        n.kind === K.AliasStatement,
+      "unsupported declaration",
+    );
     const name = identifier(n.id.sv);
-    check(!reserved.has(name) && !entries.has(name),"duplicate or reserved name");
+    check(!reserved.has(name) && !entries.has(name), "duplicate or reserved name");
     entries.set(name, shape(n));
   }
-  const types = Object.fromEntries([...entries].sort(([a],[b]) => a < b ? -1 : a > b ? 1 : 0));
-  const d: Descriptor = {version:1,namespace:identifier(ns.id.sv),types};
+  const types = Object.fromEntries([...entries].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+  const d: Descriptor = { version: 1, namespace: identifier(ns.id.sv), types };
   validate(d);
   return d;
 }

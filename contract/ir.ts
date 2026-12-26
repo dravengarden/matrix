@@ -28,7 +28,10 @@ export function check(ok: unknown, why: string): asserts ok {
 }
 
 export function identifier(name: string): string {
-  check(/^[A-Za-z][A-Za-z0-9_]*$/.test(name) && !Object.hasOwn(Object.prototype, name), "invalid name: " + name);
+  check(
+    /^[A-Za-z][A-Za-z0-9_]*$/.test(name) && !Object.hasOwn(Object.prototype, name),
+    "invalid name: " + name,
+  );
   return name;
 }
 
@@ -48,7 +51,7 @@ export function validate(d: Descriptor): void {
   const root = d.types["Contract"];
   check(root?.kind === "object" && root.fields.length > 0, "missing Contract");
   for (const f of root.fields) {
-    check(!f.optional && ["state","command","effects"].includes(f.name), "unknown entry point");
+    check(!f.optional && ["state", "command", "effects"].includes(f.name), "unknown entry point");
   }
   let nodes = names.length;
   const depth = new Map<string, number>();
@@ -63,32 +66,53 @@ export function validate(d: Descriptor): void {
     const t = d.types[identifier(name)];
     check(t !== undefined, "unknown type: " + name);
     if ("max" in t) {
-      check(Number.isSafeInteger(t.max) && t.max >= (t.kind === "int" ? t.min : 0), "invalid maximum");
+      check(
+        Number.isSafeInteger(t.max) && t.max >= (t.kind === "int" ? t.min : 0),
+        "invalid maximum",
+      );
     }
     let children: readonly string[] = [];
-    switch(t.kind) {
+    switch (t.kind) {
       case "token":
-        check(t.max > 0 && /^[!-~]+$/.test(t.first) && /^[!-~]+$/.test(t.rest), "invalid ASCII alphabet");
+        check(
+          t.max > 0 && /^[!-~]+$/.test(t.first) && /^[!-~]+$/.test(t.rest),
+          "invalid ASCII alphabet",
+        );
         break;
       case "int":
         check(Number.isSafeInteger(t.min), "invalid minimum");
         break;
-      case "list": case "map": case "nullable": case "ref":
+      case "list":
+      case "map":
+      case "nullable":
+      case "ref":
         children = [t.item];
         break;
       case "object":
-        check(t.fields.length <= 256 && new Set(t.fields.map(f => identifier(f.name))).size === t.fields.length, "invalid fields");
-        children = t.fields.map(f => f.type);
+        check(
+          t.fields.length <= 256 &&
+            new Set(t.fields.map((f) => identifier(f.name))).size === t.fields.length,
+          "invalid fields",
+        );
+        children = t.fields.map((f) => f.type);
         break;
       case "union":
-        check(t.variants.length > 0 && new Set(t.variants.map(v => variant(d.types,v))).size === t.variants.length, "invalid tags");
+        check(
+          t.variants.length > 0 &&
+            new Set(t.variants.map((v) => variant(d.types, v))).size === t.variants.length,
+          "invalid tags",
+        );
         children = t.variants;
         break;
       case "enum":
         nodes += t.values.length;
         check(t.values.length > 0 && new Set(t.values).size === t.values.length, "invalid enum");
         break;
-      case "text": case "bool": case "int64": case "const": break;
+      case "text":
+      case "bool":
+      case "int64":
+      case "const":
+        break;
     }
     nodes += children.length;
     check(nodes <= 8192, "too many nodes");

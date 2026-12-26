@@ -3,7 +3,9 @@
     "target": "ES2024",
     "module": "Preserve",
     "moduleResolution": "Bundler",
-    "lib": ["ES2024"],
+    "lib": [
+      "ES2024"
+    ],
     "types": [],
     "noEmit": true,
     "declaration": true,
@@ -24,5 +26,8 @@
     "erasableSyntaxOnly": true,
     "skipLibCheck": false
   },
-  "include": ["**/*.ts", "../contract/contract.generated.ts"]
+  "include": [
+    "**/*.ts",
+    "../contract/contract.generated.ts"
+  ]
 }
