@@ -11,6 +11,7 @@ mod guard;
 mod history;
 mod ledger;
 mod local_cas;
+pub mod records;
 mod resources;
 mod writer;
 

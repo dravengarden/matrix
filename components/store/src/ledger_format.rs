@@ -65,6 +65,8 @@ pub const GUARD: u32 = 14;
 pub const PROVISIONAL: u32 = 1001;
 /// What users have seen of their sessions' tasks is in the ledger.
 pub const ACKNOWLEDGEMENTS: u32 = 1001;
+/// Indexed records and recovery snapshots for a single actor and owner.
+pub const RECORDS: u32 = 1040;
 /// Notices, watches, background commands, browsers, calls with their approvals, and
 /// workflows are in the ledger. All of them move in one commit, after the sessions
 /// that they send messages to: once the notices are gone, no other row of the main
@@ -126,6 +128,7 @@ const KINDS: &[u32] = &[
     SESSIONS,
     GUARD,
     ACKNOWLEDGEMENTS,
+    RECORDS,
     WORK,
     SESSION_BIRTHS,
     DISPATCH_HOLDS,

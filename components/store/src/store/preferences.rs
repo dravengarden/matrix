@@ -13,6 +13,7 @@ mod home_write;
 pub mod portable;
 pub mod rows;
 pub mod rules;
+pub mod screen_records;
 #[cfg(any(test, feature = "test-support"))]
 pub mod sequence;
 pub mod session_supervisor;
