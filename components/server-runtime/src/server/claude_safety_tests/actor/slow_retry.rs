@@ -1,9 +1,11 @@
 //! The slow retry of a refused notice at an actor, with the real maintenance loop. The
 //! tests end its hour early.
 use super::{
+    super::not_stored::refuse_records,
     notices::{NOTICE, tell},
     *,
 };
+use crate::core::wait_reason::NOT_STORED;
 
 /// Several rounds of maintenance.
 const ROUNDS: Duration = Duration::from_secs(5);
@@ -170,4 +172,41 @@ async fn a_notice_to_claude_that_the_lane_refused_gets_no_slow_try() {
 #[tokio::test]
 async fn a_notice_to_claude_that_the_dispatcher_refused_gets_no_slow_try() {
     a_refused_notice_to_claude(First::Dispatcher).await;
+}
+
+/// The store took no record of what a person typed, so it did not leave. The session says
+/// so, and after an hour the prompt leaves by itself, once.
+#[tokio::test]
+async fn a_prompt_that_was_not_recorded_gets_a_slow_try() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let actors = Actors::start(directory.path(), &machine).await;
+    actors.add_session("s").await;
+    maintain(&actors);
+    let store = actors.hub.store();
+    refuse_records(&store, true).await;
+    give(&actors.host, "s", "typed", &submit("typed")).await;
+    give(&actors.host, "s", "drain", &drain()).await;
+    tokio::time::sleep(ROUNDS).await;
+    let shown = || {
+        actors
+            .hub
+            .hub()
+            .session_info("s")
+            .unwrap()
+            .meta
+            .resource_wait
+    };
+    let kept = state(&actors.host, "s");
+    assert_eq!(shown().as_deref(), Some(NOT_STORED), "{kept:?}");
+    refuse_records(&store, false).await;
+    tokio::time::sleep(ROUNDS).await;
+    assert!(machine.settled().await.is_empty(), "before its hour");
+    hour(&actors).await;
+    assert!(machine.wait_for(1).await, "{}", actors.hub.explain().await);
+    actors.stage("s", Some(Stage::Delivered)).await;
+    hour(&actors).await;
+    assert_eq!(machine.settled().await.len(), 1);
+    assert_eq!(shown(), None);
+    actors.end(End::Release).await;
 }

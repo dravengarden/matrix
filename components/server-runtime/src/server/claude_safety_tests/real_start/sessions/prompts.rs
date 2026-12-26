@@ -72,7 +72,7 @@ pub(super) fn signed_in(dir: &Path, machine: &Machine, queued: bool) {
 
 /// The worker went to sleep before the last Controller ended, so queued work may
 /// start it again.
-fn asleep(dir: &Path) {
+pub(super) fn asleep(dir: &Path) {
     let db = Connection::open(dir.join("matrix.sqlite")).unwrap();
     let key = format!("{}{MOVED}", settings_keys::SESSION_HIBERNATED_PREFIX);
     let stored = "INSERT INTO settings (key,value,updated_at_ms) VALUES (?,'true',1)

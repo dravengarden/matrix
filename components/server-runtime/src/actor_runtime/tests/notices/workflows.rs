@@ -986,6 +986,20 @@ async fn a_workflow_speaks_for_itself() -> Result<()> {
     assert!(!may("workflow:w", &tell("w", "v")));
     assert!(!may("call:w", &tell("w", "w")));
     assert!(!may("workflow:w", &Command::Forget));
+    let ending = |kind, id: &str| Command::Tell {
+        notice: completion_id_for_workflow("w"),
+        subject: "w".into(),
+        text: "x".into(),
+        source: NoticeSource::Workflow,
+        clear_generation: 0,
+        ends: Some(Work {
+            kind,
+            id: id.into(),
+        }),
+    };
+    assert!(may("workflow:w", &ending(WorkKind::Workflow, "w")));
+    assert!(!may("workflow:w", &ending(WorkKind::Workflow, "other")));
+    assert!(!may("workflow:w", &ending(WorkKind::Call, "w")));
 
     let dir = tempdir()?;
     let host = open_home(dir.path()).await?;
