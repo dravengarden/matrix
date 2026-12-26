@@ -13,7 +13,9 @@ models for the Pack. A tagged union of fact models also works. The v1
 generator has no view entry, so `Answer` is a named type in the same
 descriptor. Generate locally with `bun contract/build.ts DIR`. The worker
 calls `decodeCommand` and returns a non-200 status on `Refusal`. Rules take
-`T_Command` and return `T_Answer | Refusal`. Return integers only within
+`T_Command` and return `T_Answer | Refusal`. Declare `alias Ratio = Finite;` only for fields reached from `Answer`. Use
+`makeRatio` to reject NaN and infinity before serialization. Facts and
+commands keep integer numbers only within
 the safe range. An Int64 on the wire is a canonical signed decimal string.
 Each body is at most 1 MiB. A call has at most 10 seconds.
 

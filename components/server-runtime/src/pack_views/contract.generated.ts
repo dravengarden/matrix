@@ -12,16 +12,18 @@ function array(raw: unknown): raw is readonly unknown[] { return Array.isArray(r
 
 declare const brand: unique symbol;
 
-export type T_Answer = { readonly labels: T_ListOfLabels };
+export type T_Answer = { readonly labels: T_ListOfLabels; readonly ratio?: T_Ratio };
 
 export function decodeAnswer(raw: unknown): T_Answer | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["labels"];
+  const keys: readonly string[] = ["labels", "ratio"];
   if (Object.keys(raw).some(k => !keys.includes(k))) return refusal;
   if (!Object.hasOwn(raw, "labels")) return refusal;
   const v_labels = decodeListOfLabels(raw["labels"]);
   if (v_labels instanceof Refusal) return refusal;
-  return { labels: v_labels };
+  const v_ratio = Object.hasOwn(raw, "ratio") ? decodeRatio(raw["ratio"]) : undefined;
+  if (v_ratio instanceof Refusal) return refusal;
+  return { labels: v_labels, ...(v_ratio === undefined ? {} : { ratio: v_ratio }) };
 }
 
 export type T_Command = { readonly nowMs: T_Time; readonly facts: T_Facts };
@@ -100,6 +102,19 @@ export function decodeListOfLabels(raw: unknown): T_ListOfLabels | Refusal {
     values.push(value);
   }
   return values;
+}
+
+export type T_Ratio = number & { readonly [brand]: "View.Ratio" };
+
+export function isRatio(raw: unknown): raw is T_Ratio {
+  return typeof raw === "number" && Number.isFinite(raw);
+}
+export function makeRatio(raw: unknown): T_Ratio | Refusal {
+  return isRatio(raw) ? raw : refusal;
+}
+
+export function decodeRatio(raw: unknown): T_Ratio | Refusal {
+  return makeRatio(raw);
 }
 
 export type T_Time = number & { readonly [brand]: "View.Time" };
