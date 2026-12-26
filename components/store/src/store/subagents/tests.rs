@@ -190,49 +190,7 @@ async fn run_lifecycle_and_notice_tests(store: &Store, suffix: &str) {
     else {
         panic!("expected Claimed");
     };
-    let echo_ev = Envelope {
-        session_id: parent.clone(),
-        seq: 10,
-        cmid: Some(cid1.clone()),
-        event: Event::Update {
-            update: json!({
-                "sessionUpdate": "user_message_chunk",
-                "content": { "type": "text", "text": "[Cowboy] Subagent turn 1 complete" }
-            }),
-        },
-    };
-    let turn_end = Envelope {
-        session_id: parent.clone(),
-        seq: 11,
-        cmid: None,
-        event: Event::TurnEnd {
-            stop_reason: "EndTurn".to_owned(),
-            usage: None,
-        },
-    };
-    let highwaters = HashMap::from([(parent.clone(), 11u64)]);
-    store
-        .upsert_event_batch(&[echo_ev, turn_end], &highwaters)
-        .await
-        .unwrap();
-    let after_end = store
-        .call_notice_by_parent_completion_id(&parent, &cid1)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(after_end.state, NoticeDeliveryState::Consumed);
-    assert_eq!(after_end.echo_seq, Some(10));
-    assert_eq!(
-        store
-            .call_notice_echo_outcome(&parent, &cid1)
-            .await
-            .unwrap(),
-        NoticeEchoEvidence::Echoed {
-            echo_seq: 10,
-            turn_completed: Some(true),
-            superseded_by_user_turn: false,
-        }
-    );
+    echo_parent_notice(store, &parent, &cid1, &notice.notice_text).await;
 
     // Multi-turn send (Turn 2) + replay + busy refusal + withdrawal by max_turn_seq.
     let turn2_req = AdmitSubagentTurn {
@@ -795,6 +753,49 @@ async fn sqlite_trash_and_turn_target_contract() {
     run_trash_and_turn_target_contract("sqlite::memory:").await;
 }
 
+async fn echo_parent_notice(store: &Store, parent: &str, cid: &str, text: &str) {
+    let echo_ev = Envelope {
+        session_id: parent.to_owned(),
+        seq: 10,
+        cmid: Some(cid.to_owned()),
+        event: Event::Update {
+            update: json!({
+                "sessionUpdate": "user_message_chunk",
+                "content": { "type": "text", "text": text }
+            }),
+        },
+    };
+    let turn_end = Envelope {
+        session_id: parent.to_owned(),
+        seq: 11,
+        cmid: None,
+        event: Event::TurnEnd {
+            stop_reason: "EndTurn".to_owned(),
+            usage: None,
+        },
+    };
+    let highwaters = HashMap::from([(parent.to_owned(), 11u64)]);
+    store
+        .upsert_event_batch(&[echo_ev, turn_end], &highwaters)
+        .await
+        .unwrap();
+    let after_end = store
+        .call_notice_by_parent_completion_id(parent, cid)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(after_end.state, NoticeDeliveryState::Consumed);
+    assert_eq!(after_end.echo_seq, Some(10));
+    assert_eq!(
+        store.call_notice_echo_outcome(parent, cid).await.unwrap(),
+        NoticeEchoEvidence::Echoed {
+            echo_seq: 10,
+            turn_completed: Some(true),
+            superseded_by_user_turn: false,
+        }
+    );
+}
+
 #[tokio::test]
 async fn confirmed_failure_keeps_parent_notice_after_late_cleanup() {
     for in_flight in [false, true] {
@@ -884,5 +885,25 @@ async fn confirmed_failure_keeps_parent_notice_after_late_cleanup() {
                 .unwrap(),
             DispatchClaim::AlreadyHandled(_)
         ));
+        if !in_flight {
+            echo_parent_notice(&store, parent, &cid, &notices[0].notice_text).await;
+            drop(store);
+            let reopened = open_store(&url).await;
+            let delivered = reopened
+                .subagent_notice(parent, &cid)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(delivered.state, NoticeDeliveryState::Consumed);
+            assert_eq!(delivered.echo_seq, Some(10));
+            assert_eq!(delivered.notice_text, text);
+            assert!(
+                reopened
+                    .unsettled_subagent_notices_page(None, 10)
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+        }
     }
 }

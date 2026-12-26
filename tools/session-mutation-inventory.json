@@ -3454,7 +3454,7 @@
     "main:insert into:subagent_notices:SqliteStorage::settle_subagent_turn:9bfb197554349fef": 1,
     "main:update:subagent_sessions:SqliteStorage::mark_subagent_stopping:06d6a1b80949099c": 1,
     "main:update:subagent_sessions:SqliteStorage::mark_all_subagents_stopping_for_parent:778ccdf15f115925": 1,
-    "main:update:subagent_sessions:SqliteStorage::confirm_subagent_killed:52b0a011c432bc69": 1,
+    "main:update:subagent_sessions:SqliteStorage::confirm_subagent_killed:eb1a94a7a78a4080": 1,
     "main:update:subagent_turns:SqliteStorage::confirm_subagent_killed:593b92caf809808f": 1,
     "main:update:subagent_notices:SqliteStorage::confirm_subagent_killed:7513908daa588001": 1,
     "main:update:subagent_sessions:SqliteStorage::mark_subagent_failed_confirmed:0f41bd764714986e": 1,

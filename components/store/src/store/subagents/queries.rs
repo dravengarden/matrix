@@ -750,6 +750,7 @@ impl SqliteStorage {
                          killed_at_ms = COALESCE(killed_at_ms, $2), \
                          updated_at_ms = MAX(updated_at_ms + 1, $2) \
                      WHERE subagent_id = $1 \
+                       AND NOT (state = 'failed' AND cleanup_state = 'confirmed') \
                      RETURNING {SESSION_COLS}"
         );
         let Some(row) = sql::query_as::<_, SessionRow>(&sql)
