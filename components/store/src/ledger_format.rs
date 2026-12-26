@@ -68,7 +68,7 @@ pub const WORK: u32 = 1002;
 /// Widgets are in the ledger. All of them move at once, after the last session.
 pub const WIDGETS: u32 = 1003;
 /// Stable creation keys for the remaining kinds of session births.
-pub const SESSION_BIRTHS: u32 = 1021;
+pub const SESSION_BIRTHS: u32 = 1028;
 /// Everything that writes notices.
 pub const NOTICE_WRITERS: &[u32] = &[WORK];
 
