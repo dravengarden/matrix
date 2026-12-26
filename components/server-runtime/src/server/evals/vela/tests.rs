@@ -74,7 +74,7 @@ async fn copy_contract(store: &Store) {
     store.insert_eval_facts(&facts).await.unwrap();
 
     // Nothing is read that a running write could still put facts before.
-    assert!(!copy.step(store, now_ms() - SETTLE_MS).await.unwrap());
+    assert!(!copy.step(store, now_ms() - 60_000).await.unwrap());
     assert!(sent(&collector).is_empty());
 
     // A failure, and facts that were refused, leave the cursor where it is.

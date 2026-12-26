@@ -915,7 +915,7 @@ async fn await_provider_reload_rollback(
                     }
                 }
                 Ok(Ok(Err(error))) => {
-                    // R3-H8: Postgres may have committed the rollback and lost
+                    // R3-H8: the database may have committed the rollback and lost
                     // the reply. Keep the rollback uncertain and reconcile
                     // against live SQL by durable `operation_id` before
                     // settling; never drop uncertainty on an ambiguous error.

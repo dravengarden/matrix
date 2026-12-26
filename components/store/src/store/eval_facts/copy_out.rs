@@ -99,12 +99,6 @@ impl Store {
         .await)?)
     }
 
-    /// Whether one connection makes all writes, so that the times of the
-    /// facts are in the order in which they become visible.
-    pub fn eval_writes_are_serialized(&self) -> bool {
-        self.eval_ledger().is_ok()
-    }
-
     pub async fn eval_unsent_facts(&self, lane: &str) -> Result<EvalUnsent> {
         let sent = self.eval_copy_cursor(lane).await?;
         Ok(read_ledger!(self.eval_ledger()?, |pool| sql::query_as(
