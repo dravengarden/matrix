@@ -540,12 +540,17 @@ async fn a_notice_waits_while_the_session_moves_to_its_actor() {
     let directory = tempfile::tempdir().unwrap();
     let (start, store) = first(directory.path()).await;
     let runtime = connection(&start.hub, Vec::new());
+    // A draft would change it. Nobody can ask the Hub for the drafts of such a session.
+    let before = state(&store).await;
     start.hub.await_birth(S, "its actor is not there yet");
     assert_eq!(start.hub.work_owner(S), WorkOwner::Nobody);
     for _ in 0..2 {
         assert!(waits(start.round(&store, &runtime).await));
         assert!(!start.recover(&store, gone, Ok(false)).await);
-        assert!(start.drafts().is_empty() && start.record());
+        assert_eq!(
+            (state(&store).await, start.record()),
+            (before.clone(), true)
+        );
     }
     start.hub.mark_session(S, crate::core::SessionMark::Moved);
     start.hub.admit_left_out([S]);
@@ -553,7 +558,10 @@ async fn a_notice_waits_while_the_session_moves_to_its_actor() {
     assert_eq!(start.round(&store, &runtime).await, Left::Nothing);
     assert!(start.recover(&store, gone, Ok(false)).await);
     // What becomes of it is up to the actor.
-    assert!(start.drafts().is_empty() && start.record());
+    assert_eq!(
+        (state(&store).await, start.record()),
+        (before.clone(), true)
+    );
 }
 
 /// An actor that gave the session back has put the text in its place before.
