@@ -164,6 +164,7 @@ mod workspace_documents;
 pub use core_security::HandoffPoint;
 pub mod cache_events;
 mod plugin_installations;
+pub mod plugin_journals;
 mod plugin_operations;
 pub use plugin_installations::{InstallJournalFull, InstallNotWritten};
 pub use plugin_operations::PluginOperationPage;
@@ -496,6 +497,7 @@ pub struct Store {
     widgets: std::sync::Arc<ledger_place::Place<session_widgets::home::WidgetTables>>,
     moved: std::sync::Arc<ledger_place::Places>,
     quota_admission: std::sync::Arc<quota_admission::Places>,
+    plugin_journals: std::sync::Arc<plugin_journals::Location>,
 }
 
 /// How long a storage gauge observation is reused. Counting every event row

@@ -287,6 +287,7 @@ impl Store {
             incidents: std::sync::Arc::default(),
             widgets: std::sync::Arc::default(),
             moved: std::sync::Arc::default(),
+            plugin_journals: std::sync::Arc::default(),
             quota_admission: std::sync::Arc::default(),
             #[cfg(any(test, feature = "test-support"))]
             advance_policy: std::sync::Arc::default(),

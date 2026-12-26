@@ -74,6 +74,9 @@ pub const WORK: u32 = 1002;
 pub const SESSION_BIRTHS: u32 = 1028;
 /// Widgets are in the ledger. All of them move at once, after the last session.
 pub const WIDGETS: u32 = 1022;
+pub const WIDGETS: u32 = 1003;
+/// Plugin operation evidence and the telemetry binding journal.
+pub const PLUGIN_JOURNALS: u32 = 1021;
 /// The catalog is in the ledger, and each of its moves has a generation. A reader of
 /// `CATALOG` alone would write its mark without one.
 pub const CATALOG_MOVE: u32 = 1004;
@@ -127,6 +130,7 @@ const KINDS: &[u32] = &[
     SESSION_BIRTHS,
     DISPATCH_HOLDS,
     WIDGETS,
+    PLUGIN_JOURNALS,
     CATALOG_MOVE,
     MACHINES,
     AUTH,
