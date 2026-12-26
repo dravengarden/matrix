@@ -9,12 +9,13 @@ use serde_json::json;
 
 use super::*;
 use crate::{
-    actor_ledger::{HomeWriter, LedgerBusy, RecoveryEvidence, Startup},
+    actor_ledger::{HomeWriter, LedgerBusy, LedgerReads as _, RecoveryEvidence, Startup},
     digest::hex_sha256,
     ledger_format::LedgerState,
     store::{
         by_session::{Places, model_tests::NoteTables},
         ledger_place::model_tests::ModelTables,
+        library::{documents, rows::LibraryTables},
         preferences::faults::KILL_AT,
         session_lineage::worktree_deletions::Evidence,
         session_marks::{Side, births::keyed::Keys},
@@ -724,11 +725,8 @@ async fn nothing_is_purged_before_the_host_refuses_older_releases() {
     assert!(matches!(state, LedgerState::TooNew(_)), "{state:?}");
 }
 
-/// The ledger comes back from before the purge. Its actor must not get the session again.
-#[tokio::test(flavor = "multi_thread")]
-async fn an_older_ledger_ends_the_actor_of_a_purged_session() {
-    let dir = tempfile::tempdir().unwrap();
-    let dir = dir.path();
+/// `S` is purged, and then its ledger comes back from before, with `open_work` in it.
+async fn older_ledger(dir: &Path, open_work: &str) -> Evidence {
     seed(dir).await;
     let copy = dir.join("before.sqlite3");
     let open = ledger(dir).await;
@@ -745,8 +743,15 @@ async fn an_older_ledger_ends_the_actor_of_a_purged_session() {
     for end in ["-wal", "-shm"] {
         let _ = std::fs::remove_file(state(dir).join(format!("home.sqlite3{end}")));
     }
+    let db = Connection::open(&copy).unwrap();
+    db.execute_batch(open_work).unwrap();
+    db.close().unwrap();
     std::fs::copy(&copy, state(dir).join("home.sqlite3")).unwrap();
+    evidence
+}
 
+/// The process dies in between, and the person says it again.
+async fn settle_deleted(dir: &Path) {
     let by = json!("person");
     for failing in [true, false] {
         let (store, open) = (start(dir).await, ledger(dir).await);
@@ -769,6 +774,15 @@ async fn an_older_ledger_ends_the_actor_of_a_purged_session() {
         }
         stop(store).await;
     }
+}
+
+/// The ledger comes back from before the purge. Its actor must not get the session again.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_older_ledger_ends_the_actor_of_a_purged_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let evidence = older_ledger(dir, "").await;
+    settle_deleted(dir).await;
     let (store, open) = (start(dir).await, ledger(dir).await);
     let left = store.left_out_sessions().await.unwrap();
     assert_eq!(left.keys().collect::<Vec<_>>(), [OTHER]);
@@ -782,6 +796,129 @@ async fn an_older_ledger_ends_the_actor_of_a_purged_session() {
         expected.iter().collect::<Vec<_>>()
     );
     assert!(rows.contains(&format!("actor session:{OTHER}")));
+}
+
+/// What was open in the older ledger is over: nothing of it is sent, and every text that
+/// somebody may look for can still be read.
+#[tokio::test(flavor = "multi_thread")]
+async fn open_work_in_an_older_ledger_does_not_keep_a_purged_session() {
+    let receipt = format!(
+        "INSERT INTO actor_components VALUES('session:{S}','matrix.session');
+         INSERT INTO log(receipt,actor,revision,state) VALUES(901,'session:{S}',7,x'');
+         INSERT INTO log(receipt,actor,revision,state) VALUES(902,'session:{OTHER}',7,x'');"
+    );
+    let effect = |id: &str, class: i64| {
+        let payload = format!(r#"{{"kind":"prompt","text":"{id}"}}"#);
+        format!(
+            "INSERT INTO effects(effect_id,receipt,class,payload,day,cost)
+             VALUES('{id}',901,{class},CAST('{payload}' AS BLOB),1,2);"
+        )
+    };
+    let effects = format!(
+        "{receipt} INSERT INTO budget VALUES(1,4,0); {} {}",
+        effect("e1", 1),
+        effect("e3", 3)
+    );
+    let message = |id: i64, parked: bool| {
+        format!(
+            r#"INSERT INTO deliveries(epoch,kind,receipt,recipient,payload,at_ms,due_at_ms,parked)
+               SELECT epoch,'message',902,'session:{S}',
+                   CAST('{{"text":"hello {id}"}}' AS BLOB),0,0,{parked} FROM home;"#
+        )
+    };
+    let messages = format!("{receipt} {} {}", message(1, false), message(2, true));
+    let due = |ledger: &Ledger| {
+        let handled = [("matrix.session", "prompt")];
+        ledger.read(|db| db.due_effects(&handled, i64::MAX, 10))
+    };
+    for (case, open_work) in [("effects", effects), ("messages", messages)] {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        older_ledger(dir, &open_work).await;
+        let is_effects = case == "effects";
+        let offered = due(&ledger(dir).await).unwrap().len();
+        assert_eq!(offered, if is_effects { 2 } else { 0 }, "{case}");
+        settle_deleted(dir).await;
+        let (store, open) = (start(dir).await, ledger(dir).await);
+        let left = store.left_out_sessions().await.unwrap();
+        assert_eq!(left.keys().collect::<Vec<_>>(), [OTHER], "{case}");
+        assert!(due(&open).unwrap().is_empty(), "{case}");
+        let unread = &decision(dir)["unread"];
+        assert_eq!(unread["items"], json!([{"id": "draft", "text": "{}"}]));
+        if is_effects {
+            let ended = "SELECT execution, outcome || may_have_sent || (charged IS NULL) \
+                         || length(payload) FROM effects";
+            let ended = open.read(|db| Ok(rows(db, ended))).unwrap();
+            assert_eq!(ended, ["Abandoned Unknown110"; 2]);
+            let texts = [&unread["effects"][0], &unread["effects"][1]];
+            assert_eq!(texts.map(|it| &it["payload"]["text"]), ["e1", "e3"]);
+        } else {
+            let from = format!("session:{OTHER}");
+            let of = |id: i64| json!({"from": from, "payload": {"text": format!("hello {id}")}});
+            assert_eq!(unread["messages"], json!([of(1), of(2)]));
+            // Its sender hears that nobody took them.
+            let told = "SELECT recipient, CAST(payload AS TEXT) FROM deliveries \
+                        WHERE undelivered=1 ORDER BY id";
+            let told = open.read(|db| Ok(rows(db, told))).unwrap();
+            assert_eq!(told.len(), 2);
+            assert!(told[0].starts_with(&from) && told[0].contains("hello 1"));
+            assert!(told[1].starts_with(&from) && told[1].contains("hello 2"));
+        }
+    }
+}
+
+/// The draft is in neither place then, and the library waits for an answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_draft_on_its_way_in_an_older_ledger_shows_in_the_trash() {
+    let restore = json!({
+        "owner": "me", "operation": "op", "session": S, "document": "doc",
+        "expected_revision": 1, "expected_trashed_at_ms": 5, "row": "r", "row_key": "k",
+    });
+    let refused = json!({"type": "refused", "reason": "changed"});
+    let moved = json!({"type": "moved"});
+    for (direction, restore, answer) in [
+        ("give", "NULL".to_owned(), &moved),
+        ("give", "NULL".to_owned(), &refused),
+        ("take", format!("'{restore}'"), &moved),
+    ] {
+        let record = json!({
+            "moves": {"direction": direction, "draft": "k"}, "answer": answer, "ended": false,
+        });
+        let document = json!({
+            "id": "doc", "kind": "document", "title": "T", "body": "the text", "revision": 1,
+            "body_revision": 1, "metadata_revision": 1, "updated_at_ms": 5, "deleted": true,
+        });
+        let open_work = format!(
+            "{} INSERT INTO core_domains VALUES('{}',{});
+             INSERT INTO core_library_documents
+                 VALUES('me','doc','{document}',5,'{S}',NULL,NULL,0,'{document}');
+             INSERT INTO core_library_transfers VALUES('t','me','op','{S}','doc','k',{restore},5);
+             INSERT INTO core_session_transfers VALUES('{S}','t','{record}',0);",
+            LibraryTables::STEPS.concat(),
+            LibraryTables::NAME,
+            LibraryTables::STEPS.len(),
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        older_ledger(dir, &open_work).await;
+        let trash = |ledger: &Ledger| ledger.read(documents::trashed).unwrap();
+        assert!(trash(&ledger(dir).await).is_empty(), "it is hidden");
+        settle_deleted(dir).await;
+        let (store, open) = (start(dir).await, ledger(dir).await);
+        let left = store.left_out_sessions().await.unwrap();
+        assert_eq!(left.keys().collect::<Vec<_>>(), [OTHER]);
+        assert_eq!(trash(&open), [("me".into(), "doc".into(), 5)]);
+        let shown = open.read(|db| documents::document(db, "me", "doc"));
+        assert_eq!(shown.unwrap().unwrap().body, "the text");
+        assert!(open.read(documents::transfers).unwrap().is_empty());
+    }
+}
+
+/// What the main Store keeps of the word of a person.
+fn decision(dir: &Path) -> Value {
+    let query = "SELECT value FROM settings WHERE key LIKE 'session_ledger:decision:%'";
+    let text: String = main_db(dir).query_row(query, [], |row| row.get(0)).unwrap();
+    serde_json::from_str(&text).unwrap()
 }
 
 /// Its rows go with the decision, and its mark with the next sweep.

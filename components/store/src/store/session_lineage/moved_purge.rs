@@ -42,6 +42,7 @@ pub(super) mod birth;
 #[cfg(any(test, feature = "test-support"))]
 pub mod fixtures;
 mod found;
+mod older;
 
 /// The format of the rest of a session's state, with the notes of purges: an older release
 /// would give a purged session back to the Hub. Only tests have a number for it. The real
@@ -75,7 +76,9 @@ impl CoreTables for PurgeTables {
             deleted_at_ms INTEGER NOT NULL,
             -- What the main Store still has to do, as JSON. NULL once it is done.
             rest TEXT,
-            at_ms INTEGER NOT NULL
+            at_ms INTEGER NOT NULL,
+            -- What nobody had read when the session ended in an older ledger, as JSON.
+            unread TEXT
         ) STRICT;
         CREATE INDEX core_purge_open ON core_purge_sessions(session_id)
             WHERE rest IS NOT NULL;
@@ -213,7 +216,7 @@ fn note(tx: &Tx<'_>, purge: &Decided, rest: Option<&Rest>, at_ms: i64) -> Result
     )?;
     ensure!(!transfer, "a draft is on its way to or from this session");
     tx.execute(
-        "INSERT INTO core_purge_sessions VALUES(?,?,?,?,?,?)",
+        "INSERT INTO core_purge_sessions VALUES(?,?,?,?,?,?,NULL)",
         params![
             id,
             purge.generation,
@@ -537,10 +540,11 @@ impl Store {
 
     /// A person says that this ledger is older than the purge that the main Store has
     /// carried out. End the actor, which would get the session back otherwise, and note the
-    /// same decision. [`Self::stay_deleted`] does the rest, also after an error here.
+    /// same decision. The session was at rest then, so what is open here is over.
+    /// [`Self::stay_deleted`] does the rest, also after an error here.
     ///
     /// # Errors
-    /// Nothing has changed when the actor has open work.
+    /// Nothing has changed then.
     pub(in crate::store) async fn purge_again(
         &self,
         ledger: &Ledger,
@@ -553,13 +557,7 @@ impl Store {
         let commit = move |tx: &Tx<'_>| {
             gate.open(tx)?;
             let owned = session_rows::generation(tx, &session)?;
-            let actor = format!("{ACTOR}{session}");
-            let query = "SELECT revision FROM actors WHERE actor=? \
-                         AND actor NOT IN (SELECT actor FROM deleted)";
-            let revision = tx.query_row(query, [&actor], |row| row.get(0)).optional()?;
-            if let Some(revision) = revision {
-                tx.end_actor(&actor, revision)?;
-            }
+            let unread = older::close(tx, &session, now_ms)?;
             let purge = Decided {
                 generation: owned.unwrap_or(0),
                 decision,
@@ -568,6 +566,8 @@ impl Store {
                 session,
             };
             note(tx, &purge, None, now_ms)?;
+            let keep = "UPDATE core_purge_sessions SET unread=? WHERE session_id=?";
+            tx.execute(keep, params![unread.to_string(), purge.session])?;
             if let Some(generation) = owned {
                 session_rows::disown(&tx.of::<SessionTables>(), &purge.session, generation)?;
             }
@@ -575,6 +575,24 @@ impl Store {
         };
         let done = ledger.core::<PurgeTables, _>(WriteClass::Control, commit);
         done.await.context("note a purge in an older ledger")
+    }
+
+    /// What nobody had read when [`Self::purge_again`] ended the session.
+    pub(in crate::store) async fn unread_at_purge(
+        &self,
+        ledger: &Ledger,
+        session: &str,
+    ) -> Result<Value> {
+        let session = session.to_owned();
+        let unread = read(ledger, move |db| {
+            let query = "SELECT unread FROM core_purge_sessions WHERE session_id=?";
+            let unread = db
+                .query_row(query, [session], |row| row.get(0))
+                .optional()?;
+            Ok(unread.flatten())
+        });
+        let unread: Option<String> = unread.await?;
+        unread.map_or(Ok(Value::Null), |unread| Ok(serde_json::from_str(&unread)?))
     }
 
     /// A person says that a session stays deleted, although this main Store is another

@@ -326,7 +326,9 @@ impl Store {
                 faults::hit("after a purge was noted again")?;
             }
             let at_ms = now_ms();
-            let decision = json!({"at_ms": at_ms, "by": by, "kept": keep, "seen": seen});
+            let unread = self.unread_at_purge(ledger, session).await?;
+            let decision =
+                json!({"at_ms": at_ms, "by": by, "kept": keep, "seen": seen, "unread": unread});
             let key = format!("{DECISION}{session}:{at_ms}");
             self.stay_deleted(ledger, session, (&key, &decision))
                 .await?;
