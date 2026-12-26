@@ -1,7 +1,7 @@
 //! The signer runs on a dedicated builder. The host only reads a public pin.
 //! The two commands share the claim format and the exact admission checks.
 use super::*;
-use crate::local_operator::require_read_only;
+use crate::local_operator::require_root_path;
 use crate::pack_views::{Fact, View};
 use crate::product_auth::{ProductPrincipal, local_product_principal};
 use cardea_core::kernel_v4::hybrid::{KeyAlg, SEED_LEN, SigningKey, sign_jws};
@@ -14,26 +14,14 @@ use std::{
     time::Instant,
 };
 
-fn protected_tree(path: &Path) -> Result<()> {
-    ensure!(path.is_absolute(), "expected absolute release path");
-    let mut prefix = PathBuf::new();
-    for part in path.components() {
-        ensure!(
-            !matches!(part, std::path::Component::ParentDir),
-            "relative release path"
-        );
-        prefix.push(part);
-        require_read_only(&prefix)?;
-    }
-    Ok(())
-}
-
 #[derive(Clone)]
 pub(crate) struct Profile {
     pub component: &'static str,
     pub descriptor: &'static [u8],
     pub sample: &'static str,
     pub root: PathBuf,
+    pub public_key: PathBuf,
+    pub workerd: PathBuf,
     pub floor: u64,
 }
 
@@ -52,7 +40,7 @@ impl Profile {
 
     fn installed(&self) -> Result<Policy> {
         ensure!(self.root.is_absolute(), "missing operator directory");
-        let bytes = fs::read(self.root.join("release.pub"))?;
+        let bytes = fs::read(&self.public_key)?;
         let key = PublicKey::from_bytes(KeyAlg::Ed25519MlDsa65, &bytes)
             .map_err(|error| anyhow::anyhow!("invalid view public key: {error:?}"))?;
         Ok(self.policy(key))
@@ -132,6 +120,8 @@ impl Profile {
     }
 
     pub(crate) fn operate(&self, action: &str, expected: Option<u64>) -> Result<Value> {
+        ensure!(crate::local_operator::uid() == 0, "root operator required");
+        self.check_paths(action != "init")?;
         self.command(action, expected, std::io::stdin())
     }
     fn command(&self, action: &str, expected: Option<u64>, stream: impl Read) -> Result<Value> {
@@ -199,30 +189,32 @@ impl Profile {
         Ok(receipt)
     }
 
-    fn reader_binary(&self) -> Result<PathBuf> {
-        protected_tree(&self.root)?;
-        for path in ["release.pub", "home", "home/baseline", "home/selection"] {
-            require_read_only(&self.root.join(path))?;
+    fn check_paths(&self, installed: bool) -> Result<()> {
+        for path in [&self.root, &self.public_key, &self.workerd] {
+            require_root_path(path)?;
         }
-        // Allow the operator to pin workerd via a link to an immutable
-        // executable. Never execute the unresolved path.
-        let path = self.root.join("workerd");
-        let target = if fs::symlink_metadata(&path)?.is_symlink() {
-            fs::read_link(&path)?
-        } else {
-            path
-        };
-        protected_tree(&target)?;
-        let binary = fs::canonicalize(&target)?;
-        ensure!(binary.is_file(), "expected a worker executable");
-        Ok(binary)
+        ensure!(
+            self.root.is_dir() && self.public_key.is_file() && self.workerd.is_file(),
+            "invalid view paths"
+        );
+        if installed {
+            for path in ["home/baseline", "home/selection"] {
+                require_root_path(&self.root.join(path))?;
+            }
+        }
+        Ok(())
     }
 
     // Readers take one immutable selection, independent of an in-flight
     // preflight. The next request observes the new generation after rename.
     pub(crate) async fn answer(self, principal: ProductPrincipal, fact: Value) -> Result<Value> {
         let (profile, binary) = tokio::task::spawn_blocking(move || -> Result<_> {
-            let binary = self.reader_binary()?;
+            ensure!(
+                crate::local_operator::uid() != 0,
+                "unprivileged Controller required"
+            );
+            self.check_paths(true)?;
+            let binary = self.workerd.clone();
             Ok((self, binary))
         })
         .await??;
@@ -279,7 +271,7 @@ impl Prepare for Worker<'_> {
         let principal = local_product_principal();
         let fact = Fact::new(principal.user_id.clone(), turn["input"]["facts"][0].clone());
         let view = self.runtime.block_on(View::prepare(
-            &self.profile.root.join("workerd"),
+            &self.profile.workerd,
             pack.module_source.clone(),
             self.profile.descriptor,
             pack.memory_mb,
@@ -309,6 +301,8 @@ mod tests {
                 "../../../../actors/upgrade-overview/b2605104855db445654270e06524234acae2e9a109361e3fbc8c20a009dfe44d.json"
             ),
             sample: include_str!("../../../../actors/upgrade-overview/tests/replay.json"),
+            public_key: root.join("release.pub"),
+            workerd: root.join("workerd"),
             root,
             floor: 1,
         }
@@ -401,7 +395,7 @@ mod tests {
             "Controller accepted its own writable release tree"
         );
         for path in ["", "home", "home/baseline", "home/selection", "release.pub"] {
-            assert!(require_read_only(&dir.path().join(path)).is_err());
+            assert!(crate::local_operator::require_read_only(&dir.path().join(path)).is_err());
         }
         let read = || {
             runtime.block_on(profile.clone().read_answer(

@@ -1120,8 +1120,15 @@ fn evals_service_settings_gate_modes_and_operator_writes() {
 
 #[test]
 fn view_release_service_cannot_select_a_host_policy() {
-    for setting in ["upgrade_mode = \"serve\"", "upgrade_root = \"/tmp/view\"", "upgrade_floor = 1"] {
+    for setting in [
+        "upgrade_mode = \"serve\"",
+        "upgrade_root = \"/tmp/view\"",
+        "upgrade_floor = 1",
+    ] {
         let text = format!("schema = 1\n[views]\n{setting}\n");
-        assert!(!check_text(Scope::Service, &text, None).is_valid(), "{setting}");
+        assert!(
+            !check_text(Scope::Service, &text, None).is_valid(),
+            "{setting}"
+        );
     }
 }

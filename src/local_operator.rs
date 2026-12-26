@@ -41,6 +41,94 @@ pub fn require_read_only(path: &Path) -> Result<()> {
     }
 }
 
+/// Check every component before following the next. A symlink, an untrusted
+/// owner or group/other write permission would allow replacement. The POSIX
+/// group mask also bounds effective permissions for named ACL entries.
+#[cfg(target_os = "linux")]
+pub fn require_root_path(path: &Path) -> Result<()> {
+    ensure!(trusted_path(path, Path::new("/"), 0)?, "missing host path");
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn trusted_path(path: &Path, root: &Path, owner: u32) -> Result<bool> {
+    let mut prefix = root.to_owned();
+    let parts = path.strip_prefix(root)?.components();
+    for part in std::iter::once(std::path::Component::CurDir).chain(parts) {
+        ensure!(
+            !matches!(part, std::path::Component::ParentDir),
+            "relative operator path"
+        );
+        prefix.push(part);
+        let meta = match std::fs::symlink_metadata(&prefix) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            other => other?,
+        };
+        ensure!(meta.is_dir() || meta.is_file(), "unexpected host path type");
+        ensure!(
+            meta.uid() == owner && meta.mode() & 0o022 == 0,
+            "untrusted host permissions"
+        );
+        if uid() != owner {
+            require_read_only(&prefix)?;
+        }
+    }
+    Ok(true)
+}
+
+#[cfg(target_os = "linux")]
+pub fn read_host_toml<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
+    host_toml_at(path, Path::new("/"), 0)
+}
+
+#[cfg(target_os = "linux")]
+fn host_toml_at<T: serde::de::DeserializeOwned>(
+    path: &Path,
+    root: &Path,
+    owner: u32,
+) -> Result<Option<T>> {
+    if !trusted_path(path, root, owner)? {
+        return Ok(None);
+    }
+    ensure!(path.is_file(), "expected host file");
+    Ok(Some(toml::from_str(&std::fs::read_to_string(path)?)?))
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn view_release_host_file_and_parents_must_be_root_controlled() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("host.toml");
+    // Model a root-owned tree with this test UID, without elevating privileges.
+    let read = || host_toml_at::<toml::Table>(&path, dir.path(), uid());
+    assert!(read()?.is_none());
+    std::fs::write(
+        &path,
+        "mode = 'serve'\npublic_key = '/pin'\nrelease_dir = '/release'\nworkerd = '/worker'\nfloor = 4",
+    )?;
+    let chmod =
+        |path: &Path, mode| std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
+    chmod(&path, 0o644)?;
+    let policy = read()?.unwrap();
+    assert_eq!(policy["mode"].as_str(), Some("serve"));
+    assert_eq!(policy["floor"].as_integer(), Some(4));
+    assert!(read_host_toml::<toml::Table>(&path).is_err());
+    assert!(require_read_only(&path).is_err());
+    for mode in [0o664, 0o646] {
+        chmod(&path, mode)?;
+        assert!(read().is_err());
+    }
+    chmod(&path, 0o644)?;
+    chmod(dir.path(), 0o777)?;
+    assert!(read().is_err());
+    chmod(dir.path(), 0o700)?;
+    let link = dir.path().join("redirect");
+    std::os::unix::fs::symlink(&path, &link)?;
+    assert!(trusted_path(&link, dir.path(), uid()).is_err());
+    Ok(())
+}
+
 pub fn directory(data_dir: &Path) -> Result<PathBuf> {
     let directory = data_dir.canonicalize()?.join("local-operator");
     match std::fs::DirBuilder::new().mode(0o700).create(&directory) {
