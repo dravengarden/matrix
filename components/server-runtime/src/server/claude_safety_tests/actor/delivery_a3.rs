@@ -1,8 +1,11 @@
 //! What a session's actor finds out about a prompt that the Machine accepted and no
 //! agent showed: a person's prompt and a notice alike.
 use super::{
-    evidence::{Told, listen, look, look_if, nothing_in_the_hub, over, settle, shown, text, until},
-    lost_workers::kept,
+    evidence::{
+        Told, listen, look, look_if, nothing_in_the_hub, over, settle, shown, shown_apart, text,
+        until,
+    },
+    lost_workers::{edit, kept},
     notices::{NOTICE, tell},
     *,
 };
@@ -11,6 +14,7 @@ use tokio::sync::broadcast;
 use crate::{
     matrix_session_rules::work::{Command as ToSession, NoticeSource, Role, Work, WorkKind},
     server::{
+        claude_safety_tests::hub::Gate,
         delivery_trial::{NotInTrial, Route},
         session_actor::evidence::Evidence,
     },
@@ -54,6 +58,13 @@ impl Sent {
 
 /// The Machine accepted the prompt, and "b" waits behind it.
 async fn accepted(directory: &Path, machine: &Machine, sent: Sent) -> (Actors, Told) {
+    let (actors, told) = accepted_alone(directory, machine, sent).await;
+    give(&actors.host, "s", "second", &submit("b")).await;
+    machine.settled().await;
+    (actors, told)
+}
+
+async fn accepted_alone(directory: &Path, machine: &Machine, sent: Sent) -> (Actors, Told) {
     let (actors, told) = shown(directory, machine).await;
     actors.add_session("s").await;
     actors
@@ -65,7 +76,6 @@ async fn accepted(directory: &Path, machine: &Machine, sent: Sent) -> (Actors, T
     give(&actors.host, "s", "drain", &drain()).await;
     assert!(machine.wait_for(1).await, "{}", actors.hub.explain().await);
     actors.stage("s", Some(Stage::Delivered)).await;
-    give(&actors.host, "s", "second", &submit("b")).await;
     machine.settled().await;
     (actors, told)
 }
@@ -184,6 +194,129 @@ async fn delivery_a3_echo_takes_the_text_and_the_next_prompt_leaves_once() {
         assert_eq!(kept(&actors), [], "{sent:?}");
         actors.end(End::Release).await;
     }
+}
+
+/// The Controller restarts in the middle of the turn, and only the next process hears
+/// the echo.
+#[tokio::test]
+async fn delivery_a3_restart_before_the_echo_is_heard_sends_nothing_again() {
+    const LIMIT: Duration = Duration::from_secs(2);
+    for sent in Sent::BOTH {
+        let directory = tempfile::tempdir().unwrap();
+        let machine = Machine::default();
+        let (actors, told) = accepted(directory.path(), &machine, sent).await;
+        let before = (actors, told);
+        let mut actors = echoed_unheard(directory.path(), &machine, sent, before).await;
+        let item = state(&actors.host, "s").sent.unwrap().item.id;
+        actors.hub.reconnect(&machine).await;
+        let mut evidence = Evidence::after(LIMIT);
+        look_for(&actors, &mut evidence, LIMIT * 2).await;
+        assert_eq!(text(&actors, &item), Some(sent.text()), "{sent:?}");
+        assert_eq!(kept(&actors), [], "{sent:?}: its worker is there");
+        machine.drop_replays(0);
+        machine.send_held("s");
+        let gone = async {
+            while text(&actors, &item).is_some() {
+                assert_eq!(kept(&actors), [], "{sent:?}: its worker is there");
+                look(&actors, &mut evidence).await;
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        let limit = Duration::from_secs(60);
+        let gone = tokio::time::timeout(limit, gone).await;
+        assert!(gone.is_ok(), "{sent:?}: {}", actors.hub.explain().await);
+        assert_eq!(kept(&actors), [], "{sent:?}");
+        assert_eq!(machine.settled().await.len(), 1, "{sent:?}: its turn runs");
+        machine.finish("s");
+        assert!(machine.wait_for(2).await, "{}", actors.hub.explain().await);
+        look_for(&actors, &mut evidence, LIMIT).await;
+        let all = machine.settled().await;
+        let counts = (all.len(), count(&all, sent.id()), count(&all, "b"));
+        assert_eq!(counts, (2, 1, 1), "{sent:?}");
+        assert_eq!(kept(&actors), [], "{sent:?}");
+        nothing_in_the_hub(&actors).await;
+        actors.end(End::Release).await;
+    }
+}
+
+/// The same, but the worker is away for longer than the limit, so there is a draft first.
+#[tokio::test]
+async fn delivery_a3_late_echo_after_a_restart_takes_the_draft_that_nobody_changed() {
+    const LIMIT: Duration = Duration::from_secs(2);
+    for sent in Sent::BOTH {
+        for edited in [false, true] {
+            let case = format!("{sent:?}, edited {edited}");
+            let directory = tempfile::tempdir().unwrap();
+            let machine = Machine::default();
+            let before = accepted_alone(directory.path(), &machine, sent).await;
+            let mut actors = echoed_unheard(directory.path(), &machine, sent, before).await;
+            machine.part_worker("s");
+            actors.hub.reconnect(&machine).await;
+            // As after the grace of a start: the Machine is there, the worker is not.
+            until("the turn is given up", || {
+                let router = &actors.hub.state().runtime_router;
+                let settled = |id: &str| {
+                    let runtime = router.runtime(id);
+                    runtime.is_some_and(|runtime| runtime.inventory_settled())
+                };
+                let hub = actors.hub.hub();
+                hub.finalize_settled_runtime_reconciliation(settled);
+                hub.status("s") == Some(crate::core::Status::Interrupted)
+            })
+            .await;
+            let mut evidence = Evidence::after(LIMIT);
+            look_for(&actors, &mut evidence, LIMIT / 2).await;
+            assert_eq!(kept(&actors), [], "{case}: too early");
+            look_for(&actors, &mut evidence, LIMIT * 3).await;
+            assert_eq!(kept(&actors), sent.draft(), "{case}");
+            if edited {
+                edit(&actors).await;
+            }
+            machine.drop_replays(0);
+            machine.hold_events(false);
+            machine.rejoin_worker("s");
+            until("the echo is heard", || {
+                let hub = actors.hub.hub();
+                hub.is_cmid_already_echoed("s", sent.id())
+            })
+            .await;
+            if !edited {
+                until("the draft is gone", || kept(&actors).is_empty()).await;
+            }
+            look_for(&actors, &mut evidence, LIMIT).await;
+            let better = vec![(Kind::Recovery, Some("better".to_owned()))];
+            let expected = if edited { better } else { Vec::new() };
+            assert_eq!(kept(&actors), expected, "{case}");
+            assert_eq!(machine.settled().await.len(), 1, "{case}: sent again");
+            nothing_in_the_hub(&actors).await;
+            actors.end(End::Release).await;
+        }
+    }
+}
+
+/// The agent shows the prompt while nobody listens, and the Controller ends. The next
+/// one is not connected yet.
+async fn echoed_unheard(
+    directory: &Path,
+    machine: &Machine,
+    sent: Sent,
+    (mut actors, told): (Actors, Told),
+) -> Actors {
+    listen(&mut actors, told);
+    until("everything is heard", || machine.unread("s") == 0).await;
+    machine.hold_events(true);
+    machine.echo("s", sent.id(), &sent.text());
+    machine.settled().await;
+    assert_eq!(machine.unread("s"), 1, "nobody has heard the echo");
+    assert!(!actors.hub.hub().is_cmid_already_echoed("s", sent.id()));
+    actors.end(End::Crash).await;
+    machine.drop_replays(usize::MAX);
+    let (mut actors, told) = shown_apart(directory, machine, &Gate::default()).await;
+    let store = actors.hub.store();
+    assert!(!store.prompt_echoed("s", sent.id()).await.unwrap());
+    maintain(&actors);
+    listen(&mut actors, told);
+    actors
 }
 
 async fn look_for(actors: &Actors, evidence: &mut Evidence, time: Duration) {
