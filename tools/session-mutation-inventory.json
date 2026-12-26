@@ -38,7 +38,7 @@
     "ordering:sessions": 1
   },
   "components/server-accounts/src/server/provider_accounts/controls/logout.rs": {
-    "call:put_setting": 1,
+    "call:put_account_logout": 1,
     "call:record_control_logout": 1,
     "call:set_setting": 1
   },
@@ -2306,6 +2306,13 @@
     "sql:insert_into:provider_account_agent_stops": 1,
     "sql:insert_into:provider_account_stops": 1,
     "sql:update:provider_account_registries": 2
+  },
+  "components/store/src/store/provider_accounts/transitions/home.rs": {
+    "call:move_domain": 1,
+    "call:put_setting": 1
+  },
+  "components/store/src/store/provider_accounts/transitions/home/settle.rs": {
+    "sql:insert_into:settings": 1
   },
   "components/store/src/store/provider_reload.rs": {
     "call:mark_reload_stop_attempted": 2,
