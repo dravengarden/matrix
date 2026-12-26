@@ -166,6 +166,7 @@ impl TranscriptView {
         let mut batch = Vec::new().into_iter().peekable();
         let mut rows = Vec::new();
         let mut bytes = 0usize;
+        let mut skipped_older = false;
         let start = loop {
             if batch.peek().is_none() && end > self.durable.start {
                 let find = Find {
@@ -182,7 +183,12 @@ impl TranscriptView {
             let stored = batch.peek().map(|row| row.seq);
             let pending = live.peek().map(|(seq, _)| **seq);
             if stored.is_none() && pending.is_none() {
-                break true;
+                // Store history keeps a cursor if any stored row precedes the
+                // oldest returned one. A page of only unknown rows ends it.
+                break rows.is_empty() || !skipped_older;
+            }
+            if rows.len() == limit {
+                break false;
             }
             let row = if pending >= stored {
                 if pending == stored {
@@ -190,15 +196,13 @@ impl TranscriptView {
                 }
                 live.next().expect("live key").1.row.clone()
             } else {
-                // Only readable rows count toward the limit or its lookahead.
                 let Some(row) = tx.envelope(batch.next().expect("stored key")) else {
+                    skipped_older = true;
                     continue;
                 };
                 row
             };
-            if rows.len() == limit {
-                break false;
-            }
+            skipped_older = false;
             bytes = bytes.saturating_add(serde_json::to_vec(&row)?.len());
             if bytes > HOT_TAIL_MAX_BYTES && !rows.is_empty() {
                 break false;

@@ -839,7 +839,7 @@ async fn transcript_view_skips_unknown_events_across_page_boundaries() {
         json!(view.history_page(10, 10).await.unwrap()),
         json!(expected)
     );
-    // An unreadable prefix alone must not advertise another page.
+    // Unknown rows do not consume any of the four visible slots.
     assert_eq!(
         json!(view.history_page(10, 4).await.unwrap()),
         json!(expected)
@@ -852,13 +852,19 @@ async fn transcript_view_skips_unknown_events_across_page_boundaries() {
         json!(last),
         json!(store.history_page("s", 2, 3).await.unwrap())
     );
-    assert_eq!((last.1, last.2), (None, true));
+    assert_eq!((last.1, last.2), (Some(1), false));
+    let end = view.history_page(1, 3).await.unwrap();
+    assert_eq!(
+        json!(end),
+        json!(store.history_page("s", 1, 3).await.unwrap())
+    );
+    assert!(end.0.is_empty() && end.1.is_none() && end.2);
     assert_eq!(
         json!(view.snapshot(meta.status).await.unwrap()),
-        json!((&expected.0, true))
+        json!((&expected.0, expected.2))
     );
     let window = view.log_window(meta.status, None, None, 10).await.unwrap();
-    assert_eq!(json!(window), json!((&expected.0, true)));
+    assert_eq!(json!(window), json!((&expected.0, expected.2)));
 
     for seq in [0, 4, 9] {
         let args = json!({"seq":seq});
