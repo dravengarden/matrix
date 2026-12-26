@@ -2,7 +2,7 @@
 //! its turns.
 
 use super::*;
-use crate::matrix_session_rules::{Never, Outcome, Rules, session::Command};
+use crate::matrix_session_rules::{Never, Outcome, Rules, restart, session::Command};
 
 /// Why the worker says it stopped, from the lifecycle detail it reported.
 fn stop_reason(detail: Option<&str>) -> stop::Reason {
@@ -213,7 +213,9 @@ impl Hub {
             let Some(over) = Self::settle_flight(s, flight::Command::TurnEnded { turn }) else {
                 return;
             };
-            self.forget_stop_asked(session_id);
+            if restart::ends_stop(rule_status(s.meta.status), normal) {
+                self.forget_stop_asked(session_id);
+            }
             if over.freed {
                 self.tell_actor_over(session_id, s.in_flight_epoch);
             }

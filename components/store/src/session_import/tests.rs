@@ -174,7 +174,7 @@ async fn known_values_of_moving_settings_are_taken() {
         ),
         (
             keys::SESSION_RESOURCE_WAIT_PREFIX,
-            json!({"reason":"r","since_ms":1,"retry_dispatch":"a","retry_target":true}),
+            json!({"reason":"r","since_ms":1,"retry_dispatch":"a","retry_target":true,"for_person":["a"]}),
         ),
         (
             keys::SESSION_HELD_SENDS_PREFIX,

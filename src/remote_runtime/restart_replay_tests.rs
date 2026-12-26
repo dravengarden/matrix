@@ -9,9 +9,10 @@ use serde_json::json;
 use tokio::sync::mpsc;
 
 use super::tests::snapshot;
-use super::{Frame, RemoteRuntime, RuntimeEvent, WorkerState, handle_frame};
+use super::{Frame, RemoteRuntime, RuntimeEvent, WorkerSnapshot, WorkerState, handle_frame};
 use crate::core::{
-    DispatchReq, Envelope, Event, Hub, QueuedMessage, REPEAT_LIMIT, RestoredSession, Status,
+    BEFORE_THE_ROW, DispatchReq, Envelope, Event, Hub, QueuedMessage, REPEAT_LIMIT,
+    RestoredSession, Status,
 };
 use crate::project_placement::{EgressConnection, RuntimeRestrictions, test_host};
 use crate::prompt_origin::DeliveryOrigin;
@@ -109,14 +110,19 @@ impl World {
     }
 
     async fn worker(&self, state: WorkerState, turn: Option<&str>) {
+        let worker = self.report(state, turn);
+        super::update_worker_snapshots(&self.runtime.shared, vec![worker], super::PROTOCOL_VERSION)
+            .await;
+    }
+
+    fn report(&self, state: WorkerState, turn: Option<&str>) -> WorkerSnapshot {
         let mut worker = snapshot(ID);
         worker.state = state;
         worker.current_turn_id = turn.map(str::to_owned);
         worker.last_runtime_seq = 12;
         let provider = self.hub.session_info(ID).unwrap().meta.provider;
         worker.launch.as_mut().unwrap().provider = provider;
-        super::update_worker_snapshots(&self.runtime.shared, vec![worker], super::PROTOCOL_VERSION)
-            .await;
+        worker
     }
 
     async fn idle(&self, runtime_seq: u64) {
@@ -399,5 +405,56 @@ async fn an_end_that_is_repeated_first_needs_no_wait() {
         assert!(!world.hub.runtime_reconciliation_pending());
         assert!(!world.hub.is_reported_cut_off(ID), "{provider} {reason}");
         assert!(world.dispatched().len() <= 1, "{provider} {reason}");
+    }
+}
+
+/// The first report comes while the sweep that found none is at work.
+#[tokio::test]
+async fn a_sweep_does_not_judge_a_worker_that_has_just_reported() {
+    for provider in PROVIDERS {
+        let mut world = restarted(provider);
+        let idle = world.report(WorkerState::Running, None);
+        let hub = world.hub.clone();
+        let interrupted = hub.finalize_settled_runtime_reconciliation(|_| {
+            assert!(hub.accept_runtime_snapshot(&idle, true));
+            true
+        });
+        assert!(interrupted.is_empty(), "{provider}");
+        world.assert_waits();
+        world.replay("end_turn").await;
+        assert!(world.interruptions().is_empty(), "{provider}");
+        assert_eq!(world.dispatched(), ["the next question"], "{provider}");
+    }
+}
+
+/// The time is over and the history has no end; before the row about it is
+/// written, the end arrives.
+#[tokio::test(start_paused = true)]
+async fn an_end_that_arrives_with_the_judgement_still_counts() {
+    for (provider, reason) in ENDS {
+        let mut world = restarted(provider);
+        world.idle_worker().await;
+        tokio::time::advance(REPEAT_LIMIT).await;
+        let (hub, normal) = (world.hub.clone(), finished(reason));
+        let (joined, ending) = std::sync::mpsc::channel();
+        BEFORE_THE_ROW.set(Some(Box::new(move || {
+            let end = std::thread::spawn(move || {
+                hub.restored_turn_ended(ID, normal);
+                hub.end_turn(ID, Some("turn-1"), normal);
+            });
+            // Enough to end, unless it has to wait for the judgement.
+            std::thread::sleep(Duration::from_millis(200));
+            joined.send(end).unwrap();
+        })));
+        world.hub.end_late_repeats(ID);
+        ending.try_recv().unwrap().join().unwrap();
+        assert!(!world.hub.is_reported_cut_off(ID), "{provider} {reason}");
+        let (status, sent) = if normal {
+            (Status::Running, vec!["the next question"])
+        } else {
+            (Status::Interrupted, vec![])
+        };
+        assert_eq!(world.hub.status(ID), Some(status), "{provider} {reason}");
+        assert_eq!(world.dispatched(), sent, "{provider} {reason}");
     }
 }

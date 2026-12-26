@@ -750,6 +750,7 @@ impl Hub {
             && self
                 .inner
                 .runtime_reconciliation
+                .waiting
                 .lock()
                 .contains_key(&worker.session_id)
     }

@@ -555,6 +555,7 @@ async fn an_open_move_without_its_ledger_leaves_the_library_unavailable() {
             .await
             .unwrap();
         assert!(store.library_lost().await.is_some());
+        assert!(store.orders_lost().await.is_some());
         for error in [
             store.load_session_folders().await.unwrap_err(),
             store.draft_documents("alice").await.unwrap_err(),

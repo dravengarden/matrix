@@ -306,11 +306,20 @@ impl Shape {
             Self::Wait => {
                 only(
                     value,
-                    &["reason", "since_ms", "retry_dispatch", "retry_target"],
+                    &[
+                        "reason",
+                        "since_ms",
+                        "retry_dispatch",
+                        "retry_target",
+                        "for_person",
+                    ],
                 ) && text(value, "reason")
                     && value["since_ms"].is_i64()
                     && value.get("retry_dispatch").is_none_or(Value::is_string)
                     && value.get("retry_target").is_none_or(Value::is_boolean)
+                    && value.get("for_person").is_none_or(|kept| {
+                        (kept.as_array()).is_some_and(|kept| kept.iter().all(Value::is_string))
+                    })
             }
             Self::Restart => {
                 only(value, &["cmid", "started", "held"])

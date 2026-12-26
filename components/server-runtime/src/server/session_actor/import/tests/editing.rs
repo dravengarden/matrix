@@ -2,6 +2,7 @@
 use std::time::Duration;
 
 use super::*;
+use crate::core::wait_reason::NOT_STORED;
 use crate::{core::SessionMark, matrix_session_rules::session::Editor, scheduler::ScheduleCmd};
 
 /// A recovery draft: the Hub and the actor have different IDs for it.
@@ -292,5 +293,37 @@ async fn an_open_head_does_not_leave_on_either_way() {
     desk.give(close, None).await.unwrap();
     // Only now it leaves, and once.
     assert_eq!(desk.sent(), 1);
+    desk.end().await;
+}
+
+/// Neither side sends a prompt by itself that the store could not record, and both know
+/// why it stays.
+#[tokio::test]
+async fn a_prompt_that_was_not_recorded_waits_for_a_person_on_both_sides() {
+    let mut seed = full();
+    let changed = [
+        keys::SESSION_QUEUE_PAUSED_PREFIX,
+        keys::SESSION_RESOURCE_WAIT_PREFIX,
+    ];
+    seed.settings.retain(|(key, _)| !changed.contains(key));
+    // Nobody has asked for it again yet.
+    seed.queue[0].as_object_mut().unwrap().remove("explicit");
+    let why = json!({"reason": NOT_STORED, "since_ms": 7, "for_person": ["head"]});
+    seed.settings
+        .push((keys::SESSION_RESOURCE_WAIT_PREFIX, why));
+    let mut desk = Desk::new(seed).await;
+    let before = desk.main().await;
+    for _ in 0..2 {
+        desk.moves().to_actor(S).await.unwrap();
+        let state = desk.state();
+        let back = state.returned_head().unwrap();
+        assert_eq!(
+            (back.passes, back.reason.as_deref()),
+            (false, Some(NOT_STORED))
+        );
+        desk.moves().to_hub(S).await.unwrap();
+        assert_eq!(desk.main().await, before);
+        desk.nothing_left();
+    }
     desk.end().await;
 }

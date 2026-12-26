@@ -29,6 +29,7 @@ mod beginnings;
 mod births;
 mod held;
 mod prompts;
+mod restored;
 mod settled;
 mod widgets;
 

@@ -2576,8 +2576,10 @@
   "components/store/src/store/task_notifications/ledger.rs": {
     "call:move_notifications_as": 2,
     "call:note_notifications_moved": 1,
+    "call:note_notifications_moving": 1,
+    "call:write_notifications_note": 2,
     "sql:delete_from:settings": 1,
-    "sql:insert_into:settings": 1
+    "sql:insert_into:settings": 2
   },
   "components/store/src/store/transcript_anchors.rs": {
     "sql:update:events": 1
@@ -3031,13 +3033,13 @@
     "ordering:sessions": 19
   },
   "src/core/hub_queue/explicit_intent.rs": {
-    "call:edit_resource_wait_locked": 6,
+    "call:edit_resource_wait_locked": 7,
     "call:emit_pending": 2,
-    "call:set_resource_wait": 5,
+    "call:set_resource_wait": 7,
     "call:set_setting": 2,
     "call:settle_explicit_locked": 1,
     "call:write_receipts_locked": 1,
-    "ordering:sessions": 9,
+    "ordering:sessions": 12,
     "setting:SESSION_HELD_SENDS_PREFIX": 1,
     "setting:SESSION_RESOURCE_WAIT_PREFIX": 1,
     "store_write:PutSetting": 1
@@ -3264,7 +3266,7 @@
     "call:set_status_if_revision": 1,
     "call:settle_restart": 4,
     "call:settle_restart_interruption": 1,
-    "ordering:sessions": 5,
+    "ordering:sessions": 6,
     "setting:SESSION_STOP_ASKED_PREFIX": 1
   },
   "src/core/session_agent_advance.rs": {
