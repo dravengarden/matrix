@@ -204,6 +204,8 @@ pub(crate) enum PrepareProviderReloadRollback {
     ),
     /// Store queue was full or closed; Hub memory was not mutated.
     StoreRejected(&'static str),
+    /// The session has the record of another reload by now, which goes on.
+    Superseded,
 }
 
 /// As when the store finds the record of another reload.
@@ -301,6 +303,7 @@ enum RollbackPreparePlan {
         hub_managed_calls::StoreAckRx,
     ),
     StoreRejected(&'static str),
+    Superseded,
 }
 
 impl Hub {
@@ -1206,23 +1209,17 @@ impl Hub {
         session_id: &str,
         kept_worker: Option<&WorkerSnapshot>,
         expected_target: (&str, &str),
+        operation: Option<&str>,
         cleared: bool,
         pre_effect_stop_id: Option<&str>,
     ) -> PrepareProviderReloadRollback {
-        let (target_version, target_digest) = expected_target;
-        let matching_rollback = self
-            .load_provider_reload_rollback(session_id)
-            .map(|(rollback, _, _)| rollback)
-            .filter(|rollback| {
-                rollback.targets(target_version, target_digest)
-                    && rollback.allows_rollback(pre_effect_stop_id)
-            });
         let plan = self.build_rollback_prepare_plan(
             session_id,
             kept_worker,
             expected_target,
+            operation,
             cleared,
-            matching_rollback,
+            pre_effect_stop_id,
         );
         match plan {
             RollbackPreparePlan::NotApplicable {
@@ -1249,6 +1246,7 @@ impl Hub {
             RollbackPreparePlan::StoreRejected(reason) => {
                 PrepareProviderReloadRollback::StoreRejected(reason)
             }
+            RollbackPreparePlan::Superseded => PrepareProviderReloadRollback::Superseded,
         }
     }
 
@@ -1257,8 +1255,9 @@ impl Hub {
         session_id: &str,
         kept_worker: Option<&WorkerSnapshot>,
         expected_target: (&str, &str),
+        operation: Option<&str>,
         cleared: bool,
-        matching_rollback: Option<ProviderReloadRollback>,
+        pre_effect_stop_id: Option<&str>,
     ) -> RollbackPreparePlan {
         let (target_version, target_digest) = expected_target;
         let mut sessions = self.inner.sessions.lock();
@@ -1268,6 +1267,15 @@ impl Hub {
                 ended: None,
             };
         };
+        // No other reload begins while the session is held.
+        let standing = (self.load_provider_reload_rollback(session_id)).map(|(it, ..)| it);
+        if (standing.as_ref()).is_some_and(|it| Some(it.operation_id.as_str()) != operation) {
+            return RollbackPreparePlan::Superseded;
+        }
+        let matching_rollback = standing.filter(|rollback| {
+            rollback.targets(target_version, target_digest)
+                && rollback.allows_rollback(pre_effect_stop_id)
+        });
         let target_still_active = session.meta.provider_version == target_version
             && session.meta.provider_generation_digest == target_digest;
         let worker_kept = matching_rollback

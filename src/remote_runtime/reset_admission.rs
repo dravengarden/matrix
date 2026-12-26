@@ -858,13 +858,21 @@ async fn await_provider_reload_rollback(
     cancel_gen: u64,
     pre_effect_stop_id: Option<&str>,
 ) -> RollbackAwaitOutcome {
+    // Every reload takes the ownership before it begins. So while the ownership is
+    // still that of this cancellation, the record is not of a newer reload.
+    let operation = shared.hub.provider_reload_operation(session_id);
+    if !cancellation_owner_still_active(shared, session_id, cancel_gen) {
+        return RollbackAwaitOutcome::Superseded;
+    }
     match shared.hub.prepare_provider_reload_rollback(
         session_id,
         kept,
         expected_target,
+        operation.as_deref(),
         cleared,
         pre_effect_stop_id,
     ) {
+        crate::core::PrepareProviderReloadRollback::Superseded => RollbackAwaitOutcome::Superseded,
         crate::core::PrepareProviderReloadRollback::NotApplicable
         | crate::core::PrepareProviderReloadRollback::AppliedWithoutStore => {
             if cancellation_owner_still_active(shared, session_id, cancel_gen) {
@@ -2617,6 +2625,7 @@ pub(super) mod tests {
             "reconcile-f11",
             Some(&surviving),
             ("3.6.58", "sha256:target"),
+            None,
             false,
             None,
         );
@@ -3599,5 +3608,60 @@ pub(super) mod tests {
                 "{case}"
             );
         }
+    }
+
+    /// The declaration of a reload is denied while a person begins another one, to
+    /// the same release. What is cancelled is the first.
+    #[tokio::test]
+    async fn a_cancelled_reload_spares_the_one_that_came_after() {
+        const S: &str = "s";
+        const NEW: (&str, &str) = ("3.6.58", "sha256:new");
+        let health = std::sync::Arc::new(crate::core::PersistenceHealth::default());
+        let (sink, _writes) = crate::core::StoreSink::channel(64, health);
+        let (hub, runtime, worker, _, behavior) = named_reload_fixture(S, Some(sink));
+        let begin = || {
+            let fence = runtime.begin_reload_fence(S);
+            let owner = runtime.shared.active_reset_owners.lock()[S];
+            let expected = hub.session_info(S).unwrap().meta;
+            let carry = crate::core::NamedReleaseCarry {
+                session_id: S.into(),
+                auth_generation: 2,
+                version: NEW.0.into(),
+                digest: NEW.1.into(),
+            };
+            hub.begin_provider_reload(&expected, NEW.0, NEW.1, &behavior, false, Some(&carry))
+                .unwrap();
+            fence.disarm();
+            (hub.provider_reload_operation(S), owner)
+        };
+        let (first, cancels) = begin();
+        hub.set_status(S, Status::Running, None);
+        let (second, _) = begin();
+        assert!(second.is_some() && first != second);
+        let update = hub.session_info(S).unwrap().meta.provider_update;
+        assert!(update.is_some());
+
+        let cancelled =
+            cancel_claimed_reset(&runtime.shared, S, NEW, "reset-1", cancels, None).await;
+        assert_eq!(cancelled, CancelOutcome::Superseded);
+        // The other one begins just after the cancellation has seen that it may go on.
+        let prepared = hub.prepare_provider_reload_rollback(
+            S,
+            Some(&worker),
+            NEW,
+            first.as_deref(),
+            false,
+            None,
+        );
+        assert!(matches!(
+            prepared,
+            crate::core::PrepareProviderReloadRollback::Superseded
+        ));
+        assert_eq!(hub.provider_reload_operation(S), second);
+        let after = hub.session_info(S).unwrap().meta.provider_update;
+        assert_eq!(
+            after.map(|it| it.started_at_ms),
+            update.map(|it| it.started_at_ms)
+        );
     }
 }
