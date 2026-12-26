@@ -152,7 +152,7 @@ impl Writer {
     /// Bind only the caller's stable inputs. Resolve installation-specific
     /// defaults lazily and pin them separately before registration.
     /// Claim before account-aware registration. A concurrent loser may also
-    /// see a uniqueness error from save_birth. It must retry with the same key.
+    /// see a uniqueness error from `save_birth`. It must retry with the same key.
     ///
     /// # Errors
     /// Refuses a different ID or request, an unsupported provider and ambiguous ownership.
