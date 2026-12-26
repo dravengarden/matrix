@@ -239,11 +239,11 @@ export function isHeldWidgetDraftId(id: string): boolean {
   return id.startsWith("recovery-held-widget-");
 }
 
-/** Only the original parked click is known unsent. A later explicit send
- * can keep the item ID but has a new message ID and may have reached the agent. */
+/** A manual steer can reach the agent and leave both draft IDs unchanged
+ * when its outcome is unknown. Only automatic delivery can be ruled out. */
 export function recoveryDraftLabel(row: { readonly id: string; readonly cmid?: string }): string {
   return isHeldWidgetDraftId(row.id) && row.cmid?.startsWith("recovery-widget-")
-    ? "Not sent"
+    ? "Not sent automatically"
     : "This may already be running.";
 }
 

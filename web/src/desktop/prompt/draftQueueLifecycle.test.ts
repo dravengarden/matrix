@@ -36,6 +36,7 @@ import { createStageStore } from "../stage/deviceLocalStore";
 import { promptDraft, promptEditorBinding, writePromptDraft } from "../stage/promptTargetStore";
 import { captureDesktopPrompt, finishDesktopPrompt, singlePromptTarget } from "./promptSendCapture";
 import { saveCapturedDraft } from "./usePromptSendController";
+import { deliverCurrentTurn } from "../../currentTurnDelivery";
 import { deliverDraftRow } from "../../pending/stagedRowDelivery";
 import { v4ToolbarPresentation } from "./usePromptBufferActions";
 import {
@@ -421,11 +422,34 @@ test("P toggles the drain and Step 1 sends only the actual paused, editable head
   assert.deepEqual(sends, [["session", "head"]]);
 });
 
-test("a held widget draft is unsent until the owner sends it under a new ID", () => {
-  const id = "recovery-held-widget-i1";
-  const badges = (cmid: string) => queueRowBadges(row(id, { cmid }), undefined, false, false);
-  assert.deepEqual(badges("recovery-widget-click"), [{ label: "Not sent", tone: "warning" }]);
-  assert.deepEqual(badges("by-hand"), [{ label: "This may already be running.", tone: "warning" }]);
+test("a held widget draft can keep its original ID after an unknown steer", async () => {
+  const draft = row("recovery-held-widget-i1", { cmid: "recovery-widget-click", text: "Continue" });
+  const sources: unknown[] = [];
+  await assert.rejects(
+    deliverDraftRow("s", () => draft, "steer", nativeTarget, false, {
+      steer: async (session, text, _attachments, target, _checkpoint, consumeSource) => {
+        const receipt = await deliverCurrentTurn(
+          session,
+          "explicit-steer",
+          { text, target, content: [], consumeSource },
+          async (_url, options) => {
+            sources.push(JSON.parse(String(options?.body)).consume_source);
+            return Response.json({ status: "unknown" });
+          },
+        );
+        if (receipt.outcome === "unknown") throw new Error("Steer outcome unknown");
+      },
+    }),
+    /Steer outcome unknown/,
+  );
+  assert.deepEqual(sources, [{ kind: "draft", id: draft.id }]);
+  // The Controller keeps the source reserved. Its original ID cannot prove non-delivery.
+  assert.deepEqual(queueRowBadges(draft, undefined, false, false), [
+    { label: "Not sent automatically", tone: "warning" },
+  ]);
+  assert.deepEqual(queueRowBadges({ ...draft, cmid: "by-hand" }, undefined, false, false), [
+    { label: "This may already be running.", tone: "warning" },
+  ]);
 });
 
 test("queue badges describe delivery mode, true queue priority, edit holds and pause", () => {
