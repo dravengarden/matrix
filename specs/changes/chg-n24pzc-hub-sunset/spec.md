@@ -3464,8 +3464,8 @@ the row. The triage is in the digest's own file.
   the floor to 12, so the bootstrap release must read 12 before. While the floor is
   lower, the move answers `rollback_release_unverified` and nothing changes.
 - **The move** is a command, `matrix operator home-domains --domain incidents --to home`,
-  with the steps of [the placement](domains.md#switching-the-placement). `--to main` is
-  the way back at any time, with every incident since. It takes 7,700 rows with 2.5 MB
+  with the steps of [the placement](domains.md#switching-the-placement). It has
+  [no way back](domains.md#built-and-what-a-release-does). It takes 7,700 rows with 2.5 MB
   of detail. It refuses PostgreSQL, which ends in Stage 11.
 - **Independent of the event batch.** Incidents are written after the batch, each in
   a transaction of its own, so nothing that was atomic is split.

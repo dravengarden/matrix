@@ -3,8 +3,8 @@
 //! notifications, in their first place or in the Home ledger.
 //!
 //! A start only finds out where each of them is and serves it from there. A
-//! person moves one, or takes it back, through the local operator endpoint of
-//! the running Controller. The library is moved by the next start, which the
+//! person moves one through the local operator endpoint of the running
+//! Controller, and takes the placement or the catalog back. The library is moved by the next start, which the
 //! endpoint only asks for it.
 use std::{
     path::PathBuf,
@@ -333,11 +333,13 @@ impl Parts {
                     self.placement(|own| own.placement.move_to_file(&own.files.places, &own.ledger))
                         .await
                 }
-                Domain::Receipts => self.store.return_receipts(ledger).await,
-                Domain::Experiments => self.store.return_experiments(ledger).await,
                 Domain::Catalog => self.store.return_catalog(ledger).await,
-                Domain::PinnedDocuments => self.store.return_pins(ledger).await,
-                Domain::Incidents => self.store.return_incidents(ledger).await,
+                // A row that is deleted during the way back, or a mark that is not
+                // removed at its end, would leave the main Store with wrong rows.
+                Domain::Receipts
+                | Domain::Experiments
+                | Domain::PinnedDocuments
+                | Domain::Incidents => anyhow::bail!(NO_WAY_BACK),
                 Domain::Notifications => anyhow::bail!(
                     "waiting pushes do not move back; \
                      every release that may run here sends them from the ledger"
@@ -377,6 +379,9 @@ impl Parts {
         }
     }
 }
+
+const NO_WAY_BACK: &str = "this domain does not move back, and nothing has changed; \
+     every release that may run here serves it from the ledger";
 
 /// Another move has not ended.
 #[derive(Debug, PartialEq, Eq)]
