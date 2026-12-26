@@ -374,8 +374,7 @@ fn forget_dispatches(actors: &Actors) {
 }
 
 async fn until_kept(actors: &Actors, expected: &[(Kind, Option<String>)]) {
-    // The Machine is asked for events again after up to 30 s.
-    for _ in 0..3_000 {
+    for _ in 0..250 {
         if kept(actors) == expected {
             return;
         }
