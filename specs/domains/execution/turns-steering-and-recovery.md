@@ -216,6 +216,12 @@ itself, and a client that submits it again adds nothing. When the worker shows
 the prompt after the draft was made, the same Controller process removes the
 draft unless the owner changed it. After a further restart the draft stays.
 
+The same holds while the Controller runs. When a worker ends with a prompt that
+it accepted and never showed, the prompt becomes such a recovery draft. A prompt
+that was cut off by a lost Machine connection also gives its draft up when the
+agent shows it later. Until a person decides, the draft says that the prompt may
+already be running.
+
 A fired wakeup is deleted in the transaction that stores its prompt. The
 prompt's id names the scheduled time, so a replay finds the first prompt.
 A superseded generation neither fires nor deletes the newer wakeup.
@@ -319,6 +325,10 @@ Source: `src/core/hub_in_flight.rs`, `src/core/dispatch_wait.rs`,
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::a_crash_without_a_worker_leaves_one_draft_of_another_provider`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::a_crash_and_an_absent_machine_leave_one_draft`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::a_late_echo_takes_an_unchanged_draft_away`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/lost_workers.rs::a_prompt_whose_worker_is_gone_is_a_draft_or_in_the_transcript`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/lost_workers.rs::a_late_echo_takes_back_the_draft_that_nobody_changed`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/actor/lost_workers.rs::a_prompt_whose_worker_is_gone_becomes_one_draft_unless_the_agent_showed_it`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/actor/lost_workers.rs::a_late_echo_takes_back_the_draft_that_nobody_changed`
 - Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests/lost_handoffs.rs::an_echoed_prompt_of_a_cold_session_becomes_no_draft`
 - Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests/lost_handoffs.rs::an_echo_before_the_restored_tail_is_found`
 - Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests/lost_handoffs.rs::a_prompt_the_transcript_does_not_have_becomes_one_draft`

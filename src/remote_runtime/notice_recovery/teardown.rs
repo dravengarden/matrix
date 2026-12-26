@@ -628,7 +628,7 @@ pub(in crate::remote_runtime) fn park_ambiguous_prompt_command(
                 strip_prompt_preamble_and_text(&shared.hub, session_id, cmid.as_deref(), content);
             shared
                 .hub
-                .park_recovery_draft(session_id, text, cleaned, cmid);
+                .park_uncertain_prompt(session_id, text, cleaned, cmid);
         }
         shared
             .hub

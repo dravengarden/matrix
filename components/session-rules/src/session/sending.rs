@@ -782,8 +782,30 @@ impl Turn<'_> {
             by: None,
             ..sent.item
         });
-        self.events.push(Event::Parked { id });
+        self.parked(id);
         Ok(())
+    }
+
+    fn parked(&mut self, id: String) {
+        self.s.untouched.push(id.clone());
+        self.events.push(Event::Parked { id });
+    }
+
+    /// See [`super::Command::Shown`].
+    pub(super) fn shown(&mut self, cmid: &str, origin: &Origin) {
+        let at = self.s.drafts.iter().position(|item| {
+            item.kind == Kind::Recovery
+                && item.cmid.as_deref() == Some(cmid)
+                && item.origin.as_ref() == Some(origin)
+                && self.s.untouched.contains(&item.id)
+                && !self.s.is_steered(&item.id)
+                && !self.s.is_held(&item.id)
+                && (self.s.editing.as_ref()).is_none_or(|open| open.id != item.id)
+        });
+        if let Some(at) = at {
+            let item = self.take_draft(at);
+            self.dropped(&item);
+        }
     }
 
     /// See [`super::Command::CameBack`].
@@ -823,7 +845,7 @@ impl Turn<'_> {
             item.by = None;
             let id = item.id.clone();
             self.s.drafts.push(item);
-            self.events.push(Event::Parked { id });
+            self.parked(id);
             return Ok(());
         }
         let at = queue::return_position(self.s.queue_facts().head_requested);
@@ -860,7 +882,7 @@ impl Turn<'_> {
             schedule: None,
             request: None,
         });
-        self.events.push(Event::Parked { id });
+        self.parked(id);
     }
 
     /// The turn is over, so its prompt needs no copy any more.

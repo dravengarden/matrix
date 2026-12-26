@@ -1,5 +1,6 @@
-//! Prompts an earlier Controller process handed to a Machine without learning
-//! what became of them. Their in-flight record is the only place that has the
+//! Prompts handed to a Machine whose fate nobody will tell any more: those of
+//! an earlier Controller process, and those of this one whose worker is gone.
+//! Their in-flight record is the only place that has the
 //! text, and nobody sees it. Once the Machine has told what it knows, each is
 //! in the transcript or becomes a recovery draft. None is sent from here.
 use super::{Hub, SessionMeta};
@@ -56,6 +57,14 @@ pub(super) struct Draft {
 /// By session and the client message ID of the prompt.
 pub(super) type Drafts = parking_lot::Mutex<std::collections::HashMap<(String, String), Draft>>;
 
+/// The commands of prompts that this process handed over, by session, and that
+/// no worker has any more.
+#[derive(Default)]
+pub(super) struct Left {
+    commands: parking_lot::Mutex<std::collections::HashSet<(String, String)>>,
+    more: tokio::sync::Notify,
+}
+
 #[derive(serde::Deserialize)]
 struct Handoff {
     turn_id: String,
@@ -87,6 +96,8 @@ pub struct LostHandoff {
     pub session: SessionMeta,
     command_id: String,
     handoff: Handoff,
+    /// This process saw its worker end.
+    left: bool,
 }
 
 impl LostHandoff {
@@ -104,6 +115,36 @@ impl LostHandoff {
 }
 
 impl Hub {
+    /// The worker of a session is gone. What it had accepted and never showed is
+    /// looked for from now on. `waits`: a command that no worker has accepted yet.
+    pub fn worker_left(&self, session_id: &str, waits: impl Fn(&str) -> bool) {
+        let stored = self.setting(&persisted_in_flight_key(session_id));
+        let mut found = false;
+        for row in parse_persisted_in_flight_state(stored.as_ref()).prompts {
+            let ours = serde_json::from_value::<Handoff>(row.prompt).is_ok_and(|handoff| {
+                handoff.dispatch_boot_id.as_deref() == Some(self.boot_id())
+                    && !has_ledger(&handoff.cmid)
+            });
+            if ours && !waits(&row.command_id) {
+                let key = (session_id.to_owned(), row.command_id);
+                found |= self.inner.left_handoffs.commands.lock().insert(key);
+            }
+        }
+        if found {
+            self.inner.left_handoffs.more.notify_one();
+        }
+    }
+
+    /// Until a worker has left a prompt of this process.
+    pub async fn handoff_left(&self) {
+        self.inner.left_handoffs.more.notified().await;
+    }
+
+    fn is_left(&self, session_id: &str, command_id: &str) -> bool {
+        let key = (session_id.to_owned(), command_id.to_owned());
+        self.inner.left_handoffs.commands.lock().contains(&key)
+    }
+
     /// Every such prompt whose fate is still open here. A cold session does
     /// not know what its transcript has: ask that before giving one up.
     ///
@@ -149,15 +190,16 @@ impl Hub {
                 let Ok(handoff) = serde_json::from_value::<Handoff>(row.prompt) else {
                     continue;
                 };
-                if handoff.dispatch_boot_id.as_deref() == Some(self.boot_id())
-                    || has_ledger(&handoff.cmid)
-                {
+                let left = self.is_left(&session.id, &row.command_id);
+                let ours = handoff.dispatch_boot_id.as_deref() == Some(self.boot_id());
+                if (ours && !left) || has_ledger(&handoff.cmid) {
                     continue;
                 }
                 let one = LostHandoff {
                     session: session.clone(),
                     command_id: row.command_id,
                     handoff,
+                    left,
                 };
                 if self.is_cmid_already_echoed(&session.id, one.cmid())
                     || self.recovery_draft_stored(&session.id, one.cmid())
@@ -177,13 +219,20 @@ impl Hub {
     pub fn lost_handoff_waits(&self, lost: &LostHandoff, owner: &HandoffOwner) -> bool {
         self.misses_output(&lost.session.id)
             || self.is_cmid_parked_or_fenced(&lost.session.id, lost.cmid())
-            || owner.may_have(&lost.handoff.turn_id)
+            || if lost.left {
+                // Another worker may be there by now, and never had it.
+                matches!(owner, HandoffOwner::Reported(worker) if worker.crashed_drain_active)
+            } else {
+                owner.may_have(&lost.handoff.turn_id)
+            }
     }
 
     /// The prompt is in the transcript or in a stored draft.
     pub fn retire_lost_handoff(&self, lost: &LostHandoff) {
         // The echo or the draft answers a cancel that came too late.
         self.forget_cancel(&lost.session.id, lost.cmid());
+        let key = (lost.session.id.clone(), lost.command_id.clone());
+        self.inner.left_handoffs.commands.lock().remove(&key);
         self.mutate_in_flight_prompts(
             &lost.session.id,
             InFlightPromptMutation::RetireCommand {
@@ -196,7 +245,10 @@ impl Hub {
     /// draft is stored. The draft answers a cancel.
     pub fn park_lost_handoff(&self, lost: LostHandoff) {
         let LostHandoff {
-            session, handoff, ..
+            session,
+            handoff,
+            left,
+            ..
         } = lost;
         let session = session.id.as_str();
         // The worker may have spoken while the transcript was read.
@@ -217,6 +269,24 @@ impl Hub {
             .filter_map(|part| part.get("text")?.as_str())
             .collect::<Vec<_>>()
             .join("\n");
+        self.park_uncertain_prompt(session, text, content, cmid);
+        let reason = if left {
+            "The agent stopped before it showed this prompt; retained as draft"
+        } else {
+            "Matrix stopped before it knew whether this prompt was delivered; retained as draft"
+        };
+        self.broadcast_error(Some(session.to_owned()), reason.to_owned());
+    }
+
+    /// Nobody knows whether the agent has this prompt. It becomes a draft, which
+    /// goes again when the agent shows the prompt after all.
+    pub(crate) fn park_uncertain_prompt(
+        &self,
+        session: &str,
+        text: String,
+        content: Vec<serde_json::Value>,
+        cmid: Option<String>,
+    ) {
         self.park_recovery_draft(session, text.clone(), content.clone(), cmid.clone());
         let draft = self.inspect_session(session, |s| {
             let mut newest = s.drafts.iter().rev();
@@ -229,11 +299,6 @@ impl Hub {
             let key = (session.to_owned(), cmid);
             self.inner.lost_drafts.lock().insert(key, draft);
         }
-        self.broadcast_error(
-            Some(session.to_owned()),
-            "Matrix stopped before it knew whether this prompt was delivered; retained as draft"
-                .to_owned(),
-        );
     }
 
     /// The worker shows late that it has the prompt: its draft is a duplicate,
@@ -250,6 +315,7 @@ impl Hub {
     fn recovery_draft_stored(&self, session: &str, cmid: &str) -> bool {
         self.inspect_session(session, |s| {
             s.drafts.iter().any(|row| row.cmid.as_deref() == Some(cmid))
+                || self.actor_parks(s, cmid)
                 || s.committed_parked_cmids.iter().any(|parked| parked == cmid)
                 || s.dispatched_origins
                     .get(cmid)

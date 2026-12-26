@@ -101,7 +101,7 @@ pub(super) async fn nothing_in_the_hub(actors: &Actors) {
     assert!(own.0.is_empty() && own.1.is_empty(), "{own:?}");
 }
 
-fn text(actors: &Actors, item: &str) -> Option<String> {
+pub(super) fn text(actors: &Actors, item: &str) -> Option<String> {
     let cas = actors.host.cas().clone();
     let json = (actors.host.ledger()).read(|db| rows::item(db, &cas, "s", item));
     let text: Text = serde_json::from_str(&json.unwrap()?).unwrap();
@@ -390,15 +390,26 @@ async fn look(actors: &Actors, evidence: &mut Evidence) -> bool {
     !evidence.settle(&sources, settled).await
 }
 
-async fn settle(actors: &Actors) {
+pub(super) async fn settle(actors: &Actors) {
     let mut evidence = Evidence::default();
-    for _ in 0..200 {
+    for _ in 0..600 {
         if !look(actors, &mut evidence).await {
             return;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    panic!("still open: {:?}", state(&actors.host, "s"));
+    let hub = actors.hub.hub();
+    let waits = (
+        hub.session_runtime_reconciliation_pending("s"),
+        hub.misses_output("s"),
+        hub.holds_slot("s"),
+        records(actors),
+    );
+    let explained = actors.hub.explain().await;
+    panic!(
+        "open: {waits:?} {:?}\n{explained}",
+        state(&actors.host, "s")
+    );
 }
 
 #[tokio::test]

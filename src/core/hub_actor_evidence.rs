@@ -174,7 +174,26 @@ impl Hub {
 
     /// The agent shows an uncertain prompt after all.
     fn heard_late(&self, session_id: &str, cmid: &str, sent: Option<&DeliveryOrigin>) {
-        let Some(way) = self.actor_view(session_id).and_then(|view| view.way) else {
+        let Some(view) = self.actor_view(session_id) else {
+            return;
+        };
+        // It has become a draft by now.
+        if let Some(sent) = sent
+            && view.untouched.iter().any(|id| id == cmid)
+        {
+            self.report_to_actor(ActorReport {
+                session: session_id.to_owned(),
+                rule: Command::Shown {
+                    cmid: cmid.to_owned(),
+                    origin: origin(sent),
+                },
+                generation: None,
+                quiet: true,
+                late: None,
+                stored: None,
+            });
+        }
+        let Some(way) = view.way else {
             return;
         };
         let its = is_attempt_cmid(cmid) || sent == Some(&way.origin);

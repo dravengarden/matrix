@@ -22,6 +22,7 @@ mod left_out;
 mod library;
 mod live_move;
 mod login;
+mod lost_workers;
 mod machine;
 mod moved_session;
 mod notice_replay;

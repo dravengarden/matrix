@@ -5,6 +5,7 @@ mod after_restarts;
 mod approved_calls;
 mod evidence;
 mod lost_connections;
+mod lost_workers;
 mod notices;
 mod refusals;
 mod renamed;

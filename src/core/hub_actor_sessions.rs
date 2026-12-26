@@ -58,6 +58,8 @@ pub struct ActorView {
     pub clear: Option<String>,
     /// When the agent wants to be woken.
     pub wakeup: Option<i64>,
+    /// The message IDs of its recovery drafts that nobody has changed.
+    pub untouched: Vec<String>,
 }
 
 /// A prompt that an actor sent.

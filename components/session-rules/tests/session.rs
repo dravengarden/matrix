@@ -196,6 +196,40 @@ fn a_prompt_that_may_have_left_needs_a_new_message_id() {
     assert_eq!(sends(&sent), 1);
 }
 
+#[test]
+fn a_prompt_that_is_shown_takes_back_only_a_draft_that_nobody_changed() {
+    let parked = after([
+        submit("a"),
+        Command::Unconfirmed { epoch: 1 },
+        Command::NoTrace {
+            epoch: 1,
+            absent: vec!["c-a".into()],
+        },
+    ]);
+    let shown = |cmid: &str, origin: Origin| Command::Shown {
+        cmid: cmid.into(),
+        origin,
+    };
+    let left = |state: &State, command| decide(state, command).unwrap().state.drafts.len();
+    assert_eq!(left(&parked, shown("c-a", Origin::Owner)), 0);
+    assert_eq!(left(&parked, shown("c-b", Origin::Owner)), 1);
+    assert_eq!(left(&parked, shown("c-a", Origin::Automation)), 1);
+    for command in [
+        Command::EditDraft {
+            id: "a".into(),
+            text: Text::Given,
+            by: Origin::Owner,
+        },
+        Command::Edit {
+            id: Some("a".into()),
+            token: None,
+        },
+    ] {
+        let held = decide(&parked, command).unwrap().state;
+        assert_eq!(left(&held, shown("c-a", Origin::Owner)), 1);
+    }
+}
+
 const STOP: Command = Command::AskStop {
     by: Origin::Automation,
 };
