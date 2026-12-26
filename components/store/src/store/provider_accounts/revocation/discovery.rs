@@ -40,6 +40,16 @@ pub struct Page {
     pub next: Option<Cursor>,
 }
 
+/// A newer release can have written a plan that this one cannot read. Only that revocation
+/// stops; its account stays off.
+fn readable(owner: &str, operation: Option<&str>, value: &str) -> Option<Receipt> {
+    serde_json::from_str(value)
+        .inspect_err(|error| {
+            tracing::error!(owner, operation, %error, "an account revocation cannot be read");
+        })
+        .ok()
+}
+
 impl Store {
     /// Owner-scoped lookup for a different tab/device resuming the same cleanup.
     /// Reject ambiguous historical plans instead of choosing another operation.
@@ -118,7 +128,9 @@ impl Store {
         };
         let mut accounts = Vec::new();
         for row in rows {
-            let receipt: Receipt = serde_json::from_str(&row)?;
+            let Some(receipt) = readable(owner, None, &row) else {
+                continue;
+            };
             if receipt.revocation.is_some()
                 && receipt.revocation_completed
                 && !accounts.contains(&receipt.account_id)
@@ -156,9 +168,13 @@ impl Store {
         let mut operations = Vec::new();
         let mut last = None;
         for (owner, operation, receipt, registry) in rows.into_iter().take(32) {
-            let receipt: Receipt = serde_json::from_str(&receipt)?;
+            let receipt = readable(&owner, Some(&operation), &receipt);
             let registry: Registry = serde_json::from_str(&registry)?;
             let cursor = Cursor { owner, operation };
+            let Some(receipt) = receipt else {
+                last = Some(cursor);
+                continue;
+            };
             if receipt.revocation.is_some()
                 && !receipt.revocation_completed
                 && registry.accounts.iter().any(|account| {

@@ -195,3 +195,24 @@ async fn a_sign_in_refused_before_enqueue_needs_no_machine_removal() {
         .unwrap();
     assert!(missing(&receipt).is_empty());
 }
+
+/// An agent that nobody knows can still run there.
+#[tokio::test]
+async fn no_sandbox_is_removed_while_the_agents_of_a_session_are_unknown() {
+    let (store, _dir) = revoking("antigravity").await;
+    let fake = Fake::default();
+    let key = store.machine_encryption_public_key("machine").await;
+    *fake.enrollment.lock() = Some(crate::admin::hex_sha256(key.unwrap().unwrap().as_bytes()));
+    *fake.connected.lock() = true;
+    for (unknown, asked) in [(r#"["gone"]"#, 0), ("[]", 1)] {
+        let change = format!(
+            "UPDATE provider_account_operations SET \
+             result=json_set(result,'$.revocation.agents_unknown',json('{unknown}')) \
+             WHERE operation_id='revoke'"
+        );
+        store.execute_for_test(&change).await.unwrap();
+        let targets = run(&store, &fake, "owner", "revoke").await.unwrap();
+        assert_eq!(targets[0].state, State::Pending);
+        assert_eq!(fake.asked.lock().len(), asked, "{unknown}");
+    }
+}

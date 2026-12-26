@@ -2292,6 +2292,10 @@
     "sql:insert_into:provider_account_stops": 1,
     "sql:update:provider_account_registries": 2
   },
+  "components/store/src/store/provider_accounts/revocation/unknown_agents.rs": {
+    "sql:update:provider_account_operations": 1,
+    "sql:update:provider_account_registries": 1
+  },
   "components/store/src/store/provider_reload.rs": {
     "call:mark_reload_stop_attempted": 2,
     "call:reload_provider_with_rollback": 3,

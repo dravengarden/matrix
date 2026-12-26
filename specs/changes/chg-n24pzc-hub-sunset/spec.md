@@ -4604,8 +4604,14 @@ back. Its row in `sessions` still has the owner and the Machine.
   off after a restart. The plan names each such session, and the agents that are known
   are stopped. Until those sessions are settled the revocation is unfinished, and
   no credential is erased. The recovery of revocations asks again by itself.
-- A controller without this rule cannot read such a plan. It refuses to go on with that
-  revocation, and the account stays off.
+- The report of the revocation names each such session with the reason: the ledger cannot
+  say its agents, one of them is about to change, or the session was deleted. A deleted one
+  stays open, because nobody can prove any more that its worker has ended.
+- No step that erases something on a Machine begins while one of them is open.
+- **Order of the move:** a release with this rule has to be live for one full release
+  before a session with a named account moves to an actor. Otherwise the release to go back
+  to could not read such a plan. The recovery skips a plan that it cannot read and says
+  so; the account of that plan stays off, and the other revocations go on.
 - A session with a pending advance to the account counts as one with unknown agents: the
   account is off at once, and the revocation goes on after the advance has ended. An advance
   that has not reached the Machine cannot go forward any more, only end as aborted. One that
@@ -4616,6 +4622,10 @@ back. Its row in `sessions` still has the owner and the Machine.
 - Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::a_closed_ledger_stops_the_account_at_once_and_ends_the_revocation_later`
 - Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::a_session_with_unknown_agents_keeps_the_revocation_open`
 - Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::a_pending_change_to_the_account_stops_it_at_once_and_ends_the_revocation_later`
+- Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::a_deleted_session_with_unknown_agents_is_named`
+- Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::a_plan_that_cannot_be_read_does_not_hold_up_the_others`
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts/revocation/sandbox/tests.rs::no_sandbox_is_removed_while_the_agents_of_a_session_are_unknown`
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts/revocation.rs::no_cleanup_begins_while_the_agents_of_a_session_are_unknown`
 - Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::a_session_whose_agents_are_here_gives_the_same_plan`
 
 ##### The actor `notices:<session>`

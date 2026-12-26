@@ -688,6 +688,43 @@ mod tests {
         }
     }
 
+    /// Every known agent has stopped, or there is none. Each step that erases something
+    /// on a Machine or here waits for `sessions_stopped`.
+    #[tokio::test]
+    async fn no_cleanup_begins_while_the_agents_of_a_session_are_unknown() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::connect("sqlite::memory:", dir.path().join("artifacts"));
+        let store = store.await.unwrap();
+        store.migrate().await.unwrap();
+        fixture(&store).await;
+        let vault = crate::provider_service::ProviderAuthService::open(&dir.path().join("vault"));
+        let vault = vault.unwrap();
+        for (unknown, stopped) in [(r#"["gone"]"#, false), ("[]", true)] {
+            let change = format!(
+                "UPDATE provider_account_operations SET \
+                 result=json_set(result,'$.revocation.sessions',json('[]'), \
+                 '$.revocation.agents_unknown',json('{unknown}')) WHERE operation_id='revoke'"
+            );
+            store.execute_for_test(&change).await.unwrap();
+            let report = pass::run(
+                &store,
+                &RuntimeRouter::new(),
+                &crate::machine_control::MachineControl::default(),
+                &vault,
+                OWNER,
+                "revoke",
+                |_| async { Ok(()) },
+                |_| async { true },
+                |_| async { true },
+            );
+            assert_eq!(
+                report.await.unwrap().sessions_stopped(),
+                stopped,
+                "{unknown}"
+            );
+        }
+    }
+
     #[cfg(feature = "machine-host")]
     #[tokio::test]
     async fn account_pass_keeps_offline_targets_and_resumes_without_repeating_stops() {

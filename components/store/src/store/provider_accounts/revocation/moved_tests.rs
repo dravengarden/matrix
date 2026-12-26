@@ -372,6 +372,38 @@ async fn a_session_with_unknown_agents_keeps_the_revocation_open() {
     }
 }
 
+/// The account stays off, and the report says why it does not end.
+#[tokio::test]
+async fn a_deleted_session_with_unknown_agents_is_named() {
+    let (_dir, store, account) = main_store().await;
+    mark(&store, OTHER).await;
+    revoke(&store, &account).await.unwrap();
+    let delete = "DELETE FROM sessions WHERE id='other'; DELETE FROM settings";
+    store.execute_for_test(delete).await.unwrap();
+    store.find_revoked_agents(OWNER, "revoke").await.unwrap();
+    assert_eq!(plan_of(&store).await.agents_unknown, [OTHER]);
+    assert!(is_missing(&store, "session_deleted_with_unknown_agents").await);
+    let complete = store.complete_provider_revocation(OWNER, "revoke");
+    assert!(!complete.await.unwrap());
+}
+
+#[tokio::test]
+async fn a_plan_that_cannot_be_read_does_not_hold_up_the_others() {
+    let (_dir, store, account) = main_store().await;
+    revoke(&store, &account).await.unwrap();
+    // The recovery finds it first.
+    let newer =
+        "INSERT INTO provider_account_operations(owner_user_id,operation_id,request_hash,result)
+        SELECT owner_user_id,'a-newer-one',request_hash,json_set(result,'$.revocation.newer',1)
+        FROM provider_account_operations WHERE operation_id='revoke'";
+    store.execute_for_test(newer).await.unwrap();
+    let page = store.provider_account_revocations(None).await.unwrap();
+    let operations: Vec<_> = page.operations.iter().map(|one| &one.operation).collect();
+    assert_eq!(operations, ["revoke"]);
+    let ended = store.completed_provider_account_revocations(OWNER).await;
+    assert!(ended.unwrap().is_empty());
+}
+
 /// `OTHER` is about to get an agent of the account. It stops first, and the revocation
 /// ends after the change has ended.
 #[tokio::test]
