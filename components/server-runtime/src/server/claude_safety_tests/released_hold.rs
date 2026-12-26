@@ -158,6 +158,11 @@ async fn only_a_person_lets_the_queue_go_on_after_an_unclear_interruption() {
         futures::future::join_all(checks).await;
     };
     drive(check(&controller, "")).await;
+    assert_eq!(
+        machine.after_drive().await.len(),
+        ENDS.len(),
+        "sent while held"
+    );
     let stored = controller.hub().store_barrier().unwrap().await;
     assert!(stored.unwrap().unwrap());
     controller.end(End::Crash).await;
@@ -168,6 +173,11 @@ async fn only_a_person_lets_the_queue_go_on_after_an_unclear_interruption() {
         idle(&controller, session).await;
     }
     drive(check(&controller, "restarted, ")).await;
+    assert_eq!(
+        machine.after_drive().await.len(),
+        ENDS.len(),
+        "sent on restart"
+    );
     for (n, (session, error)) in ENDS.into_iter().enumerate() {
         let sent = ENDS.len() + n;
         assert_eq!(drive(machine.settled()).await.len(), sent, "{error:?}");
@@ -177,6 +187,11 @@ async fn only_a_person_lets_the_queue_go_on_after_an_unclear_interruption() {
         let last = drive(machine.settled()).await.pop().unwrap();
         assert_eq!((last.session.as_str(), last.id.as_str()), (session, "next"));
     }
+    assert_eq!(
+        machine.after_drive().await.len(),
+        2 * ENDS.len(),
+        "sent twice"
+    );
     controller.end(End::Release).await;
 }
 

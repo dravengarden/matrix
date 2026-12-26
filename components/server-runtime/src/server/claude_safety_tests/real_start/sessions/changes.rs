@@ -486,8 +486,17 @@ fn check_change(point: &str, taken: bool) {
                 }
             }
             assert!(first(&machine) <= 1, "{case}");
-            if !taken {
+            if taken {
+                // The first prompt can still be on its way. Only that one may leave.
+                drive(machine.settled()).await;
+                let sent = machine.after_drive().await;
+                assert!(
+                    sent.len() <= 1 && sent.iter().all(|p| p.id == FIRST),
+                    "{case}: {sent:?}"
+                );
+            } else {
                 drive(nothing_leaves(&machine, 0)).await;
+                assert!(machine.after_drive().await.is_empty(), "{case}: late send");
                 if start == 1 {
                     is_free(&controller, MOVED).await;
                 }
@@ -634,6 +643,7 @@ fn check_way_back(point: &str, taken: bool) {
                 is_free(&controller, OTHER).await;
             }
             drive(nothing_leaves(&machine, 0)).await;
+            assert!(machine.after_drive().await.is_empty(), "{case}: late send");
             controller.end(End::Crash).await;
         });
         gone(dir);

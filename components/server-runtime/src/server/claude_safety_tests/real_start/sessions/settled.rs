@@ -208,6 +208,7 @@ fn check_pause(home: bool) {
                 let case = format!("{case}, to {to}");
                 drive(programs_get_nothing(&controller, &machine, &case)).await;
             }
+            assert!(machine.after_drive().await.is_empty(), "{case}: late send");
             stored_now(&controller).await;
             controller.end(End::Crash).await;
         });
@@ -242,9 +243,11 @@ fn check_pause(home: bool) {
             hub.publish_delivery_hold(MOVED, None);
             drive(nothing_leaves(&machine, 1)).await;
         }
+        assert_eq!(machine.after_drive().await.len(), 1, "sent before resume");
         resume(&controller).await;
         assert!(machine.wait_for(2).await, "{}", controller.explain().await);
         assert_eq!(drive(machine.settled()).await[1].id, "next");
+        assert_eq!(machine.after_drive().await.len(), 2, "sent twice");
         machine.echo(MOVED, "next", "next");
         machine.finish(MOVED);
         idle(&controller, MOVED).await;

@@ -106,6 +106,11 @@ async fn a_loop_of_five_crashes_starts_no_more_than_the_first_one_may() {
         drive(tokio::time::sleep(ONE_START)).await;
         let sent = drive(machine.settled()).await.len();
         assert_eq!(sent, 1, "crash {crash}: {}", controller.explain().await);
+        assert_eq!(
+            machine.after_drive().await.len(),
+            1,
+            "crash {crash}: late send"
+        );
         assert_eq!(machine.launches(), 1, "crash {crash}");
     }
 
@@ -144,6 +149,7 @@ async fn a_loop_of_five_crashes_starts_no_more_than_the_first_one_may() {
     assert_eq!(machine.delivered()[2].text, "asked");
     drive(tokio::time::sleep(ONE_START)).await;
     assert_eq!(drive(machine.settled()).await.len(), 3);
+    assert_eq!(machine.after_drive().await.len(), 3, "late automatic send");
     assert_eq!(machine.launches(), 1);
 }
 
@@ -476,6 +482,10 @@ async fn a_new_session_that_waits_leaves_once_or_is_cancelled() {
         until_shown(&controller, session).await;
     }
     drive(tokio::time::sleep_until(from + run)).await;
+    assert!(
+        machine.after_drive().await.is_empty(),
+        "sent before the start gap"
+    );
     assert!(machine.delivered().is_empty() && machine.launches() == 0);
     // Four starts take longer than one wait allows.
     let all = drive(machine.wait_for(3)).await && drive(machine.wait_for(4)).await;
@@ -490,6 +500,7 @@ async fn a_new_session_that_waits_leaves_once_or_is_cancelled() {
     }
     drive(tokio::time::sleep(ONE_START)).await;
     let sent = drive(machine.settled()).await;
+    assert_eq!(machine.after_drive().await, sent, "late or cancelled send");
     let mut sent: Vec<_> = sent.into_iter().map(|sent| sent.session).collect();
     sent.sort();
     assert_eq!(sent, ["kept", "late", "later", "other"]);

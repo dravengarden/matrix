@@ -876,6 +876,11 @@ async fn check_cut(at: At, how: End, left: usize, stage: Option<Stage>) {
     actors.stage("s", stage).await;
     let sent = super::clock::drive(machine.settled()).await.len();
     assert_eq!(sent, left, "{at:?} {how:?}: sent by a restart");
+    assert_eq!(
+        machine.after_drive().await.len(),
+        left,
+        "{at:?} {how:?}: late restart send"
+    );
     // The owner asks again. Only a prompt that never left does so now.
     give(&actors.host, "s", "client/again", &drain()).await;
     give(&actors.host, "s", "client/repeat", &submit("a")).await;
@@ -884,6 +889,11 @@ async fn check_cut(at: At, how: End, left: usize, stage: Option<Stage>) {
     assert!(arrived, "{at:?} {how:?}: {}", actors.hub.explain().await);
     let again = super::clock::drive(machine.settled()).await;
     assert_eq!(again.len(), expected, "{at:?} {how:?}");
+    assert_eq!(
+        machine.after_drive().await.len(),
+        expected,
+        "{at:?} {how:?}: late repeat"
+    );
     actors.end(End::Release).await;
 }
 

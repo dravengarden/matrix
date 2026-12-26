@@ -389,12 +389,18 @@ pub(super) async fn a_lost_hold_sends_nothing_until_it_is_really_released<C: Con
         controller.lose_holds().await;
         tokio::time::sleep(RELEASES_OVER).await;
         assert_eq!(machine.settled().await.len(), SENT, "sent while held");
+        assert_eq!(
+            machine.after_drive().await.len(),
+            SENT,
+            "late send while held"
+        );
         if by_sign_in {
             controller.sign_in_again().await;
         } else {
             controller.release_account().await;
         }
         released(&controller, &machine, 3).await;
+        assert_eq!(machine.after_drive().await.len(), SENT + 3, "sent twice");
     };
     super::clock::drive(async {
         tokio::join!(check(login, true), check(person, false));

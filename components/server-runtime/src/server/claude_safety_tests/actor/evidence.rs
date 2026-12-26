@@ -197,6 +197,11 @@ async fn check_return(case: Return) {
     }
     let sent = super::super::clock::drive(machine.settled()).await;
     assert_eq!(sent.len(), 2, "{case:?}: {}", actors.hub.explain().await);
+    assert_eq!(
+        machine.after_drive().await.len(),
+        2,
+        "{case:?}: late repeat"
+    );
     assert_eq!((sent[1].id.as_str(), sent[1].text.as_str()), ("a", "a"));
     assert!(state(&actors.host, "s").queue.is_empty(), "{case:?}");
     actors.end(End::Release).await;
