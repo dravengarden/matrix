@@ -579,9 +579,10 @@ mod tests {
             state.runtime_router.install(near, Arc::clone(&runtime));
             runtime
         };
+        // The stop itself: the turn is cancelled before it.
         let asked = async |runtime: &RemoteRuntime| {
             for _ in 0..100 {
-                if !runtime.pending_for_test().is_empty() {
+                if runtime.stop_answer("here") == crate::remote_runtime::StopAnswer::Waiting {
                     return true;
                 }
                 tokio::time::sleep(Duration::from_millis(50)).await;
