@@ -137,7 +137,7 @@ impl Request<'_> {
         use super::super::grants::{Phase, Receipt};
         let raw = self.grant(tx)?.context("missing grant")?;
         let receipt: Receipt =
-            serde_json::from_str(&raw).map_err(|_| anyhow::anyhow!("invalid grant"))?;
+            serde_json::from_str(&raw).map_err(|error| invalid("grant", &error))?;
         ensure!(receipt.operation_id == self.id, "wrong grant operation");
         if receipt.phase != Phase::Prepared {
             return Ok(raw);
@@ -223,9 +223,19 @@ impl Request<'_> {
     }
 }
 
+// Serde's display text may contain the original value of a field.
+fn invalid(kind: &str, error: &serde_json::Error) -> anyhow::Error {
+    anyhow::anyhow!(
+        "invalid {kind} ({:?} at line {}, column {})",
+        error.classify(),
+        error.line(),
+        error.column()
+    )
+}
+
 fn document(raw: &str) -> Result<Value> {
     let value: Value =
-        serde_json::from_str(raw).map_err(|_| anyhow::anyhow!("invalid account evidence"))?;
+        serde_json::from_str(raw).map_err(|error| invalid("account evidence", &error))?;
     ensure!(value.is_object(), "invalid account evidence");
     Ok(value)
 }
@@ -483,7 +493,7 @@ fn stopped(
         .as_deref()
         .map(serde_json::from_str::<Evidence>)
         .transpose()
-        .map_err(|_| anyhow::anyhow!("invalid session stop"))?;
+        .map_err(|error| invalid("session stop", &error))?;
     for &agent in &target.agent_nos {
         if agent == 0 || agent >= i32::MAX.cast_unsigned() {
             return Ok(false);
@@ -500,7 +510,7 @@ fn stopped(
             .as_deref()
             .map(serde_json::from_str::<AgentStop>)
             .transpose()
-            .map_err(|_| anyhow::anyhow!("invalid agent stop"))?;
+            .map_err(|error| invalid("agent stop", &error))?;
         let fallback = legacy.as_ref().filter(|_| agent == 1);
         let evidence = match &stop {
             Some(v) if v.retired() => continue,
