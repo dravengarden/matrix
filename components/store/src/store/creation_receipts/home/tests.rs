@@ -1,4 +1,8 @@
 use super::*;
+use crate::store::{
+    Keep,
+    ledger_place::choice_tests::{Restored, a_choice_always_works},
+};
 use crate::{
     actor_ledger::{CoreTables, HomeWriter, RecoveryEvidence, Startup, WriteClass},
     store::{
@@ -7,6 +11,7 @@ use crate::{
     },
 };
 use ReceiptDomain::{Births, Dispatch as Pi};
+use serde_json::json;
 use std::{os::unix::process::ExitStatusExt as _, path::PathBuf};
 
 const ACCOUNT: &str = "12345678-1234-1234-1234-123456789abc";
@@ -280,10 +285,27 @@ async fn an_old_main_is_refused_even_after_an_empty_domain_returns() {
             .await
             .unwrap();
         p.there(domain).await.unwrap();
+        let second = tempfile::tempdir().unwrap();
+        std::fs::copy(
+            copy.path().join("main.sqlite"),
+            second.path().join("main.sqlite"),
+        )
+        .unwrap();
         let old = main_store(copy.path()).await;
         assert!(domain.locate(&old, &p.home, &p.ledger).await.is_err());
         p.back(domain).await.unwrap();
+        let old = main_store(second.path()).await;
         assert!(domain.locate(&old, &p.home, &p.ledger).await.is_err());
+        let shown = domain.doubt(&old).await.unwrap().unwrap();
+        assert!(domain.settle(&old, Keep::Main, "stale").await.is_err());
+        domain
+            .settle(&old, Keep::Main, shown["accept"].as_str().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            domain.locate(&old, &p.home, &p.ledger).await.unwrap(),
+            DomainPlace::Main
+        );
         assert_eq!(p.locate(domain).await.unwrap(), DomainPlace::Main);
     }
 }
@@ -418,4 +440,76 @@ async fn an_empty_ledger_of_another_move_does_not_clear_a_moving_mark() {
         assert_eq!(right.locate(domain).await.unwrap(), DomainPlace::Main);
         right.verify(domain).await;
     }
+}
+
+#[tokio::test]
+async fn choices_keep_spent_creation_keys_and_do_not_copy_responses() {
+    a_choice_always_works(&Restored::<Keys> {
+        main: |store| {
+            Box::pin(async move {
+                store
+                    .claim_creation("pending", &json!({"pending":true}))
+                    .await?;
+                Ok(())
+            })
+        },
+        later: |tx| {
+            tx.execute(
+                "UPDATE core_birth_receipts SET value=?,revision=revision+1",
+                [json!({"status":201,"body":"private answer"}).to_string()],
+            )?;
+            Ok(())
+        },
+        also_reads: &[],
+        with: || (),
+    })
+    .await;
+    let before = vec![("key".into(), json!({"pending":true}).to_string(), 1, 2)];
+    let after = vec![(
+        "key".into(),
+        json!({"status":201,"body":"private answer"}).to_string(),
+        2,
+        3,
+    )];
+    assert_eq!(Keys::join(before, Some(&after), &()).unwrap(), after);
+    assert!(
+        !Keys::copy(&after)
+            .unwrap()
+            .to_string()
+            .contains("private answer")
+    );
+}
+
+#[tokio::test]
+async fn choices_keep_dispatch_holds_from_both_sides() {
+    a_choice_always_works(&Restored::<Holds>{
+        main:|store|Box::pin(async move{
+            let ledger=Holds::place(store).opened().unwrap();
+            ledger.install_core::<Registry>()?;
+            store.set_mark("account_registry",Some("moved:first")).await?;
+            store.execute_for_test("INSERT INTO pi_dispatch_reservations VALUES('owner','one',hex(zeroblob(32)),hex(zeroblob(32)))").await
+        }),
+        later:|tx|{
+            tx.execute("INSERT INTO core_dispatch_holds VALUES('owner','two',hex(zeroblob(32)),hex(zeroblob(32)))",[])?;
+            Ok(())
+        },
+        also_reads:&[],
+        with:||(),
+    }).await;
+    let row = |op: &str| {
+        (
+            "owner".into(),
+            op.to_owned(),
+            "a".repeat(64),
+            "b".repeat(64),
+        )
+    };
+    let both = Holds::join(vec![row("one")], Some(&vec![row("two")]), &()).unwrap();
+    assert_eq!(both, vec![row("one"), row("two")]);
+    assert!(
+        !Holds::copy(&both)
+            .unwrap()
+            .to_string()
+            .contains(&"b".repeat(64))
+    );
 }

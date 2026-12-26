@@ -39,11 +39,11 @@ pub(in crate::store) use together_back::{Back, Table, with};
 /// domain. No user has such an ID.
 pub(in crate::store) const MARKS: &str = "matrix.moved";
 /// The owner is always `MARKS`: no receipt of an operation is written here.
-const PUT_MARK: &str = "INSERT INTO agent_api_operations \
+pub(in crate::store) const PUT_MARK: &str = "INSERT INTO agent_api_operations \
     (owner_user_id,parent_session_id,operation_id,request_hash,created_at_ms) \
     VALUES ($1,'',$2,$3,0) ON CONFLICT (owner_user_id,parent_session_id,operation_id) \
     DO UPDATE SET request_hash=excluded.request_hash";
-const DROP_MARK: &str = "DELETE FROM agent_api_operations \
+pub(in crate::store) const DROP_MARK: &str = "DELETE FROM agent_api_operations \
     WHERE owner_user_id=$1 AND parent_session_id='' AND operation_id=$2";
 /// The ledger tells whether the move, or the way back, has happened.
 pub(in crate::store) const MOVING: &str = "moving";
@@ -60,9 +60,10 @@ pub(in crate::store) type Condition = Box<dyn FnOnce(&Connection) -> Result<()> 
 /// row exactly while the ledger has it.
 pub(in crate::store) trait Domain: CoreTables + Sized {
     const FORMAT: u32;
-    /// A single domain with permanent keys records its generation even
-    /// before import, so an unrelated empty ledger cannot cancel the move.
-    const PREPARE: bool = false;
+    /// SQL predicate for one domain's share of a table (OLD/NEW included).
+    fn guard_rows(_change: &str) -> Option<&'static str> {
+        None
+    }
     /// It can go there and back again and again, so each move there has a generation.
     /// `core_<NAME>_moved` has it as `generation`, and the mark behind a colon. A
     /// ledger with another one than the mark is not the one of the last move.
@@ -262,7 +263,6 @@ pub(in crate::store) struct Leaving<'a> {
     place: RwLockWriteGuard<'a, Source>,
     opened: Opened,
     repeats: bool,
-    prepared: Option<String>,
     has: fn(&Connection) -> Result<bool>,
     rows: fn(&Store) -> Read<'_>,
 }
@@ -1141,25 +1141,7 @@ impl Store {
     ) -> Result<()> {
         may_move::<D>(floor, writes)?;
         match self.leave::<D>(ledger).await? {
-            Some(mut leaving) => {
-                if D::PREPARE {
-                    let generation = uuid::Uuid::new_v4().simple().to_string();
-                    let next = generation.clone();
-                    let floor = floor.to_owned();
-                    ledger
-                        .core::<D, _>(WriteClass::Control, move |tx| {
-                            ensure!(!has::<D>(tx)?, "already moved");
-                            ledger_format::mark_as(tx, &floor, D::FORMAT, writes)?;
-                            let query = format!(
-                                "INSERT OR REPLACE INTO core_{}_prepared VALUES(1,?)",
-                                D::NAME
-                            );
-                            tx.execute(&query, [next])?;
-                            Ok(())
-                        })
-                        .await?;
-                    leaving.prepared = Some(generation);
-                }
+            Some(leaving) => {
                 self.move_together(vec![leaving], home, ledger, floor, writes, None)
                     .await
             }
@@ -1191,7 +1173,6 @@ impl Store {
             place,
             opened,
             repeats: D::REPEATS,
-            prepared: None,
             has: has::<D>,
             rows: rows_of::<D>,
         }))
@@ -1215,12 +1196,7 @@ impl Store {
             "only domains with generations move together"
         );
         let names: Vec<_> = all.iter().map(|one| one.name).collect();
-        let generation = repeats.then(|| {
-            all[0]
-                .prepared
-                .take()
-                .unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string())
-        });
+        let generation = repeats.then(|| uuid::Uuid::new_v4().simple().to_string());
         let import = self.import(&all, ledger, (floor, writes), last, generation.clone());
         let failure = import.await.err();
         let looks: Vec<_> = all.iter().map(|one| one.has).collect();

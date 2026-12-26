@@ -32,13 +32,9 @@ impl CoreTables for Keys {
             updated_at_ms INTEGER NOT NULL
         ) STRICT;
         CREATE TABLE core_birth_moved(singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-            generation TEXT NOT NULL DEFAULT '', at_ms INTEGER NOT NULL) STRICT;
-        CREATE TABLE core_birth_prepared(singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-            generation TEXT NOT NULL) STRICT;
+            generation TEXT NOT NULL DEFAULT '', at_ms INTEGER NOT NULL, restored INTEGER) STRICT;
         CREATE TABLE core_birth_returned(singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-            generation TEXT NOT NULL) STRICT;
-        CREATE TRIGGER core_birth_note_return AFTER DELETE ON core_birth_moved
-        BEGIN INSERT OR REPLACE INTO core_birth_returned VALUES(1,OLD.generation); END;",
+            generation TEXT NOT NULL) STRICT;",
     ];
 }
 

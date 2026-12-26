@@ -1788,7 +1788,12 @@
   },
   "components/store/src/store/creation_receipts/home.rs": {
     "call:close_domain": 1,
-    "call:move_domain": 2
+    "call:move_domain": 2,
+    "call:note_found": 1
+  },
+  "components/store/src/store/creation_receipts/home/settle.rs": {
+    "call:set_mark": 1,
+    "sql:insert_into:settings": 1
   },
   "components/store/src/store/creation_receipts.rs": {
     "call:cancel_session_policy": 1,
