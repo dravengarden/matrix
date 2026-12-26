@@ -50,6 +50,7 @@ mod hub_actor_evidence;
 mod hub_actor_prompt;
 mod hub_actor_sessions;
 mod hub_config;
+pub mod settings;
 pub use crate::matrix_session_rules::configuration::accepts as config_option_accepts;
 use crate::matrix_session_rules::configuration::reconcile as reconcile_config_preferences;
 pub use hub_actor_evidence::{ActorEvidence, prompt_kind};
@@ -60,6 +61,7 @@ pub use hub_actor_sessions::{
     ACTOR_REFUSAL, ActorFacts, ActorReport, ActorRow, ActorRows, ActorView, ActorWay, Late,
     SessionMark, WorkOwner,
 };
+pub use hub_wakeup::WORKERS_BACK_MS;
 mod hub_dispatch_origin;
 pub use hub_dispatch_origin::RetainedOwnerPrompts;
 mod hub_in_flight;
@@ -140,6 +142,7 @@ mod worker_background;
 pub use code_scope::{CodeReadScope, SessionCodeScope};
 pub use session_trash::{TRASHED_SESSION_REFUSAL, Trashed};
 mod product_permissions;
+mod prompts_held;
 pub use product_permissions::ProductPermissionObservation;
 mod persistence_queue;
 pub use persistence_queue::NORMAL_BYTES as STORE_BATCH_MAX_BYTES;
@@ -1775,8 +1778,8 @@ struct HubInner {
     auth_parents: Mutex<HashMap<String, AuthParentEntry>>,
     purged_sidebar_continuations:
         Mutex<HashMap<String, crate::matrix_session_rules::parent::Purged>>,
-    /// Internal auth/admin state restored from the durable settings table.
-    settings: Mutex<HashMap<String, serde_json::Value>>,
+    /// Internal service and session settings restored from the durable table.
+    settings: settings::Settings,
     rollover_policy_epoch: std::sync::atomic::AtomicU64,
     admin_cardea_issuer: std::sync::OnceLock<Option<String>>,
     product_permissions: Mutex<product_permissions::Observations>,
@@ -1784,7 +1787,7 @@ struct HubInner {
     /// snapshot after the control plane restarts. Broker registry placeholders
     /// do not settle this set; a bounded server-side grace timer finalizes the
     /// remainder as genuine interruptions.
-    runtime_reconciliation: Mutex<HashSet<String>>,
+    runtime_reconciliation: runtime_reconciliation::Restored,
     lost_drafts: lost_handoffs::Drafts,
     /// Sessions marked Interrupted because their restored turn was absent
     /// from the reconnecting worker's snapshot.
@@ -1966,7 +1969,7 @@ impl Hub {
                 residency_store: Mutex::new(None),
                 residency_metrics: session_residency::Metrics::default(),
                 reserved_session_ids: Mutex::new(HashSet::new()),
-                settings: Mutex::new(HashMap::new()),
+                settings: settings::Settings::default(),
                 rollover_policy_epoch: std::sync::atomic::AtomicU64::new(0),
                 context_edits: Mutex::new(HashSet::new()),
                 memory_ceilings: Mutex::default(),
@@ -1977,7 +1980,7 @@ impl Hub {
                 purged_sidebar_continuations: Mutex::new(HashMap::new()),
                 admin_cardea_issuer: Default::default(),
                 product_permissions: Mutex::new(product_permissions::Observations::default()),
-                runtime_reconciliation: Mutex::new(HashSet::new()),
+                runtime_reconciliation: runtime_reconciliation::Restored::default(),
                 lost_drafts: Default::default(),
                 restart_interrupted: Mutex::new(HashMap::new()),
                 config_in_flight: Mutex::new(HashMap::new()),
@@ -2420,7 +2423,7 @@ impl Hub {
                 worker_background::restore_native_thread(&mut meta, runtime);
                 if was_busy {
                     if defer_missing_busy {
-                        self.inner.runtime_reconciliation.lock().insert(id.clone());
+                        (self.inner.runtime_reconciliation.waiting.lock()).insert(id.clone(), None);
                     } else {
                         interrupted.push(id.clone());
                     }
@@ -3090,6 +3093,7 @@ impl Hub {
             resource_wait: None,
             resource_wait_kind: None,
             resource_wait_action: None,
+            prompts_held_mark: None,
             next_schedule_ms: None,
             owner_user_id,
             owner_username,
@@ -3342,7 +3346,7 @@ impl Hub {
         self.inner
             .full_settings_snapshots
             .fetch_add(1, Ordering::Relaxed);
-        self.inner.settings.lock().clone()
+        self.inner.settings.snapshot()
     }
 
     /// Count explicit materializations of broad Controller read projections
@@ -3367,8 +3371,7 @@ impl Hub {
     /// Unlike [`Self::setting`] this returns a stored null as it is.
     #[must_use]
     pub fn settings_at<const N: usize>(&self, keys: [&str; N]) -> [Option<serde_json::Value>; N] {
-        let settings = self.inner.settings.lock();
-        keys.map(|key| settings.get(key).cloned())
+        self.inner.settings.read(keys)
     }
 
     /// Restore internal auth/admin state before the HTTP server starts.
@@ -4266,8 +4269,10 @@ mod compaction_usage_tests;
 #[cfg(all(test, feature = "full"))]
 mod session_meta_wire_tests;
 
-pub use runtime_reconciliation::RESTART_DETAIL;
+#[cfg(test)]
+pub(crate) use runtime_reconciliation::BEFORE_THE_ROW;
 pub(crate) use runtime_reconciliation::normal_turn_completion;
+pub use runtime_reconciliation::{REPEAT_LIMIT, RESTART_DETAIL};
 
 #[cfg(test)]
 #[test]

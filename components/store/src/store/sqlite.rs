@@ -1,7 +1,6 @@
 //! `SQLite` implementation of the stable [`super::Store`] API.
 
 pub(super) mod durability;
-mod machine_identity;
 mod session_metadata;
 mod startup;
 #[cfg(any(test, feature = "test-support"))]
@@ -508,6 +507,22 @@ fn decode_event_row(row: EventRow, session_id: &str, operation: &str) -> Option<
     }
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    /// For a test that writes every answer down: on a busy host a wait can take longer
+    /// than [`patience`], and that error would be an answer too.
+    pub(super) static PATIENCE: Duration;
+}
+
+/// How long a statement waits for a connection.
+fn patience() -> Duration {
+    #[cfg(test)]
+    if let Ok(patience) = PATIENCE.try_with(|patience| *patience) {
+        return patience;
+    }
+    Duration::from_secs(15)
+}
+
 impl SqliteStorage {
     pub(super) async fn execution_binding_matches(
         &self,
@@ -593,7 +608,7 @@ impl SqliteStorage {
                 })
             })
             .max_connections(max_connections)
-            .acquire_timeout(Duration::from_secs(15))
+            .acquire_timeout(patience())
             .connect_with(options)
             .await
             .with_context(|| format!("connecting to SQLite {url}"))?;
@@ -686,105 +701,6 @@ impl SqliteStorage {
             .run_chain(migrator.run(&self.pool))
             .await
             .context("running SQLite migrations")
-    }
-
-    pub(super) async fn create_machine_enrollment(
-        &self,
-        machine_id: &str,
-        display_name: &str,
-        ttl_seconds: i64,
-    ) -> Result<String> {
-        anyhow::ensure!(
-            valid_machine_id(machine_id),
-            "machine id must use 1-64 lowercase ASCII letters, digits, or hyphens"
-        );
-        anyhow::ensure!(machine_id != "local", "the local Machine id is reserved");
-        anyhow::ensure!(
-            !display_name.trim().is_empty(),
-            "display name cannot be empty"
-        );
-        anyhow::ensure!(
-            (60..=3600).contains(&ttl_seconds),
-            "enrollment TTL must be 60-3600s"
-        );
-        let active_key_exists: bool = sql::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM machines \
-             WHERE id = ?1 AND public_key IS NOT NULL AND revoked_at_ms IS NULL)",
-        )
-        .bind(machine_id)
-        .fetch_one(&self.pool)
-        .await
-        .context("checking existing Machine identity")?;
-        anyhow::ensure!(
-            !active_key_exists,
-            "Machine already has an active identity; revoke it before re-enrollment"
-        );
-        let mut random = [0_u8; 32];
-        std::fs::File::open("/dev/urandom")
-            .context("opening OS randomness")?
-            .read_exact(&mut random)
-            .context("reading OS randomness")?;
-        let token = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(random);
-        let token_hash = hex_sha256(token.as_bytes());
-        let expires_at_ms = now_ms()
-            .checked_add(ttl_seconds.saturating_mul(1_000))
-            .context("Machine enrollment expiry overflow")?;
-        sql::query(
-            "INSERT INTO machine_enrollment_tokens \
-             (token_hash, machine_id, display_name, expires_at_ms) \
-             VALUES (?1, ?2, ?3, ?4) \
-             ON CONFLICT (machine_id) DO UPDATE SET token_hash = excluded.token_hash, \
-             display_name = excluded.display_name, expires_at_ms = excluded.expires_at_ms, \
-             used_at_ms = NULL, created_at_ms = ?5",
-        )
-        .bind(token_hash)
-        .bind(machine_id)
-        .bind(display_name.trim())
-        .bind(expires_at_ms)
-        .bind(now_ms())
-        .execute(&self.pool)
-        .await
-        .context("creating Machine enrollment")?;
-        Ok(token)
-    }
-
-    pub(super) async fn cancel_machine_enrollment(&self, token: &str) -> Result<()> {
-        anyhow::ensure!(!token.trim().is_empty(), "enrollment token is required");
-        sql::query(
-            "DELETE FROM machine_enrollment_tokens \
-             WHERE token_hash = ?1 AND used_at_ms IS NULL",
-        )
-        .bind(hex_sha256(token.trim().as_bytes()))
-        .execute(&self.pool)
-        .await
-        .context("cancelling Machine enrollment")?;
-        Ok(())
-    }
-
-    pub(super) async fn bind_machine_encryption_public_key(
-        &self,
-        machine_id: &str,
-        signing_public_key: &str,
-        encryption_public_key: &str,
-    ) -> Result<()> {
-        validate_encryption_public_key(encryption_public_key)?;
-        let result = sql::query(
-            "UPDATE machines SET encryption_public_key = ?2, updated_at_ms = ?3 \
-             WHERE id = ?1 AND revoked_at_ms IS NULL AND public_key = ?4 \
-             AND (encryption_public_key IS NULL OR encryption_public_key = ?2)",
-        )
-        .bind(machine_id)
-        .bind(encryption_public_key)
-        .bind(now_ms())
-        .bind(signing_public_key)
-        .execute(&self.pool)
-        .await
-        .context("binding Machine encryption public key")?;
-        anyhow::ensure!(
-            result.rows_affected() == 1,
-            "Machine encryption public key changed; revoke and re-enroll the Machine"
-        );
-        Ok(())
     }
 }
 

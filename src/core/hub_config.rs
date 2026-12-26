@@ -1,12 +1,13 @@
 //! Agent configuration options per session: the advertised options, persisted preferences, in-flight overlays and their broadcast.
 
+mod options;
 use super::rule_inputs::rule_now;
 use super::*;
 use crate::matrix_session_rules::configuration::{
-    self, Command, Configuration, DormantChoices, Pending, Release, Selection, current_value,
-    set_current_value,
+    self, Command, Configuration, DormantChoices, Pending, Release, Selection, set_current_value,
 };
 use crate::matrix_session_rules::{Now, Rules};
+use options::{Options, View};
 
 /// Display/outbound policy filter applied to projected session `configOptions`
 /// without mutating the underlying agent snapshot stored in Hub/Store.
@@ -33,21 +34,36 @@ fn reported_by_current(session: &Session) -> bool {
     session.config_previews.reported_by.as_ref() == Some(&release(&session.meta))
 }
 
-fn display_config_options(session: &Session) -> Option<serde_json::Value> {
-    let dormant = session.meta.status == Status::Exited && !session.in_flight;
-    session.config_previews.displayed(
-        session.config_options.as_ref(),
-        &session.config_preferences,
-        dormant.then(|| release(&session.meta)).as_ref(),
-    )
+/// One source for reads of a session's own option list. A ledger-backed
+/// projection must supply the same fields together with the session identity
+/// under this guard. Do not perform storage I/O while holding it.
+fn options_of(session: &Session) -> Options<'_> {
+    Options {
+        reported: session.config_options.as_ref(),
+        selected: &session.config_preferences,
+        previews: &session.config_previews,
+    }
 }
 
-/// What the Controller treats as the session's options: the agent's last
-/// snapshot, else the signed preview. Never includes dormant display choices.
-fn stored_config_options(session: &Session) -> Option<serde_json::Value> {
-    session
-        .config_previews
-        .stored(session.config_options.as_ref(), &session.config_preferences)
+fn display_config_options(
+    session: &Session,
+    options: Options<'_>,
+    view: View,
+) -> Option<serde_json::Value> {
+    options.list(view, || {
+        (session.meta.status == Status::Exited && !session.in_flight)
+            .then(|| release(&session.meta))
+    })
+}
+
+fn projection(session: &Session, view: View) -> Option<serde_json::Value> {
+    let options = options_of(session);
+    projected_config_options(
+        &session.meta.provider,
+        session.meta.provider_behavior.as_ref(),
+        options.selected,
+        display_config_options(session, options, view),
+    )
 }
 
 /// The unanswered selections in the rules' terms. The Hub times them on its
@@ -113,12 +129,7 @@ impl Hub {
                 .values()
                 .filter(|session| session.meta.provider == provider)
                 .filter_map(|session| {
-                    let options = projected_config_options(
-                        &session.meta.provider,
-                        session.meta.provider_behavior.as_ref(),
-                        &session.config_preferences,
-                        display_config_options(session),
-                    )?;
+                    let options = projection(session, View::Display)?;
                     Some((session.meta.id.clone(), session.meta.clone(), options))
                 })
                 .collect()
@@ -153,23 +164,19 @@ impl Hub {
     /// without waiting for the next `config_option_update`).
     #[must_use]
     pub fn config_options(&self, session_id: &str) -> Option<serde_json::Value> {
+        self.option_list(session_id, View::Display)
+    }
+
+    fn option_list(&self, session_id: &str, view: View) -> Option<serde_json::Value> {
         let filter = self.inner.config_option_filter.lock().clone();
-        let projected = {
+        let (meta, mut options) = {
             let sessions = self.inner.sessions.lock();
-            sessions.get(session_id).and_then(|session| {
-                let options = projected_config_options(
-                    &session.meta.provider,
-                    session.meta.provider_behavior.as_ref(),
-                    &session.config_preferences,
-                    display_config_options(session),
-                )?;
-                Some((session.meta.clone(), options))
-            })
+            let session = sessions.get(session_id)?;
+            let options = projection(session, view)?;
+            (session.meta.clone(), options)
         };
-        projected.map(|(meta, mut options)| {
-            Self::apply_config_option_filter(filter.as_ref(), &meta, &mut options);
-            options
-        })
+        Self::apply_config_option_filter(filter.as_ref(), &meta, &mut options);
+        Some(options)
     }
 
     /// Supply a preview without allocating a worker or claiming an ACP reply.
@@ -224,14 +231,14 @@ impl Hub {
         {
             return false;
         }
-        let before = display_config_options(session);
+        let before = display_config_options(session, options_of(session), View::Display);
         // Every completed lookup replaces the previous one, an empty one too.
         session.config_previews.dormant = (!choices.is_empty() && !reported_by_current(session))
             .then(|| DormantChoices {
                 release: release(&session.meta),
                 choices,
             });
-        let after = display_config_options(session);
+        let after = display_config_options(session, options_of(session), View::Display);
         if before == after {
             return false;
         }
@@ -295,7 +302,7 @@ impl Hub {
                     && p.owner_user_id == meta.owner_user_id
                     && reported_by_current(peer)
             })
-            .filter_map(|peer| peer.config_options.clone())
+            .filter_map(|peer| options_of(peer).reported.cloned())
             .collect::<Vec<_>>();
         (!peers.is_empty()).then_some(peers)
     }
@@ -304,23 +311,7 @@ impl Hub {
     /// choices: for views not scoped to the session's owner.
     #[must_use]
     pub fn reported_config_options(&self, session_id: &str) -> Option<serde_json::Value> {
-        let filter = self.inner.config_option_filter.lock().clone();
-        let projected = {
-            let sessions = self.inner.sessions.lock();
-            sessions.get(session_id).and_then(|session| {
-                let options = projected_config_options(
-                    &session.meta.provider,
-                    session.meta.provider_behavior.as_ref(),
-                    &session.config_preferences,
-                    stored_config_options(session),
-                )?;
-                Some((session.meta.clone(), options))
-            })
-        };
-        projected.map(|(meta, mut options)| {
-            Self::apply_config_option_filter(filter.as_ref(), &meta, &mut options);
-            options
-        })
+        self.option_list(session_id, View::Report)
     }
 
     /// Return only the last agent-backed options snapshot. Unlike
@@ -331,7 +322,7 @@ impl Hub {
             .sessions
             .lock()
             .get(session_id)
-            .and_then(|session| session.config_options.clone())
+            .and_then(|session| options_of(session).reported.cloned())
     }
 
     /// Return the durable values selected for a session. The returned object is
@@ -355,15 +346,7 @@ impl Hub {
     ) -> Option<serde_json::Value> {
         let sessions = self.inner.sessions.lock();
         let session = sessions.get(session_id)?;
-        if let Some(selected) = session.config_preferences.get(config_id) {
-            return Some(selected.clone());
-        }
-        session
-            .config_options
-            .as_ref()
-            .and_then(|options| configuration::find(options, config_id))
-            .and_then(current_value)
-            .cloned()
+        options_of(session).current(config_id)
     }
 
     /// Record one user-selected config value and immediately fan out the
@@ -466,8 +449,9 @@ impl Hub {
                 })
             };
             // Persist what the agent reported, never dormant display choices.
-            let stored = project(stored_config_options(session));
-            let options = project(display_config_options(session));
+            let source = options_of(session);
+            let stored = project(display_config_options(session, source, View::Report));
+            let options = project(display_config_options(session, source, View::Display));
             if let Some(stored) = stored
                 && session.config_options.is_some()
             {

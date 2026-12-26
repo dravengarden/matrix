@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { buildSwarmPack, packPath } from "../../../tools/build-swarm-pack.ts";
+import { rebuild } from "../../../tools/pack-gate/pinned.ts";
 import type { EffectIntent } from "../types.ts";
 import { proposeSwarm, type Participant, type SwarmInput, type SwarmState } from "./swarm.ts";
 
@@ -15,7 +14,7 @@ class Swarm {
   run(input: SwarmInput): SwarmState {
     const { version, state } = this;
     const next = proposeSwarm({ actorId: "swarm:s", version, state }, `op${version}`, input, 1);
-    if (!next.state) throw new Error("no state");
+    if (next.state === undefined) throw new Error("no state");
     this.version += 1;
     this.effects = next.effects;
     this.state = next.state;
@@ -35,7 +34,8 @@ class Swarm {
   }
 
   report(outcome: string, result: { worker_id: string; session_id: string } | null): SwarmState {
-    const effectId = this.state?.members.find((member) => member.pending)?.pending?.effect_id;
+    const effectId = this.state?.members.find((member) => member.pending !== null)?.pending
+      ?.effect_id;
     const payload = { effectId: effectId ?? "none", kind: "any", outcome, result };
     return this.run({ type: "matrix.effect", payload });
   }
@@ -123,5 +123,6 @@ test("a refusal is remembered, and a member stopped early loses its worker", () 
 });
 
 test("the checked-in Pack matches its source", async () => {
-  expect(readFileSync(packPath, "utf8")).toBe(await buildSwarmPack());
+  const { artifact, pinned } = await rebuild(import.meta.dir);
+  expect(artifact).toBe(pinned);
 });

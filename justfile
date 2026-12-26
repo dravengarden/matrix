@@ -985,7 +985,7 @@ composition-check:
     bun x --no-install tsc -p apps/matrix-edge-worker/tsconfig.json
     bun test --timeout 60000 ./tools/generate-composition-contract_test.ts
     bun tools/generate-composition-contract.ts
-    bun test ./contracts/composition.test.ts ./contracts/composition-check.test.ts ./contracts/widget-v1.test.ts ./contracts/actor-sdk-v1/actor-sdk-v1.test.ts ./contracts/actor-sdk-v1/provider-packs/provider-packs.test.ts ./contracts/actor-sdk-v1/session-supervisor-pack/session-supervisor.test.ts ./contracts/actor-sdk-v1/session-supervisor-pack/strategy.test.ts ./contracts/actor-sdk-v1/session-supervisor-pack/top-arbiter.test.ts ./tools/replay-supervisor-strategy_test.ts ./contracts/actor-sdk-v1/automation/automation.test.ts ./contracts/actor-sdk-v1/swarm/swarm.test.ts ./apps/matrix-edge-worker/src/routing.test.ts
+    bun test ./contracts/composition.test.ts ./contracts/composition-check.test.ts ./contracts/widget-v1.test.ts ./contracts/actor-sdk-v1/actor-sdk-v1.test.ts ./contracts/actor-sdk-v1/provider-packs/provider-packs.test.ts ./contracts/actor-sdk-v1/session-supervisor-pack/session-supervisor.test.ts ./contracts/actor-sdk-v1/session-supervisor-pack/strategy.test.ts ./contracts/actor-sdk-v1/session-supervisor-pack/top-arbiter.test.ts ./contracts/actor-sdk-v1/session-supervisor-pack/arbiter-batches.test.ts ./tools/replay-supervisor-strategy_test.ts ./contracts/actor-sdk-v1/automation/automation.test.ts ./contracts/actor-sdk-v1/swarm/swarm.test.ts ./apps/matrix-edge-worker/src/routing.test.ts
     if [ "${MATRIX_CHECK_DEDUPE:-0}" != "1" ]; then {{rust_test_env}} cargo test {{rust_test_args}} composition::; fi
     cowboy="$(just test-graph-bin matrix)" && bun tools/composition-link-conformance.ts "$cowboy"
 
@@ -1204,12 +1204,17 @@ failure-signals-approval-check:
     echo "failure-signals approval base: $base"
     just failure-signals-diff "$base"
 
+# Build the scripts that the Controller release bundles, from the same files. A
+# list in flake.nix that misses an imported file fails here in seconds.
+release-bundles-check:
+    nix build --no-link .#matrix-review-signal-checker .#matrix-frontend-performance-report
+
 # Release packages compile hand-listed source closures which a full-checkout
 # cargo run never sees. Type-check inside the exact filtered trees with the
 # package features, including the Plugin SDK's test targets (and their embedded
 # fixtures), so a missing source fails here rather than in a release build.
 # One shared target directory keeps reruns incremental.
-release-sources-check:
+release-sources-check: release-bundles-check
     #!/usr/bin/env bash
     set -euo pipefail
     target="$PWD/target/release-sources"
@@ -1543,6 +1548,7 @@ check-gate: toolchain-check
     # Antigravity's native facade relay and PreToolUse hook live in their own workspace too.
     background antigravity-remote-relay "$cargo_js"
     background session-rules-check "$cargo_js"
+    just release-bundles-check
     if ((!serial)); then
       just namespace-check
       just public-names-check
@@ -1948,3 +1954,7 @@ query-benchmark-check:
     bun x --no-install biome format tools/query-benchmark.ts tools/query-benchmark_test.ts
     bun x --no-install tsc --ignoreConfig --noEmit --target esnext --module preserve --types bun --allowJs --allowImportingTsExtensions --strict --skipLibCheck tools/query-benchmark_test.ts
     bun test --timeout 60000 tools/query-benchmark_test.ts
+
+# Offline, unsigned Pack checks. Omit the directory to check every Pack.
+check-actors directory="" stored="":
+    bash actors/check.sh {{quote(directory)}} {{quote(stored)}}

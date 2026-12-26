@@ -290,6 +290,9 @@
   "components/server-routes/src/lib.rs": {
     "ordering:sessions": 2
   },
+  "components/server-runtime/src/actor_runtime/guard.rs": {
+    "call:note_runtime_incident": 1
+  },
   "components/server-runtime/src/server.rs": {
     "call:begin_turn_cache_reconcile": 1,
     "call:purge_deleted": 1,
@@ -1272,6 +1275,7 @@
     "call:take_held_notes": 1
   },
   "components/server-runtime/src/server/startup_restore/residency.rs": {
+    "call:note_runtime_incident": 1,
     "setting:SESSION_CANCELLED_PROMPTS_PREFIX": 1,
     "setting:SESSION_CONTEXT_PREFIX": 1,
     "setting:SESSION_DELIVERY_HOLD_PREFIX": 1,
@@ -1517,6 +1521,13 @@
   "components/store/src/provider_service/supply.rs": {
     "call:reserve_pi_dispatch": 1
   },
+  "components/store/src/session_binding.rs": {
+    "setting:SESSION_CLEARED_NATIVE_PREFIX": 1,
+    "setting:SESSION_MCP_BINDINGS_PREFIX": 1,
+    "setting:SESSION_PROVIDER_AUTH_RECOVERY_PREFIX": 1,
+    "setting:SESSION_PROVIDER_RELOAD_ROLLBACK_PREFIX": 1,
+    "setting:SESSION_PROVIDER_UPDATE_WHEN_IDLE_PREFIX": 1
+  },
   "components/store/src/session_folders.rs": {
     "ordering:folders": 1
   },
@@ -1616,6 +1627,9 @@
     "sql:insert_into:provider_account_restores": 1,
     "sql:insert_into:provider_account_unobserved_files": 1,
     "sql:update:provider_account_fences": 1
+  },
+  "components/store/src/store/account_controls/ledger.rs": {
+    "call:move_domain": 1
   },
   "components/store/src/store/account_reset_schedules.rs": {
     "sql:delete_from:provider_account_reset_schedules": 2,
@@ -1722,6 +1736,11 @@
     "call:apply_push": 2,
     "call:push_documents": 1,
     "call:record_audit": 1
+  },
+  "components/store/src/store/auth/switch.rs": {
+    "call:move_asked_sign_ins": 1,
+    "call:note_sign_ins": 4,
+    "call:set_mark": 1
   },
   "components/store/src/store/background_commands/queries.rs": {
     "call:enqueue_notice_tx": 1,
@@ -1882,9 +1901,10 @@
     "call:close_domain": 1,
     "call:move_together": 1,
     "call:note_end": 1,
+    "call:note_found": 2,
     "call:set_mark": 4,
     "call:set_marks": 2,
-    "call:set_moved_mark": 6,
+    "call:set_moved_mark": 8,
     "call:write_main": 1
   },
   "components/store/src/store/ledger_place/fits.rs": {
@@ -2277,6 +2297,13 @@
     "sql:insert_into:settings": 2,
     "sql:update:sessions": 4,
     "sql:update:settings": 2
+  },
+  "components/store/src/store/provider_reload/binding.rs": {
+    "setting:SESSION_CLEARED_NATIVE_PREFIX": 1,
+    "setting:SESSION_MCP_BINDINGS_PREFIX": 1,
+    "setting:SESSION_PROVIDER_AUTH_RECOVERY_PREFIX": 1,
+    "setting:SESSION_PROVIDER_RELOAD_ROLLBACK_PREFIX": 1,
+    "setting:SESSION_PROVIDER_UPDATE_WHEN_IDLE_PREFIX": 1
   },
   "components/store/src/store/push_subscriptions.rs": {
     "call:apply_push": 1,
@@ -3158,12 +3185,14 @@
   },
   "src/core/hub_wakeup.rs": {
     "call:arm_wakeup_if_current": 1,
-    "call:arm_wakeup_timer": 4,
-    "call:clear_persisted_wakeup_if_current": 1,
+    "call:arm_wakeup_timer": 6,
+    "call:clear_persisted_wakeup_if_current": 2,
     "call:release_failed_pending_wakeup": 1,
+    "call:retire_wakeup": 1,
+    "call:schedule_asked_wakeup": 1,
     "call:schedule_wakeup_at": 1,
     "call:submit_automatic_firing": 1,
-    "ordering:sessions": 13,
+    "ordering:sessions": 14,
     "store_write:DeleteWakeup": 2,
     "store_write:UpsertWakeup": 1
   },
@@ -3261,6 +3290,9 @@
   "src/core/product_permissions.rs": {
     "ordering:settings": 1
   },
+  "src/core/prompts_held.rs": {
+    "ordering:sessions": 1
+  },
   "src/core/review_defaults.rs": {
     "call:create_folder_with_minter": 1,
     "call:observe_language_server_trust": 1,
@@ -3276,12 +3308,14 @@
     "setting:SESSION_CLEARED_NATIVE_PREFIX": 1
   },
   "src/core/runtime_reconciliation.rs": {
-    "call:record_restart_interruption_at": 1,
+    "call:record_restart_interruption_at": 2,
     "call:set_setting": 2,
     "call:set_status_if_revision": 1,
     "call:settle_restart": 4,
-    "ordering:sessions": 5,
-    "setting:SESSION_STOP_ASKED_PREFIX": 1
+    "call:settle_restart_interruption": 1,
+    "ordering:sessions": 7,
+    "setting:SESSION_STOP_ASKED_PREFIX": 1,
+    "store_write:UpdateStatus": 1
   },
   "src/core/session_agent_advance.rs": {
     "ordering:sessions": 1
@@ -3483,7 +3517,6 @@
     "call:push_tagged": 1,
     "call:push_tagged_from_worker": 1,
     "call:record_session_error": 1,
-    "call:schedule_wakeup": 1,
     "call:set_agent_session_id": 2,
     "call:set_config_options": 1,
     "call:set_recoverable_live_worker": 1,
@@ -3593,6 +3626,9 @@
   "src/remote_runtime/subagent_delivery.rs": {
     "call:record_subagent_cancel_outcome": 2,
     "call:record_subagent_turn_delivery": 1
+  },
+  "src/remote_runtime/wakeups.rs": {
+    "call:schedule_asked_wakeup": 1
   },
   "src/remote_runtime/worker_authority.rs": {
     "call:set_status": 1

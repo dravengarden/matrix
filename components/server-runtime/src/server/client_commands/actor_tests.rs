@@ -1119,6 +1119,8 @@ mod clears;
 mod contexts;
 #[path = "fork_tests.rs"]
 pub(in crate::server) mod forks;
+#[path = "held_prompt_tests.rs"]
+mod held_prompts;
 #[path = "intake_tests.rs"]
 mod intake;
 #[path = "maintenance_tests.rs"]
