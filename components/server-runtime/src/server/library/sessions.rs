@@ -132,7 +132,7 @@ impl Sessions<'_> {
     pub async fn settle(&self, home: &Arc<HomeAdmissionHttpService>) -> Result<()> {
         let ledger = home.ledger().await.context("the Home has no ledger")?;
         let library = commands(home);
-        let left = ledger.read(documents::transfers)?;
+        let left = documents::pending_transfers(&ledger)?;
         self.follow(left, |end| library.command(end)).await?;
         let mut open = transfers::open_ids(self.store).await?;
         if let Some(actors) = self.actors.actors() {

@@ -789,3 +789,11 @@ pub(super) fn purge(
     )?;
     Ok(revision)
 }
+
+/// Read pending transfers without handing a ledger connection to the caller.
+///
+/// # Errors
+/// When the ledger cannot be read.
+pub fn pending_transfers(ledger: &crate::actor_ledger::Ledger) -> Result<Vec<Transfer>> {
+    crate::ledger::readers::read(ledger, transfers)
+}
