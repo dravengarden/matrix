@@ -35,6 +35,8 @@ use hold::Look;
 
 pub(in crate::store) mod agents;
 pub mod births;
+// Its callers await it already. Remove this with the first real answer.
+#[allow(clippy::unused_async)]
 pub mod delivery_hold;
 mod hold;
 mod settle;
