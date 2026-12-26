@@ -4750,7 +4750,13 @@ back. Its row in `sessions` still has the owner and the Machine.
   If one of them is away, or the Hub does not have the session, it stays open and the report
   names it. The same is true for a registered session of which nothing says where its
   environment is. The worker has ended when its Machine took the stop: a refused stop or a
-  session that the broker only knows proves no end.
+  session that the broker only knows proves no end. If the Machine connects again before it
+  has answered, it gets the stop again, and only the answer on the new connection counts.
+- A Machine that took the stop starts nothing more for the session, but the process can still
+  be ending, for about half a minute at most. So this ends only the wait for the subagent.
+  Its session stays in the plan, also when it is deleted, and the profile, the native sign-out
+  and the end of the revocation wait for the Machine's proof that its processes are gone.
+  Outside of a revocation nobody has that proof.
 - `matrix operator end-subagent --subagent ID --it-has-ended` is for a person who
   knows that it has ended. Nothing does this by itself. It ends only the wait for the
   subagent, not for the stop of its session. One that failed stays failed, and its parent
@@ -4781,6 +4787,9 @@ back. Its row in `sessions` still has the owner and the Machine.
 - Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::the_agents_of_all_sessions_are_unknown_while_every_session_is_held`
 - Verified-by: `test:src/remote_runtime/worker_end.rs::a_worker_has_ended_only_when_the_machine_took_the_stop`
 - Verified-by: `test:components/store/src/store/subagents/tests.rs::one_that_failed_stays_failed_when_a_person_ends_it`
+- Verified-by: `test:components/store/src/store/subagents/tests.rs::a_failure_that_is_confirmed_meanwhile_is_not_made_a_kill`
+- Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::a_child_that_took_its_stop_still_needs_the_proof_of_its_exit`
+- Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::names_that_cannot_be_read_do_not_hide_the_revocations_after_them`
 - Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::a_mark_counts_also_when_the_ledger_has_no_parts`
 - Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::no_agent_changes_to_an_account_whose_revocation_is_damaged`
 - Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::a_plan_that_cannot_be_read_does_not_hold_up_the_others`

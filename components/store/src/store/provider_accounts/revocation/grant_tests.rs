@@ -442,10 +442,7 @@ async fn discovery_contract(store: &Store) {
     let mut found = std::collections::BTreeSet::new();
     let mut pages = 0;
     loop {
-        let page = store
-            .provider_account_revocations(cursor.as_ref())
-            .await
-            .unwrap();
+        let page = store.provider_account_revocations(cursor).await.unwrap();
         pages += 1;
         assert!(pages < 10, "recovery cursor did not advance");
         assert!(page.operations.len() <= 32);

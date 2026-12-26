@@ -36,8 +36,8 @@ pub struct Cursor {
 
 pub struct Page {
     pub operations: Vec<Cursor>,
-    /// Advance across examined rows, including historical/inactive operations.
-    pub next: Option<Cursor>,
+    /// The last examined row, also when it is historical, inactive or cannot be read.
+    pub next: Option<i64>,
 }
 
 /// A newer release can have written a plan or a registry that this one cannot read. Only its
@@ -118,21 +118,18 @@ impl Store {
 
     /// Scan at most 32 journal rows per page. Replay locators carry no vault,
     /// process-exit or remote-dispatch authority. Each stage rechecks admission.
-    pub async fn provider_account_revocations(&self, after: Option<&Cursor>) -> Result<Page> {
-        let owner = after.map_or("", |cursor| cursor.owner.as_str());
-        let operation = after.map_or("", |cursor| cursor.operation.as_str());
-        let rows = sql::query_as::<_, (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>)>("SELECT CAST(o.owner_user_id AS BLOB),CAST(o.operation_id AS BLOB),CAST(o.result AS BLOB),CAST(r.value AS BLOB) FROM provider_account_operations o \
+    pub async fn provider_account_revocations(&self, after: Option<i64>) -> Result<Page> {
+        let rows = sql::query_as::<_, (i64, Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>)>("SELECT o.rowid,CAST(o.owner_user_id AS BLOB),CAST(o.operation_id AS BLOB),CAST(o.result AS BLOB),CAST(r.value AS BLOB) FROM provider_account_operations o \
             JOIN provider_account_registries r ON r.owner_user_id=o.owner_user_id WHERE \
             COALESCE(CASE WHEN json_valid(o.result) THEN json_type(o.result, '$.revocation') ELSE 'unreadable' END, 'null') <> 'null' \
-            AND (o.owner_user_id > $1 OR (o.owner_user_id=$1 AND o.operation_id > $2)) \
-            ORDER BY o.owner_user_id,o.operation_id LIMIT 33")
-            .bind(owner).bind(operation).fetch_all(&self.sqlite().pool).await?;
+            AND ($1 IS NULL OR o.rowid > $1) ORDER BY o.rowid LIMIT 33")
+            .bind(after).fetch_all(&self.sqlite().pool).await?;
         let more = rows.len() > 32;
         let mut operations = Vec::new();
         let mut last = None;
         let mut unnamed = 0;
-        for (owner, operation, receipt, registry) in rows.into_iter().take(32) {
-            // The next page can begin with this row again, but after the last named one.
+        for (row, owner, operation, receipt, registry) in rows.into_iter().take(32) {
+            last = Some(row);
             let (Ok(owner), Ok(operation)) =
                 (String::from_utf8(owner), String::from_utf8(operation))
             else {
@@ -141,9 +138,7 @@ impl Store {
             };
             let receipt = readable::<Receipt>(&owner, Some(&operation), &receipt);
             let registry = readable::<Registry>(&owner, Some(&operation), &registry);
-            let cursor = Cursor { owner, operation };
             let (Some(receipt), Some(registry)) = (receipt, registry) else {
-                last = Some(cursor);
                 continue;
             };
             if receipt.revocation.is_some()
@@ -152,17 +147,11 @@ impl Store {
                     account.id == receipt.account_id && account.revoking && !account.enabled
                 })
             {
-                operations.push(cursor.clone());
+                operations.push(Cursor { owner, operation });
             }
-            last = Some(cursor);
         }
         if unnamed > 0 {
-            let stopped = more && last.is_none();
-            tracing::error!(
-                unnamed,
-                stopped,
-                "account revocations without a readable name; when stopped, none after them is recovered"
-            );
+            tracing::error!(unnamed, "account revocations without a readable name");
         }
         Ok(Page {
             operations,

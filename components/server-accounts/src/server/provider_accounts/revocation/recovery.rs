@@ -13,7 +13,7 @@ pub async fn run(state: Arc<super::super::super::AppState>) {
             .get(&crate::config::schema::ACCOUNT_REVOCATION_RETRY_INTERVAL);
         tokio::time::sleep(delay).await;
         let Some(store) = &state.store else { continue };
-        match store.provider_account_revocations(cursor.as_ref()).await {
+        match store.provider_account_revocations(cursor).await {
             Ok(page) => {
                 let (next, failures) = process_page(page, |target| {
                     let state = &state;
@@ -39,7 +39,7 @@ pub async fn run(state: Arc<super::super::super::AppState>) {
     }
 }
 
-async fn process_page<E, F, Fut>(page: Page, retry: F) -> (Option<Cursor>, usize)
+async fn process_page<E, F, Fut>(page: Page, retry: F) -> (Option<i64>, usize)
 where
     F: Fn(Cursor) -> Fut,
     Fut: Future<Output = std::result::Result<(), E>>,
@@ -64,12 +64,12 @@ mod tests {
                 operation: index.to_string(),
             })
             .collect();
-        let next = operations.last().cloned();
+        let next = Some(9);
         let visited = Mutex::new(Vec::new());
         let (actual, failures) = process_page(
             Page {
                 operations: operations.clone(),
-                next: next.clone(),
+                next,
             },
             |target| {
                 let visited = &visited;
