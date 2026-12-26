@@ -1,0 +1,394 @@
+use super::*;
+use crate::{
+    actor_ledger::{HomeWriter, RecoveryEvidence, Startup, WriteClass},
+    store::{
+        fixtures::session,
+        preferences::faults::{KILL_AT, meanwhile_at},
+        task_notifications::ledger::{self as deliveries, Command, NotificationTables, Outcome},
+    },
+    task_notifications::Occurrence,
+};
+use serde_json::json;
+use std::{os::unix::process::ExitStatusExt as _, path::PathBuf};
+
+const WRITERS: &[u32] = &[ledger_format::OUTBOX];
+const DIR: &str = "MATRIX_TEST_OUTBOX_DIR";
+
+struct Host {
+    dir: PathBuf,
+    store: Store,
+    db: Connection,
+    ledger: Ledger,
+}
+
+impl Host {
+    async fn open(dir: &Path) -> Result<Self> {
+        let home = dir.join("home");
+        std::fs::create_dir_all(&home)?;
+        let file = dir.join("main.sqlite");
+        let url = format!("sqlite://{}?mode=rwc", file.display());
+        let store = Store::connect(&url, dir.join("artifacts")).await?;
+        store.migrate().await?;
+        let writer = HomeWriter::open(
+            &home,
+            10,
+            1024,
+            Startup::Live,
+            RecoveryEvidence {
+                deleted: &[],
+                revoked: &[],
+            },
+        )?;
+        let ledger = Ledger::start(writer);
+        let db = Connection::open(file)?;
+        Ok(Self {
+            dir: dir.to_owned(),
+            store,
+            db,
+            ledger,
+        })
+    }
+
+    async fn new(dir: &Path) -> Result<Self> {
+        let h = Self::open(dir).await?;
+        let floor = dir.join("floor");
+        std::fs::write(
+            &floor,
+            json!({"schema":1,"readerSchema":Outbox::FORMAT}).to_string(),
+        )?;
+        h.store
+            .move_notifications_for_test(&h.ledger, &floor)
+            .await?;
+        h.db.execute("INSERT INTO users(id,username,password_algo,password_hash) VALUES ('owner','fixture','fixture','fixture')",[])?;
+        for id in ["parent", "child", "second"] {
+            let mut meta = session(id);
+            meta.owner_user_id = Some("owner".into());
+            h.store.insert_session(&meta).await?;
+        }
+        h.store.record_occurrence(&occurrence(1), 10).await?;
+        h.store
+            .write_route_receipt("child", "parent", "delegation", &json!({"choice":1}))
+            .await?;
+        Ok(h)
+    }
+
+    async fn locate(&self) -> Result<DomainPlace> {
+        self.store
+            .locate_outbox(&self.dir.join("home"), &self.ledger)
+            .await
+    }
+
+    async fn move_to(&self, to: DomainPlace) -> Result<()> {
+        let home = self.dir.join("home");
+        if to == DomainPlace::Home {
+            self.store
+                .move_outbox_as(&home, &self.ledger, &self.dir.join("floor"), WRITERS)
+                .await
+        } else {
+            self.store
+                .return_outbox_as(&home, &self.ledger, WRITERS)
+                .await
+        }
+    }
+
+    async fn check(&self, place: DomainPlace) -> Result<()> {
+        assert_eq!(self.locate().await?, place);
+        assert_eq!(
+            self.store.route_receipt("child", "parent").await?,
+            Some(json!({"choice":1}))
+        );
+        assert_eq!(self.store.route_receipt("child", "other").await?, None);
+        assert!(
+            !self
+                .store
+                .record_occurrence_inserted(&occurrence(1), 20)
+                .await?
+        );
+        let pending = self.store.due_intents(i64::MAX, 10).await?;
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].dedupe_key, occurrence(1).dedupe_key);
+        Ok(())
+    }
+
+    fn copy(&self, name: &str) -> Result<()> {
+        self.db
+            .execute("VACUUM INTO ?", [self.dir.join(name).to_str().unwrap()])?;
+        Ok(())
+    }
+}
+
+fn occurrence(n: u64) -> Occurrence {
+    Occurrence::permission("parent", n)
+}
+
+#[tokio::test]
+async fn dark_round_trip_keeps_first_receipt_and_frozen_audience() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let h = Host::new(dir.path()).await?;
+    let store = &h.store;
+    let home = h.dir.join("home");
+    let floor = h.dir.join("floor");
+    assert!(store.move_outbox(&home, &h.ledger, &floor).await.is_err());
+    assert!(store.return_outbox(&home, &h.ledger).await.is_err());
+    assert!(
+        !h.ledger
+            .read(|db| ledger_format::has_table(db, "core_outbox_moved"))?
+    );
+    store
+        .write_route_receipt("lost", "gone", "delegation", &json!({"gone":true}))
+        .await?;
+    h.move_to(DomainPlace::Home).await?;
+    h.check(DomainPlace::Home).await?;
+    assert_eq!(store.route_receipt("lost", "gone").await?, None);
+    store
+        .write_route_receipt("child", "other", "delegation", &json!({"choice":2}))
+        .await?;
+    store
+        .write_route_receipt("second", "parent", "delegation", &json!({"choice":3}))
+        .await?;
+    assert!(store.record_occurrence_inserted(&occurrence(2), 30).await?);
+    store
+        .finish_intent(&occurrence(2).dedupe_key, "resolved")
+        .await?;
+    let key = occurrence(1).dedupe_key;
+    let due = store.due_intents(i64::MAX, 10).await?;
+    assert_eq!(due.len(), 1);
+    assert!(store.freeze_audience(&key, &[], 40).await.is_err());
+    let take = Command::take(due[0].clone(), vec!["device".into()], 40);
+    h.ledger
+        .core::<NotificationTables, _>(WriteClass::Control, move |tx| {
+            deliveries::take(tx, "owner", &take)?;
+            deliveries::take(tx, "owner", &take)
+        })
+        .await?;
+    assert!(store.due_intents(i64::MAX, 10).await?.is_empty());
+    store.freeze_audience(&key, &[], 41).await?;
+    store.freeze_audience(&key, &[], 42).await?;
+    h.ledger
+        .core::<NotificationTables, _>(WriteClass::Control, move |tx| {
+            deliveries::claim(tx, "owner", "device", std::slice::from_ref(&key), "push")?;
+            deliveries::settle(tx, "owner", "push", &[(key, Outcome::Sent)])
+        })
+        .await?;
+    drop(h);
+    let h = Host::open(dir.path()).await?;
+    for place in [
+        DomainPlace::Home,
+        DomainPlace::Main,
+        DomainPlace::Home,
+        DomainPlace::Main,
+    ] {
+        h.move_to(place).await?;
+        assert!(h.store.due_intents(i64::MAX, 10).await?.is_empty());
+        assert!(
+            h.ledger
+                .read(|db| deliveries::due(db, i64::MAX, 10))?
+                .is_empty()
+        );
+        assert_eq!(
+            h.store.route_receipt("child", "parent").await?,
+            Some(json!({"choice":1}))
+        );
+        assert_eq!(
+            h.store.route_receipt("second", "parent").await?,
+            Some(json!({"choice":3}))
+        );
+    }
+    assert_eq!(
+        h.store.route_receipt("lost", "gone").await?,
+        Some(json!({"gone":true}))
+    );
+    assert_eq!(
+        h.db.query_row(
+            "SELECT expanded_at_ms FROM notification_intents WHERE dedupe_key=?",
+            [occurrence(1).dedupe_key],
+            |r| r.get::<_, i64>(0)
+        )?,
+        41
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn refuses_unowned_evidence_and_uncertain_delivery() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let h = Host::new(dir.path()).await?;
+    h.store
+        .write_route_receipt("unknown", "parent", "delegation", &json!({}))
+        .await?;
+    assert!(
+        h.move_to(DomainPlace::Home)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("no execution")
+    );
+    h.db.execute(
+        "DELETE FROM route_receipts WHERE execution_id='unknown'",
+        [],
+    )?;
+    h.move_to(DomainPlace::Home).await?;
+    let intent = h.store.due_intents(i64::MAX, 1).await?.remove(0);
+    h.ledger
+        .core::<NotificationTables, _>(WriteClass::Control, move |tx| {
+            let take = Command::take(intent, vec!["device".into()], 12);
+            deliveries::take(tx, "owner", &take)?;
+            deliveries::claim(
+                tx,
+                "owner",
+                "device",
+                &[occurrence(1).dedupe_key],
+                "unknown",
+            )
+        })
+        .await?;
+    drop(h);
+    let h = Host::open(dir.path()).await?;
+    let why = h.move_to(DomainPlace::Main).await.unwrap_err();
+    assert!(
+        format!("{why:#}").contains("uncertain notification push"),
+        "{why:#}"
+    );
+    assert!(h.store.due_intents(i64::MAX, 10).await.is_err());
+    assert_eq!(
+        h.ledger
+            .read(|db| deliveries::claimed(db, "unknown"))?
+            .len(),
+        1
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn both_tables_are_fenced_before_reading_rows() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let h = Host::new(dir.path()).await?;
+    let file = h.dir.join("main.sqlite");
+    let probe = move || {
+        let db = Connection::open(&file).unwrap();
+        for table in ["route_receipts", "notification_intents"] {
+            let field = if table == "route_receipts" {
+                "execution_id"
+            } else {
+                "dedupe_key"
+            };
+            for change in [
+                format!("DELETE FROM {table}"),
+                format!("UPDATE {table} SET {field}={field}"),
+                format!("INSERT OR IGNORE INTO {table} SELECT * FROM {table}"),
+            ] {
+                let e = db.execute(&change, []).unwrap_err();
+                assert!(e.to_string().contains("have moved"), "{e}");
+            }
+        }
+    };
+    meanwhile_at("after the mark", probe, h.move_to(DomainPlace::Home)).await?;
+    h.check(DomainPlace::Home).await?;
+    assert!(
+        h.db.execute("DELETE FROM notification_intents", [])
+            .is_err()
+    );
+    h.move_to(DomainPlace::Main).await?;
+    h.check(DomainPlace::Main).await
+}
+
+#[tokio::test]
+#[ignore = "crash subprocess"]
+async fn child() {
+    let Some(dir) = std::env::var_os(DIR) else {
+        return;
+    };
+    let h = Host::open(Path::new(&dir)).await.unwrap();
+    let to = if h.dir.join("back").exists() {
+        DomainPlace::Main
+    } else {
+        DomainPlace::Home
+    };
+    h.move_to(to).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn crash_at_each_commit_boundary() -> Result<()> {
+    use DomainPlace::{Home, Main};
+    let (_, module) = module_path!().split_once("::").unwrap();
+    for (from, to, points) in [
+        (
+            Main,
+            Home,
+            &[
+                "before the mark",
+                "between the first marks",
+                "after the mark",
+            ][..],
+        ),
+        (
+            Home,
+            Main,
+            &["before the main commit", "after the main commit"][..],
+        ),
+    ] {
+        for point in points.iter().copied().chain([
+            "before the ledger commit",
+            "after the ledger commit",
+            "before the end is noted",
+            "between the last marks",
+            "after the end is noted",
+        ]) {
+            let dir = tempfile::tempdir()?;
+            let h = Host::new(dir.path()).await?;
+            if from == Home {
+                h.move_to(Home).await?;
+                std::fs::write(dir.path().join("back"), "")?;
+                h.store
+                    .write_route_receipt("second", "parent", "delegation", &json!({"after":true}))
+                    .await?;
+            }
+            drop(h);
+            let status = std::process::Command::new(std::env::current_exe()?)
+                .args([&format!("{module}::child"), "--exact", "--ignored"])
+                .env(DIR, dir.path())
+                .env(KILL_AT, point)
+                .stdout(std::process::Stdio::null())
+                .status()?;
+            assert_eq!(status.signal(), Some(9), "{point}: {status}");
+            let h = Host::open(dir.path()).await?;
+            let before = points.contains(&point) || point == "before the ledger commit";
+            h.check(if before { from } else { to }).await?;
+            if from == Home {
+                assert_eq!(
+                    h.store.route_receipt("second", "parent").await?,
+                    Some(json!({"after":true}))
+                );
+            }
+            h.move_to(to).await?;
+            h.check(to).await?;
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn older_main_never_reoffers_an_occurrence_even_after_return() -> Result<()> {
+    for back in [false, true] {
+        let dir = tempfile::tempdir()?;
+        let h = Host::new(dir.path()).await?;
+        h.copy("old")?;
+        h.move_to(DomainPlace::Home).await?;
+        h.store
+            .finish_intent(&occurrence(1).dedupe_key, "resolved")
+            .await?;
+        if back {
+            h.move_to(DomainPlace::Main).await?;
+        }
+        drop(h);
+        for suffix in ["-wal", "-shm"] {
+            let _ = std::fs::remove_file(dir.path().join(format!("main.sqlite{suffix}")));
+        }
+        std::fs::copy(dir.path().join("old"), dir.path().join("main.sqlite"))?;
+        let h = Host::open(dir.path()).await?;
+        assert!(h.locate().await.is_err());
+        assert!(h.store.route_receipt("child", "parent").await.is_err());
+        assert!(h.store.due_intents(i64::MAX, 1).await.is_err());
+    }
+    Ok(())
+}

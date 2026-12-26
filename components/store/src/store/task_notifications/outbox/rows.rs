@@ -1,0 +1,190 @@
+//! Preserve the stored bytes of an advisory receipt, including its JSON.
+//! A receipt with no caller stays in main. A missing execution for a living
+//! caller is different: silently omitting it would change escalation.
+use super::*;
+use crate::store::managed_calls::ledger::CallTables;
+use serde_json::{Value, json};
+
+#[derive(Clone, PartialEq)]
+pub(in crate::store) struct Rows {
+    intents: Vec<Value>,
+    receipts: Vec<Value>,
+    returned: Option<String>,
+}
+
+const INTENTS: &str = "json_object('dedupe_key',dedupe_key,'owner_user_id',owner_user_id,
+    'session_id',session_id,'category',category,'destination',destination,'marker',marker,
+    'due_at_ms',due_at_ms,'expires_at_ms',expires_at_ms,'state',state,
+    'expanded_at_ms',expanded_at_ms,'created_at_ms',created_at_ms)";
+const RECEIPTS: &str =
+    "json_object('execution_id',execution_id,'parent_session_id',parent_session_id,
+    'execution_kind',execution_kind,'receipt_json',receipt_json,'created_at_ms',created_at_ms)";
+
+fn rows(db: &Connection, query: &str) -> Result<Vec<Value>> {
+    let mut stmt = db.prepare(query)?;
+    let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+    rows.map(|text| Ok(serde_json::from_str(&text?)?)).collect()
+}
+
+async fn receipts(store: &Store, pool: &sqlx::SqlitePool) -> Result<Vec<Value>> {
+    let query = format!(
+        "SELECT {RECEIPTS},
+        EXISTS(SELECT 1 FROM sessions WHERE id=r.parent_session_id),
+        EXISTS(SELECT 1 FROM sessions WHERE id=r.execution_id),
+        EXISTS(SELECT 1 FROM managed_agent_calls WHERE call_id=r.execution_id
+               AND parent_session_id=r.parent_session_id)
+        FROM route_receipts r ORDER BY execution_id"
+    );
+    let all: Vec<(String, bool, bool, bool)> = sql::query_as(&query).fetch_all(pool).await?;
+    let mut kept = Vec::new();
+    let mut skipped = 0;
+    let calls = store.stay::<CallTables>().await?;
+    for (text, parent, session, call) in all {
+        if !parent {
+            skipped += 1;
+            continue;
+        }
+        let row: Value = serde_json::from_str(&text)?;
+        let id = row["execution_id"]
+            .as_str()
+            .context("missing execution id")?;
+        let found = if row["execution_kind"] == "delegation" {
+            session
+        } else if let Some(home) = calls.home() {
+            let key = (
+                id.to_owned(),
+                row["parent_session_id"]
+                    .as_str()
+                    .context("missing parent")?
+                    .to_owned(),
+            );
+            home.read::<CallTables, _>(move |db| {
+                Ok(db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM core_calls_records WHERE call=? AND parent=?)",
+                    [&key.0, &key.1],
+                    |r| r.get::<_, bool>(0),
+                )?)
+            })
+            .await?
+        } else {
+            call
+        };
+        ensure!(found, "route receipt {id} has no execution");
+        kept.push(row);
+    }
+    tracing::info!(skipped, "route receipts without a parent kept in main");
+    Ok(kept)
+}
+
+impl Domain for Outbox {
+    const FORMAT: u32 = ledger_format::OUTBOX;
+    const REPEATS: bool = true;
+    type Rows = Rows;
+
+    fn place(store: &Store) -> &Place<Self> {
+        &store.moved.outbox
+    }
+
+    async fn read_main(store: &Store) -> Result<Rows> {
+        let pool = pool(store)?;
+        let query = format!("SELECT {INTENTS} FROM notification_intents ORDER BY dedupe_key");
+        let texts: Vec<String> = sql::query_scalar(&query).fetch_all(pool).await?;
+        let intents = texts
+            .iter()
+            .map(|text| serde_json::from_str(text))
+            .collect::<Result<_, _>>()?;
+        Ok(Rows {
+            intents,
+            receipts: receipts(store, pool).await?,
+            returned: main_return(pool).await?,
+        })
+    }
+
+    fn read(db: &Connection) -> Result<Rows> {
+        Ok(Rows {
+            intents: rows(
+                db,
+                &format!("SELECT {INTENTS} FROM core_outbox_intents ORDER BY dedupe_key"),
+            )?,
+            receipts: rows(
+                db,
+                &format!("SELECT {RECEIPTS} FROM core_outbox_routes ORDER BY execution_id"),
+            )?,
+            returned: last_return(db)?,
+        })
+    }
+
+    fn write(tx: &CoreTx<'_, Self>, rows: &Rows, at: i64) -> Result<()> {
+        ensure_empty(tx)?;
+        ensure!(
+            last_return(tx)? == rows.returned,
+            "outbox return generation mismatch"
+        );
+        for row in &rows.intents {
+            tx.execute(
+                "INSERT INTO core_outbox_intents SELECT
+                json_extract(?1,'$.dedupe_key'),json_extract(?1,'$.owner_user_id'),
+                json_extract(?1,'$.session_id'),json_extract(?1,'$.category'),
+                json_extract(?1,'$.destination'),json_extract(?1,'$.marker'),
+                json_extract(?1,'$.due_at_ms'),json_extract(?1,'$.expires_at_ms'),
+                json_extract(?1,'$.state'),json_extract(?1,'$.expanded_at_ms'),
+                json_extract(?1,'$.created_at_ms')",
+                [row.to_string()],
+            )?;
+        }
+        for row in &rows.receipts {
+            tx.execute(
+                "INSERT INTO core_outbox_routes SELECT
+                json_extract(?1,'$.execution_id'),json_extract(?1,'$.parent_session_id'),
+                json_extract(?1,'$.execution_kind'),json_extract(?1,'$.receipt_json'),
+                json_extract(?1,'$.created_at_ms')",
+                [row.to_string()],
+            )?;
+        }
+        ready(tx)?;
+        tx.execute(
+            "INSERT INTO core_outbox_moved(singleton,at_ms) VALUES(1,?)",
+            [at],
+        )?;
+        Ok(())
+    }
+}
+
+impl Back for Outbox {
+    const TABLES: &'static [&'static str] = &[
+        "core_outbox_intents",
+        "core_outbox_routes",
+        "core_outbox_moved",
+    ];
+    const IMMUTABLE: &'static [&'static str] = &["route_receipts"];
+
+    fn for_main(db: &Connection) -> Result<Rows> {
+        ready(db)?;
+        let mut rows = Self::read(db)?;
+        rows.returned = Some(generation(db)?);
+        Ok(rows)
+    }
+
+    fn tables(rows: &Rows) -> Result<Vec<Table>> {
+        Ok(vec![
+            Table {
+                name: "notification_intents",
+                key: &["dedupe_key"],
+                kept: &[],
+                rows: rows.intents.clone(),
+            },
+            Table {
+                name: "route_receipts",
+                key: &["execution_id"],
+                kept: &[],
+                rows: rows.receipts.clone(),
+            },
+            Table {
+                name: "outbox_returned",
+                key: &["singleton"],
+                kept: &[],
+                rows: vec![json!({"singleton":1,"generation":rows.returned})],
+            },
+        ])
+    }
+}

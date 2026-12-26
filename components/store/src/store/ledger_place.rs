@@ -321,6 +321,7 @@ pub(in crate::store) struct Places {
     pub(super) pins: super::session_pinned_docs::home::PinPlace,
     pub(super) notices: super::notices::start::Notices,
     pub(super) watches: Place<super::notices::watches::WatchTables>,
+    pub(super) outbox: Place<super::task_notifications::outbox::Outbox>,
     pub(super) tasks: Place<super::tasks::TaskTables>,
     pub(super) new_work: Commands<dyn super::notices::new_work::NewWork>,
     pub(super) task_commands: Commands<dyn super::tasks::TaskCommands>,

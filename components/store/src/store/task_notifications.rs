@@ -3,6 +3,8 @@
 
 pub mod acknowledgements;
 pub mod ledger;
+pub mod outbox;
+use outbox::{Outbox, access};
 
 pub use super::push_subscriptions::StoredSubscription;
 use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
@@ -72,14 +74,26 @@ impl Store {
         occurrence: &Occurrence,
         now_ms: i64,
     ) -> Result<bool> {
+        let place = self.stay::<Outbox>().await?;
+        if let Some(home) = place.home() {
+            return access::record(self, home, occurrence, now_ms).await;
+        }
         dispatch!(self, record_occurrence_inserted(occurrence, now_ms))
     }
 
     pub async fn due_intents(&self, now_ms: i64, limit: i64) -> Result<Vec<Intent>> {
+        let place = self.stay::<Outbox>().await?;
+        if let Some(home) = place.home() {
+            return access::due(home, now_ms, limit).await;
+        }
         dispatch!(self, due_intents(now_ms, limit))
     }
 
     pub async fn finish_intent(&self, dedupe_key: &str, state: &str) -> Result<()> {
+        let place = self.stay::<Outbox>().await?;
+        if let Some(home) = place.home() {
+            return access::finish(home, dedupe_key, state).await;
+        }
         dispatch!(self, finish_intent(dedupe_key, state))
     }
 
@@ -90,10 +104,16 @@ impl Store {
         endpoints: &[String],
         now_ms: i64,
     ) -> Result<()> {
+        let place = self.stay::<Outbox>().await?;
+        if let Some(home) = place.home() {
+            anyhow::ensure!(endpoints.is_empty(), "the delivery actor owns the audience");
+            return access::taken(home, dedupe_key, now_ms).await;
+        }
         dispatch!(self, freeze_audience(dedupe_key, endpoints, now_ms))
     }
 
     pub async fn due_deliveries(&self, now_ms: i64, limit: i64) -> Result<Vec<Delivery>> {
+        let _here = self.change_in_main::<Outbox>().await?;
         dispatch!(self, due_deliveries(now_ms, limit))
     }
 
@@ -103,6 +123,7 @@ impl Store {
         endpoint_sha256: &str,
         state: &str,
     ) -> Result<()> {
+        let _here = self.change_in_main::<Outbox>().await?;
         dispatch!(self, finish_delivery(dedupe_key, endpoint_sha256, state))
     }
 
@@ -113,6 +134,7 @@ impl Store {
         attempts: i64,
         next_attempt_at_ms: i64,
     ) -> Result<()> {
+        let _here = self.change_in_main::<Outbox>().await?;
         dispatch!(
             self,
             retry_delivery(dedupe_key, endpoint_sha256, attempts, next_attempt_at_ms)
@@ -122,10 +144,19 @@ impl Store {
     /// When the oldest occurrence that still waits was due, and with
     /// `deliveries` also the oldest delivery that is kept here.
     pub async fn oldest_due_notification(&self, deliveries: bool) -> Result<Option<i64>> {
+        let place = self.stay::<Outbox>().await?;
+        if let Some(home) = place.home() {
+            anyhow::ensure!(!deliveries, "the delivery actor owns deliveries");
+            return access::oldest(home).await;
+        }
         dispatch!(self, oldest_due_notification(deliveries))
     }
 
     pub async fn prune_notifications(&self, created_before_ms: i64) -> Result<()> {
+        if self.stay::<Outbox>().await?.home().is_some() {
+            // Keep dedupe evidence until the shared purge knows the delivery outcome.
+            return Ok(());
+        }
         dispatch!(self, prune_notifications(created_before_ms))
     }
 
