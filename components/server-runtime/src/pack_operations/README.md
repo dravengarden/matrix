@@ -30,7 +30,7 @@ is a Pack answer and is journaled. Queries keep their 10-second deadline and
 return errors on failure. Denials, conflicts and ledger errors always propagate.
 
 The supported T1 subset is a tagged command union, closed objects, lists,
-nullable types, constants, booleans and safe integers. A new query in this
+nullable types, constants, bounded text, booleans and safe integers. A new query in this
 subset needs a declaration, a rule and a host grant. A new source of facts
 needs an authorized Rust reader. The first Pack and replay samples live in
 `actors/call-ranking`. Only synthetic facts are used.

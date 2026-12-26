@@ -1,0 +1,991 @@
+[
+  {
+    "name": "describe session",
+    "input": {
+      "tag": "plan",
+      "query": {
+        "describe": "session",
+        "facet": "environment"
+      },
+      "catalog": [
+        {
+          "name": "session",
+          "facts": [],
+          "sections": [],
+          "links": [],
+          "facets": [
+            "environment"
+          ]
+        }
+      ]
+    },
+    "repeat": 0,
+    "expected": {
+      "text": "type SessionFacet={\"covered\":\"boolean\",\"reason\":\"string\",\"profile\":\"standard|heavy-build|host-admin\",\"toolchain\":\"{kind:host|nix,state:pending|ready|active|failed|stale,reason,dropped}\",\"overridden\":\"string[]\",\"limits_enforced\":\"boolean\",\"limits\":\"{memory_mib,cpu_weight,tasks_max}\",\"memory_peak_mib\":\"number\",\"out_of_memory_kills\":\"number\",\"outside_limits\":\"string[]\",\"isolated\":\"boolean, whether only listed paths can be changed\",\"access\":\"string[], granted names\",\"write\":\"string[], the project's own further directories; write_total when shortened\",\"machine_writable\":\"number, caches the Machine keeps writable\",\"security_boundary\":\"boolean, false: isolation stops accidents only\"}\n// environment take 1..32, 8192 bytes"
+    }
+  },
+  {
+    "name": "describe agent",
+    "input": {
+      "tag": "plan",
+      "query": {
+        "describe": "agent",
+        "pointer": ""
+      },
+      "catalog": [
+        {
+          "name": "agent",
+          "facts": [
+            {
+              "name": "runtime",
+              "type": "string"
+            },
+            {
+              "name": "backend",
+              "type": "string"
+            },
+            {
+              "name": "usable",
+              "type": "boolean"
+            },
+            {
+              "name": "revision",
+              "type": "number"
+            }
+          ],
+          "sections": [],
+          "links": [],
+          "facets": []
+        }
+      ]
+    },
+    "repeat": 0,
+    "expected": {
+      "text": "{\"ref\":\"string\",\"kind\":\"string\",\"name\":\"string\",\"summary\":\"string\",\"state\":\"string\",\"rev\":\"string\",\"facts\":{\"runtime\":\"string\",\"backend\":\"string\",\"usable\":\"boolean\",\"revision\":\"number\"}}"
+    }
+  },
+  {
+    "name": "describe service",
+    "input": {
+      "tag": "plan",
+      "query": {
+        "describe": "service",
+        "facet": "providers",
+        "pointer": "/antigravity/wrap_up_steering"
+      },
+      "catalog": [
+        {
+          "name": "service",
+          "facts": [],
+          "sections": [
+            {
+              "name": "service.providers.antigravity.wrap_up_steering",
+              "type": "Bool",
+              "activation": "Live"
+            }
+          ],
+          "links": [],
+          "facets": []
+        }
+      ]
+    },
+    "repeat": 0,
+    "expected": {
+      "text": "{\"type\":\"Bool\",\"activation\":\"Live\"}"
+    }
+  },
+  {
+    "name": "limit 0",
+    "input": {
+      "tag": "events",
+      "window": [
+        {
+          "seq": 1,
+          "kind": "agent",
+          "text": "a"
+        }
+      ],
+      "reachedStart": true,
+      "limit": 0
+    },
+    "repeat": 0,
+    "expected": {
+      "error": "invalid_argument: limit must be 1..=100"
+    }
+  },
+  {
+    "name": "limit 100",
+    "input": {
+      "tag": "events",
+      "window": [
+        {
+          "seq": 1,
+          "kind": "agent",
+          "text": "a"
+        }
+      ],
+      "reachedStart": true,
+      "limit": 100
+    },
+    "repeat": 0,
+    "expected": {
+      "transcript": {
+        "items": [
+          {
+            "seq": 1,
+            "to": 1,
+            "kind": "agent",
+            "text": "a"
+          }
+        ],
+        "reached_start": true,
+        "more": false,
+        "next": null
+      }
+    }
+  },
+  {
+    "name": "limit 101",
+    "input": {
+      "tag": "events",
+      "window": [
+        {
+          "seq": 1,
+          "kind": "agent",
+          "text": "a"
+        }
+      ],
+      "reachedStart": true,
+      "limit": 101
+    },
+    "repeat": 0,
+    "expected": {
+      "error": "invalid_argument: limit must be an integer 0..=100"
+    }
+  },
+  {
+    "name": "invalid kinds first",
+    "input": {
+      "tag": "events",
+      "window": [],
+      "reachedStart": true,
+      "kinds": [
+        "x"
+      ],
+      "limit": 101
+    },
+    "repeat": 0,
+    "expected": {
+      "error": "invalid_argument: kinds must be an array of user, agent, tool, plan, permission, turn_end, lifecycle; \"x\" is not one"
+    }
+  },
+  {
+    "name": "unicode 1",
+    "input": {
+      "tag": "events",
+      "window": [
+        {
+          "seq": 1,
+          "kind": "agent",
+          "text": "🦀"
+        }
+      ],
+      "reachedStart": true,
+      "chars": 2
+    },
+    "repeat": 0,
+    "expected": {
+      "transcript": {
+        "items": [
+          {
+            "seq": 1,
+            "to": 1,
+            "kind": "agent",
+            "text": "🦀"
+          }
+        ],
+        "reached_start": true,
+        "more": false,
+        "next": null
+      }
+    }
+  },
+  {
+    "name": "unicode 2",
+    "input": {
+      "tag": "events",
+      "window": [
+        {
+          "seq": 1,
+          "kind": "agent",
+          "text": "🦀z"
+        }
+      ],
+      "reachedStart": true,
+      "chars": 2
+    },
+    "repeat": 0,
+    "expected": {
+      "transcript": {
+        "items": [
+          {
+            "seq": 1,
+            "to": 1,
+            "kind": "agent",
+            "text": "🦀z"
+          }
+        ],
+        "reached_start": true,
+        "more": false,
+        "next": null
+      }
+    }
+  },
+  {
+    "name": "unicode 3",
+    "input": {
+      "tag": "events",
+      "window": [
+        {
+          "seq": 1,
+          "kind": "agent",
+          "text": "🦀zw"
+        }
+      ],
+      "reachedStart": true,
+      "chars": 2
+    },
+    "repeat": 0,
+    "expected": {
+      "transcript": {
+        "items": [
+          {
+            "seq": 1,
+            "to": 1,
+            "kind": "agent",
+            "text": "🦀z",
+            "truncated": true
+          }
+        ],
+        "reached_start": true,
+        "more": false,
+        "next": null
+      }
+    }
+  },
+  {
+    "name": "after 2",
+    "input": {
+      "tag": "events",
+      "window": [
+        {
+          "seq": 1,
+          "kind": "agent",
+          "text": "1"
+        },
+        {
+          "seq": 2,
+          "kind": "user",
+          "text": "2"
+        }
+      ],
+      "reachedStart": true,
+      "limit": 2,
+      "after": 0
+    },
+    "repeat": 0,
+    "expected": {
+      "transcript": {
+        "items": [
+          {
+            "seq": 1,
+            "kind": "agent",
+            "text": "1",
+            "to": 1
+          },
+          {
+            "seq": 2,
+            "kind": "user",
+            "text": "2",
+            "to": 2
+          }
+        ],
+        "reached_start": true,
+        "more": false,
+        "next": null
+      }
+    }
+  },
+  {
+    "name": "after 3",
+    "input": {
+      "tag": "events",
+      "window": [
+        {
+          "seq": 1,
+          "kind": "agent",
+          "text": "1"
+        },
+        {
+          "seq": 2,
+          "kind": "user",
+          "text": "2"
+        },
+        {
+          "seq": 3,
+          "kind": "agent",
+          "text": "3"
+        }
+      ],
+      "reachedStart": true,
+      "limit": 2,
+      "after": 0
+    },
+    "repeat": 0,
+    "expected": {
+      "transcript": {
+        "items": [
+          {
+            "seq": 1,
+            "kind": "agent",
+            "text": "1",
+            "to": 1
+          },
+          {
+            "seq": 2,
+            "kind": "user",
+            "text": "2",
+            "to": 2
+          }
+        ],
+        "reached_start": false,
+        "more": true,
+        "next": {
+          "after": 2
+        }
+      }
+    }
+  },
+  {
+    "name": "before 2",
+    "input": {
+      "tag": "events",
+      "window": [
+        {
+          "seq": 1,
+          "kind": "agent",
+          "text": "1"
+        },
+        {
+          "seq": 2,
+          "kind": "user",
+          "text": "2"
+        }
+      ],
+      "reachedStart": true,
+      "limit": 2
+    },
+    "repeat": 0,
+    "expected": {
+      "transcript": {
+        "items": [
+          {
+            "seq": 1,
+            "kind": "agent",
+            "text": "1",
+            "to": 1
+          },
+          {
+            "seq": 2,
+            "kind": "user",
+            "text": "2",
+            "to": 2
+          }
+        ],
+        "reached_start": true,
+        "more": false,
+        "next": null
+      }
+    }
+  },
+  {
+    "name": "before 3",
+    "input": {
+      "tag": "events",
+      "window": [
+        {
+          "seq": 1,
+          "kind": "agent",
+          "text": "1"
+        },
+        {
+          "seq": 2,
+          "kind": "user",
+          "text": "2"
+        },
+        {
+          "seq": 3,
+          "kind": "agent",
+          "text": "3"
+        }
+      ],
+      "reachedStart": true,
+      "limit": 2
+    },
+    "repeat": 0,
+    "expected": {
+      "transcript": {
+        "items": [
+          {
+            "seq": 2,
+            "kind": "user",
+            "text": "2",
+            "to": 2
+          },
+          {
+            "seq": 3,
+            "kind": "agent",
+            "text": "3",
+            "to": 3
+          }
+        ],
+        "reached_start": false,
+        "more": true,
+        "next": {
+          "before": 2
+        }
+      }
+    }
+  },
+  {
+    "name": "window 1999",
+    "input": {
+      "tag": "events",
+      "window": [],
+      "reachedStart": true,
+      "after": 0,
+      "chars": 3
+    },
+    "repeat": 1999,
+    "expected": {
+      "transcript": {
+        "items": [
+          {
+            "seq": 1,
+            "to": 1999,
+            "kind": "agent",
+            "text": "xxx",
+            "truncated": true
+          }
+        ],
+        "reached_start": true,
+        "more": false,
+        "next": null
+      }
+    }
+  },
+  {
+    "name": "window 2000",
+    "input": {
+      "tag": "events",
+      "window": [],
+      "reachedStart": true,
+      "after": 0,
+      "chars": 3
+    },
+    "repeat": 2000,
+    "expected": {
+      "transcript": {
+        "items": [
+          {
+            "seq": 1,
+            "to": 2000,
+            "kind": "agent",
+            "text": "xxx",
+            "truncated": true
+          }
+        ],
+        "reached_start": false,
+        "more": true,
+        "next": {
+          "after": 2000
+        }
+      }
+    }
+  },
+  {
+    "name": "unreached empty",
+    "input": {
+      "tag": "events",
+      "window": [],
+      "reachedStart": false
+    },
+    "repeat": 0,
+    "expected": {
+      "transcript": {
+        "items": [],
+        "reached_start": false,
+        "more": false,
+        "next": null
+      }
+    }
+  },
+  {
+    "name": "long tool title",
+    "input": {
+      "tag": "events",
+      "window": [
+        {
+          "seq": 1,
+          "kind": "tool_call",
+          "tool": {
+            "id": "t",
+            "title": "ttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt"
+          }
+        }
+      ],
+      "reachedStart": true
+    },
+    "repeat": 0,
+    "expected": {
+      "transcript": {
+        "items": [
+          {
+            "seq": 1,
+            "to": 1,
+            "kind": "tool",
+            "tool": {
+              "id": "t",
+              "title": "ttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt"
+            }
+          }
+        ],
+        "reached_start": true,
+        "more": false,
+        "next": null
+      }
+    }
+  },
+  {
+    "name": "long lifecycle detail",
+    "input": {
+      "tag": "events",
+      "window": [
+        {
+          "seq": 1,
+          "kind": "lifecycle",
+          "text": "running",
+          "detail": "ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+        }
+      ],
+      "reachedStart": true,
+      "kinds": [
+        "lifecycle"
+      ]
+    },
+    "repeat": 0,
+    "expected": {
+      "transcript": {
+        "items": [
+          {
+            "seq": 1,
+            "to": 1,
+            "kind": "lifecycle",
+            "text": "running: ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+          }
+        ],
+        "reached_start": true,
+        "more": false,
+        "next": null
+      }
+    }
+  },
+  {
+    "name": "find 5 offset 2",
+    "input": {
+      "tag": "plan",
+      "catalog": [
+        {
+          "name": "session",
+          "facts": [],
+          "sections": [],
+          "links": [],
+          "facets": []
+        }
+      ],
+      "query": {
+        "from": "session",
+        "take": 2
+      },
+      "offset": 2
+    },
+    "repeat": 5,
+    "expected": {
+      "page": {
+        "total": 5,
+        "take": 2,
+        "rows": [
+          {
+            "ref": "session:0002",
+            "kind": "session",
+            "rev": "1",
+            "name": "n",
+            "state": "ok",
+            "summary": ""
+          },
+          {
+            "ref": "session:0003",
+            "kind": "session",
+            "rev": "1",
+            "name": "n",
+            "state": "ok",
+            "summary": ""
+          }
+        ],
+        "states": [
+          {
+            "name": "ok",
+            "count": 5
+          }
+        ],
+        "next": 4
+      }
+    }
+  },
+  {
+    "name": "find 5 offset 4",
+    "input": {
+      "tag": "plan",
+      "catalog": [
+        {
+          "name": "session",
+          "facts": [],
+          "sections": [],
+          "links": [],
+          "facets": []
+        }
+      ],
+      "query": {
+        "from": "session",
+        "take": 2
+      },
+      "offset": 4
+    },
+    "repeat": 5,
+    "expected": {
+      "page": {
+        "total": 5,
+        "take": 2,
+        "rows": [
+          {
+            "ref": "session:0004",
+            "kind": "session",
+            "rev": "1",
+            "name": "n",
+            "state": "ok",
+            "summary": ""
+          }
+        ],
+        "states": [
+          {
+            "name": "ok",
+            "count": 5
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "find 5 offset 6",
+    "input": {
+      "tag": "plan",
+      "catalog": [
+        {
+          "name": "session",
+          "facts": [],
+          "sections": [],
+          "links": [],
+          "facets": []
+        }
+      ],
+      "query": {
+        "from": "session",
+        "take": 2
+      },
+      "offset": 6
+    },
+    "repeat": 5,
+    "expected": {
+      "page": {
+        "total": 5,
+        "take": 2,
+        "rows": [],
+        "states": [
+          {
+            "name": "ok",
+            "count": 5
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "row bytes 320",
+    "input": {
+      "tag": "plan",
+      "catalog": [
+        {
+          "name": "session",
+          "facts": [],
+          "sections": [],
+          "links": [],
+          "facets": []
+        }
+      ],
+      "query": {
+        "from": "session",
+        "take": 2
+      },
+      "offset": 0,
+      "rows": [
+        {
+          "ref": "session:0000",
+          "kind": "session",
+          "rev": "1",
+          "name": "n",
+          "state": "ok",
+          "summary": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss"
+        }
+      ]
+    },
+    "repeat": 0,
+    "expected": {
+      "page": {
+        "total": 1,
+        "take": 2,
+        "rows": [
+          {
+            "ref": "session:0000",
+            "kind": "session",
+            "rev": "1",
+            "name": "n",
+            "state": "ok",
+            "summary": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss"
+          }
+        ],
+        "states": [
+          {
+            "name": "ok",
+            "count": 1
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "row bytes 321",
+    "input": {
+      "tag": "plan",
+      "catalog": [
+        {
+          "name": "session",
+          "facts": [],
+          "sections": [],
+          "links": [],
+          "facets": []
+        }
+      ],
+      "query": {
+        "from": "session",
+        "take": 2
+      },
+      "offset": 0,
+      "rows": [
+        {
+          "ref": "session:0000",
+          "kind": "session",
+          "rev": "1",
+          "name": "n",
+          "state": "ok",
+          "summary": "sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss"
+        }
+      ]
+    },
+    "repeat": 0,
+    "expected": {
+      "error": "query_too_expensive"
+    }
+  },
+  {
+    "name": "find 2049 offset 0",
+    "input": {
+      "tag": "plan",
+      "catalog": [
+        {
+          "name": "session",
+          "facts": [],
+          "sections": [],
+          "links": [],
+          "facets": []
+        }
+      ],
+      "query": {
+        "from": "session",
+        "take": 2
+      },
+      "offset": 0
+    },
+    "repeat": 2049,
+    "expected": {
+      "page": {
+        "total": 2049,
+        "take": 2,
+        "rows": [
+          {
+            "ref": "session:0000",
+            "kind": "session",
+            "rev": "1",
+            "name": "n",
+            "state": "ok",
+            "summary": ""
+          },
+          {
+            "ref": "session:0001",
+            "kind": "session",
+            "rev": "1",
+            "name": "n",
+            "state": "ok",
+            "summary": ""
+          }
+        ],
+        "states": [
+          {
+            "name": "ok",
+            "count": 2049
+          }
+        ],
+        "next": 2
+      }
+    }
+  },
+  {
+    "name": "find 4096 offset 0",
+    "input": {
+      "tag": "plan",
+      "catalog": [
+        {
+          "name": "session",
+          "facts": [],
+          "sections": [],
+          "links": [],
+          "facets": []
+        }
+      ],
+      "query": {
+        "from": "session",
+        "take": 2
+      },
+      "offset": 0
+    },
+    "repeat": 4096,
+    "expected": {
+      "page": {
+        "total": 4096,
+        "take": 2,
+        "rows": [
+          {
+            "ref": "session:0000",
+            "kind": "session",
+            "rev": "1",
+            "name": "n",
+            "state": "ok",
+            "summary": ""
+          },
+          {
+            "ref": "session:0001",
+            "kind": "session",
+            "rev": "1",
+            "name": "n",
+            "state": "ok",
+            "summary": ""
+          }
+        ],
+        "states": [
+          {
+            "name": "ok",
+            "count": 4096
+          }
+        ],
+        "next": 2
+      }
+    }
+  },
+  {
+    "name": "problem 1200 300",
+    "input": {
+      "tag": "problem",
+      "code": "invalid_argument",
+      "op": "fixture.read",
+      "detail": "ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd🦀",
+      "echo": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee🦀"
+    },
+    "repeat": 0,
+    "expected": {
+      "problem": {
+        "code": "invalid_argument",
+        "message": "fixture.read: invalid_argument: ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd🦀; received eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee🦀; see matrix_read({help:\"index\"})"
+      }
+    }
+  },
+  {
+    "name": "problem 1200 301",
+    "input": {
+      "tag": "problem",
+      "code": "invalid_argument",
+      "op": "fixture.read",
+      "detail": "ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd🦀",
+      "echo": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee🦀"
+    },
+    "repeat": 0,
+    "expected": {
+      "problem": {
+        "code": "invalid_argument",
+        "message": "fixture.read: invalid_argument: ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd🦀; received eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee…; see matrix_read({help:\"index\"})"
+      }
+    }
+  },
+  {
+    "name": "problem 1201 300",
+    "input": {
+      "tag": "problem",
+      "code": "invalid_argument",
+      "op": "fixture.read",
+      "detail": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd🦀",
+      "echo": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee🦀"
+    },
+    "repeat": 0,
+    "expected": {
+      "problem": {
+        "code": "invalid_argument",
+        "message": "fixture.read: invalid_argument: dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd…; received eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee🦀; see matrix_read({help:\"index\"})"
+      }
+    }
+  },
+  {
+    "name": "problem 1201 301",
+    "input": {
+      "tag": "problem",
+      "code": "invalid_argument",
+      "op": "fixture.read",
+      "detail": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd🦀",
+      "echo": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee🦀"
+    },
+    "repeat": 0,
+    "expected": {
+      "problem": {
+        "code": "invalid_argument",
+        "message": "fixture.read: invalid_argument: dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd…; received eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee…; see matrix_read({help:\"index\"})"
+      }
+    }
+  }
+]
