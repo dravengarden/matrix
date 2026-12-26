@@ -1,15 +1,21 @@
 #!/usr/bin/env python3
-"""Browser checks of the Desktop UI on a bare Mac: no Nix, no secret, no private host.
+"""Checks on a bare Mac: no secret, no private host.
 
-    gate.py --suite probe|web --out DIR --cache DIR [--budget-s N]
+    gate.py --suite probe|web|actors --out DIR --cache DIR [--budget-s N]
 
+`web` checks the Desktop UI in a browser, without Nix.
 Installs pinned, hash-checked Bun, Node and Chrome for Testing under the cache, installs the
 locked npm packages, and runs the checks in a headless Chrome that listens on 127.0.0.1 only.
 Writes `gate.json` with exact counts and `screenshots/*.png`. Exit 0 is green, 1 is a failure,
 2 means the time ran out: call it again and it continues from the cache.
+
+`actors` runs the command of actors/README.md on one actor: in a new checkout, again without a
+change, and after a change to its rules. It installs a pinned Nix machine-wide with sudo, so it is
+for a disposable Mac. `actors-first.json` must equal the receipt of the same commit on Linux.
 """
 import argparse
 import contextlib
+import getpass
 import hashlib
 import json
 import os
@@ -40,7 +46,17 @@ TOOLS = {
         "5e17989f49537c43cc79c976d395f59fdae24d3e5c819922fd7ead662d9ad743",
         "chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
     ),
+    "nix": (
+        "https://releases.nixos.org/nix/nix-2.34.8/nix-2.34.8-aarch64-darwin.tar.xz",
+        "ae3b2b1a74b956110d14dd813bee80ea46626a51ddce28d142e0805379a34acf",
+        "nix-2.34.8-aarch64-darwin/install",
+    ),
 }
+NIX = Path("/nix/var/nix/profiles/default/bin/nix")
+ACTOR = "actors/pack-example"
+# The same rule written differently: another bundle with the same answers.
+EDIT = ("(state?.count ?? 0) + 1", "1 + (state?.count ?? 0)")
+ACTOR_RUNS = ("first", "again", "edited")
 # Each check gets the DevTools endpoint and an absolute directory for its screenshots.
 CHECKS = {"switcher": "tools/cdp-switcher-acceptance.ts", "palette": "tools/cdp-palette-acceptance.ts"}
 
@@ -156,18 +172,65 @@ class Gate:
                     self.notes.append(f"{name}: {text[-1200:]}")
         report["test_ms"] = int((time.monotonic() - begun) * 1000)
 
+    def timed(self, step, argv, env):
+        self.step = step
+        begun = time.monotonic()
+        code, text = self.run(argv, env, f"{step}.log")
+        spent = time.monotonic() - begun
+        self.notes.append(f"{step} {spent:.1f} s")
+        if code:
+            raise RuntimeError(text[-1200:])
+        return int(spent * 1000)
+
+    def actors(self, report):
+        env = {
+            "HOME": os.environ["HOME"],
+            "USER": getpass.getuser(),
+            "TMPDIR": tempfile.gettempdir(),
+            "PATH": f"{NIX.parent}:/usr/bin:/bin:/usr/sbin:/sbin",
+            "NIX_CONFIG": "experimental-features = nix-command flakes",
+        }
+        if not NIX.exists():
+            install = [str(self.tool("nix")), "--daemon", "--yes", "--no-channel-add", "--no-modify-profile"]
+            self.timed("install-nix", install, env)
+        shell = [str(NIX), "develop", "./actors", "-c"]
+        report["build_ms"] = self.timed("shell", [*shell, "true"], env)
+        shutil.rmtree(ROOT / "actors/node_modules", ignore_errors=True)
+        rules, receipts = ROOT / ACTOR / "rules.ts", {}
+        source = rules.read_text(encoding="utf-8")
+        if source.count(EDIT[0]) != 1:
+            raise RuntimeError(f"{ACTOR} has other rules now")
+        report["test_ms"] = 0
+        try:
+            for name in ACTOR_RUNS:
+                if name == "edited":
+                    rules.write_text(source.replace(*EDIT), encoding="utf-8")
+                receipt = self.out / f"actors-{name}.json"
+                command = [*shell, "bash", "-c", 'bash actors/dev.sh "$1" > "$2"', "_", ACTOR, str(receipt)]
+                report["test_ms"] += self.timed(f"actors-{name}", command, env)
+                receipts[name] = json.loads(receipt.read_text(encoding="utf-8"))
+                first = receipts["first"]
+                same = receipts[name]["replies"] == first["replies"]
+                if not same or (receipts[name]["artifact"] == first["artifact"]) != (name != "edited"):
+                    raise RuntimeError(f"unexpected receipt: {receipts[name]}")
+                report["tests_passed"] += 1
+                report["tests_skipped"] -= 1
+        finally:
+            rules.write_text(source, encoding="utf-8")
+
 
 def main(args):
     gate = Gate(args)
     gate.out.mkdir(parents=True, exist_ok=True)
-    report = {"tests_passed": 0, "tests_failed": 0, "tests_skipped": 0 if args.suite == "probe" else len(CHECKS)}
+    planned = {"web": CHECKS, "actors": ACTOR_RUNS}
+    report = {"tests_passed": 0, "tests_failed": 0, "tests_skipped": len(planned.get(args.suite, ()))}
     code = 1
     try:
         if (platform.system(), platform.machine()) != ("Darwin", "arm64"):
             raise RuntimeError("this gate needs an Apple silicon Mac")
-        if args.suite == "web":
-            gate.web(report)
-            gate.step = "web"
+        if args.suite in planned:
+            getattr(gate, args.suite)(report)
+            gate.step = args.suite
         else:
             gate.step = "probe"
             gate.notes.append(f"macOS {platform.mac_ver()[0]}")
@@ -185,7 +248,7 @@ def main(args):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("--suite", choices=("probe", "web"), required=True)
+    ap.add_argument("--suite", choices=("probe", "web", "actors"), required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--cache", required=True)
     ap.add_argument("--budget-s", type=int, default=720)
