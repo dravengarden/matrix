@@ -725,3 +725,64 @@ async fn home_images_survive_and_damage_holds_only_one_session() -> Result<()> {
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn unreadable_choice_does_not_block_widget_start_or_return() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let h = Host::open(dir.path()).await?;
+    h.seed().await?;
+    h.take().await?;
+    let copies = h.home.join("before-choices");
+    std::fs::create_dir_all(&copies)?;
+    let file = copies.join("another-domain.json");
+    let broken = b"{";
+    std::fs::write(&file, broken)?;
+    // Only Main committed its purge before the restart.
+    h.db.execute_batch("PRAGMA foreign_keys=ON; DELETE FROM sessions WHERE id='a';")?;
+    drop(h);
+
+    let h = Host::open(dir.path()).await?;
+    assert_eq!(h.start().await?, DomainPlace::Home);
+    let sessions = h.ledger.read(WidgetTables::sessions)?;
+    assert_eq!(sessions, ["b"]);
+    // The maintenance pass still reports the file and leaves it for a person.
+    let error = h.store.forget_purged_session_rows().await.unwrap_err();
+    assert!(format!("{error:#}").contains("another-domain.json"));
+    h.back().await?;
+    assert_eq!(h.start().await?, DomainPlace::Main);
+    let sql = "SELECT group_concat(session_id) FROM session_widgets";
+    assert_eq!(h.db.query_row(sql, [], |r| r.get::<_, String>(0))?, "b");
+    assert_eq!(std::fs::read(file)?, broken);
+    Ok(())
+}
+
+#[tokio::test]
+async fn failed_ledger_purge_stops_widget_start_and_return() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let h = Host::open(dir.path()).await?;
+    h.seed().await?;
+    h.take().await?;
+    h.ledger
+        .core::<WidgetTables, _>(WriteClass::Control, |tx| {
+            tx.execute_batch(
+                "CREATE TRIGGER fail_widget_purge BEFORE DELETE ON core_widgets_documents
+             BEGIN SELECT RAISE(ABORT, 'widget purge failed'); END;",
+            )?;
+            Ok(())
+        })
+        .await?;
+    h.db.execute_batch("PRAGMA foreign_keys=ON; DELETE FROM sessions WHERE id='a';")?;
+    drop(h);
+
+    let h = Host::open(dir.path()).await?;
+    let start = h.start().await.unwrap_err();
+    let back = h.back().await.unwrap_err();
+    for error in [start, back] {
+        assert!(
+            format!("{error:#}").contains("widget purge failed"),
+            "{error:#}"
+        );
+    }
+    assert_eq!(h.ledger.read(WidgetTables::sessions)?, ["a", "b"]);
+    Ok(())
+}

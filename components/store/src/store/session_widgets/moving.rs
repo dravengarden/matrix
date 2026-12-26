@@ -461,7 +461,7 @@ impl Store {
         self.locate_domain::<WidgetTables>(Some(home.to_owned()))
             .await?;
         self.connect_domain::<WidgetTables>(ledger).await?;
-        self.forget_purged_session_rows().await?;
+        self.forget_purged_ledger_rows().await?;
         Ok(self.place_of::<WidgetTables>().await)
     }
 
@@ -493,7 +493,7 @@ impl Store {
     /// If the generation differs or any data cannot be returned.
     pub async fn return_widgets(&self, ledger: &Ledger) -> Result<()> {
         self.connect_domain::<WidgetTables>(ledger).await?;
-        self.forget_purged_session_rows().await?;
+        self.forget_purged_ledger_rows().await?;
         let back = self.go_back::<WidgetTables>().await?;
         self.return_together(vec![back], ledger, Box::new(|_| Ok(())))
             .await

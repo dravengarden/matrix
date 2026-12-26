@@ -123,11 +123,24 @@ impl Store {
     /// # Errors
     /// When either database cannot be read or written. The next call goes on.
     pub async fn forget_purged_session_rows(&self) -> Result<usize> {
+        self.forget_purged_rows(true).await
+    }
+
+    /// Before a domain opens or returns, the ledger must be clean even when
+    /// a saved choice needs a person's attention. The full purge reports it.
+    pub(in crate::store) async fn forget_purged_ledger_rows(&self) -> Result<usize> {
+        self.forget_purged_rows(false).await
+    }
+
+    async fn forget_purged_rows(&self, include_copies: bool) -> Result<usize> {
         if self.every_session_held().is_some() {
             // This main Store is perhaps not the one that belongs to the ledger.
             return Ok(0);
         }
         let forgotten = self.forget_purged_in_domains().await;
+        if !include_copies {
+            return forgotten;
+        }
         // Whatever a person has left between the files keeps no row in the ledger.
         self.forget_purged_in_copies().await.and(forgotten)
     }
