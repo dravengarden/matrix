@@ -323,7 +323,7 @@ same goal evidence. A plain `sessions.create` or `queue.submit` watch remains
 scoped to its own prompt.
 
 Completion notices include an informational snapshot when the executor has
-pending calls, commands, subagents, workflows, scheduled wakeups or drafts.
+pending calls, commands, subagents, scheduled wakeups or drafts.
 Use a new `notify:true` message if you need a later turn's result. Approval and
 question reminders go through the owner's existing Tasks and notification
 surfaces. A watched Machine offline for 15 minutes alerts the owner. A

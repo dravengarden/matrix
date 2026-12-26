@@ -11,7 +11,6 @@ Store of 2026-12-23. `store/` means `components/store/src/store/`, `rt/` means
 | Plugins | Rust slot `plugin:<machine>/<plugin>` with rows; desired set stays Core | Stage 10, after Stage 8. The Machine registry first, then the plugins as a move of their own | Own number |
 | Projects | One Core record. No `project` actor | Not before Stage 8. Needs no common commit with the Machine registry | 3 |
 | Observed subagents (`subagent_events`) | A second timeline in the transcript of the parent | With the parent's transcript: Stage 6, Claude in Stage 8 | Own number, unless the reader of the transcripts knows it before anyone writes it |
-| Managed subagents (four empty tables) | `task`, parent `session` | Stage 9, with calls | That of calls |
 | Agent API receipts | Core rows with the key owner, session, operation | As a whole, apart from the sessions | 4 |
 | Automations (owner: the accounts track) | Moved already: `automation:<id>`, Pack `automation`. Left are the import of old rows, the browser preferences and the engine | Old rows any time; preferences with the push subscriptions; the engine with the sessions it starts, Claude in Stage 8 | None of its own so far |
 | Experiments | Definitions: Core rows. Assignment: with its `session` | Definitions as a whole, apart from the sessions; assignments with each session | 5 for the definitions |
@@ -271,26 +270,11 @@ index by child with the present table; then the timeline with the transcript
 writer; Codex in Stage 6; Claude in Stage 8. **Return**: with the parent's
 transcript, or not at all; a parent and its children are never in two places.
 
-### Managed subagents
+### Future idea (not planned yet)
 
-`subagent_sessions`, `subagent_turns`, `subagent_notices` and
-`subagent_definitions` are empty. A managed subagent is a call with several turns.
-It takes the design of calls: child `session`, a lease of the parent, the notice as
-a queue row of the parent, capacity as Core rows. The definitions become state of
-the parent `session` (name, prompt, limit per session as today).
-
-| Transaction in `store/subagents/` | Locks | After |
-| --- | --- | --- |
-| `admit_subagent_start` (`queries.rs:331`) | Machine capacity, account, parent session, then the counts | Parent's turn grants the lease; the capacity row decides |
-| `admit_subagent_turn` (`:559`) | The same, and one active turn | Turn of the `task` |
-| `mark_subagent_running` (`:682`), `settle_subagent_turn` (`:726`) | Session, turn, notice | `task` settles, then one message to the parent |
-| `mark_all_subagents_stopping_for_parent` (`:829`), `confirm_subagent_killed` (`:851`), `mark_subagent_failed_confirmed` (`:903`), `request_subagent_cancel` (`cancel.rs:123`) | Subagent, turn | Turns of the `task`; repeated under the same ID |
-
-Loops in memory: `rt/subagents/reconcile.rs:39-190`, and the start leases in
-`src/core/hub_subagents.rs:44-70`. Both end. Other users:
-`rt/swarms.rs:324`, `rt/swarms/effects.rs:141`, `rt/session_tasks.rs:294`,
-`rt/session_tasks/projection.rs:348`, `rt/session_context/fork/admission.rs:42`,
-`rt/workflows.rs:596`. Nothing has to be copied. The move refuses if a row exists.
+One general form for work done by several agents, where the agents may come
+from different vendors; built later as an actor on top of calls and sessions,
+not per provider.
 
 ## Agent API receipts
 
@@ -1275,7 +1259,6 @@ launch. Each records the answers of the old code first.
 | Catalog, Agents | `session_agents/advance.rs:55,209` reads the open uninstalls and locks the journal tables. It should ask a function of `plugin_operations.rs` |
 | Session rules | Create command with fields for the debug pin and the Machine's experiment readiness. Read assignments only through `list_session_experiment_assignments` |
 | Accounts, Machines | The Machine registry moves before the plugin slots. One function says whether a connection is current and its Machine not revoked. The native sign-in keeps the assignment in its create commit |
-| Calls | Managed subagents take the lease, capacity and notice of calls |
 | Catalog | Retention asks the plugin journal for the releases to keep, and must keep skipping its run on an error |
 
 ## Decided on 2026-12-23

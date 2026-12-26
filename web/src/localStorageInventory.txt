@@ -513,7 +513,6 @@ device-cache web/src/store/inbound.ts | key "cowboy:preferences-changed"
 device-cache web/src/store/inbound.ts | key "cowboy:session-task-output-available"
 device-cache web/src/store/inbound.ts | key "cowboy:session-tasks-updated"
 device-cache web/src/store/inbound.ts | key "cowboy:swarm-updated"
-device-cache web/src/store/inbound.ts | key "cowboy:workflow-updated"
 device-cache web/src/store/types.ts | key "cowboy:product-auth-lost"
 device-cache web/src/subscriptionLoginController.ts | getItem key = `matrix:subscription-login:${scope.owner}:${scope.account}`
 device-cache web/src/subscriptionLoginController.ts | key `cowboy:subscription-login:${scope.owner}:${scope.account}`

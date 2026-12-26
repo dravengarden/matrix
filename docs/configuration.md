@@ -253,9 +253,7 @@ remains available to remove an admission. See the
 | Service | `notifications.delivery` | `true` | live |
 | Service | `projects.picker_hidden` | `[]` | live |
 | Service | `capabilities.commands` | `["antigravity:remote"]` | live |
-| Service | `capabilities.subagents` | `["antigravity:remote"]` | live |
 | Service | `capabilities.swarm` | `[]` | live |
-| Service | `capabilities.workflows` | `[]` | live |
 | Service | `capabilities.code_reads` | `[]` | live |
 | Service | `capabilities.code_extras` | `[]` | live |
 | Service | `capabilities.post_edit_observe` | `[]` | live |
@@ -313,9 +311,8 @@ position to match both. An empty list matches no sessions.
 The operator edits these fleet-wide defaults in the Service configuration.
 The Agent API cannot change the selectors through `configuration.service_set`.
 
-For example, `commands = ["antigravity:remote", "codex:remote"]` also enables
-Matrix background commands for remote Codex sessions when the Machine and
-session permissions support them. Commands, subagents, Swarm and Workflows
+The Service warns and ignores legacy `capabilities.workflows` and
+`capabilities.subagents` settings. Commands and Swarm
 remain unavailable for system, closing, trashed, orchestrated child and
 managed child sessions.
 
@@ -335,9 +332,8 @@ narrow the target's effective policy. It returns `tools_widening_denied`
 for a wider policy.
 
 Continuations and duplicates that inherit settings copy explicit overrides
-and start at revision 0. Existing background commands, subagents, Swarm
-and Workflow records remain readable and stoppable when their capability
-is turned off. Before rolling back to a Controller that predates these keys,
+and start at revision 0. Existing background commands and Swarm records
+remain readable and stoppable when their capability is turned off. Before rolling back to a Controller that predates these keys,
 remove any explicit `[capabilities]` settings and validate the configuration
 with the predecessor's `matrix config check`.
 

@@ -97,7 +97,6 @@ const routes: Record<string, RouteClass> = {
   workspaces: "setup",
   upgrades: "setup",
   automations: "automation",
-  workflows: "automation",
   admin: "admin",
   plugins: "provider",
   providers: "provider",
@@ -122,7 +121,7 @@ function classify(path: string): RouteClass {
   if (/^\/api\/sessions\/[^/]+\/(?:queue|delivery-policy|delivery-hold)(?:\/|$)/.test(path))
     return "queue";
   if (/^\/api\/sessions\/[^/]+\/(?:calls|review-fetch|specs)(?:\/|$)/.test(path)) return "review";
-  if (/^\/api\/sessions\/[^/]+\/(?:workflows|automations)(?:\/|$)/.test(path)) return "automation";
+  if (/^\/api\/sessions\/[^/]+\/automations(?:\/|$)/.test(path)) return "automation";
   const prefix = /^\/api\/([a-z-]+)(?:\/|$)/.exec(path)?.[1];
   return prefix && Object.hasOwn(routes, prefix) ? routes[prefix]! : "other";
 }
