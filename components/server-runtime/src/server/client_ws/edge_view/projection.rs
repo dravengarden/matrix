@@ -48,6 +48,14 @@ impl Snapshot {
                 .into_iter()
                 .map(|(id, _)| id)
                 .collect();
+            // A Store copy from before the birth may lack the row entirely.
+            // Do not silently turn that absence into a removal on the wire.
+            for id in &owned {
+                ensure!(
+                    hub.work_owner(id) == WorkOwner::Actor,
+                    "session ownership disagrees"
+                );
+            }
             let mut generations = HashMap::new();
             let mut queue = None;
             for meta in &mut list {

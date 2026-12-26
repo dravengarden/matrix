@@ -227,6 +227,8 @@ async fn restart_reads_committed_rows_and_refuses_an_old_store_or_wrong_scope() 
     // Lose the process's copy before a read. It must not supply the body.
     hub.show_actor_rows(ID, ActorRows::default());
     assert_ne!(bootstrap(&hub, ID, Some(receipt)), expected);
+    let mut missing = reader(&host, &Hub::new(), ID, true);
+    assert!(missing.read(&person(), None).await.is_err());
     let mut edge = reader(&host, &hub, ID, true);
     hub.unmark_session(ID);
     assert!(edge.read(&person(), Some(start.through)).await.is_err());
@@ -253,6 +255,85 @@ async fn restart_reads_committed_rows_and_refuses_an_old_store_or_wrong_scope() 
     let mut wrong = reader(&host, &hub, ID, true);
     wrong.scope = "wrong".into();
     assert!(wrong.read(&person(), None).await.is_err());
+    host.shutdown().await?;
+    Ok(())
+}
+
+/// The actual Store importer fixture includes scheduled drafts, recovery IDs
+/// and an attachment in object storage. Check the queue on both sides.
+pub(in crate::server) async fn round_trip(
+    moves: crate::server::session_actor::import::moves::Moves<
+        '_,
+        crate::actor_runtime::tests::Backend,
+        crate::actor_runtime::tests::Executor,
+    >,
+    id: &str,
+) {
+    let mut edge = reader(moves.host, moves.hub, id, true);
+    let before = edge.read(&person(), None).await.unwrap();
+    assert_eq!(wire(&before), bootstrap(moves.hub, id, None));
+    moves.to_actor(id).await.unwrap();
+    let moved = edge.read(&person(), None).await.unwrap();
+    assert_eq!(
+        wire(&moved),
+        bootstrap(moves.hub, id, Some(moved.through.ledger))
+    );
+    assert_eq!(
+        wire(&moved)[1]["value"]["drafts"].as_array().unwrap().len(),
+        5
+    );
+    let prior = moved.through;
+    // A new reader has no suffix from before the crash.
+    let mut restart = reader(moves.host, moves.hub, id, true);
+    let replacement = restart.read(&person(), Some(prior)).await.unwrap();
+    assert_eq!(wire(&replacement), wire(&moved));
+    moves.to_hub(id).await.unwrap();
+    let back = edge.read(&person(), Some(prior)).await.unwrap();
+    let current = bootstrap(moves.hub, id, None);
+    assert_eq!(wire(&back).last(), current.last());
+    assert_eq!(wire(&edge.read(&person(), None).await.unwrap()), current);
+    assert_eq!(
+        wire(&edge.read(&person(), Some(before.through)).await.unwrap()),
+        current
+    );
+    assert!(
+        edge.read(&person(), Some(back.through))
+            .await
+            .unwrap()
+            .messages
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn interrupted_socket_keeps_only_the_unsent_suffix() -> Result<()> {
+    use futures::StreamExt as _;
+
+    let dir = tempfile::tempdir()?;
+    let (host, hub) = setup(dir.path()).await?;
+    let mut edge = reader(&host, &hub, ID, true);
+    let mut batch = edge.read(&person(), None).await?;
+    let expected = wire(&batch);
+    let mut first = std::pin::pin!(futures::sink::unfold(
+        false,
+        |sent, _: Message| async move { if sent { Err(()) } else { Ok(true) } }
+    ));
+    assert!(batch.send(&mut first).await.is_err());
+    assert_eq!(wire(&batch), expected[1..]);
+    let (mut sink, mut received) = futures::channel::mpsc::unbounded();
+    let through = batch.send(&mut sink).await?;
+    drop(sink);
+    let Message::Text(text) = received.next().await.unwrap() else {
+        panic!("expected a text frame");
+    };
+    assert_eq!(serde_json::from_str::<Value>(&text)?, expected[1]);
+    assert!(received.next().await.is_none());
+    assert!(
+        edge.read(&person(), Some(through))
+            .await?
+            .messages
+            .is_empty()
+    );
     host.shutdown().await?;
     Ok(())
 }

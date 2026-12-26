@@ -17,7 +17,7 @@ use crate::{
 mod projection;
 use projection::Snapshot;
 #[cfg(test)]
-mod tests;
+pub(in crate::server) mod tests;
 
 /// The receipt versions committed data. The other fields distinguish
 /// concurrent Hub-only changes and positions from a lost in-memory view.
@@ -30,21 +30,22 @@ pub(in crate::server) struct Position {
 
 pub(in crate::server) struct Batch {
     through: Position,
-    messages: Vec<Arc<Outbound>>,
+    messages: VecDeque<Arc<Outbound>>,
 }
 
 impl Batch {
     /// Return a resumable position only after sending the complete batch.
-    /// The wire format remains unchanged. A partial send must reconnect
-    /// with the last position the client actually applied.
-    pub async fn send<S>(&self, sink: &mut S) -> Result<Position>
+    /// Keep the unsent suffix on error. Resume that batch only for the
+    /// same authorized subscription. After memory loss bootstrap anew.
+    pub async fn send<S>(&mut self, sink: &mut S) -> Result<Position>
     where
         S: futures::SinkExt<Message> + Unpin,
     {
-        for message in &self.messages {
+        while let Some(message) = self.messages.front() {
             send_json(sink, message.as_ref())
                 .await
                 .map_err(|()| anyhow::anyhow!("client disconnected"))?;
+            self.messages.pop_front();
         }
         Ok(self.through)
     }
@@ -126,7 +127,7 @@ impl View {
         self.install(next)?;
         let (through, snapshot) = self.current.as_ref().expect("installed snapshot");
         let messages = if after == Some(*through) {
-            Vec::new()
+            VecDeque::new()
         } else if let Some(index) = self.history.iter().position(|(p, _)| Some(*p) == after) {
             self.history
                 .iter()
