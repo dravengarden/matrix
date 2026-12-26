@@ -1,0 +1,295 @@
+//! The fork receipt and context of one session. The shared session domain
+//! owns placement, transfer, restore decisions and the lifetime of the guard.
+use super::*;
+use rusqlite::params;
+use serde_json::json;
+
+#[cfg(test)]
+mod tests;
+
+pub struct Tables;
+
+impl CoreTables for Tables {
+    const NAME: &'static str = "session_context";
+    const STEPS: &'static [&'static str] = &["
+        CREATE TABLE core_session_context_rows(
+            session TEXT PRIMARY KEY, fork TEXT, context TEXT
+        ) STRICT;
+        CREATE UNIQUE INDEX core_session_context_operations ON core_session_context_rows(
+            json_extract(fork,'$.source_session_id'),json_extract(fork,'$.operation')
+        ) WHERE fork IS NOT NULL;
+    "];
+}
+
+/// Raw JSON keeps unknown fields and the difference between absent and null.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct Stored {
+    pub fork: Option<String>,
+    pub context: Option<String>,
+}
+
+fn value(raw: &Option<String>) -> Result<Value> {
+    Ok(raw
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()?
+        .unwrap_or(Value::Null))
+}
+
+fn uncertain(delivery: &Value) -> bool {
+    matches!(delivery["state"].as_str(), Some("unknown" | "preparing"))
+}
+
+impl SessionDomain for Tables {
+    const FORMAT: u32 = ledger_format::SESSION_CONTEXT;
+    const COMMAND: &'static str = "matrix operator home-domains";
+    const AFTER: &'static str = "An unfinished delivery on either side stays held. An unfinished native fork is refused. Nothing starts or sends automatically.";
+    const MAIN: &'static [(&'static str, &'static str)] = &[(
+        "settings",
+        "CASE WHEN substr({}.key,1,13)='session_fork:' THEN substr({}.key,14) \
+              WHEN substr({}.key,1,16)='session_context:' THEN substr({}.key,17) END",
+    )];
+    type Rows = Stored;
+    type With = ();
+
+    async fn read_main(db: &mut sqlx::SqliteConnection, session: &str) -> Result<Stored> {
+        let query = "SELECT (SELECT value FROM settings WHERE key='session_fork:'||$1), \
+                            (SELECT value FROM settings WHERE key='session_context:'||$1)";
+        let (fork, context) = sql::query_as(query).bind(session).fetch_one(db).await?;
+        Ok(Stored { fork, context })
+    }
+
+    async fn write_main(
+        db: &mut sqlx::SqliteConnection,
+        session: &str,
+        rows: &Stored,
+    ) -> Result<()> {
+        for (prefix, raw) in [
+            ("session_fork:", &rows.fork),
+            ("session_context:", &rows.context),
+        ] {
+            let key = format!("{prefix}{session}");
+            sql::query("DELETE FROM settings WHERE key=$1")
+                .bind(&key)
+                .execute(&mut *db)
+                .await?;
+            if let Some(raw) = raw {
+                sql::query("INSERT INTO settings(key,value) VALUES($1,$2)")
+                    .bind(key)
+                    .bind(raw)
+                    .execute(&mut *db)
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+
+    fn read(db: &Connection, session: &str) -> Result<Stored> {
+        Ok(db.query_row(
+            "SELECT fork,context FROM core_session_context_rows WHERE session=?",
+            [session],
+            |row| {
+                Ok(Stored {
+                    fork: row.get(0)?,
+                    context: row.get(1)?,
+                })
+            },
+        )?)
+    }
+
+    fn write(tx: &CoreTx<'_, Self>, session: &str, rows: &Stored) -> Result<()> {
+        tx.execute(
+            "INSERT INTO core_session_context_rows VALUES(?,?,?)",
+            params![session, rows.fork, rows.context],
+        )?;
+        Ok(())
+    }
+
+    fn clear(tx: &CoreTx<'_, Self>, session: &str) -> Result<()> {
+        tx.execute(
+            "DELETE FROM core_session_context_rows WHERE session=?",
+            [session],
+        )?;
+        Ok(())
+    }
+
+    fn is_over(rows: &Stored) -> Result<()> {
+        let fork = value(&rows.fork)?;
+        ensure!(
+            fork.is_null()
+                || (matches!(
+                    fork["state"].as_str(),
+                    Some("forked" | "discarded" | "refused")
+                ) && ["operation", "source_session_id", "source_agent_session_id"]
+                    .iter()
+                    .all(|key| fork[*key].as_str().is_some_and(|s| !s.is_empty()))),
+            "the native fork is open or invalid"
+        );
+        let context = value(&rows.context)?;
+        if !context.is_null() {
+            let revision = context["revision"]
+                .as_u64()
+                .context("invalid context revision")?;
+            let applied = context
+                .get("applied_revision")
+                .map_or(Some(0), Value::as_u64);
+            let delivery = &context["delivery"];
+            ensure!(
+                Some(revision) == applied
+                    && (delivery.is_null()
+                        || matches!(
+                            delivery["state"].as_str(),
+                            Some("accepted" | "failed" | "cancelled")
+                        )),
+                "the context is open"
+            );
+        }
+        Ok(())
+    }
+
+    fn join(mut kept: Stored, other: Option<&Stored>, _with: &()) -> Result<Stored> {
+        let mut context = value(&kept.context)?;
+        let alternate = other
+            .map(|rows| value(&rows.context))
+            .transpose()?
+            .unwrap_or_default();
+        // Even when the chosen copy predates the send, keep its dispatch
+        // fence. The shared copy retains both original receipts.
+        if uncertain(&context["delivery"]) || uncertain(&alternate["delivery"]) {
+            if !uncertain(&context["delivery"]) {
+                if !context.is_object() {
+                    context = json!({"revision":0});
+                }
+                context["delivery"] = alternate["delivery"].clone();
+            }
+            context["delivery"]["state"] = json!("unknown");
+            // Main allows the bootstrap cmid of an injection through its
+            // dispatch fence. Retain the evidence without that exception.
+            if let Some(fields) = context.as_object_mut()
+                && let Some(injection) = fields.remove("injection")
+                && !injection.is_null()
+            {
+                fields.insert("held_injection".into(), injection);
+            }
+            kept.context = Some(context.to_string());
+        }
+        let mut fork = value(&kept.fork)?;
+        let other_fork = other
+            .map(|rows| value(&rows.fork))
+            .transpose()?
+            .unwrap_or_default();
+        if fork.is_null() && other_fork.is_object() {
+            fork = other_fork;
+            fork["state"] = json!("refused");
+            kept.fork = Some(fork.to_string());
+        } else if matches!(fork["state"].as_str(), Some("staging" | "pending")) {
+            fork["state"] = json!("refused");
+            kept.fork = Some(fork.to_string());
+        }
+        Ok(kept)
+    }
+
+    fn facts(rows: &Stored) -> Value {
+        let fork = value(&rows.fork).unwrap_or_default();
+        let context = value(&rows.context).unwrap_or_default();
+        json!({"fork":fork["state"],"operation":fork["operation"],"revision":context["revision"],
+            "applied":context["applied_revision"],"delivery":context["delivery"]["state"],
+            "delivery_operation":context["delivery"]["operation"],"rollover":context["rollover"]["before"]})
+    }
+
+    fn loses(joined: &Stored, sides: &[&Stored]) -> Value {
+        let mut lost = Vec::new();
+        for (index, side) in sides.iter().enumerate() {
+            let facts = Self::facts(side);
+            if side.fork.is_some() && side.fork != joined.fork {
+                lost.push(
+                    json!({"side":index,"row":"session_fork","operation":facts["operation"]}),
+                );
+            }
+            if side.context.is_some() && side.context != joined.context {
+                lost.push(json!({"side":index,"row":"session_context","revision":facts["revision"],"delivery":facts["delivery_operation"]}));
+            }
+        }
+        Value::Array(lost)
+    }
+}
+
+/// Borrow the operation's single session guard for the entire read or turn.
+pub struct Here<'a> {
+    session: &'a str,
+    generation: String,
+}
+
+impl Stay<'_> {
+    /// None means the main Store owns these two settings.
+    pub async fn session_context<'a>(&'a self, session: &'a str) -> Result<Option<Here<'a>>> {
+        Ok(self
+            .side_of::<Tables>(session)
+            .await?
+            .map(|generation| Here {
+                session,
+                generation,
+            }))
+    }
+
+    /// Locate only the destination by index. Before using its receipt,
+    /// check that the destination still belongs to this ledger generation.
+    pub async fn moved_fork(
+        &self,
+        source: &str,
+        operation: &str,
+    ) -> Result<Option<(String, Stored)>> {
+        let (ledger, _) = self.store.by_session::<Tables>()?;
+        let id = ledger.read(|db| {
+            if !has_table(db, "core_session_context_rows")? {
+                return Ok(None);
+            }
+            let query = "SELECT session FROM core_session_context_rows WHERE fork IS NOT NULL
+                AND json_extract(fork,'$.source_session_id')=?
+                AND json_extract(fork,'$.operation')=?";
+            Ok(db
+                .query_row(query, [source, operation], |row| row.get::<_, String>(0))
+                .optional()?)
+        })?;
+        let Some(id) = id else { return Ok(None) };
+        let here = self
+            .session_context(&id)
+            .await?
+            .context("fork destination changed hands")?;
+        let rows = ledger.read(|db| {
+            let tx = db.unchecked_transaction()?;
+            here.read(&tx)
+        })?;
+        Ok(Some((id, rows)))
+    }
+}
+
+impl Here<'_> {
+    pub fn session(&self) -> &str {
+        self.session
+    }
+    pub fn check(&self, db: &Connection) -> Result<()> {
+        check::<Tables>(db, self.session, &self.generation)
+    }
+    pub fn read(&self, db: &Connection) -> Result<Stored> {
+        self.check(db)?;
+        Tables::read(db, self.session)
+    }
+}
+
+#[cfg(feature = "test-support")]
+pub fn fixture<'a>(
+    writer: &mut crate::actor_ledger::HomeWriter,
+    session: &'a str,
+) -> Result<Here<'a>> {
+    writer.install_core::<Places>()?;
+    writer.install_core::<Tables>()?;
+    writer.core::<Tables, _>(|tx| {
+        put(tx, session, HOME, "test")?;
+        Tables::write(tx, session, &Stored::default())
+    })?;
+    Ok(Here {
+        session,
+        generation: "test".into(),
+    })
+}

@@ -80,6 +80,7 @@ mod browser_devices;
     expect(dead_code, reason = "the first domain comes with its move")
 )]
 mod by_session;
+pub use by_session::{Stay as SessionStay, session_context_home};
 mod cardea_operations;
 pub mod child_capacity;
 mod context_start;

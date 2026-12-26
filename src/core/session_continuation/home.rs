@@ -3,53 +3,24 @@
 //! The two settings are classified as Settled by the queue import. The other
 //! settings (carrier, override, consent) belong to session details.
 use anyhow::{Context as _, Result, ensure};
-use rusqlite::{Connection, OptionalExtension as _, params};
+use rusqlite::{Connection, params};
 use serde_json::Value;
 
 use crate::{
-    actor_ledger::CoreTables,
-    core::{ForkRecord, ForkState, settings_keys as keys},
+    core::ForkRecord,
     session_context::Context,
     session_rows::{self, Tx},
+    store::{
+        SessionStay,
+        session_context_home::{Here, Stored},
+    },
 };
 
-pub mod moving;
 #[cfg(test)]
 mod tests;
 
-pub struct Tables;
-
-impl CoreTables for Tables {
-    const NAME: &'static str = "session_context";
-    const STEPS: &'static [&'static str] = &[
-        "
-        CREATE TABLE core_session_context_rows(
-            session TEXT PRIMARY KEY,
-            owner INTEGER NOT NULL,
-            generation TEXT NOT NULL,
-            place TEXT NOT NULL CHECK(place IN ('actor','leaving','main')),
-            fork TEXT,
-            context TEXT,
-            initial INTEGER NOT NULL CHECK(initial IN (0,1) AND (initial=0 OR place='main')),
-            returned BLOB,
-            CHECK((returned IS NOT NULL) = (place='main' AND initial=0)),
-            CHECK(place <> 'main' OR (fork IS NULL AND context IS NULL))
-        ) STRICT;
-        CREATE UNIQUE INDEX core_session_context_operations ON core_session_context_rows(
-            json_extract(fork,'$.source_session_id'),json_extract(fork,'$.operation')
-        ) WHERE fork IS NOT NULL;
-    ",
-        "ALTER TABLE core_session_context_rows ADD COLUMN main_epoch INTEGER;
-        ALTER TABLE core_session_context_rows ADD COLUMN ledger_epoch INTEGER;",
-    ];
-}
-
-/// Keep even explicit nulls and unknown fields intact on a round trip.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Rows {
-    fork: Option<String>,
-    context: Option<String>,
-}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rows(Stored);
 
 fn decode<T: serde::de::DeserializeOwned>(raw: Option<&str>) -> Result<Option<T>> {
     Ok(raw
@@ -60,7 +31,7 @@ fn decode<T: serde::de::DeserializeOwned>(raw: Option<&str>) -> Result<Option<T>
 
 impl Rows {
     pub fn fork(&self) -> Result<Option<ForkRecord>> {
-        let fork = decode::<ForkRecord>(self.fork.as_deref())?;
+        let fork = decode::<ForkRecord>(self.0.fork.as_deref())?;
         if let Some(record) = &fork {
             ensure!(
                 !record.source_session_id.is_empty() && !record.operation.is_empty(),
@@ -71,58 +42,26 @@ impl Rows {
     }
 
     pub fn context(&self) -> Result<Context> {
-        let context = decode::<Context>(self.context.as_deref())?.unwrap_or_default();
+        let context = decode::<Context>(self.0.context.as_deref())?.unwrap_or_default();
         context.validate().map_err(anyhow::Error::msg)?;
         Ok(context)
     }
-
-    fn settled(&self) -> Result<()> {
-        if let Some(record) = self.fork()? {
-            ensure!(
-                !matches!(record.state, ForkState::Staging | ForkState::Pending),
-                "the native fork is open"
-            );
-        }
-        ensure!(!self.context()?.pending(), "the context is open");
-        Ok(())
-    }
 }
 
-/// Both generations must come from the session lane, never from a stale view.
+/// The actor owner and the context generation are checked independently.
 #[derive(Clone, Copy)]
 pub struct At<'a> {
-    pub session: &'a str,
+    pub here: &'a Here<'a>,
     pub owner: u64,
-    pub generation: &'a str,
 }
 
 impl At<'_> {
-    fn check(self, db: &Connection) -> Result<()> {
+    pub fn read(self, db: &Connection) -> Result<Rows> {
+        let rows = Rows(self.here.read(db)?);
         ensure!(
-            !self.session.is_empty()
-                && !self.generation.is_empty()
-                && session_rows::generation(db, self.session)? == Some(self.owner),
+            session_rows::generation(db, self.here.session())? == Some(self.owner),
             "the session changed hands"
         );
-        Ok(())
-    }
-
-    pub fn read(self, db: &Connection) -> Result<Rows> {
-        self.check(db)?;
-        let rows = db
-            .query_row(
-                "SELECT fork,context FROM core_session_context_rows
-             WHERE session=? AND owner=? AND generation=? AND place='actor'",
-                params![self.session, self.owner, self.generation],
-                |row| {
-                    Ok(Rows {
-                        fork: row.get(0)?,
-                        context: row.get(1)?,
-                    })
-                },
-            )
-            .optional()?
-            .context("no current context generation")?;
         rows.fork()?;
         rows.context()?;
         Ok(rows)
@@ -134,7 +73,7 @@ impl At<'_> {
         ensure!(self.read(tx)? == *before, "the context changed");
         context.validate().map_err(anyhow::Error::msg)?;
         let mut value = serde_json::to_value(context)?;
-        if let Some(old) = decode::<Value>(before.context.as_deref())? {
+        if let Some(old) = decode::<Value>(before.0.context.as_deref())? {
             let known = serde_json::to_value(before.context()?)?;
             for (key, field) in old.as_object().context("invalid context")? {
                 if known.get(key).is_none() && !field.is_null() && value.get(key).is_none() {
@@ -145,7 +84,7 @@ impl At<'_> {
         }
         tx.execute(
             "UPDATE core_session_context_rows SET context=? WHERE session=?",
-            params![value.to_string(), self.session],
+            params![value.to_string(), self.here.session()],
         )?;
         Ok(())
     }
@@ -177,6 +116,7 @@ impl At<'_> {
         renewal: &Renewal<'_>,
         reset: impl FnOnce(&Tx<'_>, &Renewal<'_>, Envelope) -> Result<()>,
     ) -> Result<()> {
+        self.here.check(tx)?;
         let mut context = before.context()?;
         ensure!(
             !context.pending() && before.fork()?.is_none(),
@@ -184,7 +124,7 @@ impl At<'_> {
         );
         let cut = renewal.rollover.before;
         ensure!(
-            self.session == renewal.session
+            self.here.session() == renewal.session
                 && !renewal.native.is_empty()
                 && !renewal.cmid.is_empty()
                 && cut > 0
@@ -192,13 +132,18 @@ impl At<'_> {
             "stale renewal"
         );
         ensure!(
-            !session_rows::used(tx, self.session, renewal.cmid, session_rows::Use::Ever)?,
+            !session_rows::used(
+                tx,
+                self.here.session(),
+                renewal.cmid,
+                session_rows::Use::Ever
+            )?,
             "the prompt may have left"
         );
         context.rollover = Some(renewal.rollover.clone());
         self.change(tx, before, &context)?;
         let marker = Envelope {
-            session_id: self.session.to_owned(),
+            session_id: self.here.session().to_owned(),
             seq: cut,
             event: crate::core::context_rollover::renewal_marker(
                 renewal.at_ms,
@@ -222,41 +167,31 @@ impl At<'_> {
             return Ok(None);
         };
         ensure!(
-            log.iter().all(|row| row.session_id == self.session),
+            log.iter().all(|row| row.session_id == self.here.session()),
             "wrong transcript"
         );
         Ok(
             transcript::renewal_pending(log.iter().map(rule_row), complete, rollover.before)
-                .then(|| crate::session_context::renewal_text(self.session, &rollover)),
+                .then(|| crate::session_context::renewal_text(self.here.session(), &rollover)),
         )
     }
 }
 
 /// A retry consults moved destinations too, before reserving a new one.
 /// A destination on its way back is not absent.
-pub fn by_operation(
-    db: &Connection,
+pub async fn by_operation(
+    stay: &SessionStay<'_>,
     source: &str,
     operation: &str,
 ) -> Result<Option<(String, ForkRecord)>> {
-    let found: Option<(String, u64, String)> = db
-        .query_row(
-            "SELECT session,owner,generation FROM core_session_context_rows
-         WHERE fork IS NOT NULL AND json_extract(fork,'$.source_session_id')=?
-         AND json_extract(fork,'$.operation')=?",
-            [source, operation],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
-        .optional()?;
-    let Some((id, owner, generation)) = found else {
+    let Some((id, stored)) = stay.moved_fork(source, operation).await? else {
         return Ok(None);
     };
-    let at = At {
-        session: &id,
-        owner,
-        generation: &generation,
-    };
-    let record = at.read(db)?.fork()?.context("missing fork")?;
+    let record = Rows(stored).fork()?.context("missing fork")?;
+    ensure!(
+        record.source_session_id == source && record.operation == operation,
+        "fork changed"
+    );
     Ok(Some((id, record)))
 }
 
@@ -317,10 +252,15 @@ impl At<'_> {
         {
             let mut except = None;
             if delivery.state == "preparing"
-                && delivery.session_id == self.session
+                && delivery.session_id == self.here.session()
                 && let Some(injection) = context.injection
                 && injection.cmid == format!("context-{}", delivery.operation)
-                && !session_rows::used(db, self.session, &injection.cmid, session_rows::Use::Ever)?
+                && !session_rows::used(
+                    db,
+                    self.here.session(),
+                    &injection.cmid,
+                    session_rows::Use::Ever,
+                )?
             {
                 except = Some(injection.cmid);
             }

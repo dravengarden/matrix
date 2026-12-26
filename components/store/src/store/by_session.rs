@@ -26,6 +26,7 @@ use crate::{
     ledger_format,
 };
 
+pub mod session_context_home;
 mod settle;
 
 #[cfg(test)]
@@ -125,7 +126,7 @@ impl BySession {
 }
 
 /// Every session stays where it is, in all these parts.
-pub(in crate::store) struct Stay<'a> {
+pub struct Stay<'a> {
     store: &'a Store,
     _turn: tokio::sync::RwLockReadGuard<'a, ()>,
 }
@@ -398,7 +399,7 @@ impl Store {
     /// Nobody moves a session, or chooses for one, as long as this lives. Take it once for
     /// an operation and ask it for every part: a second one in the same task waits for a
     /// move that waits for the first, for ever.
-    pub(in crate::store) async fn sessions_stay(&self) -> Stay<'_> {
+    pub async fn sessions_stay(&self) -> Stay<'_> {
         Stay {
             store: self,
             _turn: self.moved.by_session.turn.read().await,
@@ -470,6 +471,14 @@ impl Store {
         for session in sessions {
             put_mark(&mut tx, &format!("{domain}:{session}"), None).await?;
             put_mark(&mut tx, &format!("choice:{domain}:{session}"), None).await?;
+            // Settings have no session foreign key. Remove the stale copies
+            // only with the marks, after the ledger purge has committed.
+            if domain == session_context_home::Tables::NAME {
+                session_context_home::Tables::write_main(&mut tx, session, &Default::default())
+                    .await?;
+                #[cfg(test)]
+                faults::hit("inside context cleanup")?;
+            }
         }
         sql::commit(tx).await?;
         Ok(())
