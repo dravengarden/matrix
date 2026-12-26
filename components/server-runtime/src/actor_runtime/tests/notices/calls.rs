@@ -190,6 +190,7 @@ impl Pair {
             owner: (parent == "a").then(|| "owner".into()),
             clear_generation: 0,
             approval: None,
+            approval_until_ms: None,
         }));
         let actor = self.say(&call, &new).await?;
         Ok(match (main, actor) {
@@ -462,6 +463,7 @@ async fn admitted(host: &Host, ids: [&str; 4], now: i64) -> Result<Record> {
         owner: None,
         clear_generation: 0,
         approval: None,
+        approval_until_ms: None,
     };
     let new = Call::Admit(Box::new(new));
     say(host, &format!("new/{}", ids[1]), ids[1], &new).await?;
