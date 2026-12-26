@@ -18,7 +18,11 @@ async fn child() {
     let desk = prepare(dir, candidate).await;
     let copy = desk.directory().join("older");
     std::fs::create_dir(&copy).unwrap();
-    let path = copy.join("main.sqlite").display().to_string().replace('\'', "''");
+    let path = copy
+        .join("main.sqlite")
+        .display()
+        .to_string()
+        .replace('\'', "''");
     desk.sql(&format!("VACUUM INTO '{path}'")).await;
     take(&desk, candidate).await;
     desk.moves().to_hub(S).await.unwrap();
@@ -30,7 +34,9 @@ async fn check(dir: &Path, candidate: Candidate, actor: bool) {
     let main = store(dir).await;
     main.locate_transcripts(home.clone()).await.unwrap();
     main.settle_transcript_marks().await.unwrap();
-    main.settle_session_marks(Some(home.clone()), None).await.unwrap();
+    main.settle_session_marks(Some(home.clone()), None)
+        .await
+        .unwrap();
     let left = main.left_out_sessions().await.unwrap();
     let expected = actor.then_some(LeftOut::Moved { generation: 1 });
     assert_eq!(left.get(S), expected.as_ref());
@@ -45,12 +51,15 @@ async fn check(dir: &Path, candidate: Candidate, actor: bool) {
     if actor {
         let state = load(host.actor_state(&format!("session:{S}"), SCOPE).unwrap()).unwrap();
         assert!(state.paused);
+        assert!(state.restart.is_some_and(|restart| restart.held && !restart.started));
         assert_eq!((state.queue.len(), state.drafts.len()), (3, 5));
         // This copy really predates the fence. Without its mark it must not
         // restore the stale queue beside an actor, even on the second start.
         let old = store(&dir.join("older")).await;
         for _ in 0..2 {
-            old.settle_session_marks(Some(home.clone()), None).await.unwrap();
+            old.settle_session_marks(Some(home.clone()), None)
+                .await
+                .unwrap();
             let held = old.left_out_sessions().await.unwrap();
             assert!(matches!(held.get(S), Some(LeftOut::Unavailable(_))));
         }
@@ -80,7 +89,12 @@ async fn only_the_committed_owner_recovers() {
                 .status()
                 .unwrap();
             assert_eq!(status.signal(), Some(9), "{candidate:?} {point}: {status}");
-            let dir = std::fs::read_dir(root.path()).unwrap().next().unwrap().unwrap().path();
+            let dir = std::fs::read_dir(root.path())
+                .unwrap()
+                .next()
+                .unwrap()
+                .unwrap()
+                .path();
             check(&dir, candidate, actor).await;
         }
     }

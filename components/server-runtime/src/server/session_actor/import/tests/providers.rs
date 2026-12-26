@@ -30,41 +30,60 @@ async fn rows(desk: &Desk) -> Vec<Row> {
 
 async fn prepare(dir: tempfile::TempDir, candidate: Candidate) -> Desk {
     let desk = Desk::for_provider(dir, candidate.name()).await;
-    desk.store.locate_transcripts(desk.directory().join("home")).await.unwrap();
+    desk.store
+        .locate_transcripts(desk.directory().join("home"))
+        .await
+        .unwrap();
     desk.hub.set_agent_session_id(S, NATIVE.to_owned());
     assert_eq!(desk.hub.agent_session_id_for_resume(S), None);
-    for kind in ["user_message_chunk", "agent_message_chunk"] {
+    for kind in ["user_message_chunk", "agent_thought_chunk", "agent_message_chunk"] {
         let update = json!({
             "sessionUpdate": kind,
             "content": {"type": "text", "text": candidate.name()},
         });
         desk.hub.push(S, Output::Update { update });
     }
-    desk.hub.push(S, Output::TurnEnd {
-        stop_reason: "end_turn".into(),
-        usage: None,
-    });
+    desk.hub.push(
+        S,
+        Output::TurnEnd {
+            stop_reason: "end_turn".into(),
+            usage: None,
+        },
+    );
     desk.flushed().await;
     let providers = desk.store.transcript_providers(S).await.unwrap();
     assert_eq!(providers, [candidate.name()]);
     let release = gate(&desk);
-    assert_eq!(release.admits(&providers), candidate.name() == "antigravity");
+    assert_eq!(
+        release.admits(&providers),
+        candidate.name() == "antigravity"
+    );
     let proposed = candidate.transcript(release);
     let before = rows(&desk).await;
     assert!(before.len() >= 3);
     let mut moving = Moving::begin(&proposed, &desk.store, desk.host.ledger(), S)
-        .await.unwrap().unwrap();
+        .await
+        .unwrap()
+        .unwrap();
     assert!(moving.catch_up(None).await.unwrap());
     moving.seal(Handover::default(), 9).await.unwrap();
     assert_eq!(rows(&desk).await, before);
-    desk.seed(full()).await;
+    let mut seed = full();
+    seed.settings.push((
+        keys::SESSION_AUTOMATIC_RESTART_PREFIX,
+        json!({"cmid": "head", "started": false, "held": true}),
+    ));
+    desk.seed(seed).await;
     desk
 }
 
 async fn take(desk: &Desk, candidate: Candidate) {
     let resume = desk.hub.agent_session_id_for_resume(S);
     assert_eq!(resume.as_deref(), Some(NATIVE));
-    candidate.rehearse(S, resume, desk.moves().to_actor(S)).await.unwrap();
+    candidate
+        .rehearse(S, resume, desk.moves().to_actor(S))
+        .await
+        .unwrap();
 }
 
 async fn round_trip(candidate: Candidate) {
@@ -75,7 +94,10 @@ async fn round_trip(candidate: Candidate) {
     let denied = || session_import::refusals(&before);
     assert_eq!(denied(), [Refusal::Provider]);
     for resume in [None, Some("other".into())] {
-        let error = candidate.rehearse(S, resume, desk.moves().to_actor(S)).await.unwrap_err();
+        let error = candidate
+            .rehearse(S, resume, desk.moves().to_actor(S))
+            .await
+            .unwrap_err();
         assert_eq!(reasons(&error), ["provider"]);
         assert_eq!(desk.owned(), None);
     }
@@ -85,14 +107,22 @@ async fn round_trip(candidate: Candidate) {
     assert!(state.paused);
     assert_eq!((state.queue.len(), state.drafts.len()), (3, 5));
     assert!(!state.identity.counts_restarts);
+    let restart = state.restart.as_ref().unwrap();
+    assert!(restart.held && !restart.started);
+    assert_eq!(restart.cmid, "head");
     assert_eq!(desk.main().await, before);
     assert_eq!(denied(), [Refusal::Provider]);
     desk.moves().to_hub(S).await.unwrap();
     assert_eq!(desk.owned(), None);
     assert_eq!(desk.main().await, before);
-    assert_eq!(desk.hub.agent_session_id_for_resume(S).as_deref(), Some(NATIVE));
+    assert_eq!(
+        desk.hub.agent_session_id_for_resume(S).as_deref(),
+        Some(NATIVE)
+    );
     let mut returning = Returning::begin(&Pace::default(), &desk.store, desk.host.ledger(), S)
-        .await.unwrap().unwrap();
+        .await
+        .unwrap()
+        .unwrap();
     assert!(returning.catch_up(None).await.unwrap());
     returning.settle().await.unwrap();
     assert!(!desk.store.transcript_moved(S).await.unwrap());
@@ -105,7 +135,10 @@ async fn round_trip(candidate: Candidate) {
 async fn protected_history_stays_even_in_a_rehearsal() {
     assert_eq!(MOVABLE, ["codex", "antigravity"]);
     assert_eq!(PROVIDERS, ["codex"]);
-    assert_eq!(ANTHROPIC, ["claude-code", "claude-deepseek", "matrix-pi-anthropic"]);
+    assert_eq!(
+        ANTHROPIC,
+        ["claude-code", "claude-deepseek", "matrix-pi-anthropic"]
+    );
     let candidate = Candidate::Antigravity;
     let desk = prepare(tempfile::tempdir().unwrap(), candidate).await;
     let mut stored = desk.main().await;
@@ -113,7 +146,10 @@ async fn protected_history_stays_even_in_a_rehearsal() {
         stored.providers = vec![candidate.name().into(), (*protected).into()];
         assert!(!candidate.transcript(gate(&desk)).admits(&stored.providers));
         let check = async { session_import::refusals(&stored) };
-        assert_eq!(candidate.rehearse(S, Some(NATIVE.into()), check).await, [Refusal::Provider]);
+        assert_eq!(
+            candidate.rehearse(S, Some(NATIVE.into()), check).await,
+            [Refusal::Provider]
+        );
     }
     desk.end().await;
 }
