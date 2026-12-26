@@ -31,11 +31,53 @@ fn verify<D: ConnectedReturn>(db: &Connection, path: &Path, generation: &str) ->
     D::allowed(db)
 }
 
+pub(super) const PROTECT: &str = "protecting";
+pub(super) const PENDING: &str = "connect Home to finish the protected return";
+
+async fn unmark<D: ConnectedReturn>(tx: &mut sqlx::SqliteConnection, expected: &str) -> Result<()> {
+    let remove = format!("{DROP_MARK} AND request_hash=$3");
+    let changed = sql::query(&remove)
+        .bind(MARKS)
+        .bind(D::NAME)
+        .bind(expected)
+        .execute(tx)
+        .await?;
+    ensure!(changed.rows_affected() == 1, "the move mark changed");
+    Ok(())
+}
+
 impl Store {
+    #[cfg(any(test, feature = "test-support"))]
+    pub(in crate::store) async fn connect_returning<D: ConnectedReturn>(
+        &self,
+        ledger: &Ledger,
+    ) -> Result<()> {
+        let place = D::place(self);
+        if matches!(&*place.source.read().await, Source::Lost(reason) if &**reason==PENDING) {
+            let _ = place.ledger.set(ledger.clone());
+            return self.return_connected::<D>().await;
+        }
+        self.connect_domain::<D>(ledger).await
+    }
+
     pub(in crate::store) async fn return_connected<D: ConnectedReturn>(&self) -> Result<()> {
         let mut place = D::place(self).source.write().await;
-        let Source::Home(home) = &*place else {
-            bail!("{} are not in Home", D::NAME)
+        let mark = self.moved_mark::<D>().await?.context(ANOTHER_MOVE)?;
+        let (home, step) = match &*place {
+            Source::Home(home) => (Arc::clone(home), MOVED),
+            Source::Lost(reason) if &**reason == PENDING => {
+                let generation = mark.strip_prefix("protecting:").context(ANOTHER_MOVE)?;
+                let slot = D::place(self);
+                (
+                    Arc::new(Home {
+                        path: slot.looked().context(ANOTHER_MOVE)?,
+                        ledger: Arc::clone(&slot.ledger),
+                        generation: Some(generation.to_owned()),
+                    }),
+                    PROTECT,
+                )
+            }
+            _ => bail!("{} are not in Home", D::NAME),
         };
         let ledger = home
             .ledger
@@ -48,11 +90,9 @@ impl Store {
             .filter(|g| !g.is_empty())
             .context(ANOTHER_MOVE)?;
         let path = home.path.clone();
-        let expected = move_mark(MOVED, &generation);
-        ensure!(
-            self.moved_mark::<D>().await?.as_deref() == Some(&expected),
-            "{ANOTHER_MOVE}"
-        );
+        let mut expected = move_mark(step, &generation);
+        ensure!(mark == expected, "{ANOTHER_MOVE}");
+        *place = Source::Lost(NOT_NOTED.into());
         self.fence::<D>().await?;
         let directory = path.clone();
         let witness = generation.clone();
@@ -67,16 +107,33 @@ impl Store {
         };
         let mut tx = sql::immediate(&db.pool, "ledger_place::return_connected").await?;
         let main = D::collect(&mut tx).await?;
+        let next = D::returning(&main, rows.clone())?;
+        if next != rows && step == MOVED {
+            // The first durable write closes reads even if power fails
+            // before the stronger holds have committed in Home.
+            unmark::<D>(&mut tx, &expected).await?;
+            expected = move_mark(PROTECT, &generation);
+            sql::query(PUT_MARK)
+                .bind(MARKS)
+                .bind(D::NAME)
+                .bind(&expected)
+                .execute(&mut *tx)
+                .await?;
+            sql::commit(tx).await?;
+            #[cfg(test)]
+            faults::hit("return protection requested")?;
+            tx = sql::immediate(&db.pool, "ledger_place::return_connected").await?;
+            ensure!(
+                D::collect(&mut tx).await? == main,
+                "Main changed during return"
+            );
+        }
         let directory = path.clone();
         let copy = json!({"domain":D::NAME,"generation":generation,
             "at_ms":chrono::Utc::now().timestamp_millis(),"main":D::copy(&main)?, "home":D::copy(&rows)?});
         spawn_blocking(move || write_copy(&directory, D::NAME, copy)).await??;
         #[cfg(test)]
         faults::hit("return copy saved")?;
-        let next = D::returning(&main, rows.clone())?;
-
-        // After interruption nobody in this process may fall through to Main.
-        *place = Source::Lost(NOT_NOTED.into());
         if next != rows {
             let (directory, witness, updated) = (path.clone(), generation.clone(), next.clone());
             ledger
@@ -91,14 +148,7 @@ impl Store {
             #[cfg(test)]
             faults::hit("return protection committed")?;
         }
-        let remove = format!("{DROP_MARK} AND request_hash=$3");
-        let changed = sql::query(&remove)
-            .bind(MARKS)
-            .bind(D::NAME)
-            .bind(expected)
-            .execute(&mut *tx)
-            .await?;
-        ensure!(changed.rows_affected() == 1, "the move mark changed");
+        unmark::<D>(&mut tx, &expected).await?;
         #[cfg(test)]
         faults::hit("return mark removed")?;
         D::replace(&mut tx, &next).await?;

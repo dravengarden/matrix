@@ -27,8 +27,8 @@ use crate::{
     file_origin, ledger_format,
 };
 
-pub(in crate::store) mod copies;
 mod connected_return;
+pub(in crate::store) mod copies;
 pub(in crate::store) use connected_return::ConnectedReturn;
 mod fences;
 mod fits;
@@ -907,6 +907,11 @@ impl Store {
                 if known.is_none_or(|(_, here)| here != there) =>
             {
                 Source::Lost(ANOTHER_MOVE.into())
+            }
+            // The return found stronger evidence in Main. Neither side may
+            // answer until the connected Home has absorbed that evidence.
+            (Ok(Some(Found::Here(Some(_)))), Some(connected_return::PROTECT), Some(_)) => {
+                Source::Lost(connected_return::PENDING.into())
             }
             (Ok(Some(Found::Here(there))), step, Some(path)) => {
                 if step != Some(MOVED) {

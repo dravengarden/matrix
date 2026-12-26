@@ -478,6 +478,7 @@ async fn an_older_ledger_of_the_same_move_opens_no_account() {
         drop(start_counted(dir, startup).await);
         let (store, ledger) = start_counted(dir, Startup::Live).await;
         all_closed(&store, "the next start").await;
+        assert!(store.return_holds().await.is_err());
         settle(&store, Keep::Home).await.unwrap();
         drop((store, ledger));
         let (store, _ledger) = start_counted(dir, Startup::Live).await;
@@ -526,4 +527,248 @@ const BLOCKED_LATER: Restored<HoldTables> = Restored {
 #[tokio::test]
 async fn a_person_can_always_choose_one_side_of_the_holds() {
     a_choice_always_works(&BLOCKED_LATER).await;
+}
+
+async fn for_return(dir: &Path) -> (Store, Ledger) {
+    let store = main_store(dir).await;
+    fill(&store).await;
+    let ledger = open(dir);
+    move_out(&store, &ledger, dir).await.unwrap();
+    set(&store, FREE, Blocked).await.unwrap();
+    set(&store, "unknown", AccountState::UnknownRefusal)
+        .await
+        .unwrap();
+    execute(dir, "UPDATE provider_account_restores SET epoch=8");
+    (store, ledger)
+}
+
+#[tokio::test]
+async fn holds_return_exact_rows_and_only_from_connected_home() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let (store, ledger) = for_return(dir).await;
+    let expected = rows_of_ledger(dir);
+    assert_ne!(rows(&store).await, expected);
+    drop((store, ledger));
+    let store = main_store(dir).await;
+    store.locate_holds(Some(home(dir))).await.unwrap();
+    assert!(store.return_holds().await.is_err());
+    let writer = open(dir);
+    store.connect_holds(&writer).await.unwrap();
+    store.return_holds().await.unwrap();
+    assert_eq!(store.holds_place().await, DomainPlace::Main);
+    assert_eq!(rows(&store).await, expected);
+    assert!(!free_in_main(&store, FREE).await);
+    assert_eq!(
+        store
+            .account_control("unknown")
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        AccountState::UnknownRefusal
+    );
+    let path = std::fs::read_dir(home(dir).join("before-choices"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    let saved: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert!(saved["main"].is_object() && saved["home"].is_object());
+    assert_ne!(saved["main"], saved["home"]);
+    move_out(&store, &writer, dir).await.unwrap();
+    assert_eq!(rows_of_ledger(dir), expected);
+}
+
+#[tokio::test]
+async fn holds_return_after_choice_over_older_main() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    restored(dir).await;
+    let (store, _ledger) = start(dir).await;
+    assert!(store.return_holds().await.is_err());
+    settle(&store, Keep::Home).await.unwrap();
+    let selected = rows_of_ledger(dir);
+    store.return_holds().await.unwrap();
+    all_held(&store).await;
+    assert_eq!(rows(&store).await, selected);
+}
+
+#[tokio::test]
+async fn holds_return_refuses_a_restored_file_after_connect() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let (store, _ledger) = for_return(dir).await;
+    let main = rows(&store).await;
+    execute(
+        dir,
+        "CREATE TABLE snapshot_origin(id TEXT NOT NULL,taken_at_ms INTEGER NOT NULL)",
+    );
+    assert!(store.return_holds().await.is_err());
+    assert_eq!(rows(&store).await, main);
+    assert!(!free_in_main(&store, FREE).await);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn holds_return_keeps_both_blocks_through_the_commit() {
+    use crate::store::preferences::faults::meanwhile_at;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let (store, _ledger) = for_return(dir).await;
+    let other = main_store(dir).await;
+    let reader = store.clone();
+    let checked = Arc::new(AtomicBool::new(false));
+    let seen = checked.clone();
+    let check = move || {
+        tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current().block_on(async {
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(20), reader.account_control(FREE))
+                        .await
+                        .is_err()
+                );
+                assert!(!free_in_main(&other, FREE).await);
+                seen.store(true, Ordering::SeqCst);
+            })
+        });
+    };
+    meanwhile_at("after the main commit", check, store.return_holds())
+        .await
+        .unwrap();
+    assert!(checked.load(Ordering::SeqCst));
+    assert_eq!(
+        store.account_control(FREE).await.unwrap().unwrap().state,
+        Blocked
+    );
+}
+
+#[tokio::test]
+#[ignore = "child for the interrupted hold return"]
+async fn return_child() {
+    let dir = std::path::PathBuf::from(std::env::var_os(DIR).unwrap());
+    let (store, _ledger) = start(&dir).await;
+    store.return_holds().await.unwrap();
+}
+
+fn kill_return(dir: &Path, point: &str) {
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([&format!("{module}::return_child"), "--exact", "--ignored"])
+        .env(DIR, dir)
+        .env(KILL_AT, point)
+        .stdout(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert_eq!(status.signal(), Some(9), "{point}: {status}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn holds_return_reopens_after_each_kill() {
+    for point in [
+        "return copy saved",
+        "return mark removed",
+        "return rows fenced",
+        "after the main commit",
+        "return ledger cleared",
+        "after the ledger commit",
+        "before the end is noted",
+        "between the last marks",
+        "after the end is noted",
+        "returned hold rows",
+        "return observations cleared",
+        "return restore written",
+        "return unknown written",
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let (store, writer) = for_return(dir).await;
+        let expected = rows_of_ledger(dir);
+        drop((store, writer));
+        kill_return(dir, point);
+        let (store, _writer) = start(dir).await;
+        assert_eq!(
+            store.account_control(FREE).await.unwrap().unwrap().state,
+            Blocked,
+            "{point}"
+        );
+        if store.holds_place().await == DomainPlace::Home {
+            assert_eq!(rows_of_ledger(dir), expected, "{point}");
+            store.return_holds().await.unwrap();
+        }
+        assert_eq!(store.holds_place().await, DomainPlace::Main, "{point}");
+        assert_eq!(rows(&store).await, expected, "{point}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn holds_return_preserves_a_stronger_main_and_missing_stop() {
+    for point in [
+        "return protection requested",
+        "return copy saved",
+        "inside strengthened holds",
+        "return protection committed",
+        "after the main commit",
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let store = main_store(dir).await;
+        fill(&store).await;
+        set(&store, BLOCKED, Blocked).await.unwrap();
+        let ledger = open(dir);
+        move_out(&store, &ledger, dir).await.unwrap();
+        set(&store, BLOCKED, Open).await.unwrap();
+        set(&store, FREE, Blocked).await.unwrap();
+        execute(
+            dir,
+            "DELETE FROM provider_account_fences WHERE state='pending'",
+        );
+        drop((store, ledger));
+        kill_return(dir, point);
+        let (store, _writer) = start(dir).await;
+        for id in [FREE, BLOCKED] {
+            assert_eq!(
+                store.account_control(id).await.unwrap().unwrap().state,
+                Blocked,
+                "{point}"
+            );
+        }
+        if store.holds_place().await == DomainPlace::Home {
+            store.return_holds().await.unwrap();
+        }
+        for id in [FREE, BLOCKED] {
+            assert!(!free_in_main(&store, id).await);
+        }
+        let fences = store.account_fences().await.unwrap();
+        assert_eq!(fences.len(), 2);
+        assert!(fences.iter().any(|f| f.state == FenceState::Pending));
+    }
+}
+
+#[tokio::test]
+async fn holds_return_orders_the_stop_after_a_newer_admit() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let store = main_store(dir).await;
+    command(&store, OTHER, "mach-a", Blocked, true).await;
+    let ledger = open(dir);
+    move_out(&store, &ledger, dir).await.unwrap();
+    command(&store, OTHER, "mach-a", Open, true).await;
+    let admitted = store
+        .account_control(OTHER)
+        .await
+        .unwrap()
+        .unwrap()
+        .revision;
+    store.return_holds().await.unwrap();
+    let control = store.account_control(OTHER).await.unwrap().unwrap();
+    assert_eq!(control.state, Blocked);
+    let fences = store.account_fences().await.unwrap();
+    assert_eq!(fences.len(), 1);
+    let fence = &fences[0];
+    assert_eq!(fence.action, AccountFenceAction::Stop);
+    assert_eq!(fence.state, FenceState::Pending);
+    assert!(fence_revision(fence, control.revision).unwrap() > u64::try_from(admitted).unwrap());
 }

@@ -6,9 +6,9 @@ use anyhow::Context as _;
 use serde_json::{Value, json};
 
 use super::{
-    AccountFenceAction, CONTROL, ControlRow, FENCE, HoldTables, Raise, Result, Rows, Store, Stored,
-    Tx, action_name, control, fence_operation_id, held_after_restore, raised, restored_accounts,
-    sql, stored_row,
+    AccountFenceAction, CONTROL, ControlRow, FENCE, FenceRow, HoldTables, Raise, Result, Rows,
+    Store, Stored, Tx, action_name, control, fence_operation_id, held_after_restore, raised,
+    restored_accounts, sql, stored_row,
 };
 use crate::{
     account_controls::AccountState,
@@ -131,6 +131,69 @@ fn joined(kept: Rows, other: Option<&Rows>, with: &With) -> Result<Rows> {
         fences: fences.into_values().collect(),
         dealt: kept.dealt,
     })
+}
+
+// A return is not a restore. Carry the actual observations and pending
+// operations forward, without raising unrelated accounts or replaying work.
+pub(super) fn returning(main: &Rows, mut home: Rows) -> Result<Rows> {
+    let mut controls = BTreeMap::new();
+    for row in home.controls.drain(..).chain(main.controls.iter().cloned()) {
+        let next = state(&row)?;
+        let own: &mut ControlRow = controls.entry(row.0.clone()).or_insert_with(|| row.clone());
+        anyhow::ensure!(
+            own.1 == row.1 && own.2 == row.2,
+            "hold belongs to another owner or provider"
+        );
+        let prior = state(own)?;
+        let rank = |s: AccountState, until: Option<i64>| {
+            (s.severity(), s.stops_usage(), until.unwrap_or(i64::MAX))
+        };
+        let revision = own.7.max(row.7);
+        if rank(next, row.5) > rank(prior, own.5) {
+            *own = row;
+        }
+        own.7 = revision;
+    }
+    let mut fences = BTreeMap::new();
+    let mut replace = BTreeSet::new();
+    for row in home.fences.drain(..).chain(main.fences.iter().cloned()) {
+        super::fence(row.clone())?;
+        let key = (row.0.clone(), row.1.clone());
+        let own: &mut FenceRow = fences.entry(key).or_insert_with(|| row.clone());
+        if own.3 == row.3 {
+            anyhow::ensure!(own.2 == row.2, "different actions for the same fence");
+            if own.4 == "pending" && row.4 == "confirmed" {
+                *own = row;
+            }
+        } else if row.2 == "stop" && (own.2 != "stop" || own.4 == "confirmed" && row.4 == "pending")
+        {
+            replace.insert((row.0, row.1));
+        }
+    }
+    let mut raised = BTreeSet::new();
+    for (key, row) in &mut fences {
+        let (account, machine) = key;
+        let control = controls.get_mut(account).context("fence without control")?;
+        if replace.contains(key) || row.2 == "admit" && state(control)?.stops_units() {
+            // The Machine may already have seen the newer Admit. A stale
+            // Stop cannot supersede it, even if that Stop was confirmed.
+            if raised.insert(account.clone()) {
+                control.7 = control
+                    .7
+                    .checked_add(1)
+                    .context("hold revision exhausted")?;
+            }
+            let stop = AccountFenceAction::Stop;
+            action_name(stop).clone_into(&mut row.2);
+            row.3 = fence_operation_id(account, machine, stop, control.7);
+            "pending".clone_into(&mut row.4);
+            row.5.clear();
+            row.6 = control.6;
+        }
+    }
+    home.controls = controls.into_values().collect();
+    home.fences = fences.into_values().collect();
+    Ok(home)
 }
 
 /// Both sides can have the same.

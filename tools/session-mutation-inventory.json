@@ -1698,7 +1698,15 @@
     "main:insert into:provider_account_fences:$backend::add_missing_stop_fences:5d1d320f3ad0d38f": 1
   },
   "components/store/src/store/account_controls/ledger.rs": {
-    "call:move_domain": 1
+    "call:move_domain": 1,
+    "sql:delete_from:provider_account_restores": 1,
+    "sql:delete_from:provider_account_unobserved_files": 1,
+    "sql:insert_into:provider_account_restores": 1,
+    "sql:insert_into:provider_account_unobserved_files": 1,
+    "main:delete from:provider_account_restores:HoldTables::replace:93bfa9dcef36eefe": 1,
+    "main:delete from:provider_account_unobserved_files:HoldTables::replace:5f261c147b9f1247": 1,
+    "main:insert into:provider_account_restores:HoldTables::replace:52c71d63f009d200": 1,
+    "main:insert into:provider_account_unobserved_files:HoldTables::replace:8100d0af101c4f6b": 1
   },
   "components/store/src/store/account_controls/ledger/settle.rs": {
     "sql:insert_into:provider_account_controls": 1,

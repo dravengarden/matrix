@@ -19,7 +19,7 @@ use crate::{
     provider_account::AccountFenceAction,
     store::{
         StorageBackend, Store,
-        ledger_place::{Domain, Home, Place},
+        ledger_place::{ConnectedReturn, Domain, Home, Place, Settle},
         observed_sql as sql,
     },
 };
@@ -212,10 +212,108 @@ fn raise_in(tx: &Tx<'_>, raise: &Raise<'_>) -> Result<bool> {
     Ok(true)
 }
 
+fn insert_fences(tx: &Tx<'_>, rows: &Rows) -> Result<()> {
+    for row in &rows.fences {
+        tx.execute(
+            "INSERT INTO core_holds_fences VALUES(?,?,?,?,?,?,?)",
+            params![row.0, row.1, row.2, row.3, row.4, row.5, row.6],
+        )?;
+    }
+    Ok(())
+}
+
+impl ConnectedReturn for HoldTables {
+    fn returning(main: &Rows, home: Rows) -> Result<Rows> {
+        settle::returning(main, home)
+    }
+
+    fn strengthen(tx: &Tx<'_>, rows: &Rows) -> Result<()> {
+        for row in &rows.controls {
+            write_control(tx, row)?;
+        }
+        tx.execute("DELETE FROM core_holds_fences", [])?;
+        insert_fences(tx, rows)?;
+        tx.execute(
+            "UPDATE core_holds_moved SET entries=? WHERE singleton=1",
+            [rows.controls.len()],
+        )?;
+        #[cfg(test)]
+        crate::store::preferences::faults::hit("inside strengthened holds")?;
+        Ok(())
+    }
+
+    async fn collect(db: &mut sqlx::SqliteConnection) -> Result<Rows> {
+        let controls =
+            format!("SELECT {CONTROL} FROM provider_account_controls ORDER BY account_id");
+        let fences =
+            format!("SELECT {FENCE} FROM provider_account_fences ORDER BY account_id,machine_id");
+        let controls = sql::query_as(&controls).fetch_all(&mut *db).await?;
+        let fences = sql::query_as(&fences).fetch_all(&mut *db).await?;
+        let restores: Vec<(String, i64)> =
+            sql::query_as("SELECT file,epoch FROM provider_account_restores")
+                .fetch_all(&mut *db)
+                .await?;
+        let unobserved: Vec<String> =
+            sql::query_scalar("SELECT file FROM provider_account_unobserved_files")
+                .fetch_all(&mut *db)
+                .await?;
+        Ok(Rows {
+            controls,
+            fences,
+            dealt: Dealt {
+                restores: restores.into_iter().collect(),
+                unobserved: unobserved.into_iter().collect(),
+            },
+        })
+    }
+
+    async fn replace(db: &mut sqlx::SqliteConnection, rows: &Rows) -> Result<()> {
+        Self::change_main(db, rows).await?;
+        #[cfg(test)]
+        crate::store::preferences::faults::hit("returned hold rows")?;
+        // These observations describe the authoritative file. A stale
+        // acknowledgement must not suppress the next restore check.
+        sql::query("DELETE FROM provider_account_restores")
+            .execute(&mut *db)
+            .await?;
+        sql::query("DELETE FROM provider_account_unobserved_files")
+            .execute(&mut *db)
+            .await?;
+        #[cfg(test)]
+        crate::store::preferences::faults::hit("return observations cleared")?;
+        for (file, epoch) in &rows.dealt.restores {
+            sql::query("INSERT INTO provider_account_restores(file,epoch) VALUES($1,$2)")
+                .bind(file)
+                .bind(epoch)
+                .execute(&mut *db)
+                .await?;
+            #[cfg(test)]
+            crate::store::preferences::faults::hit("return restore written")?;
+        }
+        for file in &rows.dealt.unobserved {
+            sql::query("INSERT INTO provider_account_unobserved_files(file) VALUES($1)")
+                .bind(file)
+                .execute(&mut *db)
+                .await?;
+            #[cfg(test)]
+            crate::store::preferences::faults::hit("return unknown written")?;
+        }
+        Ok(())
+    }
+}
+
+impl Store {
+    /// Return the holds and owed fences from the connected Home.
+    ///
+    /// # Errors
+    /// Ownership or the combined state cannot be established.
+    pub async fn return_holds(&self) -> Result<()> {
+        self.return_connected::<HoldTables>().await
+    }
+}
+
 impl Domain for HoldTables {
     const FORMAT: u32 = ledger_format::HOLDS;
-    /// They do not move back. But a person can say that no move took place, and then the
-    /// ledger of that move can turn up again.
     const REPEATS: bool = true;
     const GUARDED: &'static [&'static str] = &FENCED;
     const COMMAND: &'static str = "matrix operator home-domains";
@@ -232,29 +330,9 @@ impl Domain for HoldTables {
         };
         // One transaction, so that a hold and its fences are of the same commit.
         let mut tx = sql::begin(&db.pool).await?;
-        let controls =
-            format!("SELECT {CONTROL} FROM provider_account_controls ORDER BY account_id");
-        let fences =
-            format!("SELECT {FENCE} FROM provider_account_fences ORDER BY account_id,machine_id");
-        let controls = sql::query_as(&controls).fetch_all(&mut *tx).await?;
-        let fences = sql::query_as(&fences).fetch_all(&mut *tx).await?;
-        let restores: Vec<(String, i64)> =
-            sql::query_as("SELECT file,epoch FROM provider_account_restores")
-                .fetch_all(&mut *tx)
-                .await?;
-        let unobserved: Vec<String> =
-            sql::query_scalar("SELECT file FROM provider_account_unobserved_files")
-                .fetch_all(&mut *tx)
-                .await?;
+        let rows = Self::collect(&mut tx).await?;
         sql::rollback(tx).await?;
-        Ok(Rows {
-            controls,
-            fences,
-            dealt: Dealt {
-                restores: restores.into_iter().collect(),
-                unobserved: unobserved.into_iter().collect(),
-            },
-        })
+        Ok(rows)
     }
 
     fn read(db: &Connection) -> Result<Rows> {
@@ -269,12 +347,7 @@ impl Domain for HoldTables {
         for row in &rows.controls {
             write_control(tx, row)?;
         }
-        for row in &rows.fences {
-            tx.execute(
-                "INSERT INTO core_holds_fences VALUES(?,?,?,?,?,?,?)",
-                params![row.0, row.1, row.2, row.3, row.4, row.5, row.6],
-            )?;
-        }
+        insert_fences(tx, rows)?;
         write_dealt(tx, &rows.dealt)?;
         tx.execute(
             "INSERT INTO core_holds_moved(singleton,entries,at_ms) VALUES(1,?,?)",
@@ -519,7 +592,7 @@ impl Store {
     /// # Errors
     /// When the ledger cannot be read or extended.
     pub async fn connect_holds(&self, ledger: &crate::actor_ledger::Ledger) -> Result<()> {
-        self.connect_domain::<HoldTables>(ledger).await
+        self.connect_returning::<HoldTables>(ledger).await
     }
 
     pub async fn holds_place(&self) -> crate::store::DomainPlace {
