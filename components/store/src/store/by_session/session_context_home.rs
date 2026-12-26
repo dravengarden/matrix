@@ -28,9 +28,8 @@ pub struct Stored {
     pub context: Option<String>,
 }
 
-fn value(raw: &Option<String>) -> Result<Value> {
+fn value(raw: Option<&str>) -> Result<Value> {
     Ok(raw
-        .as_deref()
         .map(serde_json::from_str)
         .transpose()?
         .unwrap_or(Value::Null))
@@ -114,7 +113,7 @@ impl SessionDomain for ContextTables {
     }
 
     fn is_over(rows: &Stored) -> Result<()> {
-        let fork = value(&rows.fork)?;
+        let fork = value(rows.fork.as_deref())?;
         ensure!(
             fork.is_null()
                 || (matches!(
@@ -125,7 +124,7 @@ impl SessionDomain for ContextTables {
                     .all(|key| fork[*key].as_str().is_some_and(|s| !s.is_empty()))),
             "the native fork is open or invalid"
         );
-        let context = value(&rows.context)?;
+        let context = value(rows.context.as_deref())?;
         if !context.is_null() {
             let revision = context["revision"]
                 .as_u64()
@@ -148,9 +147,9 @@ impl SessionDomain for ContextTables {
     }
 
     fn join(mut kept: Stored, other: Option<&Stored>, _with: &()) -> Result<Stored> {
-        let mut context = value(&kept.context)?;
+        let mut context = value(kept.context.as_deref())?;
         let alternate = other
-            .map(|rows| value(&rows.context))
+            .map(|rows| value(rows.context.as_deref()))
             .transpose()?
             .unwrap_or_default();
         // Even when the chosen copy predates the send, keep its dispatch
@@ -173,9 +172,9 @@ impl SessionDomain for ContextTables {
             }
             kept.context = Some(context.to_string());
         }
-        let mut fork = value(&kept.fork)?;
+        let mut fork = value(kept.fork.as_deref())?;
         let other_fork = other
-            .map(|rows| value(&rows.fork))
+            .map(|rows| value(rows.fork.as_deref()))
             .transpose()?
             .unwrap_or_default();
         if fork.is_null() && other_fork.is_object() {
@@ -190,8 +189,8 @@ impl SessionDomain for ContextTables {
     }
 
     fn facts(rows: &Stored) -> Value {
-        let fork = value(&rows.fork).unwrap_or_default();
-        let context = value(&rows.context).unwrap_or_default();
+        let fork = value(rows.fork.as_deref()).unwrap_or_default();
+        let context = value(rows.context.as_deref()).unwrap_or_default();
         json!({"fork":fork["state"],"operation":fork["operation"],"revision":context["revision"],
             "applied":context["applied_revision"],"delivery":context["delivery"]["state"],
             "delivery_operation":context["delivery"]["operation"],"rollover":context["rollover"]["before"]})
@@ -269,7 +268,7 @@ impl Stay<'_> {
             .await?
             .context("fork destination is not here")?;
         let rows = here.rows().await?;
-        let receipt = value(&rows.fork)?;
+        let receipt = value(rows.fork.as_deref())?;
         ensure!(
             receipt["source_session_id"] == source && receipt["operation"] == operation,
             "fork changed"

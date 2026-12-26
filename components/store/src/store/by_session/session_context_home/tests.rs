@@ -123,7 +123,7 @@ async fn either_choice_keeps_a_lost_reply_held() -> Result<()> {
                 .choose_session::<ContextTables>("s", keep, shown["accept"].as_str().unwrap(), &())
                 .await?;
             let rows = kept::<ContextTables>(&store, "s").await;
-            let held = value(&rows.context)?;
+            let held = value(rows.context.as_deref())?;
             assert_eq!(held["delivery"]["state"], "unknown");
             assert_eq!(held["delivery"]["operation"], "x");
             assert_eq!(held["future_field"], true);
@@ -178,7 +178,7 @@ async fn doubt_holds_only_fork_keys_of_that_destination_on_either_side() -> Resu
     let stay = store.sessions_stay().await;
     let (id, receipt) = stay.moved_fork("source", "b").await?.unwrap();
     assert_eq!(id, "b");
-    assert_eq!(value(&receipt.fork)?["operation"], "b");
+    assert_eq!(value(receipt.fork.as_deref())?["operation"], "b");
     assert!(stay.moved_fork("source", "missing").await?.is_none());
     assert!(stay.moved_fork("another-source", "a").await?.is_none());
     for op in ["a", "other"] {
@@ -261,7 +261,7 @@ fn an_open_fork_or_revision_cannot_move() -> Result<()> {
         let rows=Stored{fork:Some(json!({"operation":"fork","source_session_id":"s","source_agent_session_id":"t","state":state}).to_string()),context:None};
         assert!(ContextTables::is_over(&rows).is_err());
         let joined = ContextTables::join(rows, None, &())?;
-        assert_eq!(value(&joined.fork)?["state"], "refused");
+        assert_eq!(value(joined.fork.as_deref())?["state"], "refused");
     }
     let rows = Stored {
         fork: Some("null".into()),

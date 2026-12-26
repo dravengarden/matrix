@@ -139,7 +139,7 @@ pub struct Stay<'a> {
 impl Stay<'_> {
     /// An index can identify a destination before we have a session handle.
     /// Select only its ID. The caller must still resolve ownership with
-    /// side_of and read the receipt through the resulting handle.
+    /// `side_of` and read the receipt through the resulting handle.
     async fn indexed_session<D: SessionDomain>(
         &self,
         table: &'static str,
@@ -603,7 +603,7 @@ impl Store {
                 session_context_home::ContextTables::write_main(
                     &mut tx,
                     session,
-                    &Default::default(),
+                    &session_context_home::Stored::default(),
                 )
                 .await?;
                 #[cfg(test)]
