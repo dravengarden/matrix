@@ -709,11 +709,13 @@
     "call:move_receipts": 1,
     "call:move_to_home": 1,
     "call:settle_catalog": 1,
-    "call:settle_pins": 1
+    "call:settle_pins": 1,
+    "call:settle_usage": 1
   },
   "components/server-runtime/src/server/home_domains/doubts.rs": {
     "call:settle_holds": 1,
-    "call:settle_machines": 1
+    "call:settle_machines": 1,
+    "call:settle_usage": 1
   },
   "components/server-runtime/src/server/library.rs": {
     "call:begin_archive": 1,
@@ -748,6 +750,9 @@
   },
   "components/server-runtime/src/server/machine_api.rs": {
     "call:cancel_machine_enrollment": 1,
+    "call:create_machine_enrollment": 1
+  },
+  "components/server-runtime/src/server/machine_api/owner_command.rs": {
     "call:create_machine_enrollment": 1
   },
   "components/server-runtime/src/server/machine_events/usage_batch.rs": {
@@ -2172,6 +2177,7 @@
     "call:set_marks": 3,
     "call:set_moved_mark": 4,
     "call:write_main": 1,
+    "call:write_with_admission": 1,
     "main:insert into:agent_api_operations:PUT_MARK:ab8d82bad708b663": 1,
     "main:delete from:agent_api_operations:DROP_MARK:d903f13752b73a19": 1,
     "main:insert into:agent_api_operations:Store::set_mark:f5963625c5d06bbc": 1,
@@ -3605,9 +3611,22 @@
     "call:write_turn_cache_fact": 4
   },
   "components/store/src/store/usage/execution.rs": {
+    "call:set_execution": 1,
     "call:set_usage_execution_machine": 2,
     "main:insert into:usage_execution_machines:$storage::set_usage_execution_machine:172c6df42710ef6c": 1,
     "main:delete from:usage_execution_machines:$storage::set_usage_execution_machine:65ade44bdd523b97": 1
+  },
+  "components/store/src/store/usage/home/access.rs": {
+    "call:write_with_admission": 1
+  },
+  "components/store/src/store/usage/home/moving.rs": {
+    "call:close_domain": 2,
+    "call:move_domain": 1,
+    "call:move_usage": 1,
+    "call:set_mark": 4
+  },
+  "components/store/src/store/usage/home/settle.rs": {
+    "call:set_mark": 1
   },
   "components/store/src/store/usage/postgres.rs": {
     "call:add_row": 3

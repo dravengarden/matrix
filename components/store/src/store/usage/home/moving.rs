@@ -86,29 +86,6 @@ impl Store {
         Ok(())
     }
 
-    async fn remember_return(&self) -> Result<()> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            bail!("usage requires SQLite")
-        };
-        // write_back drops the moved mark and puts moving in the transaction
-        // that replaces all three tables. Remember that copy even after note_end.
-        sql::query(&format!(
-            "CREATE TRIGGER IF NOT EXISTS usage_returned
-            AFTER DELETE ON agent_api_operations
-            WHEN OLD.owner_user_id='{owner}' AND OLD.parent_session_id=''
-              AND OLD.operation_id='usage' AND OLD.request_hash LIKE 'moved:%'
-            BEGIN INSERT INTO agent_api_operations
-                (owner_user_id,parent_session_id,operation_id,request_hash,created_at_ms)
-                VALUES ('{owner}','','{RETURNED}',substr(OLD.request_hash,7),0)
-                ON CONFLICT(owner_user_id,parent_session_id,operation_id)
-                DO UPDATE SET request_hash=excluded.request_hash; END",
-            owner = ledger_place::MARKS
-        ))
-        .execute(&db.pool)
-        .await?;
-        Ok(())
-    }
-
     /// Reserved for the Controller at start, before serving requests.
     async fn move_usage(&self, home: &Path, ledger: &Ledger, floor: &Path) -> Result<()> {
         let writes = self.moved.writes();
@@ -120,7 +97,6 @@ impl Store {
         };
         self.machines_for_usage(ledger).await?;
         ledger_place::may_move::<Usage>(floor, writes)?;
-        self.remember_return().await?;
         *db.usage.write() = Access::Closed;
         let result = self.move_domain::<Usage>(home, ledger, floor, writes).await;
         self.locate_usage(home, ledger).await?;
@@ -132,7 +108,6 @@ impl Store {
         if self.locate_usage(home, ledger).await? == DomainPlace::Main {
             return Ok(());
         }
-        self.remember_return().await?;
         let returning = self.go_back::<Usage>().await?;
         let StorageBackend::Sqlite(db) = &self.backend else {
             bail!("usage requires SQLite")
@@ -222,12 +197,17 @@ impl Store {
                     self.usage_place().await == DomainPlace::Main,
                     "usage ledger unavailable"
                 );
-                ensure!(
-                    home.is_none()
-                        && self.moved_mark::<Usage>().await?.is_none()
-                        && self.mark(RETURNED).await?.is_none(),
-                    "missing usage Home"
-                );
+                // Without Home, require both marks absent in one snapshot.
+                let marked: bool = sql::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM agent_api_operations
+                    WHERE owner_user_id=$1 AND parent_session_id='' AND operation_id IN ($2,$3))",
+                )
+                .bind(ledger_place::MARKS)
+                .bind(Usage::NAME)
+                .bind(RETURNED)
+                .fetch_one(&db.pool)
+                .await?;
+                ensure!(home.is_none() && !marked, "missing usage Home");
 
                 *db.usage.write() = Access::Main;
                 if self.mark(ASKED).await?.is_some() {

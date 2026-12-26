@@ -133,7 +133,7 @@ pub(in crate::store) async fn ingest(
     let bytes = serde_json::to_vec(events)?.len();
     let events = events.to_vec();
     ledger
-        .write_class::<Usage, _>(WriteClass::Stream { bytes }, move |db| {
+        .write_with_admission::<Usage, _>(WriteClass::Stream { bytes }, move |db| {
             ensure!(ledger_place::has::<Usage>(db)?, "usage outside Home");
             require_machines(db)?;
             if let Some(epoch) = epoch {
@@ -166,7 +166,7 @@ pub(in crate::store) async fn ingest(
                         *value = json!(i64::from(flag));
                     }
                 }
-                insert_event(db, &row)?;
+                insert_usage_event_row(db, &row)?;
             }
             let previous: Option<(i64,i64)> = db.query_row(
             "SELECT json_extract(body,'$.last_sequence'),json_extract(body,'$.last_occurred_at_ms')

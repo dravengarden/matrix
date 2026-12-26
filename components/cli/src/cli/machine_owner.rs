@@ -45,8 +45,7 @@ impl Target {
         } else {
             let base = normalized_base_url(self.origin.as_deref().context("missing origin")?)?;
             let url = base.join(OWNER_PATH.trim_start_matches('/'))?;
-            let state =
-                crate::config::compat::env_os("MATRIX_AUTH_STATE_DIR", "COWBOY_AUTH_STATE_DIR");
+            let state = std::env::var_os(super::auth_state_env());
             let auth = ClientAuthentication::new(base, None, state.map(Into::into), None)?;
             let authorization = auth
                 .authorize(&reqwest::Method::POST, url.path(), None)

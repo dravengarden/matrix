@@ -55,10 +55,13 @@ impl Settle for Usage {
     }
 
     fn clear(tx: &CoreTx<'_, Self>) -> Result<()> {
-        for table in <Self as Back>::TABLES {
-            tx.execute(&format!("DELETE FROM {table}"), [])?;
-        }
-        tx.execute("DELETE FROM core_usage_witness", [])?;
+        tx.execute_batch(
+            "DELETE FROM core_usage_events;
+            DELETE FROM core_usage_producers;
+            DELETE FROM core_usage_execution;
+            DELETE FROM core_usage_moved;
+            DELETE FROM core_usage_witness;",
+        )?;
         Ok(())
     }
 }

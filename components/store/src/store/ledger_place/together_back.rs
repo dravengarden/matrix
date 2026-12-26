@@ -31,6 +31,8 @@ pub(in crate::store) struct Table {
 
 /// A domain that goes back together with others.
 pub(in crate::store) trait Back: Domain {
+    /// Retain this second mark with the returned rows, even after note_end.
+    const RETURN_RECEIPT: Option<&'static str> = None;
     /// Everything that `clear` empties, the row of the move included.
     const TABLES: &'static [&'static str];
     /// The rows as `read_main` will find them. What only the ledger can say about a
@@ -49,6 +51,7 @@ type Read = fn(&Connection) -> Result<(Vec<Table>, Compare, Clear)>;
 /// A domain on its way back. Nobody else reads or writes it.
 pub(in crate::store) struct Returning<'a> {
     name: &'static str,
+    receipt: Option<&'static str>,
     place: RwLockWriteGuard<'a, Source>,
     has: fn(&Connection) -> Result<bool>,
     read: Read,
@@ -151,6 +154,7 @@ impl Store {
         self.fence::<D>().await?;
         Ok(Returning {
             name: D::NAME,
+            receipt: D::RETURN_RECEIPT,
             place,
             has: has::<D>,
             read: read_of::<D>,
@@ -160,7 +164,13 @@ impl Store {
     /// Write all rows into the main Store, in one commit. It has two fences around
     /// them, one for the domains and one for each session with an actor. Both are away
     /// inside this transaction only.
-    async fn write_back(&self, tables: &[Table], names: &[&str], moving: &str) -> Result<()> {
+    async fn write_back(
+        &self,
+        tables: &[Table],
+        names: &[&str],
+        receipts: &[&str],
+        moving: &str,
+    ) -> Result<()> {
         let StorageBackend::Sqlite(db) = &self.backend else {
             bail!("only a SQLite Store has a ledger")
         };
@@ -192,6 +202,17 @@ impl Store {
                 .bind(MARKS)
                 .bind(name)
                 .bind(moving)
+                .execute(&mut *tx)
+                .await?;
+        }
+        for name in receipts {
+            let (_, generation) = moving
+                .split_once(':')
+                .context("missing return generation")?;
+            sql::query(PUT_MARK)
+                .bind(MARKS)
+                .bind(name)
+                .bind(generation)
                 .execute(&mut *tx)
                 .await?;
         }
@@ -234,7 +255,8 @@ impl Store {
         let names: Vec<_> = all.iter().map(|one| one.name).collect();
         #[cfg(any(test, feature = "test-support"))]
         faults::hit("before the main commit")?;
-        self.write_back(&tables, &names, moving).await?;
+        let receipts: Vec<_> = all.iter().filter_map(|one| one.receipt).collect();
+        self.write_back(&tables, &names, &receipts, moving).await?;
         #[cfg(any(test, feature = "test-support"))]
         faults::hit("after the main commit")?;
         for compare in compares {

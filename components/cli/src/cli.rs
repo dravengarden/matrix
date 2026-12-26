@@ -343,13 +343,18 @@ pub struct IdentityArgs {
 }
 
 #[cfg(feature = "full")]
+fn auth_state_env() -> &'static str {
+    crate::config::compat::env_name("MATRIX_AUTH_STATE_DIR", "COWBOY_AUTH_STATE_DIR")
+}
+
+#[cfg(feature = "full")]
 #[derive(Args)]
 pub struct LoginArgs {
     /// Published HTTPS origin of the Matrix instance.
     pub origin: String,
 
     /// Override the private device-credential directory.
-    #[arg(long, env = crate::config::compat::env_name("MATRIX_AUTH_STATE_DIR", "COWBOY_AUTH_STATE_DIR"))]
+    #[arg(long, env = auth_state_env())]
     pub auth_state_dir: Option<PathBuf>,
 
     /// Name shown when approving this computer and in Account → Devices.

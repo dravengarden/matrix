@@ -638,11 +638,12 @@ impl Home {
         &self,
         write: impl FnOnce(&CoreTx<'_, D>) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        self.write_class::<D, T>(WriteClass::Control, write).await
+        self.write_with_admission::<D, T>(WriteClass::Control, write)
+            .await
     }
 
     /// Streaming writers keep their byte admission class and the generation check.
-    pub(in crate::store) async fn write_class<D: Domain, T: Send + 'static>(
+    pub(in crate::store) async fn write_with_admission<D: Domain, T: Send + 'static>(
         &self,
         class: WriteClass,
         write: impl FnOnce(&CoreTx<'_, D>) -> Result<T> + Send + 'static,

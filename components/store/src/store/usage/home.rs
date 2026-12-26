@@ -107,7 +107,7 @@ fn bodies(db: &Connection, query: &str) -> Result<Vec<Value>> {
     rows.map(|row| Ok(serde_json::from_str(&row?)?)).collect()
 }
 
-fn insert_event(db: &Connection, row: &Value) -> Result<()> {
+fn insert_usage_event_row(db: &Connection, row: &Value) -> Result<()> {
     db.execute(
         "INSERT INTO core_usage_events VALUES (?1,?2,?3,?4)
         ON CONFLICT(machine_id,producer_id,sequence) DO NOTHING",
@@ -210,7 +210,7 @@ impl Domain for Usage {
              BEGIN SELECT RAISE(ABORT,'return usage before changing Machines generation'); END;",
         )?;
         for row in &rows.events {
-            insert_event(tx, row)?;
+            insert_usage_event_row(tx, row)?;
         }
         for row in &rows.producers {
             put_producer(tx, row)?;
@@ -230,6 +230,7 @@ impl Domain for Usage {
 }
 
 impl Back for Usage {
+    const RETURN_RECEIPT: Option<&'static str> = Some(moving::RETURNED);
     const TABLES: &'static [&'static str] = &[
         "core_usage_events",
         "core_usage_producers",
