@@ -5,9 +5,9 @@ const reserved = new Set(["Text", "Int", "Token", "Bool", "Int64", "Nullable", "
 
 function bare(n: Node): void {
   check(
-    !n.directives?.length &&
-      !("decorators" in n && n.decorators.length) &&
-      !("templateParameters" in n && n.templateParameters.length),
+    (n.directives?.length ?? 0) === 0 &&
+      !("decorators" in n && n.decorators.length > 0) &&
+      !("templateParameters" in n && n.templateParameters.length > 0),
     "unsupported annotation or template",
   );
 }
@@ -80,18 +80,23 @@ function alias(n: Node): Shape {
   }
 }
 
-function shape(n: Node): Shape {
+function shape(
+  n: Extract<
+    Node,
+    { kind: K.AliasStatement | K.ModelStatement | K.UnionStatement | K.EnumStatement }
+  >,
+): Shape {
   bare(n);
   switch (n.kind) {
     case K.AliasStatement:
       return alias(n.value);
     case K.ModelStatement:
-      check(!n.extends && !n.is, "model inheritance");
+      check(n.extends === undefined && n.is === undefined, "model inheritance");
       return {
         kind: "object",
         fields: n.properties.map((p) => {
           bare(p);
-          check(p.kind === K.ModelProperty && !p.default, "spread or default");
+          check(p.kind === K.ModelProperty && p.default === undefined, "spread or default");
           return { name: identifier(p.id.sv), type: reference(p.value), optional: p.optional };
         }),
       };
@@ -100,7 +105,7 @@ function shape(n: Node): Shape {
         kind: "union",
         variants: n.options.map((o) => {
           bare(o);
-          check(!o.id, "named variant");
+          check(o.id === undefined, "named variant");
           return reference(o.value);
         }),
       };
@@ -109,7 +114,7 @@ function shape(n: Node): Shape {
         kind: "enum",
         values: n.members.map((m) => {
           bare(m);
-          check(m.kind === K.EnumMember && !m.value, "expected simple enum");
+          check(m.kind === K.EnumMember && m.value === undefined, "expected simple enum");
           return identifier(m.id.sv);
         }),
       };
@@ -123,7 +128,7 @@ export function lower(source: string): Descriptor {
   const ast = parse(source);
   check(ast.parseDiagnostics.length === 0, ast.parseDiagnostics[0]?.message ?? "invalid TypeSpec");
   const [ns, ...rest] = ast.statements;
-  check(ns?.kind === K.NamespaceStatement && !ns.statements, "expected namespace");
+  check(ns?.kind === K.NamespaceStatement && ns.statements === undefined, "expected namespace");
   bare(ns);
   const entries = new Map<string, Shape>();
   for (const n of rest) {

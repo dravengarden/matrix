@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { buildSwarmPack, packPath } from "../../../tools/build-swarm-pack.ts";
+import { rebuild } from "../../../tools/pack-gate/pinned.ts";
 import type { EffectIntent } from "../types.ts";
 import { proposeSwarm, type Participant, type SwarmInput, type SwarmState } from "./swarm.ts";
 
@@ -124,5 +123,6 @@ test("a refusal is remembered, and a member stopped early loses its worker", () 
 });
 
 test("the checked-in Pack matches its source", async () => {
-  expect(readFileSync(packPath, "utf8")).toBe(await buildSwarmPack());
+  const { artifact, pinned } = await rebuild(import.meta.dir);
+  expect(artifact).toBe(pinned);
 });

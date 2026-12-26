@@ -1,10 +1,6 @@
 import { test } from "bun:test";
-import { readFileSync } from "node:fs";
 import { assert, assertEquals, assertThrows } from "../../../tools/test-assert.ts";
-import {
-  buildSessionSupervisorPack,
-  packPath,
-} from "../../../tools/build-session-supervisor-pack.ts";
+import { rebuild } from "../../../tools/pack-gate/pinned.ts";
 import { ActorSdkValidationError, ActorTestHarness } from "../index.ts";
 import {
   DELEGATED_QUOTA_WAIT_MS,
@@ -341,7 +337,7 @@ test("Finding 1: switching session account with lower accountControlRev applies 
 });
 
 test("committed session-supervisor Pack artifact matches source build", async () => {
-  const built = await buildSessionSupervisorPack();
+  const { artifact: built, pinned } = await rebuild(import.meta.dir);
   const parsed: unknown = JSON.parse(built);
   assert(
     parsed !== null &&
@@ -353,5 +349,5 @@ test("committed session-supervisor Pack artifact matches source build", async ()
   assertEquals(parsed.component_id, SUPERVISOR_COMPONENT_ID);
   assertEquals(parsed.capabilities, ["read"]);
   assert(typeof parsed.generation_id === "string" && parsed.generation_id.length === 64);
-  assertEquals(readFileSync(packPath, "utf8"), built);
+  assertEquals(pinned, built);
 });

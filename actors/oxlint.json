@@ -54,5 +54,38 @@
   },
   "jsPlugins": [
     "./rules.mjs"
+  ],
+  "overrides": [
+    {
+      "files": [
+        "[a-z]*/**/*.ts",
+        "**/contracts/actor-sdk-v1/**/*.ts"
+      ],
+      "rules": {
+        "no-restricted-globals": [
+          "error",
+          "Date",
+          "setTimeout",
+          "setInterval",
+          "queueMicrotask",
+          "setImmediate",
+          "performance",
+          "Bun",
+          "process",
+          "crypto",
+          "fetch",
+          "WebSocket",
+          "eval",
+          "require"
+        ],
+        "no-restricted-properties": [
+          "error",
+          {
+            "object": "Math",
+            "property": "random"
+          }
+        ]
+      }
+    }
   ]
 }

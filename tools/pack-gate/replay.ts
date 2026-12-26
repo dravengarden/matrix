@@ -1,6 +1,6 @@
 import { ActorTestHarness } from "../../contracts/actor-sdk-v1/harness.ts";
 import { canonicalJson } from "../../contracts/actor-sdk-v1/transition.ts";
-import type { TransitionEnvelope } from "../../contracts/actor-sdk-v1/types.ts";
+import type { TransitionEnvelope, WakeTimer } from "../../contracts/actor-sdk-v1/types.ts";
 import { strictJson } from "../../contracts/strict-json.ts";
 import { check, record, type Candidate } from "./build.ts";
 import type { Fits } from "./preflight.ts";
@@ -31,7 +31,7 @@ export class FakeHost extends ActorTestHarness<unknown> {
     super({ actorId, initialState, dailyCapMinor: 0 });
   }
 
-  override advanceClockAndFireWakes(nowMs: number) {
+  override advanceClockAndFireWakes(nowMs: number): readonly WakeTimer[] {
     const due = super.advanceClockAndFireWakes(nowMs);
     this.clock = nowMs;
     return due;
@@ -67,14 +67,18 @@ export async function loadWorker(source: string): Promise<Dispatch> {
   };
 }
 
+export async function health(dispatch: Dispatch): Promise<void> {
+  const response = await dispatch(new Request("https://pack.invalid/healthz"));
+  check(response.status === 200 && (await response.text()) === "ok", "health check failed");
+}
+
 export async function replay(
   candidate: Pick<Candidate, "prefix">,
   samples: unknown,
   fits: Fits,
   dispatch: Dispatch,
 ): Promise<number> {
-  const health = await dispatch(new Request("https://pack.invalid/healthz"));
-  check(health.status === 200 && (await health.text()) === "ok", "health check failed");
+  await health(dispatch);
   check(
     record(samples) &&
       typeof samples["actorId"] === "string" &&

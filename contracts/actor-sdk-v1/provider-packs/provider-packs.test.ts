@@ -18,7 +18,7 @@ import {
   recordAccountWideLimit,
   recordGroupRateLimit,
 } from "../index.ts";
-import { buildQuotaHoldPack, packPath } from "../../../tools/build-quota-hold-pack.ts";
+import { rebuild } from "../../../tools/pack-gate/pinned.ts";
 
 const accountId = "account";
 const t1 = 100;
@@ -317,5 +317,6 @@ test("quota holds match the vectors the Controller's holds are held to", () => {
 });
 
 test("the committed quota hold Pack is built from its sources", async () => {
-  assertEquals(readFileSync(packPath, "utf8"), await buildQuotaHoldPack());
+  const { artifact, pinned } = await rebuild(import.meta.dir);
+  assertEquals(artifact, pinned);
 });

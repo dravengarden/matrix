@@ -116,3 +116,20 @@ test("byte-stable v1 bundle answers fixed samples, including refusal", async () 
     "replay differs",
   );
 });
+
+test("the gate selects known directories and never treats an arbitrary path as a pinned Pack", async () => {
+  const { select } = await import("./layout.ts");
+  const { pinnedDirectories, rebuild } = await import("./pinned.ts");
+  const all = select("", "");
+  assert(all.includes(dir));
+  assertEquals(select(dir, "stored.json"), [dir]);
+  assertThrows(() => select("", "stored.json"));
+  assertThrows(() => select("tools/pack-gate", ""));
+  await assertRejects(() => rebuild(dir), Error, "unknown pinned Pack");
+  for (const pinned of pinnedDirectories) {
+    assert(all.includes(pinned));
+    assertEquals(select(pinned, ""), [pinned]);
+    assertThrows(() => select(pinned, "stored.json"));
+    await assertRejects(() => build(pinned, "local"));
+  }
+});

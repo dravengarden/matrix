@@ -31,6 +31,8 @@
   },
   "include": [
     "../actors/**/*.ts",
+    "../contract/*.ts",
+    "../tools/pack-gate/*.ts",
     "../contracts/actor-sdk-v1/**/*.ts"
   ]
 }

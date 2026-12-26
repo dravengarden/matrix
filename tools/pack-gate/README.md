@@ -1,23 +1,36 @@
-# Test an unsigned Pack
+# Offline Pack checks
 
-From the root in `nix develop`, run `just install` and `bash contract/install.sh` once.
-Edit [the example rule](../../actors/pack-example/rules.ts) and run
-`just pack-gate actors/pack-example`. The default directory is the example.
-The gate runs trusted checkout code in Bun, including the bundled worker.
-Use only synthetic or scrubbed fixtures. The JSON result identifies the local
-v1 artifact under `target/pack-gate`, the descriptor and the stored sample file.
-It grants no release authority. Run `bun test ./tools/pack-gate/gate.test.ts`
-when changing the gate itself.
+[Start with a rule and a test](../../actors/README.md). The gate runs
+trusted checkout code in Bun, including the bundled worker. Use synthetic
+or scrubbed fixtures only. The JSON receipt names a local unsigned v1
+artifact under `target/pack-gate`. It grants no release authority.
 
-Each `actors/<name>` supplies `actor.toml`, `worker.ts`, rules, a T1 contract
-and its committed generator outputs. This slice accepts only `read` and
-no inbound messages. Production source gets the T1 compiler settings with
-exact optional properties enabled. Bun tests use the repository tools types.
-The SDK fake host records proposed work in memory. The read-only worker
-replay allows state and events only, supplies `nowMs` on each turn and
-requires both a successful response and refusal of an invalid command.
+The compiler and typed lint run once across the SDK, actors, generator and
+gate. Config links let Oxlint discover the same TypeScript project from
+each source directory. `actors/check.sh` installs the pinned direct tools
+outside the Web dependency graph. For the first run allow registry access
+or use a populated Bun cache.
 
-Pass a second file argument to replace `tests/stored.json`. Supply all four
+- `just check-actors actors/pack-example` checks one manifest Pack. Each
+  actor supplies `actor.toml`, `worker.ts`, rules, a contract, committed
+  generator outputs and tests. Only read-only manifests without inbound
+  messages are accepted. Replay checks state and events against fixed
+  turns including a malformed command.
+- `just check-actors contracts/actor-sdk-v1/automation` checks one pinned
+  Pack. Automation, Swarm, quota holds and session supervision use the same
+  bundler. They retain their existing target and must reproduce the
+  checked-in bytes and answer health checks. They have no generated
+  descriptor or stored-row preflight. The v1 host request type describes
+  the caller's obligation and does not validate arbitrary JSON.
+- `just check-actors` checks all of these and runs the generator, gate,
+  SDK and supervisor replay tests.
+
+For an intentional change to a v1 worker, run `bun tools/pack-gate/pinned.ts
+contracts/actor-sdk-v1/swarm` with its Pack directory to refresh the local
+artifact. Review the diff and run the check again. Host acceptance is separate.
+
+For a manifest Pack, pass a second file argument to replace
+`tests/stored.json`. Supply all four
 descriptor pins and decoded business bodies. Queued, parked, wake and report
 bodies are commands, and open effects use the effects entry. A parked command
 that neither identical reader understands is reported by index. Other bad

@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { buildAutomationPack, packPath } from "../../../tools/build-automation-pack.ts";
+import { rebuild } from "../../../tools/pack-gate/pinned.ts";
 import type { EffectIntent, Json } from "../types.ts";
 import { proposeAutomation } from "./automation.ts";
 import type { AutomationInput } from "./input.ts";
@@ -490,5 +489,6 @@ test("an import never replaces an actor's own state", () => {
 });
 
 test("the checked-in Pack matches its source", async () => {
-  expect(readFileSync(packPath, "utf8")).toBe(await buildAutomationPack());
+  const { artifact, pinned } = await rebuild(import.meta.dir);
+  expect(artifact).toBe(pinned);
 });

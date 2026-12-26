@@ -1,3 +1,5 @@
+import { relative } from "node:path";
+
 // The v1 SDK validates requests, builds wire messages and reports invalid calls
 // to its callers as exceptions. Only these existing boundary functions may throw.
 const boundaries = new Map([
@@ -10,15 +12,18 @@ const boundaries = new Map([
 ]);
 
 function create(context) {
-  const file = context.filename;
-  const sdk = file.split("/contracts/actor-sdk-v1/")[1];
+  const file = relative(process.cwd(), context.filename);
+  const sdk = file.startsWith("contracts/actor-sdk-v1/")
+    ? file.slice("contracts/actor-sdk-v1/".length)
+    : undefined;
+  if (!sdk && !file.startsWith("actors/")) return {};
   const test = file.endsWith(".test.ts") || file.includes("/tests/");
-  const rule = !test && !file.endsWith("/worker.ts") && !file.endsWith("-worker.ts");
+  const rule = !test;
   const report = (node, message) => context.report({ node, message });
   function checkSource(node) {
     if (
-      rule &&
       node.source &&
+      (!test || (!sdk && node.source.value !== "bun:test")) &&
       node.importKind !== "type" &&
       node.exportKind !== "type" &&
       !node.source.value?.startsWith(".")
@@ -62,28 +67,6 @@ function create(context) {
     },
     TSTypeReference(node) {
       if (["Array", "Map", "Set"].includes(node.typeName.name)) checkData(node);
-    },
-    Identifier(node) {
-      if (!rule) return;
-      if (
-        [
-          "Date",
-          "setTimeout",
-          "setInterval",
-          "setImmediate",
-          "performance",
-          "require",
-          "eval",
-          "queueMicrotask",
-          "Bun",
-          "process",
-          "crypto",
-          "fetch",
-          "WebSocket",
-        ].includes(node.name)
-      ) {
-        report(node, "Pass time and effects into rules as data.");
-      }
     },
     MemberExpression(node) {
       if (!rule) return;
