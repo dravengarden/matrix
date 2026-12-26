@@ -32,6 +32,11 @@ pub(in super::super) async fn running() -> Restarted {
 }
 
 pub(in super::super) async fn running_with(child: &str) -> Restarted {
+    running_labelled(child, &[]).await
+}
+
+/// The same with a call that has these labels too.
+pub(in super::super) async fn running_labelled(child: &str, labels: &[(&str, &str)]) -> Restarted {
     let mut fixture = fixture().await;
     fixture.add("parent", "codex", false).await;
     fixture.add("child", child, false).await;
@@ -41,7 +46,7 @@ pub(in super::super) async fn running_with(child: &str) -> Restarted {
     hub.set_dispatch_tx(tx);
     hub.set_status("child", crate::core::Status::Exited, None);
     let store = fixture.state.store.as_ref().unwrap();
-    let record = running_call(store).await;
+    let record = running_call(store, labels).await;
     Restarted {
         fixture,
         record,
@@ -50,11 +55,13 @@ pub(in super::super) async fn running_with(child: &str) -> Restarted {
     }
 }
 
-async fn running_call(store: &Store) -> Record {
+async fn running_call(store: &Store, labels: &[(&str, &str)]) -> Record {
     let request = json!({"schema": 1, "request_id": "request", "purpose": "analysis",
         "instruction": "check", "context": {"scope": "current-worktree"},
         "access": "read-only", "conversation": {"mode": "fresh"}});
-    let request = Request::parse(request.to_string().as_bytes()).unwrap();
+    let mut request = Request::parse(request.to_string().as_bytes()).unwrap();
+    let labels = labels.iter().map(|(of, is)| ((*of).into(), (*is).into()));
+    request.labels.extend(labels);
     let queued = Record {
         schema: 1,
         call_id: "call".into(),

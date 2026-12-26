@@ -162,14 +162,20 @@ pub(super) async fn nothing_leaves(machine: &Machine, before: usize) {
 
 /// A person takes the draft out through whoever has the session.
 async fn remove_draft(controller: &HubController) {
-    let id = first_draft(controller);
+    let id = first_draft(controller).await;
     give(controller, Rule::RemoveDraft { id }).await;
 }
 
-fn first_draft(controller: &HubController) -> String {
+async fn first_draft(controller: &HubController) -> String {
+    draft_of(controller, MOVED).await
+}
+
+/// Clients see a draft just after it is stored, and only then can they name it.
+async fn draft_of(controller: &HubController, session: &str) -> String {
     let hub = controller.hub();
-    let (_, drafts) = hub.queue_and_drafts(MOVED, |_| true).unwrap();
-    hub.actor_item(MOVED, &drafts[0].id)
+    let drafts = || hub.queue_and_drafts(session, |_| true).unwrap().1;
+    until("the draft is shown", async || !drafts().is_empty()).await;
+    hub.actor_item(session, &drafts()[0].id)
 }
 
 pub(super) async fn give(controller: &HubController, rule: Rule) {
@@ -435,11 +441,10 @@ fn a_kill_at_any_step_of_a_move_leaves_a_whole_session() {
 
 /// Ask for the draft as a client does. Whether it has moved.
 async fn move_draft(controller: &HubController, from: &str, to: &str) -> bool {
-    let (state, hub) = (controller.state(), controller.hub());
-    let (_, drafts) = hub.queue_and_drafts(from, |_| true).unwrap();
+    let state = controller.state();
     let draft = Draft {
         from: from.to_owned(),
-        draft: hub.actor_item(from, &drafts[0].id),
+        draft: draft_of(controller, from).await,
         to: to.to_owned(),
         caller: RequestCaller::Person,
     };

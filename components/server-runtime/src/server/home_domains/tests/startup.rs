@@ -68,6 +68,7 @@ impl Started {
             Domain::Incidents => store.incidents_place().await,
             Domain::Notifications => return None,
             Domain::Library => store.library_place().await,
+            Domain::Work => store.work_place().await,
         })
     }
 

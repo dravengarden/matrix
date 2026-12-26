@@ -39,7 +39,7 @@ pub(in crate::server) async fn move_into(store: &Store, dir: &Path, host: Host) 
     store.connect_notice_rows(host.ledger()).await.unwrap();
     let hold = store.hold_notices().unwrap();
     store
-        .move_notices_for_test(&hold, dir, host.ledger(), &floor)
+        .move_with_open_for_test(&hold, dir, host.ledger(), &floor)
         .await
         .unwrap();
     assert!(store.watches_have_moved().await.unwrap());
