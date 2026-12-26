@@ -1003,7 +1003,9 @@ pub async fn run_store_writer_with_floors(
     initial_freeze_floors: Vec<(String, u64)>,
     lane: Option<MovedLane>,
 ) {
-    write_until_closed(
+    // On the heap: each scope around the writer moves this future on its stack, several
+    // times in an unoptimised build.
+    Box::pin(write_until_closed(
         store,
         rx,
         health,
@@ -1011,7 +1013,7 @@ pub async fn run_store_writer_with_floors(
         acks,
         initial_freeze_floors,
         lane,
-    )
+    ))
     .await;
 }
 
