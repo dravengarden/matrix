@@ -72,6 +72,23 @@ fn holders(db: &Connection) -> Result<BTreeMap<String, String>> {
     Ok(names)
 }
 
+// Run inside the same ledger transaction as the handoff. An unfinished
+// transcript import cannot attest to its complete set of image names.
+fn check_transcripts(db: &Connection) -> Result<()> {
+    if !ledger_format::has_table(db, "core_transcript_sessions")? {
+        return Ok(());
+    }
+    let incomplete: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM core_transcript_sessions WHERE importing)
+         OR EXISTS(SELECT name FROM core_transcript_images
+                   UNION SELECT name FROM core_transcript_inbox_images
+                   EXCEPT SELECT holder FROM core_objects WHERE domain='images')",
+        [], |row| row.get(0),
+    )?;
+    ensure!(!incomplete, "incomplete transcript image inventory");
+    Ok(())
+}
+
 fn names(dir: &Path) -> Result<Vec<String>> {
     ensure!(
         fs::symlink_metadata(dir)?.is_dir(),
@@ -122,6 +139,9 @@ impl ImageReader {
             }
             let rows = holders(&db)?;
             ensure!(active || rows.is_empty(), "unowned image holders");
+            if active {
+                check_transcripts(&db)?;
+            }
             for hash in rows.values() {
                 ledger.cas().read(hash)?;
             }
@@ -244,16 +264,6 @@ impl ImageReader {
             File::open(path.parent().context("artifact parent")?)?.sync_all()?;
             format!("main:{id}:{}",hex_sha256(&bytes))
         };
-        ledger.read(|db| {
-            let tx = db.unchecked_transaction()?;
-            if ledger_format::has_table(&tx,"core_transcript_sessions")? {
-                for name in crate::store::transcripts::images(&tx)? {
-                    ensure!(if to_home { pins.contains_key(&name) } else { rows.contains_key(&name) },
-                        "missing transcript image {name}");
-                }
-            }
-            Ok(())
-        })?;
         step("staged")?;
         let pending = format!("moving:{next}");
         let tx = main.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -282,7 +292,9 @@ impl ImageReader {
                 ledger_format::mark_as(tx, &floor, IMAGES, writes)?;
                 if to_home {
                     publish(tx, pins)?;
+                    check_transcripts(tx)?;
                 } else {
+                    check_transcripts(tx)?;
                     for name in rows.keys() {
                         tx.release(name)?;
                     }

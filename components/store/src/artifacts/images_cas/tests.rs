@@ -136,13 +136,17 @@ fn image_crash_child() -> Result<()> {
 #[test]
 fn crash_each_step_in_either_direction() -> Result<()> {
     for forward in [true,false] {
-        for point in ["installed","file","staged","fence","pending","rows","generation","committed","confirm","finished"] {
+        for point in ["installed","file-sync","publish","dir-sync","file","staged","fence","pending","rows","generation","committed","confirm","finished"] {
+            if !forward && matches!(point,"file-sync"|"publish"|"dir-sync") {
+                continue;
+            }
             let dir = tempfile::tempdir()?;
             let root = dir.path();
             let output = Command::new(std::env::current_exe()?)
                 .args(["--exact","artifacts::images_cas::tests::image_crash_child"])
                 .env("IMAGE_CRASH_ROOT",root)
                 .env("IMAGE_DIRECTION",forward.to_string())
+                .env("ACTOR_LEDGER_TEST_CRASH",point)
                 .env("IMAGE_CRASH_POINT",point).output()?;
             assert_eq!(output.status.code(),Some(73),"{point}: {output:?}");
             let main = Connection::open(root.join("main"))?;
@@ -165,5 +169,29 @@ fn crash_each_step_in_either_direction() -> Result<()> {
             assert_eq!(fs::read_dir(old)?.count(),1);
         }
     }
+    Ok(())
+}
+
+#[test]
+fn incomplete_transcript_inventory_cannot_move() -> Result<()> {
+    use crate::transcript::sqlite::TranscriptTables;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let mut main = setup(root)?;
+    let home = ledger(root)?;
+    home.install_core::<TranscriptTables>()?;
+    home.write(crate::actor_ledger::WriteClass::Control, |writer| {
+        writer.core::<TranscriptTables,_>(|tx| {
+            tx.execute_batch("INSERT INTO core_transcript_sessions(session_id,next_seq,projection)
+                VALUES('s',1,'{}');
+                INSERT INTO core_transcript_inbox(session_id,source,row_seq,decision,created_at_ms)
+                VALUES('s','op',0,'{}',1);")?;
+            tx.execute("INSERT INTO core_transcript_inbox_images VALUES('s','op',?)",
+                [format!("{}.png",hex_sha256(b"missing"))])?;
+            Ok(())
+        })
+    })?;
+    assert!(change(&mut main,&home,root,true).is_err());
+    assert!(home.read(place)?.is_none());
     Ok(())
 }
