@@ -288,7 +288,7 @@ impl super::Hub {
         let value = serde_json::to_value(state).ok()?;
         let _gate = self.inner.sync_apply_gate.lock();
         let state = format!("mobile-review:{id}");
-        if self.sync_value(&state) != value {
+        if self.mobile_review_value(id) != value {
             return None;
         }
         let sync = self.inner.sync.lock();
