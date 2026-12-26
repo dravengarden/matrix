@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Only in PATH for the standalone graph warm-up. compact-run has already
+# selected its private cache (or none) by the time Cargo sees this.
+set -euo pipefail
+here=${0%/*}
+PATH=${PATH//"$here:"/}
+[[ :$PATH: != *":$here:"* ]] || exit 1
+[[ ${1:-} == test ]] || exec cargo "$@"
+unset CARGO_MAKEFLAGS MAKEFLAGS MFLAGS
+scratch=$(bash tools/gate-tmpdir.sh)
+dir=$(mktemp -d -p "$scratch")
+trap 'rm -rf -- "$dir"' EXIT
+export GATE_RUSTC_LOCK="$dir/graph" GATE_RUSTC_INNER="$here/admit"
+export GRAPH_CACHE=${RUSTC_WRAPPER:-}
+export RUSTC_WRAPPER="$PWD/tools/gate-rustc.sh"
+if [[ ${GRAPH_CACHE##*/} == sccache ]]; then
+  ln -s "$RUSTC_WRAPPER" "$dir/sccache"
+  export RUSTC_WRAPPER="$dir/sccache"
+fi
+cargo "$@"
