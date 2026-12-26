@@ -698,3 +698,71 @@ fn choice_keeps_spent_proofs_and_blocks_automatic_repush() {
     assert!(!copy.to_string().contains("proof"));
     assert!(!copy.to_string().contains("digest"));
 }
+
+#[test]
+fn portolan_preserves_both_histories_without_exposing_approvals() -> Result<()> {
+    let history = |projection: &str, gap: i64| {
+        Rows::from([
+            (
+                "portolan_audit".into(),
+                vec![
+                    serde_json::json!([
+                        1, "u", "op", "digest", "actor", 1, 123, projection, "proof"
+                    ])
+                    .to_string(),
+                ],
+            ),
+            (
+                "portolan_approvals".into(),
+                vec![r#"["proof","u","op","digest"]"#.into()],
+            ),
+            (
+                "portolan_watermark".into(),
+                vec![format!("[1,1,1,1,{gap}]")],
+            ),
+            ("portolan_outbox".into(), vec![r#"[1,"oid",1]"#.into()]),
+        ])
+    };
+    let text = r#"{ "future": "keep this text" }"#;
+    let a = history(text, 1);
+    let b = history("earlier", 0);
+    let refs = rows::References::default();
+    for (own, other, expected) in [(&a, &b, text), (&b, &a, "earlier")] {
+        let copy = Portolan::copy(own)?;
+        assert_eq!(copy["portolan_audit"][0][7], expected);
+        assert_eq!(
+            copy["portolan_outbox"],
+            serde_json::json!(own["portolan_outbox"])
+        );
+        assert_eq!(
+            copy["portolan_watermark"],
+            serde_json::json!(own["portolan_watermark"])
+        );
+        assert!(!copy.to_string().contains("proof"));
+        assert!(!copy.to_string().contains("digest"));
+        assert!(!Portolan::facts(own).to_string().contains(expected));
+        let joined = Portolan::join(own.clone(), Some(other), &refs)?;
+        assert_eq!(joined["portolan_watermark"], ["[1,1,1,1,1]"]);
+        assert_eq!(joined["portolan_approvals"], own["portolan_approvals"]);
+    }
+    let mut empty = b.clone();
+    for rows in empty.values_mut() {
+        rows.clear();
+    }
+    let mut pending = b.clone();
+    pending.insert("portolan_outbox".into(), vec!["[1,null,0]".into()]);
+    assert_eq!(
+        Portolan::join(empty, Some(&pending), &refs)?["portolan_watermark"],
+        ["[1,0,0,0,1]"]
+    );
+    for row in [
+        r#"["different","u","op","digest"]"#,
+        r#"["proof","u","other","digest"]"#,
+    ] {
+        let mut conflict = b.clone();
+        conflict.insert("portolan_approvals".into(), vec![row.into()]);
+        assert!(Portolan::join(a.clone(), Some(&conflict), &refs).is_err());
+        assert!(Portolan::join(conflict, Some(&a), &refs).is_err());
+    }
+    Ok(())
+}
