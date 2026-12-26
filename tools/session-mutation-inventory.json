@@ -2514,7 +2514,7 @@
     "main:update:plugin_uninstall_operations:$backend::commit_plugin_uninstall:d890545ac6732930": 1,
     "main:update:session_agents:$backend::commit_plugin_uninstall:63ded3e95948d534": 1,
     "main:update:plugin_uninstall_operations:SqliteStorage::implement_journal!:6a1881adf064d2a2": 1,
-    "main:update:sessions:SqliteStorage::implement_journal!:e84a163e0390bda5": 1,
+    "main:update:sessions:SqliteStorage::implement_journal!:8c9147e93b0bcc33": 1,
     "main:update:machines:SqliteStorage::implement_journal!:fe48cda39b1df34f": 1
   },
   "components/store/src/store/policy_profiles/catalog.rs": {
