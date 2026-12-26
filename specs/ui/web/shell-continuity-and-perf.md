@@ -187,7 +187,10 @@ rewrites its document `<style>` for a new one, which makes WebKit
 recalculate the style of the whole document. PERF-CI-17: for the same
 reason, on WebKit each new Emotion rule arrives in its own `<style>`
 element, and opening or closing an ordinary Desktop layer does not write
-an inherited property on the document root.
+an inherited property on the document root. While the Mobile
+Sessions list is closed, no progress ring in it runs, and no row except its
+drag grip has its own `touch-action`. iOS WebKit rebuilds the touch region of
+the whole list whenever something in it repaints.
 
 - Verified-by: `test:web/src/transcriptScrollPerf.test.ts::[PERF-CI-11] detached viewport does not observe backfill rows`
 - Verified-by: `test:web/src/ui/workbench/forcedLayoutReads.test.ts::[PERF-CI-13] holding the dock's left edge never forces a layout`
@@ -204,6 +207,7 @@ an inherited property on the document root.
 - Verified-by: `test:web/src/appendOnlyStyles.test.tsx::[PERF-CI-17] the installed Emotion then appends one element per rule, in order`
 - Verified-by: `test:web/src/appendOnlyStyles.test.tsx::[PERF-CI-17] the product root applies it before any styled element`
 - Verified-by: `test:web/src/desktop/desktopLayerFocusStore.test.ts::[PERF-CI-17] opening ordinary layers leaves the root z-index property alone`
+- Verified-by: `test:tests/visual/closed-sessions.spec.ts::a closed Sessions list costs the page nothing`
 
 ### req-7n4c2k: One session switch commits its result once
 
