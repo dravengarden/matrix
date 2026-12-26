@@ -5901,6 +5901,29 @@ loses, and `accept`. The choice is
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_holds.rs::a_choice_between_two_stores_releases_no_account`
 - Verified-by: `test:components/server-runtime/src/server/local_operator/tests.rs::lost_holds_are_shown_and_settled_without_a_home`
 
+##### The same choice for every other domain, and the purge of a session
+
+Every domain that moves with a generation uses the choice above, except the catalog,
+which has its own because the main Store keeps a copy of it that follows.
+
+- A person can always go on with one side. A domain refuses a choice only while work goes
+  on that ends by itself, never for what its rows say. If both sides have different rows
+  of one ID, the kept side goes on. What has begun there becomes uncertain, and nothing
+  repeats it.
+- Before anything changes, the main Store notes the choice with the generation, and a
+  file in `before-choices` beside the ledger gets the rows of both sides. A person removes
+  it. It is in no backup of Matrix, and a later purge of a session does not change it.
+  Keys and tokens of Machines are not in it.
+- Once a move has ended, the main Store refuses to change the old rows of a session, but
+  the purge of the session takes them along. The ledger removes its rows in the commit
+  that decides the purge, if an actor has the session. Otherwise it does so once the main
+  Store has noted the purge. Without that note, or with an actor, they stay.
+- Verified-by: `test:components/store/src/store/ledger_place/model_tests.rs::a_person_can_always_choose_one_side`
+- Verified-by: `test:components/store/src/store/ledger_place/model_tests.rs::a_choice_is_refused_after_a_change_and_during_work`
+- Verified-by: `test:components/store/src/store/ledger_place/model_tests.rs::a_purge_goes_through_after_the_move`
+- Verified-by: `test:components/store/src/store/ledger_place/model_tests.rs::a_purge_goes_through_after_a_choice`
+- Verified-by: `test:components/store/src/store/ledger_place/model_tests.rs::rows_stay_without_a_purge_and_with_an_actor`
+
 ##### Who decides by a hold and commits in the main Store
 
 Today the lock of the main Store covers both. With the hold in the ledger that lock says
