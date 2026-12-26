@@ -72,7 +72,7 @@ impl LocalCas {
         Ok(dir)
     }
 
-    fn object(&self, digest: &str) -> Result<File> {
+    pub(crate) fn object(&self, digest: &str) -> Result<File> {
         ensure!(valid_digest(digest), "invalid object digest");
         let f = File::options()
             .read(true)
@@ -83,6 +83,8 @@ impl LocalCas {
     }
 
     pub fn read(&self, digest: &str) -> Result<Vec<u8>> {
+        #[cfg(test)]
+        crate::store::preferences::faults::hit("whole image read")?;
         let mut data = Vec::new();
         self.object(digest)?.read_to_end(&mut data)?;
         ensure!(hex_sha256(&data) == digest, "CAS digest mismatch");

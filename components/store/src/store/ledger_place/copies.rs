@@ -48,6 +48,50 @@ pub(in crate::store) fn write_copy(home: &Path, domain: &str, mut copy: Value) -
     Ok(path)
 }
 
+/// Publish a small manifest together with both directories of image files.
+/// A failed write cannot leave a manifest pointing to partial files.
+pub(in crate::store) fn write_images(
+    home: &Path,
+    mut copy: Value,
+    fill: impl FnOnce(&Path) -> Result<()>,
+) -> Result<PathBuf> {
+    let directory = home.join(BEFORE);
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&directory)?;
+    let staged = tempfile::Builder::new()
+        .prefix(".images-")
+        .tempdir_in(home)?;
+    fill(staged.path())?;
+    let at = copy["at_ms"].as_i64().context("a copy without its time")?;
+    copy[UNTIL] = at.saturating_add(KEPT_MS).into();
+    let manifest = staged.path().join("choice.json");
+    let mut file = fs::File::options()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&manifest)?;
+    serde_json::to_writer(&mut file, &copy)?;
+    file.sync_all()?;
+    sync(staged.path())?;
+    let path = directory.join(format!("images-{}", uuid::Uuid::new_v4()));
+    fs::rename(staged.path(), &path)?;
+    sync(&directory)?;
+    sync(home)?;
+    Ok(path.join("choice.json"))
+}
+
+// Image names are content hashes, never session identifiers. Expiry only needs the manifest.
+fn end_images(path: &Path, now_ms: i64) -> Result<()> {
+    let copy = read(&path.join("choice.json"))?.context("missing image manifest")?;
+    anyhow::ensure!(copy["domain"] == "images", "wrong image manifest");
+    if copy[UNTIL].as_i64().context("image copy without expiry")? <= now_ms {
+        fs::remove_dir_all(path)?;
+    }
+    Ok(())
+}
+
 /// The parts of a text that can be an ID.
 fn words(text: &str) -> impl Iterator<Item = &str> {
     text.split(|letter: char| !(letter.is_alphanumeric() || letter == '-' || letter == '_'))
@@ -139,6 +183,18 @@ pub(in crate::store) fn end_copies(
     let (mut stay, mut failed) = (Vec::new(), None);
     for file in files {
         let path = file?.path();
+        if path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_prefix("images-"))
+            .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
+            && path.symlink_metadata()?.is_dir()
+        {
+            if let Err(error) = end_images(&path, now_ms) {
+                failed = Some(error.context(format!("read {}", path.display())));
+            }
+            continue;
+        }
         match end_copy(&path, now_ms) {
             Ok(Some(words)) => stay.push((path, words)),
             Ok(None) => {}

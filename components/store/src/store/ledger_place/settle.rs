@@ -75,6 +75,16 @@ pub(in crate::store) trait Settle: Domain<Rows: serde::Serialize> {
     fn copy(rows: &Self::Rows) -> Result<Value> {
         Ok(serde_json::to_value(rows)?)
     }
+    /// Domains with external objects can publish the manifest and files together.
+    fn save_copy(
+        home: &Path,
+        copy: Value,
+        _main: &Self::Rows,
+        _there: &Self::Rows,
+    ) -> Result<PathBuf> {
+        write_copy(home, Self::NAME, copy)
+    }
+
     /// Give the main Store these rows. They are its own ones, changed and added to. Not
     /// called if `join` has left them as they were.
     fn change_main(
@@ -303,15 +313,22 @@ impl Store {
             "at_ms": chrono::Utc::now().timestamp_millis(),
         });
         // Without rows in a ledger nothing is dropped.
-        if let Some((there, home)) = both.home.as_ref().zip(D::place(self).looked()) {
+        let both = if let Some(home) = D::place(self).looked().filter(|_| both.home.is_some()) {
             let mut copy = choice.clone();
             copy["domain"] = D::NAME.into();
-            copy["main"] = D::copy(&both.main)?;
-            copy["home"] = D::copy(&there.rows)?;
-            let write = spawn_blocking(move || write_copy(&home, D::NAME, copy));
-            let path = write.await?.context("keep a copy of both sides")?;
+            let write = spawn_blocking(move || -> Result<_> {
+                let other = &both.home.as_ref().context("missing ledger rows")?.rows;
+                copy["main"] = D::copy(&both.main)?;
+                copy["home"] = D::copy(other)?;
+                let path = D::save_copy(&home, copy, &both.main, other)?;
+                Ok((path, both))
+            });
+            let (path, both) = write.await?.context("keep a copy of both sides")?;
             choice["both_sides"] = path.display().to_string().into();
-        }
+            both
+        } else {
+            both
+        };
         self.note_choice::<D>(choice).await?;
         let settled = match keep {
             Keep::Main => {
