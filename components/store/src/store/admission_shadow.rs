@@ -927,6 +927,7 @@ impl Store {
     /// Capture one owner's complete read-only shadow snapshot inside a single
     /// atomic read-only transaction (`REPEATABLE READ READ ONLY` on `PostgreSQL`,
     /// deferred read transaction on `SQLite`).
+    #[allow(clippy::too_many_lines)]
     pub async fn read_shadow_snapshot(
         &self,
         query: &ShadowReadQuery,

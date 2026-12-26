@@ -320,6 +320,7 @@ impl Store {
         self.update_preferences_as(owner, operation, change, None, None)
             .await
     }
+    #[allow(clippy::too_many_lines)]
     pub async fn update_preferences_as(
         &self,
         owner: &str,

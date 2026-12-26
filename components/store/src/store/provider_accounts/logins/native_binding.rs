@@ -5,6 +5,7 @@ use crate::store::observed_sql as sql;
 use crate::store::provider_accounts::Change;
 
 impl Store {
+    #[allow(clippy::too_many_lines)]
     pub async fn bind_native_login_identity(
         &self,
         owner: &str,

@@ -387,6 +387,7 @@ impl SqliteStorage {
             .collect())
     }
 
+    #[allow(clippy::too_many_lines)]
     async fn backfill_subagent_anchors(&self, session_id: &str) -> Result<Option<usize>> {
         // Reads before it writes: a SQLite snapshot upgraded after another
         // commit fails at once, whatever the busy timeout says.

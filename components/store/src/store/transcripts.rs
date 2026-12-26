@@ -709,8 +709,6 @@ pub fn images(db: &rusqlite::Connection) -> Result<std::collections::HashSet<Str
     Ok(names.collect::<Result<_, _>>()?)
 }
 
-/// The rows in `events` that this reader may see.
-
 impl Store {
     /// Say where the Home's ledger is, before anything reads a transcript.
     /// Until then a moved session is unavailable. It also is while the ledger
@@ -940,9 +938,9 @@ impl Store {
                 )
                 .bind(session_id)
                 .bind(fork)
-                .fetch_one(&mut **&mut main)
+                .fetch_one(&mut *main)
                 .await?;
-                0..before.with_context(|| format!("{fork} reads no rows of {}", session_id))?
+                0..before.with_context(|| format!("{fork} reads no rows of {session_id}"))?
             }
         };
         Ok(Transcript {

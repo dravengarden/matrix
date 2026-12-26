@@ -256,6 +256,7 @@ impl SqliteStorage {
         Ok(row.and_then(|(turn,)| turn))
     }
 
+    #[allow(clippy::type_complexity)]
     async fn find_managed_call_for_escalation(
         &self,
         parent: &str,
@@ -301,6 +302,7 @@ impl SqliteStorage {
         .transpose()
     }
 
+    #[allow(clippy::type_complexity)]
     async fn terminal_managed_calls_for_reconciliation(
         &self,
         limit: i64,

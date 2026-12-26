@@ -159,7 +159,7 @@ impl Store {
             ensure!(
                 admitted
                     .as_ref()
-                    .is_some_and(|receipt| receipt.is_native_promotion())
+                    .is_some_and(super::super::logins::Receipt::is_native_promotion)
                     == source.is_some(),
                 "native_promotion_receipt_changed"
             );

@@ -14,6 +14,7 @@ impl Store {
     /// No remote effects. Evidence and completion are serialized with every
     /// account/login/grant writer. An unknown commit outcome is safe to retry
     /// with the original owner and operation; no cleanup is dispatched here.
+    #[allow(clippy::too_many_lines)]
     pub async fn complete_provider_revocation(&self, owner: &str, operation: &str) -> Result<bool> {
         // The old rows of what has moved do not end any more. In the order of the move.
         let tasks = self.stay::<TaskTables>().await?;

@@ -367,6 +367,7 @@ impl Store {
     /// (`placement_profile`, `call_policy`, `environment_profile`) with expected
     /// head revision CAS, dependency revision rechecks, idempotent operation
     /// replay, and atomic Portolan journaling.
+    #[allow(clippy::too_many_lines)]
     pub async fn p10_put_management_profile(
         &self,
         req: &PutP10ManagementProfile,
@@ -423,11 +424,7 @@ impl Store {
                     .bind(&req.slug)
                     .fetch_one(&mut *tx)
                     .await?;
-                    if current_rev != req.expected_revision {
-                        P10ProfileWriteOutcome::Conflict {
-                            current_revision: current_rev,
-                        }
-                    } else {
+                    if current_rev == req.expected_revision {
                         let next_rev = current_rev.checked_add(1).context("revision_overflow")?;
                         if req.archived {
                             ensure!(current_rev > 0, "profile_not_found");
@@ -496,6 +493,10 @@ impl Store {
                         .fetch_one(&mut *tx)
                         .await?;
                         P10ProfileWriteOutcome::Applied(row.into_record()?)
+                    } else {
+                        P10ProfileWriteOutcome::Conflict {
+                            current_revision: current_rev,
+                        }
                     }
                 }
             };
@@ -681,6 +682,7 @@ impl Store {
 
     /// Pin an immutable P10 profile revision to an existing owner target
     /// revision, enforcing step-up and Portolan journaling atomically.
+    #[allow(clippy::too_many_lines)]
     pub async fn p10_bind_profile_revision(
         &self,
         req: &NewP10ProfileBinding,

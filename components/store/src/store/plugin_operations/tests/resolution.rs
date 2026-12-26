@@ -48,7 +48,7 @@ async fn old_migration_reader(store: &Store) {
     }
     let mut reader = sqlx::migrate::Migrator::new(root.path()).await.unwrap();
     reader.set_ignore_missing(true);
-    reader.run(&store.sqlite().pool).await.unwrap()
+    reader.run(&store.sqlite().pool).await.unwrap();
 }
 
 async fn session_snapshot(store: &Store) -> Vec<serde_json::Value> {

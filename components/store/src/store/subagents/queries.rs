@@ -892,14 +892,14 @@ impl SqliteStorage {
         .bind(now_ms)
         .execute(&mut *tx)
         .await?;
-        sql::query(&format!(
+        sql::query(
             "UPDATE subagent_notices \
                          SET state = 'consumed', reason = 'subagent_killed', \
                              dispatch_started_at_ms = NULL, dispatch_command_id = NULL, \
                              dispatch_worker_epoch = NULL, \
                              updated_at_ms = MAX(updated_at_ms + 1, $2) \
-                         WHERE subagent_id = $1 AND state = 'enqueued'"
-        ))
+                         WHERE subagent_id = $1 AND state = 'enqueued'",
+        )
         .bind(subagent_id)
         .bind(now_ms)
         .execute(&mut *tx)

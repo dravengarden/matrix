@@ -806,9 +806,9 @@ impl Store {
             .bind(owner).execute(&mut *tx)).await?;
             anyhow::ensure!(locked.rows_affected() == 1, "account_unavailable");
             if transition_is_saved(&mut tx, owner, &usage).await? {
-                let result = action(None).await?;
+                action(None).await?;
                 sql::commit(tx).await?;
-                return Ok(result);
+                return Ok(());
             }
             let value: String = sql::query_scalar("SELECT value FROM provider_login_operations WHERE owner_user_id=$1 AND operation_id=$2")
             .bind(owner).bind(operation).fetch_one(&mut *tx).await?;
@@ -920,10 +920,9 @@ impl Store {
                 "COALESCE($19, CAST(strftime('%s', 'now') AS INTEGER) * 1000)",
                 crate::store::session_agents::mirror_sqlite
             );
-            let result = action(resolved_donor).await?;
+            action(resolved_donor).await?;
             sql::commit(tx).await?;
-            result
-        };
+        }
         Ok(())
     }
 }

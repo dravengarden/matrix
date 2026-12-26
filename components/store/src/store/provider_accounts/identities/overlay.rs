@@ -73,9 +73,9 @@ impl Store {
                 person() && change.confirmed && (1..=128).contains(&change.operation_id.len()),
                 "confirmation required"
             );
-            let raw: String = sql::query_scalar(&format!(
-                "SELECT value FROM provider_account_registries WHERE owner_user_id=$1"
-            ))
+            let raw: String = sql::query_scalar(
+                "SELECT value FROM provider_account_registries WHERE owner_user_id=$1",
+            )
             .bind(owner)
             .fetch_one(&mut *tx)
             .await?;

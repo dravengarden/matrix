@@ -262,6 +262,7 @@ impl SqliteStorage {
         sql::commit(tx).await.context("commit audience freeze")
     }
 
+    #[allow(clippy::type_complexity)]
     async fn due_deliveries(&self, now_ms: i64, limit: i64) -> Result<Vec<Delivery>> {
         let rows: Vec<(
             String,

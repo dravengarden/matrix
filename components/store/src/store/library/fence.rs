@@ -39,8 +39,6 @@ macro_rules! main {
     }};
 }
 
-/// Every row of the library, in place of those that are there.
-
 /// Nothing may still move between the ledger and the main Store.
 pub(super) fn ensure_settled(db: &Connection) -> Result<()> {
     let open: bool = db.query_row(
@@ -307,6 +305,7 @@ async fn put_folders_back(tx: &mut sqlx::SqliteConnection, library: &Library) ->
     Ok(())
 }
 
+#[allow(clippy::too_many_lines)]
 async fn put_drafts_back(tx: &mut sqlx::SqliteConnection, library: &Library) -> Result<()> {
     let rows = library.drafts.main_rows()?;
     // Today's writers lock these rows, and some look here for the owners.

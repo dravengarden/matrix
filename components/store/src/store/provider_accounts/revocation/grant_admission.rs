@@ -84,6 +84,7 @@ impl Store {
             .expect("with_grant_cleanup produced output"))
     }
 
+    #[allow(clippy::too_many_lines)]
     async fn with_grant_cleanup_inner(
         &self,
         owner: &str,

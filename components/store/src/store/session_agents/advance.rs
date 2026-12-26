@@ -70,6 +70,7 @@ async fn ensure_native_is_free(
     Ok(())
 }
 
+#[allow(clippy::too_many_lines, clippy::type_complexity)]
 async fn plan_sqlite(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     key: &SessionAgentKey,
@@ -214,6 +215,7 @@ async fn phase_sqlite(
     Ok(())
 }
 
+#[allow(clippy::too_many_lines)]
 async fn commit_sqlite(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     key: &SessionAgentKey,

@@ -268,6 +268,7 @@ impl Store {
             .await
     }
 
+    #[allow(clippy::too_many_lines)]
     async fn record_provider_account_stop_inner(
         &self,
         owner: &str,

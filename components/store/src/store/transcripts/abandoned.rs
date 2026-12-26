@@ -51,7 +51,7 @@ impl Store {
     }
 
     async fn note(&self, key: &str) -> Result<()> {
-        let db = self.transcript_source()?;
+        let db = self.sqlite();
         sql::query(
             "INSERT INTO settings(key, value, updated_at_ms) VALUES ($1, 'true', $2) \
              ON CONFLICT(key) DO UPDATE SET updated_at_ms = excluded.updated_at_ms",

@@ -302,6 +302,7 @@ impl Store {
     /// Atomically archive a session queue draft to Trash AND persist the
     /// session's updated `queue`/`drafts` inside one SQL transaction (R3-4).
     /// Only while the main Store has the library; its mark refuses it otherwise.
+    #[allow(clippy::too_many_lines)]
     pub async fn atomic_archive_session_draft(
         &self,
         args: AtomicArchiveDraftArgs<'_>,
@@ -617,7 +618,7 @@ impl Store {
         &self,
         receipt_id: &str,
     ) -> Result<Option<(FolderTrashOnlyReceiptPayload, Option<i64>)>> {
-        Ok(sql::query_as::<_, (String, Option<i64>)>(
+        sql::query_as::<_, (String, Option<i64>)>(
             "SELECT payload_json, undone_at_ms FROM folder_trash_only_receipts \
                      WHERE receipt_id = $1",
         )
@@ -625,7 +626,7 @@ impl Store {
         .fetch_optional(&self.sqlite().pool)
         .await?
         .map(|(json, undone)| Ok::<_, anyhow::Error>((serde_json::from_str(&json)?, undone)))
-        .transpose()?)
+        .transpose()
     }
 
     /// Atomically undo a server-owned folder-only Trash receipt across

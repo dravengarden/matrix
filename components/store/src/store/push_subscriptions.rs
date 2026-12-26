@@ -320,6 +320,7 @@ impl SqliteStorage {
 
 // auth::push still dispatches to this method until its backend match goes.
 impl PostgresStorage {
+    #[allow(clippy::unused_self)]
     pub(super) fn change_push(
         &self,
         _change: &PushChange<'_>,

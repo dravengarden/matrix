@@ -173,7 +173,7 @@ impl Store {
             .fetch_all(&self.sqlite().pool)
             .await?;
             RawCeilingRows {
-                machines: machines,
+                machines,
                 reg_rev,
                 offerings,
             }

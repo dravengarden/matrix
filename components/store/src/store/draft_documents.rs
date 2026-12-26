@@ -764,6 +764,7 @@ impl Store {
 }
 
 /// The documents of the owner as a change sees them, and the raw content of the target in the trash.
+#[allow(clippy::type_complexity)]
 async fn entries_for_change(
     tx: &mut sqlx::SqliteConnection,
     owner: &str,

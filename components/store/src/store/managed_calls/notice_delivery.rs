@@ -1277,7 +1277,6 @@ impl SqliteStorage {
     }
 
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
-    #[allow(clippy::too_many_arguments)]
     async fn update_pending_with_notice_ops(
         &self,
         session_id: &str,

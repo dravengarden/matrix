@@ -52,7 +52,7 @@ async fn predecessor(store: &Store) {
     before(sqlx::migrate!("../../migrations/sqlite"), 109)
         .run(&store.sqlite().pool)
         .await
-        .unwrap()
+        .unwrap();
 }
 
 async fn seed_binding(store: &Store, account: &Account) {

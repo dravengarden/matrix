@@ -306,6 +306,7 @@ impl SqliteStorage {
         Ok(())
     }
 
+    #[allow(clippy::too_many_lines)]
     async fn baseline(
         &self,
         prefs: Vec<(String, String)>,
