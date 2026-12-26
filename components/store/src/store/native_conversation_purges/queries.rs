@@ -10,7 +10,7 @@ use super::{
     DEFERRED_RECHECK_MS, NativeConversationPurgeClaim, NativeConversationPurgeCount,
     NativeConversationPurgeRecord, NativeConversationReferenceState, PurgeTuple,
     fork_destination_id, fork_setting_references_native_id, fork_source_session_id,
-    tuple_to_record, uuid_advisory_lock_key,
+    tuple_to_record,
 };
 use crate::store::session_marks::STATE_MARK;
 use crate::store::transcripts::Within;

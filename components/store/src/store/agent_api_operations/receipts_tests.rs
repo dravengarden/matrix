@@ -1,4 +1,4 @@
-//! The answers of every statement on the receipts, from both backends.
+//! The answers of every statement on the receipts, on SQLite.
 
 use serde_json::{Value, json};
 

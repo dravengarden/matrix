@@ -6,7 +6,7 @@
 //! serialized only for the digest of a choice, see `ledger_place::settle`.
 use std::sync::Arc;
 
-use anyhow::{Context as _, Result, bail, ensure};
+use anyhow::{Context as _, Result, ensure};
 use rusqlite::{OptionalExtension as _, Params, Row as Found, params};
 use serde_json::Value;
 

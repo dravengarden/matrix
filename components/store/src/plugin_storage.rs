@@ -1,7 +1,4 @@
-//! Plugin-owned storage on the controller database backend.
-//!
-//! `PostgreSQL`: one schema `plugin_<id>` per plugin, `search_path` locked, no
-//! access to `public`. `SQLite`: one file under `plugins/live/<id>/state/`.
+//! Plugin-owned SQLite files under `plugins/live/<id>/state/`.
 //! Core `SQLx` migrations are never used. A plugin migration failure rejects
 //! the candidate runtime; an explicitly selected host must activate at startup.
 

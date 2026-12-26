@@ -1,7 +1,7 @@
 //! Read beside a serving Controller. The audit cannot run startup recovery,
 //! so an unfinished usage move must wait for the Controller to settle it.
 use crate::store::{Store, ledger_place};
-use anyhow::{Result, bail, ensure};
+use anyhow::{Result, ensure};
 use rusqlite::OptionalExtension as _;
 use serde_json::{Value, json};
 use std::path::Path;

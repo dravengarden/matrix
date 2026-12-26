@@ -236,20 +236,6 @@ pub fn purge_operation_id(
     id
 }
 
-/// Deterministic 64-bit PostgreSQL transaction advisory lock key for one
-/// canonical native conversation UUID, serializing transactional claims against
-/// all reference writers (including unscoped staging fork records).
-#[must_use]
-pub(super) fn uuid_advisory_lock_key(native_conversation_id: &str) -> i64 {
-    let mut hasher = sha2::Sha256::new();
-    hasher.update(b"cowboy-native-purge-uuid-v1:");
-    hasher.update(native_conversation_id.as_bytes());
-    let digest = hasher.finalize();
-    i64::from_be_bytes([
-        digest[0], digest[1], digest[2], digest[3], digest[4], digest[5], digest[6], digest[7],
-    ])
-}
-
 pub(super) fn supports_native_conversation_purge(provider_id: &str, account_id: &str) -> bool {
     provider_id == "antigravity" && !account_id.is_empty() && account_id != "default"
 }

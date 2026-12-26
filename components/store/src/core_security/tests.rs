@@ -39,15 +39,12 @@ pub struct Fixture {
 }
 
 impl Fixture {
-    async fn new(postgres: Option<&str>) -> Self {
+    async fn new() -> Self {
         let root = tempfile::Builder::new()
             .prefix("cowboy-core-security-")
             .tempdir()
             .unwrap();
-        let url = postgres.map_or_else(
-            || format!("sqlite://{}", root.path().join("core.sqlite").display()),
-            str::to_owned,
-        );
+        let url = format!("sqlite://{}", root.path().join("core.sqlite").display());
         let store = Store::connect(&url, root.path().join("artifacts"))
             .await
             .unwrap();
@@ -172,8 +169,8 @@ fn controller_lock_is_exclusive_and_releases_on_drop() {
 
 /// Returns the fixture so the base crate can also check that Controller host
 /// preparation refuses it (`store_hub_tests::core_security`).
-pub async fn fresh_round_trip(postgres: Option<&str>) -> Fixture {
-    let fixture = Fixture::new(postgres).await;
+pub async fn fresh_round_trip() -> Fixture {
+    let fixture = Fixture::new().await;
     let early_clone = fixture.store.clone();
     let config = config(Source::Fresh);
     fixture
@@ -253,11 +250,11 @@ pub async fn fresh_round_trip(postgres: Option<&str>) -> Fixture {
 
 #[tokio::test]
 async fn sqlite_core_adoption_keeps_current_credentials_and_never_reimports() {
-    adoption_round_trip(None).await;
+    adoption_round_trip().await;
 }
 
-async fn adoption_round_trip(postgres: Option<&str>) {
-    let fixture = Fixture::new(postgres).await;
+async fn adoption_round_trip() {
+    let fixture = Fixture::new().await;
     let original = key("admin", "root");
     fixture.store.insert_admin_passkey(&original).await.unwrap();
     let namespace = fixture.legacy().await;
@@ -329,11 +326,11 @@ async fn adoption_round_trip(postgres: Option<&str>) {
 
 #[tokio::test]
 async fn sqlite_core_handoff_recovers_each_committed_window() {
-    interruption_contract(None).await;
+    interruption_contract().await;
 }
 
-async fn interruption_contract(postgres: Option<&str>) {
-    let fixture = Fixture::new(postgres).await;
+async fn interruption_contract() {
+    let fixture = Fixture::new().await;
     let config = config(Source::Fresh);
     let mut identity = None;
     for point in [
@@ -378,7 +375,7 @@ async fn interruption_contract(postgres: Option<&str>) {
 
 #[tokio::test]
 async fn core_fresh_refuses_existing_namespaces_and_legacy_data() {
-    let fixture = Fixture::new(None).await;
+    let fixture = Fixture::new().await;
     fixture
         .store
         .insert_admin_passkey(&key("admin", "root"))
@@ -407,7 +404,7 @@ async fn core_fresh_refuses_existing_namespaces_and_legacy_data() {
 
 #[tokio::test]
 async fn core_ready_missing_namespace_or_database_fails_without_recreation() {
-    let fixture = Fixture::new(None).await;
+    let fixture = Fixture::new().await;
     let config = config(Source::Fresh);
     fixture
         .store
@@ -445,7 +442,7 @@ async fn core_ready_missing_namespace_or_database_fails_without_recreation() {
 
 #[tokio::test]
 async fn core_symlinked_namespace_and_corrupt_marker_fail_closed() {
-    let fixture = Fixture::new(None).await;
+    let fixture = Fixture::new().await;
     let state = fixture.dir.ensure_state_dir("passkey").unwrap();
     let external = fixture.root.path().join("must-not-open");
     std::fs::write(&external, b"untouched").unwrap();
@@ -474,11 +471,11 @@ async fn core_symlinked_namespace_and_corrupt_marker_fail_closed() {
 
 #[tokio::test]
 async fn sqlite_core_ready_commit_failure_retains_namespace_and_recovers() {
-    ready_failure(None).await;
+    ready_failure().await;
 }
 
-async fn ready_failure(postgres: Option<&str>) {
-    let fixture = Fixture::new(postgres).await;
+async fn ready_failure() {
+    let fixture = Fixture::new().await;
     let (inject, recover) = {
         (
             "CREATE TRIGGER core_security_test_ready BEFORE UPDATE ON core_security_authority WHEN NEW.phase = 'ready' BEGIN SELECT RAISE(ABORT, 'fixture ready commit failure'); END;",
@@ -510,7 +507,7 @@ async fn ready_failure(postgres: Option<&str>) {
 
 #[tokio::test]
 async fn core_ready_missing_namespace_token_does_not_reclaim_storage() {
-    let fixture = Fixture::new(None).await;
+    let fixture = Fixture::new().await;
     let config = config(Source::Fresh);
     fixture
         .store

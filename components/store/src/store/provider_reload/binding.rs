@@ -1,6 +1,6 @@
 //! The binding of a session, read from the main Store. SQLite only.
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result};
 use serde_json::Value;
 use sqlx::{Row as _, types::Json};
 

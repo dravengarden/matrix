@@ -2,7 +2,7 @@
 //! dealt with, in the Home ledger. Core writes them itself, each change in one commit.
 use std::sync::Arc;
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result};
 use rusqlite::{OptionalExtension as _, Params, Row as Found, params};
 
 use super::{

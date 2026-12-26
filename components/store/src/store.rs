@@ -399,13 +399,7 @@ use crate::digest::hex_sha256;
 /// Strip NUL (`U+0000`) code points from every string (and object key) inside a
 /// JSON value, in place.
 ///
-/// Postgres `jsonb` cannot represent `U+0000`: an INSERT/UPDATE carrying one
-/// fails with `ERROR: unsupported Unicode escape sequence`, and our write-behind
-/// writer then drops the whole intent (the event or queue mutation is lost,
-/// logged as "store writer failed an intent"). Agent stdout and pasted prompts
-/// occasionally carry stray NUL bytes (terminal control noise); they carry no
-/// meaning in our stored text, so we drop them rather than lose the row. Call
-/// this on any value bound to a `jsonb` column.
+/// Keep the existing normalization of agent output and pasted text.
 pub(crate) fn strip_nul(value: &mut serde_json::Value) {
     match value {
         serde_json::Value::String(s) if s.contains('\0') => s.retain(|c| c != '\0'),
@@ -430,8 +424,7 @@ pub(crate) fn strip_nul(value: &mut serde_json::Value) {
     }
 }
 
-/// Same as [`strip_nul`] but for a plain `text` column — Postgres `text`/`varchar`
-/// reject NUL just like `jsonb`. Allocates only when a NUL is actually present.
+/// The same normalization for text. Allocates only when a NUL is present.
 fn strip_nul_str(s: &str) -> std::borrow::Cow<'_, str> {
     if s.contains('\0') {
         std::borrow::Cow::Owned(s.replace('\0', ""))

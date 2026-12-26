@@ -9,7 +9,7 @@
 //! `model_tests.rs` has a small domain with all of it.
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context as _, Result, bail, ensure};
+use anyhow::{Context as _, Result, ensure};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use tokio::task::spawn_blocking;

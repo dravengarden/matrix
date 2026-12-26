@@ -18,7 +18,7 @@ use super::queries::resolve_fork_scopes_sqlite;
 use super::{
     DEFERRED_RECHECK_MS, NativeConversationPurgeConflictError, PurgedSessionNativeScope,
     canonical_uuid, collect_candidate_uuids, extract_fork_source_uuid, fork_setting_is_active,
-    purge_operation_id, supports_native_conversation_purge, uuid_advisory_lock_key,
+    purge_operation_id, supports_native_conversation_purge,
 };
 use crate::model::settings_keys::SESSION_FORK_PREFIX;
 use crate::store::Store;

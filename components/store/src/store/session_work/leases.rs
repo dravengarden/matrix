@@ -24,10 +24,9 @@ impl Store {
     pub async fn take_work_lease(&self, session: &str, kind: &str, work: &str) -> Result<bool> {
         both!(self, db, begin, deleted, {
             let mut tx = sql::labeled_begin(&db.pool, begin, "session_work::take_lease").await?;
-            let lock = if begin == "BEGIN" { " FOR UPDATE" } else { "" };
             let open: Option<String> = sql::query_scalar(&format!(
                 "SELECT id FROM sessions WHERE id = $1 AND trashed_at_ms IS NULL \
-                 AND {deleted} IS NULL{lock}"
+                 AND {deleted} IS NULL"
             ))
             .bind(session)
             .fetch_optional(&mut *tx)

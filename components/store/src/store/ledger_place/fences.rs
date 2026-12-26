@@ -1,5 +1,5 @@
 //! What keeps the rows of the main Store as they are, while a domain moves and after it.
-use anyhow::{Result, bail, ensure};
+use anyhow::{Result, ensure};
 
 #[cfg(any(test, feature = "test-support"))]
 use super::faults;

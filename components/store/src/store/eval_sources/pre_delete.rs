@@ -198,8 +198,7 @@ macro_rules! pre_delete {
             let begin = $begin;
             let evals = store.evals_mode().enabled();
             loop {
-                let unlocked = select.strip_suffix(" FOR UPDATE").unwrap_or(select);
-                let sessions: Vec<String> = sql::query_scalar(unlocked)
+                let sessions: Vec<String> = sql::query_scalar(select)
                     $(.bind($arg))+
                     .fetch_all(pool).await?;
                 let (prepared, kept) = prepare_candidates(store, sessions, evals).await?;
