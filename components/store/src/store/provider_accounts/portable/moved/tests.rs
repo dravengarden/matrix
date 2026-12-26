@@ -33,7 +33,7 @@ impl Moved {
             account,
             _root: root,
         };
-        it.run("INSERT INTO sessions(id,provider,machine_id,cwd,title,origin,status,next_seq,system,owner_user_id,provider_account_id,provider_auth_generation,created_at_ms) VALUES ('s','codex-deepseek','hawk','/tmp','t','web','running',0,0,$1,$2,1,0)").await;
+        it.run("INSERT INTO sessions(id,provider,machine_id,cwd,title,origin,status,next_seq,system,owner_user_id,provider_account_id,provider_auth_generation,created_at_ms) VALUES ('s','codex-deepseek','host-a','/tmp','t','web','running',0,0,$1,$2,1,0)").await;
         it
     }
 
@@ -55,7 +55,7 @@ impl Moved {
             session: "s",
             owner_user: OWNER,
             account: &self.account,
-            machine: "hawk",
+            machine: "host-a",
             provider: "codex-deepseek",
             // The main Store still has 1.
             auth_generation: 2,
@@ -147,7 +147,7 @@ async fn it_is_the_account_of_the_session_or_nothing_runs() {
 #[tokio::test]
 async fn a_sign_in_that_is_tied_to_one_machine_is_refused() {
     let it = Moved::new().await;
-    it.run("INSERT INTO provider_login_operations(owner_user_id,operation_id,request_hash,request_id,value) VALUES ($1,'o','h','r',json_object('native_generation',2,'cancel_requested',json('true'),'input',json_object('account_id',$2,'machine_id','hawk')))").await;
+    it.run("INSERT INTO provider_login_operations(owner_user_id,operation_id,request_hash,request_id,value) VALUES ($1,'o','h','r',json_object('native_generation',2,'cancel_requested',json('true'),'input',json_object('account_id',$2,'machine_id','host-a')))").await;
     assert_eq!(it.refused(it.of()).await, "native_sign_in_refused");
     let newer = AccountUse {
         auth_generation: 3,

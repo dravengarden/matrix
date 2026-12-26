@@ -65,7 +65,7 @@ impl Named {
         let mut runtime = RemoteRuntime::for_test(Hub::new(), vec![worker]);
         let shared = Arc::get_mut(&mut Arc::get_mut(&mut runtime).unwrap().shared).unwrap();
         shared.provider_auth = Some(Arc::clone(&auth));
-        *shared.native_store.lock() = Some(("hawk".into(), store.clone()));
+        *shared.native_store.lock() = Some(("host-a".into(), store.clone()));
         runtime.connect_for_test();
         let protocol = crate::runtime_wire::PROTOCOL_VERSION;
         runtime.shared.protocol.store(protocol, Ordering::Release);
@@ -150,7 +150,7 @@ async fn a_key_that_goes_while_the_account_is_waited_for_stops_the_prompt() {
         session: S,
         owner_user: OWNER,
         account: &it.account,
-        machine: "hawk",
+        machine: "host-a",
         provider: "codex",
         auth_generation: 1,
     };
@@ -190,7 +190,7 @@ async fn a_named_prompt_needs_the_sign_in_of_its_worker() {
         }),
         ("another-machine", |it, _| {
             let store = it.store.clone();
-            *it.runtime.shared.native_store.lock() = Some(("falcon".into(), store));
+            *it.runtime.shared.native_store.lock() = Some(("host-b".into(), store));
         }),
     ];
     let it = Named::new().await;
