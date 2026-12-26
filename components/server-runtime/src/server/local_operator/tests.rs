@@ -363,7 +363,10 @@ async fn delivery_a5_a_person_releases_one_restored_session_or_all() {
     store.suppose_restored(&names);
     let hold = store.delivery_hold().await.unwrap().unwrap().hold.unwrap();
     let at_ms: i64 = hold.strip_prefix("restore:").unwrap().parse().unwrap();
-    let held: serde_json::Map<_, _> = names.map(|id| (id.to_owned(), json!({}))).into();
+    let held: serde_json::Map<_, _> = names
+        .map(|id| (id.to_owned(), json!({})))
+        .into_iter()
+        .collect();
     let work = json!({"main": 1, "ledger": null, "at_ms": at_ms, "held": held});
     store.put_setting(WORK, &work).await.unwrap();
     let all = json!({"hold": hold, "all": true});
