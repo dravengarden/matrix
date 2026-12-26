@@ -182,7 +182,7 @@ async fn sessions(step: &Step) -> Result<&'static str> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "only through tools/move-rehearsal/run.py"]
+#[ignore = "only through components/store/tests/move-rehearsal/run.py"]
 async fn step() -> Result<()> {
     let step = Step::take()?;
     let result = if step.domain == "placement" {

@@ -1,6 +1,7 @@
 """Offline Store move drill. See README.md. Only this parent prints the report."""
 import argparse
 import contextlib
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -31,8 +32,54 @@ machines usage registry holds journals supply portolan admission images
 """.split()
 RUNTIME = {"placement", *[s for s in ORDER if s.startswith("sessions-")]}
 ONE_WAY = set("translations preferences acknowledgements auth orders notifications machines holds".split())
-ABSENT = "registry session-details worker-binding prompt-handoff eval-sources turn-cache-facts".split()
+ABSENT = """
+registry session-details worker-binding prompt-handoff eval-sources turn-cache-facts
+route-receipts notification-outbox managed-subagents native-conversation-purges
+""".split()
 LATER = set("screens context observations assignments proofs duplicates resets widgets usage journals admission images".split())
+
+
+# Scope of a failed logical read. Physical comparisons below name exact fields.
+SCOPE = {
+    "translations": "doc_translation_cache",
+    "preferences": "user_preferences user_preference_operations",
+    "screens": "core_preferences_documents",
+    "catalog": "core_catalog_agents core_catalog_revisions",
+    "placement": "project-placement.json",
+    "acknowledgements": "task_acknowledgements",
+    "auth": "auth.sqlite3",
+    "library": "core_library_folders core_library_documents",
+    "orders": "core_library_orders",
+    "experiments": "core_experiments_definitions",
+    "pins": "core_pins_documents core_pins_snapshots",
+    "incidents": "runtime_incidents",
+    "resets": "core_quota_actions_moved",
+    "receipts": "agent_api_operations",
+    "notifications": "notification_intents notification_deliveries",
+    "transcripts": "events core_transcript_sessions",
+    "sessions": "sessions settings",
+    "context": "settings",
+    "observations": "subagent_events session_worker_task_observations",
+    "assignments": "session_experiment_assignments",
+    "proofs": "worktree_deletions",
+    "duplicates": "session_duplicate_receipts",
+    "births": "settings core_birth_receipts",
+    "dispatch": "pi_dispatch_reservations",
+    "work": "managed_agent_calls core_tasks_moved core_workflows_runs core_notices_rows core_watches_rows",
+    "widgets": "core_widgets_documents core_widgets_clicks",
+    "machines": "machines machine_enrollment_tokens",
+    "usage": "provider_usage_events provider_usage_producers usage_execution_machines",
+    "holds": "provider_account_controls provider_account_fences provider_account_restores provider_account_unobserved_files",
+    "journals": "plugin_install_operations plugin_install_staging_resolutions plugin_uninstall_operations plugin_uninstall_resolutions telemetry_binding_journal",
+    "supply": "core_supply_moved",
+    "portolan": "core_portolan_moved",
+    "admission": "core_admission_policy_moved",
+    "images": "artifacts",
+}
+
+
+def finding(domain, phase, reason):
+    report(domain=domain, phase=phase, reason=reason, scope=SCOPE[domain.split("-")[0]].split())
 
 
 def report(**record):
@@ -84,7 +131,10 @@ def copy_files(source, target):
     else:
         plain(source)
         with source.open("rb") as src, target.open("xb") as dst:
-            shutil.copyfileobj(src, dst, 1 << 20)
+            try:
+                fcntl.ioctl(dst.fileno(), 0x40049409, src.fileno())  # Linux FICLONE
+            except OSError:
+                shutil.copyfileobj(src, dst, 1 << 20)
 
 
 def seed(source, dest):
@@ -100,6 +150,11 @@ def seed(source, dest):
                 raise ValueError("damaged snapshot")
             with contextlib.closing(sqlite3.connect(dest / name)) as out:
                 db.backup(out)
+        auth = source / "auth.sqlite3"
+        if os.path.lexists(auth):
+            with reader(auth, True) as db:
+                if origin(db) != origin(main):
+                    raise ValueError("different auth snapshot")
         for name in ("ledger/objects", "ledger/packs", "artifacts",
                      "project-placement.json", "project-placement.place", "auth.sqlite3"):
             copy_files(source / name, dest / name)
@@ -125,22 +180,80 @@ def quote(name):
     return '"' + name.replace('"', '""') + '"'
 
 
-def records(db, table, columns):
+def records(db, table, columns, aliases=None):
     # Sort by primary key, then by the entire typed row. No EXCEPT or set
     # comparison: duplicate multiplicity, NULs, bytes and storage classes matter.
+    aliases = aliases or {}
     keys = [n for n, k in sorted(columns, key=lambda c: c[1]) if k]
     names = [n for n, _ in columns]
     order = keys + [n for n in names if n not in keys]
     indices = [names.index(n) for n in (keys or order)]
-    fields = ",".join(quote(n) for n, _ in columns)
-    sorting = ",".join(f'typeof({quote(n)}),{quote(n)} COLLATE BINARY' for n in order)
+    fields = ",".join(quote(aliases.get(n, n)) for n, _ in columns)
+    sorting = ",".join(f'typeof({quote(n)}),{quote(n)} COLLATE BINARY' for n in (aliases.get(col, col) for col in order))
+    ranks = {bytes: 0, int: 1, type(None): 2, float: 3, Text: 4}
     db.text_factory = Text
     for row in db.execute(f"SELECT {fields} FROM {quote(table)} ORDER BY {sorting}"):
         # SQLite sorts by the spelling of typeof() first in this query.
-        ranks = {bytes: 0, int: 1, type(None): 2, float: 3, Text: 4}
         key = tuple((ranks[type(row[i])], row[i]) for i in indices)
         values = tuple((type(v), struct.pack(">d", v) if isinstance(v, float) else v) for v in row)
         yield key, values
+
+
+def delta(old_rows, new_rows, columns, public):
+    changed, missing, extra, fields = 0, 0, 0, set()
+    before, after = next(old_rows, None), next(new_rows, None)
+    while before is not None or after is not None:
+        if before is None or (after is not None and after[0] < before[0]):
+            extra += 1
+            after = next(new_rows, None)
+        elif after is None or before[0] < after[0]:
+            missing += 1
+            before = next(old_rows, None)
+        else:
+            if before[1] != after[1]:
+                changed += 1
+                fields.update(n if n in public else "unrecognized-field"
+                              for (n, _), x, y in zip(columns, before[1], after[1]) if x != y)
+            before, after = next(old_rows, None), next(new_rows, None)
+    return changed, missing, extra, fields
+
+
+# Independent field diagnostics for tables whose columns correspond directly.
+# The Rust workers also use the movers' typed decoders for reshaped rows.
+PROJECTIONS = [
+    ("translations", "doc_translation_cache", "core_translations_entries", {}),
+    ("preferences", "user_preferences", "core_preferences_documents", {"owner_user_id": "owner"}),
+    ("preferences", "user_preference_operations", "core_preferences_operations",
+     {"owner_user_id": "owner", "operation_id": "operation"}),
+    ("acknowledgements", "task_acknowledgements", "core_acknowledgements_seen",
+     {"owner_user_id": "owner", "session_id": "session", "acknowledged_at_ms": "at_ms"}),
+    ("incidents", "runtime_incidents", "core_signal_incidents", {}),
+    ("dispatch", "pi_dispatch_reservations", "core_dispatch_holds", {}),
+    ("machines", "machines", "core_machines_rows", {}),
+    ("machines", "machine_enrollment_tokens", "core_machines_tokens", {}),
+]
+
+
+def projections(main, home, moved, public):
+    failed = False
+    with reader(main) as a, reader(home) as b:
+        left, right = schemas(a), schemas(b)
+        for domain, table, target, aliases in PROJECTIONS:
+            if domain not in moved:
+                continue
+            columns = left.get(table, ())
+            names = dict(right.get(target, ()))
+            if not columns or any(aliases.get(n, n) not in names for n, _ in columns):
+                report(phase="projection", table=table, reason="missing table or column", target=target)
+                failed = True
+                continue
+            changed, missing, extra, fields = delta(records(a, table, columns),
+                                                   records(b, target, columns, aliases), columns, public)
+            if changed or missing or extra:
+                failed = True
+                report(phase="projection", table=table, target=target, changed=changed,
+                       missing=missing, extra=extra, fields=sorted(fields), reason="Home differs from input")
+    return failed
 
 
 def compare(old, new, phase, side, public):
@@ -159,23 +272,8 @@ def compare(old, new, phase, side, public):
                 differences += 1
                 continue
             columns = left[table]
-            changed, missing, extra, fields = 0, 0, 0, set()
-            old_rows = records(a, table, columns)
-            new_rows = records(b, table, columns)
-            before, after = next(old_rows, None), next(new_rows, None)
-            while before is not None or after is not None:
-                if before is None or (after is not None and after[0] < before[0]):
-                    extra += 1
-                    after = next(new_rows, None)
-                elif after is None or before[0] < after[0]:
-                    missing += 1
-                    before = next(old_rows, None)
-                else:
-                    if before[1] != after[1]:
-                        changed += 1
-                        fields.update(n if n in public and table in public else "unrecognized-field"
-                                      for (n, _), x, y in zip(columns, before[1], after[1]) if x != y)
-                    before, after = next(old_rows, None), next(new_rows, None)
+            changed, missing, extra, fields = delta(records(a, table, columns), records(b, table, columns),
+                                                   columns, public if table in public else set())
             if changed or missing or extra:
                 differences += 1
                 report(phase=phase, side=side, table=show, reason="typed values differ" if changed else "row multiplicity differs",
@@ -240,7 +338,7 @@ def step(root, binary, phase, domain):
 
 
 def run(source, store, runtime, group):
-    repo = Path(__file__).resolve().parents[2]
+    repo = Path(__file__).resolve().parents[4]
     public = set()
     for directory in ("components/store/src", "migrations"):
         for p in (repo / directory).rglob("*"):
@@ -263,6 +361,8 @@ def run(source, store, runtime, group):
             raise ValueError("initialization failed")
         before = work / "before"
         snapshot(current, before)
+        for path in ("ledger/objects", "ledger/packs"):
+            copy_files(current / path, before / path)
         if source:
             for side in (MAIN, HOME):
                 compare(work / "input" / side, before / side, "restore", side.name, public)
@@ -278,14 +378,19 @@ def run(source, store, runtime, group):
             result = call(current, "forward" if forward else "back", name)
             if result in ("already", "empty") and forward:
                 return
-            if result not in (desired, "partial", "different"):
+            # Reopen even on an uncertain reply. A transfer may have committed
+            # before the worker detected a difference.
+            if result != desired:
+                finding(name, "forward" if forward else "back", result)
                 failed = True
+            if result in ("ineligible transcript", "ineligible session", "unsupported"):
                 return
-            if forward:
-                moved.append(name)
-            # A fresh process must locate the owner after the killed writer.
             found = call(current, "verify", name)
-            if result != desired or found != desired:
+            if forward and (result in ("home", "partial") or found == "home"
+                            or (current / ("roster-" + name)).exists()):
+                moved.append(name)
+            if found != desired:
+                finding(name, "verify", "expected " + desired + ", found " + found)
                 failed = True
 
         for name in plan:
@@ -295,10 +400,13 @@ def run(source, store, runtime, group):
         for side in (MAIN, HOME):
             compare(before / side, after / side, "forward", side.name, public)
 
+        failed |= projections(before / MAIN, after / HOME, moved, public)
+
         # Pair post-move Main with pre-move Home, on a separate tree for each
         # reader. Recovery by one locator must not bless a later probe.
         for name in moved:
-            if name in ("auth",):
+            if name == "auth":
+                report(domain=name, phase="older", result="separate file")
                 continue
             with tempfile.TemporaryDirectory(dir=work) as tmp:
                 probe = Path(tmp)
@@ -307,13 +415,16 @@ def run(source, store, runtime, group):
                     copy_files((after if path == MAIN else before) / path, probe / path)
                 for path in ("floor", "project-placement.json", "project-placement.place",
                              "auth.sqlite3", "artifacts", "ledger/objects", "ledger/packs"):
-                    copy_files(current / path, probe / path)
+                    origin_dir = before if path.startswith("ledger/") else current
+                    copy_files(origin_dir / path, probe / path)
+                for directory in current.glob("images-*"):
+                    copy_files(directory, probe / directory.name)
                 for roster in current.glob("roster-*"):
                     copy_files(roster, probe / roster.name)
                 result = call(probe, "older", name)
                 if result != "refused":
                     failed = True
-                    report(domain=name, reason="older ledger did not produce a verified refusal")
+                    finding(name, "older", "older ledger returned " + result)
         for name in reversed(moved):
             if name not in ONE_WAY:
                 transfer(name, False)
