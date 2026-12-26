@@ -3,9 +3,10 @@ use serde_json::Value;
 
 use super::*;
 use crate::{
-    account_controls::{Control, claude_hold::RESTORED},
+    account_controls::{Control, FenceState, claude_hold::RESTORED, fence_revision},
     actor_ledger::{HomeWriter, RecoveryEvidence, Startup},
     file_origin::{Origins, SNAPSHOT_ID},
+    provider_account::AccountFenceAction,
     store::ledger_place::{Keep, has},
 };
 
@@ -19,7 +20,8 @@ fn used() -> Vec<(String, String)> {
 }
 
 fn put(from: &Path, to: &Path) {
-    for more in ["-wal", "-shm"] {
+    // Another file, so that a connection that is not closed yet cannot touch the copy.
+    for more in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(format!("{}{more}", to.display()));
     }
     std::fs::copy(from, to).unwrap();
@@ -236,6 +238,12 @@ async fn a_kill_during_a_choice_opens_no_account() {
 async fn start_counted(dir: &Path, startup: Startup) -> (Store, Ledger) {
     let store = main_store(dir).await;
     store.locate_holds(Some(home(dir))).await.unwrap();
+    let ledger = open_counted(dir, startup);
+    let _ = store.connect_holds(&ledger).await;
+    (store, ledger)
+}
+
+fn open_counted(dir: &Path, startup: Startup) -> Ledger {
     let origins = Origins::default();
     std::fs::create_dir_all(home(dir)).unwrap();
     origins.locate(home(dir));
@@ -245,9 +253,189 @@ async fn start_counted(dir: &Path, startup: Startup) -> (Store, Ledger) {
     };
     let writer =
         HomeWriter::open_observed(&home(dir), 10, 1 << 20, startup, evidence, Some(&origins));
-    let ledger = Ledger::start(writer.unwrap());
-    let _ = store.connect_holds(&ledger).await;
-    (store, ledger)
+    Ledger::start(writer.unwrap())
+}
+
+/// The holds are in the ledger, which was blocked `FREE` since the returned backup.
+async fn with_backup(dir: &Path) -> std::path::PathBuf {
+    let (store, ledger) = start_counted(dir, Startup::Live).await;
+    fill(&store).await;
+    move_out(&store, &ledger, dir).await.unwrap();
+    let old = dir.join("old.sqlite3");
+    let db = rusqlite::Connection::open(database(dir)).unwrap();
+    db.execute("VACUUM INTO ?", [old.to_str().unwrap()])
+        .unwrap();
+    drop(db);
+    let db = rusqlite::Connection::open(&old).unwrap();
+    db.pragma_update(None, "application_id", SNAPSHOT_ID)
+        .unwrap();
+    set(&store, FREE, Blocked).await.unwrap();
+    old
+}
+
+const RESTORE: Startup = Startup::Restore { epoch_floor: 1 };
+
+/// The same move, but the copy does not know the block.
+#[tokio::test]
+async fn a_backup_put_in_place_during_a_start_opens_no_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let old = with_backup(dir).await;
+    let store = main_store(dir).await;
+    store.locate_holds(Some(home(dir))).await.unwrap();
+    assert_eq!(store.holds_place().await, DomainPlace::Home);
+    put(&old, &database(dir));
+    all_closed(&store, "before the Home opens").await;
+    let ledger = open_counted(dir, RESTORE);
+    assert!(store.connect_holds(&ledger).await.is_err());
+    all_closed(&store, "with the open Home").await;
+    assert_eq!(store.holds_place().await, DomainPlace::Lost);
+    settle(&store, Keep::Home).await.unwrap();
+    let free = store.account_control(FREE).await.unwrap().unwrap();
+    assert_eq!(free.reason, RESTORED);
+}
+
+/// The main Store has the mark of this move already, which must not end the doubt.
+#[tokio::test]
+async fn a_choice_of_the_same_move_that_breaks_off_opens_no_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let old = with_backup(dir).await;
+    put(&old, &database(dir));
+    let (store, ledger) = start_counted(dir, RESTORE).await;
+    let mark = store.moved_mark::<HoldTables>().await.unwrap().unwrap();
+    assert!(mark.starts_with("moved:"), "{mark}");
+    let broken = failing_at("after the ledger commit", settle(&store, Keep::Home)).await;
+    assert!(broken.is_err());
+    all_closed(&store, "broken off").await;
+    drop((store, ledger));
+    let (store, ledger) = start_counted(dir, Startup::Live).await;
+    all_closed(&store, "the next start").await;
+    settle(&store, Keep::Home).await.unwrap();
+    drop((store, ledger));
+    let (store, _ledger) = start_counted(dir, Startup::Live).await;
+    assert_eq!(store.holds_place().await, DomainPlace::Home);
+}
+
+/// Set a state and command the Machine, which confirms it if `done`.
+async fn command(store: &Store, account: &str, machine: &str, to: AccountState, done: bool) {
+    let action = match to {
+        Open => AccountFenceAction::Admit,
+        _ => AccountFenceAction::Stop,
+    };
+    let change = StateChange {
+        account_id: account,
+        owner_user_id: "owner",
+        provider_id: "codex",
+        state: to,
+        reason: "",
+        until_ms: None,
+        expected_revision: None,
+        fence: Some((action, &[machine.to_owned()])),
+        now_ms: 10,
+    };
+    store.set_account_state(&change).await.unwrap().unwrap();
+    let fences = store.account_fences().await.unwrap();
+    let fence = fences
+        .iter()
+        .find(|one| one.account_id == account && one.machine_id == machine);
+    if done {
+        let recorded = store.record_account_fence(fence.unwrap(), true, "done", 20);
+        assert!(recorded.await.unwrap());
+    }
+}
+
+/// A main Store from before `later`, which happened in the ledger.
+async fn restored_before(dir: &Path, first: AccountState, later: &[(&str, AccountState, bool)]) {
+    let store = main_store(dir).await;
+    command(&store, OTHER, "mach-a", first, true).await;
+    let before = dir.join("before.sqlite3");
+    let copy = format!("VACUUM INTO '{}'", before.display());
+    store.execute_for_test(&copy).await.unwrap();
+    let ledger = open(dir);
+    move_out(&store, &ledger, dir).await.unwrap();
+    for (machine, state, done) in later {
+        command(&store, OTHER, machine, *state, *done).await;
+    }
+    drop((store, ledger));
+    put(&before, &dir.join("main.sqlite3"));
+}
+
+/// The Machine has admitted the account after the Stop that one side still has, and
+/// refuses that one. So it gets a later one, also a Machine that only one side knows.
+#[tokio::test]
+async fn a_blocked_account_is_stopped_after_everything_that_a_machine_got() {
+    for keep in [Keep::Main, Keep::Home] {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let later = [("mach-a", Open, true), ("mach-b", Open, true)];
+        restored_before(dir, Blocked, &later).await;
+        let (store, _ledger) = start(dir).await;
+        settle(&store, keep).await.unwrap();
+        let control = store.account_control(OTHER).await.unwrap().unwrap();
+        assert_eq!(control.state, Blocked);
+        let fences = store.account_fences().await.unwrap();
+        assert_eq!(fences.len(), 2, "{keep:?}");
+        for fence in &fences {
+            assert_eq!(fence.action, AccountFenceAction::Stop, "{keep:?}");
+            assert_eq!(fence.state, FenceState::Pending, "{keep:?}");
+            // The ledger has given out 3.
+            let revision = fence_revision(fence, control.revision).unwrap();
+            assert!(revision > 3, "{keep:?}: {revision}");
+        }
+    }
+}
+
+/// The state is the same on both sides, but a command of the ledger is not carried out.
+#[tokio::test]
+async fn a_choice_names_the_commands_that_it_drops() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    restored_before(dir, Open, &[("mach-b", Open, false)]).await;
+    let (store, _ledger) = start(dir).await;
+    let shown = choice(&store).await;
+    let dropped = serde_json::json!([{"account": OTHER, "machine": "mach-b",
+        "action": "admit", "state": "pending", "instead": null}]);
+    assert_eq!(shown["main"]["loses"]["commands"], dropped, "{shown}");
+    assert_eq!(shown["home"]["loses"]["commands"], serde_json::json!([]));
+}
+
+/// The reason is not shown, but the person has seen another one's rows.
+#[tokio::test]
+async fn a_choice_is_refused_if_anything_has_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    restored(dir).await;
+    let (store, _ledger) = start(dir).await;
+    let shown = choice(&store).await;
+    execute(dir, "UPDATE provider_account_controls SET reason='another'");
+    let now = choice(&store).await;
+    assert_eq!(now["home"]["rows"], shown["home"]["rows"]);
+    let accept = shown["accept"].as_str().unwrap();
+    let refused = store.settle_holds(Keep::Home, accept, &used(), 60).await;
+    assert!(refused.unwrap_err().to_string().contains("look at them"));
+}
+
+/// Somebody decides by a hold while a choice comes that is not wanted any more.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_choice_blocks_nobody() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let (store, _ledger) = moved(dir).await;
+    let stay = store.stay::<HoldTables>().await.unwrap();
+    let late = store.clone();
+    let late = tokio::spawn(async move { late.settle_holds(Keep::Main, "", &[], 60).await });
+    let wait = Duration::from_secs(20);
+    let waits = async {
+        while HoldTables::place(&store).source().is_some() {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    };
+    tokio::time::timeout(wait, waits).await.unwrap();
+    let decides = tokio::time::timeout(wait, store.moved.hold_changes.read()).await;
+    assert!(decides.is_ok(), "both wait for each other");
+    drop((decides, stay));
+    assert!(late.await.unwrap().is_err());
 }
 
 /// The generation of the move is the same, but the copy does not know the block.
