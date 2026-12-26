@@ -4742,8 +4742,8 @@ back. Its row in `sessions` still has the owner and the Machine.
   true for the browser profile of the account.
 - **Order of the move:** a release with this rule has to be live for one full release
   before a session with a named account moves to an actor. The release before
-  it does not look for agents in the ledger, so it would leave them out of a new plan. The recovery skips a plan that it cannot read and says
-  so; the account of that plan stays off, and the other revocations go on.
+  it does not look for agents in the ledger, so it would leave them out of a new plan. The
+  recovery skips a plan that it cannot read and says so; the account of that plan stays off, and the other revocations go on.
 - A session with a pending advance to the account counts as one with unknown agents: the
   account is off at once, and the revocation goes on after the advance has ended. An advance
   that has not reached the Machine cannot go forward any more, only end as aborted. One that
