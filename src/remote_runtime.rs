@@ -73,6 +73,7 @@ mod reset_lifecycle;
 pub mod session_agent_advance;
 mod startup_watch;
 pub mod turn_end;
+mod wakeups;
 mod worker_authority;
 mod wrap_up;
 use crate::runtime_wire::{
@@ -3021,13 +3022,7 @@ fn apply_event(hub: &Hub, session_id: &str, event: RuntimeEvent) {
         } => {
             hub.set_agent_session_id(session_id, agent_session_id);
         }
-        RuntimeEvent::ScheduleWakeup {
-            delay_seconds,
-            prompt,
-        } if hub.session_info(session_id).is_some() => {
-            hub.schedule_wakeup(session_id, delay_seconds, prompt);
-        }
-        // A session ID nobody owns yet must not hold a future turn for its owner.
+        // `wakeups::apply` takes it, which also knows where it was asked.
         RuntimeEvent::ScheduleWakeup { .. } => {}
         RuntimeEvent::UndeliveredPrompt {
             command_id,

@@ -13,6 +13,7 @@ impl SessionRow {
         account_id: crate::provider_account::ProviderAccountId,
     ) -> SessionMeta {
         let last_usage = decode_last_usage(self.last_usage, &self.id);
+        let provider_behavior = decode_provider_behavior(self.provider_behavior, &self.id);
         SessionMeta {
             active_agent_no: u32::try_from(self.active_agent_no).unwrap_or(1),
             agent_count: u32::try_from(self.agent_count).unwrap_or(1).max(1),
@@ -38,9 +39,7 @@ impl SessionRow {
                 .provider_auth_generation
                 .and_then(|value| u64::try_from(value).ok()),
             provider_account_id: account_id,
-            provider_behavior: self
-                .provider_behavior
-                .and_then(|value| serde_json::from_value(value).ok()),
+            provider_behavior,
             machine_id: self.machine_id,
             workspace_id: self.workspace_id,
             workspace_name: self.workspace_name,
@@ -114,6 +113,34 @@ pub fn decode_last_usage(
             None
         }
     }
+}
+
+/// The behavior in this text. One that is no JSON becomes a value that is no
+/// behavior either.
+pub fn stored_behavior(text: &[u8]) -> serde_json::Value {
+    serde_json::from_slice(text).unwrap_or(serde_json::Value::Bool(false))
+}
+
+/// Without its behavior a session is not launched, and what its worker reports
+/// does not count. The line has no content of the value.
+pub fn decode_provider_behavior(
+    value: Option<serde_json::Value>,
+    session_id: &str,
+) -> Option<cowboy_provider_sdk::ProviderBehaviorContract> {
+    let behavior = serde_json::from_value(value.filter(|value| !value.is_null())?).ok();
+    if behavior.is_none() {
+        tracing::error!(session = %session_id, "the stored Provider behavior cannot be read");
+    }
+    behavior
+}
+
+/// Whether there is a behavior that `decode_provider_behavior` cannot read.
+#[must_use]
+pub fn is_behavior_unreadable(value: Option<&serde_json::Value>) -> bool {
+    use serde::Deserialize as _;
+    value.filter(|value| !value.is_null()).is_some_and(|value| {
+        cowboy_provider_sdk::ProviderBehaviorContract::deserialize(value).is_err()
+    })
 }
 
 impl Store {

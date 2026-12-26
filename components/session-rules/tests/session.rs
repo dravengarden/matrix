@@ -1505,6 +1505,7 @@ fn a_session_whose_automatic_prompts_wait_was_not_only_cut_off() {
     let arm = Command::ArmWakeup {
         id: "wakeup".into(),
         at_ms: 900,
+        asked: None,
     };
     let due = Command::WakeupDue {
         id: "wakeup".into(),
