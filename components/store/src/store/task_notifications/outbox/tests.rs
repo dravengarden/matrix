@@ -204,13 +204,13 @@ async fn dark_round_trip_keeps_first_receipt_and_frozen_audience() -> Result<()>
             [occurrence(1).dedupe_key],
             |r| r.get::<_, i64>(0)
         )?,
-        41
+        40 // The poll recovered the original Take before either acknowledgement.
     );
     Ok(())
 }
 
 #[tokio::test]
-async fn refuses_unowned_evidence_and_uncertain_delivery() -> Result<()> {
+async fn refuses_unowned_evidence() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let h = Host::new(dir.path()).await?;
     h.store
@@ -223,10 +223,13 @@ async fn refuses_unowned_evidence_and_uncertain_delivery() -> Result<()> {
             .to_string()
             .contains("no execution")
     );
-    h.db.execute(
-        "DELETE FROM route_receipts WHERE execution_id='unknown'",
-        [],
-    )?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn review_claimed_push_keeps_the_outbox_open() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let h = Host::new(dir.path()).await?;
     h.move_to(DomainPlace::Home).await?;
     let intent = h.store.due_intents(i64::MAX, 1).await?.remove(0);
     h.ledger
@@ -242,10 +245,13 @@ async fn refuses_unowned_evidence_and_uncertain_delivery() -> Result<()> {
             )
         })
         .await?;
+    h.store
+        .freeze_audience(&occurrence(1).dedupe_key, &[], 13)
+        .await?;
     drop(h);
     let h = Host::open(dir.path()).await?;
     assert_eq!(h.locate().await?, DomainPlace::Home);
-    h.move_to(DomainPlace::Home).await?;
+    assert!(h.store.route_receipt("child", "parent").await?.is_some());
     let why = h.move_to(DomainPlace::Main).await.unwrap_err();
     assert!(
         format!("{why:#}").contains("uncertain notification push"),
@@ -456,7 +462,7 @@ async fn restore(dir: &Path) -> Result<Host> {
 }
 
 #[tokio::test]
-async fn interrupted_audience_is_visible_and_never_reoffered() -> Result<()> {
+async fn review_interrupted_audience_recovered_at_locate() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let h = Host::new(dir.path()).await?;
     h.move_to(DomainPlace::Home).await?;
@@ -473,8 +479,15 @@ async fn interrupted_audience_is_visible_and_never_reoffered() -> Result<()> {
     drop(h);
     let h = Host::open(dir.path()).await?;
     assert_eq!(h.locate().await?, DomainPlace::Home);
+    let at = h.ledger.read(|db| {
+        Ok(
+            db.query_row("SELECT expanded_at_ms FROM core_outbox_intents", [], |r| {
+                r.get::<_, Option<i64>>(0)
+            })?,
+        )
+    })?;
+    assert_eq!(at, Some(12));
     assert!(h.store.due_intents(i64::MAX, 1).await?.is_empty());
-    h.move_to(DomainPlace::Home).await?;
     h.move_to(DomainPlace::Main).await?;
     assert!(h.store.due_intents(i64::MAX, 1).await?.is_empty());
     let at: i64 =
@@ -571,7 +584,7 @@ async fn purge_forgets_only_that_sessions_evidence() -> Result<()> {
 }
 
 #[tokio::test]
-async fn a_proven_child_purge_does_not_strand_the_parent() -> Result<()> {
+async fn review_a_proven_child_purge_does_not_strand_the_parent() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let h = Host::new(dir.path()).await?;
     h.store.delete_session("child").await?;
@@ -579,6 +592,62 @@ async fn a_proven_child_purge_does_not_strand_the_parent() -> Result<()> {
     h.move_to(DomainPlace::Home).await?;
     assert_eq!(h.store.route_receipt("child", "parent").await?, None);
     h.move_to(DomainPlace::Main).await?;
+    assert_eq!(
+        h.store.route_receipt("child", "parent").await?,
+        Some(json!({"choice":1}))
+    );
     assert_eq!(h.store.due_intents(i64::MAX, 1).await?.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn review_parent_purge_cascades_after_the_move() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let h = Host::new(dir.path()).await?;
+    h.ledger
+        .install_core::<crate::session_rows::SessionTables>()?;
+    h.move_to(DomainPlace::Home).await?;
+    h.store.delete_session("parent").await?;
+    assert_eq!(h.store.purge_deleted(-1).await?, 1);
+    let old: i64 =
+        h.db.query_row("SELECT count(*) FROM notification_intents", [], |r| {
+            r.get(0)
+        })?;
+    assert_eq!(old, 0);
+    assert_eq!(h.store.forget_purged_session_rows().await?, 1);
+    h.ledger.read(ensure_empty)?;
+    assert_eq!(h.store.forget_purged_session_rows().await?, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn review_failed_ack_is_repaired_while_running() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let h = Host::new(dir.path()).await?;
+    h.move_to(DomainPlace::Home).await?;
+    let intent = h.store.due_intents(i64::MAX, 1).await?.remove(0);
+    h.ledger
+        .core::<NotificationTables, _>(WriteClass::Control, move |tx| {
+            deliveries::take(
+                tx,
+                "owner",
+                &Command::take(intent, vec!["device".into()], 12),
+            )
+        })
+        .await?;
+    assert!(h.store.due_intents(i64::MAX, 1).await?.is_empty());
+    assert_eq!(h.store.oldest_due_notification(false).await?, None);
+    assert_eq!(
+        h.ledger.read(|db| deliveries::due(db, i64::MAX, 10))?.len(),
+        1
+    );
+    assert_eq!(
+        h.ledger.read(|db| Ok(db.query_row(
+            "SELECT expanded_at_ms FROM core_outbox_intents",
+            [],
+            |row| row.get::<_, i64>(0)
+        )?))?,
+        12
+    );
     Ok(())
 }

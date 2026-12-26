@@ -133,8 +133,7 @@ fn acknowledge_taken(tx: &CoreTx<'_, Outbox>) -> Result<()> {
         "UPDATE core_outbox_intents AS i SET expanded_at_ms=coalesce(
         (SELECT n.taken_at_ms FROM core_notifications_intents n
          WHERE n.dedupe_key=i.dedupe_key AND n.owner=i.owner_user_id AND n.session=i.session_id
-         AND n.category=i.category AND n.destination=i.destination AND n.marker=i.marker
-         AND n.expires_at_ms=i.expires_at_ms), ?1)
+        ), ?1)
         WHERE i.state='pending' AND i.expanded_at_ms IS NULL AND EXISTS(
         SELECT 1 FROM core_notifications_intents n WHERE n.dedupe_key=i.dedupe_key)",
         [settle::UNCERTAIN],
@@ -180,7 +179,11 @@ impl Store {
                 Ok(())
             })
         })
-        .await?
+        .await??;
+        if let Some(home) = self.stay::<Outbox>().await?.home() {
+            home.write::<Outbox, _>(acknowledge_taken).await?;
+        }
+        Ok(())
     }
 
     /// Only at startup, with delivery stopped. The production writer list
@@ -202,13 +205,14 @@ impl Store {
                 && ledger_format::reader_floor(floor) >= Outbox::FORMAT,
             "rollback_release_unverified"
         );
-        if self.locate_outbox(home, ledger).await? == DomainPlace::Main {
-            sql::query(RETURN_TABLE).execute(pool(self)?).await?;
-            let look = ledger.clone();
-            tokio::task::spawn_blocking(move || look.read(delivery_ready)).await??;
-            self.move_domain::<Outbox>(home, ledger, floor, writes)
-                .await?;
+        if self.locate_outbox(home, ledger).await? == DomainPlace::Home {
+            return Ok(());
         }
+        sql::query(RETURN_TABLE).execute(pool(self)?).await?;
+        let look = ledger.clone();
+        tokio::task::spawn_blocking(move || look.read(delivery_ready)).await??;
+        self.move_domain::<Outbox>(home, ledger, floor, writes)
+            .await?;
         self.stay::<Outbox>()
             .await?
             .home()
@@ -237,7 +241,7 @@ impl Store {
         // A backup made after an abandoned main commit must not match a retry.
         ledger
             .core::<Outbox, _>(crate::actor_ledger::WriteClass::Control, |tx| {
-                acknowledge_taken(tx)?;
+                delivery_ready(tx)?;
                 let id = uuid::Uuid::new_v4().simple().to_string();
                 ensure!(
                     tx.execute("UPDATE core_outbox_moved SET return_id=?", [id])? == 1,
