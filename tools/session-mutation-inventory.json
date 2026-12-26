@@ -2074,6 +2074,11 @@
   "components/store/src/store/observed_sql.rs": {
     "call:begin_with": 2
   },
+  "components/store/src/store/plugin_journals.rs": {
+    "call:move_domain": 1,
+    "call:set_mark": 1,
+    "call:stage_objects": 1
+  },
   "components/store/src/store/plugin_operations.rs": {
     "call:begin_plugin_uninstall_inner": 2,
     "call:remove_session_opt_in_pg": 1,
