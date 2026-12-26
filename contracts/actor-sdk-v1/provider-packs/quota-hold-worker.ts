@@ -1,5 +1,5 @@
 import { transition, validateIdentifier, validateNonnegativeInteger } from "../transition.ts";
-import type { ActorSnapshot, TransitionEnvelope } from "../types.ts";
+import type { HostRequest, ActorSnapshot, TransitionEnvelope } from "../types.ts";
 import {
   initialQuotaState,
   onPostExpiryDispatchResult,
@@ -31,7 +31,7 @@ export type QuotaInput =
   | { readonly type: "restore"; readonly state: QuotaActorState }
   | (QuotaChange & { readonly revision: number });
 
-function next(state: QuotaHoldState, input: QuotaChange): QuotaHoldState {
+function next(state: QuotaHoldState, input: QuotaChange): QuotaHoldState | Error {
   switch (input.type) {
     case "refuse":
       return input.group === null
@@ -46,7 +46,7 @@ function next(state: QuotaHoldState, input: QuotaChange): QuotaHoldState {
     case "clear":
       return initialQuotaState(state.accountId);
     default:
-      throw new Error("Unknown quota input");
+      return new Error("Unknown quota input");
   }
 }
 
@@ -63,7 +63,9 @@ export function proposeQuotaChange(
   } else {
     if (state === null) throw new Error("Quota actor has no account yet");
     validateNonnegativeInteger("revision", input.revision);
-    held = { ...next(state, input), revision: input.revision };
+    const decision = next(state, input);
+    if (decision instanceof Error) throw decision;
+    held = { ...decision, revision: input.revision };
   }
   return transition<QuotaActorState>(actorId, version, opId)
     .setState(held)
@@ -71,18 +73,20 @@ export function proposeQuotaChange(
     .build();
 }
 
+type TransitionRequest = {
+  readonly snapshot: ActorSnapshot<QuotaActorState | null>;
+  readonly op_id: string;
+  readonly input: QuotaInput;
+};
+
 export default {
-  async fetch(request: Request): Promise<Response> {
+  async fetch(request: HostRequest<TransitionRequest>): Promise<Response> {
     const { pathname } = new URL(request.url);
     if (pathname === "/healthz") return new Response("ok");
     if (request.method !== "POST" || pathname !== "/transition")
       return new Response(null, { status: 400 });
     try {
-      const { snapshot, op_id, input } = (await request.json()) as {
-        snapshot: ActorSnapshot<QuotaActorState | null>;
-        op_id: string;
-        input: QuotaInput;
-      };
+      const { snapshot, op_id, input } = await request.json();
       return new Response(JSON.stringify(proposeQuotaChange(snapshot, op_id, input)));
     } catch {
       return new Response(null, { status: 422 });

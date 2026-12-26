@@ -606,15 +606,6 @@ async fn sqlite_random_journal_is_as_recorded() {
     check("sqlite::memory:").await;
 }
 
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_random_journal_is_as_recorded() {
-    let (_, url) = std::env::vars()
-        .find(|(key, _)| key.ends_with("_TEST_POSTGRES_URL"))
-        .expect("the PostgreSQL gate names an isolated empty database");
-    check(&url).await;
-}
-
 fn files_with(directory: &Path, statements: &[String], found: &mut BTreeSet<String>) {
     for entry in std::fs::read_dir(directory).unwrap() {
         let path = entry.unwrap().path();

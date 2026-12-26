@@ -168,11 +168,12 @@ impl Receiver for List {
         match look {
             Look::Ledger => state.read_at_ms = Some(now_ms()),
             Look::Writer { works } => state.writer_works = works,
+            Look::Domains => {}
         }
-        // Nothing but this list knows the one about the writer, so it always has a place.
+        // Nothing but this list knows the one about the writer after a restart.
         state
             .owed
-            .sort_by_key(|alarm| (!alarm.is_writers(), alarm.is_end(), alarm.priority));
+            .sort_by_key(|alarm| (!alarm.is_first(), alarm.is_end(), alarm.priority));
         let read = read_stored(&self.stored).map(|stored| state.stored = stored);
         let done = read.and(self.write(&state));
         if let Err(error) = &done

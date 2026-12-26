@@ -18,6 +18,7 @@
     "noEmit": true
   },
   "files": [
+    "tools/check-session-mutation-inventory_test.ts",
     "components/provider-runtime/build.ts",
     "components/provider-runtime/check.ts",
     "tools/mcp-bindings_test.ts",
@@ -35,7 +36,6 @@
     "contracts/actor-sdk-v1/session-supervisor-pack/replay-scenarios.ts",
     "contracts/actor-sdk-v1/session-supervisor-pack/strategy.test.ts",
     "contracts/actor-sdk-v1/session-supervisor-pack/top-arbiter.test.ts",
-    "tools/build-quota-hold-pack.ts",
     "contracts/actor-sdk-v1/automation/state.ts",
     "contracts/actor-sdk-v1/automation/automation.ts",
     "contracts/actor-sdk-v1/automation/automation.test.ts",
@@ -45,8 +45,6 @@
     "contracts/actor-sdk-v1/swarm/swarm.ts",
     "contracts/actor-sdk-v1/swarm/swarm.test.ts",
     "contracts/actor-sdk-v1/swarm/swarm-worker.ts",
-    "tools/build-automation-pack.ts",
-    "tools/build-swarm-pack.ts",
     "contracts/actor-sdk-v1/transition.ts",
     "contracts/actor-sdk-v1/types.ts",
     "contracts/widget-v1.examples.ts",

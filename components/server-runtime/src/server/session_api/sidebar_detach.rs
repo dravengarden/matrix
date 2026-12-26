@@ -5,6 +5,7 @@ use super::*;
 pub struct SidebarDetachRequest {
     #[serde(default)]
     detached: Option<bool>,
+    parent: Option<String>,
 }
 
 /// Change only the presentation of a child in the Sessions sidebar. The
@@ -15,11 +16,33 @@ pub async fn api_session_sidebar_detach(
     Path(session_id): Path<String>,
     body: Option<Json<SidebarDetachRequest>>,
 ) -> Response {
-    let detached = body.and_then(|Json(body)| body.detached).unwrap_or(true);
+    if body
+        .as_ref()
+        .is_some_and(|Json(request)| request.parent.is_some())
+        && !matches!(
+            authenticated.caller,
+            crate::prompt_origin::RequestCaller::Person
+        )
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let preference = match body {
+        Some(Json(SidebarDetachRequest {
+            parent: Some(parent),
+            detached: None,
+        })) => serde_json::Value::String(parent),
+        Some(Json(SidebarDetachRequest {
+            parent: Some(_), ..
+        })) => return StatusCode::BAD_REQUEST.into_response(),
+        _ => body
+            .and_then(|Json(body)| body.detached)
+            .unwrap_or(true)
+            .into(),
+    };
     // Finish the durable write and its projection even if the client closes
     // the menu or disconnects while the write is in flight.
     match tokio::spawn(async move {
-        set_sidebar_detached(&state, &authenticated.principal, &session_id, detached).await
+        set_sidebar_detached(&state, &authenticated.principal, &session_id, preference).await
     })
     .await
     {
@@ -32,7 +55,7 @@ async fn set_sidebar_detached(
     state: &AppState,
     principal: &ProductPrincipal,
     session_id: &str,
-    detached: bool,
+    preference: serde_json::Value,
 ) -> Response {
     // Order this preference's database writes and Hub projections across
     // simultaneous detach/reattach requests from different devices.
@@ -58,17 +81,22 @@ async fn set_sidebar_detached(
     {
         return (StatusCode::CONFLICT, "session cannot be detached").into_response();
     }
+    if let Some(parent) = preference.as_str()
+        && !state.hub.can_attach_sidebar(session_id, parent)
+    {
+        return (StatusCode::CONFLICT, "invalid sidebar parent").into_response();
+    }
     let key = format!(
         "{}{session_id}",
         crate::core::settings_keys::SESSION_SIDEBAR_DETACHED_PREFIX
     );
     if let Some(store) = state.store.as_ref()
-        && let Err(error) = store.put_setting(&key, &detached.into()).await
+        && let Err(error) = store.put_setting(&key, &preference).await
     {
         tracing::warn!(session = %session_id, %error, "could not save sidebar detach preference");
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
-    if !state.hub.project_sidebar_detached(session_id, detached) {
+    if !state.hub.project_sidebar_detached(session_id, preference) {
         // Removal can race the first write before there was a setting in the
         // Hub to tombstone. Never leave a newly written orphaned preference.
         if let Some(store) = state.store.as_ref()
@@ -267,7 +295,9 @@ mod tests {
             (&owner, "orchestrated", StatusCode::CONFLICT),
         ] {
             assert_eq!(
-                set_sidebar_detached(state, who, id, true).await.status(),
+                set_sidebar_detached(state, who, id, true.into())
+                    .await
+                    .status(),
                 expected,
                 "{id}"
             );
@@ -285,4 +315,114 @@ mod tests {
             );
         }
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn nested_sidebar_repair() {
+    use crate::admin::AdminRole;
+    use crate::server::capability_exposure::test_support::OWNER_ID;
+    use serde_json::json;
+    let fixture = crate::server::peer_notices::tests::fixture().await;
+    let state = &fixture.state;
+    let hub = &state.hub;
+    let mut foreign = fixture.add("root", "codex", false).await;
+    fixture.add("child", "codex", false).await;
+    let mut trashed = foreign.clone();
+    trashed.id = "deleted".into();
+    trashed.trashed_at_ms = Some(1);
+    assert!(hub.project_persisted_session(trashed));
+    foreign.id = "other".into();
+    foreign.owner_user_id = Some("different".into());
+    assert!(hub.project_persisted_session(foreign));
+    hub.set_status("child", crate::core::Status::Busy, None);
+    hub.note_turn_started("child", "active");
+    let attach = |id: &str, parent: &str| {
+        api_session_sidebar_detach(
+            State(state.clone()),
+            Extension(AuthenticatedProductRequest {
+                principal: ProductPrincipal {
+                    user_id: OWNER_ID.into(),
+                    username: OWNER_ID.into(),
+                    role: AdminRole::Owner,
+                },
+                caller: crate::prompt_origin::RequestCaller::Person,
+                cookie_session: None,
+                device_identity: None,
+                permissions: None,
+            }),
+            Path(id.to_owned()),
+            Some(Json(
+                serde_json::from_value(json!({"parent":parent})).unwrap(),
+            )),
+        )
+    };
+    for (id, parent) in [
+        ("child", "other"),
+        ("other", "child"),
+        ("child", "gone"),
+        ("child", "deleted"),
+        ("deleted", "root"),
+        ("child", "child"),
+    ] {
+        assert!(
+            attach(id, parent).await.status().is_client_error(),
+            "{id} -> {parent}"
+        );
+    }
+    assert_eq!(
+        attach("child", "root").await.status(),
+        StatusCode::NO_CONTENT
+    );
+    assert!(attach("root", "child").await.status().is_client_error());
+    let meta = hub.session_info("child").unwrap().meta;
+    assert_eq!(meta.sidebar_parent_id.as_deref(), Some("root"));
+    assert!(meta.parent_session_id.is_none());
+    assert!(hub.sidebar_children("root", |_| true).is_empty());
+    assert_eq!(meta.status, crate::core::Status::Busy);
+    assert!(hub.is_current_or_untracked_turn("child", "active"));
+    assert!(!hub.is_current_or_untracked_turn("child", "other"));
+    let restored = Hub::new();
+    restore_hub_from_store(state.store.as_ref().unwrap(), &restored)
+        .await
+        .unwrap();
+    assert_eq!(
+        restored
+            .session_info("child")
+            .unwrap()
+            .meta
+            .sidebar_parent_id
+            .as_deref(),
+        Some("root")
+    );
+    // Use the restored fixture to check the real cascade independently
+    // of the original Hub's live turn.
+    let actor = crate::session_folders::FolderActor {
+        user_id: Some(OWNER_ID.into()),
+        sees_all: false,
+    };
+    restored.set_status("root", crate::core::Status::Running, None);
+    restored
+        .trash_items(&actor, &[], &["root".into()], 10)
+        .unwrap();
+    assert!(!restored.session_is_trashed("child"));
+    let owner = ProductPrincipal {
+        user_id: OWNER_ID.into(),
+        username: OWNER_ID.into(),
+        role: AdminRole::Owner,
+    };
+    assert_eq!(
+        set_sidebar_detached(state, &owner, "child", true.into())
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert!(
+        hub.session_info("child")
+            .unwrap()
+            .meta
+            .sidebar_parent_id
+            .is_none()
+    );
+    assert!(!hub.is_current_or_untracked_turn("child", "other"));
 }

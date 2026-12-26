@@ -94,7 +94,7 @@ export interface State {
   // Server-authoritative (the `queues` broadcast); the daemon drains them.
   queues: Map<string, QueuedMessage[]>;
   // session_id → parked DRAFT messages: composed but not committed to send.
-  // Server-authoritative + persisted in postgres, so they sync across every
+  // Server-authoritative + persisted in SQLite, so they sync across every
   // terminal and survive a daemon restart.
   drafts: Map<string, QueuedMessage[]>;
   // session_id → LOCAL optimistic CHAT bubbles (submit-when-idle → transcript)
@@ -216,7 +216,7 @@ export const INACTIVE_HISTORY_HIGH_WATER = 1_000;
 
 // The open transcript used to grow forever between page reloads. Keep a smaller
 // recent window once a following reader crosses this batched high-water mark.
-// The complete log remains in Postgres and `loadOlder` pages it back on demand.
+// The complete log remains in SQLite and `loadOlder` pages it back on demand.
 export const ACTIVE_HISTORY_TAIL = 120;
 
 export const ACTIVE_HISTORY_HIGH_WATER = 200;

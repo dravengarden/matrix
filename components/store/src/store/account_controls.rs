@@ -4,20 +4,54 @@
 //! requires fences writes them in the same transaction, so a fence is never
 //! lost between the durable state and the Machine command.
 //!
-//! All SQL on holds and fences is here. Transactions of other domains read a
-//! hold through [`ReadHold`].
+//! All SQL on holds and fences is here and in `ledger`. Transactions of other
+//! domains read a hold through [`ReadHold`].
 
+use self::ledger::HoldTables;
+use super::ledger_place::{MARKS, Stay};
 use super::provider_accounts::Registry;
 use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
 use crate::account_controls::transition::{self, Stored, bounded};
 use crate::account_controls::{
     AccountState, Control, Fence, FenceState, claude_hold, fence_operation_id,
 };
+use crate::actor_ledger::CoreTables as _;
 use crate::file_origin::{DataFile, Origins};
 use crate::provider_account::AccountFenceAction;
 use crate::store::observed_sql as sql;
 use anyhow::{Context as _, Result};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use tokio::sync::RwLockReadGuard;
+
+pub(super) mod ledger;
+#[cfg(test)]
+mod ledger_tests;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_home;
+
+/// Ask the ledger if it has the holds, and otherwise the main Store. The place is held
+/// meanwhile, so a move waits, and a hold that is taken during one waits for its end.
+/// What cannot say where the holds are fails, and nothing is opened by an error.
+macro_rules! holds {
+    ($store:expr, $ask:ident($($value:expr),*), $main:expr $(,)?) => {{
+        let stay = $store.stay::<HoldTables>().await?;
+        match stay.home() {
+            Some(home) => ledger::$ask(home, $($value),*).await,
+            None => $main,
+        }
+    }};
+    // The same for a change. In the main Store its lock does what the other one does.
+    ($store:expr, change $ask:ident($($value:expr),*), $main:expr $(,)?) => {{
+        let stay = $store.stay::<HoldTables>().await?;
+        match stay.home() {
+            Some(home) => {
+                let _alone = $store.moved.hold_changes.write().await;
+                ledger::$ask(home, $($value),*).await
+            }
+            None => $main,
+        }
+    }};
+}
 
 macro_rules! dispatch {
     ($store:expr, $method:ident($($arg:expr),* $(,)?)) => {
@@ -128,8 +162,40 @@ impl StoredHold {
     }
 }
 
+/// Stands for the state of every account on a transaction of the main Store once the
+/// holds have left it, and while they leave. No release knows it as a state, so it
+/// refuses.
+const ELSEWHERE: &str = "in_the_home_ledger";
+
+/// What a transaction of the main Store asks if it commits something that depends on
+/// a hold. No hold in the ledger changes until this is dropped, and the holds do not
+/// move, so whoever refuses the account meanwhile comes after the commit, as if both
+/// were one transaction.
+///
+/// Take it before the transaction begins, take it once, and keep it until the commit:
+/// a change waits for it, and may be waited for by the next one who decides.
+pub(super) struct Deciding<'a> {
+    // Dropped first: a move waits for `stay` and then changes the holds.
+    _unchanged: Option<RwLockReadGuard<'a, ()>>,
+    stay: Stay<'a>,
+}
+
+impl Deciding<'_> {
+    /// The hold as the ledger has it, or the main Store on the caller's transaction.
+    pub(super) async fn hold<C: ReadHold>(
+        &self,
+        main: &mut C,
+        account_id: &str,
+    ) -> Result<StoredHold> {
+        match self.stay.home() {
+            Some(home) => ledger::hold(home, account_id).await,
+            None => main.hold(account_id).await,
+        }
+    }
+}
+
 /// Read a hold on the caller's own transaction. A second connection could
-/// deadlock on `SQLite`.
+/// deadlock on `SQLite`. Every account is held once the holds are not here any more.
 pub(super) trait ReadHold {
     fn hold(&mut self, account_id: &str) -> impl Future<Output = Result<StoredHold>> + Send;
 
@@ -144,32 +210,164 @@ const fn action_name(action: AccountFenceAction) -> &'static str {
     }
 }
 
+/// What [`transition::raise`] makes of the stored record, and whether the units of the
+/// account stop.
+fn raised(stored: Stored, raise: &Raise<'_>) -> Option<(Control, bool)> {
+    let next = transition::raise(stored, raise.state, raise.stop_units, raise.now_ms)?;
+    let written = Control {
+        account_id: raise.account_id.to_owned(),
+        owner_user_id: raise.owner_user_id.to_owned(),
+        provider_id: raise.provider_id.to_owned(),
+        state: next.state,
+        reason: next.reason,
+        until_ms: next.until_ms,
+        updated_at_ms: raise.now_ms,
+        revision: next.revision,
+    };
+    let stops = raise.stop_units || written.state.stops_units();
+    Some((written, stops))
+}
+
+/// The hold of a Claude account after a restore.
+const fn held_after_restore<'a>(account: &'a str, owner: &'a str, now_ms: i64) -> Raise<'a> {
+    Raise {
+        account_id: account,
+        owner_user_id: owner,
+        provider_id: "claude-code",
+        state: (
+            AccountState::VerificationRequired,
+            claude_hold::RESTORED,
+            None,
+        ),
+        stop_units: false,
+        machines: &[],
+        now_ms,
+    }
+}
+
+/// What this start knows about one database file.
+#[derive(Clone, Copy)]
+struct FileOrigin {
+    file: DataFile,
+    /// Whether this start observed the file. Otherwise nothing is known of a restore.
+    observed: bool,
+    /// The epoch of its last restore.
+    restored: Option<i64>,
+    /// Whether this start should have observed it.
+    expected: bool,
+}
+
+/// The files that the holds are about.
+fn file_origins(origins: &Origins) -> [FileOrigin; 2] {
+    [DataFile::Main, DataFile::Ledger].map(|file| {
+        let last = origins.last_restore(file);
+        FileOrigin {
+            file,
+            observed: last.is_some(),
+            restored: last.flatten(),
+            expected: origins.expects(file),
+        }
+    })
+}
+
+/// The restores after which the accounts were held already.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
+struct Dealt {
+    restores: BTreeMap<String, i64>,
+    /// Files that no start could observe, for which they were held once.
+    unobserved: BTreeSet<String>,
+}
+
+impl Dealt {
+    /// Whether the accounts are held now, and what is dealt with then. `None` if
+    /// nothing changes.
+    fn after(&self, files: &[FileOrigin]) -> Option<(bool, Self)> {
+        let hold = files.iter().any(|one| {
+            let file = one.file.as_str();
+            if one.observed {
+                one.restored != self.restores.get(file).copied()
+            } else {
+                one.expected && !self.unobserved.contains(file)
+            }
+        });
+        let mut next = self.clone();
+        for one in files {
+            let file = one.file.as_str();
+            if !one.observed {
+                if one.expected {
+                    next.unobserved.insert(file.to_owned());
+                }
+                continue;
+            }
+            // A noted file that was observed again loses its note.
+            next.unobserved.remove(file);
+            match one.restored {
+                Some(epoch) => next.restores.insert(file.to_owned(), epoch),
+                // This copy knows of no restore.
+                None => next.restores.remove(file),
+            };
+        }
+        (hold || next != *self).then_some((hold, next))
+    }
+}
+
 impl Store {
+    /// # Errors
+    /// When nobody can say where the holds are. Then every account is held.
+    pub(super) async fn decide_by_holds(&self) -> Result<Deciding<'_>> {
+        let stay = self.stay::<HoldTables>().await?;
+        let unchanged = match stay.home() {
+            Some(_) => Some(self.moved.hold_changes.read().await),
+            // The lock of the main Store covers both.
+            None => None,
+        };
+        Ok(Deciding {
+            _unchanged: unchanged,
+            stay,
+        })
+    }
+
     pub async fn account_controls(&self) -> Result<Vec<Control>> {
-        dispatch!(self, account_controls())
+        holds!(self, controls(), dispatch!(self, account_controls()))
     }
 
     /// Apply `change`; `None` when its expected revision no longer holds.
     pub async fn set_account_state(&self, change: &StateChange<'_>) -> Result<Option<Control>> {
-        dispatch!(self, set_account_state(change))
+        holds!(
+            self,
+            change set(change),
+            dispatch!(self, set_account_state(change))
+        )
     }
 
     /// Store `control` as it is if the account has no record. The records are
     /// never deleted, so one that was read before and is gone was lost.
     pub async fn put_back_account_control(&self, control: &Control) -> Result<()> {
-        dispatch!(self, put_back_account_control(control))
+        holds!(
+            self,
+            change keep_lost(control),
+            dispatch!(self, put_back_account_control(control))
+        )
     }
 
     /// The account's current record, read from the store (admission paths
     /// never trust a cached view).
     pub async fn account_control(&self, account_id: &str) -> Result<Option<Control>> {
-        dispatch!(self, account_control(account_id))
+        holds!(
+            self,
+            one(account_id),
+            dispatch!(self, account_control(account_id))
+        )
     }
 
     /// Apply one automatic transition atomically (see [`Raise`]); `true`
     /// when anything was written.
     pub async fn raise_account_state(&self, raise: &Raise<'_>) -> Result<bool> {
-        dispatch!(self, raise_account_state(raise))
+        holds!(
+            self,
+            change raise(raise),
+            dispatch!(self, raise_account_state(raise))
+        )
     }
 
     /// Hold every named Claude account if the main Store or the ledger was
@@ -184,14 +382,22 @@ impl Store {
         used: &[(String, String)],
         now_ms: i64,
     ) -> Result<Vec<String>> {
-        dispatch!(
-            self,
-            hold_claude_after_restore(self.origins(), used, now_ms)
-        )
+        let files = file_origins(self.origins());
+        let stay = self.stay::<HoldTables>().await?;
+        if let Some(home) = stay.home() {
+            let registries = self.registries_of_owners().await?;
+            let _alone = self.moved.hold_changes.write().await;
+            return ledger::hold_restored(home, files, used, registries, now_ms).await;
+        }
+        dispatch!(self, hold_claude_after_restore(files, used, now_ms))
+    }
+
+    async fn registries_of_owners(&self) -> Result<Vec<(String, String)>> {
+        dispatch!(self, account_registries())
     }
 
     pub async fn account_fences(&self) -> Result<Vec<Fence>> {
-        dispatch!(self, account_fences())
+        holds!(self, fences(), dispatch!(self, account_fences()))
     }
 
     /// Record the outcome of one fence attempt; a confirmation applies only
@@ -203,7 +409,11 @@ impl Store {
         detail: &str,
         now_ms: i64,
     ) -> Result<bool> {
-        dispatch!(self, record_account_fence(fence, confirmed, detail, now_ms))
+        holds!(
+            self,
+            change fence_outcome(fence, confirmed, detail, now_ms),
+            dispatch!(self, record_account_fence(fence, confirmed, detail, now_ms))
+        )
     }
 
     /// Machines holding a native generation of the account.
@@ -221,9 +431,13 @@ impl Store {
         revision: i64,
         now_ms: i64,
     ) -> Result<u64> {
-        dispatch!(
+        holds!(
             self,
-            add_missing_stop_fences(account_id, machines, revision, now_ms)
+            change add_missing_stops(account_id, machines, revision, now_ms),
+            dispatch!(
+                self,
+                add_missing_stop_fences(account_id, machines, revision, now_ms)
+            )
         )
     }
 }
@@ -250,8 +464,24 @@ fn restored_accounts(
 
 macro_rules! implementation {
     ($backend:ty, $begin:literal, $db:ty, $connection:ty, $for_share:literal) => {
+        /// Whether the holds have left the main Store, or are leaving it.
+        async fn holds_left(db: &mut $connection) -> Result<bool> {
+            sql::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM agent_api_operations \
+                 WHERE owner_user_id = $1 AND parent_session_id = '' AND operation_id = $2)",
+            )
+            .bind(MARKS)
+            .bind(HoldTables::NAME)
+            .fetch_one(db)
+            .await
+            .context("SELECT whether the holds have moved")
+        }
+
         impl ReadHold for $connection {
             async fn hold(&mut self, account_id: &str) -> Result<StoredHold> {
+                if holds_left(self).await? {
+                    return Ok(StoredHold(Some(ELSEWHERE.to_owned())));
+                }
                 let state = sql::query_scalar(
                     "SELECT state FROM provider_account_controls WHERE account_id = $1",
                 )
@@ -262,6 +492,9 @@ macro_rules! implementation {
             }
 
             async fn hold_shared(&mut self, account_id: &str) -> Result<StoredHold> {
+                if holds_left(self).await? {
+                    return Ok(StoredHold(Some(ELSEWHERE.to_owned())));
+                }
                 let state = sql::query_scalar(concat!(
                     "SELECT state FROM provider_account_controls WHERE account_id = $1",
                     $for_share
@@ -345,30 +578,18 @@ macro_rules! implementation {
             };
             // Decided inside the transaction: an owner's block (or any
             // more severe state) written meanwhile is never replaced.
-            let Some(next) =
-                transition::raise(stored, raise.state, raise.stop_units, raise.now_ms)
-            else {
+            let Some((written, stops)) = raised(stored, raise) else {
                 return Ok(false);
             };
-            let written = Control {
-                account_id: raise.account_id.to_owned(),
-                owner_user_id: raise.owner_user_id.to_owned(),
-                provider_id: raise.provider_id.to_owned(),
-                state: next.state,
-                reason: next.reason,
-                until_ms: next.until_ms,
-                updated_at_ms: raise.now_ms,
-                revision: next.revision,
-            };
             write_control(tx, &written).await?;
-            if raise.stop_units || next.state.stops_units() {
+            if stops {
                 for machine in raise.machines {
                     write_fence(
                         tx,
                         raise.account_id,
                         machine,
                         AccountFenceAction::Stop,
-                        next.revision,
+                        written.revision,
                         raise.now_ms,
                     )
                     .await?;
@@ -469,35 +690,28 @@ macro_rules! implementation {
 
             pub(super) async fn hold_claude_after_restore(
                 &self,
-                origins: &Origins,
+                files: [FileOrigin; 2],
                 used: &[(String, String)],
                 now_ms: i64,
             ) -> Result<Vec<String>> {
                 let mut tx = sql::labeled_begin(&self.pool, $begin, "account_controls::hold_claude_after_restore").await.context("begin hold after a restore")?;
-                let dealt_with: BTreeMap<String, i64> =
-                    sql::query_as::<_, (String, i64)>("SELECT file, epoch FROM provider_account_restores")
+                let restores: Vec<(String, i64)> =
+                    sql::query_as("SELECT file, epoch FROM provider_account_restores")
                         .fetch_all(&mut *tx)
                         .await
-                        .context("SELECT the restores dealt with")?
-                        .into_iter()
-                        .collect();
+                        .context("SELECT the restores dealt with")?;
                 let unobserved: Vec<String> =
                     sql::query_scalar("SELECT file FROM provider_account_unobserved_files")
                         .fetch_all(&mut *tx)
                         .await
                         .context("SELECT the unobserved files dealt with")?;
-                let files = [DataFile::Main, DataFile::Ledger];
-                let noted = |file: DataFile| unobserved.iter().any(|name| name == file.as_str());
-                let hold = files.iter().any(|file| match origins.last_restore(*file) {
-                    Some(last) => last != dealt_with.get(file.as_str()).copied(),
-                    None => origins.expects(*file) && !noted(*file),
-                });
-                // A noted file that was observed again loses its note.
-                if !hold && !files.iter().any(|file| {
-                    noted(*file) && origins.last_restore(*file).is_some()
-                }) {
+                let dealt = Dealt {
+                    restores: restores.into_iter().collect(),
+                    unobserved: unobserved.into_iter().collect(),
+                };
+                let Some((hold, _)) = dealt.after(&files) else {
                     return Ok(Vec::new());
-                }
+                };
                 let registries = sql::query_as(
                     "SELECT owner_user_id, value FROM provider_account_registries",
                 )
@@ -511,22 +725,15 @@ macro_rules! implementation {
                     BTreeMap::new()
                 };
                 for (account, owner) in accounts {
-                    let raise = Raise {
-                        account_id: &account,
-                        owner_user_id: &owner,
-                        provider_id: "claude-code",
-                        state: (AccountState::VerificationRequired, claude_hold::RESTORED, None),
-                        stop_units: false,
-                        machines: &[],
-                        now_ms,
-                    };
+                    let raise = held_after_restore(&account, &owner, now_ms);
                     if raise_in(&mut tx, &raise).await? {
                         changed.push(owner);
                     }
                 }
-                for file in files {
-                    let Some(last) = origins.last_restore(file) else {
-                        if origins.expects(file) {
+                for one in files {
+                    let file = one.file;
+                    if !one.observed {
+                        if one.expected {
                             sql::query(
                                 "INSERT INTO provider_account_unobserved_files(file) VALUES ($1) \
                                  ON CONFLICT(file) DO NOTHING",
@@ -537,13 +744,13 @@ macro_rules! implementation {
                             .context("INSERT the unobserved file dealt with")?;
                         }
                         continue;
-                    };
+                    }
                     sql::query("DELETE FROM provider_account_unobserved_files WHERE file = $1")
                         .bind(file.as_str())
                         .execute(&mut *tx)
                         .await
                         .context("DELETE the unobserved file dealt with")?;
-                    if let Some(epoch) = last {
+                    if let Some(epoch) = one.restored {
                         sql::query(
                             "INSERT INTO provider_account_restores(file, epoch) VALUES ($1, $2) \
                              ON CONFLICT(file) DO UPDATE SET epoch = EXCLUDED.epoch",
@@ -564,6 +771,14 @@ macro_rules! implementation {
                 }
                 sql::commit(tx).await.context("commit hold after a restore")?;
                 Ok(changed)
+            }
+
+            /// Each owner with the registry as it is stored.
+            pub(super) async fn account_registries(&self) -> Result<Vec<(String, String)>> {
+                sql::query_as("SELECT owner_user_id, value FROM provider_account_registries")
+                    .fetch_all(&self.pool)
+                    .await
+                    .context("SELECT account registries")
             }
 
             pub(super) async fn account_fences(&self) -> Result<Vec<Fence>> {
@@ -694,6 +909,8 @@ mod tests {
             ]),
             [
                 "components/store/src/store/account_controls.rs",
+                "components/store/src/store/account_controls/ledger.rs",
+                "components/store/src/store/account_controls/ledger/settle.rs",
                 "components/store/src/store/copy.rs",
             ]
         );

@@ -33,10 +33,6 @@ pub(super) fn sqlite(dir: &Path) -> String {
     format!("sqlite://{}?mode=rwc", dir.join("main.sqlite").display())
 }
 
-pub(super) fn postgres() -> String {
-    std::env::var("MATRIX_TEST_POSTGRES_URL").expect("an isolated empty database")
-}
-
 /// The first column of a table: an update of it to itself changes no row.
 fn first_column(table: &str) -> &'static str {
     match table {
@@ -154,36 +150,6 @@ async fn only_the_mark_refuses_changes_and_only_of_the_library() {
     fence_contract(&sqlite(dir.path()), dir.path()).await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_only_the_mark_refuses_changes_and_only_of_the_library() {
-    let dir = tempfile::tempdir().unwrap();
-    fence_contract(&postgres(), dir.path()).await;
-}
-
-/// A change that has passed its trigger still counts: the mark waits for it.
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_the_mark_waits_for_a_running_change() {
-    let dir = tempfile::tempdir().unwrap();
-    let main = filled(&postgres(), dir.path()).await;
-    let running = tokio::spawn({
-        let main = main.clone();
-        async move {
-            let slow = "WITH first AS (UPDATE session_folders SET name='late' WHERE id='f0')
-                SELECT pg_sleep(2)";
-            main.execute_for_test(slow).await
-        }
-    });
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    let started = Instant::now();
-    main.fence_library().await.unwrap();
-    assert!(started.elapsed() > Duration::from_millis(500));
-    let library = main.main_library().await.unwrap();
-    assert!(library.folders.folders.iter().any(|row| row.name == "late"));
-    running.await.unwrap().unwrap();
-}
-
 /// Switch, and change something of every kind in the ledger.
 async fn moved(main: &Store, home: &OpenedHomeAdmission, dir: &Path) -> Library {
     let ledger = home.service.ledger().await.unwrap();
@@ -263,13 +229,6 @@ async fn way_back_contract(url: &str, dir: &Path) {
 async fn the_way_back_returns_every_row() {
     let dir = tempfile::tempdir().unwrap();
     way_back_contract(&sqlite(dir.path()), dir.path()).await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_the_way_back_returns_every_row() {
-    let dir = tempfile::tempdir().unwrap();
-    way_back_contract(&postgres(), dir.path()).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
