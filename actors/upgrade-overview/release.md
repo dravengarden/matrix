@@ -40,6 +40,12 @@ tip, gate receipt, descriptor and exact rebuilt bytes. It signs the component,
 contract digest, artifact digest and number. Preserve the build receipt
 with the reviewed commit and artifact.
 
+On a local test origin with warm dependencies the isolated checks and
+independent rebuild took 2.026 seconds. A separate test with a throwaway
+key took 45 ms to sign and verify a sample. These measurements exclude
+production network latency. Use the build receipt's `elapsed_ms` for the
+whole command on the signing service.
+
 **Why the Rust gate can be reused.** These two source files are outside the
 Controller build inputs. The host, its sandbox, the query and user checks,
 the descriptor, generated readers, test cases, preflight and ceilings are
@@ -76,6 +82,13 @@ generation, number and artifact before another write. The receipt describes
 the durable selection and fixed-sample preflight. Check an actual overview
 read as well. An in-flight read can finish on the old selection. The next
 read verifies the selected artifact without a Controller restart.
+
+If status reports `preflight` as `unavailable`, retain the generation and
+`highest` release number. A broken worker need not start before rollback.
+If a changed key, contract or minimum version disqualifies the selection,
+switch forward to an admitted release above `highest`. Never reset the
+journal to reuse a number. A rollback must still pass current policy and
+preflight.
 
 ## First cutover
 

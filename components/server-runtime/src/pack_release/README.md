@@ -1,9 +1,10 @@
-# Signed view releases on a test Home
+# Signed view releases
 
-This Linux test module exercises the switch without registering a route or
-opening a live Home. It has no signer outside the tests. The offline Pack
-gate produces **unsigned** artifacts. The tests generate ephemeral keys and
-synthetic workers in memory.
+The Linux release host verifies and selects signed stateless views. The
+[upgrade overview guide](../../../../actors/upgrade-overview/release.md)
+covers the operator commands and the dedicated signer. The offline Pack
+gate produces **unsigned** artifacts. Tests use ephemeral keys, synthetic
+workers and disposable Homes.
 
 ## What the host accepts
 
