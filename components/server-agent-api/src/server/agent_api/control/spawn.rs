@@ -225,7 +225,8 @@ mod sidebar_parent_tests {
         let state = &fixture.state;
         let caller = fixture.add("caller", "codex", false).await;
         let mut input = json!({"body":{}});
-        agent_target::select(state, &caller, OWNER_ID, "sessions.create", &mut input)
+        let user = identity(state, &caller, true).await.unwrap().principal;
+        agent_target::select(state, &caller, &user, "sessions.create", &mut input)
             .await
             .unwrap();
         assert_eq!(input["body"]["machine_id"], caller.machine_id);

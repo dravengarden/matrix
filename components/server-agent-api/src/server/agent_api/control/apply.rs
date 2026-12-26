@@ -183,7 +183,7 @@ async fn prepare_target(
     let selected = agent_target::select(
         state,
         parent,
-        &auth.principal.user_id,
+        &auth.principal,
         &input.name,
         &mut input.input,
     )
@@ -714,14 +714,24 @@ mod tests {
             name: "sessions.create".into(),
             input: json!({"body":{"folder_id":"work"}}),
         };
-        prepare_target(state, &caller, &auth, &mut create).await.unwrap();
+        prepare_target(state, &caller, &auth, &mut create)
+            .await
+            .unwrap();
         let body = &create.input["body"];
-        let defaults = web::folder_defaults::resolve(state, &auth.principal, body["folder_id"].as_str()).unwrap();
+        let defaults =
+            web::folder_defaults::resolve(state, &auth.principal, body["folder_id"].as_str())
+                .unwrap();
         let machine = web::folder_defaults::value(&defaults, DefaultKey::Machine);
-        assert_eq!(body["machine_id"].as_str().or(machine.as_deref()), Some("other"));
+        assert_eq!(
+            body["machine_id"].as_str().or(machine.as_deref()),
+            Some("other")
+        );
         assert!(body["runtime_machine_id"].is_null());
         assert!(body["cwd"].is_null());
-        assert_eq!(web::folder_defaults::value(&defaults, DefaultKey::Project).as_deref(), Some("project"));
+        assert_eq!(
+            web::folder_defaults::value(&defaults, DefaultKey::Project).as_deref(),
+            Some("project")
+        );
         assert!(!placement_stays_on(body, &caller.machine_id, &caller));
     }
 

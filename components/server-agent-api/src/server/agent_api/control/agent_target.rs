@@ -1,5 +1,6 @@
 //! Normalize before checking placement, delegation policy or Tools inheritance.
 use super::*;
+use crate::session_folders::defaults::DefaultKey;
 
 /// The safe, typed refusal: its code and the Account label, never a credential.
 fn denied(refusal: web::agents::Refusal) -> ActionError {
@@ -27,10 +28,11 @@ async fn gate(
 pub(super) async fn select(
     state: &AppState,
     parent: &SessionMeta,
-    owner: &str,
+    principal: &crate::product_auth::ProductPrincipal,
     name: &str,
     input: &mut Value,
 ) -> Result<Option<(web::agents::Binding, bool, Value)>, ActionError> {
+    let owner = principal.user_id.as_str();
     let delegate = name == "sessions.delegate";
     if !delegate && name != "sessions.create" {
         let target = match name {
@@ -61,9 +63,17 @@ pub(super) async fn select(
     }
     let body = if delegate { input } else { &mut input["body"] };
     let fields = body.as_object_mut().ok_or("invalid_argument")?;
-    // An ordinary spawn without placement (including CLI creation) stays
-    // on the caller's registered workspace. The usual scope checks follow.
-    if !delegate && !fields.contains_key("machine_id") {
+    // Leave explicit folder placement to the creation handler. A remote
+    // caller must still satisfy placement_stays_on before dispatch.
+    if !delegate
+        && !fields.contains_key("machine_id")
+        && let Ok(defaults) = web::folder_defaults::resolve(
+            state,
+            principal,
+            fields.get("folder_id").and_then(Value::as_str),
+        )
+        && web::folder_defaults::value(&defaults, DefaultKey::Machine).is_none()
+    {
         let machine = execution_machine(parent).ok_or("machine_scope_denied")?;
         fields.insert("machine_id".into(), json!(machine));
         if !state.colocated_machines.contains(&machine) {
@@ -210,6 +220,7 @@ mod tests {
             .await
             .unwrap();
         let parent = fixture.add("caller", "claude-code", false).await;
+        let user = identity(state, &parent, true).await.unwrap().principal;
         let full = format!("codex/{}", preset.id);
         for _ in 0..2 {
             web::agents::startup(state).await;
@@ -222,7 +233,7 @@ mod tests {
             assert_eq!(body["body"]["agent_id"], alias);
             assert!(body["body"].get("agent_revision").is_none());
             let mut args = json!({"agent":"old-model"});
-            let (named, _, _) = select(state, &parent, OWNER_ID, "sessions.delegate", &mut args)
+            let (named, _, _) = select(state, &parent, &user, "sessions.delegate", &mut args)
                 .await
                 .map_err(|e| e.code)
                 .unwrap()
