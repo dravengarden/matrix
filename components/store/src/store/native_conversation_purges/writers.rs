@@ -894,24 +894,6 @@ async fn rearm_after_fork_replacement_sqlite(
     Ok(())
 }
 
-pub(in crate::store) async fn rearm_on_delete_subagent_events_pg(
-    tx: &mut Transaction<'_, Postgres>,
-    session_id: &str,
-    now_ms: i64,
-) -> Result<()> {
-    let children: Vec<(String,String,String,String)> = sql::query_as(
-        "SELECT DISTINCT s.machine_id,a.provider,a.provider_account_id,e.child_id FROM subagent_events e JOIN session_agents a ON a.session_id=e.session_id AND a.agent_no=e.agent_no JOIN sessions s ON s.id=e.session_id WHERE e.session_id=$1"
-    ).bind(session_id).fetch_all(&mut **tx).await?;
-    for (machine_id, provider_id, account_id, child) in children {
-        if supports_native_conversation_purge(&provider_id, &account_id)
-            && let Some(uuid) = canonical_uuid(&child)
-        {
-            rearm_deferred_pg(tx, &machine_id, &provider_id, &account_id, &uuid, now_ms).await?;
-        }
-    }
-    Ok(())
-}
-
 pub(in crate::store) async fn rearm_on_delete_subagent_events_sqlite(
     tx: &mut Transaction<'_, Sqlite>,
     session_id: &str,
