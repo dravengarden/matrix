@@ -859,6 +859,8 @@ fn router(
         )
         .route("/v1/home-domains", get(home_domains))
         .route("/v1/home-domains/{domain}/move", post(move_domain))
+        // These two do not check the format: they exist for the time after a
+        // restore, when a refusal could leave a person without any choice.
         .route("/v1/home-domains/holds/move", post(settle_holds))
         .route("/v1/home-domains/machines/move", post(settle_machines))
         .route("/v1/deleted-drafts", get(deleted_drafts))

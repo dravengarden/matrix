@@ -9,21 +9,17 @@ use crate::store::{Store, observed_sql as sql};
 use super::super::read_ledger;
 
 macro_rules! read_source {
-    ($store:expr, $( $source:ident, )? |$pool:ident, $postgres:ident| $body:expr) => {
-        match &$store.backend {
-            $crate::store::StorageBackend::Postgres(backend) => {
-                let $pool = &backend.pool;
-                let $postgres = true;
-                $body
-            }
-            $crate::store::StorageBackend::Sqlite(backend) => {
-                let $pool = &backend.pool;
-                $(let $pool = { let _ = $pool; &backend.$source()? };)?
-                let $postgres = false;
-                $body
-            }
-        }
-    };
+    ($store:expr, $source:ident, |$pool:ident, $postgres:ident| $body:expr) => {{
+        let $pool = &$store.sqlite().$source()?;
+        let $postgres = false;
+        $body
+    }};
+    ($store:expr, |$pool:ident, $postgres:ident| $body:expr) => {{
+        let backend = $store.sqlite();
+        let $pool = &backend.pool;
+        let $postgres = false;
+        $body
+    }};
 }
 
 pub(in crate::store) use read_source;

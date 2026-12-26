@@ -14,7 +14,7 @@ use super::super::{
 use crate::{
     actor_ledger::{Connection, CoreTx, Ledger, LocalCas, WriteClass},
     session_rows::Body,
-    store::{StorageBackend, Store, observed_sql as sql},
+    store::{Store, observed_sql as sql},
 };
 
 #[derive(Clone, Copy)]
@@ -195,20 +195,12 @@ impl Place<'_> {
             let settled = write(ledger, move |tx, _| home::settle(tx, &session, &cmid));
             return Ok(settled.await?.into());
         }
-        macro_rules! settle {
-            ($db:expr) => {
-                sql::query(SETTLE)
-                    .bind(session)
-                    .bind(cmid)
-                    .execute(&$db.pool)
-                    .await?
-                    .rows_affected()
-            };
-        }
-        Ok(match &self.store.backend {
-            StorageBackend::Postgres(db) => settle!(db),
-            StorageBackend::Sqlite(db) => settle!(db),
-        })
+        Ok(sql::query(SETTLE)
+            .bind(session)
+            .bind(cmid)
+            .execute(&self.store.sqlite().pool)
+            .await?
+            .rows_affected())
     }
 
     /// The main Store commits the Clear and counts it. The ledger hears the
@@ -316,14 +308,8 @@ impl Place<'_> {
             }
             return Ok(images);
         }
-        match &self.store.backend {
-            StorageBackend::Postgres(db) => {
-                super::super::collect_live_widget_references_pg(&db.pool, &mut images).await?;
-            }
-            StorageBackend::Sqlite(db) => {
-                super::super::collect_live_widget_references_sqlite(&db.pool, &mut images).await?;
-            }
-        }
+        super::super::collect_live_widget_references_sqlite(&self.store.sqlite().pool, &mut images)
+            .await?;
         Ok(images)
     }
 }
