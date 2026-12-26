@@ -3336,11 +3336,13 @@
     "main:insert into:session_widget_interactions:Store::record_widget_interaction:8c64b8b5ad8e40e1": 1
   },
   "components/store/src/store/session_widgets/moving.rs": {
+    "call:close_lost": 1,
     "call:move_domain": 1,
     "call:move_widgets_as": 1,
     "ordering:sessions": 1
   },
   "components/store/src/store/session_widgets/moving/settle.rs": {
+    "call:close_lost": 1,
     "main:update:session_widget_interactions:WidgetTables::change_main:a7c1ae489f70fbaf": 1,
     "main:delete from:{table}:WidgetTables::clear:d682d1eaf2d7e902": 1,
     "sql:update:session_widget_interactions": 1
