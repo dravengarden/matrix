@@ -188,20 +188,8 @@ async fn sqlite_marks_that_only_one_side_has_are_kept() {
 }
 
 #[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_marks_that_only_one_side_has_are_kept() {
-    correction_contract(&test_support::postgres().await.store).await;
-}
-
-#[tokio::test]
 async fn sqlite_trash_cascade_membership_is_atomic() {
     cascade_contract(&test_support::sqlite().await.store).await;
-}
-
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_trash_cascade_membership_is_atomic() {
-    cascade_contract(&test_support::postgres().await.store).await;
 }
 
 mod admission {
@@ -345,12 +333,6 @@ mod admission {
         peer_watch_contract(&store).await;
     }
 
-    #[tokio::test]
-    #[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-    async fn postgres_peer_watch_admission_serializes_with_trash() {
-        peer_watch_contract(&test_support::postgres().await.store).await;
-    }
-
     async fn approval_swarm_wakeup_contract(store: &Store) {
         for id in ["parent", "sleeper"] {
             store.insert_session(&session(id)).await.unwrap();
@@ -412,65 +394,5 @@ mod admission {
     async fn approval_swarm_and_wakeup_admission_serialize_with_trash() {
         let (store, _dir) = file_store().await;
         approval_swarm_wakeup_contract(&store).await;
-    }
-
-    #[tokio::test]
-    #[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-    async fn postgres_approval_swarm_and_wakeup_admission_serialize_with_trash() {
-        approval_swarm_wakeup_contract(&test_support::postgres().await.store).await;
-    }
-
-    #[tokio::test]
-    #[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-    async fn postgres_approval_expiry_and_decision_serialize_without_deadlock() {
-        let fixture = test_support::postgres().await;
-        let store = &fixture.store;
-        let parents: Vec<String> = (0..6).map(|index| format!("parent-{index}")).collect();
-        for parent in &parents {
-            store.insert_session(&session(parent)).await.unwrap();
-        }
-        for round in 0..10 {
-            let mut decisions = Vec::new();
-            for parent in &parents {
-                let mut elapsed = approval(&format!("{parent}-old-{round}"), parent);
-                elapsed.expires_at_ms = 5;
-                store.record_pending_approval(&elapsed).await.unwrap();
-                let live = approval(&format!("{parent}-live-{round}"), parent);
-                store.record_pending_approval(&live).await.unwrap();
-                decisions.push((parent.clone(), live.approval_id));
-            }
-            // Expiry sweeps take every parent lock in ascending order while
-            // decisions and Trash lock single parents in reverse order.
-            let decide_all = async {
-                for (parent, approval_id) in decisions.iter().rev() {
-                    let input = ApprovalDecisionInput {
-                        approval_id: approval_id.clone(),
-                        decision: ApprovalDecision::Once,
-                        decline_notice: None,
-                    };
-                    store
-                        .decide_approval_batch(parent, &[input], 60_000, 10)
-                        .await
-                        .unwrap();
-                }
-            };
-            let expire = async {
-                store.expire_approvals(10).await.unwrap();
-            };
-            let trash_reverse = async {
-                let mut reversed = parents.clone();
-                reversed.reverse();
-                store
-                    .trash_idle_sessions_with_cascade(&reversed, &[], &[], 10, None, &[])
-                    .await
-                    .unwrap()
-            };
-            tokio::time::timeout(std::time::Duration::from_secs(30), async {
-                tokio::join!(decide_all, expire, trash_reverse)
-            })
-            .await
-            .expect("approval expiry, decisions and Trash must not deadlock");
-            store.set_sessions_trashed(&parents, None).await.unwrap();
-        }
     }
 }

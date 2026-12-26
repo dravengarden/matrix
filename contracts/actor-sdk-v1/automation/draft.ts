@@ -1,7 +1,33 @@
 /** Changes that both approvals and runs make. */
 import type { EffectIntent, Json } from "../types.ts";
 import type { Placement, Slot, Operation } from "./input.ts";
-import type { Automation, AutomationState, Receipt, Revision, Run, RunPhase } from "./state.ts";
+import type { AutomationState, Receipt, RunPhase } from "./state.ts";
+import type * as State from "./state.ts";
+
+// Only the private copy being decided may change. Published records stay readonly.
+type Mutable<T> = { -readonly [K in keyof T]: T[K] };
+export type Automation = Mutable<State.Automation>;
+export type Revision = Mutable<State.Revision>;
+export type Run = Mutable<State.Run>;
+export type Challenge = Mutable<State.Challenge>;
+export type WorkingState = {
+  -readonly [K in keyof AutomationState]: AutomationState[K] extends readonly (infer Item)[]
+    ? Mutable<Item>[]
+    : Mutable<AutomationState[K]>;
+};
+
+export function copyState(state: AutomationState): WorkingState {
+  const detached = structuredClone(state);
+  return {
+    ...detached,
+    revisions: [...detached.revisions],
+    runs: [...detached.runs],
+    challenges: [...detached.challenges],
+    fences: [...detached.fences],
+    receipts: [...detached.receipts],
+    results: [...detached.results],
+  };
+}
 
 export const NOT_STARTED: readonly RunPhase[] = [
   "admitted",
@@ -27,13 +53,7 @@ export const ENDED: readonly RunPhase[] = [
 export const TRIAGE: readonly RunPhase[] = ["completed", "needs_attention", "failed"];
 const MAX_RECEIPTS = 100;
 
-export class Refusal extends Error {}
-
-export function check(condition: boolean, code: string): asserts condition {
-  if (!condition) throw new Refusal(code);
-}
-
-export type Draft = { readonly s: AutomationState; readonly effects: EffectIntent[] };
+export type Draft = { readonly s: WorkingState; readonly effects: EffectIntent[] };
 
 /** Every change has a later time than the one before. */
 export const touch = (record: { updated_at_ms: number }, now: number): void => {
@@ -45,16 +65,12 @@ export function setSchedule(automation: Automation, next: Slot | null): void {
   automation.next_due_at_ms = next?.due ?? null;
 }
 
-export function revisionOf({ s }: Draft, id: string | null): Revision {
-  const found = s.revisions.find((revision) => revision.id === id);
-  check(found !== undefined, "revision_not_found");
-  return found;
+export function revisionOf({ s }: Draft, id: string | null): Revision | undefined {
+  return s.revisions.find((revision) => revision.id === id);
 }
 
-export function runOf({ s }: Draft, id: string): Run {
-  const found = s.runs.find((run) => run.id === id);
-  check(found !== undefined, "run_not_found");
-  return found;
+export function runOf({ s }: Draft, id: string): Run | undefined {
+  return s.runs.find((run) => run.id === id);
 }
 
 export function end(run: Run, state: RunPhase, code: string, now: number): void {
@@ -90,16 +106,21 @@ export function cancelQueued({ s }: Draft, code: string, now: number): void {
   for (const run of s.runs) if (run.state === "queued_followup") end(run, "cancelled", code, now);
 }
 
-export function samePlacement(caller: Placement | null, revision: Placement): void {
-  check(
+export function samePlacement(caller: Placement | null, revision: Placement): boolean {
+  return (
     caller === null ||
-      (caller.execution_machine_id === revision.execution_machine_id &&
-        caller.runtime_machine_id === revision.runtime_machine_id),
-    "cross_machine_denied",
+    (caller.execution_machine_id === revision.execution_machine_id &&
+      caller.runtime_machine_id === revision.runtime_machine_id)
   );
 }
 
-export function remember({ s }: Draft, input: Operation, action: string, value: Json, now: number) {
+export function remember(
+  { s }: Draft,
+  input: Operation,
+  action: string,
+  value: Json,
+  now: number,
+): void {
   const receipt: Receipt = {
     operation_id: input.operation_id,
     action,

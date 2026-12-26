@@ -2,7 +2,7 @@
 use std::{collections::BTreeMap, os::unix::process::ExitStatusExt as _};
 
 use super::{
-    fence::{is_refused, postgres, sqlite},
+    fence::{is_refused, sqlite},
     folder_only::new_draft,
     import::{OWNER, filled, library},
     *,
@@ -222,13 +222,6 @@ async fn contract(url: &str, dir: &Path) {
 async fn only_old_copies_of_deleted_drafts_are_erased() {
     let dir = tempfile::tempdir().unwrap();
     contract(&sqlite(dir.path()), dir.path()).await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_only_old_copies_of_deleted_drafts_are_erased() {
-    let dir = tempfile::tempdir().unwrap();
-    contract(&postgres(), dir.path()).await;
 }
 
 /// Whether the file has the words anywhere, also outside of its rows.

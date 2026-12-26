@@ -188,15 +188,6 @@ mod tests {
         dormancy_survives_restart_contract(&url, root.path()).await;
     }
 
-    #[tokio::test]
-    #[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-    async fn postgres_dormancy_clock_persists_and_survives_restart() {
-        let root = tempfile::tempdir().unwrap();
-        let url = std::env::var("COWBOY_TEST_POSTGRES_URL")
-            .expect("COWBOY_TEST_POSTGRES_URL must name an isolated empty database");
-        dormancy_survives_restart_contract(&url, root.path()).await;
-    }
-
     #[test]
     fn a_session_is_due_only_after_the_full_dormant_period() {
         let week = Duration::from_hours(7 * 24);

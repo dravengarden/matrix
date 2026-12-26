@@ -1,8 +1,9 @@
+import { type HomeAlarms, readHomeAlarms, type StoredAlarm } from "./home-alarm";
 import { hasExactly, isCount, isFields, isOneOf, parseJson } from "./values";
 
 export const REPORT_PATH = "/v1/report";
 export const SIGNATURE_HEADER = "x-matrix-signature";
-export const MAX_REPORT_BYTES = 1024;
+export const MAX_REPORT_BYTES = 8 * 1024;
 
 /** What the health check of Matrix said, separate from the Home being alive. */
 export const MATRIX_ANSWERS = ["ok", "failing", "unreachable"] as const;
@@ -22,10 +23,20 @@ export interface Report {
   readonly release: string | null;
   readonly matrix: MatrixAnswer;
   readonly health: Health;
+  /**
+   * What Matrix still has to tell the owner. Missing: a reporter that knows no alarms, or
+   * one that does not know yet whether this control plane takes them.
+   */
+  readonly alarms?: HomeAlarms;
 }
 
 export type ReportAnswer =
-  | { readonly accepted: true; readonly state: NodeState }
+  | {
+      readonly accepted: true;
+      readonly state: NodeState;
+      /** That it is here says that alarms are taken. An older control plane has none. */
+      readonly alarms: { readonly v: 1; readonly stored: readonly StoredAlarm[] };
+    }
   | { readonly accepted: false; readonly reason: "clock"; readonly now_ms: number }
   | { readonly accepted: false; readonly reason: "replay"; readonly last_seq: number };
 
@@ -47,15 +58,21 @@ export function isRelease(value: unknown): value is string {
   return typeof value === "string" && /^[0-9a-f]{7,40}$/.test(value);
 }
 
-/** An unknown field refuses the whole report, so nothing else can be sent. */
+/**
+ * An unknown field refuses the whole report, so nothing else can be sent. Only what is wrong
+ * inside `alarms` does not: a Home with a broken list is still alive.
+ */
 export function parseReport(text: string): Report | null {
   const value = parseJson(text);
-  if (!isFields(value) || !hasExactly(value, REPORT_KEYS)) return null;
+  if (!isFields(value)) return null;
+  const listed = Object.hasOwn(value, "alarms");
+  if (!hasExactly(value, listed ? [...REPORT_KEYS, "alarms"] : REPORT_KEYS)) return null;
   const { v, node, seq, sent_at_ms, release, matrix, health } = value;
   if (v !== 1 || !isNodeId(node) || !isCount(seq) || !isCount(sent_at_ms)) return null;
   if (release !== null && !isRelease(release)) return null;
   if (!isOneOf(matrix, MATRIX_ANSWERS) || !isHealth(health)) return null;
-  return { v, node, seq, sent_at_ms, release, matrix, health };
+  const report: Report = { v, node, seq, sent_at_ms, release, matrix, health };
+  return listed ? { ...report, alarms: readHomeAlarms(value["alarms"]) } : report;
 }
 
 /** The label keeps a signature from being valid for any other message of the same key. */

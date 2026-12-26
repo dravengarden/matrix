@@ -703,12 +703,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "run nix develop -c just test-postgres"]
-    async fn postgres_worker_task_observations_survive_restart() {
-        durable_observations(&std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap()).await;
-    }
-
-    #[tokio::test]
     async fn sqlite_worker_tasks_retire_superseded_incarnations() {
         let dir = tempfile::tempdir().unwrap();
         retirement_contract(&format!(
@@ -716,11 +710,5 @@ mod tests {
             dir.path().join("store.db").display()
         ))
         .await;
-    }
-
-    #[tokio::test]
-    #[ignore = "run nix develop -c just test-postgres"]
-    async fn postgres_worker_tasks_retire_superseded_incarnations() {
-        retirement_contract(&std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap()).await;
     }
 }

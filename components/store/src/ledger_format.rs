@@ -54,8 +54,9 @@ pub const INCIDENTS: u32 = 12;
 /// Sessions are actors. Its reader runs them, and gives a session back to the Hub.
 pub const SESSIONS: u32 = 13;
 /// The storm guard holds and slows lanes of actors. Until this is in use it only
-/// counts, because an older release would let go what waits. It is put in use with
-/// the first session, and no session moves without it.
+/// counts, because an older release would let go what waits. It is put in use by the
+/// first attempt to move a session, also if that one is refused or cut short, and no
+/// session moves without it.
 pub const GUARD: u32 = 14;
 /// Formats from here on have no reader in any release, so their numbers mean
 /// nothing outside this source and may change. A release that reads one of
@@ -85,6 +86,8 @@ pub const AUTH: u32 = 1015;
 pub const HOLDS: u32 = 1016;
 /// Image names and their exact CAS objects.
 pub const IMAGES: u32 = 1024;
+/// Frozen Supply and Portolan rows, each with its own move generation.
+pub const SUPPLY_PORTOLAN: u32 = 1030;
 /// Everything that writes notices.
 pub const NOTICE_WRITERS: &[u32] = &[WORK];
 
@@ -111,6 +114,7 @@ const KINDS: &[u32] = &[
     AUTH,
     HOLDS,
     IMAGES,
+    SUPPLY_PORTOLAN,
 ];
 
 /// The newest format this release reads.
@@ -128,6 +132,7 @@ pub const WRITES: &[u32] = &[
     PINS,
     INCIDENTS,
     SESSIONS,
+    GUARD,
 ];
 /// The newest of `WRITES`; 0 while there is none.
 pub const WRITER: u32 = newest(WRITES);

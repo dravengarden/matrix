@@ -177,7 +177,7 @@ pub use restored_resets::ResetNotice;
 mod retired_ci;
 pub use restore::{
     AutomationTurnEvidence, RestoreHistory, RestoreIndexRow, RestoreTail, StartupSession,
-    TranscriptUnavailable,
+    TranscriptUnavailable, holds_session,
 };
 mod sqlite;
 pub mod task_notifications;

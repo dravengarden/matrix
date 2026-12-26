@@ -22,6 +22,16 @@ pub(in crate::store) struct With {
     now_ms: i64,
 }
 
+#[cfg(test)]
+impl With {
+    pub(in crate::store) fn none() -> Self {
+        Self {
+            accounts: BTreeMap::new(),
+            now_ms: 20,
+        }
+    }
+}
+
 fn raise_row(stored: Option<ControlRow>, raise: &Raise<'_>, above: i64) -> Result<ControlRow> {
     let stored = stored.map(control).transpose()?;
     let mut before = stored.as_ref().map_or(Stored::NONE, |control| Stored {

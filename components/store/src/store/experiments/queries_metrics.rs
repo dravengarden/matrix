@@ -1,6 +1,6 @@
 //! Pure Rust session-grain aggregation, bootstrap CI computation, rolling
 //! guardrail evaluation, and `decision_rule_insitu_v1` assembly for live
-//! experiment metrics reports. Shared across SQLite and PostgreSQL backends.
+//! experiment metrics reports.
 
 #![allow(
     clippy::cast_possible_truncation,
