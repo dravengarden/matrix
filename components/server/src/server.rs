@@ -1009,8 +1009,11 @@ async fn start_alarms(
     home: Option<&home_admission_http::startup::OpenedHomeAdmission>,
     state: &AppState,
     directory: Option<PathBuf>,
-) -> Option<guard::AlarmThread> {
-    let ledger = home?.service.ledger().await?;
+) -> guard::Alarms {
+    let ledger = match home {
+        Some(home) => home.service.ledger().await,
+        None => None,
+    };
     guard::start(state.store.clone(), ledger, directory)
 }
 
@@ -1229,7 +1232,7 @@ async fn serve_axum(
         session_moves.as_deref(),
     )
     .await;
-    guard::stop(alarms).await;
+    alarms.stop().await;
     if let Some(home) = home
         && let Err(error) = home.shutdown().await
     {
