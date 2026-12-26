@@ -24,10 +24,7 @@ pub fn prepare(artifacts: &ArtifactStore, mut event: Event) -> Result<(Event, Ev
 
 /// Blocking preparation for a Home that has moved pictures. Durable name
 /// holders survive the interval before the transcript commit and replay.
-pub fn prepare_cas(
-    images: &crate::store::ImageReader,
-    mut event: Event,
-) -> Result<Event> {
+pub fn prepare_cas(images: &crate::store::ImageReader, mut event: Event) -> Result<Event> {
     compact_inbound_event(&mut event);
     match &mut event {
         Event::Update { update } => images.prepare(update)?,

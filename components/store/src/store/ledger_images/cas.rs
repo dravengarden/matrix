@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result, ensure};
 use rusqlite::{Connection, OptionalExtension as _};
 
-use crate::artifacts::{ArtifactCaller, ArtifactStore, Failure, ImageSink, valid_artifact_name};
 use crate::actor_ledger::{CoreTables, CoreTx, Ledger, ObjectRef};
+use crate::artifacts::{ArtifactCaller, ArtifactStore, Failure, ImageSink, valid_artifact_name};
 use crate::digest::hex_sha256;
 use crate::ledger_format;
 
@@ -60,17 +60,23 @@ fn directory_read(dir: &Path, name: &str) -> Result<Option<Vec<u8>>> {
 }
 
 fn place(db: &Connection) -> Result<Option<String>> {
-    let moved = ledger_place::says(db,"core_images_moved")?;
-    let returned = ledger_place::says(db,"core_images_returned")?;
-    ensure!(moved.is_some()==returned.is_some() && !(moved==Some(true) && returned==Some(true)),
-        "inconsistent image witnesses");
+    let moved = ledger_place::says(db, "core_images_moved")?;
+    let returned = ledger_place::says(db, "core_images_returned")?;
+    ensure!(
+        moved.is_some() == returned.is_some() && !(moved == Some(true) && returned == Some(true)),
+        "inconsistent image witnesses"
+    );
     if moved == Some(true) {
-        let generation: String = db.query_row("SELECT generation FROM core_images_moved", [], |r|r.get(0))?;
+        let generation: String =
+            db.query_row("SELECT generation FROM core_images_moved", [], |r| r.get(0))?;
         ensure!(!generation.is_empty(), "missing image generation");
         return Ok(Some(format!("moved:{generation}")));
     }
     if returned == Some(true) {
-        let generation: String = db.query_row("SELECT generation FROM core_images_returned", [], |r|r.get(0))?;
+        let generation: String =
+            db.query_row("SELECT generation FROM core_images_returned", [], |r| {
+                r.get(0)
+            })?;
         return Ok(Some(format!("main:{generation}")));
     }
     Ok(None)
@@ -88,7 +94,9 @@ pub struct ImageReader {
 
 impl ImageReader {
     pub fn in_home(&self) -> bool {
-        self.mark.as_deref().is_some_and(|m| m.starts_with("moved:"))
+        self.mark
+            .as_deref()
+            .is_some_and(|m| m.starts_with("moved:"))
     }
 
     /// Blocking read for the authenticated artifact route. A corrupt CAS

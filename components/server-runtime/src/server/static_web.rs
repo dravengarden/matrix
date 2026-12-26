@@ -80,12 +80,18 @@ fn artifact_response(name: &str, bytes: Vec<u8>) -> Response {
 
 #[test]
 fn image_download_keeps_private_immutable_headers() {
-    let response = artifact_response(&format!("{}.png", "a".repeat(64)), vec![1,2,3]);
+    let response = artifact_response(&format!("{}.png", "a".repeat(64)), vec![1, 2, 3]);
     let headers = response.headers();
     assert_eq!(headers[header::CONTENT_TYPE], "image/png");
-    assert_eq!(headers[header::CACHE_CONTROL], "private, max-age=31536000, immutable");
+    assert_eq!(
+        headers[header::CACHE_CONTROL],
+        "private, max-age=31536000, immutable"
+    );
     assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
-    assert_eq!(headers[header::CONTENT_SECURITY_POLICY],web_security::UNTRUSTED_BYTES_CSP);
+    assert_eq!(
+        headers[header::CONTENT_SECURITY_POLICY],
+        web_security::UNTRUSTED_BYTES_CSP
+    );
 }
 
 pub async fn plugin_release_artifact(

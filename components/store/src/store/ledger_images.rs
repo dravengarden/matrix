@@ -22,7 +22,10 @@ type Read = Arc<dyn Fn() -> Result<HashSet<String>> + Send + Sync>;
 
 /// How this process reads the ledger's images.
 #[derive(Default)]
-pub(super) struct LedgerImages(RwLock<Option<Read>>, super::ledger_place::Place<cas::Images>);
+pub(super) struct LedgerImages(
+    RwLock<Option<Read>>,
+    super::ledger_place::Place<cas::Images>,
+);
 
 impl Store {
     /// Note durably that the ledger may hold transcripts. Call it before the

@@ -262,7 +262,12 @@ impl ArtifactStore {
     /// an object a crash could lose. A failure removes what this call staged
     /// and, when the directory fsync after the rename fails, the object it
     /// published, so a failed call leaves nothing a later reuse could adopt.
-    pub(crate) fn write_object(&self, name: &str, bytes: &[u8], caller: ArtifactCaller) -> Result<bool> {
+    pub(crate) fn write_object(
+        &self,
+        name: &str,
+        bytes: &[u8],
+        caller: ArtifactCaller,
+    ) -> Result<bool> {
         let _guard = self.write_guard(caller);
         self.write_object_locked(name, bytes, caller)
     }
