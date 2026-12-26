@@ -1,0 +1,1482 @@
+{
+  "actorId": "activity-preview:sample",
+  "initialState": null,
+  "turns": [
+    {
+      "nowMs": 1,
+      "opId": "rust-0",
+      "input": {
+        "facts": [
+          {
+            "tag": "preview",
+            "events": []
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "preview",
+            "text": ""
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 1,
+      "opId": "rust-1",
+      "input": {
+        "facts": [
+          {
+            "tag": "preview",
+            "events": [
+              {
+                "tag": "user",
+                "cmid": "one",
+                "steering": false
+              },
+              {
+                "tag": "message",
+                "text": "old\nNew ",
+                "is_text": true
+              },
+              {
+                "tag": "message",
+                "text": "line\r\n",
+                "is_text": true
+              },
+              {
+                "tag": "ignored"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "preview",
+            "text": "New line"
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 1,
+      "opId": "rust-2",
+      "input": {
+        "facts": [
+          {
+            "tag": "preview",
+            "events": [
+              {
+                "tag": "message",
+                "text": "before",
+                "is_text": true
+              },
+              {
+                "tag": "tool",
+                "update": false,
+                "after": false,
+                "title": "  Show  data  "
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "preview",
+            "text": "Show data"
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 1,
+      "opId": "rust-3",
+      "input": {
+        "facts": [
+          {
+            "tag": "preview",
+            "events": [
+              {
+                "tag": "message",
+                "text": "before",
+                "is_text": true
+              },
+              {
+                "tag": "tool",
+                "update": false,
+                "after": false,
+                "title": "  Show  data  "
+              },
+              {
+                "tag": "message",
+                "text": "  ",
+                "is_text": true
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "preview",
+            "text": ""
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 1,
+      "opId": "rust-4",
+      "input": {
+        "facts": [
+          {
+            "tag": "preview",
+            "events": [
+              {
+                "tag": "message",
+                "text": "before",
+                "is_text": true
+              },
+              {
+                "tag": "boundary",
+                "clear": true
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "preview",
+            "text": ""
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 1,
+      "opId": "rust-5",
+      "input": {
+        "facts": [
+          {
+            "tag": "preview",
+            "events": [
+              {
+                "tag": "message",
+                "text": "before",
+                "is_text": true
+              },
+              {
+                "tag": "boundary",
+                "clear": false
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "preview",
+            "text": ""
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 1,
+      "opId": "rust-6",
+      "input": {
+        "facts": [
+          {
+            "tag": "preview",
+            "events": [
+              {
+                "tag": "message",
+                "text": "before",
+                "is_text": true
+              },
+              {
+                "tag": "end",
+                "reason": "done"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "preview",
+            "text": ""
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 1,
+      "opId": "rust-7",
+      "input": {
+        "facts": [
+          {
+            "tag": "preview",
+            "events": [
+              {
+                "tag": "message",
+                "text": "before",
+                "is_text": true
+              },
+              {
+                "tag": "user",
+                "cmid": "one",
+                "steering": false
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "preview",
+            "text": ""
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 1,
+      "opId": "rust-8",
+      "input": {
+        "facts": [
+          {
+            "tag": "preview",
+            "events": [
+              {
+                "tag": "message",
+                "text": "before",
+                "is_text": true
+              },
+              {
+                "tag": "message",
+                "text": "skip",
+                "is_text": false
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "preview",
+            "text": "before"
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 1,
+      "opId": "rust-9",
+      "input": {
+        "facts": [
+          {
+            "tag": "preview",
+            "events": [
+              {
+                "tag": "message",
+                "text": "before",
+                "is_text": true
+              },
+              {
+                "tag": "tool",
+                "update": true,
+                "after": false,
+                "title": " \t"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "preview",
+            "text": "before"
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 1,
+      "opId": "rust-10",
+      "input": {
+        "facts": [
+          {
+            "tag": "preview",
+            "events": [
+              {
+                "tag": "message",
+                "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀END",
+                "is_text": true
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "preview",
+            "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx🦀🦀"
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 1,
+      "opId": "rust-11",
+      "input": {
+        "facts": [
+          {
+            "tag": "preview",
+            "events": [
+              {
+                "tag": "tool",
+                "update": false,
+                "after": false,
+                "title": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               🦀xx"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "preview",
+            "text": "🦀"
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 1,
+      "opId": "rust-12",
+      "input": {
+        "facts": [
+          {
+            "tag": "preview",
+            "events": [
+              {
+                "tag": "message",
+                "text": "x﻿\ty",
+                "is_text": true
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "preview",
+            "text": "x﻿ y"
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 1,
+      "opId": "rust-13",
+      "input": {
+        "facts": [
+          {
+            "tag": "preview",
+            "events": [
+              {
+                "tag": "message",
+                "text": "before",
+                "is_text": true
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "preview",
+            "text": "before"
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 1,
+      "opId": "rust-14",
+      "input": {
+        "facts": [
+          {
+            "tag": "preview",
+            "events": [
+              {
+                "tag": "message",
+                "text": "before",
+                "is_text": true
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "ignored"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "preview",
+            "text": ""
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 1,
+      "opId": "rust-15",
+      "input": {
+        "facts": [
+          {
+            "tag": "summary",
+            "events": [],
+            "echo": 0,
+            "after_answer": false
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "summary",
+            "turn": null
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 1,
+      "opId": "rust-16",
+      "input": {
+        "facts": [
+          {
+            "tag": "summary",
+            "events": [
+              {
+                "tag": "user",
+                "cmid": "one",
+                "steering": false
+              },
+              {
+                "tag": "message",
+                "text": "before",
+                "is_text": true
+              }
+            ],
+            "echo": 0,
+            "after_answer": false
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "summary",
+            "turn": null
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 1,
+      "opId": "rust-17",
+      "input": {
+        "facts": [
+          {
+            "tag": "summary",
+            "events": [
+              {
+                "tag": "message",
+                "text": "before",
+                "is_text": true
+              },
+              {
+                "tag": "end",
+                "reason": "done"
+              }
+            ],
+            "echo": 0,
+            "after_answer": false
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "summary",
+            "turn": null
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 1,
+      "opId": "rust-18",
+      "input": {
+        "facts": [
+          {
+            "tag": "summary",
+            "events": [
+              {
+                "tag": "user",
+                "cmid": "one",
+                "steering": false
+              },
+              {
+                "tag": "user",
+                "cmid": "two",
+                "steering": false
+              },
+              {
+                "tag": "end",
+                "reason": "done"
+              }
+            ],
+            "echo": 0,
+            "after_answer": false
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "summary",
+            "turn": null
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 1,
+      "opId": "rust-19",
+      "input": {
+        "facts": [
+          {
+            "tag": "summary",
+            "events": [
+              {
+                "tag": "user",
+                "cmid": "one",
+                "steering": false
+              },
+              {
+                "tag": "message",
+                "text": "before",
+                "is_text": true
+              },
+              {
+                "tag": "user",
+                "cmid": "two",
+                "steering": true
+              },
+              {
+                "tag": "message",
+                "text": " later",
+                "is_text": true
+              },
+              {
+                "tag": "end",
+                "reason": "done"
+              }
+            ],
+            "echo": 0,
+            "after_answer": false
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "summary",
+            "turn": {
+              "stop_reason": "done",
+              "final_text": "before later",
+              "tool_calls": 0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 1,
+      "opId": "rust-20",
+      "input": {
+        "facts": [
+          {
+            "tag": "summary",
+            "events": [
+              {
+                "tag": "message",
+                "text": "before",
+                "is_text": true
+              },
+              {
+                "tag": "user",
+                "cmid": "one",
+                "steering": false
+              },
+              {
+                "tag": "tool",
+                "update": false,
+                "after": false,
+                "id": "t"
+              },
+              {
+                "tag": "tool",
+                "update": true,
+                "after": false,
+                "id": "t"
+              },
+              {
+                "tag": "tool",
+                "update": false,
+                "after": false,
+                "id": ""
+              },
+              {
+                "tag": "tool",
+                "update": true,
+                "after": false
+              },
+              {
+                "tag": "tool",
+                "update": false,
+                "after": false
+              },
+              {
+                "tag": "tool",
+                "update": true,
+                "after": false,
+                "id": "next"
+              },
+              {
+                "tag": "message",
+                "text": "before",
+                "is_text": true
+              },
+              {
+                "tag": "message",
+                "text": " label",
+                "is_text": true,
+                "id": "y"
+              },
+              {
+                "tag": "ignored"
+              },
+              {
+                "tag": "message",
+                "text": " tail",
+                "is_text": true
+              },
+              {
+                "tag": "end",
+                "reason": "done"
+              },
+              {
+                "tag": "message",
+                "text": "outside",
+                "is_text": true
+              }
+            ],
+            "echo": 1,
+            "after_answer": false
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "summary",
+            "turn": {
+              "stop_reason": "done",
+              "final_text": " label tail",
+              "tool_calls": 4
+            }
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 1,
+      "opId": "rust-21",
+      "input": {
+        "facts": [
+          {
+            "tag": "summary",
+            "events": [
+              {
+                "tag": "user",
+                "cmid": "one",
+                "steering": false
+              },
+              {
+                "tag": "message",
+                "text": "old",
+                "is_text": true,
+                "id": "x"
+              },
+              {
+                "tag": "message",
+                "text": "new",
+                "is_text": true,
+                "id": "y"
+              },
+              {
+                "tag": "end",
+                "reason": "done"
+              }
+            ],
+            "echo": 0,
+            "after_answer": false
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "summary",
+            "turn": {
+              "stop_reason": "done",
+              "final_text": "new",
+              "tool_calls": 0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 1,
+      "opId": "rust-22",
+      "input": {
+        "facts": [
+          {
+            "tag": "summary",
+            "events": [
+              {
+                "tag": "user",
+                "cmid": "one",
+                "steering": false
+              },
+              {
+                "tag": "message",
+                "text": "before",
+                "is_text": true
+              },
+              {
+                "tag": "tool",
+                "update": false,
+                "after": false,
+                "title": "  Show  data  "
+              },
+              {
+                "tag": "end",
+                "reason": "done"
+              }
+            ],
+            "echo": 0,
+            "after_answer": false
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "summary",
+            "turn": {
+              "stop_reason": "done",
+              "final_text": "",
+              "tool_calls": 1
+            }
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 1,
+      "opId": "rust-23",
+      "input": {
+        "facts": [
+          {
+            "tag": "summary",
+            "events": [
+              {
+                "tag": "user",
+                "cmid": "one",
+                "steering": false
+              },
+              {
+                "tag": "message",
+                "text": "before",
+                "is_text": true
+              },
+              {
+                "tag": "tool",
+                "update": false,
+                "after": true
+              },
+              {
+                "tag": "end",
+                "reason": "done"
+              }
+            ],
+            "echo": 0,
+            "after_answer": true
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "summary",
+            "turn": {
+              "stop_reason": "done",
+              "final_text": "before",
+              "tool_calls": 1
+            }
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 1,
+      "opId": "rust-24",
+      "input": {
+        "facts": [
+          {
+            "tag": "summary",
+            "events": [
+              {
+                "tag": "user",
+                "cmid": "one",
+                "steering": false
+              },
+              {
+                "tag": "message",
+                "text": "before",
+                "is_text": true
+              },
+              {
+                "tag": "tool",
+                "update": false,
+                "after": true
+              },
+              {
+                "tag": "end",
+                "reason": "done"
+              }
+            ],
+            "echo": 0,
+            "after_answer": false
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "summary",
+            "turn": {
+              "stop_reason": "done",
+              "final_text": "",
+              "tool_calls": 1
+            }
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 1,
+      "opId": "rust-25",
+      "input": {
+        "facts": [
+          {
+            "tag": "summary",
+            "events": [
+              {
+                "tag": "user",
+                "cmid": "one",
+                "steering": false
+              },
+              {
+                "tag": "message",
+                "text": "before",
+                "is_text": true
+              },
+              {
+                "tag": "boundary",
+                "clear": false
+              },
+              {
+                "tag": "message",
+                "text": "!",
+                "is_text": true
+              },
+              {
+                "tag": "end",
+                "reason": "done"
+              }
+            ],
+            "echo": 0,
+            "after_answer": false
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "summary",
+            "turn": {
+              "stop_reason": "done",
+              "final_text": "before!",
+              "tool_calls": 0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 1,
+      "opId": "rust-26",
+      "input": {
+        "facts": [
+          {
+            "tag": "summary",
+            "events": [
+              {
+                "tag": "user",
+                "cmid": "one",
+                "steering": false
+              },
+              {
+                "tag": "message",
+                "text": "before",
+                "is_text": true
+              },
+              {
+                "tag": "boundary",
+                "clear": true
+              },
+              {
+                "tag": "message",
+                "text": "!",
+                "is_text": true
+              },
+              {
+                "tag": "end",
+                "reason": "done"
+              }
+            ],
+            "echo": 0,
+            "after_answer": false
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "summary",
+            "turn": {
+              "stop_reason": "done",
+              "final_text": "!",
+              "tool_calls": 0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 1,
+      "opId": "rust-27",
+      "input": {
+        "facts": [
+          {
+            "tag": "summary",
+            "events": [
+              {
+                "tag": "user",
+                "cmid": "one",
+                "steering": false
+              },
+              {
+                "tag": "user",
+                "cmid": "one",
+                "steering": false
+              },
+              {
+                "tag": "message",
+                "text": "a",
+                "is_text": true
+              },
+              {
+                "tag": "other",
+                "after": true
+              },
+              {
+                "tag": "message",
+                "text": "b",
+                "is_text": true
+              },
+              {
+                "tag": "end",
+                "reason": "done"
+              }
+            ],
+            "echo": 0,
+            "after_answer": true
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "summary",
+            "turn": {
+              "stop_reason": "done",
+              "final_text": "ab",
+              "tool_calls": 0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 1,
+      "opId": "bad",
+      "input": {
+        "unknown": true
+      },
+      "expect": "refuse"
+    }
+  ]
+}

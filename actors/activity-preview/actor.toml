@@ -1,0 +1,7 @@
+name = "activity-preview"
+language = "typescript"
+prefix = "activity-preview:"
+spec = "chg-swqe90"
+capabilities = ["read"]
+receives = []
+hot_update = false
