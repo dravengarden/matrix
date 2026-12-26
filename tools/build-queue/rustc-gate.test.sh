@@ -13,6 +13,25 @@ book=$b/locks/booked
 mkdir -p "$book" "$b"/{log,bin}
 cp tools/build-queue/rustc-gate "$b/bin/rustc-gate"
 echo 24 >"$b/locks/budget"
+# Inspect the actual reservation from a fake compiler, including a warm test.
+root_unit() {
+  local expected=$1 source=$2
+  shift 2
+  "$b/bin/rustc-gate" bash -c '
+    shopt -s nullglob
+    tickets=("$HOME"/worktrees/matrix-agents/locks/booked/*-"$PPID")
+    if [[ $1 == 0 ]]; then [[ ${#tickets[@]} == 0 ]]; exit; fi
+    [[ ${#tickets[@]} == 1 && $(<"${tickets[0]}") == "$1 run" ]]
+  ' compiler "$expected" --crate-name renamed_root "$source" --out-dir root-out --crate-type lib "$@"
+}
+root_unit 8 src/lib.rs --test
+mkdir -p "$tmp/inc/renamed_root-1"
+root_unit 6 "$PWD/src/lib.rs" --test -C "incremental=$tmp/inc"
+root_unit 5 src/lib.rs
+root_unit 5 src/lib.rs --test --emit=metadata
+root_unit 4 src/lib.rs --emit=metadata
+root_unit 0 components/store/src/lib.rs --test
+
 # Simulated live processes. Name their argv[0] as the liveness check expects.
 mkfifo "$tmp/hold" "$tmp/ready"; exec 9<>"$tmp/hold"
 live() {

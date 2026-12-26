@@ -9,7 +9,7 @@
 # Each compile adds a line to log/rustc.tsv:
 # end, tree, directory, crate, lib|test|bin.., emit, waited ms, ran ms, exit code.
 base=$HOME/worktrees/matrix-agents
-prev= name= out= kind= emit=link
+prev= name= out= kind= emit=link unit_key=
 for a in "$@"; do
   case "$prev" in
     --crate-name) name=$a ;;
@@ -17,6 +17,9 @@ for a in "$@"; do
     --crate-type) kind=$a ;;
   esac
   case "$a" in --test) kind=test ;; --emit=*) emit=${a#--emit=} ;; */main.rs|*/bin/*.rs) name="$name-main" ;; esac
+  # Cargo passes the workspace root library as src/lib.rs. Keep the
+  # actual crate name for incremental directories and measurement logs.
+  case "$a" in src/lib.rs|"$PWD/src/lib.rs") unit_key=@root ;; esac
   prev=$a
 done
 [ -n "$out" ] || exec "$@"
@@ -25,17 +28,18 @@ case "$emit" in *link*) emit=link ;; *) emit=check ;; esac
 # Peak memory in GB, from peaks.tsv. A changed crate can need as much with the results
 # of an earlier compile (runtime: 16), so only two units book less when "warm".
 need=0
-case "$name:$kind:$emit" in
+unit_key=${unit_key:-$name}
+case "$unit_key:$kind:$emit" in
   *:bin:*) ;;
   matrix_server_runtime:test:link) need=16 ;;
   matrix_server_runtime:test:check) need=9 ;;
   matrix_server_runtime:*:link) need=10 ;;
   matrix_server_runtime:*) need=6 ;;
   matrix_store:test:link) need=10 ;;
-  cowboy:test:link) need=8 ;;
+  @root:test:link) need=8 ;;
   matrix_store:test:check|matrix_store:*:link|matrix_machine:test:link) need=6 ;;
-  matrix_store:*|cowboy:*:link|cowboy:test:check) need=5 ;;
-  cowboy:*|matrix_machine:*:link|matrix_machine:test:check|matrix_server_agent_api:*:link) need=4 ;;
+  matrix_store:*|@root:*:link|@root:test:check) need=5 ;;
+  @root:*|matrix_machine:*:link|matrix_machine:test:check|matrix_server_agent_api:*:link) need=4 ;;
   matrix_machine:*|matrix_server_agent_api:*|matrix_server_routes:*|matrix_server_accounts:test:link) need=3 ;;
 esac
 
@@ -47,8 +51,8 @@ if [ "$need" -gt 0 ]; then
   if [ -n "$inc" ] && [ -e "$unit.ok" ] && ls -d "$inc/$name"-* >/dev/null 2>&1; then
     was=warm; read -r last 2>/dev/null <"$unit" || last=-
   fi
-  case "$was:$name:$kind:$emit" in
-    warm:cowboy:test:link) need=6 ;;
+  case "$was:$unit_key:$kind:$emit" in
+    warm:@root:test:link) need=6 ;;
     warm:matrix_machine:test:link) need=4 ;;
   esac
 fi
