@@ -59,12 +59,6 @@ impl Session {
         self.launch().failed(self.startup_history_only)
     }
 
-    pub(super) fn has_startup_prompt(&self) -> bool {
-        !self.queue.is_empty()
-            || !self.dispatched_cmids.is_empty()
-            || !self.dispatched_origins.is_empty()
-    }
-
     fn can_auto_trash_startup_failure(&self) -> bool {
         // The common case, before any prompt is described.
         if !self.startup_failed() {
@@ -175,6 +169,12 @@ fn state(session: &Session, settings: &HashMap<String, Value>) -> startup::State
 impl Hub {
     /// Its actor alone could say so of a session that has one, and no actor
     /// retires a session yet.
+    pub(super) fn has_startup_prompt(&self, session: &Session) -> bool {
+        self.waiting(session).queued != 0
+            || !session.dispatched_cmids.is_empty()
+            || !session.dispatched_origins.is_empty()
+    }
+
     pub(super) fn can_auto_trash_startup_failure(&self, session: &Session) -> bool {
         !self.is_actor_session(&session.meta.id) && session.can_auto_trash_startup_failure()
     }
@@ -398,7 +398,7 @@ impl Hub {
                     return None;
                 }
                 Some(StartupFailureCleanup {
-                    has_prompt: session.has_startup_prompt(),
+                    has_prompt: self.has_startup_prompt(session),
                     session_id: session.meta.id.clone(),
                     parent_id: intent.parent,
                     owner_user_id: session.meta.owner_user_id.clone(),
@@ -596,6 +596,34 @@ mod tests {
             usage: None,
         };
         assert!(!hub.restored_startup_history(&meta, &worked, 10, false, 10));
+    }
+
+    #[test]
+    fn a_failed_start_keeps_the_first_prompt_after_its_queue_moves() {
+        let hub = Hub::new();
+        add(&hub, "parent", None, 0);
+        add(&hub, "child", Some("parent"), 1);
+        fail(&hub, "child");
+        add(&hub, "replacement", Some("parent"), 2);
+        assert!(hub.note_superseded_startup_failures("parent", "replacement"));
+        let candidate = hub.startup_failure_cleanup_candidates(None).remove(0);
+        assert!(!candidate.has_prompt);
+        let view = crate::core::ActorView {
+            queue: vec![Some("first".into())],
+            ..Default::default()
+        };
+        // The idle shell was eligible just before its actor took the queue.
+        for shown in [Some(view), None] {
+            hub.show_actor("child", shown);
+            assert!(hub.has_startup_prompt(&hub.inner.sessions.lock()["child"]));
+            assert!(hub.startup_failure_cleanup_candidates(None).is_empty());
+            let actor = crate::session_folders::FolderActor::local();
+            assert!(
+                hub.reserve_startup_failure_trash(&actor, "child", candidate.next_seq, 100)
+                    .is_err()
+            );
+            assert!(!hub.session_is_trashed("child"));
+        }
     }
 
     #[test]

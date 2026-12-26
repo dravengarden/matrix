@@ -137,12 +137,11 @@ All Trash, purge, expiry-sweep and work-admission transactions follow canonical 
 
 ### ADDED req-s3wk03: Pending approvals and pre-admission deferred calls are durable and input-bound
 
-Managed-call policy and restricted-preset approvals persist in `managed_call_approvals` with monotonic `prompt_revision` in `managed_call_approval_revisions`, stable `approval_id`, a live uniqueness constraint over `(parent_session_id, request_id, scope_kind, scope_value)`, and a canonical `request_fingerprint` binding authorization-relevant call inputs (including normalized `output` format and schema) so conflicting retries are rejected (`approval_request_conflict`). `Decision::Session` persists `policy_apply_state = 'pending'` in the decision transaction and recovers across restart. Approved deferred MCP calls persist `deferred_dispatch_state = 'pending'` and recover idempotently across restarts. Expiry bars new admission, including deferred launches. A matching call admitted before expiry still settles. Retain terminal approvals past seven days and count those kept at startup.
+Managed-call policy and restricted-preset approvals persist in `managed_call_approvals` with monotonic `prompt_revision` in `managed_call_approval_revisions`, stable `approval_id`, a live uniqueness constraint over `(parent_session_id, request_id, scope_kind, scope_value)`, and a canonical `request_fingerprint` binding authorization-relevant call inputs (including normalized `output` format and schema) so conflicting retries are rejected (`approval_request_conflict`). `Decision::Session` persists `policy_apply_state = 'pending'` in the decision transaction and recovers across restart. Approved deferred MCP calls persist `deferred_dispatch_state = 'pending'`, are exempt from `DECIDED_TTL` expiry, restore exact authorization on boot, remain visible in `session_work` until launched or durably notified, and recover idempotently across restarts beyond the 30-minute TTL.
 
 - Verified-by: manual:planned for S3 — test:components/server-runtime/src/server/managed_calls/approval.rs::pending_approval_survives_restart
 - Verified-by: manual:planned for S3 — test:components/server-runtime/src/server/managed_calls/approval.rs::approval_fingerprint_rejects_mutated_retry_and_recovers_session_policy
-- Verified-by: manual:planned for S3 — test:components/server-runtime/src/server/managed_calls/approval.rs::pre_admission_deferred_call_recovers_idempotently_before_ttl
-- Verified-by: `test:components/server-runtime/src/server/managed_calls/approval.rs::pause_auto_delete_expired_launch_and_seven_day_history`
+- Verified-by: manual:planned for S3 — test:components/server-runtime/src/server/managed_calls/approval.rs::pre_admission_deferred_call_recovers_idempotently_beyond_ttl
 
 ### ADDED req-s3wk04: Peer and approval notices use the durable notice contract with rollback-safe cutover
 
