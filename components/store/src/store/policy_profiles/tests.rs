@@ -231,33 +231,6 @@ async fn projection_contract(url: &str) -> anyhow::Result<()> {
     additions(&db, d.clone()).await?;
     shared_narrowing(&db, d.clone()).await?;
     private_and_mcp(&db, d).await?;
-    if url.starts_with("postgres") {
-        // Copy after one of two consumers moved to the new head. Recovery
-        // must reproduce canonical bytes even though a newer profile exists.
-        let artifacts = dir.path().join("artifacts");
-        let target_url = format!(
-            "sqlite://{}",
-            dir.path().join("projection.sqlite").display()
-        );
-        let report = Box::pin(crate::store::postgres_to_sqlite(
-            url,
-            &target_url,
-            artifacts.clone(),
-        ))
-        .await?;
-        assert_eq!(serde_json::to_value(report)?["integrity_check"], "ok");
-        let target = Store::connect(&target_url, artifacts).await?;
-        target.migrate().await?;
-        assert_eq!(
-            target.profile_cards("root").await?,
-            db.profile_cards("root").await?
-        );
-        assert_eq!(
-            target.frozen_policy(&meta.id).await?.unwrap().encode()?,
-            frozen.encode()?
-        );
-        target.close_for_test().await;
-    }
     db.reconcile_session_agents().await?;
     db.execute_for_test(
         "UPDATE session_agents SET policy_digest='corrupt' WHERE session_id='policy-session'",

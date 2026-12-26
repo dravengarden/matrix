@@ -118,10 +118,9 @@ Google, or Apple). See [transport security](docs/device-transport-security.md)
 for proxy setup and device enrollment. Matrix keeps its state in
 SQLite; there is no database server to run.
 
-The Controller requires a database for durable device bindings. To move an old
-PostgreSQL store, use
-`matrix store-copy --source postgresql://… --destination sqlite:///…`, which
-writes a new SQLite file.
+The Controller requires a database for durable device bindings. An old
+PostgreSQL store can no longer be moved by this version; see
+[operations](docs/architecture/11-operations.md#postgresql-to-sqlite-cutover).
 
 ### 3. Enroll a Machine
 

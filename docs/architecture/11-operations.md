@@ -37,21 +37,13 @@ form one recovery set.
 
 ## PostgreSQL to SQLite cutover
 
-Matrix no longer runs on PostgreSQL. `matrix store-copy` moves such an old store. It
-accepts a PostgreSQL source and a new, non-existent SQLite destination. The
-source stays inside one read-only, repeatable-read transaction while every
-business table is streamed into one SQLite transaction. The command fails
-closed on an unexpected table or column, a row-count mismatch, a foreign-key
-violation, or a failed SQLite integrity check. It never copies only the hot
-session tail and never overwrites an existing destination.
-
-An online copy is suitable for a rehearsal only: writes accepted after its
-source snapshot are intentionally absent. For the final copy, stop the
-controller, leave Machine-owned workers running, copy and validate the store,
-then start the controller with the SQLite URL. Keep the PostgreSQL cluster and
-its last verified dump until the SQLite deployment has passed runtime and
-backup acceptance. The artifacts directory is backend-neutral and remains in
-place across the cutover.
+Matrix no longer runs on PostgreSQL, and `matrix store-copy` refuses: its tests
+went with the PostgreSQL gate, so the copy is not proven any more. The last
+source that has the copy and its tests is commit `0c4f3f375`. Move an old
+store with a build of that commit, with the controller stopped, then start the
+current version with the SQLite URL. Keep the PostgreSQL cluster and its last
+verified dump until the SQLite deployment has passed runtime and backup
+acceptance. The artifacts directory remains in place across the move.
 
 ## Artifacts
 
