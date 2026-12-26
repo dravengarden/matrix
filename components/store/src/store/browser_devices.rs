@@ -71,7 +71,7 @@ mod tests {
     async fn binding_contract(store: &Store) {
         store.migrate().await.unwrap();
         store
-            .bind_browser_device("cowboy_user", "expired", "key-old", 50, 150)
+            .bind_browser_device("product", "expired", "key-old", 50, 150)
             .await
             .unwrap();
         store
@@ -111,7 +111,7 @@ mod tests {
         // The refused binding also takes back its clean-up of expired rows.
         assert_eq!(
             store
-                .browser_device_key("cowboy_user", "expired", 149)
+                .browser_device_key("product", "expired", 149)
                 .await
                 .unwrap()
                 .as_deref(),

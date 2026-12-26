@@ -360,15 +360,13 @@ async fn gc_unreferenced_segments_pg(tx: &mut Transaction<'_, Postgres>) -> Resu
     Ok(())
 }
 
-/// Canonical lock order: every expired candidate session row in ascending
-/// id order first, then the approvals they own, then the `session_work`
-/// recheck that yields the purge set.
+/// Not reachable: a Store is built on `SQLite` only. This stays until the
+/// open branches no longer name the `PostgreSQL` side of the purge.
 async fn lock_purge_candidates_pg<'a>(
     store: &crate::store::Store,
     storage: &'a PostgresStorage,
     days: i32,
     guards: &str,
-    now_ms: i64,
 ) -> Result<(
     Transaction<'a, Postgres>,
     Vec<String>,
@@ -387,8 +385,6 @@ async fn lock_purge_candidates_pg<'a>(
             &select_sql,
             days,
         ))
-        .await?;
-    crate::store::managed_calls::expire_approvals_for_locked_pg(&mut tx, &candidates, now_ms)
         .await?;
     let purging = if candidates.is_empty() {
         Vec::new()
@@ -418,7 +414,7 @@ pub(in crate::store) async fn purge_deleted_pg(
         &crate::store::session_work::MovedWork::default(),
     );
     let (mut tx, purging, prepared) =
-        lock_purge_candidates_pg(store, storage, days, &guards, now_ms).await?;
+        lock_purge_candidates_pg(store, storage, days, &guards).await?;
 
     let to_archive: Vec<(String, i64)> = if purging.is_empty() {
         Vec::new()

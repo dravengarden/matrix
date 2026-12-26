@@ -14,14 +14,12 @@ use crate::managed_calls::lifecycle::{Record, State};
 use crate::store::observed_sql as sql;
 use crate::store::session_fence::{HAS_MOVED, Pass};
 use anyhow::{Result, ensure};
+pub(in crate::store) use approvals::expire_approvals_for_locked_sqlite;
 pub use approvals::{
     ApprovalDecision, ApprovalDecisionInput, ApprovalLookup, ApprovalNoticeInput,
     ApprovalScopeKind, ApprovalState, DecideApprovalOutcome, DeferredDispatchState,
     DeferredSettlement, ManagedCallApproval, NewApproval, PolicyApplyState, RecordApprovalOutcome,
     WITHDRAWN,
-};
-pub(in crate::store) use approvals::{
-    expire_approvals_for_locked_pg, expire_approvals_for_locked_sqlite,
 };
 pub use notice_delivery::{
     CallNoticeDelivery, DispatchClaim, ECHO_UNREADABLE, HandingOver, Leaving,
