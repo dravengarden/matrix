@@ -1746,7 +1746,7 @@
     "sql:insert_into:session_cache_events": 1
   },
   "components/store/src/store/child_capacity.rs": {
-    "sql:update:provider_account_registries": 2
+    "sql:update:provider_account_registries": 1
   },
   "components/store/src/store/colocated_binding.rs": {
     "sql:update:sessions": 2
@@ -1839,7 +1839,7 @@
   },
   "components/store/src/store/experiments/ledger.rs": {
     "call:move_domain": 2,
-    "call:restore_definitions": 2,
+    "call:restore_definitions": 1,
     "call:settle_deletions": 2
   },
   "components/store/src/store/experiments/ledger_main.rs": {
@@ -1857,15 +1857,15 @@
   },
   "components/store/src/store/experiments/queries_store.rs": {
     "call:add_snapshot": 1,
-    "call:commit_experiment_proposal": 2,
-    "call:create_experiment": 4,
-    "call:create_experiment_proposal": 2,
-    "call:insert_experiment_decision_snapshot": 2,
-    "call:insert_experiment_mcp_call_facts_batch": 2,
+    "call:commit_experiment_proposal": 1,
+    "call:create_experiment": 3,
+    "call:create_experiment_proposal": 1,
+    "call:insert_experiment_decision_snapshot": 1,
+    "call:insert_experiment_mcp_call_facts_batch": 1,
     "call:settle_deletions": 1,
-    "call:update_assignment_exposure": 4,
+    "call:update_assignment_exposure": 2,
     "call:update_draft": 1,
-    "call:update_experiment_draft": 3,
+    "call:update_experiment_draft": 2,
     "sql:update:session_experiment_assignments": 1
   },
   "components/store/src/store/in_flight_prompts.rs": {
@@ -2106,7 +2106,7 @@
   },
   "components/store/src/store/portolan/defaults.rs": {
     "call:persist_defaults": 1,
-    "sql:insert_into:settings": 2
+    "sql:insert_into:settings": 1
   },
   "components/store/src/store/portolan/routes.rs": {
     "call:commit_catalog": 2
@@ -2442,7 +2442,7 @@
     "call:put_snapshot_tx": 3,
     "call:update_placement": 1,
     "call:update_presentation": 1,
-    "sql:delete_from:session_doc_snapshots": 2,
+    "sql:delete_from:session_doc_snapshots": 3,
     "sql:delete_from:session_pinned_docs": 4,
     "sql:insert_into:session_doc_snapshots": 1,
     "sql:insert_into:session_pinned_docs": 1,
