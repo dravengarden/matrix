@@ -3,8 +3,8 @@
 //! revocation evidence for the account vault and each Machine replica.
 use super::{Account, Receipt, Registry};
 use crate::provider_account::ProviderAccountId;
+use crate::store::Store;
 use crate::store::observed_sql as sql;
-use crate::store::{StorageBackend, Store};
 use anyhow::{Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
@@ -47,9 +47,6 @@ macro_rules! run_observed_action {
         let _timer = sqlite_observe::ActionTimer::start(&mut $tx).await;
         $action().await
     }};
-    (pg, $tx:ident, $action:ident) => {
-        $action().await
-    };
 }
 
 async fn sqlite_existing(
@@ -336,7 +333,7 @@ impl Store {
                 "portable_session_scope_mismatch"
             );
         }
-        if let (StorageBackend::Sqlite(db), Use::Existing(meta)) = (&self.backend, &usage) {
+        if let (db, Use::Existing(meta)) = (&self.backend, &usage) {
             return sqlite_existing(&db.pool, meta, owner, origin, serves, action).await;
         }
         match &usage {
@@ -413,23 +410,16 @@ impl Store {
             sql::commit(tx).await?;
             result
         }}; }
-        match &self.backend {
-            StorageBackend::Postgres(db) => admit!(
-                db,
-                crate::store::experiments::enroll_session_in_tx_pg,
-                "created_at",
-                "COALESCE(to_timestamp($19::bigint::double precision / 1000), now())",
-                pg,
-                crate::store::session_agents::mirror_pg
-            ),
-            StorageBackend::Sqlite(db) => admit!(
+        {
+            let db = self.sqlite();
+            admit!(
                 db,
                 crate::store::experiments::enroll_session_in_tx_sqlite,
                 "created_at_ms",
                 "COALESCE($19, CAST(strftime('%s', 'now') AS INTEGER) * 1000)",
                 sqlite,
                 crate::store::session_agents::mirror_sqlite
-            ),
+            )
         }
         Ok(())
     }
@@ -442,9 +432,9 @@ impl Store {
     ) -> Result<Option<String>> {
         let query =
             "SELECT owner_user_id,value FROM provider_account_registries ORDER BY owner_user_id";
-        let rows: Vec<(String, String)> = match &self.backend {
-            StorageBackend::Postgres(db) => sql::query_as(query).fetch_all(&db.pool).await?,
-            StorageBackend::Sqlite(db) => sql::query_as(query).fetch_all(&db.pool).await?,
+        let rows: Vec<(String, String)> = {
+            let db = self.sqlite();
+            sql::query_as(query).fetch_all(&db.pool).await?
         };
         for (owner, value) in rows {
             let registry: Registry = serde_json::from_str(&value)?;
@@ -468,21 +458,14 @@ impl Store {
         account: &ProviderAccountId,
     ) -> Result<u64> {
         let query = "SELECT MAX(generation) FROM provider_native_generations WHERE owner_user_id=$1 AND account_id=$2";
-        let value: Option<i64> = match &self.backend {
-            StorageBackend::Postgres(db) => {
-                sql::query_scalar(query)
-                    .bind(owner)
-                    .bind(account.as_str())
-                    .fetch_one(&db.pool)
-                    .await?
-            }
-            StorageBackend::Sqlite(db) => {
-                sql::query_scalar(query)
-                    .bind(owner)
-                    .bind(account.as_str())
-                    .fetch_one(&db.pool)
-                    .await?
-            }
+        let value: Option<i64> = {
+            let db = self.sqlite();
+
+            sql::query_scalar(query)
+                .bind(owner)
+                .bind(account.as_str())
+                .fetch_one(&db.pool)
+                .await?
         };
         Ok(u64::try_from(value.unwrap_or(0))?)
     }
@@ -514,9 +497,9 @@ impl Store {
             sql::commit(tx).await?;
             wipe
         }}; }
-        Ok(match &self.backend {
-            StorageBackend::Postgres(db) => record!(db, "revoked_at"),
-            StorageBackend::Sqlite(db) => record!(db, "revoked_at_ms"),
+        Ok({
+            let db = self.sqlite();
+            record!(db, "revoked_at_ms")
         })
     }
 
@@ -563,9 +546,9 @@ impl Store {
             sql::commit(tx).await?;
             evidence.clone()
         }}; }
-        Ok(match &self.backend {
-            StorageBackend::Postgres(db) => record!(db, "revoked_at"),
-            StorageBackend::Sqlite(db) => record!(db, "revoked_at_ms"),
+        Ok({
+            let db = self.sqlite();
+            record!(db, "revoked_at_ms")
         })
     }
 }
@@ -620,9 +603,7 @@ mod tests {
     async fn event_projection_must_recheck_if_revocation_commits_during_read() {
         let root = tempfile::tempdir().unwrap();
         let (store, _) = fixture(root.path()).await;
-        let StorageBackend::Sqlite(db) = &store.backend else {
-            unreachable!()
-        };
+        let db = store.sqlite();
         let id = mutate(
             &store,
             "create",

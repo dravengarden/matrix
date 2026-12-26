@@ -88,9 +88,7 @@ impl PasskeyStorage {
     }
 
     fn sqlite_pool(backend: &NamespaceBackend) -> Result<&sqlx::SqlitePool> {
-        let NamespaceBackend::Sqlite(pool) = backend else {
-            anyhow::bail!("Passkey storage requires SQLite");
-        };
+        let NamespaceBackend::Sqlite(pool) = backend;
         Ok(pool)
     }
 

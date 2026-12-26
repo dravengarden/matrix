@@ -17,9 +17,9 @@ use tokio::task::spawn_blocking;
 #[cfg(any(test, feature = "test-support"))]
 use super::faults;
 use super::{
-    Arc, DROP_MARK, Domain, Home, MARKS, MOVED, PUT_MARK, Source, StorageBackend, Store,
-    UNREADABLE, copies::write_copy, deal_with_restores, generation, has, is_copy, move_mark,
-    moved_table, open_read_only, sql,
+    Arc, DROP_MARK, Domain, Home, MARKS, MOVED, PUT_MARK, Source, Store, UNREADABLE,
+    copies::write_copy, deal_with_restores, generation, has, is_copy, move_mark, moved_table,
+    open_read_only, sql,
 };
 use crate::{
     actor_ledger::{CoreTx, WriteClass},
@@ -240,9 +240,7 @@ impl Store {
     /// `accept`, the time, and in `both_sides` the file with the rows from before. It says
     /// nothing about whether the choice was completed.
     pub(in crate::store) async fn last_choice<D: Settle>(&self) -> Result<Option<Value>> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            return Ok(None);
-        };
+        let db = self.sqlite();
         let choice: Option<String> = sql::query_scalar("SELECT value FROM settings WHERE key=$1")
             .bind(format!("{CHOICE}{}", D::NAME))
             .fetch_optional(&db.pool)
@@ -253,9 +251,7 @@ impl Store {
     }
 
     async fn note_choice<D: Settle>(&self, choice: Value) -> Result<()> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            bail!("only a SQLite Store has a ledger")
-        };
+        let db = self.sqlite();
         let query = "INSERT INTO settings(key, value) VALUES($1, $2) \
                      ON CONFLICT(key) DO UPDATE SET value=excluded.value";
         let query = sql::query(query).bind(format!("{CHOICE}{}", D::NAME));
@@ -329,9 +325,7 @@ impl Store {
     /// First the main Store gets what the ledger protects, then the ledger loses its
     /// rows, and only then the main Store answers again.
     async fn settle_on_main<D: Settle>(&self, both: Both<D>, rows: D::Rows) -> Result<()> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            bail!("only a SQLite Store has a ledger")
-        };
+        let db = self.sqlite();
         let mut tx = sql::immediate(&db.pool, "ledger_place::settle").await?;
         if rows != both.main {
             // The guards look at the mark. It is away inside this transaction only.

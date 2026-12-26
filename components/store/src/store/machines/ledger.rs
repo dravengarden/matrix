@@ -15,7 +15,7 @@ use crate::{
     actor_ledger::{Connection, CoreTables, CoreTx},
     ledger_format,
     store::{
-        StorageBackend, Store,
+        Store,
         ledger_place::{Domain, Home, Place},
         observed_sql as sql,
         sqlite::now_ms,
@@ -170,9 +170,7 @@ impl Domain for MachineTables {
     }
 
     async fn read_main(store: &Store) -> Result<Rows> {
-        let StorageBackend::Sqlite(db) = &store.backend else {
-            bail!("the ledger takes Machines only from SQLite")
-        };
+        let db = store.sqlite();
         // One transaction, so that a token and its Machine are of the same commit.
         let mut tx = sql::begin(&db.pool).await?;
         let machines = format!("SELECT {COLUMNS} FROM machines ORDER BY rowid");

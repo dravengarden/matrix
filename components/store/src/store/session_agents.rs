@@ -91,14 +91,6 @@ macro_rules! projection_queries {
 }
 
 projection_queries!(
-    mirror_pg,
-    reconcile_pg,
-    pg_statements,
-    sqlx::Postgres,
-    "round(extract(epoch FROM s.created_at) * 1000)::bigint",
-    "(a.provider,a.provider_account_id,a.provider_version,a.provider_generation_digest,a.provider_auth_generation,a.provider_behavior,a.config_preferences,a.execution_binding,a.agent_session_id) IS DISTINCT FROM (s.provider,s.provider_account_id,s.provider_version,s.provider_generation_digest,s.provider_auth_generation,s.provider_behavior,s.config_preferences,s.execution_binding,s.agent_session_id)"
-);
-projection_queries!(
     mirror_sqlite,
     reconcile_sqlite,
     sqlite_statements,
@@ -161,7 +153,7 @@ macro_rules! merge_fence {
         }
     };
 }
-merge_fence!(merge_clear_fence_pg, sqlx::Postgres);
+
 merge_fence!(merge_clear_fence_sqlite, sqlx::Sqlite);
 
 impl Store {

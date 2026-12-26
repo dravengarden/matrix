@@ -1,7 +1,7 @@
 //! Disjoint replay namespaces and monotonic installation fences. Only identifiers
 //! and the local commitment survive a restart, never signed artifacts.
 use super::ProductUserSession;
-use super::{StorageBackend, Store, observed_sql as sql};
+use super::{Store, observed_sql as sql};
 use anyhow::{Result, ensure};
 
 #[derive(sqlx::FromRow)]

@@ -56,7 +56,6 @@ fn only_these_files_name_the_catalog_tables() {
             // The reads outside a change, but for those named here.
             "store/agents/source.rs",
             "store/agents/stable.rs",
-            "store/copy.rs",
             // The target of a binding.
             "store/p10_management/profiles.rs",
             "store/p10_management/tests.rs",

@@ -20,7 +20,7 @@ use tokio::{sync::RwLock, task::spawn_blocking};
 #[cfg(any(test, feature = "test-support"))]
 use super::preferences::faults;
 use super::{
-    StorageBackend, Store,
+    Store,
     ledger_place::{ANOTHER_MOVE, DROP_MARK, MARKS, OLDER_COPY, PUT_MARK},
     observed_sql as sql,
     session_presence::LOOK,
@@ -430,9 +430,7 @@ impl Store {
     }
 
     fn by_session<D: SessionDomain>(&self) -> Result<(&Ledger, &sqlx::SqlitePool)> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            bail!("only a SQLite Store has a ledger")
-        };
+        let db = self.sqlite();
         let ledger = self.moved.by_session.ledger.get();
         let ledger = ledger.with_context(|| format!("{}: the Home is not open", D::NAME))?;
         Ok((ledger, &db.pool))
@@ -555,9 +553,7 @@ impl Store {
         domain: &str,
         sessions: &BTreeSet<String>,
     ) -> Result<()> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            return Ok(());
-        };
+        let db = self.sqlite();
         let mut tx = sql::immediate(&db.pool, "by_session::purge").await?;
         for session in sessions {
             put_mark(&mut tx, &format!("{domain}:{session}"), None).await?;
@@ -569,9 +565,7 @@ impl Store {
 
     /// What follows `prefix` in the names of the marks.
     async fn names_after(&self, prefix: &str) -> Result<Vec<String>> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            return Ok(Vec::new());
-        };
+        let db = self.sqlite();
         let query = "SELECT substr(operation_id,length($2)+1) FROM agent_api_operations \
                      WHERE owner_user_id=$1 AND parent_session_id='' \
                      AND substr(operation_id,1,length($2))=$2";

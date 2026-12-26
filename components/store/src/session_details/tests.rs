@@ -76,9 +76,7 @@ async fn store() -> (tempfile::TempDir, Store) {
 }
 
 async fn sql(store: &Store, text: &str) {
-    let TestPool::Sqlite(pool) = store.test_pool() else {
-        panic!("a SQLite Store");
-    };
+    let TestPool::Sqlite(pool) = store.test_pool();
     let text = sqlx::AssertSqlSafe(text.to_owned());
     sqlx::raw_sql(text).execute(pool).await.unwrap();
 }

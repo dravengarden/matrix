@@ -2,10 +2,7 @@
 //! export until the caller has durably published the corresponding ref.
 use super::auth::push::PushDocuments;
 use super::push_subscriptions::{PushChange, PushEdit, PushSettings};
-use super::{
-    PostgresStorage, SqliteStorage, StorageBackend, Store, observed_sql as sql,
-    preferences::Preferences,
-};
+use super::{SqliteStorage, Store, observed_sql as sql, preferences::Preferences};
 use crate::digest::hex_sha256;
 use anyhow::{Result, ensure};
 use serde_json::json;
@@ -219,14 +216,7 @@ macro_rules! journal {
     };
 }
 journal!(SqliteStorage, sqlx::Sqlite);
-journal!(
-    #[allow(
-        dead_code,
-        reason = "Open Agent writers still call these journal methods"
-    )]
-    PostgresStorage,
-    sqlx::Postgres
-);
+
 impl SqliteStorage {
     /// What the journal has to learn when these push rows go.
     pub(super) async fn removed_push_edits(
@@ -421,9 +411,7 @@ impl SqliteStorage {
 // Route writes still use this block form.
 macro_rules! both {
     ($store:expr,$db:ident,$body:block) => {{
-        let StorageBackend::Sqlite($db) = &$store.backend else {
-            unreachable!("a Store is built on SQLite only");
-        };
+        let $db = $store.sqlite();
         $body
     }};
 }
@@ -721,14 +709,6 @@ macro_rules! confirm {
     };
 }
 confirm!(SqliteStorage, sqlx::Sqlite);
-confirm!(
-    #[allow(
-        dead_code,
-        reason = "Open Agent writers still call these journal methods"
-    )]
-    PostgresStorage,
-    sqlx::Postgres
-);
 
 impl SqliteStorage {
     /// Reserve the SQLite writer before short reads of the main Store.
@@ -763,32 +743,6 @@ impl SqliteStorage {
             Some(file) => live.fetch_optional(&file.pool).await?,
             None => live.fetch_optional(&mut **tx).await?,
         })
-    }
-}
-
-impl PostgresStorage {
-    #[allow(dead_code, reason = "Open Agent writers still call this method")]
-    pub(super) async fn portolan_tx(
-        &self,
-        _label: &'static str,
-        _reserve_writer: bool,
-    ) -> Result<sqlx::Transaction<'static, sqlx::Postgres>> {
-        Ok(sql::begin(&self.pool).await?)
-    }
-
-    async fn live_session(
-        &self,
-        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-        owner: &str,
-        token_hash: &str,
-    ) -> Result<Option<String>> {
-        Ok(sql::query_scalar(
-            "SELECT session_id FROM user_sessions WHERE token_hash=$1 AND user_id=$2 AND revoked_at IS NULL AND expires_at>clock_timestamp() AND EXISTS (SELECT 1 FROM users WHERE id=$2 AND disabled_at IS NULL FOR UPDATE) FOR UPDATE",
-        )
-        .bind(token_hash)
-        .bind(owner)
-        .fetch_optional(&mut **tx)
-        .await?)
     }
 }
 

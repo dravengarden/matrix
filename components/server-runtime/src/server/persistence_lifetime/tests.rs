@@ -302,9 +302,7 @@ async fn sqlite_persistence_claim_keeps_scoped_main_timeout_classification() {
     let id = pending_purge(&store, "sess-purge-acquire-timeout").await;
     let mut f = Fixture::new(&dir);
     f.start(&store).await;
-    let TestPool::Sqlite(pool) = store.test_pool() else {
-        panic!("expected SQLite");
-    };
+    let TestPool::Sqlite(pool) = store.test_pool();
     let mut held = Vec::new();
     for _ in 0..pool.options().get_max_connections() {
         held.push(pool.acquire().await.unwrap());
@@ -336,9 +334,7 @@ async fn sqlite_persistence_a_start_that_cannot_list_the_moved_sessions_is_refus
     let dir = tempfile::tempdir().unwrap();
     let store = wal_store(&dir).await;
     let mut f = Fixture::new(&dir);
-    let TestPool::Sqlite(pool) = store.test_pool() else {
-        panic!("expected SQLite");
-    };
+    let TestPool::Sqlite(pool) = store.test_pool();
     let mut held = Vec::new();
     for _ in 0..pool.options().get_max_connections() {
         held.push(pool.acquire().await.unwrap());

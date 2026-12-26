@@ -698,23 +698,14 @@ mod tests {
 
     async fn check_replaced_birth(store: &Store, old: &PeerWatch) {
         // Change the creation time behind the same id on either backend.
-        match store.test_pool() {
-            crate::store::fixtures::TestPool::Postgres(pool) => {
-                sql::query(
-                    "UPDATE sessions SET created_at=created_at + interval '1 second' WHERE id=$1",
-                )
+        {
+            let crate::store::fixtures::TestPool::Sqlite(pool) = store.test_pool();
+
+            sql::query("UPDATE sessions SET created_at_ms=created_at_ms+1000 WHERE id=$1")
                 .bind(&old.target)
                 .execute(pool)
                 .await
                 .unwrap();
-            }
-            crate::store::fixtures::TestPool::Sqlite(pool) => {
-                sql::query("UPDATE sessions SET created_at_ms=created_at_ms+1000 WHERE id=$1")
-                    .bind(&old.target)
-                    .execute(pool)
-                    .await
-                    .unwrap();
-            }
         }
         let (sender, target) = store.peer_watch_session_births(old).await.unwrap();
         assert_eq!(sender, old.sender_created_at_ms);

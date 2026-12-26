@@ -9,10 +9,9 @@ use crate::store::{Store, observed_sql as sql};
 use super::super::read_ledger;
 
 macro_rules! read_source {
-    ($store:expr, |$pool:ident, $postgres:ident| $body:expr) => {{
+    ($store:expr, |$pool:ident| $body:expr) => {{
         let backend = $store.sqlite();
         let $pool = &backend.pool;
-        let $postgres = false;
         $body
     }};
 }
@@ -33,10 +32,6 @@ pub use requests::{EvalProducer, EvalTimeKey};
 #[cfg(test)]
 mod boundary_tests;
 
-pub(in crate::store) fn millis(column: &str, postgres: bool) -> String {
-    if postgres {
-        format!("round(extract(epoch FROM {column}) * 1000)::bigint")
-    } else {
-        format!("{column}_ms")
-    }
+pub(in crate::store) fn millis(column: &str) -> String {
+    { format!("{column}_ms") }
 }

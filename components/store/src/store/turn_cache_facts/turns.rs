@@ -30,7 +30,6 @@ macro_rules! known {
         )
     };
 }
-pub(super) const KNOWN_PG: &str = known!("round(extract(epoch FROM s.created_at) * 1000)::bigint");
 pub(super) const KNOWN_SQLITE: &str = known!("s.created_at_ms");
 
 macro_rules! all {

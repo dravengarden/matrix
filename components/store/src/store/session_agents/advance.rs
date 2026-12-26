@@ -363,7 +363,7 @@ async fn commit_sqlite(
 }
 
 macro_rules! write {
-    ($name:ident, $pg:ident, $sqlite:ident, $($arg:ident: $ty:ty),*) => {
+    ($name:ident, $sqlite:ident, $($arg:ident: $ty:ty),*) => {
         impl Store {
             async fn $name(&self, $($arg:$ty),*) -> Result<()> {
                 {
@@ -377,9 +377,9 @@ let mut tx=sql::immediate(&db.pool,"session_agents::advance").await?;
         }
     }
 }
-write!(plan_agent_advance_inner,plan_pg,plan_sqlite,key:&SessionAgentKey,op:&str,from:&AgentRef,to:&AgentRef,target:Option<&Target>,policy:Option<&Verified>);
-write!(phase_agent_advance_inner,phase_pg,phase_sqlite,key:&SessionAgentKey,op:&str,from:&str,to:&str,receipt:Option<&ExitProof>,machine_receipt:Option<&Value>);
-write!(commit_verified,commit_pg,commit_sqlite,key:&SessionAgentKey,op:&str,target:&Target,policy:Option<&Verified>);
+write!(plan_agent_advance_inner,plan_sqlite,key:&SessionAgentKey,op:&str,from:&AgentRef,to:&AgentRef,target:Option<&Target>,policy:Option<&Verified>);
+write!(phase_agent_advance_inner,phase_sqlite,key:&SessionAgentKey,op:&str,from:&str,to:&str,receipt:Option<&ExitProof>,machine_receipt:Option<&Value>);
+write!(commit_verified,commit_sqlite,key:&SessionAgentKey,op:&str,target:&Target,policy:Option<&Verified>);
 
 #[derive(Debug, Clone)]
 pub struct AdvanceRecord {

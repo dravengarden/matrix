@@ -5,7 +5,7 @@
 use super::transcript_anchors::AnchoredRow;
 use super::{
     MachineRecord, ProductApiToken, ProductDevice, ProductUser, ProductUserSession, RestoreTail,
-    SqliteStorage, StorageBackend, Store,
+    SqliteStorage, Store,
 };
 use anyhow::Context as _;
 use anyhow::Result;
@@ -54,7 +54,7 @@ impl<'a> ReadView<'a> {
         // three pools. Keep its own observer lifetime and the original
         // separate passkey binding.
         let view = Store {
-            backend: StorageBackend::Sqlite(SqliteStorage {
+            backend: SqliteStorage {
                 pool: reader.pool.clone(),
                 runtime_policy: db.runtime_policy.clone(),
                 reservations: None,
@@ -64,7 +64,7 @@ impl<'a> ReadView<'a> {
                 database_path: None,
                 auth: db.auth.clone(),
                 _observe_lifeline: Some(reader.lifeline.clone()),
-            }),
+            },
             passkey_storage: Arc::clone(&store.passkey_storage),
             portolan: store.portolan.clone(),
             library: store.library.clone(),

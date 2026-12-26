@@ -10,7 +10,7 @@ use rusqlite::Connection;
 use super::ledger::{self, SignalTables};
 use crate::actor_ledger::{CoreTables, CoreTx};
 use crate::store::ledger_place::{LedgerUnavailable, has};
-use crate::store::{RuntimeIncidentWrite, StorageBackend, Store, observed_sql as sql};
+use crate::store::{RuntimeIncidentWrite, Store, observed_sql as sql};
 
 /// How long the rows of all moved sessions wait for names of Machines.
 const NAMING: std::time::Duration = std::time::Duration::from_secs(1);
@@ -88,9 +88,7 @@ pub(crate) fn store<D: CoreTables>(
 pub(super) async fn all_applied(
     store: &Store,
 ) -> Result<impl FnOnce(&Connection) -> Result<()> + Send + use<>> {
-    let StorageBackend::Sqlite(db) = &store.backend else {
-        anyhow::bail!("the ledger takes incidents only from SQLite");
-    };
+    let db = store.sqlite();
     let applied: Vec<(String, Option<i64>, bool)> =
         sql::query_as("SELECT id, next_seq, deleted_at_ms IS NOT NULL FROM sessions")
             .fetch_all(&db.pool)

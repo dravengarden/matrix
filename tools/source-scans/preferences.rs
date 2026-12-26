@@ -24,7 +24,6 @@ fn only_these_files_name_the_preference_tables() {
     assert_eq!(
         found,
         [
-            "copy.rs",
             // Its test damages a document.
             "p10_management/tests.rs",
             "preferences.rs",

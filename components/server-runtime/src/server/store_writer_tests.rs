@@ -2137,9 +2137,3 @@ async fn scoped_writer_handler_contract(url: Option<&str>) {
 async fn sqlite_scoped_writer_durable_handler_progress_during_local_failure() {
     scoped_writer_handler_contract(None).await;
 }
-
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns isolated database)"]
-async fn postgres_scoped_writer_durable_handler_progress_during_local_failure() {
-    scoped_writer_handler_contract(Some(&std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap())).await;
-}

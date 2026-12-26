@@ -1,6 +1,6 @@
 //! Only actual DELETE RETURNING rows produce durable purge evidence. Retain
 //! no source path, transcript, account data or execution grants.
-use super::{StorageBackend, Store};
+use super::Store;
 use crate::execution_environment::ExecutionBinding;
 use crate::store::observed_sql as sql;
 use anyhow::Result;
@@ -81,9 +81,9 @@ impl Store {
         }
         // Absolute deadlines can still be rolled back by plugin uninstall.
         // Wait for the DELETE receipt on those rows.
-        let current: Option<(bool, String, Option<String>, bool)> = match &self.backend {
-            StorageBackend::Postgres(db) => sql::query_as(&format!("SELECT deleted_at IS NOT NULL AND purge_after_at IS NULL, machine_id, execution_binding::text, {ISOLATED_WEB} FROM sessions WHERE id=$1")).bind(id).fetch_optional(&db.pool).await?,
-            StorageBackend::Sqlite(db) => sql::query_as(&format!("SELECT deleted_at_ms IS NOT NULL AND purge_after_at_ms IS NULL, machine_id, execution_binding, {ISOLATED_WEB} FROM sessions WHERE id=?1")).bind(id).fetch_optional(&db.pool).await?,
+        let current: Option<(bool, String, Option<String>, bool)> = {
+            let db = self.sqlite();
+            sql::query_as(&format!("SELECT deleted_at_ms IS NOT NULL AND purge_after_at_ms IS NULL, machine_id, execution_binding, {ISOLATED_WEB} FROM sessions WHERE id=?1")).bind(id).fetch_optional(&db.pool).await?
         };
         if let Some((deleted, runtime, raw, isolated_web)) = current {
             return Ok(if deleted {
@@ -92,19 +92,14 @@ impl Store {
                 Evidence::LiveOrUnsupported
             });
         }
-        let archived: Option<(String, String, String)> = match &self.backend {
-            StorageBackend::Postgres(db) => sql::query_as(
-                "SELECT runtime,execution,incarnation FROM worktree_deletions WHERE session_id=$1",
-            )
-            .bind(id)
-            .fetch_optional(&db.pool)
-            .await?,
-            StorageBackend::Sqlite(db) => sql::query_as(
+        let archived: Option<(String, String, String)> = {
+            let db = self.sqlite();
+            sql::query_as(
                 "SELECT runtime,execution,incarnation FROM worktree_deletions WHERE session_id=?1",
             )
             .bind(id)
             .fetch_optional(&db.pool)
-            .await?,
+            .await?
         };
         if let Some((runtime, execution, incarnation)) = archived {
             return Ok(Evidence::Deleted {
@@ -124,19 +119,13 @@ impl Store {
 
     /// The answer of a query that asks one question about a session.
     async fn says(&self, query: &str, id: &str) -> Result<bool> {
-        Ok(match &self.backend {
-            StorageBackend::Postgres(db) => {
-                sql::query_scalar(query)
-                    .bind(id)
-                    .fetch_one(&db.pool)
-                    .await?
-            }
-            StorageBackend::Sqlite(db) => {
-                sql::query_scalar(query)
-                    .bind(id)
-                    .fetch_one(&db.pool)
-                    .await?
-            }
+        Ok({
+            let db = self.sqlite();
+
+            sql::query_scalar(query)
+                .bind(id)
+                .fetch_one(&db.pool)
+                .await?
         })
     }
 }
@@ -173,11 +162,7 @@ macro_rules! archive {
         }
     };
 }
-archive!(
-    archive_pg,
-    sqlx::Postgres,
-    "INSERT INTO worktree_deletions (session_id,runtime,execution,incarnation) VALUES ($1,$2,$3,$4) ON CONFLICT(session_id) DO UPDATE SET runtime=excluded.runtime, execution=excluded.execution, incarnation=excluded.incarnation"
-);
+
 archive!(
     archive_sqlite,
     sqlx::Sqlite,

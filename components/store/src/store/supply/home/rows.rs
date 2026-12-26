@@ -1,6 +1,6 @@
 //! Stable column order, with exact SQL text values (including JSON payloads)
 //! carried as strings. Nothing here parses a descriptor or an approval.
-use super::{Set, StorageBackend, Store, hex_sha256, sql};
+use super::{Set, Store, hex_sha256, sql};
 use anyhow::{Context as _, Result, bail, ensure};
 use rusqlite::Connection;
 use std::collections::BTreeMap;
@@ -139,9 +139,7 @@ async fn collect<D: Set>(db: &mut sqlx::SqliteConnection) -> Result<Rows> {
 }
 
 pub(super) async fn main<D: Set>(store: &Store) -> Result<Rows> {
-    let StorageBackend::Sqlite(db) = &store.backend else {
-        bail!("a Home requires SQLite")
-    };
+    let db = store.sqlite();
     let mut tx = sql::begin(&db.pool).await?;
     let rows = collect::<D>(&mut tx).await?;
     sql::commit(tx).await?;
@@ -220,9 +218,7 @@ pub(super) async fn write_main<D: Set + super::Settle<Rows = Rows>>(
             && store.moved_mark::<D>().await?.as_deref() == Some(mark.as_str()),
         "different Home generation"
     );
-    let StorageBackend::Sqlite(db) = &store.backend else {
-        bail!("a Home requires SQLite")
-    };
+    let db = store.sqlite();
     let mut tx = sql::immediate(&db.pool, "supply::home::write_main").await?;
     let drop_mark = format!("{DROP_MARK} AND request_hash=$3");
     let changed = sql::query(&drop_mark)

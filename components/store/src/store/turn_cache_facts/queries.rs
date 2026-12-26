@@ -22,7 +22,7 @@ mod window;
 use numeric::{clamp_safe_json_tokens, combine_limbs, ratio, to_u64};
 use transactions::{begin_read_tx_sqlite, begin_write_tx_sqlite};
 
-use turns::{KNOWN_PG, KNOWN_SQLITE, ended, missing};
+use turns::{KNOWN_SQLITE, ended, missing};
 use window::Window;
 
 use super::{
@@ -263,44 +263,6 @@ macro_rules! agg_select_exprs {
     };
 }
 
-/// Insert or update one canonical event row inside an event-batch transaction,
-/// returning `true` iff this row is a newly inserted `Event::TurnEnd` (as
-/// opposed to a replay of an already-persisted `(session_id, seq)`).
-pub(in crate::store) async fn upsert_event_row_pg(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    env: &Envelope,
-    seq: i64,
-    payload: &serde_json::Value,
-) -> Result<bool> {
-    if matches!(env.event, Event::TurnEnd { .. }) {
-        let inserted = sql::query(
-            "INSERT INTO events(session_id, seq, payload) VALUES ($1, $2, $3) \
-             ON CONFLICT(session_id, seq) DO NOTHING",
-        )
-        .bind(&env.session_id)
-        .bind(seq)
-        .bind(payload)
-        .execute(&mut **tx)
-        .await
-        .with_context(|| format!("INSERT TurnEnd event {}/{}", env.session_id, env.seq))?;
-        if inserted.rows_affected() == 1 {
-            return Ok(true);
-        }
-    }
-    sql::query(
-        "INSERT INTO events(session_id, seq, payload) VALUES ($1, $2, $3) \
-         ON CONFLICT(session_id, seq) DO UPDATE SET payload = EXCLUDED.payload",
-    )
-    .bind(&env.session_id)
-    .bind(seq)
-    .bind(payload)
-    .execute(&mut **tx)
-    .await
-    .with_context(|| format!("UPSERT event {}/{}", env.session_id, env.seq))?;
-    Ok(false)
-}
-
-/// SQLite counterpart of [`upsert_event_row_pg`].
 pub(in crate::store) async fn upsert_event_row_sqlite(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     env: &Envelope,
@@ -1065,17 +1027,6 @@ impl SqliteStorage {
         })
     }
 }
-
-impl_turn_cache_backend!(
-    project_events_pg,
-    project_missing_for_session_pg,
-    project_turn_end_pg,
-    write_fact_pg,
-    session_snapshot_pg,
-    sqlx::Postgres,
-    "round(extract(epoch FROM created_at) * 1000)::bigint",
-    KNOWN_PG
-);
 
 impl_turn_cache_backend!(
     project_events_sqlite,

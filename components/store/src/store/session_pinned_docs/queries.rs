@@ -2,7 +2,7 @@ use crate::store::observed_sql as sql;
 use std::collections::BTreeSet;
 
 use anyhow::{Context as _, Result};
-use sqlx::{Postgres, Sqlite, Transaction};
+use sqlx::{Sqlite, Transaction};
 
 use super::{
     MAX_ACTIVE_PINS_PER_SESSION, MAX_REFERENCED_SNAPSHOT_BYTES_PER_OWNER, PinnedDocError,
@@ -11,26 +11,12 @@ use super::{
 };
 use crate::model::short_id;
 use crate::store::{
-    PostgresStorage, SqliteStorage, Store,
+    SqliteStorage, Store,
     session_presence::{LOOK, Missing, hold_live_sqlite},
 };
 
 /// Owner, digest, length, whether it was cut, and its time.
 pub(super) type SnapshotRow = (String, String, i32, bool, i64);
-
-// PG writers serialize per owner for budget admission, deduplication, and
-// snapshot reachability. Readers need not take this lock. New presentations
-// first lock their live session row, in the same order as session purge; every
-// other doc writer takes only the owner lock and never locks a session row.
-// Sweeps taking multiple owner locks do so in sorted owner order.
-async fn lock_owner_pg(tx: &mut Transaction<'_, Postgres>, owner: &str) -> Result<()> {
-    sql::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-        .bind(format!("session-pinned-docs:{owner}"))
-        .execute(&mut **tx)
-        .await
-        .context("lock pinned doc owner")?;
-    Ok(())
-}
 
 // SQLite's BEGIN IMMEDIATE already serializes every write transaction.
 fn lock_owner_sqlite(
@@ -623,40 +609,6 @@ macro_rules! purge_sessions {
         }
         Ok(())
     }};
-}
-
-impl PostgresStorage {
-    async fn gc_snapshots_tx(tx: &mut Transaction<'_, Postgres>, owner: &str) -> Result<()> {
-        sql::query(&format!(
-            "DELETE FROM session_doc_snapshots WHERE owner_user_id = $1 \
-             AND NOT {REFERENCED_SNAPSHOTS}",
-        ))
-        .bind(owner)
-        .execute(&mut **tx)
-        .await
-        .context("GC unreferenced pinned doc snapshots")?;
-        Ok(())
-    }
-}
-
-pub(in crate::store) async fn purge_session_pins_pg(
-    tx: &mut Transaction<'_, Postgres>,
-    purged: &[(String, Option<String>)],
-    now_ms: i64,
-) -> Result<()> {
-    if purged.is_empty() {
-        return Ok(());
-    }
-    let ids: Vec<_> = purged.iter().map(|(id, _)| id.clone()).collect();
-    purge_sessions!(
-        tx,
-        purged,
-        ids,
-        "session_id = ANY($1::text[])",
-        PostgresStorage,
-        lock_owner_pg,
-        now_ms
-    )
 }
 
 pub(in crate::store) async fn purge_session_pins_sqlite(

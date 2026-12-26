@@ -9,7 +9,7 @@ use crate::{
     actor_ledger::{CoreTx, Ledger},
     ledger_format,
     store::{
-        DomainPlace, StorageBackend, Store,
+        DomainPlace, Store,
         ledger_place::{Condition, Domain, Place, Return, Settle, UNREADABLE, says},
         observed_sql as sql,
         session_marks::births::keyed::Keys,
@@ -43,9 +43,7 @@ impl Domain for Keys {
     }
 
     async fn read_main(store: &Store) -> Result<Claims> {
-        let StorageBackend::Sqlite(db) = &store.backend else {
-            bail!("SQLite only")
-        };
+        let db = store.sqlite();
         Ok(sql::query_as(
             "SELECT key,value,revision,updated_at_ms FROM settings
             WHERE key GLOB 'session-create:*' ORDER BY key",
@@ -91,9 +89,7 @@ impl Domain for Holds {
     }
 
     async fn read_main(store: &Store) -> Result<Reservations> {
-        let StorageBackend::Sqlite(db) = &store.backend else {
-            bail!("SQLite only")
-        };
+        let db = store.sqlite();
         Ok(sql::query_as(
             "SELECT owner_user_id,operation_id,recipient_digest,dispatch_digest
             FROM pi_dispatch_reservations ORDER BY owner_user_id,operation_id",
@@ -149,10 +145,6 @@ async fn last_return<D: Domain>(ledger: &Ledger) -> Result<Option<String>> {
 }
 
 async fn locate<D: Domain>(store: &Store, home: &Path, ledger: &Ledger) -> Result<DomainPlace> {
-    ensure!(
-        matches!(store.backend, StorageBackend::Sqlite(_)),
-        "SQLite only"
-    );
     store.locate_domain::<D>(Some(home.to_owned())).await?;
     store.connect_domain::<D>(ledger).await?;
     let place = store.place_of::<D>().await;

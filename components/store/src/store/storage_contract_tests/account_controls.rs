@@ -334,19 +334,3 @@ async fn sqlite_account_controls_follow_their_storage_contract() {
             .is_empty()
     );
 }
-
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_account_controls_follow_their_storage_contract() {
-    let fixture = test_support::postgres().await;
-    state_contract(&fixture.store).await;
-    raise_contract(&fixture.store).await;
-    assert!(
-        fixture
-            .store
-            .account_native_machines(ACCOUNT)
-            .await
-            .unwrap()
-            .is_empty()
-    );
-}

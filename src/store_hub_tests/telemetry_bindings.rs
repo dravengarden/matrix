@@ -32,9 +32,7 @@ async fn sqlite_queued_resolution_rechecks_original_host_policy_inside_transacti
     let scope = policy
         .scope::<ServiceResolution>(&intent.service_id, &intent.machine_id)
         .unwrap();
-    let TestPool::Sqlite(pool) = store.test_pool() else {
-        unreachable!()
-    };
+    let TestPool::Sqlite(pool) = store.test_pool();
     let mut tx = pool.begin().await.unwrap();
     sqlx::query("UPDATE telemetry_binding_journal SET slot = slot WHERE slot = 'telemetry'")
         .execute(&mut *tx)

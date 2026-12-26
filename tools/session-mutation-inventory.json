@@ -1651,19 +1651,11 @@
   },
   "components/store/src/store.rs": {
     "call:clear_conversation": 1,
-    "call:insert_session_idempotent": 1,
-    "call:insert_session_idempotent_with_enrollment": 1,
     "call:mark_session_dirty": 1,
     "call:note_rows_for_notices": 1,
-    "call:put_fork_setting_pg": 1,
-    "call:remove_session_opt_in_pg": 1,
     "call:set_sessions_trashed_with_cascade": 1,
     "call:update_pending_with_notice_ops": 1,
-    "call:upsert_event_batch_with_anchors": 1,
-    "call:upsert_event_row_pg": 1,
-    "setting:SESSION_FORK_PREFIX": 2,
-    "sql:insert_into:settings": 2,
-    "sql:update:sessions": 10
+    "call:upsert_event_batch_with_anchors": 1
   },
   "components/store/src/store/account_controls.rs": {
     "sql:delete_from:provider_account_restores": 1,
@@ -1928,11 +1920,6 @@
     "main:update:sessions:SqliteStorage::prepare_colocated_binding:0084b98f58563369": 1,
     "main:update:sessions:SqliteStorage::prepare_colocated_binding:e4e5ea9f8171c0b9": 1
   },
-  "components/store/src/store/copy.rs": {
-    "call:begin_conn": 2,
-    "main:insert into:{table}:sqlite_insert_sql:4c99b062ce5fc719": 1,
-    "main:delete from:{}:copy_snapshot:b403f546250bce6e": 1
-  },
   "components/store/src/store/creation_receipts.rs": {
     "call:cancel_session_policy": 1,
     "sql:insert_into:settings": 1,
@@ -2078,7 +2065,6 @@
   "components/store/src/store/eval_sources/pre_delete.rs": {
     "call:project_eval_session_batch": 1,
     "call:project_missing_turns": 1,
-    "call:purge_deleted_pg": 1,
     "call:purge_deleted_sqlite": 1,
     "call:purge_orphaned_prompt_dispatches": 1,
     "call:release_fork_rows": 1,
@@ -2174,7 +2160,7 @@
     "main:delete from:agent_api_operations:Store::set_marks:5e7e3bc95cd49822": 1
   },
   "components/store/src/store/ledger_place/fences.rs": {
-    "call:set_moved_mark": 2,
+    "call:set_moved_mark": 1,
     "main:create trigger if not exists:{prefix}:guards:ebc07ed53c1c17c2": 1,
     "main:create trigger if not exists:{table}:moving:e61f4478807dca3f": 1
   },
@@ -2369,7 +2355,7 @@
     "main:update:prompt_dispatches:SqliteStorage::update_pending_with_notice_ops:4e5915bff4912c0b": 1
   },
   "components/store/src/store/managed_calls/notice_delivery/projection.rs": {
-    "sql:update:managed_call_notices": 2,
+    "sql:update:managed_call_notices": 1,
     "main:update:managed_call_notices:clear_calls_on_transcript_clear_sqlite:57be51fc37a660c0": 1,
     "main:update:managed_agent_calls:clear_calls_on_transcript_clear_sqlite:8e03a66ab91af8a5": 1,
     "main:update:{table}:project_events_fn!:ff1e6df7d5f69479": 1,
@@ -2379,13 +2365,6 @@
     "main:update:{table}:project_events_fn!:43dd00a38e5801e5": 1,
     "main:update:{table}:project_events_fn!:3085527946712835": 1,
     "main:update:{table}:project_events_fn!:03ad92f3a1dad5bd": 1,
-    "main:update:{table}:project_events_pg:f20abfc2e34f4a99": 1,
-    "main:update:{table}:project_events_pg:e742dd0ada174be3": 1,
-    "main:update:{table}:project_events_pg:2c26e2cbb195cc0d": 1,
-    "main:update:{table}:project_events_pg:b5b758068799824d": 1,
-    "main:update:{table}:project_events_pg:dc62ec80b3f73619": 1,
-    "main:update:{table}:project_events_pg:fc694e7ce73d6356": 1,
-    "main:update:{table}:project_events_pg:21030669fd97f3f0": 1,
     "main:update:{table}:project_events_sqlite:f20abfc2e34f4a99": 1,
     "main:update:{table}:project_events_sqlite:e742dd0ada174be3": 1,
     "main:update:{table}:project_events_sqlite:2c26e2cbb195cc0d": 1,
@@ -2422,20 +2401,18 @@
     "main:update:settings:run:912de015b5520570": 1
   },
   "components/store/src/store/native_conversation_purges/mod.rs": {
-    "call:claim_pg": 1,
     "call:claim_with_ledger": 1,
     "call:release_claim_to_pending": 1,
     "call:settle_completed": 1,
     "setting:SESSION_FORK_PREFIX": 2,
     "sql:delete_from:sessions": 1,
-    "main:delete from:native_conversation_purges:Store::prune_settled_native_conversation_purges:bcf25804c2cdfb28": 1,
     "main:delete from:native_conversation_purges:Store::prune_settled_native_conversation_purges:6cf6acd7e46bef0e": 1
   },
   "components/store/src/store/native_conversation_purges/writers.rs": {
-    "setting:SESSION_FORK_PREFIX": 3,
-    "sql:insert_into:session_native_conversations": 6,
-    "sql:insert_into:settings": 4,
-    "sql:update:session_agents": 2,
+    "setting:SESSION_FORK_PREFIX": 2,
+    "sql:insert_into:session_native_conversations": 3,
+    "sql:insert_into:settings": 2,
+    "sql:update:session_agents": 1,
     "main:insert into:native_conversation_purges:enqueue_one_and_rearm_sqlite:f4afbf38836a4cb0": 1,
     "main:update:native_conversation_purges:rearm_deferred_sqlite:7fa1f5918c68d901": 1,
     "main:insert into:session_native_conversations:track_agent_session_id_change_sqlite:15a1e99eb706ec79": 1,
@@ -2879,14 +2856,14 @@
     "main:insert into:provider_account_stops:Store::record_provider_account_stop_inner:6d4cba9c03380347": 1
   },
   "components/store/src/store/provider_reload.rs": {
-    "call:mark_reload_stop_attempted": 2,
-    "call:reload_provider_with_rollback": 3,
-    "call:rollback_provider_reload": 2,
+    "call:mark_reload_stop_attempted": 1,
+    "call:reload_provider_with_rollback": 2,
+    "call:rollback_provider_reload": 1,
     "setting:SESSION_PROVIDER_RELOAD_ROLLBACK_PREFIX": 1,
-    "sql:delete_from:settings": 2,
-    "sql:insert_into:settings": 2,
-    "sql:update:sessions": 4,
-    "sql:update:settings": 2,
+    "sql:delete_from:settings": 1,
+    "sql:insert_into:settings": 1,
+    "sql:update:sessions": 2,
+    "sql:update:settings": 1,
     "main:update:sessions:SqliteStorage::reload_provider_with_rollback:663bf9b26ef205a6": 1,
     "main:insert into:settings:SqliteStorage::reload_provider_with_rollback:70dfbb9a9e96a05b": 1,
     "main:update:settings:SqliteStorage::mark_reload_stop_attempted:a0b7003fd08f44c8": 1,
@@ -2978,8 +2955,6 @@
     "main:insert into:session_agents:projection_queries!:ef6ea51c4ad808a7": 2,
     "main:insert into:session_agent_segments:projection_queries!:98e0f5a060a0c01a": 2,
     "main:update:session_agents:projection_queries!:6b6be2a7316e0cc6": 2,
-    "main:update:session_agents:mirror_pg:ef0f30d1cb4b29ed": 1,
-    "main:delete from:session_policy_intents:mirror_pg:aed948f5273c3f11": 1,
     "main:update:session_agents:mirror_sqlite:ef0f30d1cb4b29ed": 1,
     "main:delete from:session_policy_intents:mirror_sqlite:aed948f5273c3f11": 1
   },
@@ -3023,16 +2998,6 @@
   },
   "components/store/src/store/session_lineage/mod.rs": {
     "call:release_fork_rows": 2
-  },
-  "components/store/src/store/session_lineage/pg.rs": {
-    "call:enqueue_purged_session_scope_pg": 1,
-    "call:purge_session_pins_pg": 1,
-    "sql:delete_from:prompt_dispatches": 1,
-    "sql:delete_from:session_lineage_edges": 3,
-    "sql:delete_from:session_turn_completions": 1,
-    "sql:delete_from:sessions": 1,
-    "sql:update:session_duplicate_receipts": 3,
-    "sql:update:session_lineage_edges": 3
   },
   "components/store/src/store/session_lineage/purge_list.rs": {
     "ordering:sessions": 3
@@ -3145,20 +3110,11 @@
     "main:delete from:settings:Store::actor_has_paused:11ba99d94d0dfede": 1
   },
   "components/store/src/store/session_metadata.rs": {
-    "call:apply_session_metadata_batch": 2,
-    "call:clear_calls_on_transcript_clear_pg": 1,
-    "call:clear_conversation_inner": 4,
-    "call:clear_on_transcript_clear_pg": 3,
-    "call:clear_transcript_projections_pg": 1,
-    "call:enqueue_released_on_clear_pg": 1,
+    "call:apply_session_metadata_batch": 1,
+    "call:clear_conversation_inner": 2,
     "call:finish_work_clears": 1,
-    "call:insert_session_idempotent_with_enrollment": 1,
     "call:release_fork_rows": 1,
-    "call:update_session_usage": 2,
-    "sql:delete_from:events": 1,
-    "sql:insert_into:sessions": 1,
-    "sql:insert_into:settings": 1,
-    "sql:update:sessions": 4
+    "call:update_session_usage": 1
   },
   "components/store/src/store/session_pinned_docs.rs": {
     "call:create_or_update_pinned_doc_preview": 1
@@ -3171,7 +3127,7 @@
     "call:put_snapshot_tx": 3,
     "call:update_placement": 1,
     "call:update_presentation": 1,
-    "sql:delete_from:session_doc_snapshots": 3,
+    "sql:delete_from:session_doc_snapshots": 2,
     "sql:delete_from:session_pinned_docs": 4,
     "sql:insert_into:session_doc_snapshots": 1,
     "sql:insert_into:session_pinned_docs": 1,
@@ -3190,8 +3146,6 @@
     "main:update:session_pinned_docs:purge_sessions!:fafc0d2e7033d1c4": 1,
     "main:insert into:session_pinned_docs:SqliteStorage::save_doc_tx:98622494be3a8606": 1,
     "main:update:session_pinned_docs:SqliteStorage::save_doc_tx:41175ca0f7cd999f": 1,
-    "main:delete from:session_pinned_docs:purge_session_pins_pg:3590ef759c953d98": 1,
-    "main:update:session_pinned_docs:purge_session_pins_pg:4abb17dcfda47e43": 1,
     "main:delete from:session_pinned_docs:purge_session_pins_sqlite:3590ef759c953d98": 1,
     "main:update:session_pinned_docs:purge_session_pins_sqlite:4abb17dcfda47e43": 1
   },
@@ -3252,7 +3206,7 @@
   },
   "components/store/src/store/session_widgets.rs": {
     "sql:insert_into:session_widgets": 1,
-    "sql:update:session_widgets": 4,
+    "sql:update:session_widgets": 3,
     "main:insert into:session_widgets:Store::publish_session_widget:7a12030801baa0d9": 1,
     "main:update:session_widgets:Store::update_session_widget:73f47ebe977664fd": 1,
     "main:update:session_widgets:BEGIN_WRITE_SQLITE:22b2fa55f94f8de9": 1,
@@ -3532,15 +3486,13 @@
   },
   "components/store/src/store/turn_cache_facts/queries.rs": {
     "call:repair_unmetered_cache_writes": 1,
-    "sql:insert_into:events": 4,
+    "sql:insert_into:events": 2,
     "main:insert into:events:upsert_event_row_sqlite:ee58ed023fcfb9a1": 1,
     "main:insert into:events:upsert_event_row_sqlite:e13c3470cc565b96": 1,
     "main:insert into:turn_cache_facts:impl_turn_cache_backend!:4900b3a10e1eb90e": 1,
     "main:insert into:turn_cache_facts:impl_turn_cache_backend!:1ae1c583f75b14c5": 1,
     "main:update:turn_cache_facts:SqliteStorage::repair_unmetered_cache_writes:935fd9023abc4a1c": 1,
     "main:delete from:turn_cache_facts:SqliteStorage::prune_turn_cache_facts:187e472086d23fdf": 1,
-    "main:insert into:turn_cache_facts:project_events_pg:2b239df077de2c78": 1,
-    "main:insert into:turn_cache_facts:project_events_pg:a01dc009424cb16e": 1,
     "main:insert into:turn_cache_facts:project_events_sqlite:2b239df077de2c78": 1,
     "main:insert into:turn_cache_facts:project_events_sqlite:a01dc009424cb16e": 1
   },
@@ -3554,9 +3506,6 @@
     "call:set_usage_execution_machine": 1,
     "main:insert into:usage_execution_machines:SqliteStorage::set_usage_execution_machine:172c6df42710ef6c": 1,
     "main:delete from:usage_execution_machines:SqliteStorage::set_usage_execution_machine:65ade44bdd523b97": 1
-  },
-  "components/store/src/store/usage/postgres.rs": {
-    "call:add_row": 3
   },
   "components/store/src/store/usage/totals.rs": {
     "call:add_cache_keepalive": 1
@@ -3618,13 +3567,12 @@
   "components/store/src/store/workspace_documents.rs": {
     "sql:insert_into:draft_document_trash_meta": 1,
     "sql:insert_into:draft_workspace_folder_imports": 1,
-    "sql:insert_into:session_folders": 2,
+    "sql:insert_into:session_folders": 1,
     "sql:update:draft_document_owners": 1,
     "sql:update:draft_document_trash_meta": 1,
     "sql:update:draft_documents": 2,
     "main:insert into:draft_workspace_folder_imports:Store::integrate_draft_folders:e697f174f1216581": 1,
     "main:update:draft_documents:Store::integrate_draft_folders:097b7131dbace478": 1,
-    "main:insert into:session_folders:Store::integrate_draft_folders:02599ed4b14540d7": 1,
     "main:insert into:session_folders:Store::integrate_draft_folders:4cc4e9db618e3700": 1,
     "main:update:draft_document_owners:reparent_workspace_documents!:62ee86993f946b08": 1,
     "main:update:draft_documents:reparent_workspace_documents!:f3bbc2504528e94a": 1,
@@ -4832,19 +4780,12 @@
     "main:update:native_conversation_purges:claim_sqlite:f9f7aa72c22efcfd": 1,
     "main:update:native_conversation_purges:claim_sqlite:9589e4f46b15c03d": 1,
     "main:update:native_conversation_purges:claim_sqlite:c9351d4170f3b2dd": 1,
-    "main:update:native_conversation_purges:settle_completed:18104fa4b4ee890a": 1,
     "main:update:native_conversation_purges:settle_completed:4e69a2d1112c26de": 1,
-    "main:update:native_conversation_purges:defer_entry:102de9178924467e": 1,
-    "main:update:native_conversation_purges:defer_entry:a2f2ce2559ef4e9a": 1,
     "main:update:native_conversation_purges:defer_entry:d12a9a47a8b49a42": 1,
     "main:update:native_conversation_purges:defer_entry:9589e4f46b15c03d": 1,
-    "main:update:native_conversation_purges:release_claim_to_pending:c16365b4e595dffd": 1,
     "main:update:native_conversation_purges:release_claim_to_pending:4b88d79372b6a7f0": 1,
-    "main:update:native_conversation_purges:keep_claim_with_backoff:17ac69471fe233f1": 1,
     "main:update:native_conversation_purges:keep_claim_with_backoff:ef6a07d59f2bfcbc": 1,
-    "main:update:native_conversation_purges:reschedule_pending:4715a7a275cd1be7": 1,
     "main:update:native_conversation_purges:reschedule_pending:d54be8aa468218f3": 1,
-    "main:update:native_conversation_purges:hold_claim_pg:eda6287c56d8b378": 1,
     "main:update:native_conversation_purges:hold_claim_sqlite:eda6287c56d8b378": 1
   },
   "components/store/src/store/p10_management/grants.rs": {

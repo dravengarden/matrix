@@ -39,7 +39,7 @@ impl SqliteStorage {
 }
 
 impl SqliteStorage {
-    /// See `PostgresStorage::clear_conversation_inner`.
+    /// Clear the session and its projections in the same transaction.
     pub(in crate::store) async fn clear_conversation_inner(
         &self,
         store: &crate::store::Store,

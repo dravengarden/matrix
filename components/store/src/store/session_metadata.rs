@@ -7,99 +7,6 @@ pub(super) fn session_owner_fk(owner: Option<&str>) -> Option<&str> {
     owner.filter(|id| *id != "local")
 }
 
-impl SessionRow {
-    pub(super) fn into_meta(
-        self,
-        account_id: crate::provider_account::ProviderAccountId,
-        last_usage: Option<crate::agent_model::SessionUsage>,
-    ) -> SessionMeta {
-        let provider_behavior = decode_provider_behavior(self.provider_behavior, &self.id);
-        SessionMeta {
-            active_agent_no: u32::try_from(self.active_agent_no).unwrap_or(1),
-            agent_count: u32::try_from(self.agent_count).unwrap_or(1).max(1),
-            continued_from: None,
-            handoff_resumed: false,
-            forked_from: None,
-            parent_session_id: None,
-            sidebar_parent_id: None,
-            trashed_with: None,
-            trash_kept: false,
-            parent_relation: None,
-            delegation_task_id: None,
-            startup_failed: false,
-            history_unavailable: None,
-            sidebar_detached: false,
-            trigger: None,
-            id: self.id,
-            created_at_ms: Some(self.created_at_ms),
-            provider: self.provider,
-            provider_version: self.provider_version,
-            provider_generation_digest: self.provider_generation_digest,
-            provider_auth_generation: self
-                .provider_auth_generation
-                .and_then(|value| u64::try_from(value).ok()),
-            provider_account_id: account_id,
-            provider_behavior,
-            machine_id: self.machine_id,
-            workspace_id: self.workspace_id,
-            workspace_name: self.workspace_name,
-            workspace_source_path: self.workspace_source_path,
-            execution_binding: self
-                .execution_binding
-                .map(crate::execution_environment::ExecutionBinding::from_record),
-            cwd: self.cwd,
-            title: self.title,
-            status: status_from_str(&self.status),
-            origin: origin_from_str(&self.origin),
-            agent_session_id: self.agent_session_id,
-            // Restored from the durable baseline — a system session stays
-            // view-only across a daemon restart.
-            system: self.system,
-            subagent_parent_id: None,
-            subagent_policy: None,
-            swarm_id: None,
-            swarm_coordinator_id: None,
-            swarm_member_id: None,
-            swarm_member_name: None,
-            swarm_policy: None,
-            workflow_id: None,
-            workflow_parent_id: None,
-            workflow_agent_id: None,
-            workflow_agent_policy: None,
-            // Transient — the manual pause is in-memory only (not persisted), so a
-            // restored session always comes back un-paused.
-            paused: false,
-            closing: false,
-            // The last usage the agent reported survives a Controller restart:
-            // a dormant session has no worker to re-report it, so the composer
-            // keeps the recorded reading until a live worker reports again.
-            context_used: last_usage.as_ref().map_or(0, |usage| usage.used),
-            context_size: last_usage.as_ref().map_or(0, |usage| usage.size),
-            usage: last_usage,
-            awaiting: None,
-            attention: crate::model::SessionAttention::default(),
-            background_tasks: 0,
-            passive_background_tasks: 0,
-            worker_pinned: false,
-            supports_current_turn: false,
-            btw: None,
-            wrap_up_steering: false,
-            recoverable_live_worker: false,
-            provider_update: None,
-            provider_update_available: None,
-            resource_wait: None,
-            resource_wait_kind: None,
-            resource_wait_action: None,
-            prompts_held_mark: None,
-            // Derived from restored drafts in `session_list`, not stored here.
-            next_schedule_ms: None,
-            owner_user_id: self.owner_user_id,
-            owner_username: self.owner_username,
-            trashed_at_ms: self.trashed_at_ms,
-        }
-    }
-}
-
 /// The behavior in this text. One that is no JSON becomes a value that is no
 /// behavior either.
 pub fn stored_behavior(text: &[u8]) -> serde_json::Value {
@@ -135,9 +42,7 @@ impl Store {
     /// Returns an error outside SQLite or if the query fails. Return raw bytes
     /// so a single invalid document cannot abort decoding the other rows.
     pub async fn committed_reviews(&self) -> Result<Vec<(String, Option<String>, Vec<u8>)>> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            anyhow::bail!("edge review reader requires SQLite");
-        };
+        let db = self.sqlite();
         Ok(sql::query_as(
             "SELECT id, COALESCE(owner_user_id, CASE WHEN required_policy_schema=1
              THEN 'local' END), CAST(mobile_review_state AS BLOB) FROM sessions WHERE deleted_at_ms IS NULL",
@@ -164,9 +69,9 @@ impl Store {
                      UNION SELECT parent_session_id FROM session_lineage_edges \
                      UNION SELECT source_session_id FROM archived_lineage_segments \
                      UNION SELECT session_id FROM session_experiment_assignments";
-        let mut ids: Vec<String> = match &self.backend {
-            StorageBackend::Postgres(db) => sql::query_scalar(query).fetch_all(&db.pool).await?,
-            StorageBackend::Sqlite(db) => sql::query_scalar(query).fetch_all(&db.pool).await?,
+        let mut ids: Vec<String> = {
+            let db = self.sqlite();
+            sql::query_scalar(query).fetch_all(&db.pool).await?
         };
         ids.extend(self.eval_ledger_session_ids().await?);
         ids.extend(self.moved_child_sessions().await?);
@@ -192,13 +97,10 @@ impl Store {
 
     #[cfg(any(test, feature = "test-support"))]
     pub async fn execute_sql_for_test(&self, sql: &str) -> Result<()> {
-        match &self.backend {
-            StorageBackend::Postgres(backend) => {
-                sql::query(sql).execute(&backend.pool).await?;
-            }
-            StorageBackend::Sqlite(backend) => {
-                sql::query(sql).execute(&backend.pool).await?;
-            }
+        {
+            let backend = self.sqlite();
+
+            sql::query(sql).execute(&backend.pool).await?;
         }
         Ok(())
     }
@@ -212,17 +114,12 @@ impl Store {
         usage: Option<&crate::agent_model::SessionUsage>,
     ) -> Result<()> {
         let value = usage.map(serde_json::to_value).transpose()?;
-        match &self.backend {
-            StorageBackend::Postgres(backend) => {
-                backend
-                    .update_session_usage(session_id, value.as_ref())
-                    .await
-            }
-            StorageBackend::Sqlite(backend) => {
-                backend
-                    .update_session_usage(session_id, value.as_ref())
-                    .await
-            }
+        {
+            let backend = self.sqlite();
+
+            backend
+                .update_session_usage(session_id, value.as_ref())
+                .await
         }
     }
 }
@@ -276,15 +173,12 @@ impl Store {
     ) -> Result<()> {
         let fence = checked_fence(Some((fence_key, fence)))?;
         let fence = fence.as_ref().map(|(key, value)| (*key, value));
-        match &self.backend {
-            StorageBackend::Postgres(backend) => backend
+        {
+            let backend = self.sqlite();
+            backend
                 .clear_conversation_inner(self, session_id, None, fence, &[])
                 .await
-                .map(|_| ()),
-            StorageBackend::Sqlite(backend) => backend
-                .clear_conversation_inner(self, session_id, None, fence, &[])
-                .await
-                .map(|_| ()),
+                .map(|_| ())
         }
     }
 
@@ -311,17 +205,12 @@ impl Store {
             .chain(&cleared_worker)
             .map(|(key, value)| (*key, value))
             .collect();
-        let merged = match &self.backend {
-            StorageBackend::Postgres(backend) => {
-                backend
-                    .clear_conversation_inner(self, session_id, Some(calls_before_ms), fence, &also)
-                    .await?
-            }
-            StorageBackend::Sqlite(backend) => {
-                backend
-                    .clear_conversation_inner(self, session_id, Some(calls_before_ms), fence, &also)
-                    .await?
-            }
+        let merged = {
+            let backend = self.sqlite();
+
+            backend
+                .clear_conversation_inner(self, session_id, Some(calls_before_ms), fence, &also)
+                .await?
         };
         // A cleared session no longer shows what it was forked from. The store
         // queue must not wait for the ledger here.
@@ -337,136 +226,6 @@ impl Store {
             store.release_fork_rows(Some(&fork)).await;
         });
         Ok(merged)
-    }
-}
-
-impl PostgresStorage {
-    /// `transcript`: delete it, archiving Calls created before this time.
-    /// `also`: further settings written in the same transaction. An error
-    /// from COMMIT is marked [`CommitUnconfirmed`].
-    async fn clear_conversation_inner(
-        &self,
-        store: &crate::store::Store,
-        session_id: &str,
-        transcript: Option<i64>,
-        fence: Option<ClearFence<'_>>,
-        also: &[ClearFence<'_>],
-    ) -> Result<Option<serde_json::Value>> {
-        let now_ms = chrono::Utc::now().timestamp_millis();
-        let (mut tx, prepared) = Box::pin(crate::store::eval_sources::pre_delete::begin_clear_pg(
-            store,
-            &self.pool,
-            session_id,
-            transcript.is_some(),
-        ))
-        .await?;
-        let merged = if let Some((key, proposed)) = fence {
-            // Serialize native-root reads with advance and projection writers;
-            // use the same session-first lock as lineage and widget writers.
-            sql::query("SELECT id FROM sessions WHERE id=$1 FOR UPDATE")
-                .bind(session_id)
-                .fetch_optional(&mut *tx)
-                .await?;
-            Some(
-                crate::store::session_agents::merge_clear_fence_pg(
-                    &mut tx,
-                    session_id,
-                    key,
-                    proposed,
-                    transcript.is_some(),
-                )
-                .await?,
-            )
-        } else {
-            None
-        };
-        let fence = fence
-            .zip(merged.as_ref())
-            .map(|((key, _), value)| (key, value));
-        crate::store::native_conversation_purges::writers::enqueue_released_on_clear_pg(
-            &mut tx,
-            session_id,
-            transcript.is_some(),
-            fence.is_some(),
-            prepared.children(),
-            now_ms,
-        )
-        .await?;
-        if let Some(calls_before_ms) = transcript {
-            session_lineage::seal_lineage_on_clear_pg(&mut tx, session_id).await?;
-            turn_cache_facts::project_missing_for_session_pg(&mut tx, session_id).await?;
-            sql::query("DELETE FROM events WHERE session_id = $1")
-                .bind(session_id)
-                .execute(&mut *tx)
-                .await
-                .with_context(|| format!("DELETE events for {session_id}"))?;
-            session_widgets::clear_transcript_projections_pg(&mut tx, session_id).await?;
-            // Archive old Calls while keeping unconfirmed opted-in notices visible.
-            managed_calls::clear_calls_on_transcript_clear_pg(&mut tx, session_id, calls_before_ms)
-                .await?;
-            background_commands::clear_on_transcript_clear_pg(&mut tx, session_id, now_ms).await?;
-            subagents::clear_on_transcript_clear_pg(&mut tx, session_id, now_ms).await?;
-            workflows::clear_on_transcript_clear_pg(&mut tx, session_id, now_ms).await?;
-        }
-        for (key, value) in fence.into_iter().chain(also.iter().copied()) {
-            sql::query(
-                "INSERT INTO settings(key, value, updated_at) VALUES ($1, $2, now()) \
-                 ON CONFLICT (key) DO UPDATE SET value = $2, updated_at = now()",
-            )
-            .bind(key)
-            .bind(value)
-            .execute(&mut *tx)
-            .await
-            .with_context(|| format!("UPSERT Hub setting {key}"))?;
-        }
-        if fence.is_some() {
-            sql::query(
-                "UPDATE sessions SET agent_session_id = NULL, updated_at = now() WHERE id = $1",
-            )
-            .bind(session_id)
-            .execute(&mut *tx)
-            .await
-            .with_context(|| format!("UPDATE session agent_session_id {session_id}"))?;
-            crate::store::session_agents::mirror_pg(&mut tx, session_id).await?;
-        }
-        sql::commit(tx).await.context(CommitUnconfirmed)?;
-        Ok(merged)
-    }
-
-    pub async fn update_session_usage(
-        &self,
-        session_id: &str,
-        usage: Option<&serde_json::Value>,
-    ) -> Result<()> {
-        let mut usage = usage.cloned();
-        if let Some(value) = usage.as_mut() {
-            strip_nul(value);
-        }
-        sql::query("UPDATE sessions SET last_usage = $1 WHERE id = $2")
-            .bind(usage)
-            .bind(session_id)
-            .execute(&self.pool)
-            .await
-            .with_context(|| format!("UPDATE session last_usage {session_id}"))?;
-        Ok(())
-    }
-
-    /// Persist the latest agent-advertised config options. This is a display
-    /// snapshot, not the source of the user's selected values.
-    pub async fn update_config_options(
-        &self,
-        session_id: &str,
-        options: &serde_json::Value,
-    ) -> Result<()> {
-        let mut options = options.clone();
-        strip_nul(&mut options);
-        sql::query("UPDATE sessions SET config_options = $1, updated_at = now() WHERE id = $2")
-            .bind(options)
-            .bind(session_id)
-            .execute(&self.pool)
-            .await
-            .with_context(|| format!("UPDATE session config_options {session_id}"))?;
-        Ok(())
     }
 }
 
@@ -579,60 +338,11 @@ impl Store {
             return Ok(());
         }
         prepared.sort_by(|a, b| a.session_id.cmp(&b.session_id));
-        match &self.backend {
-            StorageBackend::Postgres(backend) => {
-                backend.apply_session_metadata_batch(&prepared).await
-            }
-            StorageBackend::Sqlite(backend) => {
-                backend.apply_session_metadata_batch(&prepared).await
-            }
-        }
-    }
-}
+        {
+            let backend = self.sqlite();
 
-impl PostgresStorage {
-    pub(super) async fn apply_session_metadata_batch(
-        &self,
-        entries: &[PreparedMetadataEntry],
-    ) -> Result<()> {
-        let now_ms = chrono::Utc::now().timestamp_millis();
-        let mut tx = sql::begin(&self.pool).await?;
-        for entry in entries {
-            let has_status = entry.status.is_some();
-            let status = entry.status.map(status_to_str);
-            let (has_agent, agent) = entry.agent_session_id.as_update();
-            let agent = agent.map(String::as_str);
-            if has_agent {
-                crate::store::native_conversation_purges::writers::track_agent_session_id_change_pg(
-                    &mut tx,
-                    &entry.session_id,
-                    agent,
-                    now_ms,
-                )
-                .await?;
-            }
-            let has_options = entry.config_options.is_some();
-            let options = entry.config_options.as_ref();
-            let (has_usage, usage) = entry.last_usage.as_update();
-            sql::query(
-                "UPDATE sessions                  SET status = CASE WHEN $2 THEN $3 ELSE status END,                      agent_session_id = CASE WHEN $4 THEN $5 ELSE agent_session_id END,                      config_options = CASE WHEN $6 THEN $7 ELSE config_options END,                      last_usage = CASE WHEN $8 THEN $9 ELSE last_usage END,                      updated_at = CASE WHEN ($2 OR $4 OR $6) THEN now() ELSE updated_at END                  WHERE id = $1",
-            )
-            .bind(&entry.session_id)
-            .bind(has_status)
-            .bind(status)
-            .bind(has_agent)
-            .bind(agent)
-            .bind(has_options)
-            .bind(options)
-            .bind(has_usage)
-            .bind(usage)
-            .execute(&mut *tx)
-            .await
-            .with_context(|| format!("UPDATE session metadata batch {}", entry.session_id))?;
-            crate::store::session_agents::mirror_pg(&mut tx, &entry.session_id).await?;
+            backend.apply_session_metadata_batch(&prepared).await
         }
-        sql::commit(tx).await?;
-        Ok(())
     }
 }
 
@@ -853,96 +563,6 @@ fn colocated_creation_finalized(meta: &SessionMeta, row: &CreationIdentityRow) -
         .is_some_and(|stored| {
             stored.pending == pending && stored.workspace.cwd == row.2 && stored.validate().is_ok()
         })
-}
-
-impl PostgresStorage {
-    pub(super) async fn get_setting(&self, key: &str) -> Result<Option<serde_json::Value>> {
-        if !crate::model::settings_keys::is_persisted_setting_key(key) {
-            return Ok(None);
-        }
-        sql::query_scalar("SELECT value FROM settings WHERE key = $1")
-            .bind(key)
-            .fetch_optional(&self.pool)
-            .await
-            .with_context(|| format!("SELECT Hub setting {key}"))
-    }
-
-    pub(super) async fn insert_session_idempotent(&self, m: &SessionMeta) -> Result<()> {
-        let _ = self
-            .insert_session_idempotent_with_enrollment(m, None)
-            .await?;
-        Ok(())
-    }
-
-    pub(super) async fn insert_session_idempotent_with_enrollment(
-        &self,
-        m: &SessionMeta,
-        enrollment: Option<&crate::store::experiments::SessionEnrollmentInput>,
-    ) -> Result<Vec<crate::store::experiments::SessionExperimentAssignmentRecord>> {
-        let mut tx = sql::begin(&self.pool).await?;
-        let result = sql::query(
-            "INSERT INTO sessions(id, provider, provider_version, provider_generation_digest, \
-             provider_auth_generation, provider_behavior, machine_id, workspace_id, workspace_name, \
-             workspace_source_path, cwd, title, origin, status, next_seq, system, owner_user_id, execution_binding, provider_account_id, created_at,required_policy_schema) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 0, $15, $16, $17, $18, COALESCE(to_timestamp($19::bigint::double precision / 1000), now()),(SELECT required_policy_schema FROM session_policy_intents WHERE session_id=$1)) \
-             ON CONFLICT (id) DO NOTHING",
-        )
-        .bind(&m.id)
-        .bind(&m.provider)
-        .bind(&m.provider_version)
-        .bind(&m.provider_generation_digest)
-        .bind(m.provider_auth_generation.and_then(|value| i64::try_from(value).ok()))
-        .bind(
-            m.provider_behavior
-                .as_ref()
-                .map(serde_json::to_value)
-                .transpose()?,
-        )
-        .bind(&m.machine_id)
-        .bind(m.workspace_id.as_deref())
-        .bind(m.workspace_name.as_deref())
-        .bind(m.workspace_source_path.as_deref())
-        .bind(&m.cwd)
-        .bind(strip_nul_str(&m.title))
-        .bind(origin_to_str(m.origin))
-        .bind(status_to_str(m.status))
-        .bind(m.system)
-        // The synthetic local principal has no users row. Its identity is
-        // recorded by the policy intent and verified snapshot instead.
-        .bind(crate::store::session_metadata::session_owner_fk(m.owner_user_id.as_deref()))
-        .bind(m.execution_binding.as_ref().map(crate::execution_environment::ExecutionBinding::record))
-        .bind(m.provider_account_id.as_str())
-        .bind(m.created_at_ms)
-        .execute(&mut *tx)
-        .await
-        .with_context(|| format!("INSERT session {}", m.id))?;
-        if result.rows_affected() == 1 {
-            crate::store::session_agents::mirror_pg(&mut tx, &m.id).await?;
-            let assignments =
-                crate::store::experiments::enroll_session_in_tx_pg(&mut tx, m, enrollment).await?;
-            sql::commit(tx).await?;
-            return Ok(assignments);
-        }
-        let existing: Option<CreationIdentityRow> = sql::query_as(
-            "SELECT provider, machine_id, cwd, origin, system, COALESCE(owner_user_id,CASE WHEN required_policy_schema=1 THEN 'local' END), \
-             execution_binding, provider_account_id FROM sessions WHERE id = $1",
-        )
-        .bind(&m.id)
-        .fetch_optional(&mut *tx)
-        .await
-        .with_context(|| format!("verify existing session {}", m.id))?;
-        if existing
-            .as_ref()
-            .is_some_and(|row| creation_identity_matches(m, row))
-        {
-            sql::commit(tx).await?;
-            return Ok(Vec::new());
-        }
-        Err(anyhow::Error::new(SessionInsertConflictError(format!(
-            "session {} already exists with a different creation identity",
-            m.id
-        ))))
-    }
 }
 
 #[cfg(test)]

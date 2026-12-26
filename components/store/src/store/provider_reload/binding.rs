@@ -7,15 +7,13 @@ use sqlx::{Row as _, types::Json};
 use crate::{
     model::settings_keys as keys,
     session_binding::{Binding, Release},
-    store::{StorageBackend, Store, observed_sql as sql},
+    store::{Store, observed_sql as sql},
 };
 
 impl Store {
     /// `None` if there is no such session.
     pub async fn session_binding(&self, session: &str) -> Result<Option<Binding>> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            bail!("a session's binding is read from SQLite only");
-        };
+        let db = self.sqlite();
         // One view of the row and its settings.
         let mut tx = sql::begin(&db.pool).await?;
         let row = sql::query(

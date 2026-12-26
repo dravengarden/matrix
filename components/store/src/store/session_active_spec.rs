@@ -105,17 +105,13 @@ mod tests {
             Some("chg-ef34gh")
         );
         let query = "SELECT updated_at_ms FROM session_active_spec WHERE session_id = $1";
-        let updated_at_ms: i64 = match store.test_pool() {
-            TestPool::Postgres(pool) => sql::query_scalar(query)
+        let updated_at_ms: i64 = {
+            let TestPool::Sqlite(pool) = store.test_pool();
+            sql::query_scalar(query)
                 .bind("sess-a")
                 .fetch_one(pool)
                 .await
-                .unwrap(),
-            TestPool::Sqlite(pool) => sql::query_scalar(query)
-                .bind("sess-a")
-                .fetch_one(pool)
-                .await
-                .unwrap(),
+                .unwrap()
         };
         assert_eq!(updated_at_ms, now + 1);
         // Clearing a pin is idempotent and never affects another session.

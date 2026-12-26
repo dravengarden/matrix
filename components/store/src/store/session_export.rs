@@ -9,7 +9,7 @@ use serde_json::Value;
 use sqlx::{Column as _, Row as _, SqliteConnection, TypeInfo as _, ValueRef as _};
 
 use super::{
-    SqliteStorage, StorageBackend, Store,
+    SqliteStorage, Store,
     session_work::{MOVED, MovedWork, work_here},
     sql,
 };
@@ -369,9 +369,7 @@ impl StoredSession {
 
 impl Store {
     fn session_source(&self) -> Result<&SqliteStorage> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            bail!("sessions move only out of SQLite");
-        };
+        let db = self.sqlite();
         Ok(db)
     }
 

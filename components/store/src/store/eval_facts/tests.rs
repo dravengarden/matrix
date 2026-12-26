@@ -477,9 +477,7 @@ async fn sqlite_eval_ledger_writes_while_operational_writer_is_held() {
         .unwrap();
     store.migrate().await.unwrap();
     store.set_evals_mode(EvalsMode::Monitor);
-    let TestPool::Sqlite(main) = store.test_pool() else {
-        unreachable!()
-    };
+    let TestPool::Sqlite(main) = store.test_pool();
     let main_write = sql::immediate(main, "held_operational_writer")
         .await
         .unwrap();

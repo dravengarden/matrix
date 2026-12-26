@@ -352,9 +352,7 @@ async fn settling_the_marks_keeps_nobody_from_the_ledger() {
     // first ledger read. Fill every slot now. Even if the last connection
     // returns late, settlement must reuse it instead of opening another.
     let held = leave_one_connection(&old.store).await;
-    let TestPool::Sqlite(main) = old.store.test_pool() else {
-        panic!("needs SQLite");
-    };
+    let TestPool::Sqlite(main) = old.store.test_pool();
     drop(main.acquire().await.unwrap());
     // The main Store takes no write now.
     old.db.execute_batch("BEGIN IMMEDIATE").unwrap();

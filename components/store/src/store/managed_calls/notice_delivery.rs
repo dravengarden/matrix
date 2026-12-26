@@ -31,8 +31,7 @@ mod tables;
 mod told;
 pub use moved::NoticeSteps;
 pub(in crate::store) use projection::{
-    clear_calls_on_transcript_clear_pg, clear_calls_on_transcript_clear_sqlite, project_events_pg,
-    project_events_sqlite,
+    clear_calls_on_transcript_clear_sqlite, project_events_sqlite,
 };
 use tables::{
     SELECT_COLS, build_settle_notice_unknown_sql, notice_key, notice_lookup, notice_select_cols,

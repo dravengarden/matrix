@@ -9,7 +9,7 @@ mod event;
 mod execution;
 pub mod history;
 mod ingest;
-mod postgres;
+
 pub(super) mod sqlite;
 mod totals;
 

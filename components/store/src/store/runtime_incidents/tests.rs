@@ -7,8 +7,7 @@ use crate::{
     actor_ledger::{HomeWriter, Ledger, RecoveryEvidence, Startup},
     ledger_format::INCIDENTS,
     store::{
-        DiagnosticLogFilter, RuntimeIncident, RuntimeIncidentWrite, StorageBackend, Store,
-        observed_sql as sql,
+        DiagnosticLogFilter, RuntimeIncident, RuntimeIncidentWrite, Store, observed_sql as sql,
     },
 };
 
@@ -224,9 +223,7 @@ async fn the_ledger_answers_like_the_main_store() {
 }
 
 async fn main_rows(store: &Store) -> i64 {
-    let StorageBackend::Sqlite(db) = &store.backend else {
-        panic!("not SQLite")
-    };
+    let db = store.sqlite();
     sql::query_scalar("SELECT count(*) FROM runtime_incidents")
         .fetch_one(&db.pool)
         .await

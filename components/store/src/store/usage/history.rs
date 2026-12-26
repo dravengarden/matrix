@@ -27,7 +27,7 @@ impl Store {
         &self,
         after: (&str, &str),
     ) -> Result<Option<(String, String)>> {
-        Ok(read_source!(self, |pool, _postgres| {
+        Ok(read_source!(self, |pool| {
             sql::query_as(
                 "SELECT machine_id, producer_id FROM provider_usage_events
                  WHERE (machine_id, producer_id) > ($1, $2)
@@ -46,8 +46,8 @@ impl Store {
         after_seq: i64,
         limit: i64,
     ) -> Result<Vec<GatewayRequest>> {
-        Ok(read_source!(self, |pool, postgres| {
-            let at = millis("p.occurred_at", postgres);
+        Ok(read_source!(self, |pool| {
+            let at = millis("p.occurred_at");
             let query = format!(
                 "SELECT sequence, {at} AS at_ms, account_fingerprint, provider,
                     COALESCE(NULLIF(resolved_model, ''), model) AS model, reasoning_effort,

@@ -1,8 +1,7 @@
-//! Backend-neutral persistence for Cowboy state.
+//! SQLite persistence for Controller state.
 //!
 //! [`Store`] is the stable storage API consumed by the rest of the controller.
-//! `PostgreSQL` and `SQLite` are private implementations selected from the
-//! connection URL; callers never branch on the database kind.
+//! Only SQLite connection URLs are accepted.
 //!
 //! - load all sessions + their recent event tails on daemon startup;
 //! - append a new session;
@@ -32,25 +31,18 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use base64::Engine as _;
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use sqlx::Row as _;
-use sqlx::postgres::{PgPool, PgPoolOptions};
 
 macro_rules! dispatch_storage {
     ($store:expr, $method:ident($($argument:expr),* $(,)?)) => {
-        match &$store.backend {
-            StorageBackend::Postgres(backend) => backend.$method($($argument),*).await,
-            StorageBackend::Sqlite(backend) => backend.$method($($argument),*).await,
-        }
+        { let backend = &$store.backend; backend.$method($($argument),*).await }
     };
 }
 /// The same for the auth rows, which can be in a file of their own.
 macro_rules! dispatch_auth {
     ($store:expr, $method:ident($($argument:expr),* $(,)?)) => {
-        match $store.auth_rows()? {
-            StorageBackend::Postgres(backend) => backend.$method($($argument),*).await,
-            StorageBackend::Sqlite(backend) => backend.$method($($argument),*).await,
-        }
+        { let backend = $store.auth_rows()?; backend.$method($($argument),*).await }
     };
 }
 mod observed_sql;
@@ -83,7 +75,7 @@ mod by_session;
 mod cardea_operations;
 pub mod child_capacity;
 mod context_start;
-mod copy;
+
 mod core_security;
 pub mod doc_translation_cache;
 pub use doc_translation_cache::{DocTranslationCacheEntry, DocTranslationCacheStats};
@@ -196,7 +188,6 @@ pub mod transcripts;
 pub mod turn_cache_facts;
 pub mod usage;
 
-pub use copy::postgres_to_sqlite;
 use sqlite::SqliteStorage;
 
 use crate::agent_model::{Event, Status};
@@ -483,7 +474,7 @@ pub struct Store {
     portolan: std::sync::Arc<portolan::Barrier>,
     library: std::sync::Arc<library::Place>,
     agent_use: std::sync::Arc<std::sync::OnceLock<agents::AgentUseCheck>>,
-    backend: StorageBackend,
+    backend: SqliteStorage,
     passkey_storage: std::sync::Arc<crate::core_passkeys::PasskeyBinding>,
     observed_storage_metrics: std::sync::Arc<eval_facts::StoreObservation>,
     project_environment_floor: std::sync::Arc<std::sync::OnceLock<std::path::PathBuf>>,
@@ -513,21 +504,6 @@ pub struct PasskeySnapshot {
     pub user: Vec<crate::passkey::UserPasskey>,
     pub admin: Vec<crate::passkey::UserPasskey>,
     pub ceremonies: Vec<crate::passkey::ExternalPasskeyCeremonyRecord>,
-}
-
-#[derive(Clone)]
-enum StorageBackend {
-    Postgres(PostgresStorage),
-    Sqlite(SqliteStorage),
-}
-
-/// Clearing a transcript removes its anchors and records that nothing older
-/// remains to backfill.
-#[derive(Clone)]
-struct PostgresStorage {
-    runtime_policy: automations::RuntimePolicy,
-    pool: PgPool,
-    artifacts: crate::artifacts::ArtifactStore,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1047,10 +1023,8 @@ impl Store {
     /// Returns when the URL scheme is unsupported or the selected database
     /// cannot be opened.
     pub async fn connect(url: &str, artifact_dir: std::path::PathBuf) -> Result<Self> {
-        let backend = if url.starts_with("postgres://") || url.starts_with("postgresql://") {
-            StorageBackend::Postgres(PostgresStorage::connect(url, artifact_dir).await?)
-        } else if url.starts_with("sqlite:") {
-            StorageBackend::Sqlite(SqliteStorage::connect(url, artifact_dir).await?)
+        let backend = if url.starts_with("sqlite:") {
+            SqliteStorage::connect(url, artifact_dir).await?
         } else {
             anyhow::bail!("unsupported database URL scheme")
         };
@@ -1060,10 +1034,7 @@ impl Store {
     /// Stable backend label for health and diagnostics responses.
     #[must_use]
     pub fn backend_name(&self) -> &'static str {
-        match &self.backend {
-            StorageBackend::Postgres(_) => "postgres",
-            StorageBackend::Sqlite(_) => "sqlite",
-        }
+        "sqlite"
     }
 
     pub async fn attach_passkey_storage(
@@ -1077,9 +1048,9 @@ impl Store {
     }
 
     pub fn artifacts(&self) -> crate::artifacts::ArtifactStore {
-        match &self.backend {
-            StorageBackend::Postgres(storage) => storage.artifacts.clone(),
-            StorageBackend::Sqlite(storage) => storage.artifacts.clone(),
+        {
+            let storage = self.sqlite();
+            storage.artifacts.clone()
         }
     }
 
@@ -1094,9 +1065,7 @@ impl Store {
     /// Home; PostgreSQL and a Store in memory stay unobserved.
     pub async fn observe_origin(&self, home: std::path::PathBuf) -> Result<()> {
         self.origins.locate(home);
-        let StorageBackend::Sqlite(storage) = &self.backend else {
-            return Ok(());
-        };
+        let storage = self.sqlite();
         let Some(path) = storage.database_path.clone() else {
             return Ok(());
         };
@@ -1128,35 +1097,17 @@ impl Store {
         &self,
         plugin_dir: crate::plugin_dir::PluginDir,
     ) -> crate::plugin_storage::PluginStorage {
-        match &self.backend {
-            StorageBackend::Postgres(storage) => {
-                crate::plugin_storage::PluginStorage::postgres(storage.pool.clone(), plugin_dir)
-            }
-            StorageBackend::Sqlite(_) => {
-                crate::plugin_storage::PluginStorage::sqlite_files(plugin_dir)
-            }
-        }
-        .with_core_store(self.clone())
+        { crate::plugin_storage::PluginStorage::sqlite_files(plugin_dir) }
+            .with_core_store(self.clone())
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn postgres_pool(&self) -> Option<&PgPool> {
-        match &self.backend {
-            StorageBackend::Postgres(storage) => Some(&storage.pool),
-            StorageBackend::Sqlite(_) => None,
-        }
-    }
-
-    /// Run one statement on either backend (tests that install triggers).
+    /// Run one SQLite statement (tests that install triggers).
     #[cfg(any(test, feature = "test-support"))]
     pub async fn execute_for_test(&self, sql: &str) -> Result<()> {
-        match &self.backend {
-            StorageBackend::Postgres(storage) => {
-                sql::query(sql).execute(&storage.pool).await?;
-            }
-            StorageBackend::Sqlite(storage) => {
-                sql::query(sql).execute(&storage.pool).await?;
-            }
+        {
+            let storage = self.sqlite();
+
+            sql::query(sql).execute(&storage.pool).await?;
         }
         Ok(())
     }
@@ -1354,9 +1305,9 @@ impl Store {
     }
 
     pub fn artifact_path(&self, name: &str) -> Option<std::path::PathBuf> {
-        match &self.backend {
-            StorageBackend::Postgres(backend) => backend.artifact_path(name),
-            StorageBackend::Sqlite(backend) => backend.artifact_path(name),
+        {
+            let backend = self.sqlite();
+            backend.artifact_path(name)
         }
     }
 
@@ -1470,1006 +1421,6 @@ impl Store {
     }
 }
 
-impl PostgresStorage {
-    pub async fn execution_binding_matches(
-        &self,
-        session_id: &str,
-        record: &serde_json::Value,
-    ) -> Result<bool> {
-        Ok(sql::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM sessions WHERE id = $1 AND execution_binding = $2)",
-        )
-        .bind(session_id)
-        .bind(record)
-        .fetch_one(&self.pool)
-        .await?)
-    }
-
-    pub async fn commit_execution_binding(
-        &self,
-        session_id: &str,
-        expected: &serde_json::Value,
-        prepared: &serde_json::Value,
-    ) -> Result<bool> {
-        let mut tx = sql::begin(&self.pool).await?;
-        let result = sql::query("UPDATE sessions SET execution_binding = $3, updated_at = now() WHERE id = $1 AND execution_binding = $2")
-            .bind(session_id).bind(expected).bind(prepared).execute(&mut *tx).await?;
-        if result.rows_affected() == 1 {
-            session_agents::mirror_pg(&mut tx, session_id).await?;
-            sql::commit(tx).await?;
-            return Ok(true);
-        }
-        sql::rollback(tx).await?;
-        self.execution_binding_matches(session_id, prepared).await
-    }
-
-    /// Open a pool against `url`.
-    ///
-    /// # Errors
-    /// If the URL is malformed or the DB is unreachable within the connect
-    /// timeout.
-    pub async fn connect(url: &str, artifact_dir: std::path::PathBuf) -> Result<Self> {
-        let pool = PgPoolOptions::new()
-            .max_connections(8)
-            .acquire_timeout(Duration::from_secs(5))
-            .connect(url)
-            .await
-            .with_context(|| format!("connecting to postgres {url}"))?;
-        Ok(Self {
-            pool,
-            runtime_policy: crate::store::automations::RuntimePolicy::default(),
-            artifacts: crate::artifacts::ArtifactStore::new(artifact_dir)?,
-        })
-    }
-
-    /// Run embedded migrations under `./migrations/`. Idempotent.
-    ///
-    /// # Errors
-    /// If a migration fails to apply.
-    pub async fn migrate(&self) -> Result<()> {
-        let mut migrator = sqlx::migrate!("../../migrations");
-        // Component rollback restores the previous controller binary but does
-        // not roll back PostgreSQL. A predecessor must therefore tolerate an
-        // already-applied additive migration from a failed candidate release.
-        // Known migration checksums are still verified by SQLx.
-        migrator.set_ignore_missing(true);
-        let has_ledger: bool =
-            sql::query_scalar("SELECT to_regclass('public._sqlx_migrations') IS NOT NULL")
-                .fetch_one(&self.pool)
-                .await
-                .context("checking PostgreSQL migration ledger")?;
-        if has_ledger {
-            let applied = sql::query_as::<_, (i64, bool, Vec<u8>)>(
-                "SELECT version, success, checksum FROM _sqlx_migrations ORDER BY version",
-            )
-            .fetch_all(&self.pool)
-            .await
-            .context("reading PostgreSQL migration ledger")?;
-            if crate::migration_compat::needs_baseline_marker(
-                &applied,
-                crate::migration_compat::POSTGRES_BASELINE_VERSION,
-                crate::migration_compat::LEGACY_POSTGRES_MIGRATIONS,
-            )? {
-                let baseline = migrator
-                    .iter()
-                    .find(|migration| {
-                        migration.version == crate::migration_compat::POSTGRES_BASELINE_VERSION
-                    })
-                    .context("embedded PostgreSQL baseline is missing")?;
-                sql::query(
-                    r"INSERT INTO _sqlx_migrations
-                       (version, description, success, checksum, execution_time)
-                       VALUES ($1, $2, TRUE, $3, 0)
-                       ON CONFLICT (version) DO NOTHING",
-                )
-                .bind(baseline.version)
-                .bind(baseline.description.as_ref())
-                .bind(baseline.checksum.as_ref())
-                .execute(&self.pool)
-                .await
-                .context("marking consolidated PostgreSQL baseline")?;
-            }
-        }
-        migrator
-            .run(&self.pool)
-            .await
-            .context("running migrations")?;
-        Ok(())
-    }
-
-    /// Return the first numeric `sess-N` id not yet used by any durable row,
-    /// including soft-deleted rows that [`Self::load_all`] intentionally hides.
-    ///
-    /// Seeding only from live/restored sessions can reuse a tombstoned id after
-    /// restart. The in-memory Hub then clobbers the new session while Postgres
-    /// rejects its INSERT, and later metadata updates corrupt the tombstone.
-    pub async fn next_session_number(&self) -> Result<u64> {
-        let max: Option<i64> = sql::query_scalar(
-            "SELECT max(n) FROM ( \
-               SELECT (substring(id FROM 6))::bigint AS n FROM sessions \
-               WHERE id ~ '^sess-[0-9]+$' \
-               UNION ALL \
-               SELECT (substring(destination_session_id FROM 6))::bigint AS n \
-               FROM session_duplicate_receipts \
-               WHERE destination_session_id ~ '^sess-[0-9]+$' \
-               UNION ALL \
-               SELECT (substring(key FROM 19))::bigint AS n FROM settings \
-               WHERE key ~ '^session_fork:sess-[0-9]+$' \
-               UNION ALL \
-               SELECT (substring(session_id FROM 6))::bigint AS n FROM turn_cache_facts \
-               WHERE session_id ~ '^sess-[0-9]+$' \
-               UNION ALL \
-               SELECT (substring(session_id FROM 6))::bigint AS n FROM session_cache_events \
-               WHERE session_id ~ '^sess-[0-9]+$' \
-             ) AS ids",
-        )
-        .fetch_one(&self.pool)
-        .await
-        .context("SELECT max session id")?;
-        Ok(max
-            .and_then(|value| u64::try_from(value).ok())
-            .map_or(1, |value| value.saturating_add(1)))
-    }
-
-    /// Insert a brand-new session. Caller is expected to set `next_seq = 0`
-    /// (the row default does it too).
-    ///
-    /// # Errors
-    /// If the row already exists or the INSERT fails.
-    pub async fn insert_session(&self, m: &SessionMeta) -> Result<()> {
-        self.insert_session_idempotent(m).await
-    }
-
-    pub async fn insert_session_with_enrollment(
-        &self,
-        m: &SessionMeta,
-        enrollment: Option<&experiments::SessionEnrollmentInput>,
-    ) -> Result<Vec<experiments::SessionExperimentAssignmentRecord>> {
-        self.insert_session_idempotent_with_enrollment(m, enrollment)
-            .await
-    }
-}
-
-impl PostgresStorage {
-    pub async fn load_settings(&self) -> Result<Vec<(String, serde_json::Value)>> {
-        let rows: Vec<(String, serde_json::Value)> =
-            sql::query_as("SELECT key, value FROM settings")
-                .fetch_all(&self.pool)
-                .await
-                .context("SELECT Hub settings")?;
-        Ok(rows
-            .into_iter()
-            .filter(|(key, _)| crate::model::settings_keys::is_persisted_setting_key(key))
-            .collect())
-    }
-
-    pub async fn put_setting(&self, key: &str, value: &serde_json::Value) -> Result<()> {
-        if !crate::model::settings_keys::is_persisted_setting_key(key) {
-            return Err(anyhow::Error::new(UnsupportedSettingKeyError(
-                key.to_owned(),
-            )));
-        }
-        let mut value = value.clone();
-        strip_nul(&mut value);
-        if key.starts_with(crate::model::settings_keys::SESSION_FORK_PREFIX) {
-            return native_conversation_purges::writers::put_fork_setting_pg(
-                &self.pool,
-                key,
-                &value,
-                Utc::now().timestamp_millis(),
-            )
-            .await;
-        }
-        sql::query(
-            "INSERT INTO settings(key, value, updated_at) VALUES ($1, $2, now()) \
-             ON CONFLICT (key) DO UPDATE SET revision = settings.revision + 1, value = $2, updated_at = now()",
-        )
-        .bind(key)
-        .bind(&value)
-        .execute(&self.pool)
-        .await
-        .with_context(|| format!("UPSERT Hub setting {key}"))?;
-        Ok(())
-    }
-
-    pub async fn compare_and_put_setting(
-        &self,
-        key: &str,
-        expected: Option<&serde_json::Value>,
-        value: &serde_json::Value,
-    ) -> Result<bool> {
-        if !crate::model::settings_keys::is_persisted_setting_key(key) {
-            return Err(anyhow::Error::new(UnsupportedSettingKeyError(
-                key.to_owned(),
-            )));
-        }
-        if key.starts_with(crate::model::settings_keys::SESSION_FORK_PREFIX) {
-            return native_conversation_purges::writers::compare_and_put_fork_setting_pg(
-                &self.pool,
-                key,
-                expected,
-                value,
-                Utc::now().timestamp_millis(),
-            )
-            .await;
-        }
-        let result = sql::query(
-            "INSERT INTO settings(key, value, updated_at) \
-             SELECT $1, $2, now() WHERE $3::jsonb IS NULL OR EXISTS (SELECT 1 FROM settings WHERE key = $1) \
-             ON CONFLICT (key) DO UPDATE SET revision = settings.revision + 1, value = excluded.value, updated_at = excluded.updated_at \
-             WHERE settings.value = $3",
-        )
-        .bind(key)
-        .bind(value)
-        .bind(expected)
-        .execute(&self.pool)
-        .await?;
-        Ok(result.rows_affected() == 1)
-    }
-
-    /// Update only `status` and bump `updated_at`. Used when `Hub::set_status`
-    /// fires; the event itself goes through `append_event` separately.
-    ///
-    /// # Errors
-    /// If the UPDATE fails.
-    pub async fn update_status(&self, session_id: &str, status: Status) -> Result<()> {
-        sql::query("UPDATE sessions SET status = $1, updated_at = now() WHERE id = $2")
-            .bind(status_to_str(status))
-            .bind(session_id)
-            .execute(&self.pool)
-            .await
-            .with_context(|| format!("UPDATE session status {session_id}"))?;
-        Ok(())
-    }
-
-    /// Persist the downstream agent's own session id (the ACP id it returns
-    /// from `session/new`). Stored so a revived agent can resume the prior
-    /// conversation via `session/load` instead of starting blank. Mirrors the
-    /// other `update_*` helpers — only this column and `updated_at` move.
-    ///
-    /// # Errors
-    /// If the UPDATE fails.
-    pub async fn update_agent_session_id(
-        &self,
-        session_id: &str,
-        agent_session_id: Option<&str>,
-    ) -> Result<()> {
-        let now_ms = Utc::now().timestamp_millis();
-        let mut tx = sql::begin(&self.pool).await?;
-        native_conversation_purges::writers::track_agent_session_id_change_pg(
-            &mut tx,
-            session_id,
-            agent_session_id,
-            now_ms,
-        )
-        .await?;
-        sql::query("UPDATE sessions SET agent_session_id = $1, updated_at = now() WHERE id = $2")
-            .bind(agent_session_id)
-            .bind(session_id)
-            .execute(&mut *tx)
-            .await
-            .with_context(|| format!("UPDATE session agent_session_id {session_id}"))?;
-        session_agents::mirror_pg(&mut tx, session_id).await?;
-        sql::commit(tx).await?;
-        Ok(())
-    }
-
-    /// Persist the values selected by the user for this session. Keeping this
-    /// separate from the agent snapshot prevents startup defaults from erasing
-    /// a choice before it can be re-applied.
-    pub async fn update_config_preferences(
-        &self,
-        session_id: &str,
-        preferences: &serde_json::Value,
-    ) -> Result<()> {
-        let mut preferences = preferences.clone();
-        strip_nul(&mut preferences);
-        let mut tx = sql::begin(&self.pool).await?;
-        sql::query("UPDATE sessions SET config_preferences = $1, updated_at = now() WHERE id = $2")
-            .bind(preferences)
-            .bind(session_id)
-            .execute(&mut *tx)
-            .await
-            .with_context(|| format!("UPDATE session config_preferences {session_id}"))?;
-        session_agents::mirror_pg(&mut tx, session_id).await?;
-        sql::commit(tx).await?;
-        Ok(())
-    }
-
-    /// Persist a user-renamed title. Mirrors `update_status` — only the
-    /// title and `updated_at` move; everything else stays.
-    ///
-    /// # Errors
-    /// If the UPDATE fails.
-    pub async fn update_title(&self, session_id: &str, title: &str) -> Result<()> {
-        sql::query("UPDATE sessions SET title = $1, updated_at = now() WHERE id = $2")
-            .bind(strip_nul_str(title))
-            .bind(session_id)
-            .execute(&self.pool)
-            .await
-            .with_context(|| format!("UPDATE session title {session_id}"))?;
-        Ok(())
-    }
-
-    /// Persist a migrated session cwd and, when supplied, its untouched default
-    /// title in one statement so the list cannot observe a half-retargeted row.
-    pub async fn update_cwd(&self, session_id: &str, cwd: &str, title: Option<&str>) -> Result<()> {
-        sql::query(
-            "UPDATE sessions SET cwd = $1, title = COALESCE($2, title), updated_at = now() WHERE id = $3",
-        )
-        .bind(cwd)
-        .bind(title.map(strip_nul_str))
-        .bind(session_id)
-        .execute(&self.pool)
-        .await
-        .with_context(|| format!("UPDATE session cwd {session_id}"))?;
-        Ok(())
-    }
-
-    /// Persist the Mobile-only code-review workspace state for one session.
-    ///
-    /// # Errors
-    /// If the UPDATE fails.
-    pub async fn update_mobile_review_state(
-        &self,
-        session_id: &str,
-        value: &serde_json::Value,
-    ) -> Result<()> {
-        let mut value = value.clone();
-        strip_nul(&mut value);
-        sql::query(
-            "UPDATE sessions SET mobile_review_state = $1, updated_at = now() WHERE id = $2",
-        )
-        .bind(&value)
-        .bind(session_id)
-        .execute(&self.pool)
-        .await
-        .with_context(|| format!("UPDATE mobile review state {session_id}"))?;
-        Ok(())
-    }
-
-    /// Insert or replace a reduced batch of canonical events and advance every
-    /// touched session's sequence watermark in one transaction. Replacing an
-    /// existing `(session_id, seq)` is how the writer coalesces streaming text
-    /// and tool updates without changing their stable timeline position.
-    pub async fn upsert_event_batch(
-        &self,
-        events: &[Envelope],
-        highwaters: &HashMap<String, u64>,
-        anchors: &[crate::transcript_anchors::AnchorWrite],
-        occurrences: &[crate::task_notifications::Occurrence],
-    ) -> Result<()> {
-        let mut prepared = Vec::with_capacity(events.len());
-        for env in events {
-            let mut payload =
-                crate::persistence::persisted_event_payload(env).context("serialize event")?;
-            strip_nul(&mut payload);
-            let seq = i64::try_from(env.seq).context("seq i64 overflow")?;
-            prepared.push((env, seq, payload));
-        }
-        let batch_children =
-            native_conversation_purges::writers::extract_persisted_batch_child_uuids(
-                &prepared, anchors,
-            );
-        let mut tx = sql::begin(&self.pool).await.context("begin event batch")?;
-        native_conversation_purges::writers::guard_session_child_uuids_pg(&mut tx, &batch_children)
-            .await?;
-        let mut newly_inserted_turn_ends = std::collections::HashSet::new();
-        for (env, seq, mut payload) in prepared {
-            self.artifacts.externalize_images(&mut payload)?;
-            if turn_cache_facts::upsert_event_row_pg(&mut tx, env, seq, &payload).await? {
-                newly_inserted_turn_ends.insert((env.session_id.clone(), env.seq));
-            }
-        }
-        let mut sorted_highwaters: Vec<(&str, u64)> = highwaters
-            .iter()
-            .map(|(session_id, next_seq)| (session_id.as_str(), *next_seq))
-            .collect();
-        sorted_highwaters.sort_unstable_by_key(|(session_id, _)| *session_id);
-        for (session_id, next_seq) in sorted_highwaters {
-            let next_seq = i64::try_from(next_seq).context("next_seq i64 overflow")?;
-            sql::query(
-                "UPDATE sessions SET next_seq = GREATEST(next_seq, $1), updated_at = now() \
-                 WHERE id = $2",
-            )
-            .bind(next_seq)
-            .bind(session_id)
-            .execute(&mut *tx)
-            .await
-            .with_context(|| format!("UPDATE next_seq for {session_id}"))?;
-        }
-        let created_at_ms = chrono::Utc::now().timestamp_millis();
-        for anchor in anchors {
-            let sql = if anchor.rebase {
-                "INSERT INTO transcript_anchors(session_id, anchor_key, seq, created_at_ms, agent_no) \
-                 VALUES ($1, $2, $3, $4, COALESCE((SELECT agent_no FROM session_agents WHERE session_id=$1 AND state='active'),1)) ON CONFLICT(session_id, anchor_key) DO UPDATE SET \
-                 seq = GREATEST(transcript_anchors.seq, EXCLUDED.seq), created_at_ms = EXCLUDED.created_at_ms"
-            } else {
-                "INSERT INTO transcript_anchors(session_id, anchor_key, seq, created_at_ms, agent_no) \
-                 VALUES ($1, $2, $3, $4, COALESCE((SELECT agent_no FROM session_agents WHERE session_id=$1 AND state='active'),1)) ON CONFLICT(session_id, anchor_key) DO NOTHING"
-            };
-            sql::query(sql)
-                .bind(&anchor.session_id)
-                .bind(&anchor.key)
-                .bind(i64::try_from(anchor.seq).context("anchor seq i64 overflow")?)
-                .bind(created_at_ms)
-                .execute(&mut *tx)
-                .await
-                .with_context(|| format!("INSERT anchor {}/{}", anchor.session_id, anchor.key))?;
-        }
-        for occurrence in occurrences {
-            sql::query(task_notifications::INSERT_INTENT)
-                .bind(&occurrence.dedupe_key)
-                .bind(occurrence.category.code())
-                .bind(&occurrence.destination)
-                .bind(&occurrence.marker)
-                .bind(created_at_ms.saturating_add(occurrence.category.delay_ms()))
-                .bind(created_at_ms.saturating_add(occurrence.category.ttl_ms()))
-                .bind(created_at_ms)
-                .bind(&occurrence.session_id)
-                .execute(&mut *tx)
-                .await
-                .context("INSERT notification intent")?;
-        }
-        managed_calls::project_events_pg(&mut tx, events, created_at_ms, None).await?;
-        turn_cache_facts::project_events_pg(&mut tx, events, &newly_inserted_turn_ends).await?;
-        sql::commit(tx).await.context("commit event batch")?;
-        Ok(())
-    }
-
-    pub fn artifact_path(&self, name: &str) -> Option<std::path::PathBuf> {
-        self.artifacts.path(name)
-    }
-
-    /// Drop a session's persisted wakeup (it fired, or was dropped).
-    ///
-    /// # Errors
-    /// If the query fails.
-    pub async fn delete_wakeup(&self, session_id: &str) -> Result<()> {
-        sql::query("DELETE FROM scheduled_wakeups WHERE session_id = $1")
-            .bind(session_id)
-            .execute(&self.pool)
-            .await
-            .with_context(|| format!("DELETE wakeup {session_id}"))?;
-        Ok(())
-    }
-
-    /// Load every persisted pending wakeup as `(session_id, fire_at_ms, prompt)`,
-    /// to re-arm the scheduler on startup. Overdue ones fire immediately (catch-up).
-    ///
-    /// # Errors
-    /// If the query fails.
-    pub async fn load_wakeups(&self) -> Result<Vec<(String, i64, String)>> {
-        let rows: Vec<(String, i64, String)> =
-            sql::query_as("SELECT session_id, fire_at_ms, prompt FROM scheduled_wakeups")
-                .fetch_all(&self.pool)
-                .await
-                .context("SELECT scheduled_wakeups")?;
-        Ok(rows)
-    }
-
-    /// Persist the manual session ordering: write each id's index as its
-    /// `position`. `load_all` then restores the drag-arranged order (NULLS LAST
-    /// + `created_at` keeps any unknown/never-reordered rows sensible). It writes
-    ///   one update per id in a single transaction; the list is short.
-    ///
-    /// # Errors
-    /// If the transaction or an UPDATE fails.
-    pub async fn update_session_order(&self, order: &[String]) -> Result<()> {
-        let mut ordered: Vec<(i64, &str)> = order
-            .iter()
-            .enumerate()
-            .map(|(i, id)| (i64::try_from(i).unwrap_or(i64::MAX), id.as_str()))
-            .collect();
-        ordered.sort_by(|left, right| left.1.cmp(right.1));
-        let mut tx = sql::begin(&self.pool).await.context("begin tx")?;
-        for (pos, id) in ordered {
-            sql::query(
-                "UPDATE sessions SET position = $1, updated_at = now()                  WHERE id = $2 AND position IS DISTINCT FROM $1",
-            )
-            .bind(pos)
-            .bind(id)
-            .execute(&mut *tx)
-            .await
-            .with_context(|| format!("UPDATE position for {id}"))?;
-        }
-        sql::commit(tx)
-            .await
-            .context("commit update_session_order")?;
-        Ok(())
-    }
-
-    /// SOFT-delete a session: mark `deleted_at` so it vanishes from the UI (the
-    /// in-memory Hub already dropped it, and `load_all` skips it) but its rows
-    /// linger for the retention window before [`Self::purge_deleted`] hard-drops
-    /// them (cascade → events). Idempotent; re-deleting keeps the first time.
-    ///
-    /// # Errors
-    /// If the UPDATE fails.
-    pub async fn delete_session(&self, session_id: &str) -> Result<()> {
-        let mut tx = sql::begin(&self.pool).await?;
-        session_lineage::seal_lineage_on_delete_pg(&mut tx, session_id).await?;
-        preferences::session_supervisor::remove_session_opt_in_pg(&mut tx, session_id).await?;
-        // The Hub forgets the session, so a later exit of its worker is not
-        // written any more: the deletion records the end itself.
-        sql::query(
-            "UPDATE sessions SET deleted_at = now(), \
-             status = CASE WHEN status IN ('starting','running','busy') THEN 'exited' ELSE status END \
-             WHERE id = $1 AND deleted_at IS NULL",
-        )
-        .bind(session_id)
-        .execute(&mut *tx)
-        .await
-        .with_context(|| format!("soft-delete session {session_id}"))?;
-        sql::commit(tx).await?;
-        Ok(())
-    }
-
-    /// Hard-delete sessions soft-deleted more than `retention_days` ago (cascade
-    /// → their events). The storage-reclaim half of soft-delete; run on startup
-    /// and periodically. Returns the number of sessions purged.
-    ///
-    /// # Errors
-    /// If the DELETE fails.
-    pub async fn native_login_generation_digests(&self) -> Result<Vec<String>> {
-        sql::query_scalar(
-            "SELECT DISTINCT value::jsonb #>> '{native_completion,profile,generation_digest}' \
-             FROM provider_login_operations \
-             WHERE value::jsonb #>> '{native_completion,profile,generation_digest}' IS NOT NULL",
-        )
-        .fetch_all(&self.pool)
-        .await
-        .context("list PostgreSQL native login generations")
-    }
-
-    pub async fn deleted_session_generations(&self) -> Result<Vec<(String, String, String)>> {
-        sql::query_as(
-            "SELECT DISTINCT machine_id, provider, provider_generation_digest FROM sessions \
-             WHERE provider_generation_digest <> '' \
-             UNION SELECT s.machine_id, a.provider, a.provider_generation_digest \
-             FROM session_agents a JOIN sessions s ON s.id=a.session_id \
-             WHERE a.provider_generation_digest <> ''",
-        )
-        .fetch_all(&self.pool)
-        .await
-        .context("list unpurged session agent generations")
-    }
-
-    // PostgreSQL reclaims through its own autovacuum; this backend owns no file.
-    #[allow(clippy::unused_self)]
-    pub fn reclaim_free_pages(&self) -> impl std::future::Future<Output = Result<u64>> {
-        std::future::ready(Ok(0))
-    }
-
-    /// Load one diagnostic event after the user expands it. List requests never
-    /// pay for incident JSON or provider lineage evidence.
-    #[allow(clippy::too_many_lines)] // type-specific lazy detail stays at this storage boundary
-    pub async fn diagnostic_log_detail(&self, id: &str) -> Result<Option<DiagnosticLogDetail>> {
-        if let Some(incident_id) = id.strip_prefix("runtime:") {
-            let incident = self.runtime_incident(incident_id).await?;
-            let Some(incident) = incident else {
-                return Ok(None);
-            };
-            let mut identity = vec![diagnostic_field("Log ID", id, true)];
-            optional_diagnostic_field(
-                &mut identity,
-                "Session ID",
-                incident.session_id.clone(),
-                true,
-            );
-            optional_diagnostic_field(
-                &mut identity,
-                "Machine ID",
-                incident.machine_id.clone(),
-                true,
-            );
-            optional_diagnostic_field(&mut identity, "Client ID", incident.client_id.clone(), true);
-            optional_diagnostic_field(&mut identity, "Trace ID", incident.trace_id.clone(), true);
-            let mut lifecycle = vec![
-                diagnostic_field("Source", incident.source.clone(), false),
-                diagnostic_field("Classification", incident.classification.clone(), false),
-                diagnostic_field("Severity", incident.severity.clone(), false),
-                diagnostic_field("State", incident.state.clone(), false),
-                diagnostic_field("Fingerprint", incident.fingerprint.clone(), true),
-                diagnostic_field(
-                    "Evidence start",
-                    incident.evidence_start_ms.to_string(),
-                    false,
-                ),
-                diagnostic_field("Evidence end", incident.evidence_end_ms.to_string(), false),
-            ];
-            optional_diagnostic_field(&mut lifecycle, "Build", incident.build.clone(), true);
-            optional_diagnostic_field(
-                &mut lifecycle,
-                "Recovered at",
-                incident.recovered_at_ms.map(|value| value.to_string()),
-                false,
-            );
-            optional_diagnostic_field(
-                &mut lifecycle,
-                "Recovery outcome",
-                incident.recovery_outcome.clone(),
-                false,
-            );
-            return Ok(Some(DiagnosticLogDetail {
-                id: id.to_owned(),
-                kind: "session_error".to_owned(),
-                occurred_at_ms: incident.occurred_at_ms,
-                title: diagnostic_title(&incident.classification),
-                summary: incident.summary,
-                sections: vec![
-                    DiagnosticLogSection {
-                        title: "Identity".to_owned(),
-                        fields: identity,
-                    },
-                    DiagnosticLogSection {
-                        title: "Lifecycle".to_owned(),
-                        fields: lifecycle,
-                    },
-                ],
-                evidence: (!incident
-                    .detail
-                    .as_object()
-                    .is_some_and(serde_json::Map::is_empty))
-                .then_some(incident.detail),
-            }));
-        }
-
-        if let Some(action_id) = id.strip_prefix("automation:") {
-            let Ok(action_id) = action_id.parse::<i64>() else {
-                return Ok(None);
-            };
-            let log = self.service_action_log(action_id).await?;
-            return Ok(log.map(|log| log.into_diagnostic(id)));
-        }
-
-        let (kind, prefix) = if id.starts_with("provider:") {
-            ("provider_error", "provider:")
-        } else if id.starts_with("cache:") {
-            ("cache_anomaly", "cache:")
-        } else if id.starts_with("keepalive:") {
-            ("cache_keepalive", "keepalive:")
-        } else {
-            return Ok(None);
-        };
-        let Some((machine_id, producer_id, sequence)) = parse_provider_diagnostic_id(id, prefix)
-        else {
-            return Ok(None);
-        };
-        let row = sql::query_as::<_, (i64, serde_json::Value)>(
-            r"
-                WITH target AS (
-                  SELECT * FROM provider_usage_events
-                  WHERE machine_id = $1 AND producer_id = $2 AND sequence = $3
-                ), previous AS (
-                  SELECT candidate.* FROM provider_usage_events candidate, target
-                  WHERE candidate.machine_id = target.machine_id
-                    AND candidate.producer_id = target.producer_id
-                    AND candidate.account_fingerprint = target.account_fingerprint
-                    AND candidate.agent = target.agent
-                    AND candidate.session_fingerprint IS NOT DISTINCT FROM target.session_fingerprint
-                    AND candidate.schema_version >= 3
-                    AND candidate.request_purpose = 'interactive'
-                    AND candidate.session_attribution <> 'prefix_root'
-                    AND candidate.status < 400
-                    AND candidate.cache_observation IN ('explicit', 'derived')
-                    AND coalesce(candidate.input_tokens, 0) >= 8000
-                    AND candidate.cache_hit_tokens + candidate.cache_miss_tokens > 0
-                    AND candidate.static_prefix_fingerprint IS NOT NULL
-                    AND (candidate.occurred_at, candidate.sequence) <
-                      (target.occurred_at, target.sequence)
-                  ORDER BY candidate.occurred_at DESC, candidate.sequence DESC
-                  LIMIT 1
-                )
-                SELECT (extract(epoch FROM target.occurred_at) * 1000)::bigint,
-                  jsonb_build_object(
-                    'current', to_jsonb(target),
-                    'previous', CASE WHEN previous.sequence IS NULL THEN '{}'::jsonb
-                      ELSE to_jsonb(previous) END,
-                    'gap_ms', CASE WHEN previous.sequence IS NULL THEN NULL
-                      ELSE (extract(epoch FROM target.occurred_at - previous.occurred_at) * 1000)::bigint END,
-                    'intervening_provider_errors', CASE WHEN previous.sequence IS NULL THEN 0
-                      ELSE (SELECT count(*) FROM provider_usage_events failed
-                        WHERE failed.machine_id = target.machine_id
-                          AND failed.producer_id = target.producer_id
-                          AND failed.account_fingerprint = target.account_fingerprint
-                          AND failed.agent = target.agent
-                          AND failed.session_fingerprint IS NOT DISTINCT FROM target.session_fingerprint
-                          AND failed.request_purpose = 'interactive'
-                          AND (failed.occurred_at, failed.sequence) >
-                            (previous.occurred_at, previous.sequence)
-                          AND (failed.occurred_at, failed.sequence) <
-                            (target.occurred_at, target.sequence)
-                          AND failed.status >= 400) END
-                  )
-                FROM target LEFT JOIN previous ON true
-            ",
-        )
-        .bind(machine_id)
-        .bind(producer_id)
-        .bind(sequence)
-        .fetch_optional(&self.pool)
-        .await
-        .context("load provider diagnostic detail")?;
-        let Some((occurred_at_ms, evidence)) = row else {
-            return Ok(None);
-        };
-        let current = evidence.get("current").cloned().unwrap_or_default();
-        let previous = evidence.get("previous").cloned().unwrap_or_default();
-        let gap_ms = json_i64(&evidence, "gap_ms");
-        if kind == "cache_keepalive" {
-            if json_scalar(&current, "request_purpose").as_deref() != Some("cache_keepalive") {
-                return Ok(None);
-            }
-            let outcome = json_scalar(&current, "cache_keepalive_outcome")
-                .unwrap_or_else(|| "unknown".to_owned());
-            let status = json_scalar(&current, "status").unwrap_or_else(|| "unknown".to_owned());
-            let title = diagnostic_keepalive_title(&outcome).to_owned();
-            let summary = match outcome.as_str() {
-                "hit" => format!(
-                    "Protected {} cached tokens",
-                    json_scalar(&current, "cache_hit_tokens")
-                        .unwrap_or_else(|| "0".to_owned())
-                ),
-                "miss" => "The cached prefix expired; automatic protection stopped".to_owned(),
-                "partial" => {
-                    "The cached prefix fell below the 90% hit threshold; automatic protection stopped"
-                        .to_owned()
-                }
-                "retryable_error" => {
-                    format!("Retryable HTTP {status}; one bounded retry is allowed")
-                }
-                "terminal_error" => {
-                    format!("HTTP {status} made this snapshot ineligible for further keepalives")
-                }
-                "preempted" => {
-                    "A real agent request preempted the background keepalive".to_owned()
-                }
-                _ => "Unknown cache-protection outcome".to_owned(),
-            };
-            let mut identity = vec![
-                diagnostic_field("Log ID", id, true),
-                diagnostic_field("Machine ID", machine_id, true),
-                diagnostic_field("Producer ID", producer_id, true),
-                diagnostic_field("Sequence", sequence.to_string(), true),
-            ];
-            for (label, key, copyable) in [
-                ("Provider", "provider", false),
-                ("Agent", "agent", false),
-                ("Model", "model", false),
-                ("Resolved model", "resolved_model", false),
-                ("Session fingerprint", "session_fingerprint", true),
-                ("Account fingerprint", "account_fingerprint", true),
-            ] {
-                optional_diagnostic_field(
-                    &mut identity,
-                    label,
-                    json_scalar(&current, key),
-                    copyable,
-                );
-            }
-            let mut protection = Vec::new();
-            for (label, key, copyable) in [
-                ("Outcome", "cache_keepalive_outcome", false),
-                ("Algorithm", "cache_keepalive_algorithm", false),
-                ("Attempt", "cache_keepalive_attempt", false),
-                (
-                    "Scheduled interval ms",
-                    "cache_keepalive_interval_ms",
-                    false,
-                ),
-                ("Source age ms", "cache_keepalive_source_age_ms", false),
-                ("HTTP status", "status", false),
-                ("Duration ms", "duration_ms", false),
-                ("Input tokens", "input_tokens", false),
-                ("Output tokens", "output_tokens", false),
-                ("Cache hit tokens", "cache_hit_tokens", false),
-                ("Cache miss tokens", "cache_miss_tokens", false),
-                (
-                    "Source request prefix",
-                    "source_request_prefix_fingerprint",
-                    true,
-                ),
-                ("Replay request prefix", "request_prefix_fingerprint", true),
-                ("Static prefix", "static_prefix_fingerprint", true),
-                ("Gateway build", "gateway_build", true),
-                ("Gateway boot", "gateway_boot_id", true),
-            ] {
-                optional_diagnostic_field(
-                    &mut protection,
-                    label,
-                    json_scalar(&current, key),
-                    copyable,
-                );
-            }
-            return Ok(Some(DiagnosticLogDetail {
-                id: id.to_owned(),
-                kind: "cache_anomaly".to_owned(),
-                occurred_at_ms,
-                title,
-                summary,
-                sections: vec![
-                    DiagnosticLogSection {
-                        title: "Identity".to_owned(),
-                        fields: identity,
-                    },
-                    DiagnosticLogSection {
-                        title: "Cache protection".to_owned(),
-                        fields: protection,
-                    },
-                ],
-                evidence: Some(evidence),
-            }));
-        }
-        if !provider_detail_matches_kind(kind, &current, &previous, gap_ms) {
-            return Ok(None);
-        }
-        let status_code = json_i64(&current, "status");
-        let status = json_scalar(&current, "status").unwrap_or_else(|| "unknown".to_owned());
-        let agent = json_scalar(&current, "agent").unwrap_or_else(|| "unknown".to_owned());
-        let intervening_provider_errors =
-            json_i64(&evidence, "intervening_provider_errors").unwrap_or_default();
-        let cause = (kind == "cache_anomaly")
-            .then(|| cache_transition_cause(&current, &previous, intervening_provider_errors > 0));
-        let title = cause.map_or_else(
-            || diagnostic_http_title(&status),
-            |cause| cache_transition_title(cause).to_owned(),
-        );
-        let summary = if kind == "cache_anomaly" {
-            match (cache_rate_label(&previous), cache_rate_label(&current)) {
-                (Some(previous), Some(current)) => {
-                    format!("Cache hit rate fell from {previous}% to {current}% within 30 minutes")
-                }
-                _ => "Active-session cache hit rate fell below 10%".to_owned(),
-            }
-        } else if status_code.is_some_and(|status| provider_status_impact(status).1) {
-            format!(
-                "{} request was blocked with HTTP status {status}",
-                diagnostic_title(&agent)
-            )
-        } else {
-            format!(
-                "{} request attempt received retryable HTTP status {status}",
-                diagnostic_title(&agent)
-            )
-        };
-        let mut identity = vec![
-            diagnostic_field("Log ID", id, true),
-            diagnostic_field("Machine ID", machine_id, true),
-            diagnostic_field("Producer ID", producer_id, true),
-            diagnostic_field("Sequence", sequence.to_string(), true),
-        ];
-        for (label, key, copyable) in [
-            ("Provider", "provider", false),
-            ("Agent", "agent", false),
-            ("Model", "model", false),
-            ("Resolved model", "resolved_model", false),
-            ("Model family", "model_family", false),
-            ("Model revision", "model_revision", true),
-            ("Session fingerprint", "session_fingerprint", true),
-            ("Account fingerprint", "account_fingerprint", true),
-        ] {
-            optional_diagnostic_field(&mut identity, label, json_scalar(&current, key), copyable);
-        }
-        let mut request = Vec::new();
-        if let Some(cause) = cause {
-            request.push(diagnostic_field("Cache classification", cause, false));
-        } else if let Some(status) = status_code {
-            request.push(diagnostic_field(
-                "Observed impact",
-                provider_status_impact(status).0,
-                false,
-            ));
-        }
-        for (label, key) in [
-            ("HTTP status", "status"),
-            ("Operation", "operation"),
-            ("Request role", "request_role"),
-            ("Client protocol", "client_protocol"),
-            ("Upstream protocol", "upstream_protocol"),
-            ("Translation mode", "translation_mode"),
-            ("Thinking mode", "thinking_mode"),
-            ("Reasoning effort", "reasoning_effort"),
-            ("Duration ms", "duration_ms"),
-            ("Completed", "completed"),
-            ("Streaming", "streaming"),
-            ("Input tokens", "input_tokens"),
-            ("Output tokens", "output_tokens"),
-            ("Reasoning tokens", "reasoning_tokens"),
-            ("Cache hit tokens", "cache_hit_tokens"),
-            ("Cache miss tokens", "cache_miss_tokens"),
-            ("Request bytes", "request_bytes"),
-            ("Input items", "input_item_count"),
-            ("Tools", "tool_count"),
-            ("System blocks", "system_block_count"),
-            ("Compatibility fixes", "compatibility_fixes"),
-        ] {
-            optional_diagnostic_field(&mut request, label, json_scalar(&current, key), false);
-        }
-        let mut cache_identity = Vec::new();
-        for (label, key) in [
-            ("Static prefix", "static_prefix_fingerprint"),
-            ("Request prefix", "request_prefix_fingerprint"),
-            ("Gateway build", "gateway_build"),
-            ("Gateway boot", "gateway_boot_id"),
-        ] {
-            optional_diagnostic_field(&mut cache_identity, label, json_scalar(&current, key), true);
-            optional_diagnostic_field(
-                &mut cache_identity,
-                &format!("Previous {label}"),
-                json_scalar(&previous, key),
-                true,
-            );
-        }
-        optional_diagnostic_field(
-            &mut cache_identity,
-            "Previous cache hit tokens",
-            json_scalar(&previous, "cache_hit_tokens"),
-            false,
-        );
-        optional_diagnostic_field(
-            &mut cache_identity,
-            "Previous cache miss tokens",
-            json_scalar(&previous, "cache_miss_tokens"),
-            false,
-        );
-        optional_diagnostic_field(
-            &mut cache_identity,
-            "Gap ms",
-            gap_ms.map(|value| value.to_string()),
-            false,
-        );
-        optional_diagnostic_field(
-            &mut cache_identity,
-            "Intervening provider errors",
-            (intervening_provider_errors > 0).then(|| intervening_provider_errors.to_string()),
-            false,
-        );
-        let mut sections = vec![
-            DiagnosticLogSection {
-                title: "Identity".to_owned(),
-                fields: identity,
-            },
-            DiagnosticLogSection {
-                title: "Request".to_owned(),
-                fields: request,
-            },
-        ];
-        if !cache_identity.is_empty() {
-            sections.push(DiagnosticLogSection {
-                title: "Cache lineage".to_owned(),
-                fields: cache_identity,
-            });
-        }
-        Ok(Some(DiagnosticLogDetail {
-            id: id.to_owned(),
-            kind: kind.to_owned(),
-            occurred_at_ms,
-            title,
-            summary,
-            sections,
-            evidence: Some(evidence),
-        }))
-    }
-
-    /// Storage metrics for the info panel: `(db_bytes, events_rows,
-    /// sessions_soft_deleted)`. One round-trip.
-    ///
-    /// # Errors
-    /// If the query fails.
-    pub async fn storage_metrics(&self) -> Result<(i64, i64, i64)> {
-        let row: (i64, i64, i64) = sql::query_as(
-            "SELECT pg_database_size(current_database())::bigint, \
-             (SELECT count(*) FROM events)::bigint, \
-             (SELECT count(*) FROM sessions WHERE deleted_at IS NOT NULL)::bigint",
-        )
-        .fetch_one(&self.pool)
-        .await
-        .context("storage metrics")?;
-        Ok(row)
-    }
-}
-
 // --- enum ↔ text helpers -----------------------------------------------------
 //
 // We store enums as text columns rather than postgres enums so adding a
@@ -2542,49 +1493,6 @@ impl SessionFolderRow {
             trashed_at_ms: self.trashed_at_ms,
         })
     }
-}
-
-#[derive(sqlx::FromRow)]
-struct SessionRow {
-    active_agent_no: i32,
-    agent_count: i64,
-    id: String,
-    created_at_ms: i64,
-    provider: String,
-    provider_version: String,
-    provider_generation_digest: String,
-    provider_auth_generation: Option<i64>,
-    provider_account_id: String,
-    provider_behavior: Option<serde_json::Value>,
-    machine_id: String,
-    workspace_id: Option<String>,
-    workspace_name: Option<String>,
-    workspace_source_path: Option<String>,
-    execution_binding: Option<serde_json::Value>,
-    cwd: String,
-    title: String,
-    origin: String,
-    status: String,
-    agent_session_id: Option<String>,
-    system: bool,
-    next_seq: i64,
-    queue: serde_json::Value,
-    drafts: serde_json::Value,
-    config_options: Option<serde_json::Value>,
-    config_preferences: serde_json::Value,
-    mobile_review_state: serde_json::Value,
-    folder_id: Option<String>,
-    trashed_at_ms: Option<i64>,
-    last_usage: Option<serde_json::Value>,
-    owner_user_id: Option<String>,
-    owner_username: Option<String>,
-    event_count: i64,
-    last_event_at_ms: Option<i64>,
-    context_marker: Option<String>,
-    turn_control_evidence: bool,
-    awaiting_provider_recovery: bool,
-    first_event_seq: Option<i64>,
-    last_event_seq: Option<i64>,
 }
 
 #[derive(sqlx::FromRow)]

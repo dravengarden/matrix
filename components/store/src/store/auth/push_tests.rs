@@ -61,9 +61,7 @@ async fn journal(store: &Store) -> Vec<String> {
 }
 
 async fn debts(host: &Host) -> i64 {
-    let StorageBackend::Sqlite(file) = host.store.auth_rows().unwrap() else {
-        unreachable!()
-    };
+    let file = host.store.auth_rows().unwrap();
     let count = sql::query_scalar("SELECT count(*) FROM auth_owed");
     count.fetch_one(&file.pool).await.unwrap()
 }
@@ -252,9 +250,7 @@ async fn nothing_of_a_subscription_is_logged_or_owed() {
     let point = "before the push debt goes";
     let open = faults::failing_at(point, choose(&host.store, "phone", true)).await;
     assert!(!format!("{:?}", open.unwrap_err()).contains(SECRET));
-    let StorageBackend::Sqlite(file) = host.store.auth_rows().unwrap() else {
-        unreachable!()
-    };
+    let file = host.store.auth_rows().unwrap();
     let owed: String = sql::query_scalar("SELECT audit FROM auth_owed")
         .fetch_one(&file.pool)
         .await
@@ -304,9 +300,7 @@ async fn confirm(
     go: tokio::sync::oneshot::Receiver<()>,
 ) -> Result<()> {
     let work = async {
-        let StorageBackend::Sqlite(main) = &store.backend else {
-            unreachable!()
-        };
+        let main = store.sqlite();
         let mut tx = sql::immediate(&main.pool, "test").await?;
         main.append_portolan(&mut tx, edit(operation)).await?;
         let _ = go.await;
@@ -322,9 +316,7 @@ async fn a_sign_in_ends_only_after_the_confirmation_that_relies_on_it() {
     let (go, wait) = tokio::sync::oneshot::channel();
     let confirming = tokio::spawn(confirm(host.store.clone(), "first", wait));
     // Until the confirmation has asked and holds the gate.
-    let StorageBackend::Sqlite(main) = &host.store.backend else {
-        unreachable!()
-    };
+    let main = host.store.sqlite();
     while main.auth.is_free() {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
@@ -358,9 +350,7 @@ async fn a_confirmation_during_the_end_of_a_sign_in_is_refused() {
     let confirming = tokio::spawn(confirm(host.store.clone(), "first", wait));
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(!confirming.is_finished());
-    let StorageBackend::Sqlite(file) = host.store.auth_rows().unwrap() else {
-        unreachable!()
-    };
+    let file = host.store.auth_rows().unwrap();
     file.delete_user_sessions_for_user(ANN).await.unwrap();
     drop(ending);
     let refused = confirming.await.unwrap().unwrap_err();
@@ -382,9 +372,7 @@ async fn a_disabled_user_confirms_nothing() {
 #[tokio::test]
 async fn a_confirmation_is_refused_without_the_file_and_after_five_seconds() {
     let mut host = Host::moved().await;
-    let StorageBackend::Sqlite(main) = &host.store.backend else {
-        unreachable!()
-    };
+    let main = host.store.sqlite();
     let ending = host.store.ending_sign_ins().await;
     tokio::time::pause();
     let began = tokio::time::Instant::now();

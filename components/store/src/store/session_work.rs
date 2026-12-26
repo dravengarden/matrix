@@ -5,7 +5,7 @@
 //! Consumers use only these predicates as their work rule; non-work guards
 //! such as unfinished Plugin uninstalls stay with each consumer.
 
-use super::{StorageBackend, Store, sql};
+use super::{Store, sql};
 use anyhow::{Context as _, Result};
 pub(in crate::store) use moved::{MOVED, MovedWork, all_in_ledger, work_here};
 
@@ -103,19 +103,13 @@ const SELECT_ROWS: &str = concat!(
 impl Store {
     /// Every `session_work` row of one session, ordered by kind, id and role.
     pub async fn session_work(&self, session_id: &str) -> Result<Vec<SessionWorkRow>> {
-        let rows: Vec<RawRow> = match &self.backend {
-            StorageBackend::Postgres(db) => {
-                sql::query_as(SELECT_ROWS)
-                    .bind(session_id)
-                    .fetch_all(&db.pool)
-                    .await?
-            }
-            StorageBackend::Sqlite(db) => {
-                sql::query_as(SELECT_ROWS)
-                    .bind(session_id)
-                    .fetch_all(&db.pool)
-                    .await?
-            }
+        let rows: Vec<RawRow> = {
+            let db = self.sqlite();
+
+            sql::query_as(SELECT_ROWS)
+                .bind(session_id)
+                .fetch_all(&db.pool)
+                .await?
         };
         let rows = rows.into_iter().map(|row| SessionWorkRow {
             session_id: row.session_id,
@@ -191,9 +185,9 @@ impl Store {
                 Ok(true)
             }};
         }
-        match &self.backend {
-            StorageBackend::Postgres(db) => upsert!(&db.pool, "BEGIN", " FOR UPDATE", "deleted_at"),
-            StorageBackend::Sqlite(db) => upsert!(&db.pool, "BEGIN IMMEDIATE", "", "deleted_at_ms"),
+        {
+            let db = self.sqlite();
+            upsert!(&db.pool, "BEGIN IMMEDIATE", "", "deleted_at_ms")
         }
     }
 }

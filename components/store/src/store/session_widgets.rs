@@ -336,43 +336,6 @@ const BEGIN_WRITE_SQLITE: &str = "UPDATE session_widgets SET revision = revision
 /// that the session exists.
 pub(super) const LOCK_SESSION_SQLITE: &str = "SELECT 1 FROM sessions WHERE id = $1";
 
-/// Clearing a transcript drops its anchors (leaving the backfill sentinel) and
-/// tombstones its widgets, which are never published or updated again
-/// (docs/widgets.md §6.3). Runs inside the Clear transaction.
-pub(super) async fn clear_transcript_projections_pg(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    session_id: &str,
-) -> Result<()> {
-    use anyhow::Context as _;
-    // First, so a publish holding the generation row commits before the
-    // tombstone below reads the widgets.
-    sql::query(clears::BUMP_GENERATION)
-        .bind(session_id)
-        .execute(&mut **tx)
-        .await
-        .with_context(|| format!("advance widget generation for {session_id}"))?;
-    sql::query("DELETE FROM transcript_anchors WHERE session_id = $1")
-        .bind(session_id)
-        .execute(&mut **tx)
-        .await
-        .with_context(|| format!("DELETE transcript anchors for {session_id}"))?;
-    sql::query(
-        "INSERT INTO transcript_anchors(session_id, anchor_key, seq, created_at_ms, agent_no) VALUES ($1, $2, 0, $3, COALESCE((SELECT agent_no FROM session_agents WHERE session_id=$1 AND state='active'),1))",
-    )
-    .bind(session_id)
-    .bind(crate::transcript_anchors::BACKFILL_SENTINEL)
-    .bind(chrono::Utc::now().timestamp_millis())
-    .execute(&mut **tx)
-    .await
-    .with_context(|| format!("INSERT anchor sentinel for {session_id}"))?;
-    sql::query("UPDATE session_widgets SET cleared = TRUE WHERE session_id = $1")
-        .bind(session_id)
-        .execute(&mut **tx)
-        .await
-        .with_context(|| format!("tombstone widgets for {session_id}"))?;
-    Ok(())
-}
-
 pub(super) async fn clear_transcript_projections_sqlite(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     session_id: &str,
@@ -439,14 +402,6 @@ fn collect_document_references(document: &str, referenced: &mut std::collections
         crate::artifacts::collect_references(&Value::String(tail[..end].to_owned()), referenced);
         rest = &tail[PREFIX.len()..];
     }
-}
-
-/// [`collect_live_widget_references!`] on PostgreSQL.
-pub(in crate::store) async fn collect_live_widget_references_pg(
-    pool: &sqlx::PgPool,
-    referenced: &mut std::collections::HashSet<String>,
-) -> Result<()> {
-    collect_live_widget_references!(pool, referenced)
 }
 
 /// [`collect_live_widget_references!`] on SQLite.

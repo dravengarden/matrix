@@ -7,7 +7,7 @@ use super::{
 };
 use crate::model::short_id;
 use crate::store::{
-    ProductUser, ProductUserSession, StorageBackend, Store,
+    ProductUser, ProductUserSession, Store,
     mcp_servers::{Placement, Server, Transport},
     observed_sql as sql,
     policy_profiles::{
@@ -122,9 +122,9 @@ async fn execute(store: &Store, statement: &str, values: &[&str]) -> Result<()> 
             query.execute(&$db.pool).await?;
         }};
     }
-    match &store.backend {
-        StorageBackend::Postgres(db) => run!(db),
-        StorageBackend::Sqlite(db) => run!(db),
+    {
+        let db = store.sqlite();
+        run!(db)
     }
     Ok(())
 }
@@ -202,10 +202,7 @@ pub async fn seed(store: &Store) -> Result<()> {
             }
         }
         for folder in FOLDERS {
-            let time = match &store.backend {
-                StorageBackend::Postgres(_) => "",
-                StorageBackend::Sqlite(_) => ",created_at_ms,updated_at_ms",
-            };
+            let time = ",created_at_ms,updated_at_ms";
             let stamp = if time.is_empty() { "" } else { ",1,1" };
             execute(
                 store,
@@ -1273,9 +1270,9 @@ pub async fn rows(store: &Store) -> Result<Vec<String>> {
             "SELECT {} AS line FROM {table} ORDER BY 1",
             text.join("||'|'||")
         );
-        let found: Vec<String> = match &store.backend {
-            StorageBackend::Postgres(db) => sql::query_scalar(&query).fetch_all(&db.pool).await?,
-            StorageBackend::Sqlite(db) => sql::query_scalar(&query).fetch_all(&db.pool).await?,
+        let found: Vec<String> = {
+            let db = store.sqlite();
+            sql::query_scalar(&query).fetch_all(&db.pool).await?
         };
         lines.extend(found.iter().map(|line| plain(&format!("{table} {line}"))));
     }

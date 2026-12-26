@@ -157,9 +157,9 @@ async fn unpin(store: &Store, owner: &str, id: &str, now: i64) -> SessionPinnedD
 async fn stats(store: &Store, owner: &str) -> (i64, i64) {
     let query = "SELECT COUNT(*), COALESCE(SUM(byte_len), 0) FROM session_doc_snapshots \
                   WHERE owner_user_id = $1";
-    match store.test_pool() {
-        TestPool::Postgres(pool) => sql::query_as(query).bind(owner).fetch_one(pool).await,
-        TestPool::Sqlite(pool) => sql::query_as(query).bind(owner).fetch_one(pool).await,
+    {
+        let TestPool::Sqlite(pool) = store.test_pool();
+        sql::query_as(query).bind(owner).fetch_one(pool).await
     }
     .unwrap()
 }
@@ -184,13 +184,10 @@ async fn seed_orphan(store: &Store, owner: &str, content: &str) -> String {
                 .unwrap()
         };
     }
-    match store.test_pool() {
-        TestPool::Postgres(pool) => {
-            insert!(pool);
-        }
-        TestPool::Sqlite(pool) => {
-            insert!(pool);
-        }
+    {
+        let TestPool::Sqlite(pool) = store.test_pool();
+
+        insert!(pool);
     }
     digest
 }
@@ -851,32 +848,14 @@ async fn session_purge_contract(store: &Store) {
 }
 
 async fn reject_snapshot_gc(store: &Store) {
-    match store.test_pool() {
-        TestPool::Postgres(_) => {
-            store
-                .execute_for_test(
-                    "CREATE FUNCTION reject_doc_gc() RETURNS trigger LANGUAGE plpgsql AS $$
-                 BEGIN RAISE EXCEPTION 'fixture rejects GC'; END; $$",
-                )
-                .await
-                .unwrap();
-            store
-                .execute_for_test(
-                    "CREATE TRIGGER reject_doc_gc BEFORE DELETE ON session_doc_snapshots
-                 FOR EACH ROW EXECUTE FUNCTION reject_doc_gc()",
-                )
-                .await
-                .unwrap();
-        }
-        TestPool::Sqlite(_) => {
-            store
-                .execute_for_test(
-                    "CREATE TRIGGER reject_doc_gc BEFORE DELETE ON session_doc_snapshots
+    {
+        store
+            .execute_for_test(
+                "CREATE TRIGGER reject_doc_gc BEFORE DELETE ON session_doc_snapshots
                  BEGIN SELECT RAISE(ABORT, 'fixture rejects GC'); END",
-                )
-                .await
-                .unwrap();
-        }
+            )
+            .await
+            .unwrap();
     }
 }
 
@@ -940,10 +919,7 @@ async fn atomic_gc_contract(store: &Store) {
     store.delete_session(SESSION_A).await.unwrap();
     assert!(store.purge_deleted(-1).await.is_err());
     assert_eq!(read_doc(store, OWNER_A, &doc.id).await, unpinned);
-    let drop_trigger = match store.test_pool() {
-        TestPool::Postgres(_) => "DROP TRIGGER reject_doc_gc ON session_doc_snapshots",
-        TestPool::Sqlite(_) => "DROP TRIGGER reject_doc_gc",
-    };
+    let drop_trigger = "DROP TRIGGER reject_doc_gc";
     store.execute_for_test(drop_trigger).await.unwrap();
     // The failed transaction did not lose the session or its pins.
     assert_eq!(store.purge_deleted(-1).await.unwrap(), 1);

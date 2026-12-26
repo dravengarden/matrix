@@ -26,7 +26,7 @@ pub mod rules;
 #[allow(clippy::unwrap_used)]
 pub mod sequence;
 
-pub(super) use queries::{purge_session_pins_pg, purge_session_pins_sqlite};
+pub(super) use queries::purge_session_pins_sqlite;
 
 pub const MAX_SNAPSHOT_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_ACTIVE_PINS_PER_SESSION: i64 = 24;

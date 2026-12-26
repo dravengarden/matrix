@@ -20,7 +20,7 @@ use crate::{
     actor_ledger::Ledger,
     ledger_format::HOLDS,
     store::{
-        DomainPlace, StorageBackend, Store,
+        DomainPlace, Store,
         ledger_place::{Domain as _, has},
         observed_sql as sql,
         preferences::faults::{KILL_AT, failing_at, meanwhile_at},
@@ -112,9 +112,7 @@ fn rows_of_ledger(dir: &Path) -> Rows {
 
 /// Whether a transaction of another domain in the main Store may use the account.
 async fn free_in_main(store: &Store, account: &str) -> bool {
-    let StorageBackend::Sqlite(db) = &store.backend else {
-        unreachable!()
-    };
+    let db = store.sqlite();
     let mut tx = sql::begin(&db.pool).await.unwrap();
     let units = tx.hold_shared(account).await.unwrap();
     let blocked = tx.hold(account).await.unwrap().blocked();
@@ -165,9 +163,7 @@ async fn the_ledger_stores_what_was_always_stored() {
     // None of it went into the main Store.
     for store in stores {
         let old = "SELECT COUNT(*) FROM provider_account_controls";
-        let StorageBackend::Sqlite(db) = &store.backend else {
-            unreachable!()
-        };
+        let db = store.sqlite();
         let count: i64 = sql::query_scalar(old).fetch_one(&db.pool).await.unwrap();
         assert_eq!(count, 0);
     }

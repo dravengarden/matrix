@@ -2,9 +2,7 @@
 
 pub(super) mod template;
 
-use sqlx::postgres::PgPool;
-
-use super::{StorageBackend, Store};
+use super::Store;
 
 use crate::agent_model::Status;
 use crate::model::{SessionMeta, SessionOrigin};
@@ -177,24 +175,21 @@ pub fn session(id: &str) -> SessionMeta {
 /// The connection pool behind a store, for crates whose tests seed or inspect
 /// rows directly (the base crate's Hub contracts).
 pub enum TestPool<'a> {
-    Postgres(&'a PgPool),
     Sqlite(&'a sqlx::SqlitePool),
 }
 
 impl Store {
     #[must_use]
     pub fn test_pool(&self) -> TestPool<'_> {
-        match &self.backend {
-            StorageBackend::Postgres(db) => TestPool::Postgres(&db.pool),
-            StorageBackend::Sqlite(db) => TestPool::Sqlite(&db.pool),
+        {
+            let db = self.sqlite();
+            TestPool::Sqlite(&db.pool)
         }
     }
 
     /// The first column of a query of a SQLite Store, as text.
     pub async fn texts(&self, query: &str) -> Vec<String> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            panic!("a SQLite Store");
-        };
+        let db = self.sqlite();
         let query = super::observed_sql::query_scalar::<sqlx::Sqlite, _>(query);
         query.fetch_all(&db.pool).await.unwrap()
     }
@@ -298,9 +293,7 @@ pub async fn try_advance_agent(
 /// # Panics
 /// Without a SQLite file.
 pub async fn leave_one_connection(store: &Store) -> impl Send + use<> {
-    let TestPool::Sqlite(pool) = store.test_pool() else {
-        panic!("needs SQLite");
-    };
+    let TestPool::Sqlite(pool) = store.test_pool();
     let mut taken = Vec::new();
     for _ in 1..pool.options().get_max_connections() {
         taken.push(super::observed_sql::acquire(pool).await.unwrap());
@@ -321,9 +314,7 @@ pub struct SqliteMainContention {
 impl SqliteMainContention {
     pub async fn hold(store: &Store) -> Self {
         use super::observed_sql as sql;
-        let TestPool::Sqlite(pool) = store.test_pool() else {
-            panic!("WAL fixture requires SQLite");
-        };
+        let TestPool::Sqlite(pool) = store.test_pool();
         let cap = pool.options().get_max_connections();
         assert!(cap > 1, "WAL fixture requires a file database");
         let mut warmed = Vec::new();
@@ -796,9 +787,7 @@ pub fn workflow_agent(
 #[cfg(test)]
 pub(crate) async fn behind_writer<T>(store: &Store, work: impl Future<Output = T>) -> T {
     use super::observed_sql as sql;
-    let TestPool::Sqlite(pool) = store.test_pool() else {
-        panic!("needs SQLite");
-    };
+    let TestPool::Sqlite(pool) = store.test_pool();
     let held = leave_one_connection(store).await;
     let tx = sql::immediate(pool, "fixture::behind_writer")
         .await

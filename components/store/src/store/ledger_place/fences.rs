@@ -3,7 +3,7 @@ use anyhow::{Result, bail, ensure};
 
 #[cfg(any(test, feature = "test-support"))]
 use super::faults;
-use super::{Domain, MARKS, MOVING, PUT_MARK, StorageBackend, Store, sql};
+use super::{Domain, MARKS, MOVING, PUT_MARK, Store, sql};
 
 /// The triggers of `fence_moved`.
 fn guards<D: Domain>(tables: &[&str], changes: &[&str]) -> Vec<String> {
@@ -61,10 +61,7 @@ impl Store {
         if !D::REPEATS {
             return Ok(());
         }
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            // No installation has its rows there, and Stage 11 ends it.
-            return Ok(());
-        };
+        let db = self.sqlite();
         let tables = D::main_tables();
         ensure!(!tables.is_empty(), "{} name no table to fence", D::NAME);
         self.fence_moved::<D>(D::GUARDED, refused::<D>()).await?;
@@ -107,9 +104,7 @@ impl Store {
         tables: &[&str],
         changes: &[&str],
     ) -> Result<()> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            bail!("only a SQLite Store has a ledger")
-        };
+        let db = self.sqlite();
         for table in tables {
             for change in changes {
                 sql::query(&moving::<D>(table, change))
@@ -128,9 +123,7 @@ impl Store {
         tables: &[&str],
         changes: &[&str],
     ) -> Result<()> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            bail!("only a SQLite Store has a ledger")
-        };
+        let db = self.sqlite();
         for guard in guards::<D>(tables, changes) {
             sql::query(&guard).execute(&db.pool).await?;
         }
@@ -141,9 +134,7 @@ impl Store {
     /// from before the move. The transactions of other domains see only its rows, so
     /// nobody may see the mark before the guards are there: they come in one commit.
     pub(in crate::store) async fn note_found<D: Domain>(&self, mark: &str) -> Result<()> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            return self.set_moved_mark::<D>(Some(mark)).await;
-        };
+        let db = self.sqlite();
         if D::GUARDED.is_empty() {
             return self.set_moved_mark::<D>(Some(mark)).await;
         }

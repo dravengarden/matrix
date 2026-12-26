@@ -513,7 +513,6 @@ async fn read_history_page_in_tx(
     })
 }
 
-/// See `seal_lineage_on_clear_pg`.
 pub(in crate::store) async fn seal_lineage_on_clear_sqlite(
     tx: &mut Transaction<'_, Sqlite>,
     session_id: &str,
@@ -576,7 +575,6 @@ pub(in crate::store) async fn seal_lineage_on_clear_sqlite(
     gc_unreferenced_segments_sqlite(tx).await
 }
 
-/// See `seal_lineage_on_delete_pg`.
 pub(in crate::store) async fn seal_lineage_on_delete_sqlite(
     tx: &mut Transaction<'_, Sqlite>,
     session_id: &str,
@@ -735,7 +733,6 @@ async fn lock_purge_candidates_sqlite<'a>(
     Ok((tx, purging, prepared, guards))
 }
 
-/// See `purge_deleted_pg`. Uses `BEGIN IMMEDIATE` so WAL write upgrades never
 /// fail with `SQLITE_BUSY_SNAPSHOT` under ordinary concurrent writes.
 pub(in crate::store) async fn purge_deleted_sqlite(
     store: &crate::store::Store,

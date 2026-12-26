@@ -138,7 +138,6 @@ fn covered(projected: Checkpoint, actual: Checkpoint) -> bool {
 macro_rules! pre_delete {
     (
         $clear:ident, $purge:ident, $ready:ident, $db:ty, $pool:ty, $begin:expr,
-        $postgres:literal, $guard:expr,
         $( $arg:ident: $ty:ty ),+
     ) => {
         /// Whether everything that `tx` is about to delete was seen before it.
@@ -159,7 +158,7 @@ macro_rules! pre_delete {
             let Some(last) = last.filter(|_| evals) else {
                 return Ok(true);
             };
-            let created = millis("created_at", $postgres);
+            let created = millis("created_at");
             let created: Option<i64> =
                 sql::query_scalar(&format!("SELECT {created} FROM sessions WHERE id = $1"))
                     .bind(session)
@@ -183,11 +182,6 @@ macro_rules! pre_delete {
             loop {
                 let prepared = prepare(store, session, evals).await?;
                 let mut tx = begin(pool).await?;
-                // In PG the row lock also fences event appends through their
-                // session FK. SQLite's immediate transaction fences writers.
-                if evals && !$guard.is_empty() {
-                    sql::query($guard).bind(session).fetch_optional(&mut *tx).await?;
-                }
                 if $ready(&mut tx, session, Some(&prepared), evals).await? {
                     return Ok((tx, prepared));
                 }
@@ -230,11 +224,6 @@ macro_rules! pre_delete {
     };
 }
 
-pre_delete!(
-    begin_clear_pg, begin_purge_pg, ready_pg, sqlx::Postgres, sqlx::PgPool, sql::begin,
-    true, "SELECT id FROM sessions WHERE id = $1 FOR UPDATE", days: i32
-);
-
 async fn begin_sqlite(
     pool: &sqlx::SqlitePool,
 ) -> std::result::Result<sqlx::Transaction<'static, sqlx::Sqlite>, sqlx::Error> {
@@ -243,7 +232,7 @@ async fn begin_sqlite(
 
 pre_delete!(
     begin_clear_sqlite, begin_purge_sqlite, ready_sqlite, sqlx::Sqlite, sqlx::SqlitePool, begin_sqlite,
-    false, "", retention_ms: i64, now_ms: i64
+    retention_ms: i64, now_ms: i64
 );
 
 impl Store {
@@ -256,15 +245,11 @@ impl Store {
             return Ok(0);
         }
         self.settle_deleted_status().await?;
-        let purged = match &self.backend {
-            crate::store::StorageBackend::Postgres(backend) => {
-                crate::store::session_lineage::purge_deleted_pg(self, backend, retention_days)
-                    .await?
-            }
-            crate::store::StorageBackend::Sqlite(backend) => {
-                crate::store::session_lineage::purge_deleted_sqlite(self, backend, retention_days)
-                    .await?
-            }
+        let purged = {
+            let backend = &self.backend;
+
+            crate::store::session_lineage::purge_deleted_sqlite(self, backend, retention_days)
+                .await?
         };
         self.purge_orphaned_prompt_dispatches(crate::store::prompt_dispatches::ORPHAN_GRACE_MS)
             .await?;
@@ -289,9 +274,9 @@ impl Store {
                 .rows_affected()
             };
         }
-        let settled = match &self.backend {
-            crate::store::StorageBackend::Postgres(db) => settle!(db, "deleted_at"),
-            crate::store::StorageBackend::Sqlite(db) => settle!(db, "deleted_at_ms"),
+        let settled = {
+            let db = &self.backend;
+            settle!(db, "deleted_at_ms")
         };
         if settled > 0 {
             tracing::info!(settled, "ended the status of deleted sessions");
@@ -307,13 +292,10 @@ mod tests {
 
     async fn status(store: &Store, id: &str) -> String {
         let query = "SELECT status FROM sessions WHERE id = $1";
-        match &store.backend {
-            crate::store::StorageBackend::Postgres(db) => {
-                sql::query_scalar(query).bind(id).fetch_one(&db.pool).await
-            }
-            crate::store::StorageBackend::Sqlite(db) => {
-                sql::query_scalar(query).bind(id).fetch_one(&db.pool).await
-            }
+        {
+            let db = &store.backend;
+
+            sql::query_scalar(query).bind(id).fetch_one(&db.pool).await
         }
         .unwrap()
     }
@@ -363,14 +345,5 @@ mod tests {
     #[tokio::test]
     async fn a_deleted_session_has_ended() {
         check_on("sqlite::memory:").await;
-    }
-
-    #[tokio::test]
-    #[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-    async fn postgres_a_deleted_session_has_ended() {
-        let (_, url) = std::env::vars()
-            .find(|(key, _)| key.ends_with("_TEST_POSTGRES_URL"))
-            .expect("the PostgreSQL gate names an isolated empty database");
-        check_on(&url).await;
     }
 }

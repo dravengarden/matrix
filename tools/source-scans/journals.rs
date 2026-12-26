@@ -42,7 +42,6 @@ fn the_statements_on_the_journals_are_in_known_files() {
         "queries.rs",
         "session_work.rs",
         // Only their tests.
-        "pg.rs",
         "prompt_dispatches.rs",
         "upgrade_api.rs",
     ];

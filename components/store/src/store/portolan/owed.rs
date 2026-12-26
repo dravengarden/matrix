@@ -1,6 +1,6 @@
 //! What a change that the ledger has committed still owes the journal of the
 //! main Store. Repeating it changes nothing.
-use super::{PostgresStorage, SqliteStorage, sql};
+use super::{SqliteStorage, sql};
 use crate::store::preferences::rows::{Approval, Audit};
 use anyhow::Result;
 
@@ -78,9 +78,5 @@ macro_rules! owed {
         }
     };
 }
-owed!(
-    #[allow(dead_code, reason = "Open catalog copies still call these methods")]
-    PostgresStorage,
-    sqlx::Postgres
-);
+
 owed!(SqliteStorage, sqlx::Sqlite);

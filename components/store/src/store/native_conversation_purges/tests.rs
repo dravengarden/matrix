@@ -37,10 +37,6 @@ fn agy_session(id: &str, account: &ProviderAccountId) -> SessionMeta {
     }
 }
 
-fn postgres_url() -> String {
-    std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap()
-}
-
 /// The owner's Clear: the only release of a conversation while its session lives.
 async fn clear(store: &Store, id: &str) {
     let fence = format!("session_cleared_native:{id}");
@@ -1021,30 +1017,15 @@ async fn switch_back_segments_attribute_legacy_subagent_events_contract(url: &st
 async fn agent_advance_is_not_a_native_release() {
     agent_advance_is_not_a_native_release_contract("sqlite::memory:").await;
 }
-#[tokio::test]
-#[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
-async fn postgres_agent_advance_is_not_a_native_release() {
-    agent_advance_is_not_a_native_release_contract(&postgres_url()).await;
-}
 
 #[tokio::test]
 async fn purge_scope_uses_each_agents_provider_and_account() {
     purge_scope_uses_each_agents_provider_and_account_contract("sqlite::memory:").await;
 }
-#[tokio::test]
-#[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
-async fn postgres_purge_scope_uses_each_agents_provider_and_account() {
-    purge_scope_uses_each_agents_provider_and_account_contract(&postgres_url()).await;
-}
 
 #[tokio::test]
 async fn references_cover_retired_agents() {
     references_cover_retired_agents_contract("sqlite::memory:").await;
-}
-#[tokio::test]
-#[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
-async fn postgres_references_cover_retired_agents() {
-    references_cover_retired_agents_contract(&postgres_url()).await;
 }
 
 #[tokio::test]
@@ -1054,23 +1035,10 @@ async fn clear_releases_every_agents_native_conversations_under_their_own_scope(
     )
     .await;
 }
-#[tokio::test]
-#[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
-async fn postgres_clear_releases_every_agents_native_conversations_under_their_own_scope() {
-    clear_releases_every_agents_native_conversations_under_their_own_scope_contract(
-        &postgres_url(),
-    )
-    .await;
-}
 
 #[tokio::test]
 async fn switch_back_segments_attribute_legacy_subagent_events() {
     switch_back_segments_attribute_legacy_subagent_events_contract("sqlite::memory:").await;
-}
-#[tokio::test]
-#[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
-async fn postgres_switch_back_segments_attribute_legacy_subagent_events() {
-    switch_back_segments_attribute_legacy_subagent_events_contract(&postgres_url()).await;
 }
 
 /// Everything a session had stays while the session can come back, whoever
@@ -1197,12 +1165,6 @@ async fn replaced_conversations_are_kept_until_clear_or_hard_delete() {
     replaced_conversations_are_kept_contract("sqlite::memory:").await;
 }
 
-#[tokio::test]
-#[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
-async fn postgres_replaced_conversations_are_kept_until_clear_or_hard_delete() {
-    replaced_conversations_are_kept_contract(&postgres_url()).await;
-}
-
 /// The rows of a release before the rule: due and `pending`, or already handed
 /// to a Machine. Neither reaches a Machine again.
 async fn queued_rows_are_judged_contract(url: &str) {
@@ -1230,15 +1192,11 @@ async fn queued_rows_are_judged_contract(url: &str) {
         let queued = "UPDATE native_conversation_purges \
              SET state = $2, attempts = 7, next_attempt_at_ms = 0 WHERE operation_id = $1";
         let id = &row.operation_id;
-        match &store.backend {
-            StorageBackend::Sqlite(db) => {
-                let query = sql::query(queued).bind(id).bind(state);
-                query.execute(&db.pool).await.map(drop)
-            }
-            StorageBackend::Postgres(db) => {
-                let query = sql::query(queued).bind(id).bind(state);
-                query.execute(&db.pool).await.map(drop)
-            }
+        {
+            let db = store.sqlite();
+
+            let query = sql::query(queued).bind(id).bind(state);
+            query.execute(&db.pool).await.map(drop)
         }
         .unwrap();
     }
@@ -1287,12 +1245,6 @@ async fn queued_rows_are_judged_contract(url: &str) {
 #[tokio::test]
 async fn rows_queued_before_the_rule_are_judged_by_it() {
     queued_rows_are_judged_contract("sqlite::memory:").await;
-}
-
-#[tokio::test]
-#[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
-async fn postgres_rows_queued_before_the_rule_are_judged_by_it() {
-    queued_rows_are_judged_contract(&postgres_url()).await;
 }
 
 /// A claim that never ends keeps its row due. Neither its state nor the
@@ -1374,9 +1326,7 @@ async fn stuck_claims_do_not_starve_other_accounts_or_older_rows() {
 
 /// Set or lift the mark of a moved binding. `put_setting` refuses a key of the Store.
 async fn mark_state(store: &Store, session: &str, value: Option<serde_json::Value>) {
-    let StorageBackend::Sqlite(db) = &store.backend else {
-        unreachable!()
-    };
+    let db = store.sqlite();
     let key = format!("{}{session}", crate::store::session_marks::STATE_MARK);
     let query = match value {
         Some(value) => sql::query("INSERT INTO settings (value, key) VALUES ($1, $2)").bind(value),

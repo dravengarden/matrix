@@ -216,15 +216,6 @@ macro_rules! enrollment {
 }
 
 enrollment!(
-    sqlx::Postgres,
-    sqlx::postgres::PgRow,
-    enroll_session_in_tx_pg,
-    insert_assignment_row_tx_pg,
-    decode_experiment_row_pg,
-    "round(extract(epoch FROM created_at) * 1000)::bigint"
-);
-
-enrollment!(
     sqlx::Sqlite,
     sqlx::sqlite::SqliteRow,
     enroll_session_in_tx_sqlite,

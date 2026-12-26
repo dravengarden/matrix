@@ -14,8 +14,8 @@ pub mod types;
 
 use anyhow::{Context as _, Result};
 
+use super::Store;
 use super::push_subscriptions::{PushChange, PushSettings};
-use super::{StorageBackend, Store};
 use crate::store::observed_sql as sql;
 pub use types::{
     AdmissionLimits, AdmitManualRunInput, AdmitRunOutcome, AdvanceScheduleNeutralInput,
@@ -119,9 +119,9 @@ impl Store {
     /// Whether the host lets an automation run `provider` on `machine`.
     #[must_use]
     pub fn automation_placed(&self, provider: &str, machine: &str) -> bool {
-        match &self.backend {
-            StorageBackend::Postgres(db) => db.runtime_policy.allows(provider, machine),
-            StorageBackend::Sqlite(db) => db.runtime_policy.allows(provider, machine),
+        {
+            let db = self.sqlite();
+            db.runtime_policy.allows(provider, machine)
         }
     }
 
@@ -132,9 +132,9 @@ impl Store {
         check: impl Fn(&str, &str) -> bool + Send + Sync + 'static,
     ) -> Self {
         let policy = RuntimePolicy(Some(std::sync::Arc::new(check)));
-        match &mut self.backend {
-            StorageBackend::Postgres(db) => db.runtime_policy = policy,
-            StorageBackend::Sqlite(db) => db.runtime_policy = policy,
+        {
+            let db = &mut self.backend;
+            db.runtime_policy = policy
         }
         self
     }

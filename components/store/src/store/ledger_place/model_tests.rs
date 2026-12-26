@@ -69,9 +69,7 @@ impl Domain for ModelTables {
     }
 
     async fn read_main(store: &Store) -> Result<Vec<Ticket>> {
-        let StorageBackend::Sqlite(db) = &store.backend else {
-            bail!("only a SQLite Store has a ledger")
-        };
+        let db = store.sqlite();
         let rows = "SELECT session_id,used,state FROM model_tickets ORDER BY session_id";
         Ok(sql::query_as(rows).fetch_all(&db.pool).await?)
     }

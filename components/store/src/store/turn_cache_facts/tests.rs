@@ -682,19 +682,6 @@ async fn sqlite_projection_survives_clear_isolates_accounts_and_backfills() {
 }
 
 #[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_projection_survives_clear_isolates_accounts_and_backfills() {
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL")
-        .expect("COWBOY_TEST_POSTGRES_URL must name an isolated empty database");
-    let dir = tempfile::tempdir().expect("tempdir");
-    let store = Store::connect(&url, dir.path().join("artifacts"))
-        .await
-        .expect("connect postgres");
-    store.migrate().await.expect("migrate postgres");
-    assert_projection_contract(&store).await;
-}
-
-#[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn sqlite_pre_delete_and_startup_reconcile_preserve_unprojected_turns() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -1133,7 +1120,6 @@ async fn sqlite_reused_session_id_incarnations_and_pre_clear_rollover_stay_isola
 
 #[tokio::test]
 async fn startup_reconcile_repairs_rollback_inserted_unmetered_zero_cache_writes() {
-    use crate::store::StorageBackend;
     let dir = tempfile::tempdir().expect("dir");
     let store = Store::connect("sqlite::memory:", dir.path().join("artifacts"))
         .await
@@ -1156,9 +1142,7 @@ async fn startup_reconcile_repairs_rollback_inserted_unmetered_zero_cache_writes
     {
         let seq = i64::try_from(idx + 1).unwrap();
         let sid = format!("sess-rb-{idx}");
-        let StorageBackend::Sqlite(db) = &store.backend else {
-            unreachable!();
-        };
+        let db = store.sqlite();
         sql::query(
             "INSERT INTO turn_cache_facts (session_id, session_created_at_ms, turn_end_seq, occurred_at_ms, owner_user_id, provider, provider_account_id, provider_version, provider_generation_digest, model, stop_reason, prompt_origin, idle_gap_ms, renewed, usage_observed, total_tokens, inclusive_input_tokens, output_tokens, cached_read_tokens, cache_write_tokens, other_uncached_input_tokens, reasoning_tokens) VALUES ($1, 0, $2, $3, $4, $5, $6, '1.0.0', 'gen', 'model', 'EndTurn', 'human', NULL, 0, 1, 1000, 900, 100, 500, $7, 400 - $7, 0)",
         )
@@ -1179,9 +1163,7 @@ async fn startup_reconcile_repairs_rollback_inserted_unmetered_zero_cache_writes
         .await
         .expect("startup reconcile");
 
-    let StorageBackend::Sqlite(db) = &store.backend else {
-        unreachable!();
-    };
+    let db = store.sqlite();
     let rows: Vec<(String, Option<i64>, Option<i64>)> = sql::query_as(
         "SELECT session_id, cache_write_tokens, other_uncached_input_tokens
          FROM turn_cache_facts ORDER BY session_id",
@@ -1412,8 +1394,6 @@ fn phase4c_classify_resume_cause_distinguishes_all_boundaries_without_guessing()
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn sqlite_phase4c_resume_cause_attribution_and_aggregation() {
-    use crate::store::StorageBackend;
-
     let (_dir, store) = sqlite_test_store().await;
     let owner = "ffffffffffffffffffffffffffffffff";
     let acct = "66666666-6666-6666-6666-666666666666";
@@ -1807,9 +1787,7 @@ async fn sqlite_phase4c_resume_cause_attribution_and_aggregation() {
         )
         .await
         .expect("replay seq 1");
-    let StorageBackend::Sqlite(db) = &store.backend else {
-        unreachable!();
-    };
+    let db = store.sqlite();
     let (replayed_thread, replayed_gen, replayed_model, replayed_cause): (
         Option<String>,
         String,
@@ -2001,9 +1979,7 @@ async fn r2_f17_f18_f19_preference_switch_live_refusal_and_null_replay_safety() 
     // F19: Simulate a pre-migration row whose agent_session_id IS NULL while
     // provider_generation_digest and model are populated, then change the
     // session's current thread & model and replay seq 1's TurnEnd!
-    let crate::store::StorageBackend::Sqlite(db) = &store.backend else {
-        unreachable!();
-    };
+    let db = &store.backend;
     sql::query(
         "UPDATE turn_cache_facts SET agent_session_id = NULL, model = 'model-legacy' \
          WHERE session_id = 'sess-r2-tcf' AND turn_end_seq = 1",
@@ -2367,17 +2343,13 @@ async fn resume_attribution_compares_turns_of_the_same_agent_contract(url: &str)
         .await
         .unwrap();
     let query = "SELECT turn_end_seq,agent_no,provider,resume_cause,agent_id,agent_revision FROM turn_cache_facts WHERE session_id=$1 ORDER BY turn_end_seq";
-    let rows: Vec<Observed> = match &store.backend {
-        crate::store::StorageBackend::Postgres(db) => sql::query_as(query)
+    let rows: Vec<Observed> = {
+        let db = &store.backend;
+        sql::query_as(query)
             .bind(id)
             .fetch_all(&db.pool)
             .await
-            .unwrap(),
-        crate::store::StorageBackend::Sqlite(db) => sql::query_as(query)
-            .bind(id)
-            .fetch_all(&db.pool)
-            .await
-            .unwrap(),
+            .unwrap()
     };
     assert_eq!(
         rows,
@@ -2400,14 +2372,6 @@ async fn resume_attribution_compares_turns_of_the_same_agent_contract(url: &str)
 #[tokio::test]
 async fn resume_attribution_compares_turns_of_the_same_agent() {
     resume_attribution_compares_turns_of_the_same_agent_contract("sqlite::memory:").await;
-}
-#[tokio::test]
-#[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
-async fn postgres_resume_attribution_compares_turns_of_the_same_agent() {
-    resume_attribution_compares_turns_of_the_same_agent_contract(
-        &std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap(),
-    )
-    .await;
 }
 
 #[tokio::test]

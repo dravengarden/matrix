@@ -12,13 +12,9 @@ fn only_these_files_name_the_stored_orders() {
     assert_eq!(
         found,
         [
-            // The writer of the positions, for PostgreSQL and for SQLite.
-            "store.rs",
-            "store/copy.rs",
             "store/library.rs",
             "store/library/place.rs",
             // Both are sorted again by `arrange_sessions`.
-            "store/restore.rs",
             "store/sqlite.rs",
             "store/sqlite/startup/index_reads.rs",
         ]

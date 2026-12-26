@@ -8,7 +8,7 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, ensure};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 
-use super::{StorageBackend, Store};
+use super::Store;
 use crate::core_passkeys::PasskeyStorage;
 use crate::core_security::{
     Authority, Config, NamespaceId, Phase, Source, StorageLocation, namespace_path,
@@ -25,18 +25,14 @@ pub enum HandoffPoint {
 }
 
 macro_rules! query_core {
-    ($store:expr, $query:expr, execute) => {
-        match $store.auth_rows()? {
-            StorageBackend::Postgres(db) => $query.execute(&db.pool).await?.rows_affected(),
-            StorageBackend::Sqlite(db) => $query.execute(&db.pool).await?.rows_affected(),
-        }
-    };
-    ($store:expr, $query:expr, $method:ident) => {
-        match $store.auth_rows()? {
-            StorageBackend::Postgres(db) => $query.$method(&db.pool).await?,
-            StorageBackend::Sqlite(db) => $query.$method(&db.pool).await?,
-        }
-    };
+    ($store:expr, $query:expr, execute) => {{
+        let db = $store.auth_rows()?;
+        $query.execute(&db.pool).await?.rows_affected()
+    }};
+    ($store:expr, $query:expr, $method:ident) => {{
+        let db = $store.auth_rows()?;
+        $query.$method(&db.pool).await?
+    }};
 }
 
 impl Store {
@@ -201,7 +197,7 @@ impl Store {
             .security_namespace(dir, &config.passkeys.namespace_id, fresh)
             .await?;
         let storage = PasskeyStorage::open_core(backend, &authority, phase, &checkpoint).await?;
-        if matches!(self.backend, StorageBackend::Sqlite(_)) {
+        {
             let path = namespace_path(dir, &config.passkeys.namespace_id)?;
             // New directory entries must survive before the core DB reports
             // ready; namespace WAL commits use synchronous=FULL as well.
@@ -249,17 +245,7 @@ impl Store {
                 "fresh CoreSecurity refuses existing Plugin namespaces; use adopt_legacy"
             );
         }
-        if let StorageBackend::Postgres(db) = &self.backend {
-            let count: i64 = sql::query_scalar(
-                "SELECT COUNT(*) FROM pg_namespace WHERE nspname LIKE 'plugin\\_%' ESCAPE '\\'",
-            )
-            .fetch_one(&db.pool)
-            .await?;
-            ensure!(
-                count == 0,
-                "fresh CoreSecurity refuses existing PostgreSQL Plugin namespaces"
-            );
-        }
+
         Ok(())
     }
 
@@ -270,65 +256,40 @@ impl Store {
         create: bool,
     ) -> Result<NamespaceBackend> {
         let path = namespace_path(dir, id)?;
-        match &self.backend {
-            StorageBackend::Postgres(db) => {
-                let schema = crate::plugin_host::postgres_schema_name(id.as_str())?;
-                if create {
-                    sql::query(&format!("CREATE SCHEMA IF NOT EXISTS {schema}"))
-                        .execute(&db.pool)
-                        .await?;
-                } else {
-                    let exists: bool = sql::query_scalar(
-                        "SELECT EXISTS(SELECT 1 FROM pg_namespace WHERE nspname = $1)",
+        {
+            if create {
+                dir.ensure_state_dir(id.as_str())?;
+                namespace_path(dir, id)?;
+            } else {
+                ensure!(
+                    path.try_exists()?,
+                    "CoreSecurity namespace is missing; refusing recreation"
+                );
+            }
+            validate_sqlite_sidecars(&path)?;
+            let options = SqliteConnectOptions::new()
+                .filename(&path)
+                .create_if_missing(create)
+                .foreign_keys(true)
+                .journal_mode(SqliteJournalMode::Wal)
+                .synchronous(SqliteSynchronous::Full)
+                .busy_timeout(Duration::from_secs(5));
+            super::sqlite::durability::preflight(&options)
+                .await
+                .with_context(|| {
+                    format!(
+                        "checking core Passkey SQLite durability at {}",
+                        path.display()
                     )
-                    .bind(&schema)
-                    .fetch_one(&db.pool)
-                    .await?;
-                    ensure!(
-                        exists,
-                        "CoreSecurity namespace is missing; refusing recreation"
-                    );
-                }
-                Ok(NamespaceBackend::Postgres {
-                    pool: db.pool.clone(),
-                    schema,
-                })
-            }
-            StorageBackend::Sqlite(_) => {
-                if create {
-                    dir.ensure_state_dir(id.as_str())?;
-                    namespace_path(dir, id)?;
-                } else {
-                    ensure!(
-                        path.try_exists()?,
-                        "CoreSecurity namespace is missing; refusing recreation"
-                    );
-                }
-                validate_sqlite_sidecars(&path)?;
-                let options = SqliteConnectOptions::new()
-                    .filename(&path)
-                    .create_if_missing(create)
-                    .foreign_keys(true)
-                    .journal_mode(SqliteJournalMode::Wal)
-                    .synchronous(SqliteSynchronous::Full)
-                    .busy_timeout(Duration::from_secs(5));
-                super::sqlite::durability::preflight(&options)
-                    .await
-                    .with_context(|| {
-                        format!(
-                            "checking core Passkey SQLite durability at {}",
-                            path.display()
-                        )
-                    })?;
-                let pool = SqlitePoolOptions::new()
-                    .after_connect(|conn, _| Box::pin(super::sqlite::durability::verify(conn)))
-                    .max_connections(4)
-                    .acquire_timeout(Duration::from_secs(5))
-                    .connect_with(options)
-                    .await
-                    .context("opening core Passkey namespace")?;
-                Ok(NamespaceBackend::Sqlite(pool))
-            }
+                })?;
+            let pool = SqlitePoolOptions::new()
+                .after_connect(|conn, _| Box::pin(super::sqlite::durability::verify(conn)))
+                .max_connections(4)
+                .acquire_timeout(Duration::from_secs(5))
+                .connect_with(options)
+                .await
+                .context("opening core Passkey namespace")?;
+            Ok(NamespaceBackend::Sqlite(pool))
         }
     }
 }

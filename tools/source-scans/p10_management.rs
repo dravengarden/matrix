@@ -16,8 +16,6 @@ fn only_these_files_name_the_policy_and_grant_tables() {
         [
             "components/store/src/store/admission_ledger.rs",
             "components/store/src/store/admission_ledger/atomic.rs",
-            // The copy from PostgreSQL to SQLite.
-            "components/store/src/store/copy.rs",
             "components/store/src/store/p10_management/grants.rs",
             "components/store/src/store/p10_management/metrics.rs",
             "components/store/src/store/p10_management/profiles.rs",

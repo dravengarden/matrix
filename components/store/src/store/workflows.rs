@@ -41,65 +41,6 @@ pub use types::{
     completion_id_for_workflow,
 };
 
-/// Fast DB-only Clear under `order_session_clear` (PostgreSQL).
-/// Never acquires advisory locks; follows strict row lock order
-/// `workflows -> workflow_agents -> workflow_notices`.
-pub(in crate::store) async fn clear_on_transcript_clear_pg(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    session_id: &str,
-    now_ms: i64,
-) -> Result<()> {
-    sql::query(
-        "UPDATE workflows \
-         SET clear_generation = clear_generation + 1, \
-             sync_wait_reserved = FALSE, \
-             sync_wait_owner = NULL, \
-             sync_wait_lease_until_ms = NULL, \
-             handoff_state = CASE WHEN handoff_state = 'pending' THEN 'suppressed' ELSE handoff_state END, \
-             state = CASE WHEN state IN ('starting', 'running') THEN 'cancelling' ELSE state END, \
-             updated_at_ms = GREATEST(updated_at_ms + 1, $2) \
-         WHERE parent_session_id = $1",
-    )
-    .bind(session_id)
-    .bind(now_ms)
-    .execute(&mut **tx)
-    .await?;
-    sql::query(
-        "UPDATE workflow_agents \
-         SET state = 'stopping', \
-             updated_at_ms = GREATEST(updated_at_ms + 1, $2) \
-         WHERE parent_session_id = $1 \
-           AND NOT (state IN ('killed', 'failed') AND cleanup_state = 'confirmed')",
-    )
-    .bind(session_id)
-    .bind(now_ms)
-    .execute(&mut **tx)
-    .await?;
-    sql::query(
-        "UPDATE workflow_notices \
-         SET state = 'consumed', reason = 'session_cleared', \
-             dispatch_started_at_ms = NULL, dispatch_command_id = NULL, \
-             dispatch_worker_epoch = NULL, \
-             updated_at_ms = GREATEST(updated_at_ms + 1, $2) \
-         WHERE parent_session_id = $1 AND state IN ('enqueued', 'pending_sync')",
-    )
-    .bind(session_id)
-    .bind(now_ms)
-    .execute(&mut **tx)
-    .await?;
-    sql::query(
-        "UPDATE workflow_notices \
-         SET state = 'unknown', reason = 'transcript_cleared', \
-             updated_at_ms = GREATEST(updated_at_ms + 1, $2) \
-         WHERE parent_session_id = $1 AND state = 'accepted'",
-    )
-    .bind(session_id)
-    .bind(now_ms)
-    .execute(&mut **tx)
-    .await?;
-    Ok(())
-}
-
 /// Fast DB-only Clear under `order_session_clear` (SQLite).
 pub(in crate::store) async fn clear_on_transcript_clear_sqlite(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
@@ -191,17 +132,12 @@ impl Store {
     }
 
     async fn is_workflow_agent_in_main(&self, session_id: &str) -> Result<bool> {
-        Ok(super::eval_sources::read_source!(
-            self,
-            |pool, _postgres| {
-                sql::query_scalar(
-                    "SELECT EXISTS(SELECT 1 FROM workflow_agents WHERE session_id = $1)",
-                )
+        Ok(super::eval_sources::read_source!(self, |pool| {
+            sql::query_scalar("SELECT EXISTS(SELECT 1 FROM workflow_agents WHERE session_id = $1)")
                 .bind(session_id)
                 .fetch_one(pool)
                 .await
-            }
-        )?)
+        })?)
     }
 
     pub async fn admit_workflow(&self, req: AdmitWorkflow) -> Result<AdmitWorkflowOutcome> {

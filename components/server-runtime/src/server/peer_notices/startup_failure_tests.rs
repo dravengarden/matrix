@@ -739,11 +739,3 @@ async fn sqlite_startup_failure_projection_and_trash_contract() {
     )
     .await;
 }
-
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_startup_failure_projection_and_trash_contract() {
-    let root = tempfile::tempdir().unwrap();
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated empty database");
-    durable_startup_failure_contract(&url, root.path()).await;
-}

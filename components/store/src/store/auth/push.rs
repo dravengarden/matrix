@@ -10,7 +10,7 @@ use crate::store::portolan::{authorization, baseline};
 use crate::store::preferences::rows::Audit;
 use crate::store::push_subscriptions::{PushChange, PushEdit};
 use crate::store::sqlite::SqliteStorage;
-use crate::store::{StorageBackend, Store, observed_sql as sql};
+use crate::store::{Store, observed_sql as sql};
 
 /// Preferences of browsers as the journal has them, each with its owner.
 type Documents = Vec<(String, String)>;
@@ -39,8 +39,8 @@ impl Store {
                 sql::commit(rows).await?;
                 Ok(answer)
             }
-            (None, StorageBackend::Postgres(db)) => db.change_push(change, capture).await,
-            (None, StorageBackend::Sqlite(db)) => db.change_push(change, capture).await,
+
+            (None, db) => db.change_push(change, capture).await,
         }
     }
 

@@ -3,7 +3,7 @@
 //! The two orders are session positions and `workspace_item_order`.
 #[cfg(any(test, feature = "test-support"))]
 use super::preferences::faults;
-use super::{StorageBackend, Store, observed_sql as sql};
+use super::{Store, observed_sql as sql};
 
 pub mod agent_folders;
 pub mod agents;

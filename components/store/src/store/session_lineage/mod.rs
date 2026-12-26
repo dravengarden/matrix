@@ -8,7 +8,7 @@
 //! `parent_is_root` tracking so purged pre-migration intermediates fail closed.
 
 mod explore;
-mod pg;
+
 pub mod purge_list;
 mod sqlite;
 mod taken_back;
@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use anyhow::{Context as _, Result, ensure};
 use serde::{Deserialize, Serialize};
 
-use super::{StorageBackend, Store};
+use super::Store;
 use crate::agent_model::Event;
 use crate::model::{Envelope, bound_history_page};
 
@@ -33,7 +33,7 @@ pub const MAX_MATERIALIZED_HOPS: u32 = 16;
 
 pub use explore::LineageQuestionPageDetail;
 pub(super) use explore::{MAX_QUESTION_PAGE_ROWS, decode_question_page_asc};
-pub(super) use pg::{purge_deleted_pg, seal_lineage_on_clear_pg, seal_lineage_on_delete_pg};
+
 pub(super) use sqlite::{
     purge_deleted_sqlite, seal_lineage_on_clear_sqlite, seal_lineage_on_delete_sqlite,
 };
@@ -248,7 +248,8 @@ impl Store {
         // The edge and the rows can be in two databases. A page counts only if the
         // edge is still the same after it was read.
         let mut tries = 0..3;
-        while let StorageBackend::Sqlite(db) = &self.backend {
+        let db = self.sqlite();
+        loop {
             ensure!(tries.next().is_some(), "the lineage keeps changing");
             let edge = async || {
                 db.display_edge(

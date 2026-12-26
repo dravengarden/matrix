@@ -26,7 +26,7 @@ use tokio::task::spawn_blocking;
 #[cfg(any(test, feature = "test-support"))]
 use super::preferences::faults;
 use super::{
-    StorageBackend, Store, observed_sql as sql,
+    Store, observed_sql as sql,
     session_fence::{self, MARK},
     sqlite::SqliteStorage,
 };
@@ -255,17 +255,15 @@ async fn write_mark(
 
 impl Store {
     fn marks_in(&self) -> Result<&SqliteStorage> {
-        match &self.backend {
-            StorageBackend::Sqlite(db) => Ok(db),
-            StorageBackend::Postgres(_) => bail!("only a SQLite Store has a ledger"),
+        {
+            let db = self.sqlite();
+            Ok(db)
         }
     }
 
     /// Whether the session has a mark of any kind.
     pub(super) async fn has_session_mark(&self, session_id: &str) -> Result<bool> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            return Ok(false);
-        };
+        let db = self.sqlite();
         sql::query_scalar("SELECT EXISTS(SELECT 1 FROM settings WHERE key = $1)")
             .bind(format!("{MARK}{session_id}"))
             .fetch_one(&db.pool)
@@ -274,9 +272,7 @@ impl Store {
     }
 
     async fn session_marks(&self) -> Result<BTreeMap<String, Mark>> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            return Ok(BTreeMap::new());
-        };
+        let db = self.sqlite();
         let rows: Vec<(String, String)> =
             sql::query_as("SELECT key, value FROM settings WHERE substr(key, 1, length($1)) = $1")
                 .bind(MARK)
@@ -431,9 +427,8 @@ impl Store {
         let births = self.settle_births().await?;
         let marks = self.session_marks().await?;
         // A Store that never had a ledger is no evidence of anything.
-        let sqlite = matches!(self.backend, StorageBackend::Sqlite(_));
         let unreadable = |reason: String, gone| Look::Unreadable { reason, gone };
-        let (owners, look) = match home.filter(|_| sqlite) {
+        let (owners, look) = match home {
             Some(home) => match spawn_blocking(move || read_owners(&home)).await? {
                 Ok(Some((owners, has_sessions))) => (owners, Look::Readable { has_sessions }),
                 Ok(None) => (
@@ -450,7 +445,7 @@ impl Store {
                 unreadable("no ledger is configured".to_owned(), true),
             ),
         };
-        if sqlite {
+        {
             self.settle_hold(&look, floor)
                 .await
                 .context("whether any session may act")?;

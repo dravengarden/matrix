@@ -11,7 +11,7 @@ use std::time::Duration;
 use anyhow::{Context as _, Result};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 
-use super::{SqliteStorage, StorageBackend, Store};
+use super::{SqliteStorage, Store};
 
 impl Store {
     /// Serving persistence isolation applies only to the writable file Store.
@@ -21,10 +21,7 @@ impl Store {
 
     /// The main database. Whatever builds a Store refuses any other kind.
     pub(in crate::store) fn sqlite(&self) -> &SqliteStorage {
-        match &self.backend {
-            StorageBackend::Sqlite(db) => db,
-            StorageBackend::Postgres(_) => unreachable!("a Store is built on SQLite only"),
-        }
+        &self.backend
     }
 }
 
@@ -49,7 +46,7 @@ impl Store {
             .connect_with(options)
             .await
             .with_context(|| format!("connecting to SQLite {url} read-only"))?;
-        let backend = StorageBackend::Sqlite(SqliteStorage {
+        let backend = SqliteStorage {
             runtime_policy: crate::store::automations::RuntimePolicy::default(),
             _observe_lifeline: None,
             reservations: None,
@@ -59,7 +56,7 @@ impl Store {
             seeded: false,
             database_path: None,
             auth: std::sync::Arc::default(),
-        });
+        };
         Ok(Self {
             backend,
             passkey_storage: std::sync::Arc::default(),
@@ -86,6 +83,23 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn only_sqlite_urls_open_a_store() {
+        let dir = tempfile::tempdir().unwrap();
+        for url in ["postgres://", "postgresql://"] {
+            for result in [
+                Store::connect(url, dir.path().join("artifacts")).await,
+                Store::connect_read_only(url, dir.path().join("artifacts")).await,
+            ] {
+                let Err(error) = result else {
+                    panic!("unsupported Store opened")
+                };
+                assert_eq!(error.to_string(), "unsupported database URL scheme");
+            }
+        }
+        assert!(dir.path().read_dir().unwrap().next().is_none());
+    }
 
     #[tokio::test]
     async fn read_only_sqlite_store_never_creates_or_writes() {

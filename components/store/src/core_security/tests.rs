@@ -82,9 +82,7 @@ impl Fixture {
     }
 
     async fn execute_core_fixture_sql(&self, sql: &'static str) {
-        if let Some(pool) = self.store.postgres_pool() {
-            sqlx::raw_sql(sql).execute(pool).await.unwrap();
-        } else {
+        {
             let pool = sqlx::SqlitePool::connect(&self.url).await.unwrap();
             sqlx::raw_sql(sql).execute(&pool).await.unwrap();
             pool.close().await;
@@ -481,13 +479,7 @@ async fn sqlite_core_ready_commit_failure_retains_namespace_and_recovers() {
 
 async fn ready_failure(postgres: Option<&str>) {
     let fixture = Fixture::new(postgres).await;
-    let (inject, recover) = if postgres.is_some() {
-        (
-            "CREATE FUNCTION core_security_test_fail_ready() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'fixture ready commit failure'; END; $$; \
-         CREATE TRIGGER core_security_test_ready BEFORE UPDATE ON core_security_authority FOR EACH ROW WHEN (NEW.phase = 'ready') EXECUTE FUNCTION core_security_test_fail_ready();",
-            "DROP TRIGGER core_security_test_ready ON core_security_authority; DROP FUNCTION core_security_test_fail_ready();",
-        )
-    } else {
+    let (inject, recover) = {
         (
             "CREATE TRIGGER core_security_test_ready BEFORE UPDATE ON core_security_authority WHEN NEW.phase = 'ready' BEGIN SELECT RAISE(ABORT, 'fixture ready commit failure'); END;",
             "DROP TRIGGER core_security_test_ready;",

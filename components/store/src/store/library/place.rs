@@ -15,7 +15,7 @@ use anyhow::{Context as _, Result, ensure};
 use tokio::sync::watch;
 
 use super::{
-    StorageBackend, Store,
+    Store,
     documents::Beside,
     rows::{self, Command, Key, LibraryTables, List, Orders, Reply},
     sql,
@@ -224,12 +224,10 @@ async fn read_from(home: &Path) -> Result<Found> {
 }
 
 macro_rules! main {
-    ($store:expr, $db:ident, $body:expr) => {
-        match &$store.backend {
-            StorageBackend::Postgres($db) => $body,
-            StorageBackend::Sqlite($db) => $body,
-        }
-    };
+    ($store:expr, $db:ident, $body:expr) => {{
+        let $db = &$store.backend;
+        $body
+    }};
 }
 
 impl Store {
@@ -411,23 +409,15 @@ impl Store {
             .map(|(owner, value)| (Key::workspace(&owner), value))
             .collect();
         // A session without a position stays without one.
-        let sessions: Vec<String> =
-            match &self.backend {
-                StorageBackend::Postgres(db) => {
-                    sql::query_scalar(
-                        "SELECT id FROM sessions WHERE deleted_at IS NULL AND position IS NOT NULL \
-                     ORDER BY position ASC, created_at ASC",
-                    )
-                    .fetch_all(&db.pool)
-                    .await?
-                }
-                StorageBackend::Sqlite(db) => sql::query_scalar(
-                    "SELECT id FROM sessions WHERE deleted_at_ms IS NULL AND position IS NOT NULL \
+        let sessions: Vec<String> = {
+            let db = self.sqlite();
+            sql::query_scalar(
+                "SELECT id FROM sessions WHERE deleted_at_ms IS NULL AND position IS NOT NULL \
                      ORDER BY position ASC, created_at_ms ASC",
-                )
-                .fetch_all(&db.pool)
-                .await?,
-            };
+            )
+            .fetch_all(&db.pool)
+            .await?
+        };
         rows.push((Key::sessions(), serde_json::to_string(&sessions)?));
         Ok(Orders::sorted(rows))
     }
