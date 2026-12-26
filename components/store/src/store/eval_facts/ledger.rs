@@ -378,7 +378,8 @@ impl Store {
         Ok(read_ledger!(self.eval_ledger()?, |pool| {
             sql::query_scalar(
                 "SELECT session_id FROM eval_fact_sessions
-                 UNION SELECT session_id FROM session_cache_events ORDER BY session_id",
+                 UNION SELECT session_id FROM session_cache_events
+                 UNION SELECT session_id FROM turn_cache_facts ORDER BY session_id",
             )
             .fetch_all(pool)
             .await

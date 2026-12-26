@@ -48,14 +48,15 @@ impl Store {
         Ok(())
     }
 
-    /// The first `sess-N` after those of the cache events in `evals.sqlite`.
+    /// The first `sess-N` after those of the cache events and facts in `evals.sqlite`.
     /// The backend counts those of its own database.
     pub(in crate::store) async fn next_number_of_cache_events(&self) -> Result<u64> {
         let Ok(evals) = self.eval_ledger() else {
             return Ok(1);
         };
         let max: Option<i64> = sql::query_scalar(
-            "SELECT max(CAST(substr(session_id, 6) AS INTEGER)) FROM session_cache_events
+            "SELECT max(CAST(substr(session_id, 6) AS INTEGER)) FROM (SELECT session_id FROM session_cache_events
+                 UNION SELECT session_id FROM turn_cache_facts)
              WHERE session_id LIKE 'sess-%' AND substr(session_id, 6) <> ''
                AND substr(session_id, 6) NOT GLOB '*[^0-9]*'",
         )
