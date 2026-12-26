@@ -5,7 +5,7 @@ use crate::local_operator::{read_host_toml, uid};
 use std::{io::Write, os::unix::fs::MetadataExt, process::Command};
 
 const SETTINGS: &str = "/etc/matrix/view-signer.toml";
-const SSH: &str = "/etc/matrix/view-reader.ssh";
+use crate::view_review::{Journal, Review};
 const STATE: &str = "/var/lib/matrix-view-signer";
 
 #[derive(Deserialize, PartialEq)]
@@ -33,79 +33,10 @@ fn request(input: impl Read) -> Result<String> {
     Ok(commit)
 }
 
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct Review {
-    purpose: String,
-    commit: String,
-    tree: String,
-    base: String,
-    call: String,
-    requester: String,
-    provider: String,
-    account: String,
-    preset: String,
-    verdict: String,
-    open_high_or_critical: u32,
-}
-
-impl Review {
-    fn check(&self, commit: &str, base: &str) -> Result<()> {
-        ensure!(
-            self.purpose == "view_release"
-                && self.verdict == "approve"
-                && self.open_high_or_critical == 0
-                && self.commit == commit
-                && self.base == base
-                && oid(&self.tree)
-                && [
-                    &self.call,
-                    &self.account,
-                    &self.requester,
-                    &self.provider,
-                    &self.preset
-                ]
-                .iter()
-                .all(|v| !v.trim().is_empty())
-                && !crate::provider_family::same_family(&self.requester, &self.provider),
-            "no independent review for this release"
-        );
-        Ok(())
-    }
-}
-
-fn transport(commit: &str) -> Result<Review> {
-    require_root_path(Path::new(SSH))?;
-    let mut child = Command::new("ssh")
-        .env_clear()
-        .args([
-            "-F",
-            SSH,
-            "-T",
-            "-oBatchMode=yes",
-            "-oStrictHostKeyChecking=yes",
-            "-oForwardAgent=no",
-            "-oIdentitiesOnly=yes",
-            "-oIdentityAgent=none",
-            "-oClearAllForwardings=yes",
-            "-oConnectTimeout=5",
-            "review-reader",
-        ])
-        .stdin(Stdio::piped())
-        .stderr(Stdio::null())
-        .stdout(Stdio::piped())
-        .spawn()?;
-    child
-        .stdin
-        .take()
-        .context("no relay input")?
-        .write_all(commit.as_bytes())?;
-    let out = child.wait_with_output()?;
-    ensure!(
-        out.status.success() && out.stdout.len() <= 8192,
-        "review reader unavailable"
-    );
-    Ok(serde_json::from_slice(&out.stdout)?)
+// No relay response or caller-supplied file can authorize signing. The
+// isolated reviewer host that would populate this journal does not exist yet.
+fn local_review(dir: &Path, commit: &str) -> Result<Review> {
+    Journal::open(dir)?.review(commit)
 }
 
 fn build(script: &str, review: &Review) -> Result<std::process::Output> {
@@ -203,6 +134,11 @@ impl Profile {
             built.split('\n').nth(1) == Some(review.commit.as_str()),
             "wrong build"
         );
+        let mut journal = Journal::open(dir)?;
+        ensure!(
+            journal.review(&review.commit)? == *review,
+            "review history changed during build"
+        );
         let number = reserve(dir, review)?;
         let (release, commit) = self.sign_for_gate(key, number, built)?;
         ensure!(review.commit == commit, "unexpected revision");
@@ -210,9 +146,10 @@ impl Profile {
             "contract":hex_sha256(self.descriptor),"artifact":hex_sha256(release.artifact.as_bytes()),
             "gate":built.lines().next(),"release":release});
         durable(dir, &format!("signed-{number}"), &receipt)?;
+        journal.signed(review, number)?;
         eprintln!(
             "{}",
-            json!({"action":"signed","number":number,"commit":commit,"tree":review.tree,"call":review.call,"artifact":receipt["artifact"]})
+            json!({"action":"signed","number":number,"commit":commit,"tree":review.tree,"calls":[review.votes[0].call,review.votes[1].call],"artifact":receipt["artifact"]})
         );
         Ok(release)
     }
@@ -235,7 +172,7 @@ impl Profile {
                 dir: Path::new(STATE),
                 policy: signing_policy,
                 check_state: trusted_state,
-                review: transport,
+                review: local_review,
                 build,
                 key: credential,
             },
@@ -292,7 +229,7 @@ impl Profile {
             anyhow::bail!("duplicate");
         }
         audit.at("review", "reader_unavailable");
-        let review = (service.review)(&commit)?;
+        let review = (service.review)(dir, &commit)?;
         audit.at("review", "approval_refused");
         let built = Self::checked_build(&commit, &config.approved_base, &review, |review| {
             audit.at("build", "build_unavailable");
@@ -327,7 +264,7 @@ struct Service<'a> {
     dir: &'a Path,
     policy: fn() -> Result<Option<Settings>>,
     check_state: fn(&Path) -> Result<()>,
-    review: fn(&str) -> Result<Review>,
+    review: fn(&Path, &str) -> Result<Review>,
     build: fn(&str, &Review) -> Result<std::process::Output>,
     key: fn() -> Result<SigningKey>,
 }
@@ -391,7 +328,7 @@ mod tests {
                 }))
             },
             check_state: |_| Ok(()),
-            review: |_| Ok(serde_json::from_value(approval())?),
+            review: |_, _| Ok(serde_json::from_value(approval())?),
             build: |_, _| panic!("unexpected build"),
             key: || panic!("unexpected credential"),
         }
@@ -408,7 +345,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let profile = sample(dir.path().into());
         let mut service = fake(dir.path());
-        service.review = |_| panic!("unexpected SSH");
+        service.review = |_, _| panic!("unexpected review read");
         service.check_state = |_| panic!("unexpected state access");
         for missing in [true, false] {
             service.policy = if missing {
@@ -457,7 +394,7 @@ mod tests {
             ("1", "build", "build_failed"),
             ("0", "build", "invalid_receipt"),
             ("spawn", "build", "build_unavailable"),
-            ("ssh", "review", "reader_unavailable"),
+            ("read", "review", "reader_unavailable"),
             ("refuse", "review", "approval_refused"),
             ("key", "credential", "credential_unavailable"),
             ("policy", "policy", "policy_changed"),
@@ -467,11 +404,11 @@ mod tests {
             service.script = code;
             match code {
                 "spawn" => service.build = |_, _| anyhow::bail!("private"),
-                "ssh" => service.review = |_| anyhow::bail!("private"),
+                "read" => service.review = |_, _| anyhow::bail!("private"),
                 "refuse" => {
-                    service.review = |_| {
+                    service.review = |_, _| {
                         let mut v = approval();
-                        v["verdict"] = json!("needs-attention");
+                        v["votes"][1]["text"] = json!("{}");
                         Ok(serde_json::from_value(v)?)
                     }
                 }
@@ -528,11 +465,44 @@ mod tests {
         Ok(())
     }
 
+    fn seed_reviews(dir: &Path, count: usize) -> Result<()> {
+        let mut j = Journal::open(dir)?;
+        for provider in ["codex", "claude-code"].into_iter().take(count) {
+            j.start(crate::view_review::StartInput {
+                commit: &"a".repeat(40),
+                tree: &"b".repeat(40),
+                base: &"c".repeat(40),
+                call: provider,
+                provider,
+                preset: "signed",
+                revision: &"d".repeat(64),
+            })?;
+            let reply = json!({"review_complete":true,"summary":"checked","findings":[],"verdict":"approve"});
+            j.finish(provider, "account", &reply.to_string(), true)?;
+        }
+        Ok(())
+    }
+
     fn approval() -> Value {
-        json!({"purpose":"view_release","commit":"a".repeat(40),"tree":"b".repeat(40),
-            "base":"c".repeat(40),"requester":"claude-code","provider":"codex",
-            "preset":"astra-6-3-medium","account":"default","call":"call",
-            "verdict":"approve","open_high_or_critical":0})
+        let dir = tempfile::tempdir().unwrap();
+        seed_reviews(dir.path(), 2).unwrap();
+        serde_json::to_value(local_review(dir.path(), &"a".repeat(40)).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn view_signer_single_approval_cannot_start_build() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        seed_reviews(dir.path(), 1)?;
+        let mut service = fake(dir.path());
+        service.review = local_review;
+        let error = sample(dir.path().into())
+            .sign_with(&service, "a".repeat(40).as_bytes(), std::io::sink())
+            .unwrap_err();
+        assert_eq!(
+            serde_json::from_str::<Value>(&error.to_string())?["stage"],
+            "review"
+        );
+        Ok(())
     }
 
     #[test]
@@ -576,6 +546,7 @@ mod tests {
             OsRng.fill_bytes(&mut seed);
             Ok(SigningKey::from_seed(&seed))
         };
+        seed_reviews(root, 2)?;
         refuse(&service, "delivery_failed")?;
         assert!(root.join("signed-1").exists());
         refuse(&service, "already_reserved")?;
@@ -595,19 +566,20 @@ mod tests {
         ] {
             assert!(request(invalid.as_bytes()).is_err());
         }
-        for (key, value) in [
-            ("verdict", json!("needs-attention")),
-            ("purpose", json!("review")),
-            ("provider", json!("claude-other")),
-            ("commit", json!("d".repeat(40))),
-            ("base", json!("e".repeat(40))),
-            ("tree", json!("main")),
-            ("preset", json!("")),
-            ("account", json!("")),
-            ("open_high_or_critical", json!(1)),
+        for (pointer, value) in [
+            ("/votes/0/text", json!("{}")),
+            ("/votes/1/provider", json!("codex-other")),
+            ("/votes/0/account", json!("")),
+            ("/votes/0/preset", json!("")),
+            ("/votes/1/call", json!("codex")),
+            ("/votes/1/revision", json!("changed")),
+            ("/votes/0/prompt", json!("changed")),
+            ("/tree", json!("main")),
+            ("/base", json!("d".repeat(40))),
+            ("/commit", json!("d".repeat(40))),
         ] {
             let mut response = approval();
-            response[key] = value;
+            *response.pointer_mut(pointer).unwrap() = value;
             let review: Review = serde_json::from_value(response)?;
             assert!(
                 Profile::checked_build(&commit, &"c".repeat(40), &review, |_| panic!(
@@ -640,6 +612,7 @@ mod tests {
         })?;
         let wrong = built.replace(&review.commit, &"d".repeat(40));
         assert!(profile.issue(root, &review, &wrong, &key).is_err());
+        seed_reviews(root, 2)?;
         let signed = profile.issue(root, &review, &built, &key)?;
         let audit: Value = serde_json::from_slice(&fs::read(root.join("signed-1"))?)?;
         assert_eq!(audit["release"]["signature"], signed.signature);

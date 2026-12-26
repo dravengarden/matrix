@@ -1,37 +1,49 @@
 # Releasing the upgrade overview
 
-The first Controller release goes through the complete Rust and product gate,
-independent review and owner approval. It installs the trusted executable,
-fixed data descriptor and preflight, the sandboxed build script, and the
-host policy reader. The default mode is `off`. Linux only.
-The HTTP API cannot sign or switch a release.
+**Do not enable this on either current host.** On both the Controller
+machine and the proposed build machine the agent login has passwordless
+sudo. Separate service users cannot protect the key, review records, host
+policy, executable or the page served there. The code may merge disabled.
+Keep the socket stopped, the key absent and the view off.
 
-## Request one release
+The owner still has to choose an isolated host. No host selection, direct
+signer-managed reviewer calls or provisioning are implemented. The signer
+requires its own trusted local review journal. It cannot use the Controller
+relay. There is deliberately no production path to populate that journal
+yet. Do not copy it from an agent-accessible machine. All operational
+examples below describe prerequisites for a future approved installation.
 
-The owner decides once whether to provision this key and enable this view.
-The code ships disabled. Installing the two services, isolating their users,
-pinning the host tools and rehearsing recovery are host work still required.
+## Two reviews of one tree
 
-Request `review.start({purpose:"view_release",commit:"<full main tip>"})`.
-The Controller fetches the pinned HTTPS remote, checks main and ancestry,
-and gives an independent managed reviewer the approved and candidate
-versions of both rules as data in a fresh read-only round. The caller
-cannot set the prompt, reviewer, checkout or result. The Controller stores
-the actual reviewer account, provider and preset alongside the result and
-checks the digest of the document received by the worker. Independence
-compares the reviewer’s provider family with the requesting session’s
-provider family. It does not establish who wrote the code.
+The dark Controller path accepts
+`review.start({purpose:"view_release",commit:"<full main tip>"})`.
+It fetches the pinned remote itself and checks main and ancestry. Each
+operation starts one fresh read-only call. A second operation for that
+commit can take the second slot only after the first approval. Automatic
+selection excludes the first family for that slot. A missing family,
+missing answer, reused call, changed document or refusal blocks signing.
 
-An agent can move main or make a new commit. Moving the tip invalidates a
-pending build. A second commit with the same tree cannot buy a second
-review. Cancellation, refusal, loss of the managed record or a crash after
-reservation also leaves that tree unavailable. A changed tree can request
-one new review. Even a comment edit changes the tree. An agent could
-repeat such edits until a reviewer misses a defect. The new reviewer
-receives no earlier findings. Passing on prior refusals for the same base
-would require a bounded, redacted record safe to share across sessions.
-Until then, monitor repeated refusals and stop signing if they suggest
-repeated attempts to obtain approval. A push alone grants nothing.
+The two approvals must have different provider families. For any one
+writer at least one reviewer is independent. Git attribution and the
+requesting session cannot establish authorship. Both calls use the same
+fixed prompt and document digest. They receive both versions of the rules
+and up to 20 most recent refusals as untrusted data. For every earlier
+high or critical finding each reviewer must answer its `finding_id` once
+with `solved` or `not present`. Missing, duplicate and `open` answers
+refuse, as do new high or critical findings.
+
+Each tree has one claim per slot, across commit aliases and restarts.
+Changing even a comment creates another tree but never clears the view's
+budget. Three refused verdicts block further starts. A separate five-start
+limit counts unresolved calls, including interrupted starts. A completed
+verdict releases its start slot. A signed release begins a new counting
+period. Once blocked, only a trusted person can reset the budget. The
+journal exposes an operator-only reset with a reason and no agent or relay
+route. Neither boundary erases earlier findings or reopens a used tree.
+All refusal text remains in the journal, even beyond the last 20. If the
+review document would be too large the review stops without truncation.
+
+## Future signing procedure
 
 On the signing machine the only request is 40 lowercase hex digits and EOF.
 After approval, a member of the request group can run
@@ -41,15 +53,16 @@ printf %s "$commit" | socat -t 180 STDIO UNIX-CONNECT:/run/matrix-view-sign.sock
 ```
 
 A refused or interrupted job may return no bytes. Only use a complete
-release verified by the receiving operator. The signer checks the Controller
-record for this purpose, commit and approved base, an independent provider,
-an explicit complete approval and zero open high or critical findings.
-It compares its own main tip, tree and host ref to that record before tests.
+release verified by the receiving operator. The signer checks both local
+approvals, provider families, distinct call IDs, prompt and document
+digests, findings, commit, tree and approved base. It checks the journal
+again under lock before issuing the release.
+It compares its own main tip, tree and host ref to the approvals before tests.
 After testing and rebuilding, it checks the remote tip and local enable
 setting again. The private journal assigns increasing numbers and records
 the review, gate, digests and signed release before output. Never delete or roll
-back the journal to retry a request. The Controller enforces one review per tree. The signer reserves by
-commit and number. A crash after reservation may consume a number.
+back the journal to retry a request. Review claims protect both slots of a tree.
+The signer reserves by commit and number. A crash after reservation may consume a number.
 
 Every ordinary refusal emits one JSON line with a stage and fixed reason.
 A valid request also gets a separate `refused-*` entry in the private
@@ -61,28 +74,17 @@ Inspect the reservation and signed receipt before recovery.
 
 ## Host prerequisites and service templates
 
-Keep all policy files and parents root-owned without group or other write
-access. Use separate unprivileged identities for Controller, relay, signer
-and agents. **Do not enable this on a shared account.** Protect the managed
-store, worker and review inputs from shell access. Host administrators or
-anyone controlling these identities or the reviewer runtime are trusted.
-Back up the Controller claims with its store. Disable signing after a loss
-or restore until both journals have been reconciled.
+Keep policy files and parents root-owned without group or other write
+access. The signing host must be outside agent control, including logins,
+administration, recovery and hosting credentials. Protect the review store,
+worker and review inputs. Preserve the journal and disable signing after
+any loss or restore until the records are reconciled.
 
-On the Controller, `/etc/matrix/review-record.toml` sets `remote` (public
-HTTPS URL), `approved_base` (fully gated host commit), `controller_uid`
-and `reader_uid` (dedicated relay). Provision `/var/lib/matrix-reviews`
-0700 and `/run/matrix-reviews` 0755 owned by the Controller. Start with
-this file in place. The relay login permits only the signer's transport
-identity and a forced command equivalent to
-`socat -t 5 STDIO UNIX-CONNECT:/run/matrix-reviews/record.sock`, with no
-shell access, forwarding, startup scripts or terminal. The socket checks
-the kernel peer UID. This returns only approval metadata for one ID.
-Agents have neither that identity nor write access to the records.
+The Controller experiment uses `/etc/matrix/review-record.toml` with the
+public HTTPS `remote`, fully gated `approved_base`, `controller_uid` and
+`reader_uid`. Its private claims belong in `/var/lib/matrix-reviews`.
+The existing read-only socket has no role in signing. Keep it off.
 
-On the signer, `/etc/matrix/view-reader.ssh` pins the `review-reader`
-destination, relay user, dedicated identity file and root-controlled
-known-hosts file. Disable password and interactive authentication.
 `/etc/matrix/view-signer.toml` sets the same `approved_base`, the dedicated
 `signer_uid` and `enabled = false`. The host must apply the following as
 one switch. Keep the socket stopped, the encrypted credential absent and
