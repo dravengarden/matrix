@@ -84,6 +84,8 @@ macro_rules! route {
 pub(in crate::server::evals) use route;
 
 pub(in crate::server::evals) struct Context {
+    #[cfg(target_os = "linux")]
+    pub observation: Option<super::observation::Observation>,
     pub registry: Arc<MetricRegistry>,
     pub scope: u64,
     pub budget: Budget,
@@ -158,6 +160,8 @@ async fn read<Q: ReadQuery>(state: &AppState, scope: &Scope, uri: &Uri) -> Resul
             let result = async {
                 let _permit = EVALS_READ.admit(scope_key).await?;
                 let ctx = Context {
+                    #[cfg(target_os = "linux")]
+                    observation: state.evals.observe(scope, now),
                     registry,
                     scope: scope.fingerprint(),
                     budget: Budget::new(deadline),

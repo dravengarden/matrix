@@ -140,6 +140,8 @@ fn prepare<Q: ReadQuery>(
     let now = chrono::Utc::now().timestamp_millis();
     let deadline = Instant::now() + DEADLINE;
     let ctx = Context {
+        #[cfg(target_os = "linux")]
+        observation: None,
         registry: Arc::clone(registry),
         scope: 7,
         budget: Budget::new(deadline),

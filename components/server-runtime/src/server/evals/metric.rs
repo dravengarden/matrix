@@ -143,6 +143,29 @@ impl ReadQuery for Metric {
         };
         let total = slice.total(data, &ctx.budget, None);
         let seed = format!("{}|{}", registry.digest, self.fingerprint());
+        #[cfg(target_os = "linux")]
+        if let Some(obs) = &mut ctx.observation {
+            obs.start("metric", metric);
+            obs.input["total"] = obs.cell(
+                total.as_ref(),
+                data.excluded(&families, bounds),
+                Some(&seed),
+            );
+            obs.input["window"] = json!(bounds);
+            obs.input["step"] = json!(self.step);
+            obs.input["watermark"] = json!(ctx.complete_through_ms);
+            obs.input["by"] = json!(self.by.is_some());
+            if self.includes.contains("control") {
+                obs.input["control"] = Value::Null;
+            }
+            if matches!(self.detail, Detail::Full)
+                && self.includes.contains("distribution")
+                && metric.declaration.statistic == Statistic::Quantile
+            {
+                obs.input["distribution"] =
+                    json!(metric.declaration.numerator.sum.as_ref().unwrap()[0]);
+            }
+        }
         let summary = estimate(
             metric,
             total.as_ref(),
@@ -201,6 +224,21 @@ impl ReadQuery for Metric {
         {
             omit(&mut body, "distribution", 1);
         }
+        #[cfg(target_os = "linux")]
+        if let Some(obs) = ctx.observation.take() {
+            obs.compare(
+                &body,
+                &[
+                    "schema",
+                    "summary",
+                    "series",
+                    "distribution",
+                    "control",
+                    "control_unavailable",
+                    "budget",
+                ],
+            );
+        }
         Ok(cap(body, self.detail, trim))
     }
 }
@@ -241,15 +279,35 @@ impl Metric {
                     .cmp(&event_count(a_cells))
                     .then_with(|| a.cmp(b))
             });
-            if cells.len() > 8 {
-                let mut other = BTreeMap::<_, Aggregate>::new();
-                for (_, points) in cells.drain(8..) {
-                    for (at, cell) in points {
-                        other.entry(at).or_default().merge(cell);
-                    }
-                }
-                cells.push((Some("other".into()), other));
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(obs) = &mut ctx.observation {
+            let mut groups = Vec::new();
+            if !complete {
+                obs.reject();
             }
+            let other = Some("other".to_string());
+            for (index, (value, points)) in cells.iter().enumerate() {
+                if !obs.reserve(32 + value.as_ref().map_or(0, String::len)) {
+                    break;
+                }
+                let hash = filter_hash(if index < 8 { value } else { &other });
+                let buckets = obs.buckets(
+                    points.iter().map(|(&at, cell)| (at, cell)),
+                    Some((seed, hash)),
+                );
+                groups.push(json!({"value":value,"buckets":buckets}));
+            }
+            obs.input["groups"] = Value::Array(groups);
+        }
+        if self.by.is_some() && cells.len() > 8 {
+            let mut other = BTreeMap::<_, Aggregate>::new();
+            for (_, points) in cells.drain(8..) {
+                for (at, cell) in points {
+                    other.entry(at).or_default().merge(cell);
+                }
+            }
+            cells.push((Some("other".into()), other));
         }
         let empty = Aggregate::default();
         cells
@@ -350,9 +408,19 @@ fn control(
     let Some((previous, current)) =
         daily_cells(ctx, data, &prefix).zip(daily_cells(ctx, data, &slice))
     else {
+        #[cfg(target_os = "linux")]
+        if let Some(obs) = &mut ctx.observation {
+            obs.reject();
+        }
         ctx.budget.exhaust(&slice.metric.declaration.id);
         return (Value::Null, Some("budget_exhausted"));
     };
+    #[cfg(target_os = "linux")]
+    if let Some(obs) = &mut ctx.observation {
+        let before = obs.buckets(baseline.buckets(EVAL_DAY_MS).zip(&previous), None);
+        let after = obs.buckets(slice.bounds.buckets(EVAL_DAY_MS).zip(&current), None);
+        obs.input["control"] = json!({"baseline":baseline,"previous":before,"current":after});
+    }
     let previous_values: Vec<_> = previous
         .iter()
         .map(|cell| cell.point(slice.metric))

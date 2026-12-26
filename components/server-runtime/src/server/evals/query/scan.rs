@@ -89,7 +89,7 @@ pub(in crate::server::evals) struct Data {
     pub(super) scan: Scan,
     rows: BTreeMap<Family, Vec<Row>>,
     excluded: Vec<(Family, i64, u64)>,
-    capture: (i64, i64),
+    pub(in crate::server::evals) capture: (i64, i64),
     markers: Vec<Marker>,
 }
 

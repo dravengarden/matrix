@@ -227,16 +227,41 @@ impl ReadQuery for Compare {
             query["a_window"] = query["window"].clone();
             query["b_window"] = resolved(&self.b)["window"].take();
         }
-        Ok(cap(
-            json!({
-                "schema": "matrix.evals.compare/v1", "resolved_query": query,
-                "a": a_est.summary, "b": b_est.summary,
-                "difference": difference, "relative": relative, "shared_units": shared,
-                "observational": true, "omitted": {}, "budget": ctx.budget.body(),
-            }),
-            self.detail,
-            |_| false,
-        ))
+        let body = json!({
+            "schema": "matrix.evals.compare/v1", "resolved_query": query,
+            "a": a_est.summary, "b": b_est.summary,
+            "difference": difference, "relative": relative, "shared_units": shared,
+            "observational": true, "omitted": {}, "budget": ctx.budget.body(),
+        });
+        #[cfg(target_os = "linux")]
+        if let Some(mut obs) = ctx.observation.take() {
+            obs.start("compare", metric);
+            obs.input["a"] = obs.cell(
+                a_cell.as_ref(),
+                data.excluded(&families, self.a.bounds()),
+                Some(&format!("{seed}|a")),
+            );
+            obs.input["b"] = obs.cell(
+                b_cell.as_ref(),
+                data.excluded(&families, self.b.bounds()),
+                Some(&format!("{seed}|b")),
+            );
+            obs.input["seed"] = super::query::observation::seed(&seed);
+            obs.compare(
+                &body,
+                &[
+                    "schema",
+                    "a",
+                    "b",
+                    "difference",
+                    "relative",
+                    "shared_units",
+                    "observational",
+                    "budget",
+                ],
+            );
+        }
+        Ok(cap(body, self.detail, |_| false))
     }
 }
 
