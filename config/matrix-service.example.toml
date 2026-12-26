@@ -24,15 +24,9 @@ schema = 1
 # Antigravity remote sessions that can start Matrix background commands. Other Providers and native sessions cannot enable them.
 # array of at most 32 selectors `<provider>:<mode>` with a lowercase Provider ID (1-64 ASCII characters, digits and hyphens allowed, starting with a letter or digit) or `*`, and mode `native`, `remote` or `*`; applies live.
 # commands = ["antigravity:remote"]
-# Sessions that can define, start or send to Matrix subagents.
-# array of at most 32 selectors `<provider>:<mode>` with a lowercase Provider ID (1-64 ASCII characters, digits and hyphens allowed, starting with a letter or digit) or `*`, and mode `native`, `remote` or `*`; applies live.
-# subagents = ["antigravity:remote"]
 # Sessions that can create Swarms or add Swarm workers.
 # array of at most 32 selectors `<provider>:<mode>` with a lowercase Provider ID (1-64 ASCII characters, digits and hyphens allowed, starting with a letter or digit) or `*`, and mode `native`, `remote` or `*`; applies live.
 # swarm = []
-# Sessions that can start Workflows.
-# array of at most 32 selectors `<provider>:<mode>` with a lowercase Provider ID (1-64 ASCII characters, digits and hyphens allowed, starting with a letter or digit) or `*`, and mode `native`, `remote` or `*`; applies live.
-# workflows = []
 # Sessions that can request Matrix diagnostics, hover and code summaries.
 # array of at most 32 selectors `<provider>:<mode>` with a lowercase Provider ID (1-64 ASCII characters, digits and hyphens allowed, starting with a letter or digit) or `*`, and mode `native`, `remote` or `*`; applies live.
 # code_reads = []
