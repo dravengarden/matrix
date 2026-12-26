@@ -394,6 +394,13 @@ impl<'a> Journal<'a> {
         self.save()
     }
 
+    // The isolated signer has no access to Controller call records. Require
+    // its local journal to have settled all starts before either signing check.
+    pub fn for_signing(&self, commit: &str) -> Result<Review> {
+        ensure!(self.pending().is_empty(), "review recovery required");
+        self.review(commit)
+    }
+
     pub fn review(&self, commit: &str) -> Result<Review> {
         self.available()?;
         let mut slots = self.history.starts.iter().filter(|s| s.commit == commit);

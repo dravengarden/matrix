@@ -36,7 +36,7 @@ fn request(input: impl Read) -> Result<String> {
 // No relay response or caller-supplied file can authorize signing. The
 // isolated reviewer host that would populate this journal does not exist yet.
 fn local_review(dir: &Path, commit: &str) -> Result<Review> {
-    Journal::open(dir)?.review(commit)
+    Journal::open(dir)?.for_signing(commit)
 }
 
 fn build(script: &str, review: &Review) -> Result<std::process::Output> {
@@ -136,7 +136,7 @@ impl Profile {
         );
         let mut journal = Journal::open(dir)?;
         ensure!(
-            journal.review(&review.commit)? == *review,
+            journal.for_signing(&review.commit)? == *review,
             "review history changed during build"
         );
         let number = reserve(dir, review)?;

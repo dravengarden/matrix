@@ -229,3 +229,17 @@ fn review_record_failed_finish_reconciles_once_across_restarts() -> Result<()> {
     assert!(begin(&mut j, 4, "codex").is_err());
     Ok(())
 }
+
+#[test]
+fn review_record_signer_waits_for_unsettled_local_history() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut j = Journal::open(dir.path())?;
+    accept(&mut j, 1, "codex")?;
+    accept(&mut j, 1, "claude-code")?;
+    j.for_signing(&id(1))?;
+    let call = begin(&mut j, 2, "codex")?;
+    assert!(j.for_signing(&id(1)).is_err());
+    j.recover_terminal(&call, "", None, false)?;
+    assert!(j.for_signing(&id(1)).is_err());
+    Ok(())
+}
