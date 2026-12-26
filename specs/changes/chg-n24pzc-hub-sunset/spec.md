@@ -1941,7 +1941,7 @@ main Store has the direction and the generations before and after.
    those in the queue of the ledger's writer.
 3. Look **behind the mark**: the queue is with the actor. No turn, effect, reload, login
    change, context change, start-up clean-up, output pause or unacknowledged output. The
-   fork is settled, a pending one too. The worker is absent, or connected, idle and
+   fork is settled; a pending one counts as open. The worker is absent, or connected, idle and
    fitting. If not, the mark goes and the session is skipped. Nothing is cancelled.
 4. Read the rows and write them in one ledger commit that expects the generation before
    and sets the one after. **This decides.** Rows of an earlier stay are not there: the
