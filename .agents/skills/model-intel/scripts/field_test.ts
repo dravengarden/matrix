@@ -537,6 +537,12 @@ test("readCacheTelemetryAudit detects unprojected rollback turns despite stale c
       assertEquals([told.projection, told.moved_turns_without_facts], [projection, answer]);
       assertEquals(told.source, "turn_cache_facts");
     }
+    const projection = { schema: 1, sessions: [{ id: "s1", rows: [
+      [6, now - 1, { kind: "turn_end" }],
+    ] }] };
+    // The Controller has already allowed for the newest turn's pending fact.
+    const settled = readCacheTelemetryAudit(dbPath, 14, now, () => 0, projection);
+    assertEquals([settled.projection, settled.providers[0]?.turns], ["complete", 2]);
     db.query("DELETE FROM turn_cache_facts WHERE turn_end_seq = 5").run();
     const missing = readCacheTelemetryAudit(dbPath, 14, now);
     assertEquals([missing.projection, missing.moved_sessions], ["incomplete", 1]);

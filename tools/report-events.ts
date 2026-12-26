@@ -1,6 +1,6 @@
 // The Controller resolves marks, generations and large transcript objects.
 // Build only temporary tables on the read-only report connection.
-import type { Database } from "bun:sqlite";
+import { Database } from "bun:sqlite";
 import { Command } from "./lib/command.ts";
 
 export async function auditInput(
@@ -27,7 +27,7 @@ export async function auditInput(
   return JSON.parse(new TextDecoder().decode(result.stdout));
 }
 
-export function useReportEvents(db: Database, answer: unknown): number {
+export function useReportEvents(db: Database, answer: unknown): void {
   if (
     !answer ||
     typeof answer !== "object" ||
@@ -56,6 +56,27 @@ export function useReportEvents(db: Database, answer: unknown): number {
       event.run(id, seq, at, JSON.stringify(payload));
     }
   }
+  if (answer.sessions.length) {
+    db.exec(`CREATE TEMP VIEW events AS
+      SELECT session_id,seq,ts_ms,payload FROM main.events
+      WHERE session_id NOT IN (SELECT id FROM report_sessions)
+      UNION ALL SELECT session_id,seq,ts_ms,payload FROM report_events`);
+  }
+}
+
+export function openReport(database: string, moved: unknown): Database {
+  const db = new Database(database, { readonly: true });
+  try {
+    if (moved !== undefined) db.transaction(() => useReportEvents(db, moved))();
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}
+
+// Run inside the same main Store snapshot as the report.
+export function checkReportEvents(db: Database): number {
   // A move could have started after the command took its snapshot.
   const missing = db
     .query(`SELECT 1 FROM settings
@@ -64,11 +85,5 @@ export function useReportEvents(db: Database, answer: unknown): number {
     LIMIT 1`)
     .get();
   if (missing) throw new Error("transcript_unavailable: incomplete moved-events reply");
-  if (answer.sessions.length) {
-    db.exec(`CREATE TEMP VIEW events AS
-      SELECT session_id,seq,ts_ms,payload FROM main.events
-      WHERE session_id NOT IN (SELECT id FROM report_sessions)
-      UNION ALL SELECT session_id,seq,ts_ms,payload FROM report_events`);
-  }
-  return answer.sessions.length;
+  return (db.query("SELECT count(*) AS n FROM report_sessions").get() as { n: number }).n;
 }

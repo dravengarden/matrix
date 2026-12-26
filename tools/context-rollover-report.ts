@@ -3,8 +3,8 @@
 // opening prompt and whether a `context_rolled_over` marker preceded it, so a
 // renewed first turn can be compared with ordinary cold resumes.
 //
-//   bun tools/context-rollover-report.ts /var/lib/cowboy/cowboy.sqlite3 [--days 30] [--json]
-import { auditInput, useReportEvents } from "./report-events.ts";
+//   bun tools/context-rollover-report.ts /var/lib/cowboy/cowboy.sqlite3 [--controller PATH --home DIR] [--days 30] [--json]
+import { auditInput, checkReportEvents, useReportEvents } from "./report-events.ts";
 import { Database } from "bun:sqlite";
 
 export interface RawTurnRow {
@@ -251,7 +251,10 @@ function refuseMovedTranscripts(db: Database): void {
 
 export function readRolloverTurns(db: Database, since: number, moved?: unknown): RawTurnRow[] {
   if (moved === undefined) refuseMovedTranscripts(db);
-  else useReportEvents(db, moved);
+  else {
+    useReportEvents(db, moved);
+    checkReportEvents(db);
+  }
   // One row per completed turn whose FIRST non-steering prompt opener is a
   // human prompt (never matching a later human steer on an automated turn).
   return db
