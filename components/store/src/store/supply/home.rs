@@ -70,11 +70,10 @@ async fn prerequisite<D: Set>(store: &Store) -> Result<Condition> {
         let found: String = db.query_row(&query, [], |r| r.get(0))?;
         ensure!(found == expected, "{name} is from another move");
         if name == "catalog" {
-            let owed: bool = db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM core_catalog_owed)",
-                [],
-                |r| r.get(0),
-            )?;
+            let owed: bool =
+                db.query_row("SELECT EXISTS(SELECT 1 FROM core_catalog_owed)", [], |r| {
+                    r.get(0)
+                })?;
             ensure!(!owed, "finish the catalog writes before moving Portolan");
         }
         Ok(())
@@ -86,11 +85,15 @@ macro_rules! collection {
         impl CoreTables for $part {
             const NAME: &'static str = $name;
             const STEPS: &'static [&'static str] = &[concat!(
-                "CREATE TABLE core_", $name, "_rows(
+                "CREATE TABLE core_",
+                $name,
+                "_rows(
                     source TEXT NOT NULL, position INTEGER NOT NULL, cells TEXT NOT NULL,
                     PRIMARY KEY(source,position)
                 ) STRICT;
-                CREATE TABLE core_", $name, "_moved(
+                CREATE TABLE core_",
+                $name,
+                "_moved(
                     singleton INTEGER PRIMARY KEY CHECK(singleton=1),
                     digest TEXT NOT NULL, at_ms INTEGER NOT NULL,
                     generation TEXT NOT NULL DEFAULT ''
@@ -138,6 +141,8 @@ macro_rules! collection {
 
             fn clear(tx: &CoreTx<'_, Self>) -> Result<()> {
                 tx.execute(concat!("DELETE FROM core_", $name, "_rows"), [])?;
+                #[cfg(test)]
+                crate::store::preferences::faults::hit("inside the collection return")?;
                 tx.execute(concat!("DELETE FROM core_", $name, "_moved"), [])?;
                 Ok(())
             }
@@ -162,19 +167,27 @@ async fn check_copy<D: Set + Domain<Rows = Rows>>(store: &Store, rows: Rows) -> 
 
 async fn fence<D: Set + Domain>(store: &Store) -> Result<()> {
     let tables: Vec<_> = D::TABLES.iter().map(|t| t.0).collect();
-    store.fence_moved::<D>(&tables, &["INSERT", "UPDATE", "DELETE"]).await
+    store
+        .fence_moved::<D>(&tables, &["INSERT", "UPDATE", "DELETE"])
+        .await
 }
 
 async fn inspect<D: Set + Domain<Rows = Rows>>(store: &Store) -> Result<Rows> {
     let stay = store.stay::<D>().await?;
     let main = D::read_main(store).await?;
     if let Some(home) = stay.home() {
-        ensure!(store.is_of_last_move::<D>(home).await?, "another move of {}", D::NAME);
+        ensure!(
+            store.is_of_last_move::<D>(home).await?,
+            "another move of {}",
+            D::NAME
+        );
         let check = prerequisite::<D>(store).await?;
-        let rows = home.read::<D, _>(move |db| {
-            check(db)?;
-            D::read(db)
-        }).await?;
+        let rows = home
+            .read::<D, _>(move |db| {
+                check(db)?;
+                D::read(db)
+            })
+            .await?;
         ensure!(rows == main, "the two copies of {} differ", D::NAME);
         Ok(rows)
     } else {
@@ -193,10 +206,16 @@ async fn locate<D: Set + Domain<Rows = Rows>>(store: &Store, home: &Path) -> Res
 }
 
 async fn send<D: Set + Domain<Rows = Rows>>(
-    store: &Store, home: &Path, ledger: &Ledger, floor: &Path, writes: &'static [u32],
+    store: &Store,
+    home: &Path,
+    ledger: &Ledger,
+    floor: &Path,
+    writes: &'static [u32],
 ) -> Result<()> {
-    ensure!(writes.contains(&D::FORMAT) && ledger_format::reader_floor(floor) >= D::FORMAT,
-        "rollback_release_unverified");
+    ensure!(
+        writes.contains(&D::FORMAT) && ledger_format::reader_floor(floor) >= D::FORMAT,
+        "rollback_release_unverified"
+    );
     locate::<D>(store, home).await?;
     fence::<D>(store).await?;
     store.move_domain::<D>(home, ledger, floor, writes).await?;
@@ -213,7 +232,9 @@ async fn back<D: Set + Return<Rows = Rows>>(store: &Store, ledger: &Ledger) -> R
 // Never clear a different ledger supplied by the caller.
 async fn verify_ledger<D: Set + Domain<Rows = Rows>>(store: &Store, ledger: &Ledger) -> Result<()> {
     let stay = store.stay::<D>().await?;
-    let home = stay.home().context("the domain is still in the main Store")?;
+    let home = stay
+        .home()
+        .context("the domain is still in the main Store")?;
     let generation = |db: &Connection| -> Result<String> {
         let query = format!("SELECT generation FROM core_{}_moved", D::NAME);
         Ok(db.query_row(&query, [], |r| r.get(0))?)
@@ -221,7 +242,10 @@ async fn verify_ledger<D: Set + Domain<Rows = Rows>>(store: &Store, ledger: &Led
     let expected = home.read::<D, _>(generation).await?;
     let ledger = ledger.clone();
     let found = tokio::task::spawn_blocking(move || ledger.read(generation)).await??;
-    ensure!(!expected.is_empty() && found == expected, "different Home ledger");
+    ensure!(
+        !expected.is_empty() && found == expected,
+        "different Home ledger"
+    );
     Ok(())
 }
 
@@ -233,13 +257,18 @@ async fn difference<D: Set + Domain<Rows = Rows>>(store: &Store) -> Result<Strin
         return Ok(hex_sha256(&serde_json::to_vec(&(D::NAME, mark, main))?));
     }
     let stay = store.stay::<D>().await?;
-    let home = stay.home().context("the domain is still in the main Store")?;
+    let home = stay
+        .home()
+        .context("the domain is still in the main Store")?;
     let rows = home.read::<D, _>(D::read).await?;
     rows::pair::<D>(&main, &rows)
 }
 
 async fn settle<D: Set + Return<Rows = Rows>>(
-    store: &Store, ledger: &Ledger, keep: DomainPlace, accept: &str,
+    store: &Store,
+    ledger: &Ledger,
+    keep: DomainPlace,
+    accept: &str,
 ) -> Result<()> {
     ensure!(difference::<D>(store).await? == accept, "choice expired");
     if store.place_of::<D>().await == DomainPlace::Lost {
@@ -248,20 +277,24 @@ async fn settle<D: Set + Return<Rows = Rows>>(
     }
     verify_ledger::<D>(store, ledger).await?;
     match keep {
-        DomainPlace::Main => KEEP_MAIN.scope(
-            accept.to_owned(), store.refuse_ledger::<D>(ledger)
-        ).await,
+        DomainPlace::Main => {
+            KEEP_MAIN
+                .scope(accept.to_owned(), store.refuse_ledger::<D>(ledger))
+                .await
+        }
         DomainPlace::Home => {
             let check = prerequisite::<D>(store).await?;
             let stay = store.stay::<D>().await?;
             let home = stay.home().context("no ledger")?;
-            let (rows, generation) = home.read::<D, _>(move |db| {
-                check(db)?;
-                let query = format!("SELECT generation FROM core_{}_moved", D::NAME);
-                let generation: String = db.query_row(&query, [], |r| r.get(0))?;
-                ensure!(!generation.is_empty(), "missing move generation");
-                Ok((D::read(db)?, generation))
-            }).await?;
+            let (rows, generation) = home
+                .read::<D, _>(move |db| {
+                    check(db)?;
+                    let query = format!("SELECT generation FROM core_{}_moved", D::NAME);
+                    let generation: String = db.query_row(&query, [], |r| r.get(0))?;
+                    ensure!(!generation.is_empty(), "missing move generation");
+                    Ok((D::read(db)?, generation))
+                })
+                .await?;
             rows::restore::<D>(store, &rows, &generation, accept).await
         }
         _ => bail!("choose the main Store or Home"),
@@ -298,8 +331,22 @@ impl Collection {
     ///
     /// # Errors
     /// Refused until the reader floor, writer release and predecessor all agree.
-    pub async fn move_to_home(self, store: &Store, home: &Path, ledger: &Ledger, floor: &Path) -> Result<()> {
-        run!(self, send, store, home, ledger, floor, ledger_format::WRITES)
+    pub async fn move_to_home(
+        self,
+        store: &Store,
+        home: &Path,
+        ledger: &Ledger,
+        floor: &Path,
+    ) -> Result<()> {
+        run!(
+            self,
+            send,
+            store,
+            home,
+            ledger,
+            floor,
+            ledger_format::WRITES
+        )
     }
 
     /// Give a verified frozen copy back to the main Store.
@@ -322,7 +369,13 @@ impl Collection {
     ///
     /// # Errors
     /// Refuses a stale choice or a restore that cannot satisfy all constraints.
-    pub async fn settle(self, store: &Store, ledger: &Ledger, keep: DomainPlace, accept: &str) -> Result<()> {
+    pub async fn settle(
+        self,
+        store: &Store,
+        ledger: &Ledger,
+        keep: DomainPlace,
+        accept: &str,
+    ) -> Result<()> {
         run!(self, settle, store, ledger, keep, accept)
     }
 }
