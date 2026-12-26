@@ -13,6 +13,7 @@ use cowboy::matrix_session_rules::work::{
 use crate::store::{NoticeDeliveryState, Store};
 
 pub mod follow;
+pub mod project;
 
 #[cfg(test)]
 pub(in crate::server) mod tests;
@@ -269,9 +270,13 @@ pub async fn tell(
         Settled::Ended(state, reason) => (state, reason),
         Settled::NeverTaken => bail!("the session took {notice} and does not know it"),
     };
-    store
+    if store
         .settle_told_notice(session, &notice, end, now_ms)
-        .await?;
+        .await?
+    {
+        // The session may have heard more in between. Then the older word is in the row.
+        project::by_word(desk, store, session, &notice, now_ms).await?;
+    }
     Ok(Told::Over)
 }
 

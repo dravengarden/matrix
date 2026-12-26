@@ -55,6 +55,7 @@ mod delegation;
 mod editing;
 mod held_prompts;
 mod holds;
+mod notice_rows;
 mod providers;
 mod trash;
 mod wakeups;
@@ -223,7 +224,7 @@ impl Desk {
         let (tx, left) = mpsc::channel(8);
         hub.set_dispatch_tx(tx);
         let home = dir.path().join("home");
-        std::fs::create_dir(&home).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
         let host = open(&home).await.unwrap();
         let actor = SessionActor::new(host.cas().clone()).shown_in(hub.clone());
         let host = host.with_rust_actor(actor);
@@ -262,6 +263,29 @@ impl Desk {
 
     async fn sql(&self, text: &str) {
         self.store.execute_for_test(text).await.unwrap();
+    }
+
+    /// A command of [`S`] that is over, and its notice. Only the lease of a command opens
+    /// the fence for its row, so take the fence of that table away.
+    async fn command_is_over(&self, command: &str, text: &str) {
+        self.sql("DROP TRIGGER IF EXISTS background_commands_new_session_id_session_moved")
+            .await;
+        self.sql(&format!(
+            "INSERT INTO background_commands(command_id, session_id, owner_user_id,
+                 provider_account_id, target_machine_id, operation_id, args_hash,
+                 clear_generation, command_preview, cwd, state, cleanup_state,
+                 created_at_ms, deadline_ms, updated_at_ms)
+             VALUES('{command}','{S}','owner','','local','op-{command}','hash',0,'true','/tmp',
+                 'completed','confirmed',1,2,3)"
+        ))
+        .await;
+        self.sql(&format!(
+            "INSERT INTO background_command_notices(completion_id, command_id,
+                 parent_session_id, clear_generation, state, notice_text, created_at_ms,
+                 updated_at_ms)
+             VALUES('bg-command-notice:{command}','{command}','{S}',0,'enqueued','{text}',5,5)"
+        ))
+        .await;
     }
 
     async fn setting(&self, prefix: &str, value: &Value) {
