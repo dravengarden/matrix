@@ -35,38 +35,53 @@ pub fn current_evidence<'a>(current: &'a Evidence, legacy: Option<&'a Evidence>)
         .unwrap_or(current)
 }
 
-macro_rules! capture {
-    ($name:ident, $db:ty) => {
-        pub(in crate::store) async fn $name(tx:&mut sqlx::Transaction<'_, $db>, owner:&str, operation:&str, receipt:&Receipt) -> Result<()> {
-            let Some(plan)=&receipt.revocation else {return Ok(())};
-            let rows: Vec<(String,i32,Option<serde_json::Value>)>=sql::query_as("SELECT a.session_id,a.agent_no,a.exit_evidence FROM session_agents a JOIN sessions s ON s.id=a.session_id WHERE COALESCE(s.owner_user_id,CASE WHEN s.required_policy_schema=1 THEN 'local' END)=$1 AND a.provider_account_id=$2 AND a.state='retired'")
+pub(in crate::store) async fn capture_retired_sqlite(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    owner: &str,
+    operation: &str,
+    receipt: &Receipt,
+) -> Result<()> {
+    let Some(plan) = &receipt.revocation else {
+        return Ok(());
+    };
+    let rows: Vec<(String,i32,Option<serde_json::Value>)>=sql::query_as("SELECT a.session_id,a.agent_no,a.exit_evidence FROM session_agents a JOIN sessions s ON s.id=a.session_id WHERE COALESCE(s.owner_user_id,CASE WHEN s.required_policy_schema=1 THEN 'local' END)=$1 AND a.provider_account_id=$2 AND a.state='retired'")
                 .bind(owner).bind(receipt.account_id.as_str()).fetch_all(&mut **tx).await?;
-            for (session,number,exit) in rows {
-                if !plan.sessions.iter().any(|target| target.session_id==session && u32::try_from(number).is_ok_and(|n| target.agent_nos.contains(&n))) { continue; }
-                if let Some(exit)=exit {
-                    let value=AgentStop::Retired {exit};
-                    if value.retired() {
-                        sql::query("INSERT INTO provider_account_agent_stops(owner_user_id,operation_id,session_id,agent_no,value) VALUES ($1,$2,$3,$4,$5) ON CONFLICT(owner_user_id,operation_id,session_id,agent_no) DO UPDATE SET value=excluded.value")
+    for (session, number, exit) in rows {
+        if !plan.sessions.iter().any(|target| {
+            target.session_id == session
+                && u32::try_from(number).is_ok_and(|n| target.agent_nos.contains(&n))
+        }) {
+            continue;
+        }
+        if let Some(exit) = exit {
+            let value = AgentStop::Retired { exit };
+            if value.retired() {
+                sql::query("INSERT INTO provider_account_agent_stops(owner_user_id,operation_id,session_id,agent_no,value) VALUES ($1,$2,$3,$4,$5) ON CONFLICT(owner_user_id,operation_id,session_id,agent_no) DO UPDATE SET value=excluded.value")
                             .bind(owner).bind(operation).bind(session).bind(number).bind(serde_json::to_string(&value)?).execute(&mut **tx).await?;
-                    }
-                }
             }
-            // Retired-only targets are complete as soon as the captured proof
-            // is durable. No synthetic Machine observation is fabricated.
-            for target in &plan.sessions {
-                let count: i64=sql::query_scalar("SELECT COUNT(*) FROM provider_account_agent_stops WHERE owner_user_id=$1 AND operation_id=$2 AND session_id=$3")
-                    .bind(owner).bind(operation).bind(&target.session_id).fetch_one(&mut **tx).await?;
-                if usize::try_from(count)?==target.agent_nos.len() && let Some(machine)=&target.machine_id {
-                    let aggregate=Evidence {account_id:receipt.account_id.clone(),session_id:target.session_id.clone(),machine_id:machine.clone(),recipient_fingerprint:String::new(),tree_exit:None};
-                    sql::query("INSERT INTO provider_account_stops(owner_user_id,operation_id,session_id,value) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING")
-                        .bind(owner).bind(operation).bind(&target.session_id).bind(serde_json::to_string(&aggregate)?).execute(&mut **tx).await?;
-                }
-            }
-            Ok(())
         }
     }
+    // Retired-only targets are complete as soon as the captured proof
+    // is durable. No synthetic Machine observation is fabricated.
+    for target in &plan.sessions {
+        let count: i64=sql::query_scalar("SELECT COUNT(*) FROM provider_account_agent_stops WHERE owner_user_id=$1 AND operation_id=$2 AND session_id=$3")
+                    .bind(owner).bind(operation).bind(&target.session_id).fetch_one(&mut **tx).await?;
+        if usize::try_from(count)? == target.agent_nos.len()
+            && let Some(machine) = &target.machine_id
+        {
+            let aggregate = Evidence {
+                account_id: receipt.account_id.clone(),
+                session_id: target.session_id.clone(),
+                machine_id: machine.clone(),
+                recipient_fingerprint: String::new(),
+                tree_exit: None,
+            };
+            sql::query("INSERT INTO provider_account_stops(owner_user_id,operation_id,session_id,value) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING")
+                        .bind(owner).bind(operation).bind(&target.session_id).bind(serde_json::to_string(&aggregate)?).execute(&mut **tx).await?;
+        }
+    }
+    Ok(())
 }
-capture!(capture_retired_sqlite, sqlx::Sqlite);
 
 impl Store {
     pub async fn provider_account_agent_stop(
@@ -142,31 +157,52 @@ impl Store {
     }
 }
 
-macro_rules! check_agents {
-    ($name:ident,$db:ty) => {
-        pub(in crate::store::provider_accounts) async fn $name(tx:&mut sqlx::Transaction<'_, $db>,owner:&str,operation:&str,receipt:&Receipt,plan:&super::Plan)->Result<bool> {
-            for target in &plan.sessions {
-                anyhow::ensure!(!target.agent_nos.is_empty() && target.agent_nos.iter().all(|n|*n>0), "invalid revocation agent scope");
-                let value: Option<String> = sql::query_scalar("SELECT value FROM provider_account_stops WHERE owner_user_id=$1 AND operation_id=$2 AND session_id=$3")
+pub(in crate::store::provider_accounts) async fn all_satisfied_sqlite(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    owner: &str,
+    operation: &str,
+    receipt: &Receipt,
+    plan: &super::Plan,
+) -> Result<bool> {
+    for target in &plan.sessions {
+        anyhow::ensure!(
+            !target.agent_nos.is_empty() && target.agent_nos.iter().all(|n| *n > 0),
+            "invalid revocation agent scope"
+        );
+        let value: Option<String> = sql::query_scalar("SELECT value FROM provider_account_stops WHERE owner_user_id=$1 AND operation_id=$2 AND session_id=$3")
                     .bind(owner).bind(operation).bind(&target.session_id).fetch_optional(&mut **tx).await?;
-                let stopped: Option<Evidence> = value.map(|value| serde_json::from_str(&value)).transpose()?;
-                for agent in &target.agent_nos {
-                    let value:Option<String>=sql::query_scalar("SELECT value FROM provider_account_agent_stops WHERE owner_user_id=$1 AND operation_id=$2 AND session_id=$3 AND agent_no=$4").bind(owner).bind(operation).bind(&target.session_id).bind(i32::try_from(*agent)?).fetch_optional(&mut **tx).await?;
-                    let evidence:Option<AgentStop>=value.map(|value|serde_json::from_str(&value)).transpose()?;
-                    let missing=match evidence {
-                        Some(e) if e.retired()=>vec![],
-                        Some(AgentStop::Current {evidence})=>super::readiness::session_missing(receipt,target,Some(current_evidence(&evidence,if *agent==1 {stopped.as_ref()} else {None}))),
-                        Some(AgentStop::Retired {..})=>return Ok(false),
-                        None=>super::readiness::session_missing(receipt,target,if *agent==1 {stopped.as_ref()} else {None}),
-                    };
-                    if !missing.is_empty() {return Ok(false);}
-                }
+        let stopped: Option<Evidence> = value
+            .map(|value| serde_json::from_str(&value))
+            .transpose()?;
+        for agent in &target.agent_nos {
+            let value:Option<String>=sql::query_scalar("SELECT value FROM provider_account_agent_stops WHERE owner_user_id=$1 AND operation_id=$2 AND session_id=$3 AND agent_no=$4").bind(owner).bind(operation).bind(&target.session_id).bind(i32::try_from(*agent)?).fetch_optional(&mut **tx).await?;
+            let evidence: Option<AgentStop> = value
+                .map(|value| serde_json::from_str(&value))
+                .transpose()?;
+            let missing = match evidence {
+                Some(e) if e.retired() => vec![],
+                Some(AgentStop::Current { evidence }) => super::readiness::session_missing(
+                    receipt,
+                    target,
+                    Some(current_evidence(
+                        &evidence,
+                        if *agent == 1 { stopped.as_ref() } else { None },
+                    )),
+                ),
+                Some(AgentStop::Retired { .. }) => return Ok(false),
+                None => super::readiness::session_missing(
+                    receipt,
+                    target,
+                    if *agent == 1 { stopped.as_ref() } else { None },
+                ),
+            };
+            if !missing.is_empty() {
+                return Ok(false);
             }
-            Ok(true)
         }
     }
+    Ok(true)
 }
-check_agents!(all_satisfied_sqlite, sqlx::Sqlite);
 
 // A historical plan may outlive all session rows. Seed its exact durable
 // receipts to exercise cleanup admission without a Machine or real logout.
