@@ -681,22 +681,26 @@ impl Store {
         let now = chrono::Utc::now().timestamp_millis();
         let moved = self.moved_echoes(session_id, released_claims).await?;
         let widgets = WidgetDelivery::pending(self, queue, drafts, retired_dispatches).await?;
-        let applied = dispatch!(
-            self,
-            update_pending_with_notice_ops(
-                session_id,
-                queue,
-                drafts,
-                settled_notices,
-                released_claims,
-                retired_dispatches,
-                consumed_wakeup,
-                false,
-                widgets.main(),
-                &moved,
-                now,
+        // On the heap: this future is a part of the long delivery futures above it.
+        let applied = Box::pin(async {
+            dispatch!(
+                self,
+                update_pending_with_notice_ops(
+                    session_id,
+                    queue,
+                    drafts,
+                    settled_notices,
+                    released_claims,
+                    retired_dispatches,
+                    consumed_wakeup,
+                    false,
+                    widgets.main(),
+                    &moved,
+                    now,
+                )
             )
-        )?;
+        })
+        .await?;
         Ok(widgets.committed(session_id, applied).await)
     }
 
@@ -719,22 +723,26 @@ impl Store {
         let now = chrono::Utc::now().timestamp_millis();
         let moved = self.moved_echoes(session_id, released_claims).await?;
         let widgets = WidgetDelivery::pending(self, queue, drafts, &[]).await?;
-        let applied = dispatch!(
-            self,
-            update_pending_with_notice_ops(
-                session_id,
-                queue,
-                drafts,
-                &[],
-                released_claims,
-                &[],
-                None,
-                true,
-                widgets.main(),
-                &moved,
-                now,
+        // On the heap: this future is a part of the long delivery futures above it.
+        let applied = Box::pin(async {
+            dispatch!(
+                self,
+                update_pending_with_notice_ops(
+                    session_id,
+                    queue,
+                    drafts,
+                    &[],
+                    released_claims,
+                    &[],
+                    None,
+                    true,
+                    widgets.main(),
+                    &moved,
+                    now,
+                )
             )
-        )?;
+        })
+        .await?;
         Ok(widgets.committed(session_id, applied).await)
     }
 }
