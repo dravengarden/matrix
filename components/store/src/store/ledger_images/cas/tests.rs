@@ -404,6 +404,7 @@ async fn moving_rejects_an_older_empty_ledger_before_reconciling() -> Result<()>
             .is_err()
     );
     assert!(main.moved_mark::<Images>().await?.is_some());
+    assert!(ImageReader::doubt(&main).await?.unwrap()["home"].is_null());
     let home = ledger(root)?;
     assert!(!ImageReader::open(&main, &home, root).await?.in_home());
     change(&main, &home, root, true).await
@@ -486,15 +487,18 @@ async fn a_dealt_with_restore_does_not_block_later_starts() -> Result<()> {
 async fn shared_choice_restarts_with_either_image_inventory() {
     use ledger_place::choice_tests::{Restored, a_choice_always_works};
     a_choice_always_works::<Images>(&Restored {
-        main: |store| Box::pin(async move {
-            movement::install(store).await?;
-            store.artifacts().put_bytes(b"main", "image/png")?;
-            Ok(())
-        }),
-        later: |tx| tx.release(&format!("{}.png",hex_sha256(b"main"))),
+        main: |store| {
+            Box::pin(async move {
+                movement::install(store).await?;
+                store.artifacts().put_bytes(b"main", "image/png")?;
+                Ok(())
+            })
+        },
+        later: |tx| tx.release(&format!("{}.png", hex_sha256(b"main"))),
         also_reads: &["agent_api_operations"],
         with: || (),
-    }).await;
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -503,37 +507,44 @@ async fn older_main_needs_an_exact_choice_and_keeps_a_copy_of_the_bytes() -> Res
     for keep in [Keep::Main, Keep::Home] {
         let dir = tempfile::tempdir()?;
         let root = dir.path();
-        let only = format!("{}.jpg",hex_sha256(b"home"));
+        let only = format!("{}.jpg", hex_sha256(b"home"));
         {
             let main = setup(root).await?;
-            main.artifacts().put_bytes(b"main","image/png")?;
-            Connection::open(root.join("main"))?.execute(
-                "VACUUM INTO ?",[root.join("older").to_str().unwrap()])?;
+            main.artifacts().put_bytes(b"main", "image/png")?;
+            Connection::open(root.join("main"))?
+                .execute("VACUUM INTO ?", [root.join("older").to_str().unwrap()])?;
             let home = ledger(root)?;
-            change(&main,&home,root,true).await?;
-            let mut reader = ImageReader::open(&main,&home,root).await?;
+            change(&main, &home, root, true).await?;
+            let mut reader = ImageReader::open(&main, &home, root).await?;
             reader.writes = &[IMAGES];
-            reader.put(b"home","image/jpeg")?;
-            let older = connect(root,"older").await?;
-            assert!(ImageReader::open(&older,&home,root).await.is_err());
+            reader.put(b"home", "image/jpeg")?;
+            let older = connect(root, "older").await?;
+            assert!(ImageReader::open(&older, &home, root).await.is_err());
             let shown = ImageReader::doubt(&older).await?.unwrap();
-            assert_eq!(shown["main"]["loses"]["images"][0],only);
-            reader.put(b"later","image/png")?;
-            assert!(ImageReader::settle(&older,keep,shown["accept"].as_str().unwrap()).await.is_err());
+            assert_eq!(shown["main"]["loses"]["images"][0], only);
+            reader.put(b"later", "image/png")?;
+            assert!(
+                ImageReader::settle(&older, keep, shown["accept"].as_str().unwrap())
+                    .await
+                    .is_err()
+            );
             let current = ImageReader::doubt(&older).await?.unwrap();
-            ImageReader::settle(&older,keep,current["accept"].as_str().unwrap()).await?;
+            ImageReader::settle(&older, keep, current["accept"].as_str().unwrap()).await?;
             let receipt = older.last_choice::<Images>().await?.unwrap();
-            let copy:serde_json::Value = serde_json::from_slice(&fs::read(receipt["both_sides"].as_str().unwrap())?)?;
-            assert_eq!(copy["home"]["base64"][hex_sha256(b"home")],
-                base64::engine::general_purpose::STANDARD.encode(b"home"));
+            let copy: serde_json::Value =
+                serde_json::from_slice(&fs::read(receipt["both_sides"].as_str().unwrap())?)?;
+            assert_eq!(
+                copy["home"]["base64"][hex_sha256(b"home")],
+                base64::engine::general_purpose::STANDARD.encode(b"home")
+            );
         }
-        let older = connect(root,"older").await?;
+        let older = connect(root, "older").await?;
         let home = ledger(root)?;
-        let reopened = ImageReader::open(&older,&home,root).await?;
+        let reopened = ImageReader::open(&older, &home, root).await?;
         assert!(ImageReader::doubt(&older).await?.is_none());
-        assert_eq!(reopened.in_home(),keep==Keep::Home);
-        assert_eq!(reopened.read(&only)?.is_some(),keep==Keep::Home);
-        change(&older,&home,root,keep==Keep::Main).await?;
+        assert_eq!(reopened.in_home(), keep == Keep::Home);
+        assert_eq!(reopened.read(&only)?.is_some(), keep == Keep::Home);
+        change(&older, &home, root, keep == Keep::Main).await?;
     }
     Ok(())
 }
@@ -544,22 +555,51 @@ async fn earlier_main_after_return_requires_a_recorded_main_choice() -> Result<(
     let root = dir.path();
     {
         let main = setup(root).await?;
-        Connection::open(root.join("main"))?.execute(
-            "VACUUM INTO ?",[root.join("older").to_str().unwrap()])?;
+        Connection::open(root.join("main"))?
+            .execute("VACUUM INTO ?", [root.join("older").to_str().unwrap()])?;
         let home = ledger(root)?;
-        change(&main,&home,root,true).await?;
-        change(&main,&home,root,false).await?;
-        let older = connect(root,"older").await?;
-        assert!(ImageReader::open(&older,&home,root).await.is_err());
+        change(&main, &home, root, true).await?;
+        change(&main, &home, root, false).await?;
+        let older = connect(root, "older").await?;
+        assert!(ImageReader::open(&older, &home, root).await.is_err());
         let shown = ImageReader::doubt(&older).await?.unwrap();
         assert!(shown["home"].is_null());
         let token = shown["accept"].as_str().unwrap();
-        assert!(ImageReader::settle(&older,ledger_place::Keep::Home,token).await.is_err());
-        ImageReader::settle(&older,ledger_place::Keep::Main,token).await?;
+        assert!(
+            ImageReader::settle(&older, ledger_place::Keep::Home, token)
+                .await
+                .is_err()
+        );
+        ImageReader::settle(&older, ledger_place::Keep::Main, token).await?;
     }
-    let older = connect(root,"older").await?;
+    let older = connect(root, "older").await?;
     let home = ledger(root)?;
-    assert!(!ImageReader::open(&older,&home,root).await?.in_home());
+    assert!(!ImageReader::open(&older, &home, root).await?.in_home());
     assert!(ImageReader::doubt(&older).await?.is_none());
-    change(&older,&home,root,true).await
+    change(&older, &home, root, true).await
+}
+
+#[tokio::test]
+async fn older_empty_home_requires_a_recorded_main_choice() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    {
+        let main = setup(root).await?;
+        main.artifacts().put_bytes(b"main", "image/png")?;
+        change(&main, &ledger(root)?, root, true).await?;
+    }
+    let older = tempfile::tempdir()?;
+    let path = older.path();
+    let home = ledger(path)?;
+    home.install_core::<Images>()?;
+    let main = connect(root, "main").await?;
+    assert!(ImageReader::open(&main, &home, path).await.is_err());
+    let shown = ImageReader::doubt(&main).await?.unwrap();
+    assert!(shown["home"].is_null());
+    ImageReader::settle(&main, ledger_place::Keep::Main, shown["accept"].as_str().unwrap()).await?;
+    let reopened = ImageReader::open(&main, &home, path).await?;
+    assert!(!reopened.in_home());
+    assert!(reopened.read(&format!("{}.png", hex_sha256(b"main")))?.is_some());
+    assert!(main.last_choice::<Images>().await?.is_some());
+    Ok(())
 }

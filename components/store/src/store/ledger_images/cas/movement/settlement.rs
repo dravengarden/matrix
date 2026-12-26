@@ -4,15 +4,14 @@
 use base64::Engine as _;
 use serde_json::{Value, json};
 
-use super::{Images, ImageReader, Rows, Source, Store, directory_read, holders, sql};
+use super::{ImageReader, Images, Rows, Source, Store, directory_read, holders, sql};
 use crate::actor_ledger::{CoreTx, LocalCas};
 use crate::store::ledger_place::{Keep, Settle};
 use anyhow::{Context as _, Result};
 
 impl Settle for Images {
     type With = ();
-    const AFTER: &'static str =
-        "The chosen inventory serves image URLs. The original directory remains readable.          If Home has already returned its images, only Main owns files.";
+    const AFTER: &'static str = "The chosen inventory serves image URLs. The original directory remains readable. If Home has already returned its images, only Main owns files.";
 
     fn join(mut kept: Rows, _: Option<&Rows>, (): &()) -> Result<Rows> {
         if let Some(pointer) = &mut kept.pointer {
@@ -28,7 +27,8 @@ impl Settle for Images {
     }
 
     fn loses(joined: &Rows, sides: &[&Rows]) -> Value {
-        let missing: std::collections::BTreeSet<_> = sides.iter()
+        let missing: std::collections::BTreeSet<_> = sides
+            .iter()
             .flat_map(|side| side.names.keys())
             .filter(|name| !joined.names.contains_key(*name))
             .collect();
@@ -45,21 +45,32 @@ impl Settle for Images {
             }
             let bytes = match &rows.source {
                 Source::Home(home) => LocalCas::reader(home).read(hash)?,
-                Source::Main(dir,old) => match directory_read(dir,name)? {
+                Source::Main(dir, old) => match directory_read(dir, name)? {
                     Some(bytes) => bytes,
-                    None => directory_read(old,name)?.context("missing image during choice")?,
+                    None => directory_read(old, name)?.context("missing image during choice")?,
                 },
             };
-            objects.insert(hash.clone(), Value::String(base64::engine::general_purpose::STANDARD.encode(bytes)));
+            objects.insert(
+                hash.clone(),
+                Value::String(base64::engine::general_purpose::STANDARD.encode(bytes)),
+            );
         }
         Ok(json!({"inventory":rows,"base64":objects}))
     }
 
     async fn change_main(db: &mut sqlx::SqliteConnection, rows: &Rows) -> Result<()> {
-        let pointer = rows.pointer.as_ref().context("missing main image inventory")?;
-        sql::query("INSERT INTO images_directory(singleton,directory,witness) VALUES(1,?,?)
-             ON CONFLICT(singleton) DO UPDATE SET witness=excluded.witness")
-            .bind(&pointer.directory).bind(&pointer.witness).execute(db).await?;
+        let pointer = rows
+            .pointer
+            .as_ref()
+            .context("missing main image inventory")?;
+        sql::query(
+            "INSERT INTO images_directory(singleton,directory,witness) VALUES(1,?,?)
+             ON CONFLICT(singleton) DO UPDATE SET witness=excluded.witness",
+        )
+        .bind(&pointer.directory)
+        .bind(&pointer.witness)
+        .execute(db)
+        .await?;
         Ok(())
     }
 
@@ -75,11 +86,11 @@ impl Settle for Images {
 impl ImageReader {
     /// Inspect both sides after open refused a restored pair.
     pub async fn doubt(store: &Store) -> Result<Option<Value>> {
-        store.doubt::<Images>(&()).await
+        super::CHOOSING.scope((), store.doubt::<Images>(&())).await
     }
 
     /// Only an explicit offline choice with the current form's acceptance token.
     pub async fn settle(store: &Store, keep: Keep, accept: &str) -> Result<()> {
-        store.settle::<Images>(keep, accept, &()).await
+        super::CHOOSING.scope((), store.settle::<Images>(keep, accept, &())).await
     }
 }

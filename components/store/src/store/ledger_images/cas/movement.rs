@@ -9,6 +9,11 @@ use ledger_place::{Back, Domain, DomainPlace, Place, Table};
 use std::sync::Arc;
 
 mod settlement;
+
+// A restored moving mark is evidence during settlement, never an instruction
+// to stage files or ignore the original directory.
+tokio::task_local! { static CHOOSING: (); }
+
 const DIRECTORY: &str = "images_directory";
 
 #[cfg(test)]
@@ -112,14 +117,14 @@ type Pins = BTreeMap<String, ObjectRef>;
 
 // The directory generation is a main Store row. Its witness can differ
 // after an explicit choice to keep an older directory.
-#[derive(Clone,Default,PartialEq,serde::Serialize)]
+#[derive(Clone, Default, PartialEq, serde::Serialize)]
 struct Pointer {
     directory: Option<String>,
     witness: Option<String>,
     observed: Option<String>,
 }
 
-#[derive(Clone,serde::Serialize)]
+#[derive(Clone, serde::Serialize)]
 pub(in crate::store::ledger_images) struct Rows {
     names: BTreeMap<String, String>,
     pointer: Option<Pointer>,
@@ -142,23 +147,31 @@ impl PartialEq for Rows {
 }
 
 pub(in crate::store::ledger_images) async fn install(store: &Store) -> Result<()> {
-    sql::query("CREATE TABLE IF NOT EXISTS images_directory (
-        singleton INTEGER PRIMARY KEY CHECK(singleton=1), directory TEXT, witness TEXT) STRICT")
-        .execute(&sqlite(store)?.pool).await?;
+    sql::query(
+        "CREATE TABLE IF NOT EXISTS images_directory (
+        singleton INTEGER PRIMARY KEY CHECK(singleton=1), directory TEXT, witness TEXT) STRICT",
+    )
+    .execute(&sqlite(store)?.pool)
+    .await?;
     Ok(())
 }
 
 async fn pointer(store: &Store) -> Result<Pointer> {
-    let row: Option<(Option<String>,Option<String>)> =
+    let row: Option<(Option<String>, Option<String>)> =
         sql::query_as("SELECT directory,witness FROM images_directory WHERE singleton=1")
-        .fetch_optional(&sqlite(store)?.pool).await?;
-    let (directory,witness) = row.unwrap_or_default();
-    Ok(Pointer {directory,witness,observed:None})
+            .fetch_optional(&sqlite(store)?.pool)
+            .await?;
+    let (directory, witness) = row.unwrap_or_default();
+    Ok(Pointer {
+        directory,
+        witness,
+        observed: None,
+    })
 }
 
-fn directory(old:&Path, pointer:&Pointer) -> Result<PathBuf> {
+fn directory(old: &Path, pointer: &Pointer) -> Result<PathBuf> {
     match &pointer.directory {
-        Some(id) => returned(old,id),
+        Some(id) => returned(old, id),
         None => Ok(old.to_owned()),
     }
 }
@@ -190,15 +203,18 @@ impl Domain for Images {
     async fn read_main(store: &Store) -> Result<Rows> {
         let old = store.artifacts().root;
         let mut pointer = pointer(store).await?;
-        let dir = directory(&old,&pointer)?;
+        let dir = directory(&old, &pointer)?;
         let mark = store.moved_mark::<Self>().await?;
-        let moving = mark.as_deref().and_then(|s|s.strip_prefix("moving:"));
+        let moving = mark.as_deref().and_then(|s| s.strip_prefix("moving:"))
+            .filter(|_| CHOOSING.try_with(|()| ()).is_err());
         let returning = moving.is_some() && moving == pointer.directory.as_deref();
         let importing = moving.is_some() && !returning;
-        let ledger = Self::place(store).opened().context("missing image ledger")?;
+        let ledger = Self::place(store).opened();
         tokio::task::spawn_blocking(move || {
-            if !importing && !returning {
-                pointer.observed = ledger.read(place)?.and_then(|s|s.strip_prefix("main:").map(str::to_owned));
+            if !importing && !returning && let Some(ledger) = &ledger {
+                pointer.observed = ledger
+                    .read(place)?
+                    .and_then(|s| s.strip_prefix("main:").map(str::to_owned));
             }
             let mut pins = Pins::new();
             let mut inventory = BTreeMap::new();
@@ -214,6 +230,7 @@ impl Domain for Images {
                     let bytes = directory_read(source, &name)?.context("image disappeared")?;
                     inventory.insert(name.clone(), digest(&name)?);
                     if importing {
+                        let ledger = ledger.as_ref().context("missing image ledger")?;
                         pins.insert(name, ledger.cas().stage(&bytes)?);
                         #[cfg(test)]
                         hit("staged image")?;
@@ -223,7 +240,7 @@ impl Domain for Images {
             Ok(Rows {
                 names: inventory,
                 pointer: (!importing).then_some(pointer),
-                source: Source::Main(dir,old),
+                source: Source::Main(dir, old),
                 pins: Arc::new(parking_lot::Mutex::new(Some(pins))),
             })
         })
@@ -234,8 +251,12 @@ impl Domain for Images {
         let rows = Rows {
             names: holders(db)?,
             pointer: None,
-            source: Source::Home(Path::new(db.path().context("ledger path")?)
-                .parent().context("Home directory")?.to_owned()),
+            source: Source::Home(
+                Path::new(db.path().context("ledger path")?)
+                    .parent()
+                    .context("Home directory")?
+                    .to_owned(),
+            ),
             pins: Arc::default(),
         };
         check_transcripts(db, &rows)?;
@@ -261,9 +282,7 @@ impl Domain for Images {
 
 impl Images {
     async fn prepare_return(store: &Store) -> Result<()> {
-        let ledger = Self::place(store)
-            .opened()
-            .context("missing image ledger")?;
+        let ledger = Self::place(store).opened();
         let old = store.artifacts().root;
         tokio::task::spawn_blocking(move || {
             let (id, rows) = ledger.read(|db| {
@@ -320,18 +339,28 @@ impl Back for Images {
 
     fn for_main(db: &Connection) -> Result<Rows> {
         let mut rows = Self::read(db)?;
-        let id:String=db.query_row("SELECT generation FROM core_images_moved",[],|r|r.get(0))?;
-        rows.pointer = Some(Pointer {directory:Some(id.clone()),witness:Some(id),observed:None});
+        let id: String =
+            db.query_row("SELECT generation FROM core_images_moved", [], |r| r.get(0))?;
+        rows.pointer = Some(Pointer {
+            directory: Some(id.clone()),
+            witness: Some(id),
+            observed: None,
+        });
         Ok(rows)
     }
 
     fn tables(rows: &Rows) -> Result<Vec<Table>> {
-        let pointer = rows.pointer.as_ref().context("missing image return pointer")?;
+        let pointer = rows
+            .pointer
+            .as_ref()
+            .context("missing image return pointer")?;
         Ok(vec![Table {
-            name:DIRECTORY,
-            key:&["singleton"],
-            kept:&[],
-            rows:vec![serde_json::json!({"singleton":1,"directory":pointer.directory,"witness":pointer.witness})],
+            name: DIRECTORY,
+            key: &["singleton"],
+            kept: &[],
+            rows: vec![
+                serde_json::json!({"singleton":1,"directory":pointer.directory,"witness":pointer.witness}),
+            ],
         }])
     }
 
@@ -357,16 +386,29 @@ impl ImageReader {
         sqlite(store)?;
         let moved = store.moved_mark::<Images>().await?;
         let found = ledger.read(place)?;
-        let used = moved.is_some() || found.is_some() ||
-            sql::query_scalar::<sqlx::Sqlite, bool>("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='images_directory')")
-            .fetch_one(&sqlite(store)?.pool).await?;
+        let used = moved.is_some()
+            || found.is_some()
+            || sql::query_scalar::<sqlx::Sqlite, bool>(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='images_directory')",
+            )
+            .fetch_one(&sqlite(store)?.pool)
+            .await?;
         if used {
             install(store).await?;
             fence(store).await?;
         }
         store.locate_domain::<Images>(Some(home.to_owned())).await?;
+        // connect_domain retains its first ledger. An unproven empty copy
+        // has no rows to settle and must not prevent retry with the real one.
+        if found.is_none() && matches!(store.place_of::<Images>().await, DomainPlace::Lost | DomainPlace::Unreadable) {
+            anyhow::bail!("unproven image ledger");
+        }
         store.connect_domain::<Images>(ledger).await?;
-        let pointer = if used { pointer(store).await? } else { Pointer::default() };
+        let pointer = if used {
+            pointer(store).await?
+        } else {
+            Pointer::default()
+        };
         let in_home = store.place_of::<Images>().await == DomainPlace::Home;
         let expected = if in_home {
             store.moved_mark::<Images>().await?
@@ -374,7 +416,9 @@ impl ImageReader {
             pointer.witness.as_ref().map(|id| format!("main:{id}"))
         };
         if found != expected {
-            store.close_domain::<Images>("image generations disagree").await;
+            store
+                .close_domain::<Images>("image generations disagree")
+                .await;
             anyhow::bail!("image generations disagree");
         }
         let reader = ledger.clone();
@@ -403,7 +447,7 @@ impl ImageReader {
         let directory = if in_home {
             store.artifacts().root
         } else {
-            directory(&store.artifacts().root,&pointer)?
+            directory(&store.artifacts().root, &pointer)?
         };
         ensure!(
             fs::symlink_metadata(&directory)?.is_dir(),
