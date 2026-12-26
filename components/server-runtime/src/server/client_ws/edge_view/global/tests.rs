@@ -84,6 +84,13 @@ impl World {
         cursor: Option<Position>,
         revision: u64,
     ) -> Result<Batch> {
+        let notices = self.notices(revision)?;
+        let principal = view.principal.clone();
+        view.read_global(&principal, cursor, self.store(), public(revision), &notices)
+            .await
+    }
+
+    fn notices(&self, revision: u64) -> Result<Notices> {
         let receipt = self.host.ledger().read(|db| {
             Ok(
                 db.query_row("SELECT coalesce(max(receipt),0) FROM log", [], |row| {
@@ -91,7 +98,7 @@ impl World {
                 })?,
             )
         })?;
-        let notices = Notices {
+        Ok(Notices {
             scope: "owner/session".into(),
             receipt,
             accounts: BTreeMap::from([(OWNER_ID.to_owned(), revision)]),
@@ -106,10 +113,7 @@ impl World {
                     approval: (revision == 1).then(|| json!({"request":"private"})),
                 },
             )]),
-        };
-        let principal = view.principal.clone();
-        view.read_global(&principal, cursor, self.store(), public(revision), &notices)
-            .await
+        })
     }
 }
 
@@ -156,9 +160,6 @@ async fn same_publications_reconnect_and_partial_delivery() -> Result<()> {
         }
     }
     assert_eq!(expected.len(), 6);
-    // The Hub is ahead of its writer. Do not advance even the public prefix.
-    assert!(world.read(&mut view, Some(start), 1).await.is_err());
-    assert_eq!(view.current.as_ref().unwrap().0, start);
     world
         .store()
         .update_mobile_review_state(ID, &hub.sync_value(MOBILE))
@@ -355,3 +356,5 @@ async fn preview_only_reads_visible_committed_text() -> Result<()> {
     world.host.shutdown().await?;
     Ok(())
 }
+
+mod regressions;
