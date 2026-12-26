@@ -1,6 +1,8 @@
 """Rehearse the extraction on the current tree, without compiling or publishing it."""
 import contextlib
 from pathlib import Path
+import shutil
+import tempfile
 import tomllib
 import unittest
 
@@ -39,3 +41,31 @@ class LedgerMove(unittest.TestCase):
         for caller in ("let rows = tx.of::<Rows>();", "LocalCas::reader(path)"):
             with self.assertRaisesRegex(SystemExit, "unconverted ledger caller"):
                 move.check_caller("new_caller.rs", caller)
+
+    def test_session_callbacks_stay_scoped(self):
+        if move.DEST.exists():
+            self.skipTest("already extracted")
+        store = move.SRC / "store"
+        handle = store / "by_session.rs"
+        model = store / "by_session/model_tests.rs"
+        cases = store / "by_session/choice_tests.rs"
+        birth = store / "session_marks/births/keyed.rs"
+        with tempfile.TemporaryDirectory() as folder:
+            paths = [handle, model, cases, birth, move.PURGE]
+            for path in paths:
+                target = Path(folder) / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(path, target)
+            sql = move.extract(birth.read_text(), '"UPDATE core_birth_keys', '",')
+            with contextlib.chdir(folder):
+                move.grouped_calls()
+                for path in paths:
+                    move.check_caller(path, path.read_text())
+                self.assertIn("self.at.check::<D>(tx)?;", handle.read_text())
+                self.assertIn("tx.with_tables::<D, _>(write)", handle.read_text())
+                self.assertIn("here.within(tx, |_| Ok(()))", model.read_text())
+                self.assertIn('".with_tables::<"', cases.read_text())
+                self.assertIn("by_session::forget(rows, session)", move.PURGE.read_text())
+                self.assertIn("tx.with_tables::<Keys, _>", birth.read_text())
+                self.assertIn(sql, birth.read_text())
+                self.assertIn('ensure!(changed == 1,', birth.read_text())

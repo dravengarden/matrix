@@ -25,7 +25,10 @@ OUT = DEST / "src"
 OLD = "actor_ledger"
 BATCH = SRC / "session_commits.rs"
 PURGE = SRC / "store/session_lineage/purge_list.rs"
-
+HANDLE = SRC / "store/by_session.rs"
+MODEL = SRC / "store/by_session/model_tests.rs"
+CHOICE = SRC / "store/by_session/choice_tests.rs"
+BIRTH = SRC / "store/session_marks/births/keyed.rs"
 
 
 def require(ok, detail):
@@ -247,6 +250,35 @@ def grouped_calls():
                 "tx.with_tables::<D, _>(|rows| D::forget(rows, session))?;")
         replace(PURGE, "(domain.forget)(&tx.of::<SessionTables>(), session)?;",
                 "tx.with_tables::<SessionTables, _>(|rows| (domain.forget)(rows, session))?;")
+        if HANDLE.exists():
+            replace(PURGE, "by_session::forget(&tx.of::<D>(), session)",
+                    "tx.with_tables::<D, _>(|rows| by_session::forget(rows, session))")
+    if HANDLE.exists():
+        # Validate this generation on the joining transaction before lending its rows.
+        replace(HANDLE, """fn within<'a, T: CoreTables>(
+        &self,
+        tx: &CoreTx<'a, T>,
+    ) -> Result<CoreTx<'a, D>> {
+        self.at.check::<D>(tx)?;
+        Ok(tx.of::<D>())""", """fn within<T: CoreTables, R>(
+        &self,
+        tx: &CoreTx<'_, T>,
+        write: impl FnOnce(&CoreTx<'_, D>) -> Result<R>,
+    ) -> Result<R> {
+        self.at.check::<D>(tx)?;
+        tx.with_tables::<D, _>(write)""")
+        replace(MODEL, "here.within(tx).map(drop)", "here.within(tx, |_| Ok(()))")
+        # The source scan must still catch attempts to go around Here.
+        replace(CHOICE, '".of::<",', '".with_tables(", ".with_tables::<",')
+        replace(CHOICE, 'format!("<{part}>"),', 'format!("<{part}>"), format!("<{part},"),')
+        replace(CHOICE, "let notes = here.within(tx)?;", "here.within(tx, end)?;")
+        replace(CHOICE, "end(&tx.of::<NoteTables>())", "tx.with_tables::<NoteTables, _>(end)")
+    if BIRTH.exists():
+        # Keep the SQL and affected-row check in the original transaction.
+        text = BIRTH.read_text()
+        call = extract(text, "tx.of::<Keys>().execute(", "?;")
+        query = call.removeprefix("tx.of::<Keys>().")
+        replace(BIRTH, call, f"tx.with_tables::<Keys, _>(|rows| Ok(rows.{query}?))")
 
 
 def separate():
@@ -311,7 +343,7 @@ def transform():
              *(SRC / "store" / name for name in (
                  "ledger_place.rs", "ledger_place/together_back.rs", "runtime_incidents/with_rows.rs",
                  "transcripts.rs"))]
-    files.extend(p for p in (BATCH, PURGE) if p.exists())
+    files.extend(p for p in (BATCH, PURGE, HANDLE, MODEL, CHOICE, BIRTH) if p.exists())
     if (SRC / OLD).exists():
         files.append(SRC / OLD / "records/tests.rs")
     subprocess.run(["rustfmt", "--edition", "2024", "--config", "skip_children=true", *files],
@@ -335,6 +367,7 @@ def rehearsal():
         "digest.rs", "lib.rs", "ledger_format.rs", "ledger_registration.rs", "file_origin.rs",
         "store/ledger_place.rs", "store/ledger_place/together_back.rs", "store/transcripts.rs",
         "store/runtime_incidents/with_rows.rs"))
+    paths.extend([str(MODEL), str(CHOICE)])
     # New callers need a reviewed scoped equivalent before the move.
     for source in SRC.rglob("*.rs"):
         if any(token in source.read_text() for token in (".of::<", "LocalCas::reader(")):
