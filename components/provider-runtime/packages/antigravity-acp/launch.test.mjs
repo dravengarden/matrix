@@ -907,7 +907,10 @@ test("executor launch refuses managed and child bindings, including at connectio
     writeFileSync(setup.paths.agy, `#!/bin/sh\ntouch ${JSON.stringify(marker)}\n`, {
       mode: 0o755,
     });
-    const refusal = new RegExp(`executor-v1 delegation.*${policy}`);
+    const refusal =
+      policy === "workflow_agent_policy"
+        ? /RunWorkflow was removed/
+        : new RegExp(`executor-v1 delegation.*${policy}`);
     const { call, close } = session(t, setup, {}, [...splitArgs, DELEGATION_PROFILE_FLAG]);
     assert.match((await call("initialize", { protocolVersion: 1 })).error.message, refusal);
     assert.equal(await close(), 64, policy);
@@ -916,24 +919,31 @@ test("executor launch refuses managed and child bindings, including at connectio
     // prepareRuntime also validates the connected binding when invoked
     // directly, without runProxy's earlier argument/descriptor checks.
     let disconnected = false;
+    let connected = false;
     await assert.rejects(
       prepareRuntime({
+        ...(policy === "workflow_agent_policy" ? { descriptor } : {}),
         paths: setup.paths,
         home: setup.home,
         temporary: setup.tmp,
         credentials: setup.credentials,
         hookManaged: managed,
         delegationProfile: "executor-v1",
-        connect: async () => ({
-          managed: managed ? ANNOUNCED : undefined,
-          close() {
-            disconnected = true;
-          },
-        }),
+        connect: async () => {
+          connected = true;
+          return {
+            managed: managed ? ANNOUNCED : undefined,
+            close() {
+              disconnected = true;
+            },
+          };
+        },
       }),
       refusal,
     );
-    assert.equal(disconnected, true, policy);
+    // Retired workflow descriptors fail before any connection is opened.
+    assert.equal(connected, policy !== "workflow_agent_policy", policy);
+    assert.equal(disconnected, connected, policy);
   }
 });
 

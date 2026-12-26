@@ -97,7 +97,6 @@ import {
 } from "./plan-gate.mjs";
 import { resolveMcpCall } from "./mcp-call.mjs";
 import { Subagents } from "./subagents.mjs";
-import { parseWorkflowTurnHeader } from "./workflow-durable.mjs";
 
 /** Client requests a `runtime` unit forwards; everything else is refused. */
 export const RUNTIME_REQUESTS = Object.freeze([
@@ -844,7 +843,7 @@ export class AcpProxy {
           this.managed && typeof ready?.managedResumeSessionId === "string"
             ? ready.managedResumeSessionId
             : undefined;
-        // A managed child, Tier B subagent, or Swarm worker delegates nothing via Tier A subagents.
+        // A managed child, legacy child, or Swarm worker delegates nothing via Tier A subagents.
         if (
           ready?.facade &&
           !this.directNative &&
@@ -3209,8 +3208,7 @@ export class AcpProxy {
           !reserved.cancelled &&
           !this.closing &&
           !promptRecord.finalized &&
-          (runtime.facade.extensions?.needsCapabilitySync?.() ||
-            runtime.facade.extensions?.needsWorkflowCapabilityRefresh?.())
+          runtime.facade.extensions?.needsCapabilitySync?.()
         ) {
           const changed = await Promise.race([
             runtime.facade.syncCapabilities(),
@@ -3276,15 +3274,11 @@ export class AcpProxy {
         this.rememberSession(sessionId);
         this.resetReplayRecoveryBudget(sessionId);
         const overlapAtStart = reserved.attemptConcurrent || this.hasOtherActiveTurns(sessionId);
-        const workflowTurn = runtime.workflowAgentPolicy
-          ? parseWorkflowTurnHeader(text)
-          : undefined;
         this.turns.set(sessionId, {
           id,
           activeAgyId: id,
           attempt: Symbol("attempt"),
           attemptNonce,
-          workflowTurn,
           attemptConcurrent: overlapAtStart,
           compacting: Boolean(promptRecord.compaction),
           wrapUp: reserved.wrapUp,
@@ -3331,7 +3325,6 @@ export class AcpProxy {
         runtime.facade.beginTurn(sessionId, {
           wrapUp: reserved.wrapUp,
           turnNonce: attemptNonce,
-          workflowTurn,
         });
         if (promptRecord.compaction) {
           const started = this.compaction.update(sessionId, promptRecord.compaction, "in_progress");
@@ -5415,7 +5408,6 @@ export class AcpProxy {
     runtime.facade.beginTurn(record.sessionId, {
       wrapUp: turn.wrapUp,
       turnNonce: turn.attemptNonce,
-      workflowTurn: turn.workflowTurn,
     });
     this.agent({
       jsonrpc: "2.0",

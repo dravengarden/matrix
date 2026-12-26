@@ -13,8 +13,6 @@ const ACK_PROTOCOL_VERSION = 1;
 const EXTENSIONS_DISCOVERY_TIMEOUT_MS = 70_000;
 // Safely below the worker's 15 s PendingAck deadline.
 const EXTENSION_ACK_TIMEOUT_MS = 12_000;
-// Re-probe live workflow availability across mixed-version Target/Runtime rollouts.
-const WORKFLOW_CAPABILITY_REFRESH_MS = 30_000;
 const CONTROL_SUFFIXES = ["status", "read", "execute", "receipt"];
 const CONTROL_TOOLS = new Set(
   CONTROL_SUFFIXES.flatMap((suffix) => [`matrix_${suffix}`, `cowboy_${suffix}`]),
@@ -89,17 +87,8 @@ export class Extensions {
     this.backgroundCommands =
       capabilities?.backgroundCommands === true && this.routes.has("cowboy_execute");
     this.orchestratorAccepted = capabilities?.orchestratorAccepted === true;
-    this.durableSubagents =
-      capabilities?.durableSubagents === true &&
-      this.routes.has("cowboy_execute") &&
-      this.routes.has("cowboy_read");
-    this.subagentWorktrees = this.durableSubagents && capabilities?.subagentWorktrees === true;
     this.cowboySwarm =
       capabilities?.cowboySwarm === true &&
-      this.routes.has("cowboy_execute") &&
-      this.routes.has("cowboy_read");
-    this.cowboyWorkflows =
-      capabilities?.cowboyWorkflows === true &&
       this.routes.has("cowboy_execute") &&
       this.routes.has("cowboy_read");
     this.experimental =
@@ -115,12 +104,8 @@ export class Extensions {
     this.capabilitiesSynced =
       this.backgroundCommands ||
       this.orchestratorAccepted ||
-      this.durableSubagents ||
-      this.subagentWorktrees ||
       this.cowboySwarm ||
-      this.cowboyWorkflows ||
       capabilities?.confirmed === true;
-    this._lastWorkflowSyncAtMs = 0;
     this._capabilitySyncPromise = null;
   }
 
@@ -137,33 +122,11 @@ export class Extensions {
   }
 
   /**
-   * Whether workflow capability should be re-probed from `cowboy_status`
-   * independently of older confirmed capabilities (so mixed-version rollouts
-   * and degradations update `RunWorkflow`/`StopWorkflow` without proxy restart).
-   */
-  needsWorkflowCapabilityRefresh(nowMs = Date.now()) {
-    if (
-      !this.routes.has("cowboy_status") ||
-      !this.routes.has("cowboy_execute") ||
-      !this.routes.has("cowboy_read")
-    ) {
-      return false;
-    }
-    return (
-      this._lastWorkflowSyncAtMs === 0 ||
-      nowMs - this._lastWorkflowSyncAtMs >= WORKFLOW_CAPABILITY_REFRESH_MS
-    );
-  }
-
-  /**
    * Refresh capabilities from live `cowboy_status` once the session's call gateway
    * is active. Never throws; returns `true` when any advertised capability changed.
    */
-  async syncCapabilities(connection, { force = false, nowMs = Date.now() } = {}) {
-    if (
-      !connection ||
-      (!force && !this.needsCapabilitySync() && !this.needsWorkflowCapabilityRefresh(nowMs))
-    ) {
+  async syncCapabilities(connection, { force = false } = {}) {
+    if (!connection || (!force && !this.needsCapabilitySync())) {
       return false;
     }
     if (this._capabilitySyncPromise) return await this._capabilitySyncPromise;
@@ -182,35 +145,19 @@ export class Extensions {
         if (!status || typeof status !== "object") return false;
         const prevBg = this.backgroundCommands;
         const prevOrch = this.orchestratorAccepted;
-        const prevSub = this.durableSubagents;
-        const prevWt = this.subagentWorktrees;
         const prevSwarm = this.cowboySwarm;
-        const prevWorkflows = this.cowboyWorkflows;
         this.backgroundCommands =
           status.commands?.enabled === true && this.routes.has("cowboy_execute");
         this.orchestratorAccepted = status.orchestrator_accepted === true;
-        this.durableSubagents =
-          status.subagents?.enabled === true &&
-          this.routes.has("cowboy_execute") &&
-          this.routes.has("cowboy_read");
-        this.subagentWorktrees = this.durableSubagents && status.subagents?.worktrees === true;
         this.cowboySwarm =
           status.swarm?.enabled === true &&
           this.routes.has("cowboy_execute") &&
           this.routes.has("cowboy_read");
-        this.cowboyWorkflows =
-          status.workflows?.enabled === true &&
-          this.routes.has("cowboy_execute") &&
-          this.routes.has("cowboy_read");
         this.capabilitiesSynced = true;
-        this._lastWorkflowSyncAtMs = nowMs;
         return (
           this.backgroundCommands !== prevBg ||
           this.orchestratorAccepted !== prevOrch ||
-          this.durableSubagents !== prevSub ||
-          this.subagentWorktrees !== prevWt ||
-          this.cowboySwarm !== prevSwarm ||
-          this.cowboyWorkflows !== prevWorkflows
+          this.cowboySwarm !== prevSwarm
         );
       } catch {
         return false;
@@ -231,24 +178,9 @@ export class Extensions {
     return this.orchestratorAccepted;
   }
 
-  /** Whether Controller and Machine 58 advertised durable Tier B subagents. */
-  supportsDurableSubagents() {
-    return this.durableSubagents;
-  }
-
-  /** Whether Controller advertised isolated worktree (`share`/`branch`) subagents. */
-  supportsSubagentWorktrees() {
-    return this.subagentWorktrees;
-  }
-
   /** Whether Controller and Machine 59 advertised Stage 3 Cowboy-hosted Swarm. */
   supportsSwarm() {
     return this.cowboySwarm;
-  }
-
-  /** Whether Controller and Machine 60 advertised Stage 4 Target-hosted workflows. */
-  supportsWorkflows() {
-    return this.cowboyWorkflows;
   }
 
   /** Bounded experimental capabilities forwarded from Cowboy MCP initialize. */

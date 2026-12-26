@@ -26,9 +26,6 @@ const TOOLS = Object.freeze({
   StopSubagent: { name: "StopSubagent", kind: "think" },
   Swarm: { name: "Swarm", kind: "think" },
   SwarmBoard: { name: "SwarmBoard", kind: "think" },
-  RunWorkflow: { name: "RunWorkflow", kind: "think" },
-  StopWorkflow: { name: "StopWorkflow", kind: "think" },
-  Finish: { name: "Finish", kind: "think" },
   // Shown as the session's plan (`planUpdate`), never as a tool call.
   UpdatePlan: { name: "UpdatePlan", kind: "think" },
 });
@@ -177,20 +174,6 @@ function describe(tool, input, root) {
         title: channel ? line(`SwarmBoard ${action} #${channel}`) : `SwarmBoard (${action})`,
       };
     }
-    case "RunWorkflow": {
-      const desc =
-        text(input.Description)?.trim() ||
-        text(input.description)?.trim() ||
-        text(input.ScriptPath)?.trim() ||
-        text(input.script_path)?.trim();
-      return { title: desc ? line(`RunWorkflow: ${desc}`) : "RunWorkflow" };
-    }
-    case "StopWorkflow":
-      return {
-        title: `Stop workflow ${text(input.workflow_id) ?? text(input.WorkflowId) ?? ""}`.trim(),
-      };
-    case "Finish":
-      return { title: "Finish workflow turn" };
     default:
       return { title: tool };
   }
@@ -676,20 +659,6 @@ export const UNAVAILABLE_SKILLS_NOTE = [
   `The Antigravity skills and slash commands ${proseList(UNAVAILABLE_COMMANDS)} are`,
   "unavailable in this session: do not invoke them.",
 ].join(" ");
-
-/**
- * Dynamic unavailable skills note: drops `run-workflow` when Stage 4
- * Target-hosted workflows (`cowboyWorkflows`) are enabled on the session.
- */
-export function unavailableSkillsNote({ workflowsEnabled = false } = {}) {
-  const unavailable = workflowsEnabled
-    ? UNAVAILABLE_COMMANDS.filter((name) => name !== "run-workflow")
-    : UNAVAILABLE_COMMANDS;
-  return [
-    `The Antigravity skills and slash commands ${proseList(unavailable)} are`,
-    "unavailable in this session: do not invoke them.",
-  ].join(" ");
-}
 
 /** An `available_commands_update` without the commands that cannot run. */
 export function availableCommands(update, { directNative = false } = {}) {

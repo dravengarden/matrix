@@ -45,15 +45,10 @@ import {
   parsePdfPages,
   READ_ONLY_SUBAGENT_TOOLS,
   Retained,
-  RUN_WORKFLOW_TOOL,
-  STOP_WORKFLOW_TOOL,
   SUBAGENT_TOOL_NAMES,
   SWARM_BOARD_TOOL,
   SWARM_TOOL,
   SWARM_TOOL_NAMES,
-  WORKFLOW_CHILD_TOOL_NAMES,
-  WORKFLOW_FINISH_TOOL,
-  WORKFLOW_ROOT_TOOL_NAMES,
   WRITABLE_SUBAGENT_TOOLS,
   remoteMessage,
   sha256,
@@ -66,24 +61,7 @@ import {
   url,
   validFileBufferPolicy,
 } from "./facade-tools.mjs";
-import {
-  isDurableSubagentId,
-  killAllDurableSubagents,
-  killDurableSubagents,
-  listDurableSubagents,
-  readDurableSubagent,
-  sendDurableSubagentMessage,
-  startDurableSubagent,
-  stopDurableSubagent,
-  syncDurableDefinition,
-  waitDurableSubagent,
-} from "./subagent-durable.mjs";
 import { handleSwarmBoardTool, handleSwarmTool } from "./swarm-durable.mjs";
-import {
-  handleRunWorkflowTool,
-  handleStopWorkflowTool,
-  handleWorkflowFinishTool,
-} from "./workflow-durable.mjs";
 import { MANAGED_FACADE_TOOLS } from "./managed.mjs";
 import {
   formatPostEditNote,
@@ -232,7 +210,6 @@ export class Facade {
       managed = false,
       subagentPolicy = undefined,
       swarmPolicy = undefined,
-      workflowAgentPolicy = undefined,
       stopConfirmMs = LIMITS.stopConfirmMs,
       publishTimeoutMs = LIMITS.publishTimeoutMs,
       diagnostics = undefined,
@@ -249,7 +226,6 @@ export class Facade {
     this.managed = managed;
     this.subagentPolicy = subagentPolicy;
     this.swarmPolicy = swarmPolicy;
-    this.workflowAgentPolicy = workflowAgentPolicy;
     this.stopConfirmMs = stopConfirmMs;
     this.publishTimeoutMs = publishTimeoutMs;
     this.diagnostics = diagnostics;
@@ -344,15 +320,6 @@ export class Facade {
         allowMcp: Boolean(this.subagentPolicy.allow_mcp),
       };
     }
-    if (this.workflowAgentPolicy) {
-      return {
-        isSubagent: false,
-        isSwarmWorker: false,
-        isWorkflowAgent: true,
-        readOnly: Boolean(this.workflowAgentPolicy.read_only),
-        allowMcp: Boolean(this.workflowAgentPolicy.allow_mcp),
-      };
-    }
     if (this.swarmPolicy) {
       return {
         isSubagent: false,
@@ -391,13 +358,6 @@ export class Facade {
         );
     }
     const policy = this.effectiveChannelPolicy(undefined, channelPolicy);
-    if (policy?.isWorkflowAgent) {
-      const allowed = policy.readOnly ? READ_ONLY_SUBAGENT_TOOLS : WRITABLE_SUBAGENT_TOOLS;
-      const base = structuredClone(TOOLS).filter((tool) => allowed.includes(tool.name));
-      base.push(structuredClone(WORKFLOW_FINISH_TOOL));
-      const extTools = policy.allowMcp ? (this.extensions?.childTools() ?? []) : [];
-      return applyAgyToolBudget(base, extTools, this.extensions);
-    }
     if (policy?.isSwarmWorker) {
       const allowed = policy.readOnly ? READ_ONLY_SUBAGENT_TOOLS : WRITABLE_SUBAGENT_TOOLS;
       const base = structuredClone(TOOLS).filter((tool) => allowed.includes(tool.name));
@@ -418,9 +378,6 @@ export class Facade {
     if (this.extensions?.supportsSwarm?.() === true) {
       base.push(structuredClone(SWARM_TOOL), structuredClone(SWARM_BOARD_TOOL));
     }
-    if (this.extensions?.supportsWorkflows?.() === true) {
-      base.push(structuredClone(RUN_WORKFLOW_TOOL), structuredClone(STOP_WORKFLOW_TOOL));
-    }
     if (this.extensions?.supportsBackgroundCommands?.() === true) {
       const run = base.find((tool) => tool.name === "RunCommand");
       if (run?.inputSchema?.properties) {
@@ -433,50 +390,6 @@ export class Facade {
         if (run.inputSchema.properties.timeout_seconds) {
           run.inputSchema.properties.timeout_seconds.maximum = 14_400;
         }
-      }
-    }
-    if (this.extensions?.supportsDurableSubagents?.() === true) {
-      const sub = base.find((tool) => tool.name === "Subagent");
-      const worktrees = this.extensions?.supportsSubagentWorktrees?.() === true;
-      if (sub?.inputSchema?.properties) {
-        sub.description = `${sub.description}${worktrees ? " Set workspace:'share' or 'branch' for an isolated worktree subagent; combine with background:true to run asynchronously across turns with a [Matrix] completion notice." : ""}`;
-        sub.inputSchema.properties.workspace = {
-          type: "string",
-          enum: worktrees ? ["inherit", "share", "branch"] : ["inherit"],
-          description: worktrees
-            ? "Workspace mode: 'inherit' (default, in-turn), 'share' (isolated git worktree sharing repo objects), or 'branch' (isolated Git worktree on the Target)"
-            : "Workspace mode ('inherit')",
-        };
-        if (worktrees) {
-          sub.inputSchema.properties.background = {
-            type: "boolean",
-            description:
-              "Run across turns in a Target Git worktree; Matrix delivers a completion notice.",
-          };
-        }
-      }
-      const stop = base.find((tool) => tool.name === "StopSubagent");
-      if (stop?.inputSchema?.properties) {
-        stop.inputSchema.properties.expected_target = {
-          type: "object",
-          description:
-            "Required for a durable child. Copy stop_target from ManageSubagents(status).",
-          properties: {
-            turn_seq: { type: "integer", minimum: 1 },
-            delivery_worker_epoch: { type: "string", minLength: 1 },
-            delivery_turn_id: { type: "string", minLength: 1 },
-          },
-          required: ["turn_seq", "delivery_worker_epoch", "delivery_turn_id"],
-          additionalProperties: false,
-        };
-      }
-      const send = base.find((tool) => tool.name === "SendSubagentMessage");
-      if (worktrees && send?.inputSchema?.properties) {
-        send.inputSchema.properties.background = {
-          type: "boolean",
-          description:
-            "For durable subagents: return immediately and deliver a [Matrix] completion notice when it finishes",
-        };
       }
     }
     return applyAgyToolBudget(base, this.extensions?.tools() ?? [], this.extensions);
@@ -573,7 +486,7 @@ export class Facade {
    * gateway is active, notifying open root MCP relays if tool schemas changed.
    */
   async syncCapabilities() {
-    if (this.managed || this.subagentPolicy || this.swarmPolicy || this.workflowAgentPolicy) {
+    if (this.managed || this.subagentPolicy || this.swarmPolicy) {
       return false;
     }
     const changed = await this.extensions?.syncCapabilities?.(this.connection);
@@ -639,7 +552,7 @@ export class Facade {
     );
   }
 
-  beginTurn(sessionId, { wrapUp = null, turnNonce = undefined, workflowTurn = undefined } = {}) {
+  beginTurn(sessionId, { wrapUp = null, turnNonce = undefined } = {}) {
     const session = this.session(sessionId);
     session.reportedUncertain?.clear();
     const parentTurn = session.parentTurn;
@@ -652,7 +565,6 @@ export class Facade {
       reportedUncertain: new Set(),
       wrapUp,
       turnNonce: turnNonce ?? randomUUID(),
-      workflowTurn,
       inflight: new Set(),
       openCalls: 0,
       // Aborted when the turn ends or is cancelled: a call waiting on a
@@ -1596,29 +1508,6 @@ ${WRAP_UP_NOTE}`,
           beforeSend: () =>
             this.assertAuthorizedBeforeEffect(this.session(sessionId), turn, decision, signal),
         }),
-      RunWorkflow: (decision) =>
-        handleRunWorkflowTool(this, execArgs, {
-          turnNonce: turn?.turnNonce,
-          callId: call.callId ?? call.toolCallId,
-          beforeSend: () =>
-            this.assertAuthorizedBeforeEffect(this.session(sessionId), turn, decision, signal),
-        }),
-      StopWorkflow: (decision) =>
-        handleStopWorkflowTool(this, execArgs, {
-          turnNonce: turn?.turnNonce,
-          callId: call.callId ?? call.toolCallId,
-          beforeSend: () =>
-            this.assertAuthorizedBeforeEffect(this.session(sessionId), turn, decision, signal),
-        }),
-      Finish: (decision) =>
-        handleWorkflowFinishTool(this, execArgs, {
-          workflowTurn: turn?.workflowTurn,
-          turnNonce: turn?.turnNonce,
-          callId: call.callId ?? call.toolCallId,
-          signal,
-          beforeSend: () =>
-            this.assertAuthorizedBeforeEffect(this.session(sessionId), turn, decision, signal),
-        }),
       // Presentation only (the proxy shows it as the session's plan); it
       // never reaches the target.
       UpdatePlan: async () => {
@@ -1631,43 +1520,16 @@ ${WRAP_UP_NOTE}`,
       },
     };
     // Cowboy MCP, the folder's bindings and memory answer for themselves.
+    if (["RunWorkflow", "StopWorkflow", "Finish"].includes(name)) {
+      return failure("RunWorkflow was removed. Do not retry.");
+    }
     const extension = !Object.hasOwn(handlers, name) && this.extensions?.has(name);
     if (!Object.hasOwn(handlers, name) && !extension)
       return failure(`Unknown tool ${String(name)}`);
     const effectivePolicy = this.effectiveChannelPolicy(session, channelPolicy);
-    if (effectivePolicy?.isWorkflowAgent) {
-      if (
-        SUBAGENT_TOOL_NAMES.includes(name) ||
-        SWARM_TOOL_NAMES.includes(name) ||
-        WORKFLOW_ROOT_TOOL_NAMES.includes(name)
-      ) {
-        return failure(
-          "Workflow child agents cannot start subagents, Swarms, or nested workflows.",
-        );
-      }
-      if (extension) {
-        if (!effectivePolicy.allowMcp) {
-          return failure("This workflow child agent is not permitted to use external MCP tools.");
-        }
-        if (!this.extensions.isChildAllowedTool(name)) {
-          return failure("This workflow child agent is not permitted to call this extension tool.");
-        }
-      } else if (
-        effectivePolicy.readOnly &&
-        !READ_ONLY_SUBAGENT_TOOLS.includes(name) &&
-        !WORKFLOW_CHILD_TOOL_NAMES.includes(name)
-      ) {
-        return failure(
-          "read_only_inherit: This workflow child agent runs in read-only workspace='inherit' mode and cannot modify files or run shell commands.",
-        );
-      }
-    } else if (effectivePolicy?.isSwarmWorker) {
-      if (
-        SUBAGENT_TOOL_NAMES.includes(name) ||
-        WORKFLOW_ROOT_TOOL_NAMES.includes(name) ||
-        WORKFLOW_CHILD_TOOL_NAMES.includes(name)
-      ) {
-        return failure("Swarm workers cannot use subagent or workflow tools.");
+    if (effectivePolicy?.isSwarmWorker) {
+      if (SUBAGENT_TOOL_NAMES.includes(name)) {
+        return failure("Swarm workers cannot use subagent tools.");
       }
       if (name === "Swarm" && effectivePolicy.depth >= 2) {
         return failure("Depth-2 Swarm helpers cannot call Swarm management tools.");
@@ -1689,13 +1551,8 @@ ${WRAP_UP_NOTE}`,
         );
       }
     } else if (effectivePolicy?.isSubagent) {
-      if (
-        SUBAGENT_TOOL_NAMES.includes(name) ||
-        SWARM_TOOL_NAMES.includes(name) ||
-        WORKFLOW_ROOT_TOOL_NAMES.includes(name) ||
-        WORKFLOW_CHILD_TOOL_NAMES.includes(name)
-      ) {
-        return failure("Subagents cannot use subagent, Swarm, or workflow tools.");
+      if (SUBAGENT_TOOL_NAMES.includes(name) || SWARM_TOOL_NAMES.includes(name)) {
+        return failure("Subagents cannot use subagent or Swarm tools.");
       }
       if (extension) {
         if (!effectivePolicy.allowMcp) {
@@ -1707,15 +1564,6 @@ ${WRAP_UP_NOTE}`,
       } else if (effectivePolicy.readOnly && !READ_ONLY_SUBAGENT_TOOLS.includes(name)) {
         return failure("This subagent is read-only and cannot modify files or run shell commands.");
       }
-    } else if (WORKFLOW_CHILD_TOOL_NAMES.includes(name)) {
-      return failure("Finish is only available inside a Stage 4 workflow child agent session.");
-    } else if (
-      WORKFLOW_ROOT_TOOL_NAMES.includes(name) &&
-      this.extensions?.supportsWorkflows?.() !== true
-    ) {
-      return failure(
-        "Workflows are not enabled on this session (requires Target and Runtime Machine >= 61).",
-      );
     } else if (SWARM_TOOL_NAMES.includes(name) && this.extensions?.supportsSwarm?.() !== true) {
       return failure("Swarm is not enabled on this session (requires runtime Machine >= 59).");
     }
@@ -3989,8 +3837,6 @@ ${WRAP_UP_NOTE}`,
     ) {
       throw new ToolError(`wait_seconds must be between 0 and ${LIMITS.subagentWaitSeconds}`);
     }
-    const beforeSend = () =>
-      this.assertAuthorizedBeforeEffect(this.session(sessionId), turn, decision, signal);
     let childId = id;
     if (id !== undefined) {
       if (
@@ -4005,17 +3851,6 @@ ${WRAP_UP_NOTE}`,
         throw new ToolError("Give either prompt or subagent_id");
       }
       if (typeof id !== "string" || !id) throw new ToolError("Invalid subagent_id");
-      if (isDurableSubagentId(id)) {
-        const waitSignal =
-          turn.abort?.signal && signal
-            ? AbortSignal.any([turn.abort.signal, signal])
-            : (turn.abort?.signal ?? signal);
-        const outcome = await waitDurableSubagent(this, id, wait, {
-          signal: waitSignal,
-          beforeSend,
-        });
-        return renderSubagent(id, outcome);
-      }
     } else {
       if (typeof prompt !== "string" || !prompt.trim()) {
         throw new ToolError("prompt (or the subagent_id of a running subagent) is required");
@@ -4041,55 +3876,18 @@ ${WRAP_UP_NOTE}`,
       ) {
         throw new ToolError("model must be a non-empty model ID string");
       }
-      const wsMode = workspace === undefined ? "inherit" : workspace;
-      if (wsMode !== "inherit" && wsMode !== "share" && wsMode !== "branch") {
-        throw new ToolError('workspace must be "inherit", "share", or "branch"');
-      }
-      if (background !== undefined && typeof background !== "boolean") {
-        throw new ToolError("background must be a boolean");
-      }
-      const isBackground = background === true;
-      if (isBackground && wsMode === "inherit") {
+      if (
+        (workspace !== undefined && workspace !== "inherit") ||
+        (background !== undefined && background !== false)
+      ) {
         throw new ToolError(
-          'background: true requires an isolated worktree (workspace: "share" or "branch").',
+          "Background and separate-worktree subagents were removed. Use an in-turn Subagent.",
         );
-      }
-      if (typeName && host.definitions && !host.definitions.get(typeName.trim())) {
-        await this.readDurableSubagentList(host, beforeSend);
       }
       const def = host.definitions?.resolve(typeName) ?? {
         name: typeName ?? "self",
         builtIn: true,
       };
-      if (wsMode === "share" || wsMode === "branch" || isBackground) {
-        if (this.extensions?.needsCapabilitySync?.()) {
-          await this.syncCapabilities();
-        }
-        if (!def.builtIn) {
-          await syncDurableDefinition(this, def, { beforeSend });
-        }
-        const waitSignal =
-          turn.abort?.signal && signal
-            ? AbortSignal.any([turn.abort.signal, signal])
-            : (turn.abort?.signal ?? signal);
-        const { subagentId, outcome } = await startDurableSubagent(
-          this,
-          {
-            sessionId,
-            turnNonce: turn.turnNonce,
-            callId,
-            typeName: def.name,
-            role: (role ?? description ?? def.name).trim().slice(0, 80),
-            prompt,
-            workspace: wsMode,
-            background: isBackground,
-            ...(model !== undefined ? { model: model.trim() } : {}),
-            waitSeconds: wait,
-          },
-          { beforeSend, signal: waitSignal },
-        );
-        return renderSubagent(subagentId, outcome);
-      }
       childId = await host.start(
         sessionId,
         {
@@ -4131,33 +3929,8 @@ ${WRAP_UP_NOTE}`,
     if (background !== undefined && typeof background !== "boolean") {
       throw new ToolError("background must be a boolean");
     }
-    const beforeSend = () =>
-      this.assertAuthorizedBeforeEffect(this.session(sessionId), turn, decision, signal);
-    if (isDurableSubagentId(id)) {
-      if (this.extensions?.needsCapabilitySync?.()) {
-        await this.syncCapabilities();
-      }
-      const waitSignal =
-        turn.abort?.signal && signal
-          ? AbortSignal.any([turn.abort.signal, signal])
-          : (turn.abort?.signal ?? signal);
-      const outcome = await sendDurableSubagentMessage(
-        this,
-        {
-          sessionId,
-          turnNonce: turn.turnNonce,
-          callId,
-          subagentId: id,
-          message,
-          waitSeconds: wait,
-          background: background === true,
-        },
-        { beforeSend, signal: waitSignal },
-      );
-      return renderSubagent(id, outcome);
-    }
     if (background === true) {
-      throw new ToolError("background: true is only supported for durable subagents.");
+      throw new ToolError("Background subagents were removed.");
     }
     await host.reopen(sessionId, id, message, { parentFacadeTurn: turn, decision, signal });
     const outcome = await host.wait(
@@ -4169,42 +3942,16 @@ ${WRAP_UP_NOTE}`,
     return renderSubagent(id, outcome);
   }
 
-  async readDurableSubagentList(host, beforeSend) {
-    if (this.extensions?.needsCapabilitySync?.()) await this.syncCapabilities();
-    const list = await listDurableSubagents(this, { beforeSend });
-    for (const definition of list.definitions) {
-      if (host.definitions && !host.definitions.get(definition.name)) {
-        host.definitions.define(definition);
-      }
-    }
-    return list;
-  }
-
   async manageSubagents(sessionId, turn, args, { decision, signal } = {}) {
     const { action, subagent_id: singleId, subagent_ids: ids } = args;
     const host = this.subagents;
     if (host === undefined) throw new ToolError("Subagents are not available in this session.");
-    const beforeSend = () =>
-      this.assertAuthorizedBeforeEffect(this.session(sessionId), turn, decision, signal);
     if (action === "list") {
       const local = host.listLocal?.(sessionId) ?? [];
-      const list = await this.readDurableSubagentList(host, beforeSend);
-      const durable = list.subagents.map((item) => ({
-        subagent_id: item.subagent_id,
-        type_name: item.type_name,
-        role: item.role,
-        state: item.state,
-        workspace: item.workspace,
-        workspace_path: item.workspace_path,
-        branch: item.branch ?? null,
-        tier: "durable",
-        turns: item.turns ?? 0,
-        active_turn_seq: item.active_turn_seq ?? 0,
-      }));
       return JSON.stringify(
         {
-          subagents: [...local, ...durable],
-          definitions: host.definitions?.list() ?? list.definitions,
+          subagents: local,
+          definitions: host.definitions?.list() ?? [],
         },
         null,
         2,
@@ -4220,10 +3967,6 @@ ${WRAP_UP_NOTE}`,
       if (!targetId) {
         throw new ToolError("ManageSubagents action 'status' requires subagent_id.");
       }
-      if (isDurableSubagentId(targetId)) {
-        const view = await readDurableSubagent(this, targetId, { beforeSend });
-        return JSON.stringify({ subagent: view }, null, 2);
-      }
       const localStatus = host.statusLocal?.(sessionId, targetId);
       if (!localStatus) throw new ToolError(`No subagent ${targetId}`);
       return JSON.stringify({ subagent: localStatus }, null, 2);
@@ -4235,32 +3978,14 @@ ${WRAP_UP_NOTE}`,
         );
       }
       const killed = [];
-      const durableIds = ids.filter((id) => isDurableSubagentId(id));
-      const localIds = ids.filter((id) => !isDurableSubagentId(id));
-      if (durableIds.length > 0) {
-        const views = await killDurableSubagents(this, durableIds, { beforeSend });
-        for (const v of views) {
-          if (v?.subagent_id) killed.push(v.subagent_id);
-        }
-        if (views.length === 0) killed.push(...durableIds);
-      }
-      for (const id of localIds) {
+      for (const id of ids) {
         await host.kill(sessionId, id);
         killed.push(id);
       }
       return JSON.stringify({ killed }, null, 2);
     }
     if (action === "kill_all") {
-      if (this.extensions?.needsCapabilitySync?.()) {
-        await this.syncCapabilities();
-      }
       const killed = [...(await host.killAll(sessionId))];
-      if (this.extensions?.supportsDurableSubagents?.() === true) {
-        const views = await killAllDurableSubagents(this, { beforeSend });
-        for (const v of views) {
-          if (v?.subagent_id) killed.push(v.subagent_id);
-        }
-      }
       return JSON.stringify({ killed }, null, 2);
     }
     throw new ToolError("ManageSubagents action must be 'list', 'status', 'kill', or 'kill_all'.");
@@ -4270,14 +3995,6 @@ ${WRAP_UP_NOTE}`,
     const host = this.subagents;
     if (host === undefined) throw new ToolError("Subagents are not available in this session.");
     const def = host.defineType(args);
-    if (this.extensions?.needsCapabilitySync?.()) {
-      await this.syncCapabilities();
-    }
-    if (this.extensions?.supportsDurableSubagents?.() === true) {
-      const beforeSend = () =>
-        this.assertAuthorizedBeforeEffect(this.session(sessionId), turn, decision, signal);
-      await syncDurableDefinition(this, def, { beforeSend });
-    }
     return `Defined subagent type "${def.name}" (enable_write_tools=${def.enableWriteTools}, enable_mcp_tools=${def.enableMcpTools}).`;
   }
 
@@ -4290,11 +4007,6 @@ ${WRAP_UP_NOTE}`,
     const host = this.subagents;
     if (host === undefined) throw new ToolError("Subagents are not available in this session.");
     if (typeof id !== "string" || !id) throw new ToolError("Invalid subagent_id");
-    if (isDurableSubagentId(id)) {
-      const beforeSend = () =>
-        this.assertAuthorizedBeforeEffect(this.session(sessionId), turn, decision, signal);
-      return renderSubagent(id, await stopDurableSubagent(this, id, target, { beforeSend }));
-    }
     return renderSubagent(id, await host.stop(sessionId, id));
   }
 }
@@ -4306,14 +4018,7 @@ ${WRAP_UP_NOTE}`,
  */
 export function renderSubagent(id, outcome) {
   switch (outcome?.state) {
-    case "stopping":
-      return `Stopping durable subagent ${id}. Inspect its turn with ManageSubagents(action="status").`;
     case "running":
-      if (outcome.durable) {
-        return outcome.background
-          ? `Durable subagent ${id} is running in the background${outcome.workspaceCwd ? ` (${outcome.workspaceCwd})` : ""}. Matrix will deliver a [Matrix] completion notice when it finishes; use Subagent(subagent_id="${id}") to check status, StopSubagent to stop it, or ManageSubagents(kill) to terminate it.`
-          : `Durable subagent ${id} is still running${outcome.workspaceCwd ? ` (${outcome.workspaceCwd})` : ""}. Call Subagent with subagent_id "${id}" (and no prompt) to keep waiting, or end your turn to receive a [Matrix] completion notice.`;
-      }
       return `Subagent ${id} is still running. Call Subagent with subagent_id "${id}" (and no prompt) to keep waiting, or StopSubagent to stop it. It is stopped when your turn ends.`;
     case "completed":
       return `Subagent ${id} finished.\n\n${outcome.report || "(it reported nothing)"}`;

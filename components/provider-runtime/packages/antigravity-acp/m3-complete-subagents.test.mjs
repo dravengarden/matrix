@@ -2,14 +2,12 @@ import assert from "node:assert/strict";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Duplex } from "node:stream";
 import test from "node:test";
 import { Extensions } from "./extensions.mjs";
-import { Facade, serveMcp } from "./facade.mjs";
+import { Facade } from "./facade.mjs";
 import { readDescriptor } from "./launch.mjs";
 import { AcpProxy } from "./proxy.mjs";
 import { MAX_DEFINED_TYPES, SubagentDefinitions } from "./subagent-definitions.mjs";
-import { startDurableSubagent } from "./subagent-durable.mjs";
 import { MAX_IDLE_CHILDREN } from "./subagents.mjs";
 
 function makeFacade({
@@ -72,6 +70,7 @@ function makeFacade({
     ],
     capabilities: {
       durableSubagents,
+      cowboyWorkflows: true,
       subagentWorktrees,
       experimental: {
         cowboySubagents: { enabled: durableSubagents, worktrees: subagentWorktrees },
@@ -222,7 +221,7 @@ test("Facade enforces per-channel readOnly, allowMcp, and depth-1 child allowlis
   assert.equal(calls[0].params.channelKind, "subagent");
 });
 
-test("Tier B worker subagent_policy restricts Facade tools and readDescriptor rejects malformed policy", async () => {
+test("Legacy worker subagent_policy restricts Facade tools and readDescriptor rejects malformed policy", async () => {
   const { facade: roFacade } = makeFacade({
     subagentPolicy: { parent_session_id: "sess-parent", read_only: true, allow_mcp: false },
   });
@@ -295,485 +294,6 @@ test("Tier B worker subagent_policy restricts Facade tools and readDescriptor re
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-});
-
-test("Tier B durable bridge advertises capability-gated schemas and routes start/send/list/stop/kill", async () => {
-  const durableId = `sub-${"a".repeat(32)}`;
-  const { facade: noCap } = makeFacade({ durableSubagents: false, subagentWorktrees: false });
-  const subNoCap = noCap.tools().find((t) => t.name === "Subagent");
-  assert.equal(subNoCap.inputSchema.properties.workspace, undefined);
-  assert.equal(subNoCap.inputSchema.properties.background, undefined);
-
-  const actions = [];
-  const durableView = (overrides = {}) => ({
-    subagent_id: durableId,
-    type_name: "custom_worker",
-    role: "Builder",
-    state: "idle",
-    workspace: "share",
-    workspace_path: "/worktrees/share-1",
-    branch: "cowboy/subagent/test",
-    turns: 1,
-    active_turn_seq: 1,
-    report: "Durable done",
-    error: null,
-    ...overrides,
-  });
-  const { facade } = makeFacade({
-    durableSubagents: true,
-    subagentWorktrees: true,
-    onCall: async (method, params) => {
-      if (method === "cowboy/extensionCall" && params.name === "cowboy_execute") {
-        actions.push({
-          tool: "execute",
-          action: params.arguments.action,
-          args: params.arguments.arguments,
-          operation: params.arguments.operation,
-        });
-        if (params.arguments.action === "subagents.start") {
-          return {
-            content: [
-              {
-                type: "text",
-                text: JSON.stringify({
-                  subagent: durableView({ state: "starting", report: null }),
-                  replayed: false,
-                }),
-              },
-            ],
-          };
-        }
-        if (params.arguments.action === "subagents.send") {
-          const waited = Number(params.arguments.arguments.wait_seconds ?? 0) > 0;
-          return {
-            content: [
-              {
-                type: "text",
-                text: JSON.stringify({
-                  subagent: durableView({
-                    state: waited ? "idle" : "running",
-                    turns: 2,
-                    active_turn_seq: 2,
-                    report: waited ? "Durable done" : null,
-                  }),
-                  replayed: false,
-                }),
-              },
-            ],
-          };
-        }
-        if (params.arguments.action === "subagents.read") {
-          return {
-            content: [
-              {
-                type: "text",
-                text: JSON.stringify({
-                  subagent: durableView({
-                    state: "idle",
-                    turns: 2,
-                    active_turn_seq: 2,
-                    report: "Durable done",
-                  }),
-                  replayed: false,
-                }),
-              },
-            ],
-          };
-        }
-        if (params.arguments.action === "subagents.stop") {
-          return {
-            content: [
-              {
-                type: "text",
-                text: JSON.stringify({
-                  subagent: durableView({
-                    state: "idle",
-                    turn_state: "stopped",
-                    report: "partial",
-                  }),
-                }),
-              },
-            ],
-          };
-        }
-        if (params.arguments.action === "subagents.kill") {
-          return {
-            content: [
-              {
-                type: "text",
-                text: JSON.stringify({
-                  subagents: [durableView({ state: "stopping" })],
-                }),
-              },
-            ],
-          };
-        }
-        return {
-          content: [{ type: "text", text: JSON.stringify({ ok: true }) }],
-        };
-      }
-      if (method === "cowboy/extensionCall" && params.name === "cowboy_read") {
-        actions.push({ tool: "read", code: params.arguments.code });
-        if (params.arguments.code.includes("cowboy.subagents.list()")) {
-          return {
-            content: [
-              {
-                type: "text",
-                text: JSON.stringify({
-                  subagents: [durableView()],
-                }),
-              },
-            ],
-          };
-        }
-        return {
-          content: [
-            {
-              type: "text",
-              text: JSON.stringify(
-                durableView({
-                  state: "idle",
-                  turns: 2,
-                  active_turn_seq: 2,
-                  report: "Durable done",
-                }),
-              ),
-            },
-          ],
-        };
-      }
-      return { content: [{ type: "text", text: "{}" }] };
-    },
-  });
-
-  // Attach a minimal Subagents host for definitions + local listing.
-  const definitions = new SubagentDefinitions();
-  facade.subagents = {
-    definitions,
-    defineType: (spec) => definitions.define(spec),
-    listLocal: () => [],
-    statusLocal: () => undefined,
-    killAll: async () => [],
-  };
-
-  const subWithCap = facade.tools().find((t) => t.name === "Subagent");
-  assert.deepEqual(subWithCap.inputSchema.properties.workspace.enum, [
-    "inherit",
-    "share",
-    "branch",
-  ]);
-  assert.equal(subWithCap.inputSchema.properties.background.type, "boolean");
-
-  // background:true with inherit is refused.
-  const badBg = await facade.answerOnce({
-    sessionId: "sess-1",
-    name: "Subagent",
-    args: { prompt: "hi", background: true },
-  });
-  assert.equal(badBg.isError, true);
-  assert.match(badBg.content[0].text, /isolated worktree/);
-
-  // Define custom type -> syncs to subagents.define.
-  const defRes = await facade.answerOnce({
-    sessionId: "sess-1",
-    name: "DefineSubagent",
-    args: {
-      name: "custom_worker",
-      description: "Builds code",
-      system_prompt: "Build cleanly.",
-      enable_write_tools: true,
-      enable_mcp_tools: false,
-    },
-  });
-  assert.notEqual(defRes.isError, true);
-  assert.equal(actions[0].action, "subagents.define");
-
-  // Start durable background subagent on share worktree (replaying identical invocation yields identical op ID).
-  const startCall = {
-    sessionId: "sess-1",
-    name: "Subagent",
-    callId: "req-start-1",
-    args: {
-      type_name: "custom_worker",
-      role: "Builder",
-      prompt: "Run tests",
-      workspace: "share",
-      background: true,
-    },
-  };
-  const startRes = await facade.answerOnce(startCall);
-  assert.notEqual(startRes.isError, true);
-  assert.match(
-    startRes.content[0].text,
-    new RegExp(
-      `Durable subagent ${durableId} is running in the background \\(/worktrees/share-1\\)`,
-    ),
-  );
-  const startResReplay = await facade.answerOnce(startCall);
-  assert.notEqual(startResReplay.isError, true);
-  const startResDistinct = await facade.answerOnce({ ...startCall, callId: "req-start-2" });
-  assert.notEqual(startResDistinct.isError, true);
-  const startActions = actions.filter((a) => a.action === "subagents.start");
-  assert.equal(startActions.length, 3);
-  assert.match(startActions[0].operation, /^subagent-start-[0-9a-f]{24}$/);
-  assert.equal(startActions[0].operation, startActions[1].operation);
-  assert.notEqual(startActions[0].operation, startActions[2].operation);
-
-  // Fail closed when turnNonce or callId is missing.
-  await assert.rejects(
-    () =>
-      startDurableSubagent(facade, {
-        sessionId: "sess-1",
-        turnNonce: "nonce-1",
-        typeName: "custom_worker",
-        role: "Builder",
-        prompt: "Run tests",
-        workspace: "share",
-        background: true,
-      }),
-    /deterministic subagent operation ID/,
-  );
-
-  // Send follow-up message to durable subagent (subagents.send returns running -> sliced subagents.read waits and settles).
-  const sendRes = await facade.answerOnce({
-    sessionId: "sess-1",
-    name: "SendSubagentMessage",
-    callId: "req-send-1",
-    args: { subagent_id: durableId, message: "Check lint too" },
-  });
-  assert.notEqual(sendRes.isError, true);
-  assert.match(sendRes.content[0].text, /Durable done/);
-  // Replaying the same SendSubagentMessage invocation yields the exact same operation ID.
-  await facade.answerOnce({
-    sessionId: "sess-1",
-    name: "SendSubagentMessage",
-    callId: "req-send-1",
-    args: { subagent_id: durableId, message: "Check lint too" },
-  });
-  const sendActions = actions.filter((a) => a.action === "subagents.send");
-  assert.equal(sendActions.length, 2);
-  assert.equal(sendActions[0].operation, sendActions[1].operation);
-
-  // Waiting on a durable subagent via Subagent(subagent_id) invokes subagents.read (notice withdrawal).
-  const waitRes = await facade.answerOnce({
-    sessionId: "sess-1",
-    name: "Subagent",
-    args: { subagent_id: durableId, wait_seconds: 10 },
-  });
-  assert.notEqual(waitRes.isError, true);
-  assert.match(waitRes.content[0].text, /Durable done/);
-  const readActions = actions.filter(
-    (a) => a.action === "subagents.read" && a.args.subagent_id === durableId,
-  );
-  assert.ok(readActions.length >= 1);
-  assert.ok(readActions.every((a) => a.args.wait_seconds <= 5));
-
-  // ManageSubagents(list) merges durable subagents with normalized fields.
-  const listRes = await facade.answerOnce({
-    sessionId: "sess-1",
-    name: "ManageSubagents",
-    args: { action: "list" },
-  });
-  assert.notEqual(listRes.isError, true);
-  const parsedList = JSON.parse(listRes.content[0].text);
-  assert.equal(parsedList.subagents.length, 1);
-  assert.equal(parsedList.subagents[0].subagent_id, durableId);
-  assert.equal(parsedList.subagents[0].workspace, "share");
-  assert.equal(parsedList.subagents[0].workspace_path, "/worktrees/share-1");
-  assert.equal(parsedList.subagents[0].turns, 1);
-  assert.equal(parsedList.subagents[0].tier, "durable");
-
-  // ManageSubagents(status) reads durable subagent via subagents.read.
-  const statusRes = await facade.answerOnce({
-    sessionId: "sess-1",
-    name: "ManageSubagents",
-    args: { action: "status", subagent_id: durableId },
-  });
-  assert.notEqual(statusRes.isError, true);
-  const parsedStatus = JSON.parse(statusRes.content[0].text);
-  assert.equal(parsedStatus.subagent.subagent_id, durableId);
-  assert.equal(parsedStatus.subagent.report, "Durable done");
-
-  // StopSubagent routes to subagents.stop.
-  const stopRes = await facade.answerOnce({
-    sessionId: "sess-1",
-    name: "StopSubagent",
-    args: {
-      subagent_id: durableId,
-      expected_target: {
-        turn_seq: 2,
-        delivery_worker_epoch: "epoch",
-        delivery_turn_id: "child-turn",
-      },
-    },
-  });
-  assert.notEqual(stopRes.isError, true);
-  assert.match(stopRes.content[0].text, /partial/);
-
-  // ManageSubagents(kill) routes to subagents.kill with { subagent_ids }.
-  const killRes = await facade.answerOnce({
-    sessionId: "sess-1",
-    name: "ManageSubagents",
-    args: { action: "kill", subagent_ids: [durableId] },
-  });
-  assert.notEqual(killRes.isError, true);
-  const killAction = actions.find(
-    (a) => a.action === "subagents.kill" && Array.isArray(a.args.subagent_ids),
-  );
-  assert.deepEqual(killAction?.args, { subagent_ids: [durableId] });
-
-  // ManageSubagents(kill_all) routes to subagents.kill with { all: true }.
-  const killAllRes = await facade.answerOnce({
-    sessionId: "sess-1",
-    name: "ManageSubagents",
-    args: { action: "kill_all" },
-  });
-  assert.notEqual(killAllRes.isError, true);
-  assert.ok(actions.some((a) => a.action === "subagents.kill" && a.args.all === true));
-});
-
-test("Durable sync wait aborts immediately when the parent turn cancels", async () => {
-  const durableId = `sub-${"b".repeat(32)}`;
-  const { facade } = makeFacade({
-    durableSubagents: true,
-    subagentWorktrees: true,
-    onCall: async (method, params) => {
-      if (
-        method === "cowboy/extensionCall" &&
-        params.name === "cowboy_execute" &&
-        params.arguments.action === "subagents.read"
-      ) {
-        // Simulate a slow Controller long-poll that would otherwise block for seconds.
-        return await new Promise(() => {});
-      }
-      return { content: [{ type: "text", text: "{}" }] };
-    },
-  });
-  facade.subagents = {
-    definitions: new SubagentDefinitions(),
-    listLocal: () => [],
-    statusLocal: () => undefined,
-    killAll: async () => [],
-  };
-
-  const startedAt = Date.now();
-  const waitPromise = facade.answerOnce({
-    sessionId: "sess-1",
-    name: "Subagent",
-    args: { subagent_id: durableId, wait_seconds: 30 },
-  });
-  setTimeout(() => {
-    facade.session("sess-1").turn.abort.abort();
-  }, 20);
-  const res = await waitPromise;
-  const elapsedMs = Date.now() - startedAt;
-  assert.notEqual(res.isError, true);
-  assert.match(res.content[0].text, /still running/);
-  assert.ok(elapsedMs < 1000, `expected immediate abort, took ${elapsedMs}ms`);
-});
-
-test("serveMcp assigns distinct operation IDs to two identical calls on one stream and stable ID across reconnected stream", async () => {
-  const durableId = `sub-${"c".repeat(32)}`;
-  const sendOps = [];
-  const { facade } = makeFacade({
-    durableSubagents: true,
-    subagentWorktrees: true,
-    onCall: async (method, params) => {
-      if (method === "cowboy/extensionCall" && params.name === "cowboy_execute") {
-        if (params.arguments.action === "subagents.send") {
-          sendOps.push(params.arguments.operation);
-          return {
-            content: [
-              {
-                type: "text",
-                text: JSON.stringify({
-                  subagent: {
-                    subagent_id: durableId,
-                    type_name: "self",
-                    role: "Worker",
-                    state: "idle",
-                    workspace: "share",
-                    workspace_path: "/worktrees/share-c",
-                    turns: 2,
-                    active_turn_seq: 2,
-                    report: "ok",
-                  },
-                  replayed: false,
-                }),
-              },
-            ],
-          };
-        }
-      }
-      return { content: [{ type: "text", text: "{}" }] };
-    },
-  });
-  facade.subagents = {
-    definitions: new SubagentDefinitions(),
-    listLocal: () => [],
-    statusLocal: () => undefined,
-    killAll: async () => [],
-  };
-
-  function openStream() {
-    const replies = [];
-    const waiters = [];
-    const stream = new Duplex({
-      read() {},
-      write(chunk, _enc, cb) {
-        for (const line of String(chunk).split("\n").filter(Boolean)) {
-          const msg = JSON.parse(line);
-          if (waiters.length > 0) waiters.shift()(msg);
-          else replies.push(msg);
-        }
-        cb();
-      },
-    });
-    serveMcp(stream, facade, () => "sess-1");
-    const callTool = (id, name, args) =>
-      new Promise((resolve) => {
-        if (replies.length > 0) resolve(replies.shift());
-        else waiters.push(resolve);
-        stream.push(
-          `${JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } })}\n`,
-        );
-      });
-    return { stream, callTool };
-  }
-
-  const s1 = openStream();
-  const r1 = await s1.callTool(10, "SendSubagentMessage", {
-    subagent_id: durableId,
-    message: "continue",
-  });
-  const r2 = await s1.callTool(11, "SendSubagentMessage", {
-    subagent_id: durableId,
-    message: "continue",
-  });
-  assert.notEqual(r1.result?.isError, true);
-  assert.notEqual(r2.result?.isError, true);
-  s1.stream.end();
-
-  // Reconnected second serveMcp stream (new relayId) replaying MCP request id 10 in the same turn.
-  const s2 = openStream();
-  const r1Replay = await s2.callTool(10, "SendSubagentMessage", {
-    subagent_id: durableId,
-    message: "continue",
-  });
-  assert.notEqual(r1Replay.result?.isError, true);
-  s2.stream.end();
-
-  assert.equal(sendOps.length, 3);
-  assert.notEqual(
-    sendOps[0],
-    sendOps[1],
-    "two distinct tools/call requests on the same relay stream must get distinct operation IDs",
-  );
-  assert.equal(
-    sendOps[0],
-    sendOps[2],
-    "replaying the same MCP request id across a reconnected relay stream must reuse the exact operation ID",
-  );
 });
 
 test("Tier A idle retention, multi-turn reopen, plan-mode research, and MAX_IDLE_CHILDREN LRU eviction", async () => {
@@ -984,7 +504,6 @@ test("live cowboy_status capability sync upgrades provisional startup capabiliti
     isRoot: true,
   });
   try {
-    assert.equal(facade.extensions.supportsDurableSubagents(), false);
     assert.equal(facade.extensions.supportsBackgroundCommands(), false);
     assert.equal(facade.extensions.needsCapabilitySync(), true);
 
@@ -992,14 +511,12 @@ test("live cowboy_status capability sync upgrades provisional startup capabiliti
     assert.equal(changed, true);
     assert.equal(facade.extensions.supportsBackgroundCommands(), true);
     assert.equal(facade.extensions.supportsOrchestrator(), true);
-    assert.equal(facade.extensions.supportsDurableSubagents(), true);
-    assert.equal(facade.extensions.supportsSubagentWorktrees(), true);
     assert.equal(facade.extensions.needsCapabilitySync(), false);
     assert.deepEqual(notifications, [{ method: "notifications/tools/list_changed" }]);
 
     const sub = facade.tools().find((t) => t.name === "Subagent");
-    assert.deepEqual(sub.inputSchema.properties.workspace.enum, ["inherit", "share", "branch"]);
-    assert.equal(sub.inputSchema.properties.background.type, "boolean");
+    assert.equal(sub.inputSchema.properties.workspace, undefined);
+    assert.equal(sub.inputSchema.properties.background, undefined);
     const run = facade.tools().find((t) => t.name === "RunCommand");
     assert.equal(run.inputSchema.properties.background.type, "boolean");
   } finally {
@@ -1078,4 +595,18 @@ test("trusted tool provenance and mandatory Antigravity tool budget", () => {
     tools: [{ name: "core", server: "cowboy", description: "x".repeat(52_001) }],
   });
   assert.throws(() => facade.tools(), /mandatory Antigravity MCP tools/i);
+});
+
+test("retired orchestration offers cannot replace in-turn children", async () => {
+  const { facade, calls } = makeFacade({ durableSubagents: true, subagentWorktrees: true });
+  const names = facade.tools().map((tool) => tool.name);
+  assert.ok(names.includes("Subagent") && names.includes("StopSubagent"));
+  for (const name of ["RunWorkflow", "StopWorkflow", "Finish"]) {
+    assert.ok(!names.includes(name));
+  }
+  facade.subagents = { start: () => assert.fail("must not start") };
+  for (const options of [{ background: true }, { workspace: "share" }, { workspace: "branch" }]) {
+    await assert.rejects(facade.subagent("sess-1", {}, { prompt: "task", ...options }), /removed/);
+  }
+  assert.equal(calls.length, 0);
 });

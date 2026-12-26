@@ -81,7 +81,6 @@ test("Matrix and legacy core tool routes retain identical child policy, separate
       { name: "memory_put", server: "zion", tool: "memory_put", origin: "cowboy_memory" },
     );
     const extensions = new Extensions({ tools, capabilities: { durableSubagents: true } });
-    assert.equal(extensions.supportsDurableSubagents(), true);
     for (const alias of ["matrix", "cowboy"]) {
       for (const suffix of ["status", "read", "receipt"]) {
         assert.equal(extensions.isChildAllowedTool(`${alias}_${suffix}`), true);

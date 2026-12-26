@@ -88,8 +88,7 @@ const DELEGATION_REASON =
   "background after your turn, where the workspace tools are closed and the owner cannot " +
   "see them. To delegate a self-contained task, use mcp_matrix_Subagent: it works in the " +
   "same workspace and returns its report. In-turn subagents stop when your turn ends. " +
-  "If Subagent advertises isolated Target Git worktrees, background:true with workspace:'share' " +
-  "or 'branch' starts a durable child. Use mcp_matrix_StopSubagent to stop a child turn. " +
+  "Use mcp_matrix_StopSubagent to stop a child turn. " +
   "A subagent cannot start another subagent. To delegate " +
   "read-only work (review, analysis) to another session, use Matrix managed calls " +
   "(mcp_matrix_matrix_execute, or its listed cowboy_execute alias, with action calls.start or review.start); to delegate work " +

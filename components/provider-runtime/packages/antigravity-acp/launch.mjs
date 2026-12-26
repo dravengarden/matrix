@@ -112,6 +112,12 @@ export function delegationProfile(args) {
   return "executor-v1";
 }
 
+function refuseWorkflowChild(descriptor) {
+  if (descriptor.workflow_agent_policy !== undefined) {
+    throw new Error("RunWorkflow was removed. Workflow children cannot launch.");
+  }
+}
+
 function checkDelegationProfile(profile, managed, descriptor) {
   if (profile !== "executor-v1") return;
   if (managed) {
@@ -279,28 +285,7 @@ export async function readDescriptor(credentials, descriptorPath) {
       throw new Error("unsupported execution descriptor swarm_policy");
     }
   }
-  if (descriptor.workflow_agent_policy !== undefined) {
-    if (descriptor.subagent_policy !== undefined || descriptor.swarm_policy !== undefined) {
-      throw new Error(
-        "execution descriptor cannot combine workflow_agent_policy with subagent_policy or swarm_policy",
-      );
-    }
-    const policy = descriptor.workflow_agent_policy;
-    const validId = (v) =>
-      typeof v === "string" && v.length > 0 && v.length <= 128 && /^[A-Za-z0-9_-]+$/.test(v);
-    if (
-      !policy ||
-      typeof policy !== "object" ||
-      Array.isArray(policy) ||
-      !validId(policy.workflow_id) ||
-      !validId(policy.agent_id) ||
-      !validId(policy.parent_session_id) ||
-      typeof policy.read_only !== "boolean" ||
-      typeof policy.allow_mcp !== "boolean"
-    ) {
-      throw new Error("unsupported execution descriptor workflow_agent_policy");
-    }
-  }
+  refuseWorkflowChild(descriptor);
   return descriptor;
 }
 
@@ -935,6 +920,8 @@ export async function prepareRuntime({
   // `runProxy` validates the descriptor before it starts `agy`; the same
   // bytes then decide the hook policy and this runtime.
   const descriptor = validated ?? (await readDescriptor(credentials, descriptorPath));
+  // A caller can also supply a descriptor validated by an older adapter.
+  refuseWorkflowChild(descriptor);
   const connection = await connect(descriptor);
   // A refused runtime never keeps its execution connection open.
   try {
@@ -990,24 +977,16 @@ async function connectedRuntime({
   }
   const subagentPolicy = descriptor.subagent_policy ?? undefined;
   const swarmPolicy = descriptor.swarm_policy ?? undefined;
-  const workflowAgentPolicy = descriptor.workflow_agent_policy ?? undefined;
   if (managed && subagentPolicy !== undefined) {
     throw new Error("A managed Antigravity session cannot carry a subagent_policy");
   }
   if (managed && swarmPolicy !== undefined) {
     throw new Error("A managed Antigravity session cannot carry a swarm_policy");
   }
-  if (managed && workflowAgentPolicy !== undefined) {
-    throw new Error("A managed Antigravity session cannot carry a workflow_agent_policy");
-  }
   const childPolicyCount =
-    (subagentPolicy !== undefined ? 1 : 0) +
-    (swarmPolicy !== undefined ? 1 : 0) +
-    (workflowAgentPolicy !== undefined ? 1 : 0);
+    (subagentPolicy !== undefined ? 1 : 0) + (swarmPolicy !== undefined ? 1 : 0);
   if (childPolicyCount > 1) {
-    throw new Error(
-      "An Antigravity session cannot combine subagent_policy, swarm_policy, and workflow_agent_policy",
-    );
+    throw new Error("An Antigravity session cannot combine subagent_policy and swarm_policy");
   }
   const managedResumeSessionId = managed ? (descriptor.managed_session_id ?? undefined) : undefined;
   const diagnostics =
@@ -1029,43 +1008,34 @@ async function connectedRuntime({
     managed,
     subagentPolicy,
     swarmPolicy,
-    workflowAgentPolicy,
     diagnostics,
     postEditInlineWaitMs: 0,
     canaryTrace: Boolean(canaryTraceFile),
   });
   const expectedTools = managed
     ? MANAGED_FACADE_TOOLS
-    : workflowAgentPolicy
+    : swarmPolicy
       ? [
-          ...(workflowAgentPolicy.read_only ? READ_ONLY_SUBAGENT_TOOLS : WRITABLE_SUBAGENT_TOOLS),
-          "Finish",
+          ...(swarmPolicy.read_only ? READ_ONLY_SUBAGENT_TOOLS : WRITABLE_SUBAGENT_TOOLS),
+          ...(swarmPolicy.depth === 1 ? ["Swarm"] : []),
+          "SwarmBoard",
         ]
-      : swarmPolicy
-        ? [
-            ...(swarmPolicy.read_only ? READ_ONLY_SUBAGENT_TOOLS : WRITABLE_SUBAGENT_TOOLS),
-            ...(swarmPolicy.depth === 1 ? ["Swarm"] : []),
-            "SwarmBoard",
-          ]
-        : subagentPolicy
-          ? subagentPolicy.read_only
-            ? READ_ONLY_SUBAGENT_TOOLS
-            : WRITABLE_SUBAGENT_TOOLS
-          : EXPECTED_TOOLS;
+      : subagentPolicy
+        ? subagentPolicy.read_only
+          ? READ_ONLY_SUBAGENT_TOOLS
+          : WRITABLE_SUBAGENT_TOOLS
+        : EXPECTED_TOOLS;
   const listed = facade.tools().map((tool) => tool.name);
   if (JSON.stringify(listed) !== JSON.stringify(expectedTools)) {
     throw new Error("facade tool set differs");
   }
   // Memory's client is local; the worker's extension servers start on
   // their own and the first session waits for them, not `initialize`. A
-  // managed child or a Tier B subagent with allow_mcp=false has neither;
-  // Swarm and Stage 4 workflow child agents always keep Extensions open for
+  // managed child or a legacy child with allow_mcp=false has neither;
+  // Swarm workers always keep Extensions open for
   // Cowboy MCP while gating local Zion memory on `allow_mcp`.
   const disableExtensions = managed || subagentPolicy?.allow_mcp === false;
-  const disableMemory =
-    disableExtensions ||
-    swarmPolicy?.allow_mcp === false ||
-    workflowAgentPolicy?.allow_mcp === false;
+  const disableMemory = disableExtensions || swarmPolicy?.allow_mcp === false;
   const memory = disableMemory
     ? null
     : await openMemory(connection, descriptor.extensions, {
@@ -1111,7 +1081,6 @@ async function connectedRuntime({
     managed,
     subagentPolicy,
     swarmPolicy,
-    workflowAgentPolicy,
     urlFetchConfined,
     managedResumeSessionId,
     server,
@@ -1147,16 +1116,8 @@ async function connectedRuntime({
       }
       startupProbe = undefined;
       const readyExtensions = await extensions;
-      const workflowsEnabled =
-        !executor &&
-        !managed &&
-        !subagentPolicy &&
-        !swarmPolicy &&
-        !workflowAgentPolicy &&
-        readyExtensions?.supportsWorkflows?.() === true;
       const built = await buildProjection(facade, cwd, {
         ...projecting,
-        workflowsEnabled,
         probe,
         fence: sessionFence(fenceKey, descriptor.binding.runtime?.cwd, cwd),
         onSkills: (skills) => {
@@ -1164,7 +1125,7 @@ async function connectedRuntime({
         },
       });
       return [
-        subagentPolicy || swarmPolicy || workflowAgentPolicy ? childProjection(built) : built,
+        subagentPolicy || swarmPolicy ? childProjection(built) : built,
         extensionGuidance(readyExtensions, { executor }),
       ]
         .filter(Boolean)
