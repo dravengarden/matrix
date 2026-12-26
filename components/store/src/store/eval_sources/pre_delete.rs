@@ -15,7 +15,7 @@ async fn project_session_before_delete(store: &Store, session: &str) -> Result<C
     loop {
         // Keep the projector's query and ledger futures out of the
         // persistence worker's Clear and purge futures, even in mode off.
-        let progress = Box::pin(store.project_eval_session_batch(session, None)).await?;
+        let progress = Box::pin(store.project_eval_session(session, None, true)).await?;
         if !progress.more {
             return Ok(progress.checkpoint);
         }

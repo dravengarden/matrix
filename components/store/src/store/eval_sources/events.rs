@@ -12,7 +12,6 @@ use crate::{
 use super::super::super::{EvalSessionKey, canonical_json, now_ms, write_ledger};
 use super::super::{EventMapper, EventRow, TurnRow};
 use super::{Store, millis, sql};
-use crate::store::eval_facts::read_ledger;
 use crate::store::transcript_steps::{PROMPT, TURN_END};
 use crate::store::transcripts::{Find, Kind};
 
@@ -75,6 +74,17 @@ impl Store {
         session_id: &str,
         expected_creation: Option<i64>,
     ) -> Result<EventProgress> {
+        self.project_eval_session(session_id, expected_creation, false)
+            .await
+    }
+
+    /// `leaving`: the transcript is about to be deleted.
+    pub(super) async fn project_eval_session(
+        &self,
+        session_id: &str,
+        expected_creation: Option<i64>,
+        leaving: bool,
+    ) -> Result<EventProgress> {
         if !self.evals_mode().enabled() {
             return Ok(EventProgress::default());
         }
@@ -89,7 +99,7 @@ impl Store {
             session_created_at_ms: created_ms,
         };
         let previous_seq = self.eval_session_cursor(&session).await?.unwrap_or(-1);
-        let turns = self.eval_turn_page(&session, previous_seq).await?;
+        let turns = self.eval_turn_page(&session, previous_seq, leaving).await?;
         let Some(through) = turns.last().map(|row| row.seq) else {
             return Ok(EventProgress {
                 checkpoint: Some((created_ms, previous_seq)),
@@ -181,7 +191,12 @@ impl Store {
         })?)
     }
 
-    async fn eval_turn_page(&self, session: &EvalSessionKey, after: i64) -> Result<Vec<TurnRow>> {
+    async fn eval_turn_page(
+        &self,
+        session: &EvalSessionKey,
+        after: i64,
+        leaving: bool,
+    ) -> Result<Vec<TurnRow>> {
         if self.eval_session_creation(&session.session_id).await?
             != Some(session.session_created_at_ms)
         {
@@ -201,8 +216,15 @@ impl Store {
         let (Some(first), Some(last)) = (ends.first(), ends.last()) else {
             return Ok(Vec::new());
         };
-        let facts: Vec<TurnRow> = read_ledger!(self.turn_facts().await?, |pool| {
-            sql::query_as(
+        let places = match self.turn_facts().await {
+            Ok(ledger) => vec![ledger.readers()],
+            // Nobody can wait for the copy, so read both places. The later wins.
+            Err(_) if leaving => vec![&self.sqlite().pool, self.eval_ledger()?.readers()],
+            Err(error) => return Err(error),
+        };
+        let mut facts = BTreeMap::new();
+        for place in places {
+            let rows: Vec<TurnRow> = sql::query_as(
                 "SELECT f.turn_end_seq AS seq, f.provider, f.provider_version,
                         f.provider_account_id, f.model,
                         f.prompt_origin, f.idle_gap_ms, f.renewed, f.compacted, f.resume_cause,
@@ -217,10 +239,10 @@ impl Store {
             .bind(session.session_created_at_ms)
             .bind(first)
             .bind(last)
-            .fetch_all(pool)
-            .await
-        })?;
-        let mut facts: BTreeMap<_, _> = facts.into_iter().map(|fact| (fact.seq, fact)).collect();
+            .fetch_all(place)
+            .await?;
+            facts.extend(rows.into_iter().map(|fact| (fact.seq, fact)));
+        }
         let turn = |seq| {
             facts.remove(&seq).unwrap_or(TurnRow {
                 seq,

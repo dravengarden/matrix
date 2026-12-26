@@ -143,24 +143,61 @@ async fn half_a_copy_is_not_read_and_the_next_call_ends_it() {
 async fn a_clear_or_purge_does_not_delete_a_turn_whose_fact_cannot_be_kept() {
     let dir = tempfile::tempdir().unwrap();
     let store = started(dir.path()).await;
-    reconcile(&store).await;
-    hide(&store, true).await;
     end_turn(&store, 0).await;
-    assert!(store.clear_events(ID, i64::MAX).await.is_err());
-    assert_eq!(store.texts(EVENTS).await, ["1"]);
-    hide(&store, false).await;
-    store.clear_events(ID, i64::MAX).await.unwrap();
-    assert_eq!(store.texts(EVENTS).await, ["0"]);
     assert_eq!(store.fact_texts(FACTS).await, ["0:"]);
 
     hide(&store, true).await;
+    end_turn(&store, 1).await;
+    store.clear_events(ID, i64::MAX).await.unwrap();
+    assert_eq!(store.texts(EVENTS).await, ["0"]);
+    assert_eq!(store.texts(FACTS).await, ["0:", "1:"]);
+
+    // The session without a transcript goes in the same purge.
+    let other = sample_meta("sess-8", "owner", "codex", "default");
+    store.insert_session(&other).await.unwrap();
+    store.delete_session("sess-8").await.unwrap();
     end_turn(&store, 5).await;
     store.delete_session(ID).await.unwrap();
-    assert!(store.purge_deleted(0).await.is_err());
-    assert_eq!(store.texts(EVENTS).await, ["1"]);
+    assert_eq!(store.purge_deleted(0).await.unwrap(), 2);
+    assert_eq!(store.texts(EVENTS).await, ["0"]);
+    assert_eq!(store.texts(FACTS).await, ["0:", "1:", "5:"]);
+    let own = "UPDATE away SET model='own'";
+    store.execute_facts(own).await;
     hide(&store, false).await;
-    assert_eq!(store.purge_deleted(0).await.unwrap(), 1);
-    assert_eq!(store.fact_texts(FACTS).await, ["0:", "5:"]);
+    drop(store);
+
+    let store = open(dir.path()).await;
+    reconcile(&store).await;
+    assert_eq!(store.fact_texts(FACTS).await, ["0:own", "1:", "5:"]);
+}
+
+#[tokio::test]
+async fn a_clear_goes_on_when_the_facts_cannot_be_copied() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = started(dir.path()).await;
+    store.set_evals_mode(crate::store::eval_facts::EvalsMode::Monitor);
+    let now = chrono::Utc::now().timestamp_millis();
+    old_fact(&store, 0, now).await;
+    store
+        .execute_facts(
+            "CREATE TRIGGER stop BEFORE INSERT ON turn_cache_facts
+             BEGIN SELECT RAISE(ABORT,'stop'); END",
+        )
+        .await;
+    end_turn(&store, 0).await;
+    end_turn(&store, 1).await;
+    store.clear_events(ID, i64::MAX).await.unwrap();
+    assert_eq!(store.texts(EVENTS).await, ["0"]);
+    assert_eq!(store.texts(FACTS).await, ["0:old", "1:"]);
+    let turns = "SELECT turn_seq || ':' || coalesce(model,'') FROM eval_facts
+                 WHERE family='turn' ORDER BY turn_seq";
+    assert_eq!(store.fact_texts(turns).await, ["0:old", "1:"]);
+    store.execute_facts("DROP TRIGGER stop").await;
+    drop(store);
+
+    let store = open(dir.path()).await;
+    reconcile(&store).await;
+    assert_eq!(store.fact_texts(FACTS).await, ["0:old", "1:"]);
 }
 
 #[tokio::test]

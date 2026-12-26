@@ -11,7 +11,7 @@
 )]
 
 use crate::store::observed_sql as sql;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use anyhow::{Context as _, Result, ensure};
 use serde_json::{Value, json};
