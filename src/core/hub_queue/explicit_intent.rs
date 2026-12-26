@@ -38,6 +38,7 @@ pub(in crate::core) struct ExplicitIntent {
     /// The prompts that the store could not record, by message ID. Only a person
     /// sends them. Written with the wait.
     for_person: Vec<String>,
+    pub(in crate::core) returns: crate::core::dispatch_wait::Returns,
 }
 
 /// The persisted wait that `reason` blocks next, after `current`: it keeps
@@ -80,6 +81,7 @@ impl ExplicitIntent {
             state,
             receipts,
             for_person: for_person.collect(),
+            returns: Default::default(),
         }
     }
 
@@ -228,6 +230,7 @@ impl Session {
     ) -> bool {
         let intent = head.explicit.take();
         let carried = intent.is_some();
+        self.explicit.returns.leaves(dispatch_cmid);
         self.explicit
             .for_person
             .retain(|cmid| cmid != dispatch_cmid);
@@ -472,14 +475,22 @@ impl Hub {
     /// send (held meanwhile for another row): that keeps the wait it needs.
     /// Checked under the section that installs a hold. Whether it cleared.
     pub fn clear_resource_wait_unless_held(&self, session_id: &str) -> bool {
+        self.clear_wait_unless(session_id, Session::explicit_head)
+    }
+
+    /// A dispatch reached its runtime: end its slot and the wait before it. A
+    /// prompt that came back since then keeps its own wait.
+    pub fn finish_sent_dispatch(&self, dispatch: std::sync::Arc<DispatchOwnership>) -> bool {
+        let (session, epoch) = (dispatch.session.clone(), dispatch.epoch);
+        drop(dispatch);
+        self.clear_wait_unless(&session, |s| {
+            s.explicit_head() || s.explicit.returns.since(epoch)
+        })
+    }
+
+    fn clear_wait_unless(&self, session_id: &str, keeps: impl FnOnce(&Session) -> bool) -> bool {
         let _serial = wait_serial();
-        if self
-            .inner
-            .sessions
-            .lock()
-            .get(session_id)
-            .is_some_and(Session::explicit_head)
-        {
+        if (self.inner.sessions.lock().get(session_id)).is_some_and(keeps) {
             return false;
         }
         self.set_resource_wait(session_id, None);

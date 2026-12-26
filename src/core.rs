@@ -4269,10 +4269,10 @@ mod compaction_usage_tests;
 #[cfg(all(test, feature = "full"))]
 mod session_meta_wire_tests;
 
-#[cfg(test)]
-pub(crate) use runtime_reconciliation::BEFORE_THE_ROW;
 pub(crate) use runtime_reconciliation::normal_turn_completion;
 pub use runtime_reconciliation::{REPEAT_LIMIT, RESTART_DETAIL};
+#[cfg(test)]
+pub(crate) use {dispatch_wait::BEFORE_THE_WAIT, runtime_reconciliation::BEFORE_THE_ROW};
 
 #[cfg(test)]
 #[test]
