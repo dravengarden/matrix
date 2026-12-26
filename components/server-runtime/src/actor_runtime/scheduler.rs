@@ -26,7 +26,8 @@ use super::{
     session_lane::{Line, STOP_WAIT},
 };
 use crate::actor_ledger::{
-    Authority, EffectClass, EffectOutcome, ExecutionState, LedgerReads, ScheduledEffect, WriteClass,
+    Authority, EffectClass, EffectOutcome, ExecutionState, HomeWriter, LedgerReads,
+    ScheduledEffect, WriteClass,
 };
 
 const CONCURRENCY: usize = 8;
@@ -398,6 +399,7 @@ impl<B: Send + Sync + 'static, E: Send + Sync + 'static> ActorRuntimeHost<B, E> 
     async fn next_prompt(
         self: &Arc<Self>,
         handlers: &EffectHandlers,
+        waited: &mut BTreeMap<String, i64>,
     ) -> Result<Option<ScheduledEffect>> {
         for effect in self
             .due_effects(handlers, Lane::Prompts, READINESS_CHECKS)
@@ -423,8 +425,21 @@ impl<B: Send + Sync + 'static, E: Send + Sync + 'static> ActorRuntimeHost<B, E> 
                 .await?
             };
             let waits = match ready.await {
-                Ok(true) => return Ok(Some(effect)),
-                Ok(false) => "not ready".to_owned(),
+                Ok(true) => {
+                    waited.remove(&effect.attempt.effect_id);
+                    return Ok(Some(effect));
+                }
+                Ok(false) => {
+                    // Something holds it that ends by itself or by a person.
+                    let id = effect.attempt.effect_id;
+                    let times = waited.entry(id.clone()).or_default();
+                    let due = now_ms() + backoff_ms(*times);
+                    *times += 1;
+                    let wait =
+                        move |home: &mut HomeWriter| home.effect_waits(&id, due, "not ready");
+                    self.ledger.write_async(WriteClass::Control, wait).await?;
+                    continue;
+                }
                 Err(error) => error.to_string(),
             };
             let due = now_ms() + backoff_ms(effect.attempts);
@@ -461,6 +476,8 @@ impl<B: Send + Sync + 'static, E: Send + Sync + 'static> ActorRuntimeHost<B, E> 
         // Tasks that a stop cuts off at once.
         let mut unfinished: BTreeMap<Id, AbortHandle> = BTreeMap::new();
         let mut prompting: Option<Id> = None;
+        // How often each prompt was not ready. A new process asks sooner again.
+        let mut waited = BTreeMap::new();
         let mut prompt_at = Instant::now() + PROMPT_SPACING;
         let mut retry_at = Instant::now() + POLL;
         loop {
@@ -469,7 +486,7 @@ impl<B: Send + Sync + 'static, E: Send + Sync + 'static> ActorRuntimeHost<B, E> 
                 .due_effects(&handlers, Lane::Free, CONCURRENCY * 2)
                 .await;
             if prompting.is_none() && Instant::now() >= prompt_at {
-                due = match (self.next_prompt(&handlers).await, due) {
+                due = match (self.next_prompt(&handlers, &mut waited).await, due) {
                     (Ok(prompt), Ok(others)) => Ok(prompt.into_iter().chain(others).collect()),
                     (Err(error), _) | (_, Err(error)) => Err(error),
                 };

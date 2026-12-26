@@ -27,6 +27,7 @@ normative requirements. Do not add new dated plan/design files under `docs/`.
 
 ## specs/architecture
 
+- [Core principles: small stable Rust core, strict TypeScript, quality with speed](architecture/core-principles.md) — Read before adding a Rust crate, choosing Rust or TypeScript for new code, laying out an actor, or changing which checks a change must pass.
 - [Typed failure signals](architecture/failure-signals.md) — Read before changing failure recording, the signal registry, discard ratchets, client failure transport or the diagnostic triage loop.
 - [Component releases and convergence](architecture/platform-releases.md) — Read before changing component release outputs, worker retention, boot admission or host recovery.
 - [Platform topology](architecture/platform-topology.md) — Read before changing Controller routing, Machine placement, composition proposals or cross-process wire contracts.

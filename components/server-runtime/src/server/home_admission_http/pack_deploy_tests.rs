@@ -577,13 +577,30 @@ async fn components_deploy_restore_and_deliver_independently() -> Result<()> {
         Some(json!(["hello"]))
     );
     commit(&opened, 3, json!({"release":"v2","prior":"v1"})).await?;
-    let parked = app(opened.service.clone())
+    let listed = app(opened.service.clone())
         .oneshot(Request::get("/api/home-admission/v1/deliveries").body(Body::empty())?)
         .await?;
-    assert_eq!(parked.status(), StatusCode::OK);
+    assert_eq!(listed.status(), StatusCode::OK);
+    let listed = axum::body::to_bytes(listed.into_body(), 4096).await?;
+    let listed: Value = serde_json::from_slice(&listed)?;
+    assert_eq!(
+        listed,
+        json!({"parked": [], "effects": [], "held": [], "untold": []})
+    );
     let missing = json!({"id":1,"action":"retry"});
     let path = "/api/home-admission/v1/deliveries";
     http(&opened, path, missing, StatusCode::NOT_FOUND).await;
+    let release = json!({"id":1,"action":"release"});
+    http(&opened, path, release, StatusCode::NOT_FOUND).await;
+    let effect = json!({"effect":"one","action":"release"});
+    http(&opened, path, effect, StatusCode::NOT_FOUND).await;
+    for unclear in [
+        json!({"action":"release"}),
+        json!({"effect":"one","action":"retry"}),
+        json!({"id":1,"effect":"one","action":"release"}),
+    ] {
+        http(&opened, path, unclear, StatusCode::BAD_REQUEST).await;
+    }
     opened.shutdown().await
 }
 

@@ -22,8 +22,20 @@ fn session(provider: &str) -> (Hub, Sent) {
     (hub, rx)
 }
 
-/// The session's agent asks for a wakeup that is due at `at`.
+/// A timer of the session goes off. Whether its prompt left the timers. Claude
+/// wakes itself, so there it is a scheduled message, and else a wakeup.
 fn wake(hub: &Hub, at: i64) -> bool {
+    if hub.wakes_itself(S) {
+        let text = format!("wake {at}");
+        let held = || {
+            let drafts = hub.queue_and_drafts(S, |_| true).unwrap().1;
+            let row = drafts.into_iter().find(|row| row.text == text);
+            row.map(|row| row.id)
+        };
+        let draft = held().unwrap_or_else(|| schedule(hub, &text));
+        hub.fire_scheduled_draft(S, &draft);
+        return held().is_none();
+    }
     hub.rearm_wakeup(S, at, format!("wake {at}"));
     let generation = hub.wakeup_generation(S).unwrap();
     hub.fire_wakeup(S, generation, format!("wake {at}"))
@@ -142,8 +154,8 @@ fn what_waits_stays_stored() {
     assert_eq!(queued(&hub), ["one", "two"]);
     let sessions = hub.inner.sessions.lock();
     let s = sessions.get(S).unwrap();
-    assert_eq!(s.committed_wakeup.as_ref().unwrap().1, 2);
-    assert_eq!(s.drafts.len(), 1);
+    let kept: Vec<_> = s.drafts.iter().map(|row| row.text.as_str()).collect();
+    assert_eq!(kept, ["wake 2", "later"]);
     assert!(
         !s.dispatched_cmids
             .iter()
@@ -175,7 +187,15 @@ async fn a_message_of_the_owner_goes_first_and_the_rest_follows() {
             _ => {}
         }
     }
-    assert_eq!(armed, ["2".to_owned(), draft]);
+    let kept = hub.queue_and_drafts(S, |_| true).unwrap().1;
+    let kept: Vec<_> = kept.into_iter().map(|row| row.id).collect();
+    assert!(kept.len() == 2 && kept.contains(&draft));
+    armed.sort();
+    assert_eq!(armed, {
+        let mut kept = kept;
+        kept.sort();
+        kept
+    });
     for text in ["one", "two"] {
         finish_turn(&hub);
         assert_eq!(sent(&mut rx), [text]);
@@ -321,7 +341,8 @@ fn a_program_starts_a_failed_session_once_with_a_returned_timer() {
         // The owner sends it, and that ends the hold.
         hub.activate_draft(S, &second, None, PERSON);
         assert_eq!(sent(&mut rx), ["second"], "way {way}");
-        assert!(hub.automatic_restart(S).is_none() && drafts(&hub).is_empty());
+        assert!(hub.automatic_restart(S).is_none());
+        assert_eq!(drafts(&hub), ["wake 9"]);
     }
 }
 

@@ -31,6 +31,7 @@ import {
 import { SessionListOverlays } from "./sessions/SessionListOverlays";
 import { useSidebarRows } from "./desktop/sidebar/useNavigatorState";
 import { renderSessionTreeRow, type SessionListRowsContext } from "./sessions/SessionListRows";
+import { SidebarUnavailableNotice } from "./sessions/SidebarUnavailableNotice";
 import { desktopSidebarListSx } from "./sessions/desktopSidebarListSx";
 import {
   buildSessionListRowStyles,
@@ -54,6 +55,12 @@ import {
   SETTLE_RELEASE_EVENTS,
   useSessionListDesktopEffects,
 } from "./sessions/useSessionListCommands";
+import {
+  NO_PLACES,
+  type RowPlaces,
+  SessionRowsGap,
+  useMobileSessionRows,
+} from "./sessions/useMobileSessionRows";
 import { useSessionListOrdering } from "./sessions/useSessionListOrdering";
 import { NO_COLLAPSED_FOLDERS, useSessionListState } from "./sessions/useSessionListState";
 
@@ -138,6 +145,16 @@ export function buildSessionListSx({
           },
         }),
   };
+}
+
+function EmptySessionList({ loaded }: { loaded: boolean }): React.JSX.Element {
+  return loaded ? (
+    <Typography variant="body2" color="text.secondary" sx={{ p: 2, textAlign: "center" }}>
+      No sessions yet.
+    </Typography>
+  ) : (
+    <LoadingState compact />
+  );
 }
 
 function buildSessionListRowsContext(params: {
@@ -249,6 +266,7 @@ export function SessionList({
   desktopHeaderActions?: HTMLElement | null;
 }): React.JSX.Element {
   const listRef = useRef<HTMLUListElement>(null);
+  const placesRef = useRef<() => RowPlaces>(NO_PLACES);
   const hoverPrefetchTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   const state = useSessionListState({
@@ -279,7 +297,14 @@ export function SessionList({
     reading: { sessions: state.byId, activeId, held: mobileDrawer && mobileDrawerOpen },
     mobileDrawer,
     listRef,
+    placesRef,
     revealMovedRow: state.revealMovedRow,
+  });
+  const mountedRows = useMobileSessionRows(listRef, placesRef, {
+    open: mobileDrawer ? mobileDrawerOpen : null,
+    order: ordering.sortable.order,
+    rowByKey: state.rowByKey,
+    targets: [activeId, state.movedRow],
   });
 
   const commandCtx = {
@@ -454,6 +479,7 @@ export function SessionList({
         sx={listSx}
       >
         {mobileDrawer && <SessionsSyncedCaption hold={mobileDrawerOpen} />}
+        {mobileDrawer && <SidebarUnavailableNotice />}
         {state.movePicking && (
           <MovePickRootRow
             label={state.moveLabelOf(null)}
@@ -461,7 +487,8 @@ export function SessionList({
             onChoose={() => state.performMove(null)}
           />
         )}
-        {ordering.sortable.order.map((rowKey) => {
+        {mountedRows.map((rowKey) => {
+          if (typeof rowKey !== "string") return <SessionRowsGap key={rowKey.gap[0]} {...rowKey} />;
           const row = state.rowByKey.get(rowKey);
           return row ? renderSessionTreeRow(row, rowKey, rowsCtx, sharedRows) : null;
         })}
@@ -490,14 +517,7 @@ export function SessionList({
             />
           </>
         )}
-        {sessions.length === 0 &&
-          (loaded ? (
-            <Typography variant="body2" color="text.secondary" sx={{ p: 2, textAlign: "center" }}>
-              No sessions yet.
-            </Typography>
-          ) : (
-            <LoadingState compact />
-          ))}
+        {sessions.length === 0 && <EmptySessionList loaded={loaded} />}
       </List>
       {mobileDrawer && (
         <MobileSessionsDock

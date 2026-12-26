@@ -9,7 +9,7 @@ use super::{
 };
 use crate::{
     actor_ledger::{Connection, CoreTx},
-    actor_runtime::{ActorInput, Decision, Delivered, PASSES},
+    actor_runtime::{ActorInput, Decision, Delivered, PASSES, UNSTARTED},
     core::MANAGED_CALL_CMID_PREFIX,
     matrix_session_rules::{
         session::{
@@ -17,7 +17,7 @@ use crate::{
             Stage, State,
         },
         work::{
-            Answer, Command as ToSession, LeaseState, NoticeState, Refusal as NoWork, Work,
+            Answer, Command as ToSession, LeaseState, NoticeState, Refusal as NoWork, Role, Work,
             WorkKind,
         },
     },
@@ -27,6 +27,7 @@ use crate::{
         task_actor, workflow_actor,
     },
     session_rows::{self as rows, SessionTables},
+    store::notices::watches,
 };
 
 fn prompt_epoch(session: &str, generation: u64, effect_id: &str) -> Option<u64> {
@@ -127,8 +128,13 @@ impl Woken {
         }
     }
 
-    fn rule(self, session: &str) -> Rule {
+    /// `retires`: the agent of the session wakes itself.
+    fn rule(self, session: &str, retires: bool) -> Rule {
         match self {
+            Self::Wakeup(due) if retires => Rule::RetireWakeup {
+                id: due.wakeup,
+                at_ms: due.at_ms,
+            },
             Self::Wakeup(due) => Rule::WakeupDue {
                 cmid: timers::wakeup_cmid(session, due.at_ms),
                 id: due.wakeup,
@@ -151,6 +157,8 @@ impl Woken {
 /// What the rows say of the work and the notice that a command is about.
 pub(super) struct Rows {
     lease: LeaseState,
+    /// The session whose notices keep the watch that has this lease.
+    holder: Option<String>,
     pub notice: Option<NoticeRow>,
 }
 
@@ -158,6 +166,7 @@ impl Default for Rows {
     fn default() -> Self {
         Self {
             lease: LeaseState::Unknown,
+            holder: None,
             notice: None,
         }
     }
@@ -238,12 +247,36 @@ fn may_say(from: &str, session: &str, command: &ToSession) -> bool {
         WorkKind::Call => is(call_actor::PREFIX),
         WorkKind::Command => is(task_actor::PREFIX),
         WorkKind::Workflow => is(workflow_actor::PREFIX),
-        // The notices of the session that watches keep the watch. Its target has
-        // the same lease, and the ID is a digest.
+        // The notices of the session that watches keep the watch, and its target has
+        // the same lease. `may_end` compares the two.
         WorkKind::Watch => notices.is_some(),
         // The Controller asks for these itself.
         WorkKind::Subagent | WorkKind::Swarm | WorkKind::Automation => false,
     }
+}
+
+/// Whether nobody else keeps the watch that this ends. A session that gave its watch
+/// away ends its own lease only. What it said before that may arrive later, and does
+/// no harm.
+fn may_end(
+    from: &str,
+    session: &str,
+    command: &ToSession,
+    holder: Option<&str>,
+    state: &State,
+) -> bool {
+    let work = match command {
+        ToSession::End { work } => Some(work),
+        ToSession::Tell { ends, .. } => ends.as_ref(),
+        _ => None,
+    };
+    let (Some(holder), Some(work)) = (holder, work) else {
+        return true;
+    };
+    let from = from.strip_prefix(notice_actor::PREFIX);
+    let lease = state.leases.iter().find(|lease| lease.work == *work);
+    let own = from == Some(session) && lease.is_none_or(|lease| lease.role == Role::Owner);
+    from == Some(holder) || own
 }
 
 /// The message ID of a wakeup whose time has come.
@@ -271,21 +304,31 @@ pub(super) fn told(command: &ToSession) -> Option<String> {
     }
 }
 
+/// The work whose lease this changes.
+fn about(command: &ToSession) -> Option<&Work> {
+    match command {
+        ToSession::Lease { work, .. }
+        | ToSession::Keep { work }
+        | ToSession::Cleanup { work }
+        | ToSession::End { work } => Some(work),
+        ToSession::Tell { ends, .. } => ends.as_ref(),
+        _ => None,
+    }
+}
+
 impl Rows {
     pub fn read(db: &Connection, session: &str, command: &ToSession) -> Result<Self> {
-        let work = match command {
-            ToSession::Lease { work, .. }
-            | ToSession::Keep { work }
-            | ToSession::Cleanup { work }
-            | ToSession::End { work } => Some(work),
-            ToSession::Tell { ends, .. } => ends.as_ref(),
-            _ => None,
-        };
+        let work = about(command);
         let told = told(command);
         let lease = work.map(|work| lease(db, session, work)).transpose()?;
         let notice = told.map(|id| notice(db, session, &id)).transpose()?;
+        let watch = work.filter(|work| work.kind == WorkKind::Watch);
+        let holder = watch
+            .map(|work| watches::holder(db, &work.id))
+            .transpose()?;
         Ok(Self {
             lease: lease.unwrap_or(LeaseState::Unknown),
+            holder: holder.flatten(),
             notice: notice.flatten(),
         })
     }
@@ -294,6 +337,7 @@ impl Rows {
         let Self {
             lease: stored,
             notice: row,
+            holder: _,
         } = self;
         let ask = |work, ask| Rule::Lease { work, ask, stored };
         match command {
@@ -441,12 +485,14 @@ impl SessionActor {
             unread: false,
             context: Context::Open,
             known: known.messages,
+            prompts_held: known.prompts_held,
         };
         let turn = |generation, asked: Option<ToSession>| -> Result<Turn<'_>> {
             Ok(Turn {
                 actor: self,
                 supervision: None,
                 by_message: asked.is_some(),
+                unstarted: false,
                 asked,
                 id,
                 generation,
@@ -491,7 +537,8 @@ impl SessionActor {
                         facts.context = Context::TakenOver;
                     }
                 }
-                (turn, due.rule(id), None)
+                let retires = self.hub.as_ref().is_some_and(|hub| hub.wakes_itself(id));
+                (turn, due.rule(id, retires), None)
             }
             Delivered::Effect { payload } => {
                 let ended = Ended::deserialize(&payload)?;
@@ -502,14 +549,16 @@ impl SessionActor {
                 else {
                     return Ok(Decision::keep(done()));
                 };
-                let turn = turn(generation, None)?;
+                let mut turn = turn(generation, None)?;
+                let unstarted = ended.result.get(UNSTARTED).and_then(Value::as_bool);
+                turn.unstarted = unstarted == Some(true);
                 let sent = turn.before.sent.as_ref();
                 let leaves = |sent: &Sent| sent.epoch == epoch && sent.stage == Stage::Leaving;
                 let rule = ended.rule(epoch, sent.is_some_and(leaves));
                 (turn, rule, None)
             }
             Delivered::Message { from, payload } => {
-                let command = Message::deserialize(&payload)?.command;
+                let mut command = Message::deserialize(&payload)?.command;
                 ensure!(may_say(&from, id, &command), "{from} speaks of other work");
                 // The Hub has it now, and whoever moves it takes care of them.
                 let Some(generation) = known.generation else {
@@ -521,8 +570,24 @@ impl SessionActor {
                         command => refuse(id, &command, NoWork::Reserved),
                     };
                 };
-                let (rule, text) = known.work.rule(command.clone(), true);
-                (turn(generation, Some(command))?, rule, text)
+                let turn = turn(generation, Some(command.clone()))?;
+                let holder = known.work.holder.as_deref();
+                if !may_end(&from, id, &command, holder, &turn.before) {
+                    // It can come late from a session that watched before. A repeat
+                    // would change nothing, so the turn takes it.
+                    tracing::warn!(
+                        session = id,
+                        from,
+                        "Kept the lease of a watch that another session keeps"
+                    );
+                    match &mut command {
+                        // The notice itself is right.
+                        ToSession::Tell { ends, .. } => *ends = None,
+                        _ => return Ok(Decision::keep(done())),
+                    }
+                }
+                let (rule, text) = known.work.rule(command, true);
+                (turn, rule, text)
             }
             // Nobody keeps the notices of this session, so nobody asks.
             Delivered::Undelivered { .. } => return Ok(Decision::keep(done())),

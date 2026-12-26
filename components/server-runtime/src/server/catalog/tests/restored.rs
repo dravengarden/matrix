@@ -7,11 +7,7 @@ use super::{
 };
 use crate::{
     server::home_admission_http::startup::OpenedHomeAdmission,
-    store::{
-        DomainPlace,
-        agents::home::{restored::Keep, rows::PAST},
-        fixtures::session,
-    },
+    store::{DomainPlace, Keep, agents::home::rows::PAST, fixtures::session},
 };
 
 mod orders;

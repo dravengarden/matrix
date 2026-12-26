@@ -41,6 +41,7 @@ export default defineSpecConfig({
       ],
       specs: [
         "specs/architecture/platform-topology.md",
+        "specs/architecture/core-principles.md",
         "specs/architecture/platform-releases.md",
         "specs/domains/platform-configuration.md",
       ],

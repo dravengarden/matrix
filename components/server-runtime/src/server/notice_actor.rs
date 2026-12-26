@@ -7,7 +7,7 @@
 //! The message is repeated in one case only: the session has said that it did
 //! not take it.
 use crate::matrix_session_rules::work::{
-    Answer, Command as ToSession, NoticeSource, NoticeState, Refusal, Work,
+    Answer, Command as ToSession, NoticeSource, NoticeState, Refusal, Work, WorkKind,
 };
 use anyhow::{Context as _, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -400,6 +400,11 @@ fn session(call: ActorCall<'_>) -> Result<&str> {
     let id = call.actor.strip_prefix(PREFIX);
     id.filter(|id| !id.is_empty())
         .context("not the notices of a session")
+}
+
+/// Whether a notice of this work ends no lease but its own.
+pub(super) fn ends_only(ends: Option<&Work>, kind: WorkKind, id: &str) -> bool {
+    ends.is_none_or(|work| work.kind == kind && work.id == id)
 }
 
 /// What the work itself says about its end is the same as a command of the host.

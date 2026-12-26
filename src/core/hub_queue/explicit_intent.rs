@@ -35,6 +35,9 @@ pub(in crate::core) struct ExplicitIntent {
     state: request::State,
     /// Held commands that ended, as persisted.
     receipts: Receipts,
+    /// The prompts that the store could not record, by message ID. Only a person
+    /// sends them. Written with the wait.
+    for_person: Vec<String>,
 }
 
 /// The persisted wait that `reason` blocks next, after `current`: it keeps
@@ -72,7 +75,12 @@ impl ExplicitIntent {
             }
             *migrated = true;
         }
-        Self { state, receipts }
+        let for_person = request::for_person(wait.as_ref()).map(str::to_owned);
+        Self {
+            state,
+            receipts,
+            for_person: for_person.collect(),
+        }
     }
 
     /// Decide `command` and carry out its effects on the receipts. Returns the
@@ -98,6 +106,17 @@ impl ExplicitIntent {
     pub(in crate::core) fn awaits_target(&self) -> bool {
         self.state.awaits_target
     }
+}
+
+/// `wait` with the prompts that only a person sends.
+fn with_prompts(mut wait: serde_json::Value, for_person: &[String]) -> serde_json::Value {
+    if let Some(fields) = wait.as_object_mut() {
+        fields.remove(request::FOR_PERSON_FIELD);
+        if !for_person.is_empty() {
+            fields.insert(request::FOR_PERSON_FIELD.into(), for_person.into());
+        }
+    }
+    wait
 }
 
 fn explicit_send(request: Request) -> ExplicitSend {
@@ -139,6 +158,12 @@ impl Session {
         self.queue
             .first()
             .is_some_and(|head| head.explicit.is_some())
+    }
+
+    /// Whether only a person sends this row: the store could not record it.
+    pub(in crate::core) fn for_person(&self, row: &QueuedMessage) -> bool {
+        let cmid = row.cmid.as_ref();
+        cmid.is_some_and(|cmid| self.explicit.for_person.contains(cmid))
     }
 
     /// The held command the head carries.
@@ -203,6 +228,9 @@ impl Session {
     ) -> bool {
         let intent = head.explicit.take();
         let carried = intent.is_some();
+        self.explicit
+            .for_person
+            .retain(|cmid| cmid != dispatch_cmid);
         self.explicit.settle(request::Command::Dispatched {
             cmid: dispatch_cmid.to_owned(),
             command: intent
@@ -459,6 +487,40 @@ impl Hub {
         true
     }
 
+    /// The store took no record of prompt `cmid`, which comes back to the queue now.
+    /// Only a person sends it, and the session says so until it is gone. As every
+    /// lasting refusal this ends an earlier retry, but a Send now that is held
+    /// meanwhile for another row keeps the wait it needs.
+    pub fn keep_for_person(&self, session_id: &str, cmid: &str) {
+        let _serial = wait_serial();
+        let held = {
+            let mut sessions = self.inner.sessions.lock();
+            let Some(s) = sessions.get_mut(session_id) else {
+                return;
+            };
+            if !s.explicit.for_person.iter().any(|kept| kept == cmid) {
+                s.explicit.for_person.push(cmid.to_owned());
+            }
+            s.explicit_head()
+        };
+        if !held {
+            self.set_resource_wait(session_id, Some(request::NOT_STORED.to_owned()));
+        }
+        self.edit_resource_wait_locked(session_id, |current| {
+            let kept = current.filter(|_| held);
+            Some(kept.unwrap_or_else(|| next_wait(None, request::NOT_STORED)))
+        });
+    }
+
+    /// Whether the head is a prompt that only a person sends. `None`: no such
+    /// prompt is queued.
+    pub fn head_for_person(&self, session_id: &str) -> Option<bool> {
+        let sessions = self.inner.sessions.lock();
+        let s = sessions.get(session_id)?;
+        let first = s.queue.iter().position(|row| s.for_person(row))?;
+        Some(first == 0)
+    }
+
     /// Retire an empty wait or a terminal session's abandoned wait. Recheck
     /// under the same wait writer lock as the dispatch that returned a row.
     pub fn clear_idle_resource_wait(&self, session_id: &str) -> bool {
@@ -471,7 +533,9 @@ impl Hub {
                 s.in_flight,
                 s.explicit.awaits_target(),
                 s.queue.first().map(head_facts),
-            )
+            ) && (s.in_flight
+                || !request::is_not_stored(wait.as_ref())
+                || s.queue.iter().any(|row| s.for_person(row)))
         });
         if live {
             return false;
@@ -508,7 +572,21 @@ impl Hub {
     ) {
         let key = resource_wait_key(session_id);
         let current = self.setting(&key);
-        let edited = edit(current.clone()).map(request::without_legacy);
+        let mut edited = edit(current.clone()).map(request::without_legacy);
+        let mut left = false;
+        if let Some(s) = self.inner.sessions.lock().get_mut(session_id) {
+            if edited.is_none() {
+                // What another prompt waited for is over. These still wait.
+                let queued = |cmid: &String| s.queue.iter().any(|m| m.cmid.as_ref() == Some(cmid));
+                s.explicit.for_person.retain(queued);
+                left = !s.explicit.for_person.is_empty();
+                edited = left.then(|| next_wait(None, request::NOT_STORED));
+            }
+            edited = edited.map(|wait| with_prompts(wait, &s.explicit.for_person));
+        }
+        if left {
+            self.set_resource_wait(session_id, Some(request::NOT_STORED.to_owned()));
+        }
         let awaits_target = edited.as_ref().is_some_and(wait_awaits_target);
         if let Some(s) = self.inner.sessions.lock().get_mut(session_id) {
             s.explicit

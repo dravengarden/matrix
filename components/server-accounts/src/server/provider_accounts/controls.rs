@@ -48,7 +48,7 @@ pub use claude::{
     RunTurn, cut_off, hold_reason as claude_hold, machine_connects, refusal_recorder, run_turn,
     send_gate, start_wait,
 };
-pub use claude_restore::files_observed;
+pub use claude_restore::{files_observed, settle_holds};
 pub use crash_brake::{
     Starts, Uptime, braked, opened_by_hand, start_brake, start_held, waited_until_ms,
 };

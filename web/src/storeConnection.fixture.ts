@@ -116,3 +116,31 @@ export async function withClock(run: (advance: (ms: number) => Promise<void>) =>
     performance.now = real;
   }
 }
+
+/** The server cannot read the sidebar order. It says so, and a refused new order does
+ * not stay on the screen as if it was saved. A repaired server takes the notice away. */
+export async function lostSidebarOrder(
+  socket: FakeSocket,
+  reorder: (order: string[]) => void,
+  pending: () => readonly { id: string }[],
+): Promise<void> {
+  const { rt } = await import("./store/state");
+  const same = (found: unknown, wanted: unknown): void => {
+    if (JSON.stringify(found) !== JSON.stringify(wanted)) throw new Error(`${JSON.stringify(found)}, not ${JSON.stringify(wanted)}`);
+  };
+  const tell = (value: { folders: boolean; order: boolean }): void => {
+    socket.receive({ type: "sync_patch", state: "sidebar-unavailable", version: 0, value, confirmed: [], resync: true });
+    same(rt.state.sidebarUnavailable, value);
+  };
+  tell({ folders: true, order: true });
+  reorder(["session:new-session"]);
+  const sent = (): { id: string } | undefined =>
+    socket.sent.map((data) => JSON.parse(data)).find((frame) => frame.state === "workspace-order");
+  await until(() => sent() !== undefined);
+  const id = sent()!.id;
+  same(pending().map((mutation) => mutation.id), [id]);
+  same(rt.state.workspaceOrder, ["session:new-session"]);
+  socket.receive({ type: "command_result", session_id: "", cmid: id, outcome: "rejected", message: "Order refused" });
+  await until(() => pending().length === 0 && rt.state.workspaceOrder.length === 0);
+  tell({ folders: false, order: false });
+}

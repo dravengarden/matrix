@@ -249,7 +249,8 @@ impl Hub {
 
     /// The Machine is back. As [`Self::wake_queued_call_notice`] for the Hub's own: a
     /// notice at the head of an actor's queue may start the worker again that ended as it
-    /// should, also when it was refused before. The actor decides.
+    /// should, or go to the one that runs, also when it was refused before. The actor
+    /// decides.
     pub fn wake_notice_of_actor(&self, session_id: &str) {
         let view = self.actor_view(session_id);
         let head = view.and_then(|view| view.queue.into_iter().next().flatten());
@@ -257,8 +258,11 @@ impl Hub {
         else {
             return;
         };
-        if self.status(session_id) == Some(Status::Exited) {
-            let (by, row, revive) = (queue::Drain::Automatic, Some(notice), true);
+        if matches!(
+            self.status(session_id),
+            Some(Status::Exited | Status::Running)
+        ) {
+            let (by, row, revive) = (queue::Drain::WorkerBack, Some(notice), true);
             self.tell_actor(session_id, Rule::Drain { by, row, revive });
         }
     }
