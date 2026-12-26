@@ -189,6 +189,8 @@ impl Store {
         dispatch!(self, settle_subagent_turn(req))
     }
 
+    /// Automatic cleanup may have observed a running child before its turn failed.
+    /// Leave that failure and its parent notice for failure cleanup.
     pub async fn mark_subagent_stopping(
         &self,
         parent_session_id: &str,
@@ -214,6 +216,7 @@ impl Store {
         )
     }
 
+    /// Parent deletion leaves failed children for failure cleanup too.
     pub async fn mark_all_subagents_stopping_for_parent(
         &self,
         parent_session_id: &str,
@@ -237,6 +240,8 @@ impl Store {
         )
     }
 
+    /// A late close cannot override a failure. An explicit kill must first
+    /// transition the child to stopping with the corresponding kill mark.
     pub async fn confirm_subagent_killed(
         &self,
         subagent_id: &str,
