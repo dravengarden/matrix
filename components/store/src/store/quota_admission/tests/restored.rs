@@ -22,7 +22,12 @@ async fn open(dir: &Path) -> Result<(Store, Ledger)> {
 // Assemble the two starts from SQLite copies on opposite sides of the move.
 // Mark only the older file as a snapshot and let the real observers read it.
 async fn restored(group: Group, older: DataFile) -> Result<Start> {
+    restored_with(group, older, "", "").await
+}
+
+async fn restored_with(group: Group, older: DataFile, before: &str, after: &str) -> Result<Start> {
     let source = Start::new().await?;
+    source.db.execute_batch(before)?;
     let dir = tempfile::tempdir()?;
     let home = dir.path().join("home");
     std::fs::create_dir(&home)?;
@@ -50,6 +55,7 @@ async fn restored(group: Group, older: DataFile) -> Result<Start> {
         "UPDATE provider_action_logs SET message='newer';
         UPDATE p10_admission_freezes SET reason='newer'",
     )?;
+    source.db.execute_batch(after)?;
     source.import(group).await?;
     backup(if older == DataFile::Main {
         DataFile::Ledger
@@ -453,4 +459,57 @@ async fn both_groups_support_the_shared_choice() {
         also_reads: &[],
         with: || (),
     }).await;
+}
+
+#[tokio::test]
+async fn either_choice_counts_the_other_sides_holds() -> Result<()> {
+    let group = Group::Admission;
+    for keep in [Keep::Main, Keep::Home] {
+        let start = restored_with(group, DataFile::Main,
+            "INSERT INTO specialized_tool_holds VALUES('owner','old','grant','embed',8,NULL,'uncertain',NULL,1,2);
+             UPDATE specialized_tool_grants SET spent_usd_micros=0,held_usd_micros=10;
+             UPDATE passive_spend_ledger SET cost_provenance='reported',cost_usd_micros=31;
+             UPDATE p10_account_grants SET revoked_at_ms=2;",
+            "DELETE FROM specialized_tool_holds WHERE operation_id='old';
+             UPDATE specialized_tool_holds SET state='settled',settled_usd_micros=1,receipt_id='r';
+             INSERT INTO specialized_tool_holds VALUES('owner','new','grant','embed',9,7,'settled','new',1,2);
+             UPDATE specialized_tool_grants SET spent_usd_micros=8,held_usd_micros=0,revoked=1,revoked_at_ms=3;
+             UPDATE passive_spend_ledger SET cost_usd_micros=12;
+             INSERT INTO passive_spend_ledger(owner_user_id,receipt_id,contribution_key,account_id,cost_provenance,cost_usd_micros,billing_mode,charge_kind,recorded_at_ms)
+                VALUES('owner','second','part','acct','reported',5,'subscription','turn',1);
+             UPDATE p10_reservation_ledger SET state='final',charged_amount=20,receipt_ref='done';
+             INSERT INTO p10_reservation_ledger VALUES('owner','second','effect','pool','window','tokens',hex(zeroblob(32)),
+                1,1,1,999,11,NULL,'unknown',1,NULL,'admit','[1]',1,2);
+             UPDATE p10_account_grants SET revoked_at_ms=NULL;
+             UPDATE p10_admission_freezes SET state='open',unfrozen_at_ms=2,evidence_digest=hex(zeroblob(32)),evidence_observed_at_ms=2;"
+        ).await?;
+        let report = difference(&start, group).await?;
+        settle(&start, group, keep, report["accept"].as_str().unwrap()).await?;
+        let rows = match group.locate(&start.store, &start.ledger).await? {
+            Location::Main => start.rows(group).await?,
+            Location::Home(rows) => {
+                group.export(&start.store, &start.ledger).await?;
+                assert_eq!(rows, start.rows(group).await?);
+                rows
+            }
+        };
+        assert_eq!(rows["specialized_tool_holds"].len(), 3, "{keep:?}");
+        let grant = &rows["specialized_tool_grants"][0];
+        assert_eq!(grant["held_usd_micros"], 10);
+        assert_eq!(grant["spent_usd_micros"], 7);
+        assert_eq!(grant["revoked"], 1);
+        assert_eq!(rows["p10_account_grants"][0]["revoked_at_ms"], 2);
+        assert_eq!(rows["p10_admission_freezes"][0]["state"], "frozen");
+        assert_eq!(rows["p10_reservation_ledger"].len(), 2);
+        assert_eq!(rows["p10_reservation_ledger"][0]["state"], "unknown");
+        assert_eq!(rows["passive_spend_ledger"].len(), 2);
+        assert_eq!(rows["passive_spend_ledger"][0]["cost_usd_micros"], 31);
+        for side in ["main", "home"] {
+            let loses = &report[side]["loses"][1];
+            assert_eq!(loses["p10_reservation_ledger"][0]["charged_amount"], 20);
+            assert_eq!(loses["specialized_tool_holds"][0]["settled_usd_micros"], 1);
+            assert_eq!(loses["passive_spend_ledger"][0]["cost_usd_micros"], 12);
+        }
+    }
+    Ok(())
 }
