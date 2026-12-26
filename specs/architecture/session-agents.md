@@ -154,10 +154,12 @@ same receipt, and answers pre-effect refusals distinctly. A committed
 advance clears the session's in-memory and staged reset declarations, and
 only the quiescence entries created by stops of the source agent.
 
-The Controller no longer initiates or resumes advances. It refuses to restore
-sessions if an older Store contains an unfinished advance. An operator must
-resolve it with a compatible release. The Machine still accepts the pinned
-protocol for older Controllers. `AdvanceSessionAgent` requires the Direct era
+The Controller no longer initiates or resumes advances. If an older Store
+contains an unfinished advance, the Controller shows that session as unavailable
+with a reason and restores the others normally. Existing holds take precedence.
+An operator must resolve the advance with a compatible release.
+The Machine still accepts the pinned protocol for older Controllers.
+`AdvanceSessionAgent` requires the Direct era
 fence protocol and query and abort retain protocol 73. Below protocol 73
 the Controller launches no session whose active agent is not 1.
 
@@ -167,7 +169,7 @@ the Controller launches no session whose active agent is not 1.
 - Verified-by: test:components/machine/src/machine_broker/session_agents.rs::first_advance_creates_the_journal_and_abort_without_journal_writes_only_a_tombstone
 - Verified-by: test:components/machine/src/machine_broker/session_agents.rs::abort_tombstone_refuses_a_late_advance_from_an_old_connection
 - Verified-by: test:components/machine/src/machine_broker/session_agents.rs::advance_after_an_in_place_auth_transition_matches_the_current_agent
-- Verified-by: test:components/server-runtime/src/server/startup_restore.rs::unfinished_legacy_advance_refuses_restore
+- Verified-by: test:components/server-runtime/src/server/startup_restore.rs::unfinished_legacy_advance_holds_only_its_session
 - Verified-by: test:components/store/src/store/session_agents.rs::advance_commit_is_atomic_on_both_backends
 - Verified-by: test:components/wire/src/machine_command_protocol.rs::advance_requires_the_direct_era_fence_protocol_while_query_and_abort_stay_at_73
 

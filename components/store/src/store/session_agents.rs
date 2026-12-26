@@ -172,7 +172,7 @@ merge_fence!(merge_clear_fence_pg, sqlx::Postgres);
 merge_fence!(merge_clear_fence_sqlite, sqlx::Sqlite);
 
 impl Store {
-    /// Refuse startup if an older Controller left a change of agent unfinished.
+    /// List sessions with an unfinished change of agent so startup can hold them individually.
     pub async fn pending_agent_advances(&self) -> Result<Vec<(String, String)>> {
         let query = "SELECT session_id,operation_id FROM session_agent_advances WHERE phase NOT IN ('committed','aborted')";
         Ok(match &self.backend {

@@ -28,7 +28,7 @@ reading `swarm_members` until the subagent checks are verified.
 | `session_turn_completions`, `prompt_dispatches`, `pi_dispatch_reservations` | Turn state and effect outcomes of `session` | 7 |
 | `session_mutation_receipts`, `session_duplicate_receipts`, `agent_api_operations` | `session` state (seen commands) and ledger receipts; API receipts keep digest and result | 7, 10 |
 | `scheduled_wakeups` | Wakes of `session` | 7 |
-| `session_agents`, `session_agent_segments`, `session_agent_advances` | Session state and legacy advance journal. Startup refuses unfinished advances | 7 |
+| `session_agents`, `session_agent_segments`, `session_agent_advances` | Session state and legacy advance journal. Startup holds only sessions with unfinished advances | 7 |
 | `provider_session_transitions`, `provider_session_transition_commits`, `provider_session_transition_stops` | Effects of `session` | 7 |
 | `session_worker_task_observations`, `task_acknowledgements` | `task` actor; acknowledgement in `principal` | 9, 10 |
 | `session_widgets`, `session_widget_clears`, `session_widget_interactions`, `session_widget_html_versions`, `session_widget_html_stages`, `session_widget_html_stage_begins`, `session_widget_html_stage_chunks` | `doc` actors and Objects; index in `session` | 7 |

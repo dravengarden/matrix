@@ -72,10 +72,15 @@ pub async fn restore_hub_from_store(store: &Store, hub: &Hub) -> anyhow::Result<
     if let Some(reason) = store.every_session_held() {
         hub.hold_every_session(reason);
     }
-    anyhow::ensure!(
-        store.pending_agent_advances().await?.is_empty(),
-        "unfinished session agent advance requires operator recovery"
-    );
+    for (id, _) in store.pending_agent_advances().await? {
+        if !hub.is_left_out(&id) {
+            left_out.entry(id).or_insert_with(|| {
+                crate::store::session_marks::LeftOut::Unavailable(
+                    "unfinished session agent advance requires operator recovery".to_owned(),
+                )
+            });
+        }
+    }
     residency::await_actors(store, hub, &mut left_out);
     lap!("settings");
     let (mut restored, cold_projections) =
@@ -162,26 +167,34 @@ pub async fn restore_hub_from_store(store: &Store, hub: &Hub) -> anyhow::Result<
 
 #[cfg(test)]
 #[tokio::test]
-async fn unfinished_legacy_advance_refuses_restore() -> anyhow::Result<()> {
+async fn unfinished_legacy_advance_holds_only_its_session() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let store = Store::connect("sqlite::memory:", dir.path().join("artifacts")).await?;
     store.migrate().await?;
-    store
-        .insert_session(&crate::store::fixtures::session("s"))
-        .await?;
+    for id in ["pending", "ready"] {
+        store
+            .insert_session(&crate::store::fixtures::session(id))
+            .await?;
+    }
     store
         .execute_for_test(
-            "INSERT INTO session_agent_advances VALUES('s','o','{}','{}','planned',NULL,1,1)",
+            "INSERT INTO session_agent_advances VALUES
+             ('pending','o','{}','{}','planned',NULL,1,1),
+             ('ready','p','{}','{}','aborted',NULL,1,1)",
         )
         .await?;
-    let error = restore_hub_from_store(&store, &Hub::new())
-        .await
-        .unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("unfinished session agent advance")
+    let hub = Hub::new();
+    restore_hub_from_store(&store, &hub).await?;
+    assert!(hub.is_left_out("pending"));
+    assert!(hub.session_info("pending").is_none());
+    let visible = hub.session_list_for_client(|_| true);
+    let held = visible.iter().find(|row| row.id == "pending").unwrap();
+    assert_eq!(
+        held.history_unavailable.as_deref(),
+        Some("unfinished session agent advance requires operator recovery")
     );
+    assert!(!hub.is_left_out("ready"));
+    assert!(hub.session_info("ready").is_some());
     assert_eq!(store.pending_agent_advances().await?.len(), 1);
     Ok(())
 }

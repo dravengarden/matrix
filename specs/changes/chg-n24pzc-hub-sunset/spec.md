@@ -1373,11 +1373,12 @@ what the actor offers (`begin_actor_prompt`). Tests for both kinds of session:
 **Agent advances.** The Controller driver and its recovery loop are retired.
 Only test builds can plan an advance. No client, plugin, CLI or job could
 start one. The only production caller resumed pending rows at startup, and the
-read-only count on 26 December 2026 found zero rows. Restore refuses an older
-Store with unfinished work. The Machine protocol, historical readers, execution
+read-only count on 26 December 2026 found zero rows. Restore holds only the affected
+sessions and shows the reason. Existing holds and actor ownership are preserved.
+The Machine protocol, historical readers, execution
 recovery handoff and maintenance reservations stay.
 
-- Verified-by: `test:components/server-runtime/src/server/startup_restore.rs::unfinished_legacy_advance_refuses_restore`
+- Verified-by: `test:components/server-runtime/src/server/startup_restore.rs::unfinished_legacy_advance_holds_only_its_session`
 
 **Back for a command** (`session_actor/returning.rs`). A draft that goes between a
 session with an actor and one of the Hub's is written to `session_waiting_moves:<session>`
