@@ -57,6 +57,7 @@ struct Entry {
 // belong to revocation operations, even after their sessions go. The shared copy
 // purge removes session details from the private before-choice files.
 static DOMAINS: &[Entry] = &[
+    entry::<crate::store::retained_settings::Tables>(),
     entry::<crate::store::session_widgets::home::WidgetTables>(),
     one_by_one::<crate::store::subagent_events::home::Observations>(),
     one_by_one::<crate::store::small_homes::Assignments>(),

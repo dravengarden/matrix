@@ -233,6 +233,8 @@ components/store/src/store/provider_accounts/home/settle/same_revision_tests.rs
 components/store/src/store/provider_accounts/revocation/moved_tests.rs
 components/store/src/store/quota_admission.rs
 components/store/src/store/quota_admission/tests.rs
+components/store/src/store/retained_settings.rs
+components/store/src/store/retained_settings/tests.rs
 components/store/src/store/runtime_incidents/ledger.rs
 components/store/src/store/runtime_incidents/tests.rs
 components/store/src/store/runtime_incidents/with_rows.rs

@@ -123,6 +123,9 @@ pub const NOTICE_WRITERS: &[u32] = &[WORK];
 /// Owner-scoped dispatch holds. No release writes this format.
 pub const DISPATCH_HOLDS: u32 = 1034;
 
+/// Offline Controller settings. No released writer.
+pub const RETAINED_SETTINGS: u32 = 1042;
+
 /// Every kind, once.
 const KINDS: &[u32] = &[
     PREFERENCES,
@@ -157,6 +160,7 @@ const KINDS: &[u32] = &[
     IMAGES,
     SESSION_CONTEXT,
     SUPPLY_PORTOLAN,
+    RETAINED_SETTINGS,
     ACCOUNT_REGISTRY,
     HOME_START,
 ];
