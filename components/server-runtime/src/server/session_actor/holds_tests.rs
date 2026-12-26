@@ -95,12 +95,12 @@ const HOLDS: &[(&str, &str, &str, &str)] = &[
     ("H39", "src/supervisor/session_lifecycle.rs", "should_hold_native_restore_failure", "466aa0b95089"),
     ("H21, H32", "src/remote_runtime.rs", "try_queue", "aaae8cd502ab"),
     ("H44", "src/remote_runtime/prompt_tracking.rs", "admit_and_track_prompt", "8abc579cf06d"),
-    ("H43", "src/remote_runtime/account_gate.rs", "subject", "f5c5e3769901"),
-    ("H43", "src/remote_runtime/account_gate.rs", "admits", "e130cc2eebb8"),
-    ("H43", "src/remote_runtime/account_gate.rs", "brakes", "e3b4bdea5ef7"),
+    ("H43", "src/remote_runtime/account_gate.rs", "subject", "8e7b65bda652"),
+    ("H43", "src/remote_runtime/account_gate.rs", "admits", "ad4ff9bb2413"),
+    ("H43", "src/remote_runtime/account_gate.rs", "brakes", "a9fcdec9e7a1"),
     ("H24, H28, H43", "components/server-accounts/src/server/provider_accounts/controls/crash_brake.rs", "braked", "50339d6ccb39"),
     ("H28", "components/server-accounts/src/server/provider_accounts/controls/crash_brake.rs", "holds_back", "33bafacd106b"),
-    ("H42, H43", "src/remote_runtime/native_admission.rs", "reserve_for_write", "9c0b40e2f8ab"),
+    ("H42, H43", "src/remote_runtime/native_admission.rs", "reserve_for_write", "985f63078fac"),
 ];
 
 /// Where the Hub gives a prompt to the dispatcher, and how often.

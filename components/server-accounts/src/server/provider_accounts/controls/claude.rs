@@ -91,6 +91,17 @@ pub fn send_gate(state: &Arc<AppState>) -> SendGate {
     })
 }
 
+/// Whether the turn that runs in a session may still be told to finish. No
+/// account with controls is told while it is held.
+pub fn hint_gate(state: &Arc<AppState>) -> crate::remote_runtime::account_gate::Hint {
+    let weak = Arc::downgrade(state);
+    Arc::new(move |meta| {
+        let state = weak.upgrade();
+        let controls = state.as_ref().and_then(of);
+        controls.is_some_and(|controls| !governed(meta) || controls.refusal(meta).is_none())
+    })
+}
+
 /// Why the refused Claude account of `session` accepts nothing now, for the
 /// paths that reach a live worker without the launch gate.
 pub fn hold_reason(state: &Arc<AppState>, session: &str) -> Option<String> {

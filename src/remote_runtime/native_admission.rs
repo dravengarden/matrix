@@ -2,6 +2,7 @@
 //! account's own Service vault, or (for a session created before its account
 //! migrated) the native login binding its generation names. Neither path
 //! ever falls back to the default account.
+use super::account_gate::Admitted;
 use super::*;
 
 impl RemoteRuntime {
@@ -737,33 +738,28 @@ pub(super) enum SendOutcome {
 fn reserve_for_write(
     shared: &Shared,
     expected: Option<(&str, u64)>,
-    command: &CoreCommand,
-) -> bool {
-    let subject = super::account_gate::subject(shared, command);
+    command: CoreCommand,
+) -> Option<Admitted> {
+    let subject = super::account_gate::subject(shared, &command);
     let startups = shared.config_startups.lock();
     let recovery_fences = shared.recovery_fences.lock();
     let mut pending = shared.pending.lock();
     if shared.shutdown.load(Ordering::Acquire) {
-        return false;
+        return None;
     }
-    if let Some((key, version)) = expected {
-        if pending.version(key) != Some(version)
+    if let Some((key, version)) = expected
+        && (pending.version(key) != Some(version)
             || shared.fenced_commands.lock().contains(key)
-            || matches!(command, CoreCommand::Prompt { session_id, .. }
-                if startups.contains(session_id) || recovery_fences.contains_key(session_id))
-        {
-            return false;
-        }
-        // The last step that can still keep it: an attempted command may
-        // already be with the worker and is only settled, never withheld.
-        if let Some(meta) = &subject
-            && !shared.attempted_sends.lock().contains(key)
-        {
-            if !super::account_gate::admits(shared, meta, command, true) {
-                return false;
-            }
-            super::account_gate::goes(shared, meta, command);
-        }
+            || matches!(&command, CoreCommand::Prompt { session_id, .. }
+                if startups.contains(session_id) || recovery_fences.contains_key(session_id)))
+    {
+        return None;
+    }
+    // The last step that can still keep it.
+    let attempted = expected.is_some_and(|(key, _)| shared.attempted_sends.lock().contains(key));
+    let admitted = super::account_gate::look(shared, subject.as_ref(), command, attempted)?;
+    let command = admitted.command();
+    if let Some((key, version)) = expected {
         if matches!(
             command,
             CoreCommand::EnsureSession { .. } | CoreCommand::RecoverExecutionSession { .. }
@@ -789,7 +785,7 @@ fn reserve_for_write(
     drop(pending);
     drop(recovery_fences);
     drop(startups);
-    true
+    Some(admitted)
 }
 
 fn send_superseded_or_disconnected(shared: &Shared, expected: Option<(&str, u64)>) -> bool {
@@ -1034,10 +1030,10 @@ pub(super) async fn send<W: tokio::io::AsyncWrite + Unpin + Send>(
             | CoreCommand::CancelAcpTerminal { .. }
             | CoreCommand::QuiesceAccountSession { .. }
     ) {
-        if !reserve_for_write(shared, expected, &command) {
+        let Some(admitted) = reserve_for_write(shared, expected, command) else {
             return Ok(SendOutcome::Skipped);
-        }
-        write_broker_frame(writer, &Frame::CoreCommand { command }).await?;
+        };
+        super::write_command(writer, admitted).await?;
         return Ok(SendOutcome::Sent);
     }
     if let CoreCommand::DrainCrashedWorker {
@@ -1066,10 +1062,10 @@ pub(super) async fn send<W: tokio::io::AsyncWrite + Unpin + Send>(
         {
             return Ok(SendOutcome::Denied);
         }
-        if !reserve_for_write(shared, expected, &command) {
+        let Some(admitted) = reserve_for_write(shared, expected, command) else {
             return Ok(SendOutcome::Skipped);
-        }
-        write_broker_frame(writer, &Frame::CoreCommand { command }).await?;
+        };
+        super::write_command(writer, admitted).await?;
         return Ok(SendOutcome::Sent);
     }
     let meta = command
@@ -1104,10 +1100,10 @@ pub(super) async fn send<W: tokio::io::AsyncWrite + Unpin + Send>(
             .as_ref()
             .is_some_and(|meta| !meta.provider_account_id.is_default());
     if !named {
-        if !reserve_for_write(shared, expected, &command) {
+        let Some(admitted) = reserve_for_write(shared, expected, command) else {
             return Ok(SendOutcome::Skipped);
-        }
-        write_broker_frame(writer, &Frame::CoreCommand { command }).await?;
+        };
+        super::write_command(writer, admitted).await?;
         return Ok(SendOutcome::Sent);
     }
     let Some(meta) = meta else {
@@ -1208,12 +1204,12 @@ async fn send_native_attempt<W: tokio::io::AsyncWrite + Unpin + Send>(
                     anyhow::bail!("stale_native_worker_lineage");
                 }
                 validate_delivery(shared, meta, &command)?;
-                if !reserve_for_write(shared, expected, &command) {
+                let Some(admitted) = reserve_for_write(shared, expected, command) else {
                     skipped.store(true, Ordering::Release);
                     anyhow::bail!("send_skipped");
-                }
+                };
                 started.store(true, Ordering::Release);
-                write_broker_frame(writer, &Frame::CoreCommand { command }).await
+                super::write_command(writer, admitted).await
             },
         ))
         .await
@@ -1244,12 +1240,12 @@ async fn send_native_attempt<W: tokio::io::AsyncWrite + Unpin + Send>(
             existing_donor,
             || async {
                 validate_delivery(shared, meta, &command)?;
-                if !reserve_for_write(shared, expected, &command) {
+                let Some(admitted) = reserve_for_write(shared, expected, command) else {
                     skipped.store(true, Ordering::Release);
                     anyhow::bail!("send_skipped");
-                }
+                };
                 started.store(true, Ordering::Release);
-                write_broker_frame(writer, &Frame::CoreCommand { command }).await
+                super::write_command(writer, admitted).await
             },
         ))
         .await
@@ -1393,12 +1389,12 @@ async fn send_portable<W: tokio::io::AsyncWrite + Unpin + Send>(
             PortableCall::Command,
             || async {
                 validate_delivery(shared, meta, &command)?;
-                if !reserve_for_write(shared, expected, &command) {
+                let Some(admitted) = reserve_for_write(shared, expected, command) else {
                     skipped.store(true, Ordering::Release);
                     anyhow::bail!("send_skipped");
-                }
+                };
                 started.store(true, Ordering::Release);
-                write_broker_frame(writer, &Frame::CoreCommand { command }).await
+                super::write_command(writer, admitted).await
             },
         )
         .await;

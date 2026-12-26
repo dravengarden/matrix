@@ -21,6 +21,7 @@ use parking_lot::RwLock;
 use tokio::sync::{mpsc, oneshot};
 
 mod account_fence;
+mod account_use;
 pub mod background_command;
 mod browser;
 mod code_buffer_navigation;
@@ -592,6 +593,7 @@ impl MachineControl {
             return Err("Machine connection changed before command dispatch".to_owned());
         }
         self.check_command_site(&connection.token, &command)?;
+        account_use::check(&command)?;
         Self::check_protocol(connection, &command)?;
         connection
             .tx
@@ -774,6 +776,7 @@ impl MachineControl {
             .get(machine_id)
             .ok_or_else(|| "Machine is not connected".to_owned())?;
         self.check_command_site(&connection.token, &command)?;
+        account_use::check(&command)?;
         Self::check_protocol(connection, &command)?;
         if let Some(RequestBinding::Workspace(scope)) = binding
             && (scope.machine_id() != machine_id || !scope.matches(&live))

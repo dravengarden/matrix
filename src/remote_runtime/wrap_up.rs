@@ -283,7 +283,7 @@ impl WrapUpState {
                     && worker.current_turn_id.as_deref() == Some(target.turn_id.as_str())
             })
         };
-        if !eligible {
+        if !eligible || !super::account_gate::hint_passes(shared, session_id) {
             return false;
         }
         let frame = Frame::CoreCommand {
@@ -580,6 +580,11 @@ mod tests {
             worker_epoch: "e1".into(),
             turn_id: "turn-1".into(),
         };
+        let gates = &runtime.shared.account_gate;
+        gates.change(|gates| gates.hint = std::sync::Arc::new(|_| false));
+        assert!(!runtime.send_wrap_up_hint("s1", &target), "it is held");
+        gates.change(|gates| gates.hint = std::sync::Arc::new(|_| true));
+        assert!(rx.try_recv().is_err(), "a refused hint is dropped");
         assert!(runtime.send_wrap_up_hint("s1", &target));
         assert!(
             !runtime.send_wrap_up_hint("s1", &target),
@@ -882,6 +887,7 @@ mod tests {
             ),
             WRAP_UP_STEERING_PROTOCOL_VERSION,
             None,
+            super::super::account_gate::Gates::open_for_test(),
         );
         foreign_runtime
             .shared

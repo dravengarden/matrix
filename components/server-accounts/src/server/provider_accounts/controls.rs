@@ -46,8 +46,8 @@ pub mod side_question;
 #[cfg(any(test, feature = "test-support"))]
 pub use claude::set_start_gap;
 pub use claude::{
-    RunTurn, cut_off, hold_reason as claude_hold, machine_connects, refusal_recorder, run_turn,
-    send_gate, start_wait,
+    RunTurn, cut_off, hint_gate, hold_reason as claude_hold, machine_connects, refusal_recorder,
+    run_turn, send_gate, start_wait,
 };
 pub use claude_restore::files_observed;
 pub use crash_brake::{

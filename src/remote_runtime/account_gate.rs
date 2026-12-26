@@ -6,6 +6,7 @@
 //! makes a worker send something: a command may have passed the account gate
 //! long before a disconnected Machine, a configuration startup or an
 //! unfinished sign-in lets it go.
+use std::marker::PhantomData;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -14,7 +15,7 @@ use anyhow::Result;
 use futures::future::BoxFuture;
 
 use super::{CoreCommand, RemoteRuntime, RuntimeEvent, Shared, WorkerSnapshot, WorkerState};
-use super::{native_admission, native_donor};
+use super::{btw, native_admission, native_donor};
 use crate::core::{SessionMeta, Status};
 use crate::store::provider_accounts::portable::PortableCall;
 
@@ -60,22 +61,142 @@ pub struct Failure {
 pub type Recorder =
     Arc<dyn Fn(Failure) -> Option<BoxFuture<'static, Result<(), String>>> + Send + Sync>;
 
-#[derive(Default)]
+/// Whether the turn that runs in this session may still be told to finish.
+/// Reads the account only.
+pub type Hint = Arc<dyn Fn(&SessionMeta) -> bool + Send + Sync>;
+
+/// What a runtime asks about accounts. None is optional: without them there is
+/// no runtime.
+#[derive(Clone)]
+pub struct Gates {
+    pub account: Gate,
+    pub recorder: Recorder,
+    pub brake: Brake,
+    pub hint: Hint,
+    pub side_question: btw::Gate,
+    pub side_question_ends: btw::Listener,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Gates {
+    /// Every account is open. Side questions still need a gate of their own.
+    #[must_use]
+    pub fn open_for_test() -> Self {
+        Self {
+            account: Arc::new(|_, _| Admission::Open),
+            recorder: Arc::new(|_| None),
+            brake: Arc::new(|_, _| false),
+            hint: Arc::new(|_| true),
+            side_question: Arc::new(|_, _, _| Err("Side questions cannot be checked now.".into())),
+            side_question_ends: Arc::new(|_| {}),
+        }
+    }
+}
+
 pub(super) struct AccountGate {
-    gate: parking_lot::Mutex<Option<Gate>>,
-    recorder: parking_lot::Mutex<Option<Recorder>>,
-    brake: parking_lot::Mutex<Option<Brake>>,
+    gates: parking_lot::Mutex<Gates>,
     waking: Arc<AtomicBool>,
 }
 
-impl RemoteRuntime {
-    pub fn set_account_gate(&self, gate: Gate, recorder: Recorder) {
-        *self.shared.account_gate.gate.lock() = Some(gate);
-        *self.shared.account_gate.recorder.lock() = Some(recorder);
+impl AccountGate {
+    pub(super) fn new(gates: Gates) -> Self {
+        Self {
+            gates: parking_lot::Mutex::new(gates),
+            waking: Arc::default(),
+        }
     }
 
-    pub fn set_start_brake(&self, brake: Brake) {
-        *self.shared.account_gate.brake.lock() = Some(brake);
+    pub(super) fn get(&self) -> Gates {
+        self.gates.lock().clone()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn change(&self, change: impl FnOnce(&mut Gates)) {
+        change(&mut self.gates.lock());
+    }
+}
+
+/// A command that passed its last look. The write takes it, and with it the
+/// command that was looked at: another one, or the same one twice, cannot be
+/// written with it. It cannot leave its thread, so nothing can wait between the
+/// look and the write either.
+pub(super) struct Admitted {
+    command: CoreCommand,
+    here: PhantomData<*const ()>,
+}
+
+impl Admitted {
+    fn new(command: CoreCommand) -> Self {
+        let here = PhantomData;
+        Self { command, here }
+    }
+
+    pub(super) fn command(&self) -> &CoreCommand {
+        &self.command
+    }
+
+    pub(super) fn into_command(self) -> CoreCommand {
+        self.command
+    }
+}
+
+/// What a command does with an account.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Use {
+    /// It makes a worker start or send. A hold stops it.
+    Starts,
+    /// It joins a turn that runs. A hold stops it, spacing does not.
+    Joins,
+    /// It has a last look of its own ([`btw::admit`], [`hint_passes`]).
+    Aside,
+    /// It ends something, so it always passes.
+    Stops,
+    Neither,
+}
+
+/// Every command, without a default: a new one has to be put here.
+pub(super) fn account_use(command: &CoreCommand) -> Use {
+    match command {
+        CoreCommand::Prompt { .. } | CoreCommand::RecoverExecutionSession { .. } => Use::Starts,
+        // Without a live worker, `adopt_only` starts none.
+        CoreCommand::EnsureSession { session } if session.adopt_only => Use::Neither,
+        CoreCommand::ReadmitAccountSession { session, .. } if session.adopt_only => Use::Neither,
+        CoreCommand::EnsureSession { .. } | CoreCommand::ReadmitAccountSession { .. } => {
+            Use::Starts
+        }
+        // Another worker follows.
+        CoreCommand::StopSession { command_id, .. } if command_id.starts_with("reset-") => {
+            Use::Starts
+        }
+        CoreCommand::Steer { .. } => Use::Joins,
+        CoreCommand::BtwAsk { .. } | CoreCommand::WrapUpHint { .. } => Use::Aside,
+        CoreCommand::StopSession { .. }
+        | CoreCommand::BtwCancel { .. }
+        | CoreCommand::BtwDiscard { .. }
+        | CoreCommand::CancelTurn { .. }
+        | CoreCommand::Cancel { .. }
+        | CoreCommand::CancelSubagent { .. }
+        | CoreCommand::CancelAcpTerminal { .. }
+        | CoreCommand::DrainSession { .. }
+        | CoreCommand::HibernateSession { .. }
+        | CoreCommand::DrainCrashedWorker { .. }
+        | CoreCommand::QuiesceAccountSession { .. } => Use::Stops,
+        // An option waits with the launch of its session. The others belong to a
+        // turn that runs, or change releases.
+        CoreCommand::Permission { .. }
+        | CoreCommand::SetConfigOption { .. }
+        | CoreCommand::SetDesiredGeneration { .. }
+        | CoreCommand::RollProvider { .. } => Use::Neither,
+    }
+}
+
+impl RemoteRuntime {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_account_gate(&self, gate: Gate, recorder: Recorder) {
+        self.shared.account_gate.change(|gates| {
+            gates.account = gate;
+            gates.recorder = recorder;
+        });
     }
 
     /// Whether a live process here owns the session.
@@ -103,35 +224,26 @@ pub(super) fn brakes(shared: &Shared, meta: &SessionMeta, command: &CoreCommand)
         CoreCommand::Prompt { cmid, .. } => Step::Prompt(cmid.as_deref()),
         _ => Step::Asks,
     };
-    let brake = shared.account_gate.brake.lock().clone();
-    brake.is_some_and(|brake| brake(meta, step))
+    (shared.account_gate.get().brake)(meta, step)
 }
 
 /// `command` of `meta` is written next. [`brakes`] let it pass; a start that it
 /// was allowed is used up. Callers may hold transport locks.
-pub(super) fn goes(shared: &Shared, meta: &SessionMeta, command: &CoreCommand) {
-    let brake = shared.account_gate.brake.lock().clone();
-    if let Some(brake) = brake
-        && !matches!(
-            command,
-            CoreCommand::Steer { .. } | CoreCommand::Prompt { .. }
-        )
-    {
-        brake(meta, Step::Goes);
+fn goes(shared: &Shared, meta: &SessionMeta, command: &CoreCommand) {
+    if !matches!(
+        command,
+        CoreCommand::Steer { .. } | CoreCommand::Prompt { .. }
+    ) {
+        (shared.account_gate.get().brake)(meta, Step::Goes);
     }
 }
 
 /// The session `command` would make its account send for.
 pub(super) fn subject(shared: &Shared, command: &CoreCommand) -> Option<SessionMeta> {
-    match command {
-        CoreCommand::Prompt { .. }
-        | CoreCommand::Steer { .. }
-        | CoreCommand::RecoverExecutionSession { .. } => {}
-        CoreCommand::EnsureSession { session } if !session.adopt_only => {}
-        CoreCommand::StopSession { command_id, .. } if command_id.starts_with("reset-") => {}
-        _ => return None,
+    match account_use(command) {
+        Use::Starts | Use::Joins => guarded(shared, command.session_id()?),
+        Use::Aside | Use::Stops | Use::Neither => None,
     }
-    guarded(shared, command.session_id()?)
 }
 
 /// The session, if its account has rules for the last step.
@@ -152,11 +264,8 @@ pub(super) fn admits(
     command: &CoreCommand,
     take: bool,
 ) -> bool {
-    let Some(gate) = shared.account_gate.gate.lock().clone() else {
-        return true;
-    };
-    // Steering joins a turn that already runs; it starts nothing.
-    let joins = matches!(command, CoreCommand::Steer { .. });
+    let gate = shared.account_gate.get().account;
+    let joins = account_use(command) == Use::Joins;
     match gate(meta, take && !joins) {
         Admission::Open => true,
         Admission::Held => false,
@@ -166,6 +275,45 @@ pub(super) fn admits(
             false
         }
     }
+}
+
+/// The last look at a queued `command`, under the transport locks. `subject` was
+/// read before them. An `attempted` one may already be with the worker and is
+/// only settled, never withheld. `None`: it stays.
+pub(super) fn look(
+    shared: &Shared,
+    subject: Option<&SessionMeta>,
+    command: CoreCommand,
+    attempted: bool,
+) -> Option<Admitted> {
+    if account_use(&command) == Use::Aside {
+        return None;
+    }
+    if let Some(meta) = subject.filter(|_| !attempted) {
+        if !admits(shared, meta, &command, true) {
+            return None;
+        }
+        goes(shared, meta, &command);
+    }
+    Some(Admitted::new(command))
+}
+
+/// The same for a side question, which [`btw::admit`] looks at.
+pub(super) fn look_aside(
+    shared: &Shared,
+    command: CoreCommand,
+    ids: (&str, &str, &str),
+) -> Result<Admitted, String> {
+    let (session, request, conversation) = ids;
+    (shared.account_gate.get().side_question)(session, request, conversation)?;
+    Ok(Admitted::new(command))
+}
+
+/// Whether the turn of `session` may be told to finish now. A hint that is
+/// refused is dropped, never sent later.
+pub(super) fn hint_passes(shared: &Shared, session: &str) -> bool {
+    let info = shared.hub.session_info(session);
+    info.is_some_and(|info| (shared.account_gate.get().hint)(&info.meta))
 }
 
 /// The heartbeat retries held commands; a start that waits its turn should
@@ -243,14 +391,12 @@ async fn record(
     ending: String,
     auth_generation: Option<u64>,
 ) -> Result<()> {
-    let recorder = shared.account_gate.recorder.lock().clone();
-    let Some(stored) = recorder.and_then(|recorder| {
-        recorder(Failure {
-            session_id: session.to_owned(),
-            ending,
-            auth_generation,
-        })
-    }) else {
+    let failure = Failure {
+        session_id: session.to_owned(),
+        ending,
+        auth_generation,
+    };
+    let Some(stored) = (shared.account_gate.get().recorder)(failure) else {
         return Ok(());
     };
     stored.await.map_err(|error| {
@@ -262,6 +408,66 @@ async fn record(
 mod tests {
     use super::*;
     use crate::provider_account::ProviderAccountId;
+
+    /// Neither `Send` nor `Clone`: a write takes the look of its own command, once,
+    /// and nothing waits between them. If one were implemented, both functions of
+    /// that name would apply and this would not compile.
+    #[test]
+    fn a_look_is_used_once_and_at_once() {
+        trait NotSend<A> {
+            fn once() {}
+        }
+        impl<T> NotSend<()> for T {}
+        impl<T: Send> NotSend<u8> for T {}
+        trait NotClone<A> {
+            fn at_once() {}
+        }
+        impl<T> NotClone<()> for T {}
+        impl<T: Clone> NotClone<u8> for T {}
+        <Admitted as NotSend<_>>::once();
+        <Admitted as NotClone<_>>::at_once();
+    }
+
+    #[tokio::test]
+    async fn no_command_is_written_without_a_look() {
+        let stop = |command_id: &str| CoreCommand::StopSession {
+            session_id: "s".into(),
+            command_id: command_id.into(),
+        };
+        let mut wire = Vec::new();
+        let command = stop("stop");
+        let frame = super::super::Frame::CoreCommand { command };
+        let refused = super::super::write_broker_frame(&mut wire, &frame).await;
+        assert!(refused.is_err() && wire.is_empty());
+        // The first frame of each connection is a command that uses no account.
+        let command = CoreCommand::SetDesiredGeneration {
+            generation: "1".into(),
+            worker_command: None,
+        };
+        let frame = super::super::Frame::CoreCommand { command };
+        let first = super::super::write_broker_frame(&mut wire, &frame).await;
+        assert!(first.is_ok() && !wire.is_empty());
+        wire.clear();
+
+        let runtime = RemoteRuntime::for_test(crate::core::Hub::new(), Vec::new());
+        let ask = CoreCommand::BtwAsk {
+            session_id: "s".into(),
+            command_id: "ask".into(),
+            worker_epoch: "epoch".into(),
+            request_id: "request".into(),
+            conversation_id: "conversation".into(),
+            question: "why".into(),
+            history: Vec::new(),
+        };
+        let look = |command| look(&runtime.shared, None, command, false);
+        assert!(look(ask).is_none(), "the queue sends no side question");
+        let admitted = look(stop("stop")).unwrap();
+        let written = super::super::write_command(&mut wire, admitted);
+        written.await.unwrap();
+        assert!(!wire.is_empty());
+        assert_eq!(account_use(&stop("stop")), Use::Stops);
+        assert_eq!(account_use(&stop("reset-1")), Use::Starts);
+    }
 
     /// The options of a worker that is not there wait with its launch, rather
     /// than reaching the Machine alone.

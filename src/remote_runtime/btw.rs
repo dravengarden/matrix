@@ -1,4 +1,5 @@
 //! Bound to one broker connection. No declaration, recovery or replay.
+use super::account_gate::{self, Admitted};
 use super::{CoreCommand, Ordering, RemoteRuntime, Shared, WorkerSnapshot, WorkerState, mpsc};
 use crate::acp::AgentCommand;
 use crate::runtime_wire::{BTW_PROTOCOL_VERSION, BtwCapabilities, BtwEventPayload};
@@ -13,7 +14,6 @@ const CONNECTION_LOST: &str =
     "This side question was not sent, because the connection to the Machine was lost.";
 const UNCERTAIN: &str = "It is uncertain whether this side question was sent, because the \
      connection to the Machine was lost. It is not sent again.";
-const NOT_ADMITTED: &str = "Side questions cannot be checked now.";
 
 /// How a side question ended, as far as its worker says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,11 +73,9 @@ fn ending(event: &BtwEventPayload) -> Option<Ending> {
     }
 }
 
-#[derive(Default)]
 pub(super) struct Channel {
     live: Mutex<Live>,
-    listener: Mutex<Option<Listener>>,
-    gate: Mutex<Option<Gate>>,
+    listener: Mutex<Listener>,
 }
 #[derive(Default)]
 struct Live {
@@ -103,11 +101,16 @@ struct Pending {
 }
 
 impl Channel {
+    pub(super) fn new(listener: Listener) -> Self {
+        Self {
+            live: Mutex::default(),
+            listener: Mutex::new(listener),
+        }
+    }
+
     fn ended(&self, ended: Ended) {
         let listener = self.listener.lock().clone();
-        if let Some(listener) = listener {
-            listener(ended);
-        }
+        listener(ended);
     }
 
     /// The question of `asked` never reached the Machine.
@@ -219,7 +222,7 @@ impl Drop for Attached {
 
 /// The last look at `command` before it is written. A question whose worker or
 /// account changed while it waited is dropped, and the person hears so.
-pub(super) fn admit(shared: &Shared, command: CoreCommand) -> Option<CoreCommand> {
+pub(super) fn admit(shared: &Shared, command: CoreCommand) -> Option<Admitted> {
     let CoreCommand::BtwAsk {
         session_id,
         worker_epoch,
@@ -229,27 +232,29 @@ pub(super) fn admit(shared: &Shared, command: CoreCommand) -> Option<CoreCommand
         ..
     } = &command
     else {
-        return Some(command);
+        // Only what ends one comes this way beside it.
+        let ends = account_gate::account_use(&command) == account_gate::Use::Stops;
+        return account_gate::look(shared, None, command, false).filter(|_| ends);
     };
-    let gate = shared.btw.gate.lock().clone();
-    let admitted = live_worker(shared, session_id)
+    let (session_id, command_id) = (session_id.clone(), command_id.clone());
+    let ids = (request_id.clone(), conversation_id.clone());
+    let admitted = live_worker(shared, &session_id)
         .filter(|worker| worker.worker_epoch == *worker_epoch)
         .ok_or_else(|| NOT_RUNNING.to_owned())
         .and_then(|worker| {
             offered(shared, &worker).ok_or(UNSUPPORTED)?;
-            let gate = gate.ok_or(NOT_ADMITTED)?;
-            gate(session_id, request_id, conversation_id)
+            account_gate::look_aside(shared, command, (&session_id, &ids.0, &ids.1))
         });
     let refused = {
         let mut live = shared.btw.live.lock();
         match admitted {
-            Ok(()) => {
-                live.pending.get_mut(command_id)?.kind = Kind::Written;
-                return Some(command);
+            Ok(admitted) => {
+                live.pending.get_mut(&command_id)?.kind = Kind::Written;
+                return Some(admitted);
             }
             Err(message) => live
                 .pending
-                .remove(command_id)
+                .remove(&command_id)
                 .map(|asked| (asked, message)),
         }
     };
@@ -291,9 +296,11 @@ pub(super) fn offered(shared: &Shared, worker: &WorkerSnapshot) -> Option<BtwCap
 }
 
 impl RemoteRuntime {
+    #[cfg(any(test, feature = "test-support"))]
     pub fn set_btw_controls(&self, gate: Gate, listener: Listener) {
-        *self.shared.btw.gate.lock() = Some(gate);
-        *self.shared.btw.listener.lock() = Some(listener);
+        let gates = &self.shared.account_gate;
+        gates.change(|gates| gates.side_question = gate);
+        *self.shared.btw.listener.lock() = listener;
     }
 
     pub(crate) fn btw(&self, session: &str, cmd: AgentCommand) -> Result<(), String> {
@@ -721,7 +728,10 @@ mod tests {
         // Nothing goes out unchecked.
         ask("0");
         assert!(admit(shared, btw.next().await.unwrap()).is_none());
-        assert_eq!(told().as_deref(), Some(NOT_ADMITTED));
+        assert_eq!(
+            told().as_deref(),
+            Some("Side questions cannot be checked now.")
+        );
         runtime.set_btw_controls(Arc::new(|_, _, _| Ok(())), listener);
         ask("1");
         assert!(admit(shared, btw.next().await.unwrap()).is_some());

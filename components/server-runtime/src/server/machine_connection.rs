@@ -1148,6 +1148,19 @@ async fn register_current_machine_connection(
     Some((connection, runtime))
 }
 
+/// What the runtime of a Machine asks about accounts, for all of its commands.
+pub(super) fn account_gates(state: &Arc<AppState>) -> crate::remote_runtime::account_gate::Gates {
+    use super::provider_accounts::controls;
+    crate::remote_runtime::account_gate::Gates {
+        account: controls::send_gate(&state.accounts),
+        recorder: controls::refusal_recorder(&state.accounts),
+        brake: controls::start_brake(&state.accounts),
+        hint: controls::hint_gate(&state.accounts),
+        side_question: super::client_ws::side_question_gate(state),
+        side_question_ends: controls::side_question::listener(&state.accounts),
+    }
+}
+
 /// Installs the Machine's RemoteRuntime in the router if `connection` is still
 /// current, and finishes its broker handshake over the runtime tunnel in the
 /// background. Returns `None` if a newer connection already superseded this one.
@@ -1191,6 +1204,7 @@ fn install_machine_runtime(
         provider_auth,
         protocol,
         hello.encryption_public_key.clone(),
+        account_gates(state),
     );
     runtime.attach_connection(connection.clone());
     runtime.attach_account_admission(
@@ -1212,17 +1226,6 @@ fn install_machine_runtime(
     runtime.set_turn_end_listener(super::provider_accounts::controls::turn_end_listener(
         &state.accounts,
     ));
-    runtime.set_account_gate(
-        super::provider_accounts::controls::send_gate(&state.accounts),
-        super::provider_accounts::controls::refusal_recorder(&state.accounts),
-    );
-    runtime.set_start_brake(super::provider_accounts::controls::start_brake(
-        &state.accounts,
-    ));
-    runtime.set_btw_controls(
-        super::client_ws::side_question_gate(state),
-        super::provider_accounts::controls::side_question::listener(&state.accounts),
-    );
     // Finding 11: if this runtime's teardown requeue finishes after a replacement
     // runtime already connected and ran `wake_notices_for_machine`, wake the
     // dormant (`Exited`) parent now.

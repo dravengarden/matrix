@@ -371,6 +371,7 @@ mod tests {
             Arc::new(crate::provider_service::ProviderAuthService::open(dir.path()).unwrap()),
             machine_protocol,
             None,
+            super::super::account_gate::Gates::open_for_test(),
         );
         runtime
             .shared

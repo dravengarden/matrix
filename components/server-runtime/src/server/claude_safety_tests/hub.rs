@@ -28,6 +28,7 @@ use crate::remote_runtime::account_gate::{Admission, Failure};
 use crate::remote_runtime::{RemoteBootstrap, RemoteRuntime};
 use crate::server::background_jobs::moved_lane;
 use crate::server::capability_exposure::test_support::{Fixture, OWNER_ID};
+use crate::server::machine_connection::account_gates;
 use crate::server::persistence_lifetime::moved_output;
 use crate::server::provider_accounts::controls::Starts;
 use crate::server::{
@@ -462,6 +463,7 @@ impl HubController {
             state.provider_auth.clone(),
             MACHINE_PROTOCOL_VERSION,
             recipient,
+            account_gates(state),
         );
         runtime.attach_highwaters(state.runtime_router.highwaters_for(MACHINE, "key"));
         runtime.attach_adoption_catalog(Arc::clone(&state.provider_catalog));
@@ -469,15 +471,6 @@ impl HubController {
         runtime.set_turn_end_listener(provider_accounts::controls::turn_end_listener(
             &state.accounts,
         ));
-        runtime.set_account_gate(
-            provider_accounts::controls::send_gate(&state.accounts),
-            provider_accounts::controls::refusal_recorder(&state.accounts),
-        );
-        runtime.set_start_brake(provider_accounts::controls::start_brake(&state.accounts));
-        runtime.set_btw_controls(
-            client_ws::side_question_gate(state),
-            provider_accounts::controls::side_question::listener(&state.accounts),
-        );
         provider_accounts::controls::machine_connects(&state.accounts, MACHINE);
         state
             .runtime_router

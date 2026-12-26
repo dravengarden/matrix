@@ -8,6 +8,7 @@
     clippy::must_use_candidate
 )]
 
+mod broker_write;
 pub mod btw;
 mod custody;
 mod inventory;
@@ -80,6 +81,7 @@ use crate::runtime_wire::{
     WorkerSnapshot, WorkerState, read_frame, write_frame,
 };
 use broker_protocol::{BROKER_PROTOCOL_FLOOR, validate_protocol};
+use broker_write::{write_broker_frame, write_command};
 #[cfg(test)]
 use config_sync::queue_persisted_config;
 use config_sync::{
@@ -99,17 +101,6 @@ use wrap_up::merge_worker_snapshots;
 const BROKER_RECONNECT_INITIAL_DELAY: Duration = Duration::from_millis(100);
 const BROKER_RECONNECT_MAX_DELAY: Duration = Duration::from_secs(5);
 const BROKER_CONNECTION_STABLE_AFTER: Duration = Duration::from_secs(10);
-const BROKER_FRAME_SEND_TIMEOUT: Duration = Duration::from_secs(15);
-
-async fn write_broker_frame<W: tokio::io::AsyncWrite + Unpin + Send>(
-    writer: &mut W,
-    frame: &Frame,
-) -> Result<()> {
-    tokio::time::timeout(BROKER_FRAME_SEND_TIMEOUT, write_frame(writer, frame))
-        .await
-        .context("Machine broker frame write timed out")??;
-    Ok(())
-}
 
 fn broker_retry_delay(backoff: &mut Duration, stable_connection: bool) -> Duration {
     if stable_connection {
@@ -364,6 +355,7 @@ impl RemoteRuntime {
     /// catching up. Controller restart otherwise has a multi-second window
     /// where the Machine WebSocket is authenticated but `RuntimeRouter` is
     /// empty, so a user send fails with "hawk is not connected".
+    #[allow(clippy::too_many_arguments)]
     pub fn connecting(
         hub: Hub,
         machine_id: String,
@@ -372,7 +364,9 @@ impl RemoteRuntime {
         provider_auth: Arc<crate::provider_service::ProviderAuthService>,
         machine_protocol: u16,
         auth_recipient_key: Option<String>,
+        gates: account_gate::Gates,
     ) -> Arc<Self> {
+        let ends = Arc::clone(&gates.side_question_ends);
         let (notify, notify_rx) = mpsc::unbounded_channel();
         Arc::new(Self {
             shared: Arc::new(Shared {
@@ -441,12 +435,12 @@ impl RemoteRuntime {
                 adoption_catalog: std::sync::OnceLock::new(),
                 native_store: Mutex::new(None),
                 turn_ends: Mutex::new(None),
-                account_gate: account_gate::AccountGate::default(),
+                account_gate: account_gate::AccountGate::new(gates),
                 recovery_fences: Mutex::new(HashMap::new()),
                 recovery_fence_counter: AtomicU64::new(0),
                 projection_fence: Mutex::new(false),
                 teardown_notice_wake: Mutex::new(None),
-                btw: btw::Channel::default(),
+                btw: btw::Channel::new(ends),
                 wrap_up: wrap_up::WrapUpState::default(),
             }),
             notify_rx: Mutex::new(Some(notify_rx)),
@@ -470,6 +464,8 @@ impl RemoteRuntime {
         provider_auth: Option<Arc<crate::provider_service::ProviderAuthService>>,
     ) -> Arc<Self> {
         let (notify, notify_rx) = mpsc::unbounded_channel();
+        let gates = account_gate::Gates::open_for_test();
+        let ends = Arc::clone(&gates.side_question_ends);
         let workers = &bootstrap.workers;
         let declarations = workers.iter().filter_map(Self::adopted).collect();
         Arc::new(Self {
@@ -554,12 +550,12 @@ impl RemoteRuntime {
                 adoption_catalog: std::sync::OnceLock::new(),
                 native_store: Mutex::new(None),
                 turn_ends: Mutex::new(None),
-                account_gate: account_gate::AccountGate::default(),
+                account_gate: account_gate::AccountGate::new(gates),
                 recovery_fences: Mutex::new(HashMap::new()),
                 recovery_fence_counter: AtomicU64::new(0),
                 projection_fence: Mutex::new(false),
                 teardown_notice_wake: Mutex::new(None),
-                btw: btw::Channel::default(),
+                btw: btw::Channel::new(ends),
                 wrap_up: wrap_up::WrapUpState::default(),
             }),
             notify_rx: Mutex::new(Some(notify_rx)),
@@ -2137,10 +2133,10 @@ async fn connected(
             Some(command) = btw.next() => {
                 // What was withheld may refuse the account.
                 pump_observation::observe_phase!(pump, "drain_ready_ingress", inventory::drain_ready_ingress(shared, &mut writer))?;
-                if !shared.shutdown.load(Ordering::Acquire)
-                    && let Some(command) = btw::admit(shared, command)
-                {
-                    write_broker_frame(&mut writer, &Frame::CoreCommand { command }).await?;
+                let open = !shared.shutdown.load(Ordering::Acquire);
+                let admitted = open.then(|| btw::admit(shared, command)).flatten();
+                if let Some(write) = admitted.map(|it| write_command(&mut writer, it)) {
+                    write.await?;
                 }
             }
             notified = notify_rx.recv() => {
