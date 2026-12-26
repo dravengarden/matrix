@@ -1,10 +1,12 @@
 //! Per-Home persistence. The trusted host authenticates device proofs, supplies
 //! the current Machine journal and serializes commands through one HomeWriter.
 //! Timestamps are UTC milliseconds and costs are integer host accounting units.
+mod alarms;
 mod checkpoint;
 mod core_rows;
 mod delivery;
 mod effects;
+mod guard;
 mod history;
 mod ledger;
 mod local_cas;
@@ -12,14 +14,19 @@ pub mod records;
 mod resources;
 mod writer;
 
+pub use alarms::{OwedAlarm, ToldAlarm, owed_alarms};
 pub use checkpoint::{BackgroundWritesPaused, BackupReader, Checkpoint, CheckpointController};
-pub use core_rows::{CoreMessage, CoreTables, CoreTx, is_reserved};
+pub use core_rows::{CoreMessage, CoreSent, CoreTables, CoreTx, is_reserved};
 pub use delivery::{
-    Delivery, DeliveryCounts, DeliveryKind, LedgerReads, ParkedDelivery, Recipients,
-    ScheduledEffect, TurnMeta, component_of,
+    Delivery, DeliveryCounts, DeliveryKind, HeldEffect, LedgerReads, MOST_TRIES, ParkedDelivery,
+    Recipients, ScheduledEffect, TurnMeta, component_of,
 };
 pub use effects::{
     Attempt, Effect, EffectClass, EffectIntent, EffectOutcome, ExecutionState, NegativeCharge,
+};
+pub use guard::{
+    GuardRefused, Hold, HoldReason, Lane, Limit, OwnerReleases, PromptPayer, Source, Untold, holds,
+    only_held_before, prompt_holds, prompts_held, recovered_holds, untold, waiting,
 };
 pub use history::Pruned;
 pub use ledger::{

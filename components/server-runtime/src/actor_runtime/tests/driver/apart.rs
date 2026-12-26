@@ -1,6 +1,6 @@
 //! Sessions, the other Rust actors and Packs are delivered to apart.
 use super::*;
-use crate::actor_ledger::{Connection, CoreMessage};
+use crate::actor_ledger::{Connection, CoreMessage, CoreSent};
 use tokio::task::JoinHandle;
 
 /// Does not answer a message that says `hang` while it is told to hang.
@@ -120,12 +120,13 @@ async fn send(host: &Home, recipient: &str, payloads: &[&str]) -> Result<()> {
     host.ledger()
         .core::<Prompted, _>(WriteClass::Control, move |tx| {
             for payload in &payloads {
-                tx.send(&CoreMessage {
+                let sent = tx.send(&CoreMessage {
                     owner_scope: AUTH.owner_scope,
                     component,
                     recipient: &recipient,
                     payload: payload.as_bytes(),
                 })?;
+                assert_eq!(sent, CoreSent::Queued);
             }
             Ok(())
         })

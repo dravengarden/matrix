@@ -8,8 +8,8 @@ use anyhow::Result;
 use tokio::task::spawn_blocking;
 
 use super::{
-    ANOTHER_MOVE, Connection, Domain, Ledger, MOVED, MOVING, NO_WITNESS, Source, Store, generation,
-    move_mark, moved_table, open_read_only, says,
+    ANOTHER_MOVE, Arc, Connection, Domain, Home, Ledger, MOVED, MOVING, NO_WITNESS, Source, Store,
+    generation, move_mark, moved_table, open_read_only, says,
 };
 
 const DIFFERENT_MARKS: &str = "their marks in the main Store are not of one move";
@@ -85,6 +85,24 @@ impl Store {
             self.set_marks(names, mark.as_deref()).await?;
         }
         Ok(problem)
+    }
+
+    /// This process does not use the rows of `home` any more, unless something else is in
+    /// its place meanwhile.
+    pub(in crate::store) async fn close_home<D: Domain>(&self, home: &Arc<Home>, reason: &str) {
+        let mut source = D::place(self).source.write().await;
+        if matches!(&*source, Source::Home(now) if Arc::ptr_eq(now, home)) {
+            *source = Source::Lost(reason.into());
+            tracing::error!(reason, domain = D::NAME, "a moved domain is unavailable");
+        }
+    }
+
+    /// Why nobody can use the domain, if so.
+    pub(in crate::store) async fn why_closed<D: Domain>(&self) -> Option<Arc<str>> {
+        match &*D::place(self).source.read().await {
+            Source::Lost(reason) | Source::Unreadable { reason, .. } => Some(Arc::clone(reason)),
+            Source::Main | Source::Home(_) => None,
+        }
     }
 
     /// This process does not use the domain.

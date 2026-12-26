@@ -318,6 +318,7 @@ async fn sessions_of_the_hub_go_on_as_before_there_were_actors() {
 fn head(row: &str) -> ActorHead {
     ActorHead {
         row: row.into(),
+        notices: Vec::new(),
         cmid: Some(row.into()),
         requested: false,
         came_back: false,
@@ -331,6 +332,7 @@ fn head(row: &str) -> ActorHead {
         cut_off: false,
         stop_asked: false,
         failed_again: false,
+        prompts_held_mark: None,
     }
 }
 
@@ -467,7 +469,9 @@ async fn the_gates_of_maintenance_hold_a_slow_retry() {
         let mut heads = Heads::from([("actor".to_owned(), Some(refused))]);
         slow.begin_round(&mut heads, now, |_| true);
         let drains = retry_waiting_sessions(state, &hub.session_list(), &heads);
-        drains.iter().for_each(|drain| slow.offered(drain, now));
+        drains
+            .iter()
+            .for_each(|drain| slow.offered(drain, true, now));
         drains.len()
     };
     let slots = |max_sessions, draining| {
@@ -641,8 +645,8 @@ impl ActorQueues for Broken {
         })
     }
 
-    fn go_on(&self, _: ActorDrain) -> futures::future::BoxFuture<'_, anyhow::Result<()>> {
-        Box::pin(async { Ok(()) })
+    fn go_on(&self, _: ActorDrain) -> futures::future::BoxFuture<'_, anyhow::Result<bool>> {
+        Box::pin(async { Ok(true) })
     }
 }
 
@@ -673,8 +677,8 @@ impl ActorQueues for Fixed {
         Box::pin(async { Ok(Heads::from([("actor".to_owned(), head)])) })
     }
 
-    fn go_on(&self, _: ActorDrain) -> futures::future::BoxFuture<'_, anyhow::Result<()>> {
-        Box::pin(async { Ok(()) })
+    fn go_on(&self, _: ActorDrain) -> futures::future::BoxFuture<'_, anyhow::Result<bool>> {
+        Box::pin(async { Ok(true) })
     }
 }
 
