@@ -249,7 +249,7 @@ async fn delivery_a3_late_echo_after_a_restart_takes_the_draft_that_nobody_chang
             let directory = tempfile::tempdir().unwrap();
             let machine = Machine::default();
             let before = accepted_alone(directory.path(), &machine, sent).await;
-            let mut actors = echoed_unheard(directory.path(), &machine, sent, before, true).await;
+            let actors = echoed_unheard(directory.path(), &machine, sent, before, true).await;
             // As after the grace of a start: the Machine is there, the worker is not.
             assert_eq!(
                 actors.hub.hub().status("s"),
