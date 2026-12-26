@@ -124,7 +124,9 @@ impl Scene {
         let sent = self.machine.settled().await.pop().unwrap();
         // The first prompt of a renewed context carries the digest of the old one.
         let digest = "\nContext renewed: ";
-        assert!(sent.text.contains(digest) && sent.text.contains("<first_request>\nasked\n"));
+        for part in [digest, "<first_request>\nfirst\n", "asked"] {
+            assert!(sent.text.contains(part), "{part:?}: {}", sent.text);
+        }
         self.machine.launched(MOVED).unwrap().agent_session_id
     }
 }
