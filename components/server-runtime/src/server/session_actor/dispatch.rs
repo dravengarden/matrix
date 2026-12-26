@@ -19,9 +19,12 @@ use super::{PREFIX, Text, inbox};
 use crate::{
     actor_ledger::{EffectOutcome, Ledger, LocalCas},
     actor_runtime::{
-        ACCOUNT_REFUSED, EffectHandler, EffectReply, EffectRequest, Line, PASSES, UNSTARTED,
+        ACCOUNT_REFUSED, AccountQueue, EffectHandler, EffectReply, EffectRequest, Line, PASSES,
+        UNSTARTED,
     },
-    core::{ATTEMPT_TAKEN, ActorPrompt, ActorPromptEnd, ActorPromptWait, Of, attempt_cmid},
+    core::{
+        ATTEMPT_TAKEN, ActorPrompt, ActorPromptEnd, ActorPromptWait, Of, attempt_cmid, wait_reason,
+    },
     matrix_session_rules::{
         session::{Item, Origin},
         work::NoticeState,
@@ -328,6 +331,20 @@ impl Prompts {
             Ok(text) => text.context("the prompt has no text")?,
             Err(error) => return Ok(refused(&error.to_string())),
         };
+        let mut shutdown = self.state.shutdown.clone();
+        let turn = tokio::select! {
+            biased;
+            _ = shutdown.wait_for(|stop| *stop) => {
+                return Ok(not_offered("the Controller is stopping"));
+            }
+            turn = timeout_at(until, self.state.hub.send_alone(&session)) => turn,
+        };
+        let Ok(turn) = turn else {
+            return Ok(not_offered("other prompts of this account leave first"));
+        };
+        let Some(turn) = turn else {
+            return Ok(not_offered(wait_reason::TURNS_FULL));
+        };
         let begun = self.state.hub.begin_actor_prompt(
             &session,
             ActorPrompt {
@@ -354,7 +371,7 @@ impl Prompts {
         let admitted = background_jobs::dispatch_one(Arc::clone(&self.state), request);
         let admitted = timeout_at(until, admitted).await;
         // As in the dispatcher, what waits in the connection has no place.
-        drop(place);
+        drop((place, turn));
         if let Ok(end) = wait.end.try_recv() {
             return self.reply(prompt, end);
         }
@@ -386,6 +403,16 @@ impl EffectHandler for Prompts {
         Some(Line {
             provider: meta.provider,
             account: meta.provider_account_id.as_str().to_owned(),
+        })
+    }
+
+    fn queue(&self, actor: &str) -> Option<AccountQueue> {
+        let session = actor.strip_prefix(PREFIX)?;
+        let account = self.state.hub.queued_account(session)?;
+        let has_room = self.state.hub.has_room_for_turn(session, &account);
+        Some(AccountQueue {
+            account: format!("{} {}", account.0, account.1),
+            has_room,
         })
     }
 

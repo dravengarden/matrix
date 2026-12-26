@@ -10,6 +10,9 @@ use crate::model::{ResourceWaitAction, ResourceWaitKind};
 /// Another session of the account started just now (`claude_pace`).
 pub const START_TURN: &str = "other sessions of this account start first";
 
+/// As many turns of the account run as ever may (`account_queue`).
+pub const TURNS_FULL: &str = "as many turns of this account run as ever do; this one waits";
+
 /// The Controller crashed again shortly after a crash (`crash_brake`).
 pub const CRASH_LOOP: &str =
     "Matrix restarted unexpectedly more than once; Claude starts again within 10 minutes";
@@ -77,6 +80,7 @@ pub const LIMIT_ENDED: &str = "the account's rate limit ended; send again";
 /// Every reason of [`ResourceWaitKind::Transient`].
 const TRANSIENT: &[&str] = &[
     CRASH_LOOP,
+    TURNS_FULL,
     MACHINE_CONNECTION_WAIT,
     TARGET_WAIT_REASON,
     NOT_STORED,

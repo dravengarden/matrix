@@ -273,9 +273,9 @@
       }
     },
     "account-protection": {
-      "reason": "The table gained the question whether a check applies, which takes the stricter of the old list and the table. No value of a row changed.",
+      "reason": "The table has a new property, prompts, with the strict value for each protected account. The other values are unchanged.",
       "entries": {
-        "components/store/src/account_protection.rs": "bb2883ce5769e8cd5c060791c93f57861485134db95a957f539e5b7b05b0ac37"
+        "components/store/src/account_protection.rs": "eec82286fc8b60d57f5d7055ce2fc0e396744a63dde432f97aa4d7d87adb81f6"
       }
     }
   }

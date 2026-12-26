@@ -12,6 +12,10 @@ use std::time::Duration;
 /// Between the starts of two sessions of an account, and of two runs.
 pub const START_GAP: Duration = Duration::from_secs(15);
 
+/// The most turns of one account that ran side by side in the 30 days before
+/// 26 December 2026. No prompt of a session actor makes them more.
+pub const TURNS_SIDE_BY_SIDE: usize = 11;
+
 // Each property has its strictest value first, so the stricter of two is the
 // smaller one.
 
@@ -42,6 +46,15 @@ pub enum AutomaticStarts {
     Free,
 }
 
+/// How the prompts of its sessions leave, once actors have the sessions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Prompts {
+    /// One at a time, in one queue with those of the Hub, and at most
+    /// [`TURNS_SIDE_BY_SIDE`] turns.
+    OneQueue,
+    SideBySide,
+}
+
 /// Questions beside a turn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SideQuestions {
@@ -63,6 +76,7 @@ pub struct Protection {
     pub holds: Holds,
     pub start_spacing: StartSpacing,
     pub automatic_starts: AutomaticStarts,
+    pub prompts: Prompts,
     pub side_questions: SideQuestions,
     pub programs: Programs,
 }
@@ -101,6 +115,11 @@ impl Protection {
     }
 
     #[must_use]
+    pub fn queues_prompts(self) -> bool {
+        self.prompts == Prompts::OneQueue
+    }
+
+    #[must_use]
     pub fn counts_side_questions(self) -> bool {
         self.side_questions == SideQuestions::Counted
     }
@@ -115,6 +134,7 @@ const STRICTEST: Protection = Protection {
     holds: Holds::RefusalsBlockAndLimit,
     start_spacing: StartSpacing::SessionsAndRuns,
     automatic_starts: AutomaticStarts::OnceNeverInCrashLoop,
+    prompts: Prompts::OneQueue,
     side_questions: SideQuestions::Counted,
     programs: Programs::LookAndPropose,
 };
@@ -123,6 +143,7 @@ const OPEN: Protection = Protection {
     holds: Holds::Nothing,
     start_spacing: StartSpacing::None,
     automatic_starts: AutomaticStarts::Free,
+    prompts: Prompts::SideBySide,
     side_questions: SideQuestions::Free,
     programs: Programs::Act,
 };
@@ -166,7 +187,13 @@ const ROWS: &[Row] = &[
             ..WATCHED
         },
     ),
-    same("matrix-pi-anthropic", WATCHED),
+    same(
+        "matrix-pi-anthropic",
+        Protection {
+            prompts: Prompts::OneQueue,
+            ..WATCHED
+        },
+    ),
     same("matrix-pi-gemini", WATCHED),
     same("claude-deepseek", OPEN),
     same("codex", OPEN),
@@ -243,6 +270,7 @@ mod tests {
         looser.holds > strict.holds
             || looser.start_spacing > strict.start_spacing
             || looser.automatic_starts > strict.automatic_starts
+            || looser.prompts > strict.prompts
             || looser.side_questions > strict.side_questions
             || looser.programs > strict.programs
     }

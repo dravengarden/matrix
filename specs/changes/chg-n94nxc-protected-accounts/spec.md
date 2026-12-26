@@ -67,6 +67,7 @@ provider, and every row can have every value.
 | `holds` | What stops its use? | Refusals, block and limit; block and limit; nothing |
 | `start_spacing` | Do its sessions start one after another while it recovers, and runs always? | 15 s for both; 15 s for runs; none |
 | `automatic_starts` | May a session start again with nobody asking? | Once after a failure, never in a crash loop; once after a failure; free |
+| `prompts` | How do the prompts of its sessions leave, once actors have the sessions? | One queue with the Hub, one at a time, at most as many turns as the recorded peak of 11; side by side |
 | `side_questions` | Are they counted? | One at a time, spaced and limited; free |
 | `programs` | May watching agents, the supervisor and repairs act on it by themselves? | Only look and propose; yes, within their limits |
 
@@ -255,11 +256,12 @@ sessions are taken out.
 
 ### ADDED req-acg201: One table says which accounts have which protection
 
-The rules for holds, spacing, automatic starts, side questions and programs MUST read
+The rules for holds, spacing, automatic starts, prompts, side questions and programs MUST read
 their accounts from one table in Core. Its properties MUST NOT name a provider. Only a
 reviewed release changes it, and loosening MUST have the owner's word.
 
-- Verified-by: manual:Step 1 names the test of all rows and the boundary group here.
+- Verified-by: `test:components/store/src/account_protection.rs::every_row_says_what_the_lists_of_accounts_say`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/protected_accounts.rs::each_row_has_the_protection_it_had`
 
 ### ADDED req-acg202: Not knowing is strict
 
@@ -267,7 +269,8 @@ A provider without a row MUST get the strictest values for automatic work. An un
 account, owner, binding, client or Machine MUST be refused for everybody. A hold, and
 holds that are not loaded, MUST win over every permission.
 
-- Verified-by: manual:Step 1 names a test for each line of "Not known" here.
+- Verified-by: `test:components/store/src/account_protection.rs::a_provider_without_a_row_gets_the_strictest_values`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/protected_accounts.rs::each_row_has_the_protection_it_had`
 
 ### ADDED req-acg203: No write to a client without its last look
 
@@ -275,7 +278,8 @@ Queued commands and side questions MUST be written only with a value made at the
 look for exactly that command. Every command to a worker or a Machine MUST be listed as a
 use, a stop or neither. Repeats MUST follow the recovery rule of their command.
 
-- Verified-by: manual:Step 2 names the tests of the removal table here.
+- Verified-by: `test:src/remote_runtime/account_gate.rs::a_look_is_used_once_and_at_once`
+- Verified-by: `test:src/remote_runtime/account_gate.rs::no_command_is_written_without_a_look`
 
 ### ADDED req-acg204: Programs leave protected accounts alone
 
@@ -289,7 +293,9 @@ protected account counts as protected.
 Before protected sessions move, the lane of the actors and the Hub MUST share the order
 and the peak of an account, and MUST take the turn of its overdue timers in one step.
 
-- Verified-by: manual:Step 3 names the tests with the real lane and with both schedulers.
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/actor/one_queue.rs::prompts_of_actors_wait_for_room_and_keep_their_order`
+- Verified-by: `test:src/core/account_queue_tests.rs::the_prompt_of_an_actor_leaves_alone_and_in_order`
+- Verified-by: `test:src/core/hub_wakeup_tests.rs::a_timer_of_the_hub_and_one_of_an_actor_never_fire_together`
 
 ## Verification
 

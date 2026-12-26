@@ -18,13 +18,13 @@ use crate::remote_runtime::account_gate::{Admission, Failure};
 use crate::server::provider_accounts::controls::{self, side_question};
 
 const NO_RULE: &str = "";
-const ALL: &str = "refusal starts runs loop restart aside";
+const ALL: &str = "refusal starts runs loop restart aside queue";
 
 /// Provider, its default account, a named one.
 const EXPECTED: [(&str, &str, &str); 12] = [
-    ("claude-code", "runs restart aside", ALL),
+    ("claude-code", "runs restart aside queue", ALL),
     ("antigravity", NO_RULE, NO_RULE),
-    ("matrix-pi-anthropic", NO_RULE, NO_RULE),
+    ("matrix-pi-anthropic", "queue", "queue"),
     ("matrix-pi-gemini", NO_RULE, NO_RULE),
     ("claude-deepseek", NO_RULE, NO_RULE),
     ("codex", NO_RULE, NO_RULE),
@@ -34,7 +34,7 @@ const EXPECTED: [(&str, &str, &str); 12] = [
     ("matrix-pi-deepseek", NO_RULE, NO_RULE),
     ("matrix-pi-openai", NO_RULE, NO_RULE),
     // It has no row.
-    ("invented", "starts runs loop restart aside", ALL),
+    ("invented", "starts runs loop restart aside queue", ALL),
 ];
 
 /// Two sessions of the account that was made for this case.
@@ -74,6 +74,9 @@ fn rules(controller: &HubController, [one, two]: &[String; 2]) -> Vec<&'static s
     }
     if hub.retry_decides_first(one, &RequestCaller::Automation, None) {
         rules.push("restart");
+    }
+    if hub.queued_account(one).is_some() {
+        rules.push("queue");
     }
     let asked = [one, two].map(|id| side_question::begin(state, id, id, id));
     if asked.iter().any(Result::is_err) {

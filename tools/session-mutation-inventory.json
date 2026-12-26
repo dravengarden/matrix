@@ -2790,6 +2790,9 @@
     "store_write:UpdateTitle": 2,
     "store_write:UpsertWakeup": 1
   },
+  "src/core/account_queue.rs": {
+    "ordering:sessions": 1
+  },
   "src/core/activity_preview.rs": {
     "ordering:sessions": 1
   },

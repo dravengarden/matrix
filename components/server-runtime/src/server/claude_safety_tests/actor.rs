@@ -7,6 +7,7 @@ mod evidence;
 mod interrupted_update;
 mod lost_connections;
 mod notices;
+mod one_queue;
 mod refusals;
 mod renamed;
 mod repeated;
@@ -122,6 +123,10 @@ impl<H: EffectHandler> EffectHandler for Mortal<H> {
 
     fn line(&self, request: &EffectRequest) -> Option<crate::actor_runtime::Line> {
         self.handler.line(request)
+    }
+
+    fn queue(&self, actor: &str) -> Option<crate::actor_runtime::AccountQueue> {
+        self.handler.queue(actor)
     }
 }
 

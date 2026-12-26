@@ -1,7 +1,8 @@
 //! The lane for the prompts of sessions. Packs' prompts leave one at a time
 //! with a pause between them. A session's prompt already passed its queue, and
 //! its handler asks the same gates as the Hub's dispatcher, so here at most one
-//! leaves per session, and the Hub and the lane share one limit.
+//! leaves per session, and the Hub and the lane share one limit. Of an account
+//! with a queue, one prompt leaves at a time, in the order of the ledger.
 //!
 //! The lane offers each prompt to its handler once. What the handler refuses,
 //! and what waits here for any other reason, goes back to the session's queue
@@ -37,8 +38,12 @@ use crate::{
     supervisor::p10::EgressVendor,
 };
 
-/// Prompts read from the ledger at once.
-const BATCH: usize = 64;
+/// Prompts read from the ledger at once. Those that wait for their account must not
+/// hide the ones behind them.
+const BATCH: usize = 512;
+
+/// Between two looks whether the account has room for another turn.
+const LOOK_AGAIN: Duration = Duration::from_secs(1);
 
 /// Least time from a refusal to the next offer, for the session and, when the
 /// account refused, for all its sessions. It is the pace at which session
@@ -57,6 +62,14 @@ pub const ACCOUNT_REFUSED: &str = "account_refused";
 pub struct Line {
     pub provider: String,
     pub account: String,
+}
+
+/// The queue of an account whose prompts leave one at a time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountQueue {
+    pub account: String,
+    /// Another turn of the account may run now.
+    pub has_room: bool,
 }
 
 /// When a session or an account last refused.
@@ -183,12 +196,18 @@ impl<B: Send + Sync + 'static, E: Send + Sync + 'static> ActorRuntimeHost<B, E> 
     ) -> Option<Duration> {
         let mut shutdown = offer.shutdown.clone();
         // Without a place nothing is claimed, so the prompt is still certainly
-        // unsent when the process stops here.
-        let place = tokio::select! {
-            biased;
-            _ = shutdown.wait_for(|stop| *stop) => return None,
-            // Never closed.
-            place = places.acquire_owned() => place.ok()?,
+        // unsent when the process stops here. The same goes for one whose account
+        // has no room; the handler looks again when it has the account's turn.
+        let place = loop {
+            let full = (offer.handler.queue(&effect.actor)).is_some_and(|it| !it.has_room);
+            let waits = full && !offer.stale;
+            tokio::select! {
+                biased;
+                _ = shutdown.wait_for(|stop| *stop) => return None,
+                () = tokio::time::sleep(LOOK_AGAIN), if waits => {}
+                // Never closed.
+                place = Arc::clone(&places).acquire_owned(), if !waits => break place.ok()?,
+            }
         };
         *offer.place.lock() = Some(place);
         self.try_effect(effect, Arc::new(offer)).await
@@ -217,7 +236,7 @@ impl<B: Send + Sync + 'static, E: Send + Sync + 'static> ActorRuntimeHost<B, E> 
         let refusals = Arc::<Refusals>::default();
         let mut committed = self.ledger.committed();
         let mut running = JoinSet::new();
-        // The actor and the effect by the task that offers it.
+        // The actor, the effect and its account's queue by the task that offers it.
         let mut active = BTreeMap::new();
         // Until everything from before this process went back.
         let mut earlier = true;
@@ -230,12 +249,16 @@ impl<B: Send + Sync + 'static, E: Send + Sync + 'static> ActorRuntimeHost<B, E> 
                         earlier = false;
                     }
                     for effect in due {
-                        if active.values().any(|(actor, _)| *actor == effect.actor) {
-                            continue;
-                        }
                         let Some(handler) = handlers.get(&effect.component, &effect.kind) else {
                             continue;
                         };
+                        let queue = handler.queue(&effect.actor).map(|it| it.account);
+                        let before = |(actor, _, other): &(String, String, Option<String>)| {
+                            *actor == effect.actor || queue.is_some() && *other == queue
+                        };
+                        if active.values().any(before) {
+                            continue;
+                        }
                         let offer = Offer {
                             handler,
                             refusals: Arc::clone(&refusals),
@@ -243,7 +266,11 @@ impl<B: Send + Sync + 'static, E: Send + Sync + 'static> ActorRuntimeHost<B, E> 
                             shutdown: shutdown.clone(),
                             place: Mutex::new(None),
                         };
-                        let who = (effect.actor.clone(), effect.attempt.effect_id.clone());
+                        let who = (
+                            effect.actor.clone(),
+                            effect.attempt.effect_id.clone(),
+                            queue,
+                        );
                         let task = self.clone().offer(effect, offer, Arc::clone(&places));
                         active.insert(running.spawn(task).id(), who);
                     }
@@ -260,7 +287,7 @@ impl<B: Send + Sync + 'static, E: Send + Sync + 'static> ActorRuntimeHost<B, E> 
                 Some(done) = running.join_next_with_id() => match done {
                     Ok((task, _)) => drop(active.remove(&task)),
                     Err(error) => {
-                        failed = active.remove(&error.id()).map(|(_, effect)| (effect, error));
+                        failed = active.remove(&error.id()).map(|(_, effect, _)| (effect, error));
                     }
                 },
                 _ = committed.changed() => {}

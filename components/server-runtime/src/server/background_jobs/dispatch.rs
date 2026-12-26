@@ -16,9 +16,34 @@ pub async fn run_dispatcher(
 ) {
     // Shared with the prompts of session actors.
     let places = state.hub.dispatch_places();
-    let send = |req| dispatch_one(Arc::clone(&state), req);
+    let send = |req| dispatch_in_queue(Arc::clone(&state), req);
     dispatch_in_places(rx, shutdown, places, send).await;
     tracing::info!("dispatcher shutting down (channel closed)");
+}
+
+/// Send a prompt of the Hub in the queue of its account, if that has one.
+async fn dispatch_in_queue(state: Arc<AppState>, req: DispatchReq) {
+    let (hub, session) = (state.hub.clone(), req.session_id.clone());
+    let back = |req: DispatchReq| {
+        retain_failed_dispatch(
+            &hub,
+            req.session_id,
+            req.text,
+            req.content,
+            req.cmid,
+            req.origin,
+            req.initiator,
+            &format!(
+                "{}{}",
+                session_maintenance::WAIT_PREFIX,
+                wait_reason::TURNS_FULL
+            ),
+            req.explicit,
+        );
+    };
+    if let Some((_turn, req)) = hub.send_by_hub(&session, req, back).await {
+        dispatch_one(state, req).await;
+    }
 }
 
 /// Start `send` for each request in order while there is a place, and finish

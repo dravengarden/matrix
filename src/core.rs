@@ -46,6 +46,7 @@ mod session_parent;
 pub use session_fork::{FORK_ORIGIN_UPDATE, ForkPoint, ForkRecord, ForkState};
 pub use session_lineage::{AuthParentEntry, AuthParentStatus, LineageCaptureGuard};
 pub use session_parent::SessionPublication;
+mod account_queue;
 mod hub_actor_evidence;
 mod hub_actor_prompt;
 mod hub_actor_sessions;
@@ -1882,6 +1883,7 @@ struct HubInner {
     dispatch_tx: Mutex<Option<mpsc::Sender<DispatchReq>>>,
     /// See [`Hub::dispatch_places`].
     dispatch_places: Arc<tokio::sync::Semaphore>,
+    account_queues: account_queue::AccountQueues,
     /// The prompt of each session's actor that is on its way. Lock after
     /// `sessions`.
     actor_prompts: Mutex<HashMap<String, hub_actor_prompt::Travelling>>,
@@ -2023,6 +2025,7 @@ impl Hub {
                 moved: Mutex::default(),
                 dispatch_tx: Mutex::new(None),
                 dispatch_places: Arc::new(tokio::sync::Semaphore::new(MAX_DISPATCHES)),
+                account_queues: account_queue::AccountQueues::default(),
                 actor_prompts: Mutex::default(),
                 actor_sessions: Mutex::default(),
                 scheduler_tx: Mutex::new(None),

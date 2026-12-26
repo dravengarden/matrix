@@ -6,6 +6,7 @@ use super::{
 };
 use crate::actor_runtime::{STOP_WAIT, session_lane::AGAIN};
 use futures::future::BoxFuture;
+use std::sync::atomic::AtomicBool;
 use tokio::{
     sync::{Semaphore, watch},
     task::JoinHandle,
@@ -19,6 +20,8 @@ struct Notes {
     asked: Mutex<Vec<(String, Instant, Instant)>>,
     now: AtomicUsize,
     most: AtomicUsize,
+    /// The account of the sessions `queued-…` has no room for a turn.
+    full: AtomicBool,
 }
 
 struct Fake(Arc<Notes>, Arc<Semaphore>);
@@ -33,6 +36,13 @@ impl EffectHandler for Fake {
         Some(Line {
             provider: text("provider")?,
             account: text("account")?,
+        })
+    }
+
+    fn queue(&self, actor: &str) -> Option<AccountQueue> {
+        actor.starts_with("queued-").then(|| AccountQueue {
+            account: "queued".into(),
+            has_room: !self.0.full.load(Ordering::SeqCst),
         })
     }
 
@@ -378,5 +388,51 @@ async fn an_alarm_needs_no_place_and_no_actor() -> Result<()> {
     assert_eq!(lane.places.available_permits(), 0);
     assert_eq!(lane.notes.now.load(Ordering::SeqCst), 1, "s2 still waits");
     alarms.stop().await;
+    lane.end().await
+}
+
+/// Other accounts do not wait for it.
+#[tokio::test]
+async fn an_account_with_a_queue_sends_one_prompt_at_a_time_in_order() -> Result<()> {
+    let lane = Lane::start(8).await?;
+    let ids: Vec<_> = (0..6).map(|n| format!("queued-{n}")).collect();
+    for id in &ids {
+        commit(&lane.host, id, &[(id, prompt("codex", "q", ""))]).await?;
+    }
+    for id in ["free-1", "free-2"] {
+        commit(&lane.host, id, &[(id, prompt("codex", "a", "slow"))]).await?;
+    }
+    lane.sending(3).await;
+    for id in ids.iter().map(String::as_str).chain(["free-1", "free-2"]) {
+        assert_eq!(lane.outcome(id, id).await, "applied");
+    }
+    let mut own = lane.notes.asked.lock().clone();
+    own.retain(|(id, _, _)| id.starts_with("queued-"));
+    let order: Vec<_> = own.iter().map(|(id, _, _)| id.clone()).collect();
+    assert_eq!(order, ids);
+    for pair in own.windows(2) {
+        assert!(pair[1].1 >= pair[0].2, "two of one account at once");
+    }
+    lane.end().await
+}
+
+/// A prompt whose account is full waits without a claim and without a place.
+#[tokio::test]
+async fn a_full_account_waits_in_the_lane() -> Result<()> {
+    let lane = Lane::start(1).await?;
+    lane.notes.full.store(true, Ordering::SeqCst);
+    for id in ["queued-1", "queued-2"] {
+        commit(&lane.host, id, &[(id, prompt("codex", "q", ""))]).await?;
+    }
+    commit(&lane.host, "free", &[("free", prompt("codex", "a", ""))]).await?;
+    assert_eq!(lane.outcome("free", "free").await, "applied");
+    sleep(Duration::from_millis(2_500)).await;
+    assert_eq!(lane.asked(), ["free"]);
+    let waits = lane.host.effect(AUTH, "queued-1")?;
+    assert_eq!(waits.attempt.attempt_generation, 0, "it was claimed");
+    lane.notes.full.store(false, Ordering::SeqCst);
+    for id in ["queued-1", "queued-2"] {
+        assert_eq!(lane.outcome(id, id).await, "applied");
+    }
     lane.end().await
 }
