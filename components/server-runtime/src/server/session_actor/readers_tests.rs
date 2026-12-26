@@ -54,6 +54,7 @@ const OWN: &[(&str, Why, &str)] = &[
     ("src/core.rs", Refuses, "pause_or_resume"),
     ("src/core.rs", Restore, "rearm_scheduled_drafts restore_impl"),
     ("src/core.rs", Slot, "in_flight_prompt_epoch set_status_if_revision"),
+    ("src/core/account_queue.rs", Maintenance, "head_may_leave"),
     ("src/core/account_queue.rs", Slot, "turns_beside"),
     ("src/core/dispatch_wait.rs", Maintenance, "returned_head returned_to_wait"),
     ("src/core/hub_actor_rows.rs", Asks, "shown_rows"),
