@@ -799,30 +799,49 @@ async fn committed_queue_survives_a_failed_widget_acknowledgement() -> Result<()
     let h = Host::open(dir.path()).await?;
     h.seed().await?;
     h.db.execute(
-        "UPDATE session_widget_interactions SET cmid='widget-c' WHERE cmid='c'", []
+        "UPDATE session_widget_interactions SET cmid='widget-c' WHERE cmid='c'",
+        [],
     )?;
     h.take().await?;
-    h.ledger.core::<WidgetTables, _>(WriteClass::Control, |tx| {
-        tx.execute_batch("CREATE TRIGGER fail_ack BEFORE UPDATE OF settled ON core_widgets_clicks
-            BEGIN SELECT RAISE(ABORT,'failed click settlement'); END;")?;
-        Ok(())
-    }).await?;
-    let queue = [serde_json::from_value(json!({"id":"q","cmid":"widget-c","text":"yes"}))?];
-    h.store.update_pending_with_notice_ops("a", &queue, &[], &[], &[], &[]).await?;
+    h.ledger
+        .core::<WidgetTables, _>(WriteClass::Control, |tx| {
+            tx.execute_batch(
+                "CREATE TRIGGER fail_ack BEFORE UPDATE OF settled ON core_widgets_clicks
+            BEGIN SELECT RAISE(ABORT,'failed click settlement'); END;",
+            )?;
+            Ok(())
+        })
+        .await?;
+    let queue = [serde_json::from_value(
+        json!({"id":"q","cmid":"widget-c","text":"yes"}),
+    )?];
+    h.store
+        .update_pending_with_notice_ops("a", &queue, &[], &[], &[], &[])
+        .await?;
     let saved: String = h.db.query_row(
-        "SELECT json_extract(queue,'$[0].cmid') FROM sessions WHERE id='a'", [], |row| row.get(0)
+        "SELECT json_extract(queue,'$[0].cmid') FROM sessions WHERE id='a'",
+        [],
+        |row| row.get(0),
     )?;
     assert_eq!(saved, "widget-c");
-    assert!(h.ledger.read(|db| home::deliverable(db, "a", 3, "widget-c"))?);
+    assert!(
+        h.ledger
+            .read(|db| home::deliverable(db, "a", 3, "widget-c"))?
+    );
     assert!(h.store.undelivered_widget_decisions(0).await?.is_empty());
     drop(h);
     let h = Host::open(dir.path()).await?;
     h.start().await?;
-    h.ledger.core::<WidgetTables, _>(WriteClass::Control, |tx| {
-        tx.execute_batch("DROP TRIGGER fail_ack")?;
-        Ok(())
-    }).await?;
+    h.ledger
+        .core::<WidgetTables, _>(WriteClass::Control, |tx| {
+            tx.execute_batch("DROP TRIGGER fail_ack")?;
+            Ok(())
+        })
+        .await?;
     assert!(h.store.undelivered_widget_decisions(0).await?.is_empty());
-    assert!(!h.ledger.read(|db| home::deliverable(db, "a", 3, "widget-c"))?);
+    assert!(
+        !h.ledger
+            .read(|db| home::deliverable(db, "a", 3, "widget-c"))?
+    );
     Ok(())
 }

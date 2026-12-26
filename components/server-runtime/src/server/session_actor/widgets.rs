@@ -170,7 +170,8 @@ impl SessionActor {
             // A replay is not a new owner turn that may lift a Stop or pause.
             let before = self.before(&id, state.clone())?;
             ensure!(
-                !before.stop_asked && !before.is_paused()
+                !before.stop_asked
+                    && !before.is_paused()
                     && !before.restart.as_ref().is_some_and(|restart| restart.held),
                 "widget recovery is held"
             );

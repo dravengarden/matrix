@@ -232,7 +232,10 @@ impl Store {
                 .await?;
             let mut pending = Vec::new();
             for click in clicks {
-                if self.already_delivered(owner, &click.session, &click.cmid).await? {
+                if self
+                    .already_delivered(owner, &click.session, &click.cmid)
+                    .await?
+                {
                     continue;
                 }
                 let mut admission = WidgetAdmission::recorded(click.session, click.generation);

@@ -80,7 +80,6 @@ async fn widget_delivery_settles_only_with_the_prompt() -> Result<()> {
     Ok(())
 }
 
-
 async fn install_widgets(host: &Host) -> Result<()> {
     host.ledger()
         .core::<WidgetTables, _>(WriteClass::Control, |tx| {
@@ -106,13 +105,24 @@ async fn clear_can_leave_a_missing_widget_object_behind() -> Result<()> {
     });
     give(&host, "publish", &publish).await?;
     let digest: String = host.ledger().read(|db| {
-        Ok(db.query_row("SELECT object FROM core_widgets_documents", [], |r| r.get(0))?)
+        Ok(
+            db.query_row("SELECT object FROM core_widgets_documents", [], |r| {
+                r.get(0)
+            })?,
+        )
     })?;
     std::fs::remove_file(dir.path().join("objects").join(digest))?;
-    let next = |admitted, action| Command::Widget(Box::new(Write {
-        movement: "first".into(), admitted, action,
-    }));
-    let fresh = || Action::Publish { id: "fresh".into(), document: serde_json::json!({"title":"after"}) };
+    let next = |admitted, action| {
+        Command::Widget(Box::new(Write {
+            movement: "first".into(),
+            admitted,
+            action,
+        }))
+    };
+    let fresh = || Action::Publish {
+        id: "fresh".into(),
+        document: serde_json::json!({"title":"after"}),
+    };
     assert!(give(&host, "blocked", &next(0, fresh())).await.is_err());
     give(&host, "clear", &next(1, Action::Clear)).await?;
     give(&host, "fresh", &next(1, fresh())).await?;

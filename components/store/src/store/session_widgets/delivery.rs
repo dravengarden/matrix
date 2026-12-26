@@ -5,7 +5,11 @@
 use super::home::{self, WidgetTables};
 use crate::{
     model::QueuedMessage,
-    store::{Store, StorageBackend, observed_sql as sql, ledger_place::{Stay,Home}},
+    store::{
+        StorageBackend, Store,
+        ledger_place::{Home, Stay},
+        observed_sql as sql,
+    },
 };
 use anyhow::{Result, bail};
 
@@ -57,12 +61,14 @@ impl<'a> Delivery<'a> {
 // failed queue commit. Recovery checks the durable result before offering a click.
 async fn settle(owner: &Home, session: &str, clicks: Vec<String>) {
     let id = session.to_owned();
-    let result = owner.write::<WidgetTables, _>(move |tx| {
-        for cmid in clicks {
-            home::settle(tx, &id, &cmid)?;
-        }
-        Ok(())
-    }).await;
+    let result = owner
+        .write::<WidgetTables, _>(move |tx| {
+            for cmid in clicks {
+                home::settle(tx, &id, &cmid)?;
+            }
+            Ok(())
+        })
+        .await;
     if let Err(error) = result {
         tracing::warn!(session, %error, "widget delivery committed, recovery will retry settlement");
     }
@@ -71,7 +77,10 @@ async fn settle(owner: &Home, session: &str, clicks: Vec<String>) {
 impl Store {
     /// A pending commit may have survived without the corresponding Home write.
     pub(super) async fn already_delivered(
-        &self, owner: &Home, session: &str, cmid: &str,
+        &self,
+        owner: &Home,
+        session: &str,
+        cmid: &str,
     ) -> Result<bool> {
         let StorageBackend::Sqlite(db) = &self.backend else {
             bail!("only SQLite widgets move")
@@ -84,7 +93,11 @@ impl Store {
                 WHERE s.id=?1 AND json_extract(d.value,'$.cmid')=?2
                 UNION ALL SELECT 1 FROM prompt_dispatches
                 WHERE session_id=?1 AND cmid=?2 AND undelivered_retired=1)",
-        ).bind(session).bind(cmid).fetch_one(&db.pool).await?;
+        )
+        .bind(session)
+        .bind(cmid)
+        .fetch_one(&db.pool)
+        .await?;
         if found.0 || self.prompt_echoed(session, cmid).await? {
             settle(owner, session, vec![cmid.to_owned()]).await;
             return Ok(true);
