@@ -32,7 +32,7 @@ function scan(w:T_Window,q:T_Query,baseline:boolean){
   const f=q.filters;
   const builds=baseline && q.baseline_build!==undefined?[q.baseline_build]:f.build;
   const points=w.points.filter(({labels:l})=>matches(builds,l.build)&&matches(f.surface,l.surface)&&
-    matches(f.engine,l.engine)&&matches(q.metrics,instrument(l)??""));
+    matches(f.engine,l.engine)&&matches(q.platform??[],l.platform)&&matches(q.metrics,instrument(l)??""));
   const rows=new Array<Observation>();
   let omitted=0;
   let used=0;
@@ -121,7 +121,7 @@ export function latency(q:T_Query):unknown {
   if(!q.pilot)issues.add("frontend_pilot_disabled");
   const status=(values:readonly {readonly coverage:string}[])=>values.length===0?"unverified":
     values.every(r=>r.coverage==="valid")?"valid":"incomplete";
-  const coverage={scan:q.current.truncated?"partial":"complete",clock:"observation",retained_from_ms:null,retained_to_ms:null,
+  const coverage={scan:q.current.truncated?"partial":"complete",clock:"observation",retained_from_ms:q.oldest_ms??null,retained_to_ms:q.newest_ms??null,
     issues:[...issues].sort(compare),population:q.current.truncated||issues.size!==0?"incomplete":status(rows)};
   const common={coverage,omitted,can_continue:complete};
   switch(q.kind){

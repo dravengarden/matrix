@@ -1,3 +1,4 @@
+import {Refusal,type T_Targets} from "./contract.generated";
 import type {T_Catalog, T_Trace} from "./contract.generated";
 import {compare} from "./common";
 
@@ -40,4 +41,35 @@ export function spans(facts:T_Trace):unknown {
     groups.set(key,group);
     return {...row,group};
   });
+}
+
+export function targets(f:T_Targets):unknown {
+  const known=new Set<string>([...f.known,...f.connected]);
+  known.delete("controller");
+  const ids=f.machines.length>0?f.machines:["controller",...(f.catalog?[...known].sort(compare):[])];
+  const selected=ids.slice(0,8);
+  const resource=f.population==="client_resource"||f.population==="server_resource";
+  const unavailable=f.catalog?null:!selected.some(id=>id==="controller")?"remote_read_unsupported":
+    resource?"resource_provider_not_installed":null;
+  const scan=unavailable===null?f.scan:"unavailable";
+  const reason=unavailable??f.reason;
+  const connected=new Set<string>(f.connected);
+  const rows=new Array<{readonly id:string;readonly availability:string;readonly scan:string;readonly reason?:string}>();
+  for(const id of selected){
+    if(id==="controller"){
+      rows.push({id,availability:scan==="unavailable"?"unavailable":"available",scan,
+        ...(scan==="unavailable" && reason!==null?{reason}:{})});
+    }else if(connected.has(id)){
+      rows.push({id,availability:"unsupported",scan:"unavailable",reason:"negotiated_reader_unavailable"});
+    }else if(known.has(id)){
+      rows.push({id,availability:"offline",scan:"unavailable",reason:"machine_offline"});
+    }else if(!f.inventory){
+      rows.push({id,availability:"unavailable",scan:"unavailable",reason:"machine_inventory_unavailable"});
+    }else return new Refusal();
+  }
+  return {targets:rows,omitted_targets:ids.length-selected.length,
+    providers:["client_resource","server_resource"].map(population=>({population,acquisition:"not_installed",generation:null})),
+    allow_cursor:ids.length===1 && f.can_continue && scan!=="unavailable",
+    ...(unavailable===null?{}:{coverage:{scan:"unavailable",population:"unavailable",clock:"unknown",
+      retained_from_ms:null,retained_to_ms:null,issues:[unavailable]}})};
 }

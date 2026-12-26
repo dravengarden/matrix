@@ -198,7 +198,7 @@ enum Stat { count, p95, sum }
 model Query {
   tag: QueryTag; kind: Operation; stat: Stat; current: Window; baseline?: Window;
   baseline_build?: Label; step_ms?: Time; pilot: Flag; budget_status?: Verdict;
-  metrics: Labels; filters: Filters;
+  metrics: Labels; filters: Filters; platform?: Labels; oldest_ms?: Time; newest_ms?: Time;
 }
 model Observation {
   metric: Label; labels: Dimensions; from_ms: Time; to_ms: Time; sample_count: Time;
@@ -227,5 +227,45 @@ model Rank { metric: Label; pool: Label; fingerprint: Label; sample_count: Time;
 alias Ranks = List<Rank, 256>;
 model LocksAnswer { tag: LockTag; value: Ranks; }
 
-union Fact { Digest, Overview, Catalog, Trace, Incidents, Ui, Find, Journal, Query, Locks }
-union Answer { DigestAnswer, OverviewAnswer, CatalogAnswer, TraceAnswer, IncidentAnswer, UiAnswer, FindAnswer, JournalAnswer, QueryAnswer, LocksAnswer }
+
+alias PageTag = "anomaly_page";
+alias MaybeLabels = Nullable<Labels>;
+model UiFilters {
+  domain: MaybeLabels; code: Maybe; code_prefix: Maybe; level: MaybeLabels;
+  surface: MaybeLabels; build: MaybeLabels; trace_id: Maybe;
+}
+model Range { from_ms: Time; to_ms: Time; duration_ms: Time; bucket_ms: Time; source: Label; window: Label; canonical: Label; }
+model Resolved { window: Range; filters: UiFilters; limit: Time; }
+model Item {
+  ts_ms: Time; code: Label; domain: Label; level: Level; surface: Label;
+  build: Label; trace_id?: Label; summary: Label;
+}
+alias Items = List<Item, 100>;
+model Page {
+  tag: PageTag; resolved_query: Resolved; items: Items; cursors: Labels; oldest_record_ms: OptionalTime;
+  issues: Labels; truncated: Flag; omitted_items: Time;
+}
+model PageValue {
+  schema: Label; window: Label; from_ms: Time; to_ms: Time; resolved_query: Resolved; items: Items;
+  oldest_record_ms: OptionalTime; retention_limited: Flag; truncated: Flag; issues: Labels;
+  omitted_items: Time; next_cursor: Maybe; next_hint?: Label;
+}
+model PageAnswer { tag: PageTag; value: PageValue; }
+
+alias TargetTag = "targets";
+model Targets {
+  tag: TargetTag; machines: Labels; known: Labels; connected: Labels; inventory: Flag;
+  catalog: Flag; population: Family; scan: Label; reason: Maybe; can_continue: Flag;
+}
+model Target { id: Label; availability: Label; scan: Label; reason?: Label; }
+alias TargetRows = List<Target, 8>;
+model Provider { population: Family; acquisition: Label; generation: Maybe; }
+alias Resources = List<Provider, 2>;
+model TargetValue {
+  targets: TargetRows; omitted_targets: Time; providers: Resources;
+  coverage?: Coverage; allow_cursor: Flag;
+}
+model TargetAnswer { tag: TargetTag; value: TargetValue; }
+
+union Fact { Digest, Overview, Catalog, Trace, Incidents, Ui, Find, Journal, Query, Locks, Page, Targets }
+union Answer { DigestAnswer, OverviewAnswer, CatalogAnswer, TraceAnswer, IncidentAnswer, UiAnswer, FindAnswer, JournalAnswer, QueryAnswer, LocksAnswer, PageAnswer, TargetAnswer }

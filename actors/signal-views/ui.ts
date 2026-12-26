@@ -1,5 +1,6 @@
+import {Refusal,type T_Page} from "./contract.generated";
 import type {T_Find,T_Incidents,T_Journal,T_Rollup,T_Ui} from "./contract.generated";
-import {compare} from "./common";
+import {bytes,compare} from "./common";
 
 export function incidents(facts:T_Incidents):unknown {
   const visible = facts.rows.filter(row => row.occurred_at_ms >= facts.from_ms && row.occurred_at_ms <= facts.to_ms);
@@ -57,4 +58,27 @@ export function journal(facts:T_Journal):unknown {
         level:severity==="warn"||severity==="warning"?"warning":severity==="critical"||severity==="error"?severity:"unknown"})),
     omitted:0,can_continue:!partial,
   };
+}
+
+// Rust supplies the opaque continuation for each authorized row. Only a
+// complete scan has a safe frontier, even when the response has to shrink.
+export function page(facts:T_Page):unknown {
+  if(facts.items.length!==facts.cursors.length) return new Refusal();
+  const {resolved_query,oldest_record_ms}=facts;
+  const {from_ms,to_ms,window}=resolved_query.window;
+  const items=[...facts.items];
+  const issues=new Set<string>(facts.issues);
+  for(;;){
+    const omitted_items=facts.omitted_items+facts.items.length-items.length;
+    const next_cursor=!facts.truncated && omitted_items>0 ? facts.cursors[items.length-1]??null : null;
+    const hint=facts.truncated?"UI anomaly scan incomplete; narrow from_ms/to_ms; do not scan raw storage":
+      next_cursor!==null?"repeat filters with next_cursor to continue":null;
+    const value={schema:"cowboy.observability.ui-anomalies/v1",resolved_query,from_ms,to_ms,window,
+      oldest_record_ms,retention_limited:oldest_record_ms!==null && oldest_record_ms>from_ms,
+      items,omitted_items,issues:[...issues].sort(compare),truncated:facts.truncated||items.length<facts.items.length,
+      next_cursor,...(hint===null?{}:{next_hint:hint})};
+    if(bytes(value)<=12288||items.length===0)return value;
+    items.pop();
+    issues.add("response_budget_exhausted");
+  }
 }

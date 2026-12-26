@@ -2,8 +2,8 @@ import { decodeAnswer, type T_Answer, type T_Command, Refusal } from "./contract
 import {digest} from "./digest";
 import {overview} from "./aggregate";
 import {latency,locks} from "./query";
-import {catalog,spans} from "./performance";
-import {anomalies,incidents,journal,rollups} from "./ui";
+import {catalog,spans,targets} from "./performance";
+import {anomalies,incidents,journal,rollups,page} from "./ui";
 
 export function view(command:T_Command): T_Answer | Refusal {
   const [facts] = command.facts;
@@ -13,6 +13,8 @@ export function view(command:T_Command): T_Answer | Refusal {
   if (command.facts.length!==1) return new Refusal();
   const answer = (value:unknown) => decodeAnswer({tag:facts.tag,value});
   switch(facts.tag) {
+    case "anomaly_page": return answer(page(facts));
+    case "targets": return answer(targets(facts));
     case "locks": return answer(locks(facts));
     case "latency": return answer(latency(facts));
     case "catalog": return answer(catalog(facts));

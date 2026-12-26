@@ -1,6 +1,6 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part1.generated.ts";
-import { Refusal, record, refusal, type T_Flag, decodeFlag, type T_Label, decodeLabel, type T_CatalogTag, decodeCatalogTag, type T_Instruments, decodeInstruments, type T_Time, decodeTime, type T_Maybe, decodeMaybe, type T_OptionalTime, decodeOptionalTime, array, type T_Level, decodeLevel, type T_Labels, decodeLabels, type T_Dimensions, decodeDimensions, type T_Measure, decodeMeasure, type T_Quality, decodeQuality, type T_Verdict, decodeVerdict, type T_Ratio, decodeRatio, type T_DigestAnswer, decodeDigestAnswer, type T_OverviewAnswer, decodeOverviewAnswer, brand } from "./contract.part1.generated.ts";
+import { Refusal, record, refusal, type T_Flag, decodeFlag, type T_Label, decodeLabel, type T_CatalogTag, decodeCatalogTag, type T_Instruments, decodeInstruments, type T_Time, decodeTime, type T_Maybe, decodeMaybe, type T_OptionalTime, decodeOptionalTime, array, type T_Level, decodeLevel, type T_Labels, decodeLabels, type T_Dimensions, decodeDimensions, type T_Measure, decodeMeasure, type T_Quality, decodeQuality, type T_Verdict, decodeVerdict, type T_Ratio, decodeRatio } from "./contract.part1.generated.ts";
 
 
 export type T_CatalogFacts = { readonly controller_logs: T_Flag; readonly frontend_latency: T_Flag; readonly frontend_pilot_scope: T_Label; readonly ui_anomalies: T_Flag; readonly incidents: T_Flag; readonly remote_read: T_Label; readonly source_clock_alignment: T_Label };
@@ -740,34 +740,44 @@ export function decodeLocksAnswer(raw: unknown): T_LocksAnswer | Refusal {
   return { tag: v_tag, value: v_value };
 }
 
-export type T_Answer = T_DigestAnswer | T_OverviewAnswer | T_CatalogAnswer | T_TraceAnswer | T_IncidentAnswer | T_UiAnswer | T_FindAnswer | T_JournalAnswer | T_QueryAnswer | T_LocksAnswer;
+export type T_PageTag = "anomaly_page";
 
-export function decodeAnswer(raw: unknown): T_Answer | Refusal {
-  if (!record(raw) || !Object.hasOwn(raw, "tag")) return refusal;
-  switch (raw["tag"]) {
-    case "digest": return decodeDigestAnswer(raw);
-    case "overview": return decodeOverviewAnswer(raw);
-    case "catalog": return decodeCatalogAnswer(raw);
-    case "spans": return decodeTraceAnswer(raw);
-    case "incidents": return decodeIncidentAnswer(raw);
-    case "ui": return decodeUiAnswer(raw);
-    case "find": return decodeFindAnswer(raw);
-    case "journal": return decodeJournalAnswer(raw);
-    case "latency": return decodeQueryAnswer(raw);
-    case "locks": return decodeLocksAnswer(raw);
-    default: return refusal;
-  }
+export function decodePageTag(raw: unknown): T_PageTag | Refusal {
+  return raw === "anomaly_page" ? raw : refusal;
 }
 
-export type T_Counter = number & { readonly [brand]: "SignalViews.Counter" };
+export type T_Range = { readonly from_ms: T_Time; readonly to_ms: T_Time; readonly duration_ms: T_Time; readonly bucket_ms: T_Time; readonly source: T_Label; readonly window: T_Label; readonly canonical: T_Label };
 
-export function isCounter(raw: unknown): raw is T_Counter {
-  return typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 0 && raw <= 1000000;
-}
-export function makeCounter(raw: unknown): T_Counter | Refusal {
-  return isCounter(raw) ? raw : refusal;
+export function decodeRange(raw: unknown): T_Range | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["from_ms", "to_ms", "duration_ms", "bucket_ms", "source", "window", "canonical"];
+  if (Object.keys(raw).some(k => !keys.includes(k))) return refusal;
+  if (!Object.hasOwn(raw, "from_ms")) return refusal;
+  const v_from_ms = decodeTime(raw["from_ms"]);
+  if (v_from_ms instanceof Refusal) return refusal;
+  if (!Object.hasOwn(raw, "to_ms")) return refusal;
+  const v_to_ms = decodeTime(raw["to_ms"]);
+  if (v_to_ms instanceof Refusal) return refusal;
+  if (!Object.hasOwn(raw, "duration_ms")) return refusal;
+  const v_duration_ms = decodeTime(raw["duration_ms"]);
+  if (v_duration_ms instanceof Refusal) return refusal;
+  if (!Object.hasOwn(raw, "bucket_ms")) return refusal;
+  const v_bucket_ms = decodeTime(raw["bucket_ms"]);
+  if (v_bucket_ms instanceof Refusal) return refusal;
+  if (!Object.hasOwn(raw, "source")) return refusal;
+  const v_source = decodeLabel(raw["source"]);
+  if (v_source instanceof Refusal) return refusal;
+  if (!Object.hasOwn(raw, "window")) return refusal;
+  const v_window = decodeLabel(raw["window"]);
+  if (v_window instanceof Refusal) return refusal;
+  if (!Object.hasOwn(raw, "canonical")) return refusal;
+  const v_canonical = decodeLabel(raw["canonical"]);
+  if (v_canonical instanceof Refusal) return refusal;
+  return { from_ms: v_from_ms, to_ms: v_to_ms, duration_ms: v_duration_ms, bucket_ms: v_bucket_ms, source: v_source, window: v_window, canonical: v_canonical };
 }
 
-export function decodeCounter(raw: unknown): T_Counter | Refusal {
-  return makeCounter(raw);
+export type T_MaybeLabels = T_Labels | null;
+
+export function decodeMaybeLabels(raw: unknown): T_MaybeLabels | Refusal {
+  return raw === null ? null : decodeLabels(raw);
 }
