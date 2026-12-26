@@ -1054,7 +1054,7 @@ fn every_released_storage_kind_requires_an_exact_pin_in_both_source_modes() {
 
 #[tokio::test]
 async fn sqlite_storage_publication_requires_explicit_activation() {
-    assert_storage_publication_requires_explicit_activation(None).await;
+    assert_storage_publication_requires_explicit_activation().await;
 }
 
 #[tokio::test]
@@ -1180,15 +1180,7 @@ async fn bootstrap_storage_selection_is_checked_before_database_or_state_creatio
     fs::remove_dir_all(root).unwrap();
 }
 
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_storage_publication_requires_explicit_activation() {
-    let url =
-        std::env::var("COWBOY_TEST_POSTGRES_URL").expect("run nix develop -c just test-postgres");
-    assert_storage_publication_requires_explicit_activation(Some(&url)).await;
-}
-
-async fn assert_storage_publication_requires_explicit_activation(postgres_url: Option<&str>) {
+async fn assert_storage_publication_requires_explicit_activation() {
     for source in [HostSourcePolicy::Bootstrap, HostSourcePolicy::CatalogOnly] {
         let id = if source == HostSourcePolicy::Bootstrap {
             "future-storage-bootstrap"
@@ -1196,16 +1188,13 @@ async fn assert_storage_publication_requires_explicit_activation(postgres_url: O
             "future-storage-catalog"
         };
         let root = auth_test_root(id);
-        let store = crate::store::Store::connect(
-            postgres_url.unwrap_or("sqlite::memory:"),
-            root.join("artifacts"),
-        )
-        .await
-        .unwrap();
+        let store = crate::store::Store::connect("sqlite::memory:", root.join("artifacts"))
+            .await
+            .unwrap();
         store.migrate().await.unwrap();
         let dir = crate::plugin_dir::PluginDir::open(&root).unwrap();
         let storage = store.plugin_storage(dir);
-        assert_storage_activation_sequence(&root, id, source, &store, &storage).await;
+        assert_storage_activation_sequence(&root, id, source, &storage).await;
         drop(store);
         unlock_tree(&root);
         fs::remove_dir_all(root).unwrap();
@@ -1216,7 +1205,6 @@ async fn assert_storage_activation_sequence(
     root: &Path,
     id: &str,
     source: HostSourcePolicy,
-    store: &crate::store::Store,
     storage: &crate::plugin_storage::PluginStorage,
 ) {
     let catalog_root = root.join("external");
@@ -1245,16 +1233,6 @@ async fn assert_storage_activation_sequence(
             .join("state")
             .exists()
     );
-    if let Some(pool) = store.postgres_pool() {
-        let count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name = $1",
-        )
-        .bind(crate::plugin_host::postgres_schema_name(id).unwrap())
-        .fetch_one(pool)
-        .await
-        .unwrap();
-        assert_eq!(count, 0, "publication created a PostgreSQL namespace");
-    }
 
     policy.pin(release_pin(&first), true).unwrap();
     let mut selected = PluginCatalog::open(root, Some(catalog_root.clone())).unwrap();
@@ -1552,20 +1530,6 @@ async fn catalog_only_cutover_pins_storage_and_does_not_activate_new_publication
     let root = auth_test_root("pinned-cutover");
     let dir = crate::plugin_dir::PluginDir::open(&root).unwrap();
     let storage = crate::plugin_storage::PluginStorage::sqlite_files(dir);
-    assert_catalog_only_cutover(root, storage).await;
-}
-
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_catalog_only_cutover_pins_storage_and_does_not_activate_new_publications() {
-    let url =
-        std::env::var("COWBOY_TEST_POSTGRES_URL").expect("run nix develop -c just test-postgres");
-    let root = auth_test_root("postgres-pinned-cutover");
-    let store = crate::store::Store::connect(&url, root.join("artifacts"))
-        .await
-        .unwrap();
-    store.migrate().await.unwrap();
-    let storage = store.plugin_storage(crate::plugin_dir::PluginDir::open(&root).unwrap());
     assert_catalog_only_cutover(root, storage).await;
 }
 

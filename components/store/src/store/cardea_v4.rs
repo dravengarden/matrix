@@ -300,10 +300,4 @@ mod tests {
         )
         .await
     }
-    #[tokio::test]
-    #[ignore = "isolated test-postgres fixture"]
-    async fn postgres_cardea_v4_restart_and_single_effect() -> Result<()> {
-        let root = tempfile::tempdir()?;
-        contract(&std::env::var("COWBOY_TEST_POSTGRES_URL")?, root.path()).await
-    }
 }

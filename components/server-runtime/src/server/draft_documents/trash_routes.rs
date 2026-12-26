@@ -866,13 +866,6 @@ mod id_tests {
         archive_restore_handler_contract(None).await;
     }
 
-    #[tokio::test]
-    #[ignore = "run nix develop -c just test-postgres (isolated fixture)"]
-    async fn postgres_archive_restore_handler_serializes_both_trash_reservation_orders() {
-        let url = std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap();
-        archive_restore_handler_contract(Some(&url)).await;
-    }
-
     async fn archive_restore_handler_contract(url: Option<&str>) {
         let (sink, mut writes) = crate::core::StoreSink::channel(
             64,

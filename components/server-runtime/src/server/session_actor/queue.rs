@@ -7,14 +7,15 @@ use anyhow::Result;
 use futures::future::BoxFuture;
 use matrix_codeact_runtime::bluegreen_pool::PoolBackend;
 
-use super::{Command, PREFIX, give, load};
+use super::{Command, PREFIX, Reply, give, load};
 use crate::{
+    actor_ledger::{PromptPayer, prompt_holds, prompts_held},
     actor_runtime::{ActorPackExecutor, ActorRuntimeHost},
     core::Hub,
     matrix_session_rules::{
         Now, Rules as _,
         queue::Drain,
-        session::{Command as Rule, Context, Effect, Facts, Input, Session, State},
+        session::{Command as Rule, Context, Effect, Facts, Input, Kind, Session, State},
     },
     server::session_maintenance::actor_queues::{ActorDrain, ActorHead, ActorQueues, Heads},
     session_rows as rows,
@@ -34,7 +35,13 @@ fn rule(by: Drain, row: &str, revive: bool) -> Rule {
     }
 }
 
-fn leaves(state: &State, context: &Context, by: Drain, revive: bool, row: &str) -> bool {
+fn leaves(
+    state: &State,
+    (context, prompts_held): (&Context, bool),
+    by: Drain,
+    revive: bool,
+    row: &str,
+) -> bool {
     let input = Input {
         facts: Facts {
             // Maintenance itself asks for the way, and for the history.
@@ -42,6 +49,7 @@ fn leaves(state: &State, context: &Context, by: Drain, revive: bool, row: &str) 
             unread: false,
             context: context.clone(),
             known: Vec::new(),
+            prompts_held,
         },
         command: rule(by, row, revive),
     };
@@ -54,32 +62,45 @@ pub(super) fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
-fn head(state: &State, context: &Context) -> Option<ActorHead> {
-    let first = state.queue.first()?;
+/// A number for these holds that stays exact in the browser. At most two hold a session.
+fn held_mark(holds: impl Iterator<Item = i64>) -> Option<i64> {
+    holds.fold(None, |mark, id| {
+        Some(mark.unwrap_or(0) % 1_000_000_000 * 1_000_003 + id)
+    })
+}
+
+fn head(state: &State, facts: (&Context, bool)) -> Option<ActorHead> {
+    // As it leaves, which is not always the order that the owner sees.
+    let view = state.leaving(facts.1);
+    let first = view.queue.first()?;
     let requested = first.request.is_some();
     let after = if requested {
         Drain::RepeatedRequest
     } else {
         Drain::Retry
     };
-    let refused = state.returned_head().is_some_and(|back| !back.passes);
-    let by_itself = |revive| leaves(state, context, Drain::Automatic, revive, &first.id);
+    let refused = view.returned_head().is_some_and(|back| !back.passes);
+    let sent = state.sent.iter().map(|sent| &sent.item);
+    let notices = (state.queue.iter().chain(sent)).filter(|item| item.kind == Kind::Notice);
+    let leaves = |by, revive| leaves(state, facts, by, revive, &first.id);
     Some(ActorHead {
         row: first.id.clone(),
         cmid: first.cmid.clone(),
+        notices: notices.map(|item| item.id.clone()).collect(),
         requested,
-        came_back: state.returned_head().is_some_and(|back| back.passes),
+        came_back: view.returned_head().is_some_and(|back| back.passes),
         refused,
         slow: false,
-        by_wake: refused && by_itself(true),
+        by_wake: refused && leaves(Drain::SlowRetry, true),
         // As maintenance does it in the Hub.
-        after_wait: leaves(state, context, after, true, &first.id),
-        by_itself: by_itself(false),
+        after_wait: leaves(after, true),
+        by_itself: leaves(Drain::Automatic, false),
         awaits_target: state.requests.awaits_target,
-        reason: state.returned_head().and_then(|back| back.reason.clone()),
+        reason: view.returned_head().and_then(|back| back.reason.clone()),
         cut_off: state.cut_off(),
         stop_asked: state.stop_asked,
-        failed_again: state.holds_unasked_head(),
+        failed_again: view.holds_unasked_head(),
+        prompts_held_mark: None,
     })
 }
 
@@ -103,10 +124,22 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Queues<B, E> {
                 heads.insert(session, None);
                 continue;
             }
-            let state = host.actor_state(&format!("{PREFIX}{session}"), scope)?;
+            let actor = format!("{PREFIX}{session}");
+            let state = host.actor_state(&actor, scope)?;
             // One session that cannot be read must not stop the others.
             let first = match load(state) {
-                Ok(state) => head(&state, &hub.actor_facts(&session).context),
+                Ok(state) => {
+                    let payer = PromptPayer::new(actor, hub.session_account(&session));
+                    let held = host.ledger().read(|db| prompts_held(db, &payer))?;
+                    let holds = |db: &_| prompt_holds(db, &payer);
+                    let holds = held.then(|| host.ledger().read(holds)).transpose()?;
+                    let mark = held_mark(holds.iter().flatten().map(|hold| hold.id));
+                    let head = head(&state, (&hub.actor_facts(&session).context, held));
+                    head.map(|head| ActorHead {
+                        prompts_held_mark: mark,
+                        ..head
+                    })
+                }
                 Err(error) => {
                     tracing::error!(session, %error, "a session actor cannot be read");
                     None
@@ -127,7 +160,7 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> ActorQueues for Q
         })
     }
 
-    fn go_on(&self, drain: ActorDrain) -> BoxFuture<'_, Result<()>> {
+    fn go_on(&self, drain: ActorDrain) -> BoxFuture<'_, Result<bool>> {
         Box::pin(async move {
             let ActorDrain {
                 session,
@@ -147,8 +180,8 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> ActorQueues for Q
                 request: None,
                 again: false,
             };
-            give(&self.host, &self.scope, &session, (&op, at), &command).await?;
-            Ok(())
+            let reply = give(&self.host, &self.scope, &session, (&op, at), &command).await?;
+            Ok(matches!(reply, Some(Reply::Done { sent: Some(_), .. })))
         })
     }
 }

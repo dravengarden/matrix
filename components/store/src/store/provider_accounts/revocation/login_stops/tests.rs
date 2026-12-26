@@ -236,50 +236,6 @@ async fn reject_invalid(store: &Store, evidence: &Evidence) {
 }
 
 #[tokio::test]
-#[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
-async fn postgres_login_stop_journal_contract() {
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap();
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::connect(&url, dir.path().join("artifacts"))
-        .await
-        .unwrap();
-    let evidence = fixture(&store).await;
-    reject_invalid(&store, &evidence).await;
-    assert!(
-        store
-            .record_provider_login_stop("owner", "revoke", &evidence, || false)
-            .await
-            .is_err()
-    );
-    let (one, two) = tokio::join!(
-        store.record_provider_login_stop("owner", "revoke", &evidence, || true),
-        store.record_provider_login_stop("owner", "revoke", &evidence, || true),
-    );
-    assert_eq!(one.unwrap(), evidence);
-    assert_eq!(two.unwrap(), evidence);
-    drop(store);
-    let store = Store::connect(&url, dir.path().join("artifacts"))
-        .await
-        .unwrap();
-    assert_eq!(
-        store
-            .record_provider_login_stop("owner", "revoke", &evidence, || panic!("historical read"))
-            .await
-            .unwrap(),
-        evidence
-    );
-    assert_eq!(
-        store
-            .provider_account_receipt("owner", "revoke")
-            .await
-            .unwrap()
-            .unwrap()
-            .login_stops["login"],
-        evidence
-    );
-}
-
-#[tokio::test]
 async fn login_stop_journal_refuses_changed_enrollment_before_recording() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::connect("sqlite::memory:", dir.path().join("artifacts"))

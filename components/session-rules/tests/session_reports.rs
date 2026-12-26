@@ -20,6 +20,7 @@ const DRAIN: Command = Command::Drain {
 
 fn open() -> Facts {
     Facts {
+        prompts_held: false,
         open: true,
         context: Context::Open,
         unread: false,
@@ -516,14 +517,17 @@ fn a_supervised_prompt_is_refused_unless_both_sessions_are_idle() {
     assert_eq!(decide(&waits, supervise(true)), Err(Refusal::NotIdle));
     for facts in [
         Facts {
+            prompts_held: false,
             open: false,
             ..open()
         },
         Facts {
+            prompts_held: false,
             unread: true,
             ..open()
         },
         Facts {
+            prompts_held: false,
             context: Context::Held { except: None },
             ..open()
         },
@@ -550,6 +554,7 @@ fn a_supervised_prompt_is_refused_unless_both_sessions_are_idle() {
                 .state,
             Command::NoTrace {
                 epoch: 1,
+                own: vec!["c-s".into()],
                 absent: vec!["c-s".into()],
             },
         ),

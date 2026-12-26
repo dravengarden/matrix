@@ -1,8 +1,7 @@
 use super::super::MAX_SAFE_TOKENS;
 
 /// Base for splitting non-negative `i64` token counters into two SQL `SUM`
-/// limbs (`2^30 = 1_073_741_824`) so neither SQLite's 64-bit signed `SUM` nor
-/// PostgreSQL's `BIGINT` cast can overflow even across millions of max-sized
+/// limbs (`2^30 = 1_073_741_824`) so SQLite can sum millions of max-sized
 /// (`2^53 - 1`) turns.
 const TOKEN_LIMB_BASE: u128 = 1_073_741_824;
 

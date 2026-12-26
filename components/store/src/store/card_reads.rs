@@ -254,9 +254,4 @@ mod tests {
     async fn sqlite_card_readers() {
         contract(None).await;
     }
-    #[tokio::test]
-    #[ignore = "requires the isolated PostgreSQL fixture"]
-    async fn postgres_card_readers() {
-        contract(Some(std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap())).await;
-    }
 }

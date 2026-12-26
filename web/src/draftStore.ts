@@ -10,7 +10,7 @@ import { deliveryDiagnostic, draftLocal } from "./deliveryUiTelemetry";
 //
 // PERSISTED to localStorage (not in-memory): a reload, a PWA relaunch, or the
 // auto-reload-on-deploy must NOT lose what you were typing. (The committed queue
-// + draft MESSAGES live server-side in postgres and sync across terminals; this
+// + draft MESSAGES live server-side in SQLite and sync across terminals; this
 // is the not-yet-sent working text, which is purely local, so localStorage is the
 // right home — survives reload, no server round-trip, no cross-device coupling.)
 // Mirror in a Map for synchronous reads; write through to localStorage.

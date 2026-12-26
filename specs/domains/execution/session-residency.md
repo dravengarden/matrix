@@ -115,5 +115,4 @@ rollback must retain queue/history and known/uncertain outcome guards.
 
 - Verified-by: `test:components/store/src/store/restore.rs::selective_restore_loads_only_live_and_explicitly_pinned_tails`
 - Verified-by: `test:src/core/session_residency.rs::cold_first_touch_matches_eager_and_shares_one_read`
-- Verified-by: `check:test-postgres`
 - Verified-by: `manual:tools/execution_session_conformance.py runtime_reboot and execution_boot_recovery; compare isolated 1000-session restore fixture, benchmark and qualification receipts for each changed phase.`

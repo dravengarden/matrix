@@ -132,7 +132,7 @@ impl Hub {
         views.entry(session_id.to_owned()).or_default();
     }
 
-    /// It was not registered after all.
+    /// It was not registered after all, or nobody can read its row.
     pub fn forget_birth(&self, session_id: &str) {
         let mut actors = self.inner.actor_sessions.lock();
         actors.views.remove(session_id);
