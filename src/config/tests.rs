@@ -68,9 +68,7 @@ fn every_typed_key_matches_a_declared_field_of_its_kind() {
     assert_key(&schema::PROJECTS_PICKER_HIDDEN);
     assert_key(&schema::DOC_TRANSLATION_MACHINE_ORDER);
     assert_key(&schema::CAPABILITIES_COMMANDS);
-    assert_key(&schema::CAPABILITIES_SUBAGENTS);
     assert_key(&schema::CAPABILITIES_SWARM);
-    assert_key(&schema::CAPABILITIES_WORKFLOWS);
     assert_key(&schema::CAPABILITIES_CODE_READS);
     assert_key(&schema::CAPABILITIES_CODE_EXTRAS);
     assert_key(&schema::CAPABILITIES_POST_EDIT_OBSERVE);
@@ -1115,4 +1113,16 @@ fn evals_service_settings_gate_modes_and_operator_writes() {
         );
         assert!(!report.is_valid(), "{setting}");
     }
+}
+
+#[test]
+fn retired_orchestration_config_is_ignored_with_a_warning() {
+    let report = check_text(
+        Scope::Service,
+        "schema = 1\n[capabilities]\nworkflows = ['*:*']\nsubagents = ['*:*']",
+        None,
+    );
+    assert!(report.is_valid());
+    assert_eq!(codes(&report), ["retired-capability"; 2]);
+    assert!(report.render_text().contains("ignored"));
 }

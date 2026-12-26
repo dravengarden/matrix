@@ -100,10 +100,6 @@ fn action_meta(name: &str) -> (&'static str, bool, bool, bool) {
         "calls.cancel" => ("calls", false, false, true),
         "commands.start" => ("commands", false, true, true),
         "commands.stop" | "commands.read" => ("commands", false, false, true),
-        "subagents.start" | "subagents.send" => ("subagents", false, true, true),
-        "subagents.define" | "subagents.read" | "subagents.stop" | "subagents.kill" => {
-            ("subagents", false, false, true)
-        }
         "automations.check" => ("automations", false, false, false),
         "automations.stage"
         | "automations.pause"
@@ -112,8 +108,6 @@ fn action_meta(name: &str) -> (&'static str, bool, bool, bool) {
         | "automations.report_outcome" => ("automations", false, false, true),
         "swarm.add" => ("swarm", false, true, true),
         op if op.starts_with("swarm.") => ("swarm", false, false, true),
-        "workflows.start" => ("workflows", false, true, true),
-        op if op.starts_with("workflows.") => ("workflows", false, false, true),
         "control.apply" => ("control", true, false, true),
         "documents.mutate" => ("documents", false, false, false),
         "docs.present" => ("docs", false, false, false),
@@ -273,17 +267,8 @@ pub(in crate::server) fn status(state: &Arc<AppState>, meta: &SessionMeta, grant
     if exposure.commands {
         value["commands"] = json!({"enabled": true});
     }
-    if exposure.subagents {
-        value["subagents"] = json!({
-            "enabled": true,
-            "worktrees": subagent_actions::subagents_worktrees(state, meta),
-        });
-    }
     if exposure.swarm {
         value["swarm"] = json!({"enabled": true});
-    }
-    if exposure.workflows {
-        value["workflows"] = json!({"enabled": true});
     }
     if crate::server::session_configuration::antigravity_orchestrator_accepted(state, meta) {
         value["orchestrator_accepted"] = json!(true);
@@ -337,9 +322,7 @@ pub(super) fn exposure(state: &Arc<AppState>, meta: &SessionMeta) -> HelpExposur
     HelpExposure {
         query: state.query_release() != cowboy::portolan::cards::Profile::OFF,
         commands: policy.commands && command_actions::commands_ready(state, meta),
-        subagents: policy.subagents,
         swarm: policy.swarm && swarm_actions::swarm_ready(state, meta),
-        workflows: policy.workflows && workflow_actions::workflows_ready(state, meta),
         code_reads: policy.code_reads,
         code_extras: policy.code_extras,
     }
@@ -358,9 +341,7 @@ pub(super) fn help(
         let capability = match capability {
             "query" => return Err("not_found".into()),
             "commands" => Capability::Commands,
-            "subagents" => Capability::Subagents,
             "swarm" => Capability::Swarm,
-            "workflows" => Capability::Workflows,
             "code_reads" => Capability::CodeReads,
             _ => Capability::CodeExtras,
         };

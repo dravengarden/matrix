@@ -20,7 +20,7 @@ use crate::{
             BackgroundCommandState as Ended, SettleBackgroundCommand,
         },
         completion_id_for_call,
-        fixtures::{managed_call, managed_call_in, session, workflow},
+        fixtures::{managed_call, managed_call_in, session},
         notices::ledger::NoticeTables,
     },
 };
@@ -94,8 +94,6 @@ async fn main_store(dir: &Path) -> Store {
         for n in 0..3 {
             command(&store, id, n).await;
         }
-        let run = workflow(&format!("{id}-w"), id, LONG_AGO);
-        store.admit_workflow(run).await.unwrap();
     }
     // The third command was heard of, and the turn that heard it runs.
     let heard = "UPDATE background_command_notices SET state='accepted',echo_seq=7,
@@ -135,14 +133,6 @@ async fn seen(store: &Store, session: &str) -> Vec<String> {
             notice.map(|notice| (notice.state, notice.reason)),
         ));
     }
-    let run = store
-        .get_workflow_by_id(&format!("{session}-w"))
-        .await
-        .unwrap();
-    all.push(format!(
-        "{:?}",
-        run.map(|run| (run.state, run.clear_generation, run.handoff_state))
-    ));
     all
 }
 
@@ -219,7 +209,6 @@ impl Moved {
             .read(|db| {
                 let sql = "SELECT (SELECT count(*) FROM core_calls_records WHERE call LIKE ?1)
                     + (SELECT count(*) FROM core_tasks_commands WHERE command LIKE ?1)
-                    + (SELECT count(*) FROM core_workflows_runs WHERE workflow LIKE ?1)
                     + (SELECT count(*) FROM core_notices_rows WHERE notice LIKE '%:'||?1)";
                 Ok(db.query_row(sql, [of], |row| row.get(0))?)
             })
@@ -341,7 +330,6 @@ async fn read_clear_and_purge_do_what_they_do_today() {
                 "UPDATE core_tasks_commands SET active=0, held=0 WHERE session='b'",
                 [],
             )?;
-            tx.execute("UPDATE core_workflows_runs SET held=0 WHERE parent='b'", [])?;
             Ok(())
         })
         .await

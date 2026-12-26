@@ -698,13 +698,6 @@ export function handle(msg: Outbound): void {
     case "session_task_output_available":
       announceTaskUpdate(msg);
       break;
-    case "workflow_updated":
-      dispatchWindowEvent("cowboy:workflow-updated", {
-        sessionId: msg.session_id,
-        workflowId: msg.workflow_id,
-        state: msg.state,
-      });
-      break;
     case "error": {
       rt.errorSeq += 1;
       // exactOptionalPropertyTypes: only include sessionId if non-undefined.
