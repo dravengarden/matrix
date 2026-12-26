@@ -2,8 +2,13 @@ use std::{os::unix::process::ExitStatusExt as _, path::PathBuf};
 
 use super::{Destination::*, *};
 use crate::{
-    actor_ledger::{HomeWriter, RecoveryEvidence, Startup},
-    store::{fixtures::session, preferences::faults::KILL_AT},
+    actor_ledger::{HomeWriter, RecoveryEvidence, Startup, WriteClass},
+    session_rows::SessionTables,
+    store::{
+        by_session::choice_tests::{Case, a_session_can_always_be_chosen},
+        fixtures::session,
+        preferences::faults::KILL_AT,
+    },
 };
 
 struct Host {
@@ -49,10 +54,12 @@ impl Host {
             format!(r#"{{"schema":1,"readerSchema":{OBSERVATIONS}}}"#),
         )
         .unwrap();
+        let ledger = Ledger::start(writer);
+        store.connect_by_session(&ledger, &home);
         Self {
             floor,
             store,
-            ledger: Ledger::start(writer),
+            ledger,
             db: Connection::open(file).unwrap(),
         }
     }
@@ -79,17 +86,17 @@ impl Host {
 
     async fn transfer(&self, to: Destination) {
         self.store
-            .transfer_observations(&self.ledger, &self.floor, "a", to, &[OBSERVATIONS])
+            .move_one_session::<Observations>("a", to == Home, &self.floor, &[OBSERVATIONS])
             .await
             .unwrap();
     }
 
     async fn read(&self) -> Result<Option<Rows>> {
-        self.store.observation_snapshot(&self.ledger, "a").await
+        self.store.observation_snapshot("a").await
     }
 
     async fn main(&self) -> Rows {
-        let mut db = sql::acquire(self.store.observation_pool().unwrap())
+        let mut db = sql::acquire(self.store.by_session::<Observations>().unwrap().1)
             .await
             .unwrap();
         Rows::main(&mut db, "a").await.unwrap()
@@ -103,7 +110,12 @@ impl Host {
                 "'a','new','k','o',1,1,'[]',0",
             ),
         ];
-        assert_eq!(fixtures.map(|(table, _)| table), TABLES);
+        assert!(
+            fixtures
+                .iter()
+                .map(|(t, _)| t)
+                .eq(Observations::MAIN.iter().map(|(t, _)| t))
+        );
         for (table, values) in fixtures {
             for change in [
                 format!("INSERT INTO {table} VALUES({values})"),
@@ -116,7 +128,9 @@ impl Host {
                 let result = tx.execute(&change, []);
                 if fenced {
                     assert!(
-                        result.is_err_and(|e| e.to_string().contains("observations have moved")),
+                        result.is_err_and(|e| e
+                            .to_string()
+                            .contains("observations of this session have moved")),
                         "{change}"
                     );
                 } else {
@@ -139,7 +153,7 @@ async fn observations_round_trip_and_fence_only_the_parent() {
     let host = Host::new(dir.path()).await;
     assert!(
         host.store
-            .move_observations(&host.ledger, &host.floor, "a", Home)
+            .move_observations(&host.floor, "a", Home)
             .await
             .is_err()
     );
@@ -158,6 +172,13 @@ async fn observations_round_trip_and_fence_only_the_parent() {
         .await
         .unwrap();
     let updated = host.read().await.unwrap().unwrap();
+    // Simulate the same trigger names with stale SQL from another release.
+    for (table, _) in Observations::MAIN {
+        for change in ["insert", "update", "delete"] {
+            let name = format!("{table}_observations_by_session_{change}");
+            host.db.execute_batch(&format!("DROP TRIGGER {name}; CREATE TRIGGER {name} BEFORE {change} ON {table} BEGIN SELECT 1; END")).unwrap();
+        }
+    }
     host.transfer(Main).await;
     host.fenced(false);
     assert_eq!(host.main().await, updated);
@@ -167,25 +188,32 @@ async fn observations_round_trip_and_fence_only_the_parent() {
 }
 
 #[tokio::test]
-async fn older_store_refused_even_after_return_of_empty_observations() {
+async fn older_store_refused_for_empty_observations_in_both_directions() {
     let dir = tempfile::tempdir().unwrap();
     let host = Host::new(dir.path()).await;
-    for table in TABLES {
+    for (table, _) in Observations::MAIN {
         host.db
             .execute(&format!("DELETE FROM {table} WHERE session_id='a'"), [])
             .unwrap();
     }
-    for n in 0..2 {
-        let file = dir.path().join(format!("old{n}.sqlite"));
+    for to in [Home, Main] {
+        let file = dir.path().join(if to == Home {
+            "before.sqlite"
+        } else {
+            "moved.sqlite"
+        });
         host.db
             .execute("VACUUM INTO ?", [file.to_str().unwrap()])
             .unwrap();
+        host.transfer(to).await;
         let old = open_store(&file).await;
-        host.transfer(Home).await;
-        assert_eq!(host.read().await.unwrap(), Some(Rows::default()));
-        assert!(old.observation_snapshot(&host.ledger, "a").await.is_err());
-        host.transfer(Main).await;
-        assert!(old.observation_snapshot(&host.ledger, "a").await.is_err());
+        let doubts = old
+            .recover_observations(&host.ledger, &dir.path().join("home"))
+            .await
+            .unwrap();
+        assert_eq!(doubts.len(), 1);
+        assert!(old.observation_snapshot("a").await.is_err());
+        assert_eq!(old.observation_snapshot("b").await.unwrap(), None);
     }
 }
 
@@ -207,22 +235,23 @@ async fn child() {
 #[tokio::test(flavor = "multi_thread")]
 async fn crash_at_each_observation_commit_boundary() {
     for back in [false, true] {
-        for point in [
-            "after fences",
-            "inside preparation",
-            "before the mark",
-            "inside main commit",
-            "after restoring rows",
-            "after the mark",
-            "before the ledger commit",
-            "between ledger rows and mark",
-            "after the ledger commit",
-            "after releasing the fence",
-            "after clearing preparation",
-        ] {
-            if !back && point == "after restoring rows" {
-                continue;
-            }
+        let points: &[&str] = if back {
+            &[
+                "before the main commit",
+                "after the mark",
+                "after the ledger commit",
+                "before the ledger forgets",
+            ]
+        } else {
+            &[
+                "after the move is prepared",
+                "after the mark",
+                "before the ledger commit",
+                "after the ledger commit",
+                "after the end is noted",
+            ]
+        };
+        for &point in points {
             let dir = tempfile::tempdir().unwrap();
             let host = Host::new(dir.path()).await;
             let original = host.main().await;
@@ -238,34 +267,25 @@ async fn crash_at_each_observation_commit_boundary() {
                     .unwrap();
                 std::fs::write(dir.path().join("back"), "").unwrap();
             }
-            if back && point == "after fences" {
-                // A return must install its own guards even on an older Store.
-                for name in trigger_names() {
-                    host.db
-                        .execute(&format!("DROP TRIGGER {name}"), [])
-                        .unwrap();
+            if back && point == "after the mark" {
+                for (table, _) in Observations::MAIN {
+                    for change in ["insert", "update", "delete"] {
+                        host.db
+                            .execute(
+                                &format!("DROP TRIGGER {table}_observations_by_session_{change}"),
+                                [],
+                            )
+                            .unwrap();
+                    }
                 }
             }
             let rows = host.read().await.unwrap().unwrap_or(original);
             drop(host);
             kill_child(dir.path(), point);
             let host = Host::open(dir.path()).await;
-            if point == "after fences" {
-                for name in trigger_names() {
-                    let exists: bool = host.db.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name=?)",
-                        [&name], |r| r.get(0),
-                    ).unwrap();
-                    assert!(exists, "missing {name} before the mark");
-                }
-                assert_eq!(host.store.mark(&key("a")).await.unwrap().is_some(), back);
-            }
             if matches!(
                 point,
-                "after the mark"
-                    | "before the ledger commit"
-                    | "between ledger rows and mark"
-                    | "after the ledger commit"
+                "after the mark" | "before the ledger commit" | "after the ledger commit"
             ) {
                 host.fenced(true);
                 assert!(
@@ -273,22 +293,18 @@ async fn crash_at_each_observation_commit_boundary() {
                         .execute("DELETE FROM sessions WHERE id='a'", [])
                         .is_err()
                 );
-                let other = tempfile::tempdir().unwrap();
-                let foreign = Host::open(other.path()).await;
-                assert!(
-                    host.store
-                        .observation_snapshot(&foreign.ledger, "a")
-                        .await
-                        .is_err()
-                );
             }
             let committed = matches!(
                 point,
-                "after the ledger commit"
-                    | "after releasing the fence"
-                    | "after clearing preparation"
+                "after the ledger commit" | "after the end is noted" | "before the ledger forgets"
             );
             let home = committed != back;
+            let doubts = host
+                .store
+                .recover_observations(&host.ledger, &dir.path().join("home"))
+                .await
+                .unwrap();
+            assert!(doubts.is_empty(), "{point}: {doubts:?}");
             let snapshot = host.read().await.unwrap();
             assert_eq!(snapshot.as_ref(), home.then_some(&rows), "{point}");
             host.fenced(home);
@@ -309,62 +325,55 @@ async fn crash_at_each_observation_commit_boundary() {
                     Rows::default()
                 );
             }
-            assert!(witness(&host.ledger, "a").await.unwrap().pending.is_none());
         }
     }
 }
 
 #[tokio::test]
-async fn purge_needs_a_receipt_and_retries_after_either_commit() {
-    use crate::store::preferences::faults::failing_at;
-    for point in ["after observation purge", "after purge mark removal"] {
-        let dir = tempfile::tempdir().unwrap();
-        let host = Host::new(dir.path()).await;
-        host.transfer(Home).await;
-        let purge = || host.store.forget_purged_observations(&host.ledger, "a");
-        assert!(purge().await.is_err());
-        host.db
-            .execute_batch("PRAGMA foreign_keys=ON; DELETE FROM sessions WHERE id='a'")
-            .unwrap();
-        assert_eq!(host.main().await, Rows::default());
-        let at: i64 = host
-            .db
-            .query_row(
-                "DELETE FROM session_purges WHERE session_id='a' RETURNING purged_at_ms",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert!(purge().await.is_err());
-        assert_ne!(
-            host.ledger.read(|db| Rows::home(db, "a")).unwrap(),
-            Rows::default()
-        );
-        host.db
-            .execute("INSERT INTO session_purges VALUES('a',?)", [at])
-            .unwrap();
-        assert!(failing_at(point, purge()).await.is_err());
-        purge().await.unwrap();
-        purge().await.unwrap();
-        assert_eq!(host.store.mark(&key("a")).await.unwrap(), None);
-        assert_eq!(
-            witness(&host.ledger, "a").await.unwrap(),
-            Witness {
-                owner: None,
-                pending: None
-            }
-        );
-        assert_eq!(
-            host.ledger.read(|db| Rows::home(db, "a")).unwrap(),
-            Rows::default()
-        );
-    }
-}
-
-fn trigger_names() -> impl Iterator<Item = String> {
-    TABLES.into_iter().flat_map(|table| {
-        ["insert", "update", "delete"].map(move |change| format!("{table}_observations_{change}"))
-    })
+async fn purge_requires_a_receipt_and_clears_rows_and_marks() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::new(dir.path()).await;
+    host.transfer(Home).await;
+    host.ledger.install_core::<SessionTables>().unwrap();
+    host.db
+        .execute_batch("PRAGMA foreign_keys=ON; DELETE FROM sessions WHERE id='a'")
+        .unwrap();
+    assert_eq!(host.main().await, Rows::default());
+    let at: i64 = host
+        .db
+        .query_row(
+            "DELETE FROM session_purges WHERE session_id='a' RETURNING purged_at_ms",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(host.store.forget_purged_session_rows().await.unwrap(), 0);
+    assert_ne!(
+        host.ledger.read(|db| Rows::home(db, "a")).unwrap(),
+        Rows::default()
+    );
+    host.db
+        .execute("INSERT INTO session_purges VALUES('a',?)", [at])
+        .unwrap();
+    assert_eq!(host.store.forget_purged_session_rows().await.unwrap(), 1);
+    assert_eq!(host.store.forget_purged_session_rows().await.unwrap(), 0);
+    assert_eq!(
+        host.ledger.read(|db| Rows::home(db, "a")).unwrap(),
+        Rows::default()
+    );
+    assert!(
+        host.store
+            .marked_sessions(Observations::NAME)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        host.ledger
+            .read(|db| by_session::sessions(db, Observations::NAME))
+            .unwrap()
+            .is_empty()
+    );
 }
 
 fn kill_child(dir: &Path, point: &str) {
@@ -380,14 +389,11 @@ fn kill_child(dir: &Path, point: &str) {
 }
 
 impl Host {
-    async fn restored_ledger(dir: &Path, moved: bool) -> (Self, Option<String>) {
+    async fn restored_ledger(dir: &Path, moved: bool) -> Self {
         let host = Self::new(dir).await;
-        let prior = if moved {
+        if moved {
             host.transfer(Home).await;
-            host.store.mark(&key("a")).await.unwrap()
-        } else {
-            None
-        };
+        }
         let backup = dir.join("backup");
         std::fs::create_dir(&backup).unwrap();
         host.ledger
@@ -408,39 +414,120 @@ impl Host {
         drop(host);
         std::fs::rename(dir.join("home"), dir.join("current")).unwrap();
         std::fs::rename(backup, dir.join("home")).unwrap();
-        (
-            Self::start(dir, Startup::Restore { epoch_floor: 10 }).await,
-            prior,
-        )
+        Self::start(dir, Startup::Restore { epoch_floor: 10 }).await
     }
 }
 
 #[tokio::test]
-async fn restored_ledger_mismatch_waits_for_shared_settlement() {
+async fn restored_ledger_uses_shared_choice_or_confirmed_purge() {
     for moved in [false, true] {
-        let dir = tempfile::tempdir().unwrap();
-        let (host, prior) = Host::restored_ledger(dir.path(), moved).await;
-        let main = host.store.mark(&key("a")).await.unwrap();
-        assert!(host.read().await.is_err());
-        for to in [Main, Home] {
-            assert!(
-                host.store
-                    .transfer_observations(&host.ledger, &host.floor, "a", to, &[OBSERVATIONS],)
-                    .await
-                    .is_err()
-            );
-        }
-        host.fenced(true);
-        host.db
-            .execute_batch("PRAGMA foreign_keys=ON; DELETE FROM sessions WHERE id='a'")
-            .unwrap();
-        assert!(
-            host.store
-                .forget_purged_observations(&host.ledger, "a")
+        for purge in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let host = Host::restored_ledger(dir.path(), moved).await;
+            let rows = host.main().await;
+            let doubts = host
+                .store
+                .recover_observations(&host.ledger, &dir.path().join("home"))
                 .await
-                .is_err()
-        );
-        assert_eq!(host.store.mark(&key("a")).await.unwrap(), main);
-        assert_eq!(witness(&host.ledger, "a").await.unwrap().owner, prior);
+                .unwrap();
+            assert_eq!(doubts.len(), 1);
+            assert!(host.read().await.is_err());
+            host.fenced(true);
+            let shown = host
+                .store
+                .observation_difference("a")
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(shown["home"].is_object(), moved);
+            if purge {
+                host.ledger.install_core::<SessionTables>().unwrap();
+                host.db
+                    .execute_batch("PRAGMA foreign_keys=ON; DELETE FROM sessions WHERE id='a'")
+                    .unwrap();
+                host.store.forget_purged_session_rows().await.unwrap();
+                assert!(
+                    host.store
+                        .marked_sessions(Observations::NAME)
+                        .await
+                        .unwrap()
+                        .is_empty()
+                );
+                assert!(
+                    host.ledger
+                        .read(|db| by_session::sessions(db, Observations::NAME))
+                        .unwrap()
+                        .is_empty()
+                );
+                if moved {
+                    assert_eq!(
+                        host.ledger.read(|db| Rows::home(db, "a")).unwrap(),
+                        Rows::default()
+                    );
+                }
+            } else {
+                host.store
+                    .settle_observations("a", Keep::Main, shown["accept"].as_str().unwrap())
+                    .await
+                    .unwrap();
+                assert_eq!(host.read().await.unwrap(), None);
+                assert_eq!(host.main().await, rows);
+                host.transfer(Home).await;
+                assert_eq!(host.read().await.unwrap(), Some(rows));
+            }
+        }
     }
+}
+
+#[tokio::test]
+async fn observation_tables_and_choices_follow_the_shared_contract() {
+    let case = Case::<Observations> {
+        main: |store, id| {
+            Box::pin(async move {
+                let (_, pool) = store.by_session::<Observations>()?;
+                sql::query("INSERT INTO subagent_events VALUES($1,'child',1,20,'epoch',42,'{}',1)")
+                    .bind(id)
+                    .execute(pool)
+                    .await?;
+                sql::query("INSERT INTO session_worker_task_observations VALUES($1,'worker','kind','owner',11,4,'[]',0)")
+                .bind(id).execute(pool).await?;
+                Ok(())
+            })
+        },
+        ends: |_, _| Box::pin(async { Ok(()) }),
+        later: |tx, id| {
+            tx.execute(
+                "UPDATE core_observations_tasks SET worker_exited=1 WHERE session_id=?",
+                [id],
+            )?;
+            tx.execute(
+                "UPDATE core_observations_events SET ts_ms=99 WHERE session_id=?",
+                [id],
+            )?;
+            Ok(())
+        },
+        also_reads: &[],
+        with: || (),
+    };
+    a_session_can_always_be_chosen(&case).await;
+}
+
+#[test]
+fn a_choice_never_reopens_a_retired_report() {
+    let mut current = Rows::default();
+    current.tasks.push((
+        "worker".into(),
+        "kind".into(),
+        "owner".into(),
+        11,
+        4,
+        "[]".into(),
+        0,
+    ));
+    let mut exited = current.clone();
+    exited.tasks[0].6 = 1;
+    assert_eq!(
+        Observations::join(current, Some(&exited), &()).unwrap(),
+        exited
+    );
 }

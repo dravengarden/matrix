@@ -1,35 +1,27 @@
-//! Offline transfer with a single parent. No provider, Hub or live startup calls
-//! this module. The caller must stop the parent's writers for the whole move.
-//! The ledger owner changes with the rows. A pending target pairs a transient
-//! main mark with exactly one transfer, even when both sets of rows are empty.
-//! After a restart the reader releases the fence to the committed owner.
-use std::path::Path;
-
-use anyhow::{Result, bail, ensure};
-use rusqlite::{OptionalExtension as _, params};
-
+//! Offline observations of one parent. The shared session move owns the marks,
+//! fences, recovery and settlement. The caller stops the parent's writers first.
 use crate::{
-    actor_ledger::{Connection, CoreTables, Ledger, WriteClass},
+    actor_ledger::{Connection, CoreTables, CoreTx, Ledger},
     ledger_format::{self, OBSERVATIONS},
     store::{
-        StorageBackend, Store,
-        ledger_place::{MARKS, PUT_MARK},
+        Keep, Store,
+        by_session::{self, SessionDomain},
         observed_sql as sql,
     },
 };
+use anyhow::{Result, ensure};
+use rusqlite::params;
+use serde_json::{Value, json};
+use std::path::Path;
 
 #[cfg(test)]
 mod tests;
 
-struct Observations;
+pub(in crate::store) struct Observations;
 
 impl CoreTables for Observations {
     const NAME: &'static str = "observations";
-    const STEPS: &'static [&'static str] = &[
-        "
-        CREATE TABLE core_observations_moved(
-            session_id TEXT PRIMARY KEY, mark TEXT NOT NULL
-        ) STRICT;
+    const STEPS: &'static [&'static str] = &["
         CREATE TABLE core_observations_events(
             session_id TEXT NOT NULL, child_id TEXT NOT NULL, seq INTEGER NOT NULL,
             ts_ms INTEGER NOT NULL, worker_epoch TEXT NOT NULL, runtime_seq INTEGER NOT NULL,
@@ -49,13 +41,7 @@ impl CoreTables for Observations {
             observations_json TEXT NOT NULL, worker_exited INTEGER NOT NULL,
             PRIMARY KEY(session_id,worker_incarnation,source_kind,owner_acp_session_id)
         ) STRICT, WITHOUT ROWID;
-    ",
-        "
-        CREATE TABLE core_observations_pending(
-            session_id TEXT PRIMARY KEY, target TEXT NOT NULL
-        ) STRICT;
-    ",
-    ];
+    "];
 }
 
 // Keep the original JSON text, including fields this release does not know.
@@ -63,7 +49,7 @@ impl CoreTables for Observations {
 type Event = (String, i64, i64, String, i64, String, i64);
 type Task = (String, String, String, i64, i64, String, i64);
 
-#[derive(Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
 pub struct Rows {
     pub events: Vec<Event>,
     pub tasks: Vec<Task>,
@@ -111,12 +97,12 @@ impl Rows {
         for (worker, kind, owner, rev, clear, json, exited) in &self.tasks {
             tasks.execute(params![id, worker, kind, owner, rev, clear, json, exited])?;
         }
-        ensure!(Self::home(db, id)? == *self, "observation import differs");
+
         Ok(())
     }
 
     async fn restore(&self, db: &mut sqlx::SqliteConnection, id: &str) -> Result<()> {
-        for table in TABLES {
+        for (table, _) in Observations::MAIN {
             sql::query(&format!("DELETE FROM {table} WHERE session_id=$1"))
                 .bind(id)
                 .execute(&mut *db)
@@ -157,217 +143,89 @@ impl Rows {
             .execute(&mut *db)
             .await?;
         }
-        ensure!(
-            Self::main(db, id).await? == *self,
-            "observation return differs"
-        );
+
         Ok(())
     }
 }
 
-const TABLES: [&str; 2] = ["subagent_events", "session_worker_task_observations"];
+impl SessionDomain for Observations {
+    const FORMAT: u32 = OBSERVATIONS;
+    const COMMAND: &'static str = "matrix operator home-domains";
+    const AFTER: &'static str = "The selected timelines and task reports remain. A worker already retired on either side stays retired. No worker starts or receives a request.";
+    const MAIN: &'static [(&'static str, &'static str)] = &[
+        ("subagent_events", "{}.session_id"),
+        ("session_worker_task_observations", "{}.session_id"),
+    ];
+    const CASCADE_ONLY: bool = true;
+    type Rows = Rows;
+    type With = ();
 
-fn key(id: &str) -> String {
-    format!("{}:{id}", Observations::NAME)
-}
-
-fn home_mark(db: &Connection, id: &str) -> Result<Option<String>> {
-    if !ledger_format::has_table(db, "core_observations_moved")? {
-        return Ok(None);
-    }
-    Ok(db
-        .query_row(
-            "SELECT mark FROM core_observations_moved WHERE session_id=?",
-            [id],
-            |row| row.get(0),
-        )
-        .optional()?)
-}
-
-// Offline moves and recovery of the same two databases must not interleave.
-// Cross-process exclusion is provided by the exclusive Home startup.
-static OFFLINE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-fn generation(mark: &str) -> Result<&str> {
-    let Some((place, generation)) = mark.split_once(':') else {
-        bail!("missing observation generation")
-    };
-    ensure!(
-        matches!(place, "home" | "main") && uuid::Uuid::parse_str(generation).is_ok(),
-        "invalid observation generation"
-    );
-    Ok(generation)
-}
-
-fn in_home(mark: Option<&str>) -> bool {
-    mark.is_some_and(|m| m.starts_with("home:"))
-}
-
-fn transient(target: &str) -> Result<String> {
-    let phase = if in_home(Some(target)) {
-        "moving"
-    } else {
-        "returning"
-    };
-    Ok(format!("{phase}:{}", generation(target)?))
-}
-
-#[derive(Debug, PartialEq)]
-struct Witness {
-    owner: Option<String>,
-    pending: Option<String>,
-}
-
-impl Witness {
-    fn read(db: &Connection, id: &str) -> Result<Self> {
-        let owner = home_mark(db, id)?;
-        if let Some(mark) = &owner {
-            generation(mark)?;
-        }
-        let pending = if ledger_format::has_table(db, "core_observations_pending")? {
-            db.query_row(
-                "SELECT target FROM core_observations_pending WHERE session_id=?",
-                [id],
-                |r| r.get(0),
-            )
-            .optional()?
-        } else {
-            None
-        };
-        Ok(Self { owner, pending })
+    async fn read_main(db: &mut sqlx::SqliteConnection, session: &str) -> Result<Rows> {
+        Rows::main(db, session).await
     }
 
-    // Shared settlement belongs at this boundary. The caller holds OFFLINE
-    // and has both this parent's Store mark and its ledger witness. Only a
-    // matching transfer may resume here; a restored mismatch stays refused.
-    fn check(&self, main: Option<&str>) -> Result<()> {
-        let stable = main == self.owner.as_deref();
-        if let Some(target) = &self.pending {
-            let changing = transient(target)?;
-            // Prior to the commit the other side still owns the rows. A
-            // completed transfer has the target mark, down to its generation.
-            ensure!(
-                self.owner.as_deref() == Some(target)
-                    || (in_home(self.owner.as_deref()) != in_home(Some(target))),
-                "unexpected observation owner"
-            );
-            ensure!(
-                stable || main == Some(&changing),
-                "observation generations disagree"
-            );
-        } else {
-            ensure!(stable, "observation generations disagree");
-        }
+    async fn write_main(db: &mut sqlx::SqliteConnection, session: &str, rows: &Rows) -> Result<()> {
+        rows.restore(db, session).await
+    }
+
+    fn read(db: &Connection, session: &str) -> Result<Rows> {
+        Rows::home(db, session)
+    }
+
+    fn write(tx: &CoreTx<'_, Self>, session: &str, rows: &Rows) -> Result<()> {
+        rows.import(tx, session)
+    }
+
+    fn clear(tx: &CoreTx<'_, Self>, session: &str) -> Result<()> {
+        tx.execute(
+            "DELETE FROM core_observations_events WHERE session_id=?",
+            [session],
+        )?;
+        tx.execute(
+            "DELETE FROM core_observations_tasks WHERE session_id=?",
+            [session],
+        )?;
         Ok(())
     }
-}
 
-async fn witness(ledger: &Ledger, id: &str) -> Result<Witness> {
-    let (ledger, id) = (ledger.clone(), id.to_owned());
-    tokio::task::spawn_blocking(move || {
-        ledger.read(|db| {
-            let tx = db.unchecked_transaction()?;
-            Witness::read(&tx, &id)
-        })
-    })
-    .await?
-}
-
-fn clear_rows(db: &Connection, id: &str) -> Result<()> {
-    db.execute(
-        "DELETE FROM core_observations_events WHERE session_id=?",
-        [id],
-    )?;
-    db.execute(
-        "DELETE FROM core_observations_tasks WHERE session_id=?",
-        [id],
-    )?;
-    Ok(())
-}
-
-async fn finish(ledger: &Ledger, id: &str, expected: Witness) -> Result<()> {
-    let session = id.to_owned();
-    ledger
-        .core::<Observations, _>(WriteClass::Control, move |tx| {
-            ensure!(
-                Witness::read(tx, &session)? == expected,
-                "observation witness changed"
-            );
-            tx.execute(
-                "DELETE FROM core_observations_pending WHERE session_id=?",
-                [&session],
-            )?;
-            Ok(())
-        })
-        .await
-}
-
-fn step(_point: &str) -> Result<()> {
-    #[cfg(any(test, feature = "test-support"))]
-    crate::store::preferences::faults::hit(_point)?;
-    Ok(())
-}
-
-impl Store {
-    fn observation_pool(&self) -> Result<&sqlx::SqlitePool> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            bail!("observations require SQLite")
-        };
-        Ok(&db.pool)
+    fn is_over(_: &Rows) -> Result<()> {
+        // These are reports, never instructions to run or resume work.
+        Ok(())
     }
 
-    /// Recover at an exclusive start and read the authoritative offline snapshot.
-    /// None means the main Store owns it.
-    ///
-    /// # Errors
-    /// Refuses an unpaired generation or a restored older Store.
-    pub async fn observation_snapshot(&self, ledger: &Ledger, id: &str) -> Result<Option<Rows>> {
-        let _guard = OFFLINE.lock().await;
-        self.observation_source(ledger, id)
-            .await
-            .map(|(_, rows)| rows)
-    }
-
-    async fn observation_source(
-        &self,
-        ledger: &Ledger,
-        id: &str,
-    ) -> Result<(Option<String>, Option<Rows>)> {
-        let exists: bool = sql::query_scalar("SELECT EXISTS(SELECT 1 FROM sessions WHERE id=$1)")
-            .bind(id)
-            .fetch_one(self.observation_pool()?)
-            .await?;
-        ensure!(exists, "missing observation parent");
-        let main = self.mark(&key(id)).await?;
-        let mut seen = witness(ledger, id).await?;
-        if seen.pending.is_some() {
-            // Serialize with any commit submitted by a cancelled caller.
-            let session = id.to_owned();
-            seen = ledger
-                .core::<Observations, _>(WriteClass::Control, move |tx| Witness::read(tx, &session))
-                .await?;
-        }
-        seen.check(main.as_deref())?;
-        let owner = seen.owner.clone();
-        if seen.pending.is_some() {
-            if main != owner {
-                self.mark_observations(id, main.as_deref(), owner.as_deref(), None)
-                    .await?;
+    fn join(mut kept: Rows, other: Option<&Rows>, (): &()) -> Result<Rows> {
+        if let Some(other) = other {
+            for (worker, kind, owner, _, _, _, exited) in &mut kept.tasks {
+                let key = (&*worker, &*kind, &*owner);
+                if let Ok(i) = other
+                    .tasks
+                    .binary_search_by(|t| (&t.0, &t.1, &t.2).cmp(&key))
+                    && other.tasks[i].6 != 0
+                {
+                    *exited = 1;
+                }
             }
-            finish(ledger, id, seen).await?;
         }
-        if !in_home(owner.as_deref()) {
-            return Ok((owner, None));
-        }
-        let (ledger, id) = (ledger.clone(), id.to_owned());
-        tokio::task::spawn_blocking(move || {
-            ledger.read(|db| {
-                let tx = db.unchecked_transaction()?;
-                ensure!(home_mark(&tx, &id)? == owner, "observation owner changed");
-                Ok((owner, Some(Rows::home(&tx, &id)?)))
-            })
-        })
-        .await?
+        Ok(kept)
+    }
+
+    fn facts(rows: &Rows) -> Value {
+        json!({"events":rows.events.len(),"task_reports":rows.tasks.len()})
+    }
+
+    fn loses(joined: &Rows, sides: &[&Rows]) -> Value {
+        // Both tables are ordered by their primary key, the leading tuple fields.
+        let events = sides
+            .iter()
+            .flat_map(|r| &r.events)
+            .filter(|e| joined.events.binary_search(e).is_err())
+            .count();
+        let tasks = sides
+            .iter()
+            .flat_map(|r| &r.tasks)
+            .filter(|t| joined.tasks.binary_search(t).is_err())
+            .count();
+        json!({"events":events,"task_reports":tasks})
     }
 }
 
@@ -379,252 +237,73 @@ pub enum Destination {
 }
 
 impl Store {
-    /// Transfer one stopped parent's observations with its transcript.
+    /// Attach the offline Home and return the sessions that need a decision.
     ///
     /// # Errors
-    /// Refuses until a writer release and its rollback floor permit this format.
-    /// Recovery accepts only a transfer witnessed by this ledger.
-    pub async fn move_observations(
+    /// When the SQLite Store or ledger cannot be read.
+    pub async fn recover_observations(
         &self,
         ledger: &Ledger,
-        floor: &Path,
-        id: &str,
-        to: Destination,
-    ) -> Result<()> {
-        self.transfer_observations(ledger, floor, id, to, ledger_format::WRITES)
+        home: &Path,
+    ) -> Result<Vec<(String, String)>> {
+        self.connect_by_session(ledger, home);
+        self.recover_sessions::<Observations>().await
+    }
+
+    /// Read the authoritative snapshot after recovery. None means Main owns it.
+    ///
+    /// # Errors
+    /// Refuses a missing parent or an unpaired generation.
+    pub async fn observation_snapshot(&self, id: &str) -> Result<Option<Rows>> {
+        let (ledger, pool) = self.by_session::<Observations>()?;
+        let stay = self.sessions_stay().await;
+        let parent: (bool, bool) = sql::query_as(crate::store::session_presence::LOOK)
+            .bind(id)
+            .fetch_one(pool)
+            .await?;
+        ensure!(parent == (true, false), "missing observation parent");
+        let Some(generation) = stay.side_of::<Observations>(id).await? else {
+            return Ok(None);
+        };
+        let (ledger, id) = (ledger.clone(), id.to_owned());
+        tokio::task::spawn_blocking(move || {
+            ledger.read(|db| {
+                let tx = db.unchecked_transaction()?;
+                by_session::check::<Observations>(&tx, &id, &generation)?;
+                Ok(Some(Rows::home(&tx, &id)?))
+            })
+        })
+        .await?
+    }
+
+    /// Transfer the observations of one stopped parent.
+    ///
+    /// # Errors
+    /// Refuses until both the release and rollback floor allow this format.
+    pub async fn move_observations(&self, floor: &Path, id: &str, to: Destination) -> Result<()> {
+        self.move_one_session::<Observations>(
+            id,
+            to == Destination::Home,
+            floor,
+            ledger_format::WRITES,
+        )
+        .await
+    }
+
+    /// Show losses and the token for this session's shared restore decision.
+    ///
+    /// # Errors
+    /// When either file cannot be read.
+    pub async fn observation_difference(&self, id: &str) -> Result<Option<Value>> {
+        self.session_doubt::<Observations>(id, &()).await
+    }
+
+    /// Apply the shared restore decision for one parent.
+    ///
+    /// # Errors
+    /// Refuses a stale token or a side that is unavailable.
+    pub async fn settle_observations(&self, id: &str, keep: Keep, accept: &str) -> Result<()> {
+        self.choose_session::<Observations>(id, keep, accept, &())
             .await
     }
-
-    async fn transfer_observations(
-        &self,
-        ledger: &Ledger,
-        floor: &Path,
-        id: &str,
-        to: Destination,
-        writes: &'static [u32],
-    ) -> Result<()> {
-        ensure!(
-            writes.contains(&OBSERVATIONS) && ledger_format::reader_floor(floor) >= OBSERVATIONS,
-            "rollback_release_unverified"
-        );
-        let pool = self.observation_pool()?;
-        let _guard = OFFLINE.lock().await;
-        let (previous, snapshot) = self.observation_source(ledger, id).await?;
-        let forward = to == Destination::Home;
-        if snapshot.is_some() == forward {
-            return Ok(());
-        }
-        let install = ledger.clone();
-        tokio::task::spawn_blocking(move || install.install_core::<Observations>()).await??;
-        self.fence_session_rows::<Observations>(&TABLES).await?;
-        step("after fences")?;
-        let place = if forward { "home" } else { "main" };
-        let target = format!("{place}:{}", uuid::Uuid::new_v4().simple());
-        let mark = transient(&target)?;
-        let (session, path) = (id.to_owned(), floor.to_owned());
-        let prepare = Witness {
-            owner: previous.clone(),
-            pending: None,
-        };
-        let next = target.clone();
-        ledger
-            .core::<Observations, _>(WriteClass::Control, move |tx| {
-                ensure!(
-                    Witness::read(tx, &session)? == prepare,
-                    "observation generation changed"
-                );
-                ledger_format::mark_as(tx, &path, OBSERVATIONS, writes)?;
-                tx.execute(
-                    "INSERT INTO core_observations_pending VALUES(?,?)",
-                    params![session, next],
-                )?;
-                step("inside preparation")
-            })
-            .await?;
-        step("before the mark")?;
-        self.mark_observations(id, previous.as_deref(), Some(&mark), snapshot.as_ref())
-            .await?;
-        step("after the mark")?;
-        let rows = match snapshot {
-            None => Rows::main(&mut *sql::acquire(pool).await?, id).await?,
-            Some(rows) => rows,
-        };
-        step("before the ledger commit")?;
-        let (session, floor) = (id.to_owned(), floor.to_owned());
-        let expected = Witness {
-            owner: previous,
-            pending: Some(target.clone()),
-        };
-        let committed = target.clone();
-        ledger
-            .core::<Observations, _>(WriteClass::Control, move |tx| {
-                ensure!(
-                    Witness::read(tx, &session)? == expected,
-                    "observation generation changed"
-                );
-                ledger_format::mark_as(tx, &floor, OBSERVATIONS, writes)?;
-                if forward {
-                    rows.import(tx, &session)?;
-                } else {
-                    ensure!(
-                        Rows::home(tx, &session)? == rows,
-                        "observations changed during return"
-                    );
-                    clear_rows(tx, &session)?;
-                }
-                step("between ledger rows and mark")?;
-                tx.execute(
-                    "INSERT INTO core_observations_moved VALUES(?,?)
-                ON CONFLICT(session_id) DO UPDATE SET mark=excluded.mark",
-                    params![session, committed],
-                )?;
-                Ok(())
-            })
-            .await?;
-        step("after the ledger commit")?;
-        self.mark_observations(id, Some(&mark), Some(&target), None)
-            .await?;
-        step("after releasing the fence")?;
-        finish(
-            ledger,
-            id,
-            Witness {
-                owner: Some(target.clone()),
-                pending: Some(target),
-            },
-        )
-        .await?;
-        step("after clearing preparation")
-    }
-
-    async fn mark_observations(
-        &self,
-        id: &str,
-        expected: Option<&str>,
-        mark: Option<&str>,
-        restore: Option<&Rows>,
-    ) -> Result<()> {
-        let mut tx = sql::immediate(self.observation_pool()?, "observations::mark").await?;
-        let name = key(id);
-        let old = read_mark(&mut tx, &name).await?;
-        ensure!(old.as_deref() == expected, "observation mark changed");
-        let exists: bool = sql::query_scalar("SELECT EXISTS(SELECT 1 FROM sessions WHERE id=$1)")
-            .bind(id)
-            .fetch_one(&mut *tx)
-            .await?;
-        ensure!(exists, "missing observation parent");
-        if restore.is_some() || mark.is_none() {
-            // Only this transaction sees the fence open.
-            sql::query(
-                "DELETE FROM agent_api_operations
-                WHERE owner_user_id=$1 AND parent_session_id='' AND operation_id=$2",
-            )
-            .bind(MARKS)
-            .bind(&name)
-            .execute(&mut *tx)
-            .await?;
-        }
-        if let Some(rows) = restore {
-            rows.restore(&mut tx, id).await?;
-            step("after restoring rows")?;
-        }
-        if let Some(mark) = mark {
-            sql::query(PUT_MARK)
-                .bind(MARKS)
-                .bind(name)
-                .bind(mark)
-                .execute(&mut *tx)
-                .await?;
-        }
-        step("inside main commit")?;
-        sql::commit(tx).await?;
-        Ok(())
-    }
-}
-
-impl Store {
-    /// Forget one parent's observations after the main purge commits, before
-    /// retiring its transcript notes. Repeat on restart until both stores agree.
-    ///
-    /// # Errors
-    /// Absence without the durable session purge receipt never permits deletion.
-    pub async fn forget_purged_observations(&self, ledger: &Ledger, id: &str) -> Result<()> {
-        let _guard = OFFLINE.lock().await;
-        let mut tx = sql::immediate(self.observation_pool()?, "observations::purge").await?;
-        let presence: (bool, bool) = sql::query_as(crate::store::session_presence::LOOK)
-            .bind(id)
-            .fetch_one(&mut *tx)
-            .await?;
-        ensure!(
-            presence == (false, true),
-            "no confirmed observation parent purge"
-        );
-        let name = key(id);
-        let main = read_mark(&mut tx, &name).await?;
-        let seen = witness(ledger, id).await?;
-        if main.is_none() && seen.owner.is_none() && seen.pending.is_none() {
-            return Ok(());
-        }
-        let pending = if let Some(prior) = seen
-            .pending
-            .as_deref()
-            .and_then(|s| s.strip_prefix("purged:"))
-        {
-            ensure!(
-                seen.owner.is_none() && main.as_deref().is_none_or(|m| m == prior),
-                "observation purge generations disagree"
-            );
-            seen
-        } else {
-            seen.check(main.as_deref())?;
-            ensure!(main == seen.owner, "observation transfer still in progress");
-            let session = id.to_owned();
-            let receipt = format!("purged:{}", main.as_deref().unwrap_or(""));
-            ledger
-                .core::<Observations, _>(WriteClass::Control, move |db| {
-                    ensure!(
-                        Witness::read(db, &session)? == seen,
-                        "observation witness changed"
-                    );
-                    clear_rows(db, &session)?;
-                    db.execute(
-                        "DELETE FROM core_observations_moved WHERE session_id=?",
-                        [&session],
-                    )?;
-                    // Until main drops its mark, a different empty ledger is not proof.
-                    db.execute(
-                        "INSERT OR REPLACE INTO core_observations_pending VALUES(?,?)",
-                        params![session, receipt],
-                    )?;
-                    Ok(Witness {
-                        owner: None,
-                        pending: Some(receipt),
-                    })
-                })
-                .await?
-        };
-        step("after observation purge")?;
-        sql::query(
-            "DELETE FROM agent_api_operations
-            WHERE owner_user_id=$1 AND parent_session_id='' AND operation_id=$2",
-        )
-        .bind(MARKS)
-        .bind(name)
-        .execute(&mut *tx)
-        .await?;
-        sql::commit(tx).await?;
-        step("after purge mark removal")?;
-        finish(ledger, id, pending).await
-    }
-}
-
-async fn read_mark(db: &mut sqlx::SqliteConnection, name: &str) -> Result<Option<String>> {
-    Ok(sql::query_scalar(
-        "SELECT request_hash FROM agent_api_operations
-         WHERE owner_user_id=$1 AND parent_session_id='' AND operation_id=$2",
-    )
-    .bind(MARKS)
-    .bind(name)
-    .fetch_optional(db)
-    .await?)
 }

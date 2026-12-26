@@ -75,10 +75,6 @@ pub use auth_generation_retention::{NativeAuthRetentionSnapshot, SessionAuthGene
 pub mod automations;
 pub mod background_commands;
 mod browser_devices;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the first domain comes with its move")
-)]
 mod by_session;
 mod cardea_operations;
 pub mod child_capacity;
