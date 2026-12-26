@@ -40,7 +40,7 @@ fn fixed(commit: &str, operation: &str) -> Result<Request> {
         "schema":1, "request_id":operation, "purpose":"review","instruction":PROMPT,
         "context":{"scope":"current-worktree"},"conversation":{"mode":"fresh"},"access":"read-only",
         "labels":{(LABEL):commit,"review_risk":"high","selection_reason":"Release rules could hide upgrade evidence."}
-    }))?).map_err(|_| anyhow::anyhow!("invalid release review"))?)
+    }))?).map_err(|cause| anyhow::anyhow!("invalid release review {cause:?}"))?)
 }
 
 pub fn action(args: &Value, operation: &str) -> Option<Action> {

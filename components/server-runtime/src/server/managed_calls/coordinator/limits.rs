@@ -120,7 +120,10 @@ pub(super) async fn reserve_and_admit(
         ids.0,
     )
     .await
-    .map_err(|_| error("release_review_unavailable", "not_submitted"))?;
+    .map_err(|cause| {
+        tracing::warn!(%cause, "release review admission refused");
+        error("release_review_unavailable", "not_submitted")
+    })?;
     let target_runtime_machine = match continued {
         Some(child) => child.machine_id.clone(),
         None => {

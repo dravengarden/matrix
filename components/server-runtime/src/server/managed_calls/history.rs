@@ -623,7 +623,10 @@ pub async fn round_documents(
         Some(_) => {}
     }
     if release {
-        return super::release::documents(record, request).map_err(|_| "invalid_review_record");
+        return super::release::documents(record, request).map_err(|cause| {
+            tracing::warn!(%cause, "release review input refused");
+            "invalid_review_record"
+        });
     }
     let owner = parent_owner(state, record)?;
     let started = std::time::Instant::now();
