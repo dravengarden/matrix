@@ -202,9 +202,24 @@ async fn image_crash_child() -> Result<()> {
     change(&main, &home, &root, forward).await
 }
 
+fn kill_at(root: &Path, forward: bool, point: &str) -> Result<()> {
+    use std::os::unix::process::ExitStatusExt as _;
+
+    let output = Command::new(std::env::current_exe()?)
+        .args([
+            "--exact",
+            "store::ledger_images::cas::tests::image_crash_child",
+        ])
+        .env("IMAGE_CRASH_ROOT", root)
+        .env("IMAGE_DIRECTION", forward.to_string())
+        .env("MATRIX_TEST_KILL_AT", point)
+        .output()?;
+    assert!(output.status.signal() == Some(9), "{point}: {output:?}");
+    Ok(())
+}
+
 #[tokio::test]
 async fn crash_each_step_in_either_direction() -> Result<()> {
-    use std::os::unix::process::ExitStatusExt as _;
     for forward in [true, false] {
         let points: &[&str] = if forward {
             &[
@@ -257,16 +272,7 @@ async fn crash_each_step_in_either_direction() -> Result<()> {
                     reader.put(b"new", "image/jpeg").await?;
                 }
             }
-            let output = Command::new(std::env::current_exe()?)
-                .args([
-                    "--exact",
-                    "store::ledger_images::cas::tests::image_crash_child",
-                ])
-                .env("IMAGE_CRASH_ROOT", root)
-                .env("IMAGE_DIRECTION", forward.to_string())
-                .env("MATRIX_TEST_KILL_AT", point)
-                .output()?;
-            assert!(output.status.signal() == Some(9), "{point}: {output:?}");
+            kill_at(root, forward, point)?;
             let main = connect(root, "main").await?;
             let home = ledger(root)?;
             let committed = matches!(
@@ -398,17 +404,7 @@ async fn moving_rejects_an_older_empty_ledger_before_reconciling() -> Result<()>
             .execute("VACUUM INTO ?", [root.join("older").to_str().unwrap()])?;
         drop(main);
     }
-    let output = Command::new(std::env::current_exe()?)
-        .args([
-            "--exact",
-            "store::ledger_images::cas::tests::image_crash_child",
-        ])
-        .env("IMAGE_CRASH_ROOT", root)
-        .env("IMAGE_DIRECTION", "true")
-        .env("MATRIX_TEST_KILL_AT", "after the mark")
-        .output()?;
-    use std::os::unix::process::ExitStatusExt as _;
-    assert_eq!(output.status.signal(), Some(9), "{output:?}");
+    kill_at(root, true, "after the mark")?;
     let main = connect(root, "main").await?;
     let older = tempfile::tempdir()?;
     fs::copy(root.join("older"), older.path().join("home.sqlite3"))?;

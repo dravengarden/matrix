@@ -2,6 +2,7 @@
 //! image holder authorizes a download, even if another domain has the digest.
 //! One durable holder per published name conservatively keeps shared images
 //! until every referring domain can manage its own lifetime.
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::Read as _;
@@ -201,7 +202,7 @@ impl ImageReader {
                 let batch = Batch {
                     reader: &reader,
                     db,
-                    pins: Default::default(),
+                    pins: RefCell::default(),
                 };
                 batch.externalize(
                     &mut event,
@@ -228,7 +229,7 @@ impl ImageReader {
 struct Batch<'a> {
     reader: &'a ImageReader,
     db: &'a Connection,
-    pins: std::cell::RefCell<BTreeMap<String, ObjectRef>>,
+    pins: RefCell<BTreeMap<String, ObjectRef>>,
 }
 
 fn publish(tx: &CoreTx<'_, Images>, pins: BTreeMap<String, ObjectRef>) -> Result<()> {
