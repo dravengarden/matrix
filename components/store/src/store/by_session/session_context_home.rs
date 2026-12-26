@@ -39,10 +39,37 @@ fn uncertain(delivery: &Value) -> bool {
     matches!(delivery["state"].as_str(), Some("unknown" | "preparing"))
 }
 
+// Returned words are read-only history. They must never become the payload
+// of a different operation or a candidate for dispatch.
+fn returned_handoff(context: &Value) -> Option<Value> {
+    let delivery = &context["delivery"];
+    let returned = delivery.get("returned").filter(|item| !item.is_null())?;
+    Some(json!({"operation":delivery["operation"], "returned":returned}))
+}
+
+fn recovered_handoffs(active: &Value, displaced: &Value) -> Vec<Value> {
+    let mut recovered = Vec::new();
+    for side in [active, displaced] {
+        let previous = side["recovered_handoffs"].as_array().into_iter().flatten();
+        for item in previous {
+            if !recovered.contains(item) {
+                recovered.push(item.clone());
+            }
+        }
+    }
+    if let Some(item) = returned_handoff(displaced)
+        && returned_handoff(active).as_ref() != Some(&item)
+        && !recovered.contains(&item)
+    {
+        recovered.push(item);
+    }
+    recovered
+}
+
 impl SessionDomain for ContextTables {
     const FORMAT: u32 = ledger_format::SESSION_CONTEXT;
     const COMMAND: &'static str = "matrix operator home-domains";
-    const AFTER: &'static str = "An unfinished delivery on either side stays held. An unfinished native fork is refused. Nothing starts or sends automatically.";
+    const AFTER: &'static str = "An unfinished delivery on either side stays held. Returned handoff text stays in the session context for inspection. An unfinished native fork is refused. Nothing starts or sends automatically.";
     const MAIN: &'static [(&'static str, &'static str)] = &[(
         "settings",
         "CASE WHEN substr({}.key,1,13)='session_fork:' THEN substr({}.key,14) \
@@ -159,15 +186,22 @@ impl SessionDomain for ContextTables {
             .map(|rows| value(rows.context.as_deref()))
             .transpose()?
             .unwrap_or_default();
+        let replace = !uncertain(&context["delivery"]) && uncertain(&alternate["delivery"]);
+        let recovered = if replace {
+            recovered_handoffs(&alternate, &context)
+        } else {
+            recovered_handoffs(&context, &alternate)
+        };
         // Even when the chosen copy predates the send, keep its dispatch
         // fence. The shared copy retains both original receipts.
-        if uncertain(&context["delivery"]) || uncertain(&alternate["delivery"]) {
-            if !uncertain(&context["delivery"]) {
-                if !context.is_object() {
-                    context = json!({"revision":0});
-                }
-                context["delivery"] = alternate["delivery"].clone();
-            }
+        let hold = replace || uncertain(&context["delivery"]);
+        if (hold || !recovered.is_empty()) && !context.is_object() {
+            context = json!({"revision":0});
+        }
+        if replace {
+            context["delivery"] = alternate["delivery"].clone();
+        }
+        if hold {
             context["delivery"]["state"] = json!("unknown");
             // Main allows the bootstrap cmid of an injection through its
             // dispatch fence. Retain the evidence without that exception.
@@ -176,6 +210,11 @@ impl SessionDomain for ContextTables {
                 && !injection.is_null()
             {
                 fields.insert("held_injection".into(), injection);
+            }
+        }
+        if hold || !recovered.is_empty() {
+            if !recovered.is_empty() {
+                context["recovered_handoffs"] = Value::Array(recovered);
             }
             kept.context = Some(context.to_string());
         }
@@ -198,12 +237,19 @@ impl SessionDomain for ContextTables {
     fn facts(rows: &Stored) -> Value {
         let fork = value(rows.fork.as_deref()).unwrap_or_default();
         let context = value(rows.context.as_deref()).unwrap_or_default();
-        json!({"fork":fork["state"],"operation":fork["operation"],"revision":context["revision"],
+        let returned = returned_handoff(&context).map(|item| {
+            let message = &item["returned"];
+            json!({"operation":item["operation"], "source_session_id":message["source_session_id"],
+                "text_bytes":message["text"].as_str().map(str::len),
+                "content_blocks":message["content"].as_array().map(Vec::len)})
+        });
+        json!({"returned_handoff":returned,"fork":fork["state"],"operation":fork["operation"],"revision":context["revision"],
             "applied":context["applied_revision"],"delivery":context["delivery"]["state"],
             "delivery_operation":context["delivery"]["operation"],"rollover":context["rollover"]["before"]})
     }
 
     fn loses(joined: &Stored, sides: &[&Stored]) -> Value {
+        let active = value(joined.context.as_deref()).unwrap_or_default();
         let mut lost = Vec::new();
         for (index, side) in sides.iter().enumerate() {
             let facts = Self::facts(side);
@@ -213,7 +259,15 @@ impl SessionDomain for ContextTables {
                 );
             }
             if side.context.is_some() && side.context != joined.context {
-                lost.push(json!({"side":index,"row":"session_context","revision":facts["revision"],"delivery":facts["delivery_operation"]}));
+                let mut entry = json!({"side":index,"row":"session_context","revision":facts["revision"],"delivery":facts["delivery_operation"]});
+                if !facts["returned_handoff"].is_null()
+                    && returned_handoff(&value(side.context.as_deref()).unwrap_or_default())
+                        != returned_handoff(&active)
+                {
+                    entry["returned_handoff"] = facts["returned_handoff"].clone();
+                    entry["preserved_as"] = json!("recovered_handoffs");
+                }
+                lost.push(entry);
             }
         }
         Value::Array(lost)

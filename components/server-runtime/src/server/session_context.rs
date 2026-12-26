@@ -408,13 +408,17 @@ fn view(
     if let Some(delivery) = &mut delivery {
         delivery.fingerprint.clear();
     }
-    Ok(serde_json::json!({
+    let mut shown = serde_json::json!({
         "revision":context.revision,"applied_revision":context.applied_revision,
         "sources":context.sources,"source_sessions":sources,"links":links,"pending_links":crate::session_context::pending_links(&context),"next_agent":context.next_agent,
         "staged_agent":context.staged_agent,
         "delivery":delivery,"injection_pending":context.injection.is_some(),"max_sources":crate::session_context::MAX_SOURCES,
         "handoff_resumed":resumed,
-    }))
+    });
+    if !context.recovered_handoffs.is_empty() {
+        shown["recovered_handoffs"] = serde_json::json!(context.recovered_handoffs);
+    }
+    Ok(shown)
 }
 
 fn failure(error: String) -> Response {
@@ -701,6 +705,7 @@ pub async fn set(
             workspace_include_uncommitted: current.workspace_include_uncommitted,
             rollover: current.rollover,
             carried_queue_ids: current.carried_queue_ids,
+            recovered_handoffs: current.recovered_handoffs,
         };
         current_authority(&state, &auth)?;
         owned(&state, &auth.principal, &id)?;
@@ -1327,6 +1332,38 @@ pub async fn continue_here(
 mod tests {
     use super::preparation::workspace_base;
     use super::*;
+
+    #[tokio::test]
+    async fn recovered_handoff_is_visible_without_becoming_a_send() {
+        let fixture = super::super::peer_notices::tests::fixture().await;
+        let state = &fixture.state;
+        let id = "restored-context";
+        let principal = ProductPrincipal {
+            user_id: fixture.add(id, "codex", false).await.owner_user_id.unwrap(),
+            username: "owner".into(),
+            role: crate::admin::AdminRole::Owner,
+        };
+        let recovered = serde_json::json!([{"operation":"cancelled-op","returned":{
+            "source_session_id":"source","text":"unsent words","content":[{"type":"text","text":"unsent words"}]}}]);
+        let context: Context = serde_json::from_value(serde_json::json!({
+            "revision":2, "applied_revision":2, "recovered_handoffs":recovered,
+            "delivery":{"operation":"x","session_id":id,"fingerprint":"f","state":"unknown"}
+        }))
+        .unwrap();
+        save(state, id, &context).await.unwrap();
+        let shown = view(state, &principal, id).unwrap();
+        assert_eq!(shown["recovered_handoffs"], recovered);
+        assert_eq!(shown["delivery"]["state"], "unknown");
+        assert!(shown["delivery"]["returned"].is_null());
+        assert!(
+            state
+                .hub
+                .queue_and_drafts(id, |_| true)
+                .unwrap()
+                .0
+                .is_empty()
+        );
+    }
 
     #[tokio::test]
     async fn prepared_context_refused_by_trash_records_failure_not_acceptance() {

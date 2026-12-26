@@ -135,6 +135,88 @@ async fn either_choice_keeps_a_lost_reply_held() -> Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+async fn either_choice_preserves_cancelled_words_beside_an_uncertain_delivery() -> Result<()> {
+    let returned = json!({"source_session_id":"source","text":"My unsent words\n第二行",
+        "content":[{"type":"text","text":"My unsent words"},{"type":"image","id":"picture"}]});
+    for keep in [Keep::Main, Keep::Home] {
+        for cancelled_in_main in [true, false] {
+            let tmp = tempfile::tempdir()?;
+            let dir = tmp.path();
+            let (store, ledger) = start(dir).await;
+            fill(&CASE, &store, "s").await;
+            let backup = dir.join("before.sqlite");
+            if !cancelled_in_main {
+                back_up(&store, &backup).await;
+            }
+            let mut rows = kept::<ContextTables>(&store, "s").await;
+            rows.context = Some(
+                json!({"revision":2,"applied_revision":2,
+                "delivery":{"operation":"cancelled-op","state":"cancelled",
+                    "session_id":"s","fingerprint":"old","returned":returned}})
+                .to_string(),
+            );
+            {
+                let (_, pool) = store.by_session::<ContextTables>()?;
+                let mut db = sql::acquire(pool).await?;
+                ContextTables::write_main(&mut db, "s", &rows).await?;
+            }
+            move_there::<ContextTables>(&store, dir, "s", true).await?;
+            if cancelled_in_main {
+                let stay = store.sessions_stay().await;
+                let here = stay.side_of::<ContextTables>("s").await?.unwrap();
+                here.change(CASE.later).await?;
+            }
+            drop((store, ledger));
+            if !cancelled_in_main {
+                put_back(&backup, &dir.join("main.sqlite"));
+            }
+            let (store, ledger) = start(dir).await;
+            if cancelled_in_main {
+                record_restore(&ledger).await?;
+            }
+            assert_eq!(store.recover_sessions::<ContextTables>().await?.len(), 1);
+            let shown = store
+                .session_doubt::<ContextTables>("s", &())
+                .await?
+                .unwrap();
+            let side = if cancelled_in_main { "main" } else { "home" };
+            assert_eq!(
+                shown[side]["rows"]["returned_handoff"]["operation"],
+                "cancelled-op"
+            );
+            for choice in ["main", "home"] {
+                assert!(shown[choice]["loses"].as_array().unwrap().iter().any(
+                    |row| row["returned_handoff"]["operation"] == "cancelled-op"
+                        && row["returned_handoff"]["source_session_id"] == "source"
+                        && row["preserved_as"] == "recovered_handoffs"
+                ));
+            }
+            assert!(!shown.to_string().contains("My unsent words"));
+            store
+                .choose_session::<ContextTables>("s", keep, shown["accept"].as_str().unwrap(), &())
+                .await?;
+            drop((store, ledger));
+            let (store, _ledger) = start(dir).await;
+            assert!(store.recover_sessions::<ContextTables>().await?.is_empty());
+            let rows = kept::<ContextTables>(&store, "s").await;
+            let held = value(rows.context.as_deref())?;
+            assert_eq!(
+                held["recovered_handoffs"],
+                json!([{"operation":"cancelled-op","returned":returned}])
+            );
+            assert_eq!(held["delivery"]["operation"], "x");
+            assert_eq!(held["delivery"]["state"], "unknown");
+            assert!(held["delivery"]["returned"].is_null());
+            assert!(held["injection"].is_null());
+            assert!(ContextTables::is_over(&rows).is_err());
+            let again = ContextTables::join(rows.clone(), Some(&rows), &())?;
+            assert_eq!(again, rows);
+        }
+    }
+    Ok(())
+}
+
 async fn record_restore(ledger: &Ledger) -> Result<()> {
     ledger.install_core::<SessionTables>()?;
     ledger

@@ -249,6 +249,13 @@ pub struct Returned {
     pub content: Vec<serde_json::Value>,
 }
 
+/// A returned message retained across a restore choice. This is never a send.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecoveredHandoff {
+    pub operation: String,
+    pub returned: Returned,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StagedAgent {
     /// Replay compares the original selector. Execution always uses id and revision.
@@ -280,6 +287,8 @@ pub struct Context {
     pub applied_revision: u64,
     #[serde(default)]
     pub delivery: Option<Delivery>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recovered_handoffs: Vec<RecoveredHandoff>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub injection: Option<Injection>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
