@@ -280,7 +280,10 @@ impl Timers {
                     .get(&sid)
                     .copied()
                     .unwrap_or_else(|| self.hub.unattended_wakeups(&sid));
-                let Some(n) = schedule::unattended(earlier) else {
+                // One that is only retired counts for nothing.
+                let counted = schedule::unattended(earlier);
+                let retired = || self.hub.wakes_itself(&sid).then_some(earlier);
+                let Some(n) = counted.or_else(retired) else {
                     let n = earlier.saturating_add(1);
                     if self.hub.clear_persisted_wakeup_if_current(&sid, generation) {
                         tracing::warn!(

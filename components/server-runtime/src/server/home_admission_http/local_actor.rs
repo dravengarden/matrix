@@ -1,7 +1,7 @@
 //! Actor access for the Controller itself, with the authority of loopback.
 use super::*;
 use crate::{
-    actor_ledger::{Ledger, Receipt},
+    actor_ledger::{Ledger, Receipt, Source},
     actor_runtime::{CoreRows, EffectHandlers, STOP_WAIT, TurnOutcome},
 };
 
@@ -99,6 +99,7 @@ impl HomeAdmissionHttpService {
                     actor,
                     component,
                     delivery: None,
+                    source: Source::Host,
                     owner_scope: &scope,
                     op_id,
                     origin: AdmissionOrigin::LocalLoopback,
