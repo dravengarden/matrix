@@ -188,3 +188,4 @@ Source: `components/server-runtime/src/server/managed_calls/notice_delivery.rs`,
 ## Verification
 
 - Verified-by: check:check-compact
+- Verified-by: check:test-postgres
