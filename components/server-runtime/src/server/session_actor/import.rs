@@ -13,6 +13,7 @@ use serde_json::Value;
 
 use super::{Known, Reply, SessionActor, Text, done, load, shown, timers};
 use crate::{
+    actor_ledger::prompts_held,
     actor_runtime::{CoreRows, Decision},
     matrix_session_rules::{
         session::{Session, State},
@@ -98,7 +99,8 @@ impl SessionActor {
                 let state = load(state)?;
                 ensure!(state == *stored, "the session has changed since");
                 Stays::check(back::refusals(&state))?;
-                leaves(id, now_ms, generation, &state)
+                Stays::check(back::holds_prompts(known.prompts_held))?;
+                self.leaves(id, now_ms, generation, &state)
             }
         }
     }
@@ -170,30 +172,41 @@ impl SessionActor {
     }
 }
 
-/// The actor stays behind without prompts, and refuses every command.
-fn leaves(id: &str, now_ms: i64, generation: u64, state: &State) -> Result<Decision<Value, Reply>> {
-    let empty = State::new(state.identity.clone(), state.status);
-    let empty = snapshot::encode::<Session>(&empty)?;
-    let mut decision = Decision::change(serde_json::from_slice(&empty)?, done());
-    let unconfirmed = state.sent.as_ref().map(|sent| sent.epoch);
-    let id = id.to_owned();
-    let write: CoreRows = Box::new(move |home, _| {
-        home.core::<SessionTables, _>(|tx| {
-            ensure!(
-                rows::generation(tx, &id)? == Some(generation),
-                "the session has moved in between"
-            );
-            if let Some(epoch) = unconfirmed {
-                let key = PromptKey {
-                    session: &id,
-                    generation,
-                    epoch,
-                };
-                rows::set_prompt(tx, key, Stage::Parked, None, now_ms)?;
-            }
-            session_import::back::hand_over(tx, &id)
-        })
-    });
-    decision.rows = Some(write);
-    Ok(decision)
+impl SessionActor {
+    /// The actor stays behind without prompts, and refuses every command.
+    fn leaves(
+        &self,
+        id: &str,
+        now_ms: i64,
+        generation: u64,
+        state: &State,
+    ) -> Result<Decision<Value, Reply>> {
+        let empty = State::new(state.identity.clone(), state.status);
+        let empty = snapshot::encode::<Session>(&empty)?;
+        let mut decision = Decision::change(serde_json::from_slice(&empty)?, done());
+        let unconfirmed = state.sent.as_ref().map(|sent| sent.epoch);
+        let payer = self.payer(id);
+        let id = id.to_owned();
+        let write: CoreRows = Box::new(move |home, _| {
+            home.core::<SessionTables, _>(|tx| {
+                // Another session of the account may have used it up since the decision.
+                Stays::check(back::holds_prompts(prompts_held(tx, &payer)?))?;
+                ensure!(
+                    rows::generation(tx, &id)? == Some(generation),
+                    "the session has moved in between"
+                );
+                if let Some(epoch) = unconfirmed {
+                    let key = PromptKey {
+                        session: &id,
+                        generation,
+                        epoch,
+                    };
+                    rows::set_prompt(tx, key, Stage::Parked, None, now_ms)?;
+                }
+                session_import::back::hand_over(tx, &id)
+            })
+        });
+        decision.rows = Some(write);
+        Ok(decision)
+    }
 }

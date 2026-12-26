@@ -21,6 +21,7 @@ fn decide(state: &State, command: Command) -> Decided {
         context: Context::Open,
         unread: false,
         known: Vec::new(),
+        prompts_held: false,
     };
     Session::decide(state, Input { facts, command }, Now::from_unix_ms(NOW))
 }
