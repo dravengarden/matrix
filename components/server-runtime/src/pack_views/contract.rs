@@ -77,7 +77,7 @@ enum Shape {
 }
 
 fn require(valid: bool) -> Result<(), Unavailable> {
-    valid.then_some(()).ok_or(Unavailable)
+    valid.then_some(()).ok_or_else(Unavailable::default)
 }
 
 fn key(s: &str) -> bool {
@@ -108,7 +108,7 @@ impl Contract {
     pub(super) fn parse(bytes: &[u8]) -> Result<Self, Unavailable> {
         require(bytes.len() <= 256 * 1024)?;
         let descriptor: Descriptor =
-            serde_json::from_value(super::wire::parse(bytes)?).map_err(Unavailable::report)?;
+            serde_json::from_value(super::wire::parse(bytes)?).map_err(Unavailable::caused_by)?;
         let types = descriptor.types;
         require(descriptor.version == 1 && name(&descriptor.namespace) && types.len() <= 1024)?;
         require(matches!(types.get("Contract"), Some(Shape::Object{fields})
@@ -149,12 +149,12 @@ impl Contract {
                 let mut index = BTreeMap::new();
                 for v in variants {
                     let Some(Shape::Object { fields }) = types.get(v) else {
-                        return Err(Unavailable);
+                        return Err(Unavailable::default());
                     };
-                    let tag = fields.first().ok_or(Unavailable)?;
+                    let tag = fields.first().ok_or_else(Unavailable::default)?;
                     require(tag.name == "tag" && !tag.optional)?;
                     let Some(Shape::Const { value }) = types.get(&tag.ty) else {
-                        return Err(Unavailable);
+                        return Err(Unavailable::default());
                     };
                     require(index.insert(value.clone(), v.clone()).is_none())?;
                 }
@@ -172,14 +172,14 @@ impl Contract {
     }
 
     pub(super) fn check(&self, id: &str, raw: &Value) -> Result<(), Unavailable> {
-        let shape = self.types.get(id).ok_or(Unavailable)?;
+        let shape = self.types.get(id).ok_or_else(Unavailable::default)?;
         match shape {
             Shape::Text { max } => require(
                 raw.as_str()
                     .is_some_and(|s| s.chars().count() as u64 <= *max),
             ),
             Shape::Token { max, first, rest } => {
-                let s = raw.as_str().ok_or(Unavailable)?;
+                let s = raw.as_str().ok_or_else(Unavailable::default)?;
                 let mut chars = s.chars();
                 require(
                     s.len() as u64 <= *max
@@ -192,7 +192,7 @@ impl Contract {
             }
             Shape::Finite {} => require(raw.as_f64().is_some_and(f64::is_finite)),
             Shape::Int64 {} => {
-                let s = raw.as_str().ok_or(Unavailable)?;
+                let s = raw.as_str().ok_or_else(Unavailable::default)?;
                 require(s.len() <= 20 && s.parse::<i64>().is_ok_and(|n| n.to_string() == s))
             }
             Shape::Bool {} => require(raw.is_boolean()),
@@ -203,12 +203,12 @@ impl Contract {
             Shape::Nullable { .. } if raw.is_null() => Ok(()),
             Shape::Nullable { item } | Shape::Ref { item } => self.check(item, raw),
             Shape::List { item, max } => {
-                let values = raw.as_array().ok_or(Unavailable)?;
+                let values = raw.as_array().ok_or_else(Unavailable::default)?;
                 require(values.len() as u64 <= *max)?;
                 values.iter().try_for_each(|v| self.check(item, v))
             }
             Shape::Map { item, max } => {
-                let map = raw.as_object().ok_or(Unavailable)?;
+                let map = raw.as_object().ok_or_else(Unavailable::default)?;
                 require(map.len() as u64 <= *max)?;
                 for (k, v) in map {
                     require(key(k) && k.chars().count() <= 200)?;
@@ -217,7 +217,7 @@ impl Contract {
                 Ok(())
             }
             Shape::Object { fields } => {
-                let map = raw.as_object().ok_or(Unavailable)?;
+                let map = raw.as_object().ok_or_else(Unavailable::default)?;
                 let mut left = map.len();
                 for f in fields {
                     if let Some(v) = map.get(&f.name) {
@@ -230,8 +230,14 @@ impl Contract {
                 require(left == 0)
             }
             Shape::Union { .. } => {
-                let tag = raw.get("tag").and_then(Value::as_str).ok_or(Unavailable)?;
-                self.check(self.tags[id].get(tag).ok_or(Unavailable)?, raw)
+                let tag = raw
+                    .get("tag")
+                    .and_then(Value::as_str)
+                    .ok_or_else(Unavailable::default)?;
+                self.check(
+                    self.tags[id].get(tag).ok_or_else(Unavailable::default)?,
+                    raw,
+                )
             }
         }
     }
@@ -258,7 +264,7 @@ fn depth<'a>(
         size = size.max(1 + depth(types, ty, level + 1, memo, nodes)?);
         Ok(())
     };
-    match types.get(id).ok_or(Unavailable)? {
+    match types.get(id).ok_or_else(Unavailable::default)? {
         Shape::Text { max } => require(*max <= SAFE as u64)?,
         Shape::Token { max, first, rest } => {
             require((1..=SAFE as u64).contains(max))?;

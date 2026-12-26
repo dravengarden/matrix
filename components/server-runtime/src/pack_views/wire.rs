@@ -8,8 +8,8 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Value, Unavailable> {
     let mut decoder = serde_json::Deserializer::from_slice(bytes);
     let value = Bounded(0)
         .deserialize(&mut decoder)
-        .map_err(Unavailable::report)?;
-    decoder.end().map_err(Unavailable::report)?;
+        .map_err(Unavailable::caused_by)?;
+    decoder.end().map_err(Unavailable::caused_by)?;
     Ok(value)
 }
 

@@ -16,8 +16,24 @@ const BODY: usize = 1024 * 1024;
 const ROWS: usize = 4096;
 
 /// The only outward failure. Never reflect a Pack error, fact or query to the client.
-#[derive(Debug, PartialEq, Eq)]
-pub struct Unavailable;
+#[derive(Default)]
+pub struct Unavailable {
+    cause: Option<Box<dyn std::error::Error + Send + Sync>>,
+}
+
+impl Unavailable {
+    fn caused_by(cause: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> Self {
+        Self {
+            cause: Some(cause.into()),
+        }
+    }
+}
+
+impl std::fmt::Debug for Unavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Unavailable")
+    }
+}
 
 impl std::fmt::Display for Unavailable {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -25,16 +41,10 @@ impl std::fmt::Display for Unavailable {
     }
 }
 
-impl std::error::Error for Unavailable {}
-
-impl Unavailable {
-    fn report<E>(error: E) -> Self {
-        // Log the failing boundary, never the fact, worker text or error payload.
-        tracing::debug!(
-            kind = std::any::type_name_of_val(&error),
-            "view unavailable"
-        );
-        Self
+impl std::error::Error for Unavailable {
+    // Only trusted host diagnostics may follow this chain.
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.cause.as_deref().map(|cause| cause as _)
     }
 }
 
@@ -70,7 +80,7 @@ impl View {
         let contract = contract::Contract::parse(descriptor)?;
         let worker = timeout(DEADLINE, worker::Worker::prepare(binary, module, memory_mb))
             .await
-            .map_err(Unavailable::report)??;
+            .map_err(Unavailable::caused_by)??;
         Ok(Self {
             contract,
             worker,
@@ -85,12 +95,12 @@ impl View {
         principal: &ProductPrincipal,
         read: impl AsyncFnOnce(&str) -> Result<Vec<Fact>, Unavailable>,
     ) -> Result<Value, Unavailable> {
-        let view = active.ok_or(Unavailable)?;
+        let view = active.ok_or_else(Unavailable::default)?;
         let user = principal.user_id.as_str();
         if user.trim().is_empty() {
-            return Err(Unavailable);
+            return Err(Unavailable::default());
         }
-        let _slot = view.slots.try_acquire().map_err(Unavailable::report)?;
+        let _slot = view.slots.try_acquire().map_err(Unavailable::caused_by)?;
         timeout(DEADLINE, async {
             let rows = read(user).await?;
             let body = view
@@ -100,7 +110,7 @@ impl View {
             view.contract.answer(&bytes)
         })
         .await
-        .map_err(Unavailable::report)?
+        .map_err(Unavailable::caused_by)?
     }
 }
 
@@ -109,7 +119,7 @@ impl contract::Contract {
         let mut facts = Vec::new();
         for row in rows.into_iter().filter(|row| row.owner == user) {
             if facts.len() == ROWS {
-                return Err(Unavailable);
+                return Err(Unavailable::default());
             }
             facts.push(row.fields);
         }
@@ -118,7 +128,7 @@ impl contract::Contract {
         self.check("Command", &command)?;
         let mut body = vec![0; BODY];
         let mut buffer = body.as_mut_slice();
-        serde_json::to_writer(&mut buffer, &command).map_err(Unavailable::report)?;
+        serde_json::to_writer(&mut buffer, &command).map_err(Unavailable::caused_by)?;
         let written = BODY - buffer.len();
         body.truncate(written);
         Ok(body)

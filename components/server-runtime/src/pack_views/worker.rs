@@ -31,14 +31,14 @@ impl Worker {
             || module.len() > MAX_MODULE
             || !(1..=MAX_MEMORY_MB).contains(&memory_mb)
         {
-            return Err(Unavailable);
+            return Err(Unavailable::default());
         }
         let binary = tokio::fs::canonicalize(binary)
             .await
-            .map_err(Unavailable::report)?;
+            .map_err(Unavailable::caused_by)?;
         let probe = SystemMultithreadProbe::new(&binary)
             .await
-            .map_err(Unavailable::report)?;
+            .map_err(Unavailable::caused_by)?;
         let digest = crate::digest::hex_sha256(module.as_bytes());
         let generation = Arc::new(PoolGenerationSpec {
             generation_id: digest.clone(),
@@ -53,7 +53,7 @@ impl Worker {
         let frozen = probe
             .compile_module(module, memory_mb)
             .await
-            .map_err(Unavailable::report)?;
+            .map_err(Unavailable::caused_by)?;
         Ok(Self {
             binary,
             generation,
@@ -64,7 +64,7 @@ impl Worker {
     pub(super) async fn run(&self, body: &[u8]) -> Result<Vec<u8>, Unavailable> {
         let probe = SystemMultithreadProbe::new(&self.binary)
             .await
-            .map_err(Unavailable::report)?;
+            .map_err(Unavailable::caused_by)?;
         let instance = PoolInstance {
             generation: self.generation.clone(),
             color: PoolColor::Blue,
@@ -75,21 +75,21 @@ impl Worker {
                 generation: &self.generation,
                 max_memory_mb: MAX_MEMORY_MB,
             })
-            .map_err(Unavailable::report)?;
+            .map_err(Unavailable::caused_by)?;
         let key = self.generation.bundle_cas_digest.clone();
         let spawner = SystemWorkerdSpawner::new(probe, [(key, self.frozen.clone())].into());
         spawner
             .spawn_candidate(&instance, &command)
             .await
-            .map_err(Unavailable::report)?;
+            .map_err(Unavailable::caused_by)?;
         spawner
             .preflight_health(&instance)
             .await
-            .map_err(Unavailable::report)?;
+            .map_err(Unavailable::caused_by)?;
         let mut stream = spawner
             .connect_instance(&instance)
             .await
-            .map_err(Unavailable::report)?;
+            .map_err(Unavailable::caused_by)?;
         let head = format!(
             "POST /view HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n\
              Content-Length: {}\r\nConnection: close\r\n\r\n",
@@ -98,8 +98,11 @@ impl Worker {
         stream
             .write_all(head.as_bytes())
             .await
-            .map_err(Unavailable::report)?;
-        stream.write_all(body).await.map_err(Unavailable::report)?;
+            .map_err(Unavailable::caused_by)?;
+        stream
+            .write_all(body)
+            .await
+            .map_err(Unavailable::caused_by)?;
         response(stream).await
     }
 }
@@ -111,49 +114,49 @@ pub(super) async fn response(stream: impl AsyncRead + Unpin) -> Result<Vec<u8>, 
     let mut head = Vec::new();
     while !head.ends_with(b"\r\n\r\n") {
         if head.len() == 16384 {
-            return Err(Unavailable);
+            return Err(Unavailable::default());
         }
-        head.push(reader.read_u8().await.map_err(Unavailable::report)?);
+        head.push(reader.read_u8().await.map_err(Unavailable::caused_by)?);
     }
     let mut lines = std::str::from_utf8(&head[..head.len() - 4])
-        .map_err(Unavailable::report)?
+        .map_err(Unavailable::caused_by)?
         .split("\r\n");
     if !lines.next().is_some_and(|s| s.starts_with("HTTP/1.1 200 ")) {
-        return Err(Unavailable);
+        return Err(Unavailable::default());
     }
     let mut length = None;
     let mut close = false;
     for line in lines {
-        let (name, value) = line.split_once(':').ok_or(Unavailable)?;
+        let (name, value) = line.split_once(':').ok_or_else(Unavailable::default)?;
         let name =
-            axum::http::HeaderName::from_bytes(name.as_bytes()).map_err(Unavailable::report)?;
-        axum::http::HeaderValue::from_str(value).map_err(Unavailable::report)?;
+            axum::http::HeaderName::from_bytes(name.as_bytes()).map_err(Unavailable::caused_by)?;
+        axum::http::HeaderValue::from_str(value).map_err(Unavailable::caused_by)?;
         let value = value.trim();
         match name.as_str() {
-            "transfer-encoding" | "content-encoding" => return Err(Unavailable),
+            "transfer-encoding" | "content-encoding" => return Err(Unavailable::default()),
             "connection" if !close && value.eq_ignore_ascii_case("close") => close = true,
             "content-length" if length.is_none() && value.bytes().all(|c| c.is_ascii_digit()) => {
-                let size = value.parse::<usize>().map_err(Unavailable::report)?;
+                let size = value.parse::<usize>().map_err(Unavailable::caused_by)?;
                 if size > BODY {
-                    return Err(Unavailable);
+                    return Err(Unavailable::default());
                 }
                 length = Some(size);
             }
-            "content-length" | "connection" => return Err(Unavailable),
+            "content-length" | "connection" => return Err(Unavailable::default()),
             _ => {}
         }
     }
     if length.is_none() && !close {
-        return Err(Unavailable);
+        return Err(Unavailable::default());
     }
     let mut body = Vec::new();
     reader
         .take(length.unwrap_or(BODY + 1) as u64)
         .read_to_end(&mut body)
         .await
-        .map_err(Unavailable::report)?;
+        .map_err(Unavailable::caused_by)?;
     if body.len() > BODY || length.is_some_and(|size| size != body.len()) {
-        return Err(Unavailable);
+        return Err(Unavailable::default());
     }
     Ok(body)
 }

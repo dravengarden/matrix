@@ -77,12 +77,11 @@ async fn stopped_or_saturated_views_do_not_block_session_turns() -> anyhow::Resu
     let root = tempfile::tempdir()?;
     let host = actors::open(root.path()).await?;
     let user = principal("left");
-    assert_eq!(
+    assert_unavailable(
         View::answer(None, &user, async |_| -> Result<Vec<Fact>, Unavailable> {
             panic!("no read")
         })
         .await,
-        Err(Unavailable)
     );
     let create = SessionCreateRequest {
         create_request_id: "create",
@@ -96,7 +95,7 @@ async fn stopped_or_saturated_views_do_not_block_session_turns() -> anyhow::Resu
     assert_eq!(receipt.revision, 1);
     let view = View::prepare(&binary(), ECHO.into(), DESCRIPTOR, 64).await?;
     let _all_slots = view.slots.acquire_many(2).await?;
-    assert_eq!(query(&view, "left").await, Err(Unavailable));
+    assert_unavailable(query(&view, "left").await);
     let next = actors::request(1, "session", "still-running", 1);
     assert_eq!(host.turn(&next).await?.revision, 2);
     host.shutdown().await?;
@@ -112,7 +111,7 @@ async fn deadline_covers_reads_and_releases_capacity() -> anyhow::Result<()> {
         std::future::pending().await
     })
     .await;
-    assert_eq!(answer, Err(Unavailable));
+    assert_unavailable(answer);
     assert!(start.elapsed() >= DEADLINE);
     assert_eq!(view.slots.available_permits(), 2);
     Ok(())
@@ -140,7 +139,7 @@ async fn failures_are_opaque_and_worker_limits_are_host_owned() -> anyhow::Resul
     ] {
         let module = ECHO.replace("return Response.json({labels:seen,ratio:0.125});", body);
         let view = View::prepare(&binary(), module, DESCRIPTOR, 64).await?;
-        assert_eq!(query(&view, "left").await, Err(Unavailable));
+        assert_unavailable(query(&view, "left").await);
     }
     Ok(())
 }
@@ -190,7 +189,7 @@ fn malformed_answers_and_untrusted_descriptors_fail_closed() -> anyhow::Result<(
         r#"{"labels":[1]}"#,
         r#"{"labels":[]} {}"#,
     ] {
-        assert_eq!(contract.answer(bad.as_bytes()), Err(Unavailable));
+        assert_unavailable(contract.answer(bad.as_bytes()));
     }
     assert!(contract.answer(&vec![b' '; BODY + 1]).is_err());
     assert!(contract::Contract::parse(&vec![b' '; 256 * 1024 + 1]).is_err());
@@ -218,10 +217,7 @@ async fn framing_rejects_truncation_and_overflow() {
         "X: value",
     ] {
         let response = format!("HTTP/1.1 200 OK\r\n{field}\r\n\r\n{{}}");
-        assert_eq!(
-            worker::response(response.as_bytes()).await,
-            Err(Unavailable)
-        );
+        assert_unavailable(worker::response(response.as_bytes()).await);
     }
 }
 
@@ -261,4 +257,19 @@ fn tagged_answers_check_optional_maps_and_canonical_scalars() -> anyhow::Result<
             .is_err()
     );
     Ok(())
+}
+
+fn assert_unavailable<T: std::fmt::Debug>(result: Result<T, Unavailable>) {
+    let error = result.unwrap_err();
+    assert_eq!(error.to_string(), "view unavailable");
+    assert_eq!(format!("{error:?}"), "Unavailable");
+}
+
+#[test]
+fn wire_failure_retains_the_source_for_the_host() {
+    let error = wire::parse(b"{").unwrap_err();
+    let cause = std::error::Error::source(&error).unwrap();
+    assert!(cause.is::<serde_json::Error>());
+    assert_eq!(error.to_string(), "view unavailable");
+    assert_eq!(format!("{error:?}"), "Unavailable");
 }
