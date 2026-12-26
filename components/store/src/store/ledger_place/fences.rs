@@ -8,9 +8,12 @@ use super::{Domain, MARKS, MOVING, PUT_MARK, StorageBackend, Store, sql};
 /// The triggers of `fence_moved`.
 fn guards<D: Domain>(tables: &[&str], changes: &[&str]) -> Vec<String> {
     let guard = |(table, change): (&str, &str)| {
+        let (prefix, rows) = D::guard_rows(change).map_or_else(Default::default, |when| {
+            (format!("{}_", D::NAME), format!("({when}) AND "))
+        });
         format!(
-            "CREATE TRIGGER IF NOT EXISTS {table}_moved_{} BEFORE {change} ON {table} \
-             WHEN EXISTS(SELECT 1 FROM agent_api_operations \
+            "CREATE TRIGGER IF NOT EXISTS {prefix}{table}_moved_{} BEFORE {change} ON {table} \
+             WHEN {rows}EXISTS(SELECT 1 FROM agent_api_operations \
                  WHERE owner_user_id='{MARKS}' AND parent_session_id='' \
                  AND operation_id='{name}') \
              BEGIN SELECT RAISE(ABORT,'{name} have moved to the Home ledger'); END",
@@ -137,7 +140,7 @@ impl Store {
     /// Note what a start, or a later look, has found out. The main Store can be a copy
     /// from before the move. The transactions of other domains see only its rows, so
     /// nobody may see the mark before the guards are there: they come in one commit.
-    pub(super) async fn note_found<D: Domain>(&self, mark: &str) -> Result<()> {
+    pub(in crate::store) async fn note_found<D: Domain>(&self, mark: &str) -> Result<()> {
         let StorageBackend::Sqlite(db) = &self.backend else {
             return self.set_moved_mark::<D>(Some(mark)).await;
         };
