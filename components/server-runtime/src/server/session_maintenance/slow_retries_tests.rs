@@ -96,3 +96,14 @@ fn only_a_notice_that_nobody_asked_for_is_tried_again() {
     let later = begun + EVERY * 2;
     assert!(!round(&slow, refused("call-notice:m"), later, true));
 }
+
+/// Any prompt that the store did not record, but for one that a person asked for: that
+/// one has its own retry.
+#[test]
+fn a_prompt_that_was_not_recorded_is_tried_again() {
+    let (slow, begun) = (SlowRetries::default(), Instant::now());
+    let mut typed = refused("a").unwrap();
+    typed.reason = Some(crate::core::wait_reason::NOT_STORED.into());
+    assert!(!round(&slow, Some(typed.clone()), begun, true));
+    assert!(round(&slow, Some(typed), begun + EVERY, true));
+}

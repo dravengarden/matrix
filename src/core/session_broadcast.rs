@@ -311,7 +311,7 @@ impl Hub {
                 })
                 .map(|(s, e)| (s.clone(), e.version, e.seen.iter().cloned().collect()))
                 .collect();
-            for state in ["folders", "workspace-order"] {
+            for state in ["folders", "workspace-order", "sidebar-unavailable"] {
                 if !other_states.iter().any(|(s, _, _)| s == state) {
                     let version = reg.get(state).map_or(0, |e| e.version);
                     other_states.push((state.to_owned(), version, Vec::new()));

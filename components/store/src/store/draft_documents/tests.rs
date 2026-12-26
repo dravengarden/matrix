@@ -500,6 +500,28 @@ async fn postgres_documents_preserve_conflicts_replay_and_ownership() {
     Box::pin(contract(&store)).await;
 }
 
+/// A start must not fail because another writer is at work.
+#[tokio::test]
+async fn draft_folders_wait_for_another_writer() {
+    use crate::store::fixtures::behind_writer;
+    let root = tempfile::tempdir().unwrap();
+    let url = format!(
+        "sqlite://{}?mode=rwc",
+        root.path().join("main.sqlite3").display()
+    );
+    let store = Store::connect(&url, root.path().join("artifacts"))
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+    let folder = create(DraftKind::Folder, "Folder", None, "");
+    let folder = mutation("root", "root", 0, folder);
+    applied(store.mutate_draft_document("alice", &folder).await.unwrap());
+    behind_writer(&store, store.integrate_draft_folders())
+        .await
+        .unwrap();
+    assert_eq!(store.load_session_folders().await.unwrap().len(), 1);
+}
+
 #[allow(clippy::too_many_lines)] // One migration/delete/content contract on both database backends.
 async fn workspace_contract(store: &Store) {
     store.migrate().await.unwrap();

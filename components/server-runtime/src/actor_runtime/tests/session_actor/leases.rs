@@ -6,6 +6,7 @@ use crate::{
         Answer, Command as Ask, LeaseState, NoticeSource, Refusal as NoWork, Role, Work, WorkKind,
     },
     server::notice_actor::Message,
+    store::notices::watches::{self, Reminders, Watch, WatchTables},
 };
 
 fn work(id: &str) -> Work {
@@ -277,6 +278,91 @@ async fn only_the_work_itself_changes_its_lease() -> Result<()> {
         state(&host).queue.len() + usize::from(state(&host).sent.is_some()),
         1
     );
+    host.shutdown().await?;
+    Ok(())
+}
+
+/// Two sessions hold the lease of a watch. The one whose notices keep the watch ends
+/// both, also with a notice. Any other ends its own one at most. What it says beside that
+/// is taken once and changes nothing, so it never comes again.
+#[tokio::test]
+async fn only_the_keeper_of_a_watch_ends_its_leases() -> Result<()> {
+    let dir = tempdir()?;
+    let host = begun(dir.path()).await?;
+    host.ledger().install_core::<WatchTables>()?;
+    let own = format!("notices:{S}");
+    let stored = |id: &str| {
+        let read = |db: &_| rows::lease(db, S, WorkKind::Watch.name(), id);
+        host.ledger().read(read).unwrap()
+    };
+    for (n, (role, keeper, from, ends)) in [
+        // The target of a watch.
+        (Role::Participant, Some("keeper"), "notices:other", false),
+        (Role::Participant, Some("keeper"), own.as_str(), false),
+        (Role::Participant, Some("keeper"), "notices:keeper", true),
+        // It gave the watch away, or takes the one that came back.
+        (Role::Owner, Some("keeper"), "notices:other", false),
+        (Role::Owner, Some("keeper"), own.as_str(), true),
+        // Its row goes with the turn that says so.
+        (Role::Participant, None, "notices:keeper", true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = format!("watch-{n}");
+        let watch = || Work {
+            kind: WorkKind::Watch,
+            id: id.clone(),
+        };
+        let begin = Ask::Lease {
+            work: watch(),
+            role,
+            deadline_ms: now_ms() + 3_600_000,
+        };
+        give(&host, &format!("lease/{n}"), &ask(begin)).await?;
+        if let Some(keeper) = keeper {
+            let row = Watch {
+                target: S.into(),
+                prompt: id.clone(),
+                owner: None,
+                kind: "peer".into(),
+                started_at_ms: 1,
+                sender_born_ms: None,
+                target_born_ms: None,
+                work: id.clone(),
+                offered: false,
+                result: None,
+                reminders: Reminders::default(),
+            };
+            host.ledger().write(WriteClass::Control, move |home| {
+                home.core::<WatchTables, _>(|tx| watches::put(tx, keeper, &row))
+            })?;
+        }
+        // What was on its way when the watch moved is still taken.
+        hears(&host, from, Ask::Keep { work: watch() }).await?;
+        assert_eq!(refused(&host), 0, "{n}");
+        assert_eq!(stored(&id).as_deref(), Some("kept"), "{n}");
+        hears(&host, from, Ask::End { work: watch() }).await?;
+        assert_eq!(refused(&host), 0, "{n}");
+        let after = if ends { "ended" } else { "kept" };
+        assert_eq!(stored(&id).as_deref(), Some(after), "{n}");
+    }
+    // A notice that names such a lease still arrives.
+    let tell = Ask::Tell {
+        notice: "session-notice:n".into(),
+        text: "text".into(),
+        source: NoticeSource::SessionNotice,
+        clear_generation: None,
+        ends: Some(Work {
+            kind: WorkKind::Watch,
+            id: "watch-1".into(),
+        }),
+    };
+    hears(&host, &own, tell).await?;
+    assert_eq!(refused(&host), 0);
+    assert_eq!(stored("watch-1").as_deref(), Some("kept"));
+    let held = state(&host);
+    assert_eq!(held.queue.len() + usize::from(held.sent.is_some()), 1);
     host.shutdown().await?;
     Ok(())
 }
