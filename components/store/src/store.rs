@@ -1053,6 +1053,8 @@ pub mod machine_commands;
 pub mod machines;
 pub mod push_subscriptions;
 #[cfg(test)]
+mod session_state_tests;
+#[cfg(test)]
 mod test_table_files;
 pub use machines::MachineRecord;
 
