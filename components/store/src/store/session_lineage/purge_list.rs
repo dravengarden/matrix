@@ -20,7 +20,10 @@ use crate::{
     },
 };
 
-/// A domain with rows of sessions. It has to be in [`DOMAINS`].
+mod reached;
+pub(in crate::store) use reached::{listed, reached};
+
+/// A domain with rows of sessions. It has to be in [`DOMAINS`], or it does not move.
 pub(in crate::store) trait SessionRows: Domain {
     /// Every session that has rows here, each once.
     fn sessions(db: &Connection) -> Result<Vec<String>>;
