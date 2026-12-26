@@ -629,8 +629,20 @@ pub(in crate::remote_runtime) fn park_ambiguous_prompt_command(
         ..
     } = command
     {
-        super::super::prompt_tracking::retire_command(shared, session_id, &command_id);
         let notice = cmid.as_deref().is_some_and(is_runtime_ledger_notice_cmid);
+        if notice
+            && let Some(cmid) = cmid.as_ref()
+            && shared.hub.has_store_writer()
+            && !shared.hub.is_actor_session(session_id)
+            && tokio::runtime::Handle::try_current().is_ok()
+        {
+            let (text, cleaned) =
+                strip_prompt_preamble_and_text(&shared.hub, session_id, Some(cmid), content);
+            let notice = (command_id, text, cleaned, cmid.clone());
+            park_notice(shared, session_id.to_owned(), notice, reason.to_owned());
+            return;
+        }
+        super::super::prompt_tracking::retire_command(shared, session_id, &command_id);
         let end = || ActorPromptEnd::Unconfirmed {
             reason: reason.to_owned(),
         };
@@ -645,6 +657,61 @@ pub(in crate::remote_runtime) fn park_ambiguous_prompt_command(
         shared
             .hub
             .broadcast_error(Some(session_id.to_owned()), reason.to_owned());
+    }
+}
+
+/// The first tries, which a stop of the Controller waits for.
+const PARK_TRIES: [u64; 6] = [0, 25, 50, 100, 250, 500];
+const PARK_AGAIN: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Keep a notice as a draft. Its stored record goes only after the draft is stored, so a
+/// start can still find what this process did not finish.
+pub(super) fn park_notice(
+    shared: &Shared,
+    session: String,
+    notice: (String, String, Vec<serde_json::Value>, String),
+    reason: String,
+) {
+    let command = notice.0.clone();
+    (shared.in_flight_prompts.lock()).retire_command(&command);
+    let hub = shared.hub.clone();
+    shared.hub.spawn_teardown_requeue(async move {
+        // The session may have moved to an actor, which finds the stored record.
+        let ours = || hub.work_owner(&session) == crate::core::WorkOwner::Hub;
+        for delay in PARK_TRIES {
+            tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+            if let Some(made) = hub.park_notice_durably(&session, &notice, ours).await {
+                finish_parked_notice(&hub, &session, command, made.then_some(reason));
+                return;
+            }
+        }
+        tracing::error!(session, "a notice cannot be stored as a draft yet");
+        tokio::spawn(async move {
+            let ours = || hub.work_owner(&session) == crate::core::WorkOwner::Hub;
+            while hub.has_store_writer()
+                && hub.session_info(&session).is_some()
+                && !hub.is_actor_session(&session)
+            {
+                tokio::time::sleep(PARK_AGAIN).await;
+                if let Some(made) = hub.park_notice_durably(&session, &notice, ours).await {
+                    finish_parked_notice(&hub, &session, command, made.then_some(reason));
+                    return;
+                }
+            }
+        });
+    });
+}
+
+pub(super) fn finish_parked_notice(
+    hub: &crate::core::Hub,
+    session: &str,
+    command_id: String,
+    draft: Option<String>,
+) {
+    let retired = crate::store::InFlightPromptMutation::RetireCommand { command_id };
+    hub.mutate_in_flight_prompts(session, retired);
+    if let Some(reason) = draft {
+        hub.broadcast_error(Some(session.to_owned()), reason);
     }
 }
 

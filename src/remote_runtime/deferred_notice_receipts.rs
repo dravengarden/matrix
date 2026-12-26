@@ -133,9 +133,8 @@ pub(super) async fn reconcile_session_locked(hub: &Hub, store: &Store, session_i
         let reopenable = delivery.state == NoticeDeliveryState::Enqueued
             || (delivery.state == NoticeDeliveryState::Unknown
                 && delivery.reason.as_deref() == Some("dispatch_unconfirmed"));
-        let legacy_unknown_cmd = receipt.command_id == "unknown-command";
-        let cmd_matches = legacy_unknown_cmd
-            || delivery.dispatch_command_id.as_deref() == Some(receipt.command_id.as_str());
+        let cmd_matches =
+            delivery.dispatch_command_id.as_deref() == Some(receipt.command_id.as_str());
         if !reopenable || delivery.dispatch_started_at_ms.is_none() || !cmd_matches {
             changed = true;
             continue;
@@ -165,17 +164,12 @@ pub(super) async fn reconcile_session_locked(hub: &Hub, store: &Store, session_i
             error: receipt.error.clone(),
             admitted: false,
         };
-        let expected_cmd = if legacy_unknown_cmd {
-            delivery.dispatch_command_id.clone()
-        } else {
-            Some(receipt.command_id.clone())
-        };
         match apply_validated_undelivered_requeue(
             hub,
             pending,
             text,
             content,
-            expected_cmd,
+            Some(receipt.command_id.clone()),
             true,
             receipt_key,
         )

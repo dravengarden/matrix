@@ -36,6 +36,10 @@ impl Hub {
         }
         let sessions = self.inner.sessions.lock();
         let s = sessions.get(session_id)?;
+        // A move to an actor puts its fence up under the same lock.
+        if self.work_owner(session_id) != crate::core::WorkOwner::Hub {
+            return None;
+        }
         let queue = Self::durable_queue_snapshot(s);
         let mut drafts = s.drafts.clone();
         let mut added_drafts = Vec::with_capacity(prompts.len());
@@ -43,8 +47,17 @@ impl Hub {
         for (command, text, content, cid) in prompts {
             let key = (session_id.to_owned(), cid.clone());
             // Its wait for an answer may have ended while this waited for its turn.
-            let kept = (self.inner.lost_drafts.lock().get(&key))
-                .is_some_and(|made| s.drafts.iter().any(|draft| draft.id == made.id));
+            // The text says nothing: two notices can have the same one. A draft without
+            // a name was stored together with the end of its notice.
+            let id = format!("notice-{command}");
+            let made = self
+                .inner
+                .lost_drafts
+                .lock()
+                .get(&key)
+                .map(|made| made.id.clone());
+            let kept =
+                (s.drafts.iter()).any(|draft| draft.id == id || Some(&draft.id) == made.as_ref());
             if kept
                 || is_shown(s, cid)
                 || is_elsewhere(s, &self.inner.notice_claims.lock(), &key, command)
@@ -52,7 +65,8 @@ impl Hub {
                 continue;
             }
             let draft = QueuedMessage {
-                id: self.next_qid(),
+                // The same after a restart, so that nothing makes it twice.
+                id,
                 text: text.clone(),
                 content: content.clone(),
                 cmid: None,
@@ -81,7 +95,14 @@ impl Hub {
         }
         claims
             .in_flight_pending_commits
-            .insert(session_id.to_owned(), DeferredPendingFlush::default());
+            // Until it is stored, the session has rows that the Store may not have.
+            .insert(
+                session_id.to_owned(),
+                DeferredPendingFlush {
+                    dirty: true,
+                    ..Default::default()
+                },
+            );
         Some((
             PendingRecoveryPark {
                 hub: Arc::downgrade(&self.inner),
@@ -112,7 +133,10 @@ impl Hub {
                 claims.in_flight_pending_commits.remove(&preview.session_id);
                 return;
             };
-            s.drafts.extend(preview.added_drafts.iter().cloned());
+            for (draft, (cid, _)) in preview.added_drafts.iter().zip(&preview.settled_notices) {
+                self.note_lost_draft(&preview.session_id, s, cid, draft, false);
+                s.drafts.push(draft.clone());
+            }
             let mut claims = self.inner.notice_claims.lock();
             let queue = s.queue.clone();
             let drafts = s.drafts.clone();
@@ -628,6 +652,33 @@ impl Hub {
             Vec::new(),
         );
         true
+    }
+
+    /// Keep the notice of `command` as a draft, in one write with the end of its delivery.
+    /// Until that write is stored the claim stays, so the notice is not lost with this
+    /// process, and nothing shows a draft that the Store does not have. True: a draft was
+    /// made. False: it is shown, queued or claimed again. None: nothing was stored, or this
+    /// is no longer `decided` when its turn comes.
+    pub(crate) async fn park_notice_durably(
+        &self,
+        session_id: &str,
+        notice: &(String, String, Vec<serde_json::Value>, String),
+        decided: impl Fn() -> bool,
+    ) -> Option<bool> {
+        // A return to the queue or a withdrawal that is being stored ends before this.
+        let _guard = self.pending_commit_lock(session_id).await;
+        if !decided() {
+            return None;
+        }
+        let (mut preview, stored) =
+            self.preview_park_recovery_notices(session_id, std::slice::from_ref(notice))?;
+        if !matches!(stored.await, Ok(Ok(true))) {
+            self.abort_park_recovery_notices(&mut preview);
+            return None;
+        }
+        let made = !preview.added_drafts.is_empty();
+        self.commit_park_recovery_notices(&mut preview);
+        Some(made)
     }
 
     /// The browser parks a timed-out send using the deterministic draft cmid

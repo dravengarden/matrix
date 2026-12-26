@@ -4,6 +4,7 @@ use super::{
     is_runtime_ledger_notice_cmid, park_and_retire_ambiguous_pending,
     replacement_worker_superseded_epoch, teardown,
 };
+use crate::matrix_session_rules::proof::{About, Known, Said, Source, prove};
 
 /// The worker of this notice was replaced while the Machine still had to answer: why the
 /// refusal does not give the notice back. Only one that says so proves that the notice
@@ -24,7 +25,18 @@ fn keeps_refused_notice(shared: &Shared, key: &str, reason: Option<&str>) -> Opt
         return None;
     }
     let why = reason.unwrap_or("the Machine refused the notice without a reason");
-    if !why.starts_with("unhanded:") {
+    // Without that word it may also be the worker of now that refuses.
+    let (source, said) = if why.starts_with("unhanded:") {
+        (Source::Machine, Said::NotUsed)
+    } else {
+        (Source::Unattributed, Said::Refused)
+    };
+    let known = Known {
+        written: true,
+        used: shared.hub.is_cmid_already_echoed(session_id, cmid),
+        settled: false,
+    };
+    if !prove(About::Current, source, said, known).permits_another() {
         return Some(why.to_owned());
     }
     teardown::refused_for_a_person(shared, session_id).then(|| {
