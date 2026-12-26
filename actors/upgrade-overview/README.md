@@ -35,3 +35,13 @@ results from the Rust parity cases. [View tests](tests/view.test.ts) cover
 the synthetic fleet, filters, compaction and history. Keep the Rust reader,
 scope, redaction, planner and cursor authority at cutover. Retire the old
 projection in a separate change after the signed switch is live.
+
+## Test Home measurement
+
+One isolated test switched between two gated bundles with the same
+descriptor. The edit changed the continuation hint from “narrow” to
+“choose fewer”. A throwaway signer signed both artifacts. From the forward
+switch call through the first changed workerd reply took **223 ms**.
+The Home stayed open with no Rust rebuild or restart. Switching back
+restored the complete original reply. The timing excludes the offline
+TypeScript check, bundling and signing. This was a single synthetic run.
