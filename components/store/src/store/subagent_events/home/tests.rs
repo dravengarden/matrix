@@ -1,0 +1,246 @@
+use std::{os::unix::process::ExitStatusExt as _, path::PathBuf};
+
+use super::{Destination::*, *};
+use crate::{
+    actor_ledger::{HomeWriter, RecoveryEvidence, Startup},
+    store::{fixtures::session, preferences::faults::KILL_AT},
+};
+
+struct Host {
+    floor: PathBuf,
+    store: Store,
+    ledger: Ledger,
+    db: Connection,
+}
+
+async fn open_store(file: &Path) -> Store {
+    let url = format!("sqlite://{}?mode=rwc", file.display());
+    let store = Store::connect(&url, file.with_extension("artifacts"))
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+    store
+}
+
+impl Host {
+    async fn open(dir: &Path) -> Self {
+        let home = dir.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let file = dir.join("main.sqlite");
+        let store = open_store(&file).await;
+        let writer = HomeWriter::open(
+            &home,
+            10,
+            1024,
+            Startup::Live,
+            RecoveryEvidence {
+                deleted: &[],
+                revoked: &[],
+            },
+        )
+        .unwrap();
+        let floor = dir.join("floor");
+        std::fs::write(
+            &floor,
+            format!(r#"{{"schema":1,"readerSchema":{OBSERVATIONS}}}"#),
+        )
+        .unwrap();
+        Self {
+            floor,
+            store,
+            ledger: Ledger::start(writer),
+            db: Connection::open(file).unwrap(),
+        }
+    }
+
+    async fn new(dir: &Path) -> Self {
+        let host = Self::open(dir).await;
+        for id in ["a", "b"] {
+            host.store.insert_session(&session(id)).await.unwrap();
+        }
+        host.db
+            .execute_batch(
+                "INSERT INTO subagent_events VALUES
+            ('a','child',2,30,'epoch',43,'[ 3 ]',2),
+            ('a','child',1,20,'epoch',42,'{}',1),
+            ('b','other',1,1,'other',1,'{}',1);
+            INSERT INTO session_worker_task_observations VALUES
+            ('a','worker','kind','owner',11,4,'[]',0),
+            ('a','old','kind','owner',9,3,'[ ]',1),
+            ('b','other','kind','owner',1,1,'[]',0);",
+            )
+            .unwrap();
+        host
+    }
+
+    async fn transfer(&self, to: Destination) {
+        self.store
+            .transfer_observations(&self.ledger, &self.floor, "a", to, &[OBSERVATIONS])
+            .await
+            .unwrap();
+    }
+
+    async fn read(&self) -> Result<Option<Rows>> {
+        self.store.observation_snapshot(&self.ledger, "a").await
+    }
+
+    async fn main(&self) -> Rows {
+        let mut db = sql::acquire(self.store.observation_pool().unwrap())
+            .await
+            .unwrap();
+        Rows::main(&mut db, "a").await.unwrap()
+    }
+
+    fn fenced(&self, fenced: bool) {
+        for change in [
+            "INSERT INTO subagent_events VALUES('a','new',1,1,'e',1,'{}',1)",
+            "INSERT INTO session_worker_task_observations VALUES('a','new','k','o',1,1,'[]',0)",
+            "UPDATE subagent_events SET seq=3 WHERE session_id='a' AND seq=1",
+            "UPDATE session_worker_task_observations SET source_rev=3 WHERE session_id='a'",
+            "UPDATE subagent_events SET session_id='a' WHERE session_id='b'",
+            "UPDATE session_worker_task_observations SET session_id='a' WHERE session_id='b'",
+            "DELETE FROM subagent_events WHERE session_id='a'",
+            "DELETE FROM session_worker_task_observations WHERE session_id='a'",
+        ] {
+            let tx = self.db.unchecked_transaction().unwrap();
+            let result = tx.execute(change, []);
+            assert_eq!(result.is_err(), fenced, "{change}: {result:?}");
+        }
+        for table in TABLES {
+            let tx = self.db.unchecked_transaction().unwrap();
+            assert_eq!(
+                tx.execute(&format!("DELETE FROM {table} WHERE session_id='b'"), [])
+                    .unwrap(),
+                1
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn observations_round_trip_and_fence_only_the_parent() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::new(dir.path()).await;
+    assert!(
+        host.store
+            .move_observations(&host.ledger, &host.floor, "a", Home)
+            .await
+            .is_err()
+    );
+    host.fenced(false);
+    let rows = host.main().await;
+    host.transfer(Home).await;
+    host.transfer(Home).await;
+    assert_eq!(host.read().await.unwrap(), Some(rows));
+    host.fenced(true);
+    host.ledger
+        .core::<Observations, _>(WriteClass::Control, |tx| {
+            tx.execute("UPDATE core_observations_tasks SET source_rev=99", [])?;
+            tx.execute("DELETE FROM core_observations_events WHERE seq=2", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let updated = host.read().await.unwrap().unwrap();
+    host.transfer(Main).await;
+    host.fenced(false);
+    assert_eq!(host.main().await, updated);
+    assert_eq!(host.read().await.unwrap(), None);
+    host.transfer(Home).await;
+    assert_eq!(host.read().await.unwrap(), Some(updated));
+}
+
+#[tokio::test]
+async fn older_store_refused_even_after_return_of_empty_observations() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::new(dir.path()).await;
+    for table in TABLES {
+        host.db
+            .execute(&format!("DELETE FROM {table} WHERE session_id='a'"), [])
+            .unwrap();
+    }
+    for n in 0..2 {
+        let file = dir.path().join(format!("old{n}.sqlite"));
+        host.db
+            .execute("VACUUM INTO ?", [file.to_str().unwrap()])
+            .unwrap();
+        let old = open_store(&file).await;
+        host.transfer(Home).await;
+        assert_eq!(host.read().await.unwrap(), Some(Rows::default()));
+        assert!(old.observation_snapshot(&host.ledger, "a").await.is_err());
+        host.transfer(Main).await;
+        assert!(old.observation_snapshot(&host.ledger, "a").await.is_err());
+    }
+}
+
+const DIR: &str = "MATRIX_TEST_OBSERVATIONS";
+
+#[tokio::test]
+#[ignore = "killed by the crash test"]
+async fn child() {
+    let dir = PathBuf::from(std::env::var_os(DIR).unwrap());
+    let host = Host::open(&dir).await;
+    host.transfer(if dir.join("back").exists() {
+        Main
+    } else {
+        Home
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn crash_at_each_observation_commit_boundary() {
+    let (_, module) = module_path!().split_once("::").unwrap();
+    for back in [false, true] {
+        for point in [
+            "before the mark",
+            "after restoring rows",
+            "after the mark",
+            "before the ledger commit",
+            "between ledger rows and mark",
+            "after the ledger commit",
+            "after releasing the fence",
+        ] {
+            if !back && matches!(point, "after restoring rows" | "after releasing the fence") {
+                continue;
+            }
+            let dir = tempfile::tempdir().unwrap();
+            let host = Host::new(dir.path()).await;
+            let rows = host.main().await;
+            if back {
+                host.transfer(Home).await;
+                std::fs::write(dir.path().join("back"), "").unwrap();
+            }
+            drop(host);
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([&format!("{module}::child"), "--exact", "--ignored"])
+                .env(DIR, dir.path())
+                .env(KILL_AT, point)
+                .stdout(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            assert_eq!(status.signal(), Some(9), "{point}: {status}");
+            let host = Host::open(dir.path()).await;
+            assert_eq!(host.main().await, rows);
+            let snapshot = host.read().await;
+            match point {
+                "before the mark" | "after restoring rows" => {
+                    host.fenced(back);
+                    assert_eq!(snapshot.unwrap(), back.then_some(rows));
+                }
+                "after the ledger commit" if !back => {
+                    host.fenced(true);
+                    assert_eq!(snapshot.unwrap(), Some(rows));
+                }
+                "after releasing the fence" => {
+                    host.fenced(false);
+                    assert_eq!(snapshot.unwrap(), None);
+                }
+                _ => {
+                    host.fenced(true);
+                    assert!(snapshot.is_err(), "{point}");
+                }
+            }
+        }
+    }
+}

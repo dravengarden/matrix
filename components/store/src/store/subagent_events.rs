@@ -4,6 +4,8 @@
 //! observation writer (`crate::subagent_transcripts`) and read in pages by the
 //! Web. Rows never enter the parent's `events` timeline.
 
+pub mod home;
+
 use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
 use crate::store::observed_sql as sql;
 use anyhow::{Context as _, Result};

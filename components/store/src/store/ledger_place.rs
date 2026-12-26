@@ -35,7 +35,7 @@ pub(in crate::store) use together_back::{Back, Table, with};
 /// domain. No user has such an ID.
 pub(in crate::store) const MARKS: &str = "matrix.moved";
 /// The owner is always `MARKS`: no receipt of an operation is written here.
-const PUT_MARK: &str = "INSERT INTO agent_api_operations \
+pub(in crate::store) const PUT_MARK: &str = "INSERT INTO agent_api_operations \
     (owner_user_id,parent_session_id,operation_id,request_hash,created_at_ms) \
     VALUES ($1,'',$2,$3,0) ON CONFLICT (owner_user_id,parent_session_id,operation_id) \
     DO UPDATE SET request_hash=excluded.request_hash";
