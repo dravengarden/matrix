@@ -159,6 +159,10 @@ impl Settle for HoldTables {
         })
     }
 
+    fn copy(rows: &Rows) -> Result<Value> {
+        Ok(Self::facts(rows))
+    }
+
     fn loses(joined: &Rows, sides: &[&Rows]) -> Value {
         let controls: BTreeMap<_, _> = joined.controls.iter().map(|row| (&row.0, row)).collect();
         let less_strict = sides

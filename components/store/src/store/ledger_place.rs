@@ -27,10 +27,12 @@ use crate::{
     file_origin, ledger_format,
 };
 
+pub(in crate::store) mod copies;
 mod fences;
 mod fits;
 mod settle;
 mod together_back;
+pub(in crate::store) use copies::write_copy;
 pub use settle::Keep;
 pub(in crate::store) use settle::Settle;
 pub(in crate::store) use together_back::{Back, Table, with};
@@ -39,11 +41,11 @@ pub(in crate::store) use together_back::{Back, Table, with};
 /// domain. No user has such an ID.
 pub(in crate::store) const MARKS: &str = "matrix.moved";
 /// The owner is always `MARKS`: no receipt of an operation is written here.
-const PUT_MARK: &str = "INSERT INTO agent_api_operations \
+pub(in crate::store) const PUT_MARK: &str = "INSERT INTO agent_api_operations \
     (owner_user_id,parent_session_id,operation_id,request_hash,created_at_ms) \
     VALUES ($1,'',$2,$3,0) ON CONFLICT (owner_user_id,parent_session_id,operation_id) \
     DO UPDATE SET request_hash=excluded.request_hash";
-const DROP_MARK: &str = "DELETE FROM agent_api_operations \
+pub(in crate::store) const DROP_MARK: &str = "DELETE FROM agent_api_operations \
     WHERE owner_user_id=$1 AND parent_session_id='' AND operation_id=$2";
 /// The ledger tells whether the move, or the way back, has happened.
 pub(in crate::store) const MOVING: &str = "moving";
@@ -414,6 +416,9 @@ pub(in crate::store) struct Places {
     pub(super) calls: super::managed_calls::place::Calls,
     pub(super) sessions: super::session_marks::AtStart,
     pub(super) machines: Place<super::machines::ledger::MachineTables>,
+    pub(super) by_session: super::by_session::BySession,
+    /// The state directory of the configured Home, once a start has looked there.
+    pub(super) directory: OnceLock<PathBuf>,
     #[cfg(test)]
     pub(super) model: Place<model_tests::ModelTables>,
     /// Held during the deletion of a user, and while finishing an earlier one.
@@ -559,7 +564,8 @@ pub(in crate::store) fn may_move<D: Domain>(floor: &Path, writes: &[u32]) -> Res
 
 /// Why the rows of a domain with generations are lost, although a ledger has some.
 pub(in crate::store) const ANOTHER_MOVE: &str = "the Home ledger is not the one of the last move";
-const OLDER_COPY: &str = "the Home ledger was put back from a copy, and may lack later changes";
+pub(in crate::store) const OLDER_COPY: &str =
+    "the Home ledger was put back from a copy, and may lack later changes";
 /// Why they stay closed after a ledger could not be read, whatever is found since.
 const NOT_PROVEN: &str = "the Home ledger could not be read once, and nothing shows since \
      that no move took place";
@@ -794,6 +800,9 @@ impl Store {
     async fn locate<D: Domain>(&self, home: Option<PathBuf>, never: bool) -> Result<()> {
         let mut place = D::place(self).source.write().await;
         D::place(self).look_there(home.clone());
+        if let Some(home) = &home {
+            let _ = self.moved.directory.set(home.clone());
+        }
         *place = self.find_domain::<D>(home, never).await?;
         #[cfg(any(test, feature = "test-support"))]
         let located = &D::place(self).order.located;

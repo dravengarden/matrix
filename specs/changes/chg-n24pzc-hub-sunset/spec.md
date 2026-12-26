@@ -5914,9 +5914,10 @@ Every domain that moves with a generation uses the choice above, also the catalo
   all its tables while both stores have the rows. Domains that move together all have
   generations.
 - Before anything changes, the main Store notes the choice with the generation, and a
-  file in `before-choices` beside the ledger gets the rows of both sides. A person removes
-  it. It is in no backup of Matrix, and a later purge of a session does not change it.
-  Keys and tokens of Machines are not in it.
+  file in `before-choices` beside the ledger gets the rows of both sides. It is in no
+  backup of Matrix. The purge of a session removes its rows there too, and the file goes
+  after 30 days. For Machines and holds it has only what a person is shown, without a key,
+  a token or a digest of one.
 - Once a move has ended, the main Store refuses to change the old rows of a session, but
   the purge of the session takes them along. The ledger removes its rows in the commit
   that decides the purge, if an actor has the session. Otherwise it does so once the main
@@ -5929,6 +5930,27 @@ Every domain that moves with a generation uses the choice above, also the catalo
 - Verified-by: `test:components/store/src/store/ledger_place/model_tests.rs::a_purge_goes_through_after_the_move`
 - Verified-by: `test:components/store/src/store/ledger_place/model_tests.rs::a_purge_goes_through_after_a_choice`
 - Verified-by: `test:components/store/src/store/ledger_place/model_tests.rs::rows_stay_without_a_purge_and_with_an_actor`
+- Verified-by: `test:components/store/src/store/ledger_place/copies.rs::a_purged_session_leaves_every_file_and_each_file_has_an_end`
+
+##### The same choice for one session
+
+Some parts move with each session, not as a whole. The mark in the main Store and the row
+in the ledger are then those of the session, both with the generation of its last move.
+
+- If the two do not belong together, only this session is closed until a person chooses.
+  Every other session goes on, and so does the start. A person can always go on with one
+  side.
+- A session that is purged needs no choice. Its rows, its marks and its part of the files
+  in `before-choices` go by themselves.
+- A restored ledger asks once for each session that it had at that time. It does not ask
+  for one that moves later.
+- What either side has begun and not ended is held as uncertain after a choice. Nothing
+  sends it again.
+- Verified-by: `test:components/store/src/store/by_session/model_tests.rs::one_session_can_always_be_chosen`
+- Verified-by: `test:components/store/src/store/by_session/model_tests.rs::an_uncertain_delivery_stays_held_after_a_choice`
+- Verified-by: `test:components/store/src/store/by_session/model_tests.rs::both_files_agree_after_a_crash_and_offer_a_choice_after_a_restore`
+- Verified-by: `test:components/store/src/store/by_session/model_tests.rs::a_purge_goes_through_without_a_choice`
+- Verified-by: `test:components/store/src/store/by_session/model_tests.rs::a_session_with_open_work_does_not_move`
 
 ##### Who decides by a hold and commits in the main Store
 

@@ -1755,6 +1755,13 @@
     "call:write_terminal_tx": 1,
     "sql:update:provider_account_registries": 1
   },
+  "components/store/src/store/by_session.rs": {
+    "call:write_main": 1,
+    "ordering:sessions": 2
+  },
+  "components/store/src/store/by_session/settle.rs": {
+    "call:write_main": 1
+  },
   "components/store/src/store/cache_events.rs": {
     "call:write_retention_ms": 1,
     "sql:delete_from:session_cache_events": 1,
@@ -2400,7 +2407,7 @@
     "sql:update:session_lineage_edges": 3
   },
   "components/store/src/store/session_lineage/purge_list.rs": {
-    "ordering:sessions": 2
+    "ordering:sessions": 3
   },
   "components/store/src/store/session_lineage/sqlite.rs": {
     "call:enqueue_purged_session_scope_sqlite": 1,
