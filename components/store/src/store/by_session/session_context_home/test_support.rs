@@ -1,4 +1,5 @@
 //! A real binding turn for the Core receipt tests, including across a restart.
+#[allow(clippy::wildcard_imports)]
 use super::*;
 use crate::{
     actor_ledger::{HomeWriter, RecoveryEvidence, Startup},
