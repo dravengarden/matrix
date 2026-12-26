@@ -131,7 +131,7 @@ fn twenty_switches_and_five_rollbacks_under_load() -> Result<()> {
         let reader = scope.spawn(move || -> Result<usize> {
             let mut count = 0;
             while flag.load(Ordering::Acquire) {
-                let lease = route.read().clone();
+                let lease = route.read()?;
                 check(&lease.view, lease.number)?;
                 count += 1;
                 thread::sleep(Duration::from_millis(1));
@@ -140,13 +140,13 @@ fn twenty_switches_and_five_rollbacks_under_load() -> Result<()> {
         });
         let result = (|| -> Result<()> {
             for n in 2..=21 {
-                let old = home.active.read().clone();
+                let old = home.active.read()?;
                 home.switch(Change::Forward(release(&signer, n)), |_| {})?;
                 check(&old.view, old.number)?;
-                check(&home.active.read().view, n)?;
+                check(&home.active.read()?.view, n)?;
                 if (n - 1) % 4 == 0 {
                     home.switch(Change::Previous, |_| {})?;
-                    check(&home.active.read().view, old.number)?;
+                    check(&home.active.read()?.view, old.number)?;
                 }
             }
             Ok(())
@@ -157,11 +157,11 @@ fn twenty_switches_and_five_rollbacks_under_load() -> Result<()> {
         assert!(served >= 25, "only {served} concurrent views");
         Ok(())
     })?;
-    assert_eq!(home.active.read().generation, 26);
+    assert_eq!(home.active.read()?.generation, 26);
     drop(home);
     let restored = Home::open(&path, policy(&signer), workers())?;
-    assert_eq!(restored.active.read().generation, 26);
-    check(&restored.active.read().view, 20)?;
+    assert_eq!(restored.active.read()?.generation, 26);
+    check(&restored.active.read()?.view, 20)?;
     drop(restored);
     let old = journal::Journal::open(&path)?;
     check(&old.previous_host(&policy(&signer), &workers())?, 1)?;
