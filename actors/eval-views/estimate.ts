@@ -22,20 +22,20 @@ export type Cell = {
 export const empty: Cell = { units: [], events: 0, missing: 0, excluded: 0 };
 
 export function merge(cells: readonly Cell[]): Cell {
-  const units = new Map<number, Unit>();
-  for (const cell of cells)
-    for (const u of cell.units) {
-      const prev = units.get(u.key);
-      units.set(u.key, {
-        key: u.key,
-        numerator: (prev?.numerator ?? 0) + u.numerator,
-        denominator: (prev?.denominator ?? 0) + u.denominator,
-        bins: [...(prev?.bins ?? []), ...(u.bins ?? [])],
-      });
-    }
+  // The same incarnation may contribute to several collapsed strata.
+  const grouped = Map.groupBy(
+    cells.flatMap((c) => c.units),
+    (u) => u.key,
+  );
+  const units = [...grouped].map(([key, rows]) => ({
+    key,
+    numerator: sum(rows.map((u) => u.numerator)),
+    denominator: sum(rows.map((u) => u.denominator)),
+    bins: histogram(rows),
+  }));
   const seed = cells[0]?.seed;
   return {
-    units: [...units.values()],
+    units,
     events: sum(cells.map((c) => c.events)),
     missing: sum(cells.map((c) => c.missing)),
     excluded: sum(cells.map((c) => c.excluded)),

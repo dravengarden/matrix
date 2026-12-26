@@ -231,3 +231,54 @@ test("worker accepts a fractional answer but rejects bad facts and replay of a m
   assertEquals((await request(["x".repeat(1048576)])).status, 413);
   assertEquals((await request([fact], "transition")).status, 422);
 });
+test("control limits require 14 baseline days and signal an outlier", () => {
+  const previous = Array.from({ length: 14 }, (_, i) => ({
+    at: i * day,
+    cell: { ...turns(12), units: turns(12).units.map((u) => ({ ...u, numerator: 1 + (i % 2) })) },
+  }));
+  const control = {
+    baseline: { from_ms: 0, to_ms: 14 * day },
+    previous,
+    current: [
+      {
+        at: 14 * day,
+        cell: { ...turns(12), units: turns(12).units.map((u) => ({ ...u, numerator: 8 })) },
+      },
+    ],
+  };
+  const query = { ...series, metric: { ...metric, statistic: "ratio" }, total: turns(12), control };
+  const full = answer(query);
+  assert(full.tag === "metric");
+  assertEquals(full.value.control?.method, "xmr");
+  assertEquals(full.value.control?.points[0]?.signal, true);
+  const short = answer({ ...query, control: { ...control, previous: previous.slice(1) } });
+  assert(short.tag === "metric");
+  assertEquals(short.value.control_unavailable, "short_baseline");
+});
+test("missing spark buckets stay in the grid and absent totals consume no bootstrap", () => {
+  const score = {
+    metric,
+    domain: "cache",
+    version: 1,
+    role: "driver",
+    unit: "ratio",
+    direction: "higher_is_better",
+    lifecycle: "active",
+    current: null,
+    previous: turns(12),
+    updated: [],
+    sparkline: [],
+  };
+  const r = answer({
+    tag: "overview",
+    remaining: 0,
+    watermark: 0,
+    previous: { from_ms: 0, to_ms: 14 * day },
+    emitted: 0,
+    dropped: 0,
+    scores: [score],
+  });
+  assert(r.tag === "overview");
+  assertEquals(r.value.domains[0]?.metrics[0]?.sparkline?.length, 7);
+  assertEquals(r.value.budget, { points: 0, exhausted: [metric.id] });
+});

@@ -43,7 +43,10 @@ function order(a: string | null, b: string | null): number {
   return -1;
 }
 function valid(f: T_Fact): boolean {
-  const metric = (m: T_Metric) => m.statistic !== "quantile" || (level(m) >= 0 && level(m) <= 1);
+  const metric = (m: T_Metric) =>
+    m.statistic === "quantile"
+      ? level(m) > 0 && level(m) < 1
+      : m.quantile === undefined && m.scale === undefined;
   const cell = (c: T_Total) => c === null || unique(c.units);
   const buckets = (rows: T_Buckets) =>
     rows.every((r) => cell(r.cell)) && new Set(rows.map((r) => r.at)).size === rows.length;
@@ -59,12 +62,15 @@ function valid(f: T_Fact): boolean {
     case "health":
       return true;
     case "overview":
-      return f.scores.every(
-        (s) =>
-          metric(s.metric) &&
-          cell(s.current) &&
-          cell(s.previous) &&
-          (s.sparkline === undefined || buckets(s.sparkline)),
+      return (
+        f.previous.to_ms > f.previous.from_ms &&
+        f.scores.every(
+          (s) =>
+            metric(s.metric) &&
+            cell(s.current) &&
+            cell(s.previous) &&
+            (s.sparkline === undefined || buckets(s.sparkline)),
+        )
       );
     case "metric": {
       const groups = f.groups ?? [];
@@ -245,18 +251,11 @@ function series(f: T_SeriesQuery, b: Budget, now: number) {
   groups.sort((a, b) => (b.events === a.events ? order(a.value, b.value) : b.events - a.events));
   if (groups.length > 8) {
     const other = new Map<number, Cell | null>();
-    for (const group of groups.splice(8))
-      for (const [at, cell] of group.cells) {
-        const before = other.get(at);
-        other.set(
-          at,
-          before === null || cell === null
-            ? null
-            : before === undefined
-              ? cell
-              : merge([before, cell]),
-        );
-      }
+    const overflow = groups.splice(8).flatMap((g) => [...g.cells]);
+    for (const [at, rows] of Map.groupBy(overflow, ([time]) => time)) {
+      const cells = rows.map(([, cell]) => cell).filter((c) => c !== null);
+      other.set(at, cells.length !== rows.length ? null : merge(cells));
+    }
     groups.push({ value: "other", events: 0, cells: other });
   }
   return groups.map(({ value, cells }) => {
@@ -299,15 +298,23 @@ function overview(f: T_Overview, b: Budget, now: number) {
     const { difference: delta, relative } = compared;
 
     const duration = f.previous.to_ms - f.previous.from_ms;
-    const days = Math.max(1, Math.ceil(duration / 86400000));
+    const days = Math.max(1, Math.floor(duration / 86400000));
     let parts = 12;
     while (days % parts !== 0) parts--;
     const step = (days / parts) * 86400000;
-    const sparkline = s.sparkline?.map(({ at, cell }) => ({
-      bucket_start_ms: at,
-      estimate: cell === null ? null : point(s.metric, cell),
-      partial: at + step > Math.min(f.watermark, now),
-    }));
+    const indexed = new Map<number, Cell | null>(s.sparkline?.map(({ at, cell }) => [at, cell]));
+    const sparkline =
+      s.sparkline === undefined
+        ? undefined
+        : Array.from({ length: Math.ceil(duration / step) }, (_, i) => {
+            const at = f.previous.to_ms + i * step;
+            const cell = indexed.get(at);
+            return {
+              bucket_start_ms: at,
+              estimate: cell === undefined || cell === null ? null : point(s.metric, cell),
+              partial: at + step > Math.min(f.watermark, now),
+            };
+          });
     if (s.sparkline?.some((r) => r.cell === null) === true) b.exhaust(s.metric.id);
     entries.push({
       domain: s.domain,

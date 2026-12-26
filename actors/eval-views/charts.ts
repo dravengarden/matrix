@@ -26,7 +26,7 @@ export function xmr(
   baseline: readonly (number | null)[],
   points: readonly (number | null)[],
 ): Chart | null {
-  const days = baseline.filter((x) => x !== null && Number.isFinite(x)).filter((x) => x !== null);
+  const days = baseline.filter((x) => x !== null).filter(Number.isFinite);
   const margin = 2.66 * range(days);
   if (margin === 0 || !Number.isFinite(margin)) return null;
   const center = sum(days) / days.length;
