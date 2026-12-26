@@ -492,7 +492,7 @@ mod tests {
         // The tools of `here` are on another Machine than its worker.
         let tools = serde_json::json!({
             "schema": 1, "phase": "preparing", "machine_id": "tools", "workspace_id": "w",
-            "runtime": {"machine_id": here.machine_id, "cwd": "/runtime/here"},
+            "runtime": {"machine_id": "near", "cwd": "/runtime/here"},
             "source_path": "/w", "executor_digest": format!("sha256:{}", "ab".repeat(32)),
         });
         let tools = cowboy::execution_environment::ExecutionBinding::from_record(tools);
@@ -526,7 +526,7 @@ mod tests {
             provider_generation_digest: here.provider_generation_digest.clone(),
             provider_auth_generation: None,
             provider_behavior: None,
-            machine_id: here.machine_id.clone(),
+            machine_id: "near".into(),
             workspace_id: None,
             workspace_name: None,
             workspace_source_path: None,
@@ -544,7 +544,8 @@ mod tests {
         let protocol = crate::machine_protocol::MACHINE_PROTOCOL_VERSION;
         let connection = control.install("tools".into(), "one".into(), false, protocol, tx);
         let mut closed = async || {
-            let Some(MachineCommand::Execution { request_id, .. }) = asked.recv().await else {
+            let command = tokio::time::timeout(Duration::from_secs(9), asked.recv()).await;
+            let Ok(Some(MachineCommand::Execution { request_id, .. })) = command else {
                 panic!("the tools were not asked");
             };
             let answer = MachineEvent::ExecutionResponse {
@@ -559,8 +560,8 @@ mod tests {
         let runtime = RemoteRuntime::for_test(state.hub.clone(), Vec::new());
         runtime.connect_for_test();
         runtime.await_inventory_for_test(false);
-        let machine = here.machine_id.clone();
-        state.runtime_router.install(machine, Arc::clone(&runtime));
+        let near = "near".to_owned();
+        state.runtime_router.install(near, Arc::clone(&runtime));
         // The Machine answers the stop of the worker as soon as it is there.
         let answers = tokio::spawn(async move {
             loop {

@@ -58,7 +58,7 @@ async fn fixture_with_pins(root: &std::path::Path, pins: &[String]) -> (Arc<Acco
     .with_config(service_config.clone());
     let (_shutdown_tx, shutdown) = watch::channel(false);
     let state = Arc::new(AccountsState {
-        service_id: "svc-test".into(),
+        service_id: "service-test".into(),
         service_config_path: config_path,
         service_config,
         hub,

@@ -663,7 +663,10 @@ async fn a_plan_that_cannot_be_read_does_not_hold_up_the_others() {
             "replace(result,'\"account_id\":\"','\"account_id\":\"'||CAST(x'ff' AS TEXT))",
         ),
         ("'a-blob'", "x'ff00'"),
-        ("CAST(x'61ff' AS TEXT)", "result"),
+        (
+            "CAST(x'61ff' AS TEXT)",
+            "json_set(result,'$.account_id','33333333-3333-4333-8333-333333333333')",
+        ),
     ] {
         let damaged = format!(
             "INSERT INTO provider_account_operations(owner_user_id,operation_id,request_hash,\
