@@ -70,6 +70,31 @@ impl ActorRows {
             .chain(&mut self.offered)
     }
 
+    /// A committed queue, using the same row shape as the Hub. Missing
+    /// text must never look like an empty message or a cleared queue.
+    #[must_use]
+    pub fn client_snapshot(&self, id: &str, version: u64) -> Option<Outbound> {
+        let ShownRows { value, confirmed } = self.shown()?;
+        Some(Outbound::SyncPatch {
+            state: format!("queue:{id}"),
+            version,
+            value,
+            confirmed,
+            resync: true,
+        })
+    }
+
+    fn shown(&self) -> Option<ShownRows> {
+        self.complete().then(|| {
+            ShownRows::of(
+                &shown(&self.queue),
+                &shown(&self.drafts),
+                self.editor(),
+                &self.editing_token,
+            )
+        })
+    }
+
     fn complete(&self) -> bool {
         self.queue.iter().chain(&self.drafts).all(|row| row.text)
     }
@@ -402,14 +427,7 @@ impl Hub {
     /// empty value would remove them from the client.
     pub(in crate::core) fn shown_rows(&self, session_id: &str) -> Option<ShownRows> {
         let actors = self.inner.actor_sessions.lock();
-        let rows = (actors.rows.get(session_id)).filter(|rows| rows.complete())?;
-        let (queue, drafts) = (shown(&rows.queue), shown(&rows.drafts));
-        Some(ShownRows::of(
-            &queue,
-            &drafts,
-            rows.editor(),
-            &rows.editing_token,
-        ))
+        actors.rows.get(session_id)?.shown()
     }
 
     /// Tell the clients what the actor has. All of it is stored.

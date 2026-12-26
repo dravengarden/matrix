@@ -1125,7 +1125,7 @@ structure-check:
     bun x --no-install biome format tools/check-module-layers.ts tools/check-module-layers_test.ts
     bun test --timeout 60000 ./tools/check-module-layers_test.ts
     bun tools/check-module-layers.ts
-    bun x --no-install biome format tools/check-session-mutation-inventory.ts tools/check-session-mutation-inventory_test.ts
+    bun x --no-install biome format tools/check-session-mutation-inventory.ts tools/check-session-mutation-inventory_test.ts tools/main-store.ts
     bun test --timeout 60000 tools/check-session-mutation-inventory_test.ts
     bun tools/check-session-mutation-inventory.ts
     bun x --no-install biome format tools/check-session-rules.ts tools/check-session-rules_test.ts

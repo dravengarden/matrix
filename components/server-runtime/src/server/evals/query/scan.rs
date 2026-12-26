@@ -38,6 +38,31 @@ impl Budget {
         }
     }
 
+    // Keep the remaining query time unchanged while copying reduced groups.
+    // The worker's own deadline continues to run, even on early returns.
+    #[cfg(target_os = "linux")]
+    pub fn snapshot<'a>(
+        &'a mut self,
+        observation: &'a mut Option<super::observation::Observation>,
+    ) -> Option<(&'a mut super::observation::Observation, impl Drop + 'a)> {
+        struct Pause<'a> {
+            deadline: &'a mut Instant,
+            start: Instant,
+        }
+        impl Drop for Pause<'_> {
+            fn drop(&mut self) {
+                *self.deadline += self.start.elapsed();
+            }
+        }
+        Some((
+            observation.as_mut()?,
+            Pause {
+                deadline: &mut self.deadline,
+                start: Instant::now(),
+            },
+        ))
+    }
+
     pub fn timed_out(&self) -> bool {
         Instant::now() >= self.deadline
     }
@@ -89,7 +114,7 @@ pub(in crate::server::evals) struct Data {
     pub(super) scan: Scan,
     rows: BTreeMap<Family, Vec<Row>>,
     excluded: Vec<(Family, i64, u64)>,
-    capture: (i64, i64),
+    pub(in crate::server::evals) capture: (i64, i64),
     markers: Vec<Marker>,
 }
 
