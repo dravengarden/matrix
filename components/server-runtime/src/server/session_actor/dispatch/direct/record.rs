@@ -58,7 +58,7 @@ impl Flight {
     ) -> Result<Prepared> {
         let p = &prompt;
         let mut previous = db.prepare(
-            "SELECT outcome,result FROM core_delivery_sends
+            "SELECT outcome,result,part FROM core_delivery_sends
              WHERE effect=? AND session=? AND owner=? AND epoch=? AND item=? AND cmid IS ?",
         )?;
         let mut found = previous.query((
@@ -70,6 +70,7 @@ impl Flight {
             &p.cmid,
         ))?;
         if let Some(row) = found.next()? {
+            check_owner(db, p, row.get(2)?)?;
             let outcome: String = row.get(0)?;
             ensure!(outcome != "unknown", "only a person may resolve this send");
             let result: String = row.get(1)?;
@@ -116,11 +117,7 @@ impl Flight {
     pub fn check(&self, db: &Connection) -> Result<Option<&'static str>> {
         let p = &self.prompt;
         let target = &self.expected;
-        binding::check(db, &p.session, target.part)?;
-        ensure!(
-            rows::generation(db, &p.session)? == Some(p.generation),
-            "session changed owner"
-        );
+        check_owner(db, p, target.part)?;
         let mut workers = binding::workers(db, &p.session)?;
         // Observing a connection here can never install or replace a worker.
         let current = workers.current() == Some(target.worker.as_str())
@@ -245,6 +242,7 @@ impl Flight {
     }
 
     pub fn settle(&self, tx: &Connection, reply: &EffectReply) -> Result<()> {
+        check_owner(tx, &self.prompt, self.expected.part)?;
         let outcome = match reply.outcome {
             EffectOutcome::Applied => "delivered",
             EffectOutcome::NotApplied => "refused",
@@ -256,7 +254,16 @@ impl Flight {
     }
 }
 
-/// Both senders keep every old command blocked. NoTrace parks the old
+fn check_owner(db: &Connection, p: &Prompt, part: u64) -> Result<()> {
+    binding::check(db, &p.session, part)?;
+    ensure!(
+        rows::generation(db, &p.session)? == Some(p.generation),
+        "session changed owner"
+    );
+    Ok(())
+}
+
+/// Both senders keep every old command blocked. `NoTrace` parks the old
 /// prompt, so a person can send its text under a new message and effect.
 pub(super) fn available(
     db: &Connection,

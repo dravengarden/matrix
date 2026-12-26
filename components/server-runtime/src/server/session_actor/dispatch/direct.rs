@@ -12,6 +12,7 @@ use super::{
 };
 use crate::{
     actor_ledger::{Connection, CoreTables, WriteClass},
+    file_origin::Origins,
     ledger_format,
     matrix_session_rules::session::Stage,
     remote_runtime::handoff::{self, FinalGate, Handoff, NotWritten, Outcome},
@@ -39,13 +40,21 @@ fn denial(r: Refusal) -> EffectReply {
 
 pub struct Direct<T> {
     ledger: Ledger,
+    origins: Arc<Origins>,
     floor: PathBuf,
     transport: Arc<T>,
 }
 
 impl<T: Ports> Direct<T> {
     /// Only after the reader and the session binding schema have shipped.
-    pub fn new(ledger: Ledger, floor: PathBuf, transport: Arc<T>) -> Result<Self> {
+    /// The caller must first resolve any session hold from startup. Use the
+    /// same origins that observed this Home, including its state directory.
+    pub fn new(
+        ledger: Ledger,
+        origins: Arc<Origins>,
+        floor: PathBuf,
+        transport: Arc<T>,
+    ) -> Result<Self> {
         ensure!(
             ledger_format::WRITES.contains(&ledger_format::PROMPT_SENDS),
             "direct sends disabled"
@@ -53,6 +62,7 @@ impl<T: Ports> Direct<T> {
         ledger.install_core::<record::Sends>()?;
         Ok(Self {
             ledger,
+            origins,
             floor,
             transport,
         })
@@ -120,8 +130,13 @@ impl<T: Ports> Direct<T> {
             .write_owned()
             .await;
         let ledger = self.ledger.clone();
+        let origins = self.origins.clone();
         let loaded = tokio::task::spawn_blocking(move || {
-            ledger.read(|db| Flight::load(db, ledger.cas(), request, prompt))
+            ledger.read(|db| {
+                let tx = db.unchecked_transaction()?;
+                origins.check_open_ledger(&tx)?;
+                Flight::load(&tx, ledger.cas(), request, prompt)
+            })
         })
         .await??;
         let (flight, body) = match loaded {
@@ -144,12 +159,14 @@ impl<T: Ports> Direct<T> {
             .collect::<Result<Vec<_>, _>>()?;
         #[cfg(test)]
         tests::hit("prepared")?;
+        let origins = self.origins.clone();
         let mark = flight.clone();
         let floor = self.floor.clone();
         let ports = self.transport.clone();
         let seq = self
             .ledger
             .core::<record::Sends, _>(WriteClass::Control, move |tx| {
+                origins.check_open_ledger(tx)?;
                 if let Some(reason) = mark.check(tx)? {
                     return Ok(Err(reason));
                 }
@@ -192,9 +209,11 @@ impl<T: Ports> Direct<T> {
         }
         #[cfg(test)]
         tests::hit("received")?;
+        let origins = self.origins.clone();
         let reply = self
             .ledger
             .core::<record::Sends, _>(WriteClass::Control, move |tx| {
+                origins.check_open_ledger(tx)?;
                 flight.settle(tx, &reply)?;
                 #[cfg(test)]
                 tests::hit("settling")?;
@@ -215,6 +234,7 @@ impl<T: Ports> Direct<T> {
     ) -> Result<EffectReply> {
         let ledger = self.ledger.clone();
         let ports = self.transport.clone();
+        let origins = self.origins.clone();
         let check = flight.clone();
         let (report, mut verdict) = oneshot::channel();
         // Runs on the connection task. Neither the start permit nor the
@@ -226,10 +246,12 @@ impl<T: Ports> Direct<T> {
             }
             let decision = ledger
                 .read(|db| {
-                    check.pending(db)?;
+                    let tx = db.unchecked_transaction()?;
+                    origins.check_open_ledger(&tx)?;
+                    check.pending(&tx)?;
                     #[cfg(test)]
                     tests::hit("checked")?;
-                    match ports.admit(db, ledger.cas(), e, &prepared) {
+                    match ports.admit(&tx, ledger.cas(), e, &prepared) {
                         Ok(start) => {
                             ensure!(
                                 start.is_for(&e.session, e.prompt, &e.worker),
@@ -307,6 +329,28 @@ impl<T: Ports> EffectHandler for Direct<T> {
     ) -> BoxFuture<'_, Result<EffectReply>> {
         Box::pin(self.send(request, place))
     }
+}
+
+/// Only ledgers with the new tables need the origin witness. On a changed
+/// copy the bridge has no proof that the prompt can leave.
+pub(super) fn bridge_read<T>(
+    ledger: &Ledger,
+    origins: Option<&Origins>,
+    read: impl FnOnce(&Connection) -> Result<T>,
+) -> Result<T> {
+    ledger.read(|db| {
+        let tx = db.unchecked_transaction()?;
+        let moved: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema
+             WHERE name IN ('core_session_parts','core_delivery_sends'))",
+            [],
+            |row| row.get(0),
+        )?;
+        if moved {
+            origins.context("no Home witness")?.check_open_ledger(&tx)?;
+        }
+        read(&tx)
+    })
 }
 
 /// The bridge still serves pre-binding ledgers. A transfer in progress has

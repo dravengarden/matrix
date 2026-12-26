@@ -128,8 +128,13 @@ impl Prompts {
         let owner_request = prompt.requested && prompt.by.is_owner();
         let notice = cmid.clone();
         let notice = notice.filter(|cmid| crate::agent_model::is_reserved_call_notice_cmid(cmid));
+        let origins = self
+            .state
+            .store
+            .as_ref()
+            .map(|store| store.origins().clone());
         let json = tokio::task::spawn_blocking(move || {
-            ledger.read(|db| {
+            direct::bridge_read(&ledger, origins.as_deref(), |db| {
                 if !direct::bridge_allowed(
                     db,
                     &session,
@@ -195,8 +200,13 @@ impl Prompts {
         };
         let (ledger, id) = (self.ledger.clone(), prompt.session.clone());
         let (generation, epoch) = (prompt.generation, prompt.epoch);
+        let origins = self
+            .state
+            .store
+            .as_ref()
+            .map(|store| store.origins().clone());
         let decided = tokio::task::spawn_blocking(move || {
-            ledger.read(|db| {
+            direct::bridge_read(&ledger, origins.as_deref(), |db| {
                 let key = rows::PromptKey {
                     session: &id,
                     generation,

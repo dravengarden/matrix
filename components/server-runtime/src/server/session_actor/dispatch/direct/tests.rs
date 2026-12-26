@@ -248,6 +248,8 @@ enum Mode {
     Policy,
     ClearAtGate,
     OutdatedAtGate,
+    RestoreAtGate,
+    RestoreAfterWrite,
     ChangeDuringAdmission(&'static str),
 }
 
@@ -434,6 +436,9 @@ impl Transport for Fake {
                     .await
                     .unwrap();
             }
+            if mode == Mode::RestoreAtGate {
+                restore(&ledger).await;
+            }
             let outcome = match mode {
                 Mode::Repeated => Outcome::NotWritten(NotWritten::Repeated),
                 Mode::Disconnected => Outcome::NotWritten(NotWritten::NotConnected),
@@ -458,6 +463,9 @@ impl Transport for Fake {
                     }
                 },
             };
+            if mode == Mode::RestoreAfterWrite {
+                restore(&ledger).await;
+            }
             Settled {
                 session_id: prompt.session_id,
                 part: prompt.part,
@@ -485,7 +493,11 @@ async fn clear(ledger: &Ledger) {
 
 fn handler(home: HomeWriter, dir: &Path, mode: Mode) -> Direct<Fake> {
     let ledger = Ledger::start(home);
+    let origins = Arc::new(Origins::default());
+    origins.locate(dir.to_owned());
+    origins.suppose(crate::file_origin::DataFile::Ledger, None);
     Direct {
+        origins,
         ledger: ledger.clone(),
         floor: dir.join("floor"),
         transport: Arc::new(Fake {
@@ -1096,4 +1108,69 @@ async fn delivery_hold_returns_only_the_verified_unsent_prompt() -> Result<()> {
         assert_eq!(count, 0);
         Ok(())
     })
+}
+
+const RESTORE: &str = "CREATE TABLE file_restores AS SELECT 1 AS epoch";
+
+async fn restore(ledger: &Ledger) {
+    ledger
+        .core::<rows::SessionTables, _>(WriteClass::Control, |tx| {
+            tx.execute(RESTORE, [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_replaced_ledger_cannot_authorize_or_settle_a_send() -> Result<()> {
+    for mode in [
+        Mode::Normal,
+        Mode::ChangeDuringAdmission(RESTORE),
+        Mode::RestoreAtGate,
+        Mode::RestoreAfterWrite,
+    ] {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path();
+        let d = handler(seed(path, false)?, path, mode);
+        if mode == Mode::Normal {
+            restore(&d.ledger).await;
+        }
+        for _ in 0..2 {
+            assert!(send(&d).await.is_err());
+        }
+        let marked = matches!(mode, Mode::RestoreAtGate | Mode::RestoreAfterWrite);
+        assert!(bridge_read(&d.ledger, Some(&d.origins), |_| Ok(())).is_err());
+        let written = mode == Mode::RestoreAfterWrite;
+        assert_eq!(
+            d.transport.starts.load(Ordering::SeqCst),
+            usize::from(written)
+        );
+        assert_eq!(path.join("frames").exists(), written);
+        d.ledger.read(|db| {
+            let rows: (i64, i64) = db.query_row(
+                "SELECT count(*), count(*) FILTER (WHERE outcome='unknown') FROM core_delivery_sends",
+                [], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            let count = i64::from(marked);
+            assert_eq!(rows, (count, count));
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_snapshot_cannot_answer_even_a_remembered_receipt() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path();
+    let d = handler(seed(path, false)?, path, Mode::Normal);
+    assert_eq!(send(&d).await?.outcome, EffectOutcome::Applied);
+    let file = Connection::open(path.join("home.sqlite3"))?;
+    file.pragma_update(None, "application_id", crate::file_origin::SNAPSHOT_ID)?;
+    assert!(send(&d).await.is_err());
+    assert_eq!(
+        fs::read_to_string(path.join("frames"))?,
+        format!("handoff:{ID}\n")
+    );
+    Ok(())
 }
