@@ -4,7 +4,7 @@
 //! others would be read as if the work were complete.
 use std::path::{Path, PathBuf};
 
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use tokio::task::spawn_blocking;
 
 use super::{
@@ -49,6 +49,50 @@ fn problem(mark: Option<&str>, seen: &Seen) -> Option<&'static str> {
 }
 
 impl Store {
+    /// Read a group without the startup path that can finish its move. The
+    /// ledger rows and generations share a snapshot. For Main, check the marks
+    /// again after reading so a concurrent move cannot silently empty a page.
+    pub(in crate::store) async fn read_group<D: Domain, T: Send + 'static>(
+        &self,
+        home: PathBuf,
+        main: impl Future<Output = Result<T>>,
+        read: impl FnOnce(&Connection) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let names = D::TOGETHER;
+        ensure!(names.contains(&D::NAME), "domain has no move group");
+        let mark = self.moved_mark::<D>().await?;
+        for name in names.iter().filter(|name| **name != D::NAME) {
+            ensure!(self.mark(name).await? == mark, DIFFERENT_MARKS);
+        }
+        if let Some(value) = &mark {
+            ensure!(
+                matches!(value.split_once(':'), Some((MOVED, generation)) if !generation.is_empty()),
+                "the move is unfinished or unknown"
+            );
+        }
+        let rows = spawn_blocking(move || -> Result<Option<T>> {
+            let Some(db) = open_read_only(&home)? else {
+                ensure!(mark.is_none(), NO_WITNESS);
+                return Ok(None);
+            };
+            let tx = db.unchecked_transaction()?;
+            if let Some(reason) = problem(mark.as_deref(), &seen(&tx, names)?) {
+                anyhow::bail!(reason);
+            }
+            mark.map(|_| read(&tx)).transpose()
+        })
+        .await??;
+        if let Some(rows) = rows {
+            return Ok(rows);
+        }
+        let rows = main.await?;
+        ensure!(
+            self.moved_mark::<D>().await?.is_none(),
+            "a move began during the read"
+        );
+        Ok(rows)
+    }
+
     /// Look at all of them at once, before one is used. If they fit, note for all of
     /// them how their move ended, in one commit. Otherwise change nothing, and say why
     /// none may be used. A ledger that cannot be read says nothing here.

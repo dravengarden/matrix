@@ -515,7 +515,12 @@ async fn lineage_freeze_floor_rebases_subagent_anchor_in_reducer_and_durable_tab
 
 #[tokio::test]
 async fn lineage_question_pages_paginate_in_sql_and_survive_parent_purge() {
-    let (store, _dir) = test_store().await;
+    let dir = tempfile::tempdir().unwrap();
+    let url = format!("sqlite://{}", dir.path().join("main.sqlite").display());
+    let store = Store::connect(&url, dir.path().join("artifacts"))
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
     store.insert_session(&session("parent-q")).await.unwrap();
     store.insert_session(&session("child-q")).await.unwrap();
     let user_msg = |seq: u64, text: &str| Envelope {
@@ -548,6 +553,10 @@ async fn lineage_question_pages_paginate_in_sql_and_survive_parent_purge() {
 
     store.delete_session("parent-q").await.unwrap();
     assert_eq!(store.purge_deleted(-1).await.unwrap(), 1);
+    // A fresh offline reader has no parent session to look up.
+    let store = Store::connect_read_only(&url, dir.path().join("unused"))
+        .await
+        .unwrap();
     let archived_edge = store.lineage_edge("child-q").await.unwrap().unwrap();
     assert!(archived_edge.segment_id.is_some());
 
