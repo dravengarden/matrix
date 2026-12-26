@@ -29,13 +29,13 @@ fn recovered(actors: &Actors) -> Vec<(String, Option<String>)> {
         .collect()
 }
 
-async fn after_exit(notice: bool) {
+async fn after_exit(notice: Option<(&str, String, Command)>) {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path();
     let machine = Machine::default();
     let actors = begin(path, &machine, true).await;
-    let (id, body, command) = if notice {
-        (NOTICE, format!("text of {NOTICE}"), tell(NOTICE))
+    let (id, body, command) = if let Some(input) = notice {
+        input
     } else {
         ("ordinary", "ordinary".to_owned(), submit("ordinary"))
     };
@@ -73,10 +73,33 @@ async fn after_exit(notice: bool) {
 
 #[tokio::test]
 async fn delivery_a6_notice_ack_without_echo_survives_two_opens() {
-    after_exit(true).await;
+    after_exit(Some((NOTICE, format!("text of {NOTICE}"), tell(NOTICE)))).await;
 }
 
 #[tokio::test]
 async fn delivery_a6_prompt_ack_without_echo_survives_two_opens() {
-    after_exit(false).await;
+    after_exit(None).await;
+}
+
+#[tokio::test]
+async fn delivery_a6_background_ack_without_echo_survives_two_opens() {
+    use crate::{
+        matrix_session_rules::work::{Command as Work, NoticeSource},
+        store::background_commands::completion_id_for_bg_command,
+    };
+    let id = completion_id_for_bg_command("command");
+    let body = "Finished\nsecond line".to_owned();
+    let command = Command::Work {
+        command: Work::Tell {
+            notice: id.clone(),
+            text: body.clone(),
+            source: NoticeSource::BackgroundCommand,
+            clear_generation: Some(0),
+            ends: None,
+        },
+        open: true,
+        unread: false,
+        context: Context::Open,
+    };
+    after_exit(Some((&id, body, command))).await;
 }

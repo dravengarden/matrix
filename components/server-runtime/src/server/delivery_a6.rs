@@ -7,6 +7,7 @@ use std::{
 
 use crate::matrix_session_rules::{
     Now, Rules, Status,
+    proof::{About, Known, Proof, Said, Source, prove},
     queue::Drain,
     session::{
         Command, Context, Effect, Facts, Identity, Input, Kind, New, NoticeRow, Origin, Session,
@@ -16,7 +17,7 @@ use crate::matrix_session_rules::{
     work::NoticeSource,
 };
 
-const IDS: [&str; 2] = ["prompt", "call-notice:n"];
+const IDS: [&str; 2] = ["prompt", "completion"];
 const BODIES: [&str; 2] = ["person\nsecond line", "notice\nsecond line"];
 
 fn index(id: &str) -> usize {
@@ -27,8 +28,8 @@ fn intake(i: usize) -> Command {
     if i == 1 {
         return Command::Tell {
             notice: IDS[i].into(),
-            source: NoticeSource::ManagedCall,
-            clear_generation: None,
+            source: NoticeSource::BackgroundCommand,
+            clear_generation: Some(0),
             ends: None,
             reports: true,
             stored: None,
@@ -236,8 +237,9 @@ impl Node {
 
     fn apply(&self, name: &'static str, command: Command, phase: Phase) -> Self {
         let mut next = self.next(name);
-        next.env.phase = phase;
-        next.home.commit(command, self.env.connection != 1);
+        if next.home.commit(command, self.env.connection != 1) {
+            next.env.phase = phase;
+        }
         if next.home.commands.len() > self.home.commands.len() {
             next.env.phase = Phase::Reserved;
             next.env.ended = false;
@@ -297,6 +299,31 @@ impl Node {
         match env.phase {
             Phase::Ready => unreachable!(),
             Phase::Reserved => {
+                let proof = prove(
+                    About::Current,
+                    Source::BeforeWrite,
+                    Said::Refused,
+                    Known {
+                        written: false,
+                        used: false,
+                        settled: false,
+                    },
+                );
+                assert_eq!(proof, Proof::NotWritten);
+                assert!(!proof.costs_a_try());
+                let mut local = self.apply(
+                    "local veto",
+                    Command::Returned {
+                        epoch,
+                        keeps_request: true,
+                        passes: true,
+                        reason: None,
+                    },
+                    Phase::Ready,
+                );
+                local.env.proved[item] = true;
+                assert_eq!(local.sink, self.sink);
+                visit(local);
                 let mut sent = self.next("write");
                 sent.sink
                     .write(number, env.worker, self.home.bodies[item].unwrap());
@@ -313,18 +340,7 @@ impl Node {
                     Phase::Heard,
                 ));
                 visit(self.apply("uncertain", Command::Unconfirmed { epoch }, Phase::Heard));
-                let mut back = self.apply(
-                    "proved return",
-                    Command::Returned {
-                        epoch,
-                        keeps_request: true,
-                        passes: true,
-                        reason: None,
-                    },
-                    Phase::Ready,
-                );
-                back.env.proved[item] = true;
-                visit(back);
+                self.returns(item, epoch, &mut visit);
             }
             Phase::Heard => {
                 if self.sink.echo[item].is_none() {
@@ -340,6 +356,82 @@ impl Node {
                 }
             }
         }
+        self.observations(item, epoch, number, cmid, visit);
+    }
+
+    fn returns(&self, item: usize, epoch: u64, visit: &mut impl FnMut(Self)) {
+        let current = self.sink.frames.last().unwrap().1 == self.env.worker;
+        let used = self.sink.echo[item].is_some();
+        for (name, source, said, exact) in [
+            ("proved return", Source::ItsWorker, Said::NotUsed, true),
+            ("broker refusal", Source::Machine, Said::NotUsed, true),
+            (
+                "unclear refusal",
+                Source::Unattributed,
+                Said::Refused,
+                false,
+            ),
+            (
+                "connected refusal",
+                if current {
+                    Source::ItsWorker
+                } else {
+                    Source::OtherWorker
+                },
+                Said::Refused,
+                current,
+            ),
+        ] {
+            let known = Known {
+                written: true,
+                used,
+                settled: false,
+            };
+            let proof = prove(About::Current, source, said, known);
+            assert_eq!(proof.permits_another(), exact && !used, "{name} {known:?}");
+            assert_eq!(proof.costs_a_try(), exact && !used);
+            if proof.permits_another() {
+                let mut back = self.apply(
+                    name,
+                    Command::Returned {
+                        epoch,
+                        keeps_request: true,
+                        passes: true,
+                        reason: None,
+                    },
+                    Phase::Ready,
+                );
+                back.env.proved[item] = true;
+                visit(back);
+            } else {
+                visit(self.apply(name, Command::Unconfirmed { epoch }, Phase::Heard));
+            }
+            // A duplicate can only observe an already committed settlement.
+            assert!(
+                !prove(
+                    About::Current,
+                    source,
+                    said,
+                    Known {
+                        settled: true,
+                        ..known
+                    }
+                )
+                .permits_another()
+            );
+            assert_eq!(prove(About::Another, source, said, known), Proof::Elsewhere);
+        }
+    }
+
+    fn observations(
+        &self,
+        item: usize,
+        epoch: u64,
+        number: usize,
+        cmid: String,
+        mut visit: impl FnMut(Self),
+    ) {
+        let env = self.env;
         if matches!(env.phase, Phase::Written | Phase::Heard) {
             if !env.ended {
                 for (name, command) in [
@@ -491,6 +583,10 @@ fn delivery_a6_committed_decisions() {
     assert!(start.elapsed() < Duration::from_secs(180));
     for report in &reports {
         for required in [
+            "local veto",
+            "unclear refusal",
+            "broker refusal",
+            "connected refusal",
             "write",
             "ack",
             "echo",
