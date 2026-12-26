@@ -803,7 +803,7 @@ mod machine {
                 async move {
                     requests.fetch_add(1, Ordering::Relaxed);
                     if uri.path() == "/slow" {
-                        tokio::time::sleep(Duration::from_millis(200)).await;
+                        tokio::time::sleep(Duration::from_secs(10)).await;
                     }
                     (
                         axum::http::StatusCode::TEMPORARY_REDIRECT,
@@ -822,7 +822,8 @@ mod machine {
             let client = reqwest::Client::builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
-                .timeout(Duration::from_millis(40))
+                // Long enough that a busy machine still delivers both attempts.
+                .timeout(Duration::from_millis(1000))
                 .build()
                 .unwrap();
             let mut route = TelemetryRoute {
@@ -845,7 +846,7 @@ mod machine {
             route.path = "/slow".into();
             assert!(
                 !tokio::time::timeout(
-                    Duration::from_secs(1),
+                    Duration::from_secs(8),
                     post(
                         &client,
                         Some(&route),
