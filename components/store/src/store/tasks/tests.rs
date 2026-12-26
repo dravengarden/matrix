@@ -264,6 +264,8 @@ async fn open_tasks_move_as_they_are() {
     let pending: Vec<_> = main.browsers.iter().map(|(_, one)| one.pending()).collect();
     assert_eq!((pending, main.receipts.len()), (vec![true, false], 2));
 
+    let told = "UPDATE background_command_notices SET state='consumed'";
+    store.execute_for_test(told).await.unwrap();
     let hold = store.hold_notices().unwrap();
     let moves = || store.move_notices_for_test(&hold, &path, &ledger, &floor);
     for point in ["after the mark", "before the ledger commit"] {
