@@ -1,11 +1,16 @@
 //! A subscription sign-in binds the account identity under the owner lock.
 use super::*;
 use crate::store::provider_accounts::{
-    Change, Mutation, MutationResult, logins::DispatchRejection,
+    Change, Mutation, MutationResult,
+    logins::{DispatchRejection, DispatchScope, NativeCompletion, Request},
 };
-use crate::{account_controls::AccountState, store::account_controls::StateChange};
+use crate::{
+    account_controls::AccountState,
+    store::account_controls::{StateChange, test_home},
+};
 
 const OWNER: &str = "0123456789abcdef0123456789abcdef";
+const MACHINE: &str = "ovh";
 
 async fn store(root: &std::path::Path) -> Store {
     let url = format!("sqlite://{}", root.join("db.sqlite3").display());
@@ -362,13 +367,18 @@ async fn a_sign_in_binds_and_commits_only_for_its_admitted_live_request() {
     assert!(fox.identity_fingerprint.is_none());
 }
 
-#[tokio::test]
-#[allow(clippy::too_many_lines)] // One durable native-to-vault lifecycle fixture.
-async fn antigravity_native_promotion_keeps_source_and_commits_once_above_all_native_generations() {
-    use crate::store::provider_accounts::logins::{DispatchScope, NativeCompletion, Request};
+fn login_request(account: &ProviderAccountId, machine: &str, method: &str) -> Request {
+    Request {
+        account_id: account.clone(),
+        machine_id: machine.into(),
+        provider_version: "1".into(),
+        generation_digest: "digest".into(),
+        method: method.into(),
+    }
+}
 
-    let root = tempfile::tempdir().unwrap();
-    let store = store(root.path()).await;
+/// An account that signed in on one Machine, whose sign-in may be promoted.
+async fn native_login(store: &Store) -> (ProviderAccountId, NativeCompletion, DispatchScope) {
     let MutationResult::Applied(created) = store
         .mutate_provider_accounts(
             OWNER,
@@ -387,15 +397,12 @@ async fn antigravity_native_promotion_keeps_source_and_commits_once_above_all_na
         panic!("create")
     };
     let account = created.account_id;
-    let input = |machine: &str, method: &str| Request {
-        account_id: account.clone(),
-        machine_id: machine.into(),
-        provider_version: "1".into(),
-        generation_digest: "digest".into(),
-        method: method.into(),
-    };
     let native = store
-        .claim_native_provider_login(OWNER, "native-ovh", &input("ovh", "google-subscription"))
+        .claim_native_provider_login(
+            OWNER,
+            "native-ovh",
+            &login_request(&account, MACHINE, "google-subscription"),
+        )
         .await
         .unwrap();
     for index in 0..3 {
@@ -403,13 +410,13 @@ async fn antigravity_native_promotion_keeps_source_and_commits_once_above_all_na
             .claim_native_provider_login(
                 OWNER,
                 &format!("native-other-{index}"),
-                &input("other", "google-subscription"),
+                &login_request(&account, "other", "google-subscription"),
             )
             .await
             .unwrap();
     }
     let public = store
-        .machine_encryption_public_key("ovh")
+        .machine_encryption_public_key(MACHINE)
         .await
         .unwrap()
         .unwrap();
@@ -423,7 +430,7 @@ async fn antigravity_native_promotion_keeps_source_and_commits_once_above_all_na
         .await
         .unwrap();
     let source = NativeCompletion {
-        machine_id: "ovh".into(),
+        machine_id: MACHINE.into(),
         recipient_fingerprint,
         profile: crate::provider_account::NativeProfileReceipt {
             account_id: account.clone(),
@@ -449,13 +456,41 @@ async fn antigravity_native_promotion_keeps_source_and_commits_once_above_all_na
         .bind_native_login_identity(OWNER, "native-ovh", &source, created.registry.revision)
         .await
         .unwrap();
+    (account, source, scope)
+}
+
+#[tokio::test]
+async fn antigravity_native_promotion_keeps_source_and_commits_once_above_all_native_generations() {
+    promotes_once(false).await;
+}
+
+/// The same once the holds are in the Home ledger.
+#[tokio::test]
+async fn a_promotion_asks_the_ledger_for_the_hold() {
+    promotes_once(true).await;
+}
+
+#[allow(clippy::too_many_lines)] // One durable native-to-vault lifecycle fixture.
+async fn promotes_once(moved: bool) {
+    let root = tempfile::tempdir().unwrap();
+    let store = store(root.path()).await;
+    let _ledger = if moved {
+        let ledger = test_home::open(root.path());
+        test_home::move_out(&store, &ledger, root.path())
+            .await
+            .unwrap();
+        Some(ledger)
+    } else {
+        None
+    };
+    let (account, source, scope) = native_login(&store).await;
     let old = store
         .provider_login_receipt(OWNER, "native-ovh")
         .await
         .unwrap()
         .unwrap();
 
-    let request = input("ovh", "google-account");
+    let request = login_request(&account, "ovh", "google-account");
     let claim = store
         .claim_native_promotion(OWNER, "promote", &request)
         .await
@@ -712,4 +747,125 @@ async fn portable_observation_rechecks_antigravity_kill_switch_under_owner_lock(
         .unwrap()
         .unwrap();
     assert_eq!(observe().await.unwrap(), 7);
+}
+
+async fn block(store: &Store, account: &ProviderAccountId, state: AccountState) {
+    let change = StateChange {
+        account_id: account.as_str(),
+        owner_user_id: OWNER,
+        provider_id: "antigravity",
+        state,
+        reason: "fixture",
+        until_ms: None,
+        expected_revision: None,
+        fence: None,
+        now_ms: 1,
+    };
+    store.set_account_state(&change).await.unwrap().unwrap();
+}
+
+/// A block after the move refuses a promotion at both of its steps, and so does a lost
+/// ledger. A block that arrives after the decision waits for the commit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn no_block_lands_between_the_decision_and_the_commit_of_a_promotion() {
+    let root = tempfile::tempdir().unwrap();
+    let store = store(root.path()).await;
+    let (account, source, scope) = native_login(&store).await;
+    let ledger = test_home::open(root.path());
+    test_home::move_out(&store, &ledger, root.path())
+        .await
+        .unwrap();
+    let request = login_request(&account, MACHINE, "google-account");
+    let claim = store
+        .claim_native_promotion(OWNER, "promote", &request)
+        .await
+        .unwrap();
+    let scope = DispatchScope {
+        registry_revision: store.provider_accounts(OWNER).await.unwrap().revision,
+        ..scope
+    };
+    store
+        .with_provider_login_dispatch(OWNER, "promote", &claim, &scope, || Ok(()))
+        .await
+        .unwrap();
+    let login = SignInLogin {
+        request_id: &claim.receipt.request_id,
+        machine_id: MACHINE,
+    };
+    // Whoever blocks the account while a step runs. It may not be stored before the end.
+    let blocks_meanwhile = || {
+        let (other, account) = (store.clone(), account.clone());
+        let blocked = tokio::spawn(async move {
+            block(&other, &account, AccountState::Blocked).await;
+        });
+        let limit = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        // It waits once nobody else can begin to decide.
+        while store.moved.hold_changes.try_read().is_ok() {
+            assert!(!blocked.is_finished(), "blocked before the commit");
+            assert!(std::time::Instant::now() < limit, "nobody waits");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        blocked
+    };
+
+    block(&store, &account, AccountState::Blocked).await;
+    let refused = store.commit_native_promotion::<()>(
+        OWNER,
+        &account,
+        (login, &source),
+        || panic!("a blocked account reached the precheck"),
+        |_| panic!("a blocked account reached the vault"),
+    );
+    let refused = refused.await.unwrap_err().to_string();
+    assert_eq!(refused, "antigravity_account_blocked");
+
+    // The account is free, and a process that does not find the ledger cannot know.
+    block(&store, &account, AccountState::Ok).await;
+    let url = format!("sqlite://{}", root.path().join("db.sqlite3").display());
+    let lost = Store::connect(&url, root.path().join("artifacts"));
+    let lost = lost.await.unwrap();
+    let elsewhere = root.path().join("elsewhere");
+    lost.locate_holds(Some(elsewhere)).await.unwrap();
+    let refused = lost.commit_native_promotion::<()>(
+        OWNER,
+        &account,
+        (login, &source),
+        || panic!("an unknown hold reached the precheck"),
+        |_| panic!("an unknown hold reached the vault"),
+    );
+    assert_eq!(refused.await.unwrap_err().to_string(), "unavailable");
+
+    // Blocked during the first step, which commits. The second one asks again.
+    let mut blocked = None;
+    let refused = store.commit_native_promotion::<()>(
+        OWNER,
+        &account,
+        (login, &source),
+        || {
+            blocked = Some(blocks_meanwhile());
+            Ok(())
+        },
+        |_| panic!("a blocked account reached the vault"),
+    );
+    let refused = refused.await.unwrap_err().to_string();
+    assert_eq!(refused, "antigravity_account_blocked");
+    blocked.unwrap().await.unwrap();
+
+    // Blocked during the second one: it commits, and then the block is there.
+    block(&store, &account, AccountState::Ok).await;
+    let mut blocked = None;
+    let committed = store.commit_native_promotion(
+        OWNER,
+        &account,
+        (login, &source),
+        || Ok(()),
+        |floor| {
+            blocked = Some(blocks_meanwhile());
+            Ok(((), floor + 1))
+        },
+    );
+    committed.await.unwrap();
+    blocked.unwrap().await.unwrap();
+    let hold = store.account_control(account.as_str()).await.unwrap();
+    assert_eq!(hold.unwrap().state, AccountState::Blocked);
 }

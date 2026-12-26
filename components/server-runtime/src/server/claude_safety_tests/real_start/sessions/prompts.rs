@@ -366,6 +366,17 @@ fn child() {
         shifts(&controller, &dir, "home").await;
         record_without_a_worker(&controller, &machine).await;
         hit("after the record").unwrap();
+        // The report that the start ended comes from another task, and may be stored
+        // before the process ends. From here on it stays in this channel.
+        let _unheard = if std::env::var("MATRIX_ACTOR_TEST_POINT").as_deref() == Ok("AfterSettle") {
+            until("the actor has the start", async || {
+                in_ledger(&dir).status == json!("starting")
+            })
+            .await;
+            Some(controller.hub().listen_for_actors())
+        } else {
+            None
+        };
         controller.disconnect();
         tokio::time::sleep(Duration::from_secs(60)).await;
         unreachable!("the process ends first");

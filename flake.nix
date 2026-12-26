@@ -886,6 +886,17 @@
           ./tools/lib/command.ts
         ];
       };
+      # Both bundles read a hand-written file list. As derivations of their own
+      # they build in a second, so `release-bundles-check` finds an import that a
+      # list misses at the start of the gate, not the release after it.
+      review-signal-checker =
+        pkgs.runCommandLocal "matrix-review-signal-checker.js" { } ''
+          ${bun}/bin/bun build ${review-signal-checker-src}/tools/review-signal-risk.ts --target=bun --outfile="$out"
+        '';
+      frontend-performance-report =
+        pkgs.runCommandLocal "matrix-frontend-performance-report.js" { } ''
+          ${bun}/bin/bun build ${frontend-performance-report-src}/tools/frontend-performance-report.ts --target=bun --outfile="$out"
+        '';
       # current_exe resolves the release symlink to this package, so the
       # closed Plugin runtime must be beside the real executable too.
       cowboy-controller-postInstall = ''
@@ -893,7 +904,7 @@
         ln -s ${bun}/bin/bun "$out/bin/cowboy-plugin-js"
         mkdir -p "$out/libexec/review-signal-risk"
         : > "$out/libexec/review-signal-risk/bunfig.toml"
-        ${bun}/bin/bun build ${review-signal-checker-src}/tools/review-signal-risk.ts --target=bun --outfile="$out/libexec/review-signal-risk/checker.js"
+        install -m 644 ${review-signal-checker} "$out/libexec/review-signal-risk/checker.js"
         cat >"$out/bin/cowboy-review-signal-risk" <<EOF
         #!${pkgs.runtimeShell}
         cd "$out/libexec/review-signal-risk"
@@ -1239,8 +1250,7 @@
           ln -s ${vascoPkg}/bin/vasco "$out/bin/vasco"
           mkdir -p "$out/libexec"
           ln -s ${vascoPkg}/share/vasco/vasco.js "$out/libexec/vasco.js"
-          ${bun}/bin/bun build ${frontend-performance-report-src}/tools/frontend-performance-report.ts \
-            --target=bun --outfile="$out/libexec/frontend-performance-report.js"
+          install -m 644 ${frontend-performance-report} "$out/libexec/frontend-performance-report.js"
           cat >"$out/bin/cowboy-frontend-performance-report" <<EOF
           #!${pkgs.runtimeShell}
           exec ${bun}/bin/bun "$out/libexec/frontend-performance-report.js" --cowboy "$out/bin/cowboy" "\$@"
@@ -1630,6 +1640,8 @@
         # fails the gate rather than a release build.
         cowboy-machine-src = pkgs.runCommandLocal "cowboy-machine-src" { } "ln -s ${machine-src} $out";
         cowboy-code-adapter-src = pkgs.runCommandLocal "cowboy-code-adapter-src" { } "ln -s ${code-adapter-src} $out";
+        matrix-review-signal-checker = review-signal-checker;
+        matrix-frontend-performance-report = frontend-performance-report;
         cowboy-plugin-pack-src = pkgs.runCommandLocal "cowboy-plugin-pack-src" { } "ln -s ${cowboy-src} $out";
         cowboy-deletion-conformance = cowboy-deletion-conformance;
         cowboy-code-adapter = cowboy-code-adapter;
