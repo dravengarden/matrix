@@ -179,7 +179,16 @@ async fn the_next_prompt_leaves_when_the_hub_sees_the_turn_end() -> Result<()> {
         hub.end_turn(S, Some("t"), true);
         hub.set_status(S, Seen::Running, None);
         let rx = open.then_some(rx);
-        bring(heard).await;
+        let (stop, stopped) = watch::channel(false);
+        let task = tokio::spawn(heard.run(stopped));
+        for _ in 0..500 {
+            if stored(&host, "a").is_none() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        stop.send_replace(true);
+        task.await?;
         let seen = state(&host);
         assert_eq!(stored(&host, "a"), None, "the agent has shown it");
         assert_eq!(seen.sent.is_some(), open);
@@ -439,7 +448,13 @@ async fn reports_lost_with_the_process_are_made_up_for_after_the_start() -> Resu
         look(&mut evidence).await;
         if runs {
             let seen = state(&host);
-            assert_eq!(seen.sent, before.sent, "{case:?}: its turn runs");
+            // The agent has shown an accepted one, so its text goes before its turn ends.
+            let gone = echoed && heard == Some(true);
+            let sent = before.sent.clone().filter(|_| !gone);
+            assert_eq!(seen.sent, sent, "{case:?}: its turn runs");
+            assert_eq!(stored(&host, "a").is_none(), gone, "{case:?}");
+            assert!(!seen.flight.free(), "{case:?}: its turn runs");
+            assert_eq!(seen.queue.len(), 1, "{case:?}: the next one waits");
             assert_eq!(seen.status, Status::Busy);
             second.end_turn(S, Some("t"), true);
             second.set_status(S, Seen::Running, None);

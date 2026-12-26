@@ -49,10 +49,21 @@ async fn a_prompt_whose_worker_is_gone_becomes_one_draft_unless_the_agent_showed
             machine.lose_worker("s");
             over(&actors).await;
             if next {
-                // It waits until somebody has looked, and then gets a new worker.
+                // It gets a new worker, but not while somebody still looks for the other
+                // one. Then it is as any prompt in the queue of a crashed session.
                 give(&actors.host, "s", "next", &submit("b")).await;
             }
             settle(&actors).await;
+            if next && !echoed {
+                assert_eq!(state(&actors.host, "s").queue.len(), 1);
+                assert_eq!(machine.settled().await.len(), 1);
+                let now = Rule::SendNow {
+                    id: "b".to_owned(),
+                    by: Origin::Owner,
+                    command: None,
+                };
+                give(&actors.host, "s", "client/now", &decide(now, None)).await;
+            }
             if next {
                 assert!(machine.wait_for(2).await, "{}", actors.hub.explain().await);
                 machine.settled().await;

@@ -213,10 +213,14 @@ async fn delivery_a3_idle_or_gone_waits_for_a_worker_that_may_come_back() {
     machine.rejoin_worker("s");
     machine.settled().await;
     look_for(&actors, &mut evidence, Duration::from_millis(500)).await;
+    assert_eq!(kept(&actors), [], "it is there");
+    actors.hub.disconnect();
     machine.part_worker("s");
     actors.hub.reconnect(&machine).await;
     look_for(&actors, &mut evidence, LIMIT / 2).await;
-    assert_eq!(kept(&actors), [], "too early");
+    let seen = state(&actors.host, "s");
+    let explained = actors.hub.explain().await;
+    assert_eq!(kept(&actors), [], "too early: {seen:?}\n{explained}");
     look_for(&actors, &mut evidence, LIMIT * 2).await;
     assert_eq!(kept(&actors), Sent::Prompt.draft());
     assert_eq!(count(&machine.settled().await, "a"), 1, "sent again");
@@ -397,10 +401,7 @@ async fn delivery_a3_stop_holds_back_a_prompt_that_is_shown_during_its_preparati
     assert!(reached.await.is_ok(), "{}", actors.hub.explain().await);
     assert_eq!(machine.delivered().len(), 1);
     machine.echo("s", "a", "a");
-    until("the echo is heard", || {
-        machine.unread("s") == 0 && hub.is_cmid_already_echoed("s", "a")
-    })
-    .await;
+    until("the attempt is over", || !hub.sends_actor_prompt("s")).await;
     latch.release();
 
     assert!(machine.wait_for(2).await, "{}", actors.hub.explain().await);

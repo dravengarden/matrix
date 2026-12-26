@@ -451,7 +451,7 @@ pub fn decided(db: &Connection, key: PromptKey<'_>) -> Result<Option<Decided>> {
 pub fn item_of(db: &Connection, key: PromptKey<'_>) -> Result<Option<String>> {
     Ok(db
         .query_row(
-            "SELECT item FROM core_session_prompts
+            "SELECT item_id FROM core_session_prompts
              WHERE session_id=? AND generation=? AND epoch=?",
             params![key.session, key.generation, key.epoch],
             |row| row.get(0),

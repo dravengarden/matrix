@@ -251,7 +251,7 @@ impl Hub {
                 origin: sent.map(|sent| origin(&sent.origin)),
             },
             generation: None,
-            quiet: true,
+            quiet: false,
             late: None,
             stored: None,
         });
@@ -321,7 +321,8 @@ impl Hub {
                 origin: None,
             },
             generation: Some(way.generation),
-            quiet: true,
+            // The next prompt may wait for this alone.
+            quiet: false,
             late: None,
             stored: None,
         });
