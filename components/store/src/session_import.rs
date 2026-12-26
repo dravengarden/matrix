@@ -59,6 +59,18 @@ pub enum Shape {
     Restart,
 }
 
+/// Global settings moved as a unit. None is a session suffix, including
+/// the single map of dormant sessions. Never append a session ID to these.
+pub const GLOBAL_RETAINED_SETTINGS: &[&str] = &[
+    keys::AGENT_TOOLS_PREFIX,
+    keys::AGENT_REVIEW_EFFORT_PREFIX,
+    keys::AGENT_TURN_BUDGET_PREFIX,
+    keys::PROVIDER_ACCOUNT_LOGOUT_PREFIX,
+    keys::PROVIDER_UPDATE_FAILURE_PREFIX,
+    keys::SESSION_DORMANT_SINCE,
+    keys::TRANSCRIPT_ANCHORS_CALLS_SINCE,
+];
+
 /// Every setting that a session can have, by its prefix.
 pub const SETTINGS: &[(&str, Setting)] = {
     use Setting::{Moves, Settled, Stays};
@@ -112,6 +124,8 @@ pub const SETTINGS: &[(&str, Setting)] = {
         (keys::SESSION_SOL_DELEGATION_DELIVERY_PREFIX, Stays),
         // The Hub has the Trash, also for the session of an actor.
         (keys::SESSION_TRASHED_WITH_PREFIX, Stays),
+        // The retention reads it there, whoever has the queue.
+        (keys::PERSON_TRASH_SESSION_PREFIX, Stays),
         (
             keys::SESSION_WAITING_MOVES_PREFIX,
             Settled(|value| open(value, Refusal::DraftTransfer)),

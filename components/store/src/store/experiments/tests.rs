@@ -1185,7 +1185,7 @@ async fn delayed_experiment_fact_keeps_admitted_agent() {
         "SELECT agent_no FROM experiment_mcp_call_facts WHERE session_id=$1",
     )
     .bind(id)
-    .fetch_one(&store.sqlite().pool)
+    .fetch_one(store.facts_pool())
     .await
     .unwrap();
     assert_eq!(agent, 1);

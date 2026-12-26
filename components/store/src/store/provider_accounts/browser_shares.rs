@@ -17,6 +17,7 @@ use super::browser_placements::Refusal;
 use super::{Change, Mutation, MutationResult, Receipt, Registry, label_valid};
 use crate::provider_account::ProviderAccountId;
 use crate::store::observed_sql as sql;
+use crate::store::provider_accounts::registry_rows::{RegistryRow, RegistryRows as _};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use sha2::Digest as _;
@@ -693,8 +694,7 @@ impl Store {
         let hash = crate::digest::hex_sha256(&serde_json::to_vec(input)?);
         Ok({
             let mut tx = sql::begin(&self.sqlite().pool).await?;
-            sql::query("INSERT INTO provider_account_registries (owner_user_id,revision,value) VALUES ($1,0,$2) ON CONFLICT (owner_user_id) DO UPDATE SET revision=provider_account_registries.revision")
-            .bind(owner).bind(serde_json::to_string(&Registry::default())?).execute(&mut *tx).await?;
+            tx.open_registry(owner).await?;
             let old: Option<(String,String)> = sql::query_as("SELECT request_hash,result FROM provider_account_operations WHERE owner_user_id=$1 AND operation_id=$2")
             .bind(owner).bind(operation).fetch_optional(&mut *tx).await?;
             if let Some((old_hash, result)) = old {
@@ -704,13 +704,7 @@ impl Store {
                     MutationResult::Invalid("operation_reused")
                 });
             }
-            let value: String = sql::query_scalar(
-                "SELECT value FROM provider_account_registries WHERE owner_user_id=$1",
-            )
-            .bind(owner)
-            .fetch_one(&mut *tx)
-            .await?;
-            let mut registry: Registry = serde_json::from_str(&value)?;
+            let mut registry = RegistryRow::found(tx.registry_row(owner).await?)?.registry()?;
             if registry.revision != input.expected_revision {
                 return Ok(MutationResult::Conflict(registry));
             }
@@ -766,8 +760,7 @@ impl Store {
                 .bind(owner).bind(row.member.encode()).bind(&row.share_id).bind(&row.family).execute(&mut *tx).await?;
             }
             write_bindings!(tx, owner, shares);
-            sql::query("UPDATE provider_account_registries SET revision=$1,value=$2 WHERE owner_user_id=$3")
-            .bind(registry.revision).bind(serde_json::to_string(&registry)?).bind(owner).execute(&mut *tx).await?;
+            tx.save_registry(owner, &registry).await?;
             let receipt = Receipt {
                 registry,
                 account_id: applied.subject,
@@ -797,9 +790,12 @@ impl Store {
         let key = share_key(owner, share_id);
         {
             let mut tx = sql::begin(&self.sqlite().pool).await?;
-            let locked = sqlite_observe::query_origin("provider_accounts::browser_shares", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
-            .bind(owner).execute(&mut *tx)).await?;
-            if locked.rows_affected() != 1 {
+            let locked = sqlite_observe::query_origin(
+                "provider_accounts::browser_shares",
+                tx.lock_registry(owner),
+            )
+            .await?;
+            if !locked {
                 return Ok(Err(Refusal::ShareChanged));
             }
             let shares = decode(
@@ -825,13 +821,7 @@ impl Store {
             }
             match member {
                 Member::Account(member) => {
-                    let value: String = sql::query_scalar(
-                        "SELECT value FROM provider_account_registries WHERE owner_user_id=$1",
-                    )
-                    .bind(owner)
-                    .fetch_one(&mut *tx)
-                    .await?;
-                    let registry: Registry = serde_json::from_str(&value)?;
+                    let registry = RegistryRow::found(tx.registry_row(owner).await?)?.registry()?;
                     match registry
                         .accounts
                         .iter()
@@ -889,8 +879,11 @@ impl Store {
         let key = share_key(owner, share_id);
         Ok({
             let mut tx = sql::begin(&self.sqlite().pool).await?;
-            sqlite_observe::query_origin("provider_accounts::browser_shares", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
-            .bind(owner).execute(&mut *tx)).await?;
+            sqlite_observe::query_origin(
+                "provider_accounts::browser_shares",
+                tx.lock_registry(owner),
+            )
+            .await?;
             let deleting: Option<Option<i64>> = sql::query_scalar("SELECT deleting_ms FROM provider_browser_shares WHERE owner_user_id=$1 AND share_id=$2")
             .bind(owner).bind(share_id).fetch_optional(&mut *tx).await?;
             let Some(Some(_)) = deleting else {

@@ -40,6 +40,7 @@ fn only_these_files_name_the_usage_tables() {
             "components/store/src/store/usage.rs",
             "components/store/src/store/usage/execution.rs",
             "components/store/src/store/usage/history.rs",
+            "components/store/src/store/usage/home.rs",
             "components/store/src/store/usage/postgres.rs",
             "components/store/src/store/usage/sqlite.rs",
         ]

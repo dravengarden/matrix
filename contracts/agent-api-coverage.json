@@ -334,6 +334,7 @@
     "doc_translation::routes": "exception:browser \u2014 viewport block translation, cached lookup and cache clearing serve the browser bilingual reader; typed translation preferences are exposed via preferences.get('doc_translation') and preferences.update.",
     "external_intake::routes": "exception:host \u2014 external automation intake surface authenticated by a host-configured Bearer token; agents operate inside sessions via MCP.",
     "home_admission_http::routes": "exception:host \u2014 opt-in HomeAdmission v1 session admission, signed netmap revocation intake, and node-level status require authenticated host or peer transport outside agent MCP calls.",
+    "machine_api::owner_command::routes": "exception:human \u2014 enrolment and revocation of Machines need the signed-in human owner; an agent session must not enroll or revoke a Machine. The route is off for now (machine_commands::ENABLED is false).",
     "mcp_bindings::routes": "exception:identity \u2014 session MCP policy writes are owner-authorized CAS and launch preparation is Controller-owned; agents observe bindings through configuration.read('mcp').",
     "peer_notices::routes": "exception:native \u2014 the blocking prompt wait serves `cowboy session wait` inside a turn; agents observe the same state through sessions.queue and sessions.info, and queue.submit notify:true delivers the outcome.",
     "pinned_docs::routes": "docs.list",

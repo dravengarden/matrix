@@ -148,7 +148,7 @@ impl Store {
         let rows = sql::query_as::<_, (String, String, String, i64, i64, i32)>(query)
             .bind(session)
             .bind(i64::try_from(seq)?)
-            .fetch_all(&self.sqlite().pool)
+            .fetch_all(self.turn_facts().await?.readers())
             .await?;
         let [(owner, provider, account, created, at, agent)] = rows.as_slice() else {
             return Ok(());
@@ -250,7 +250,7 @@ impl Store {
                 .bind(account)
                 .bind(now - 30 * DAY)
                 .bind(now)
-                .fetch(&self.sqlite().pool);
+                .fetch(self.turn_facts().await?.readers());
             while let Some(row) = stream.try_next().await? {
                 let key = (row.session_id.clone(), row.event_id.clone());
                 let evidence = evidence

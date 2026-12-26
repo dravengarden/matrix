@@ -14,7 +14,10 @@
 use std::{
     collections::{BTreeMap, HashSet},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -28,6 +31,7 @@ use super::preferences::faults;
 use super::{
     StorageBackend, Store, observed_sql as sql,
     session_fence::{self, MARK},
+    session_lineage::moved_purge::{Purged, RECEIPT, purged_under, receipt_of},
     sqlite::SqliteStorage,
 };
 use crate::{actor_ledger::Ledger, ledger_format};
@@ -64,6 +68,14 @@ pub(in crate::store) fn has_moved(mark: &str) -> bool {
     matches!(serde_json::from_str(mark), Ok(Mark::Moved { .. }))
 }
 
+/// The number of the move that this mark ends.
+pub(in crate::store) fn generation_of(mark: &str) -> Option<u64> {
+    match serde_json::from_str(mark) {
+        Ok(Mark::Moved { generation }) => Some(generation),
+        _ => None,
+    }
+}
+
 /// A session that the Hub must not restore from its rows in the main Store.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LeftOut {
@@ -77,12 +89,32 @@ pub enum LeftOut {
 #[derive(Default)]
 pub(super) struct AtStart {
     left_out: parking_lot::RwLock<Option<BTreeMap<String, LeftOut>>>,
-    /// The open ledger, for [`agents`].
-    ledger: std::sync::OnceLock<Ledger>,
+    /// The ledger for [`agents`]. It is there before the purges may go on in it.
+    agents_ledger: OnceLock<Ledger>,
     /// This Controller runs the actors of sessions.
     runs_actors: AtomicBool,
     /// Why no session at all may act, see [`hold`].
     hold: parking_lot::RwLock<Option<String>>,
+    /// The file with the reader floor of the host.
+    floor: parking_lot::RwLock<Option<PathBuf>>,
+    /// The ledger of the open Home, see [`Store::open_session_ledger`].
+    ledger: OnceLock<Ledger>,
+}
+
+impl AtStart {
+    /// The ledger of this Home, once it is open.
+    pub(super) fn ledger(&self) -> Option<&Ledger> {
+        self.ledger.get()
+    }
+
+    pub(super) fn floor(&self) -> Option<PathBuf> {
+        self.floor.read().clone()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn set_floor(&self, floor: PathBuf) {
+        *self.floor.write() = Some(floor);
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,6 +124,11 @@ enum Owner {
 }
 
 type Owners = BTreeMap<String, Owner>;
+
+/// Why a session is left out that the ledger has purged.
+const PURGE_GOES_ON: &str = "this session is being deleted";
+const PURGED: &str = "this session was deleted for good, but the main Store does not agree; it may be another copy. \
+     A person can say that it stays deleted";
 
 fn has_owners(db: &Connection) -> Result<bool> {
     let query = "SELECT EXISTS(SELECT 1 FROM sqlite_schema \
@@ -421,6 +458,12 @@ impl Store {
         })
     }
 
+    /// The Home is open. Purges go on in its ledger, and it is asked who uses a
+    /// conversation of a Provider.
+    pub fn open_session_ledger(&self, ledger: &Ledger) {
+        let _ = self.moved.sessions.ledger.set(ledger.clone());
+    }
+
     /// Compare the marks with the ledger, before anything reads a session.
     /// `home` is the state directory of the configured Home. A ledger that
     /// cannot be read makes the sessions with a mark unavailable, not the start.
@@ -434,15 +477,21 @@ impl Store {
         home: Option<PathBuf>,
         floor: Option<&Path>,
     ) -> Result<()> {
+        *self.moved.sessions.floor.write() = floor.map(Path::to_owned);
         let births = self.settle_births().await?;
         let marks = self.session_marks().await?;
         // A Store that never had a ledger is no evidence of anything.
         let sqlite = matches!(self.backend, StorageBackend::Sqlite(_));
         let unreadable = |reason: String, gone| Look::Unreadable { reason, gone };
+        let mut purges = BTreeMap::new();
+        let read = |home: PathBuf| anyhow::Ok((read_owners(&home)?, purged_under(&home)?));
         let (owners, look) = match home.filter(|_| sqlite) {
-            Some(home) => match spawn_blocking(move || read_owners(&home)).await? {
-                Ok(Some((owners, has_sessions))) => (owners, Look::Readable { has_sessions }),
-                Ok(None) => (
+            Some(home) => match spawn_blocking(move || read(home)).await? {
+                Ok((Some((owners, has_sessions)), noted)) => {
+                    purges = noted;
+                    (owners, Look::Readable { has_sessions })
+                }
+                Ok((None, _)) => (
                     Owners::new(),
                     unreadable("there is no ledger".to_owned(), true),
                 ),
@@ -473,8 +522,13 @@ impl Store {
                 }
             }
             Look::Readable { .. } => {
+                let back = self.settle_purged(&purges, &marks).await?;
+                left_out.extend(back);
                 let ids: HashSet<&String> = marks.keys().chain(owners.keys()).collect();
                 for id in ids {
+                    if purges.contains_key(id) {
+                        continue;
+                    }
                     let (mark, owner) = (marks.get(id), owners.get(id).copied());
                     if births.contains(id) && births::may_finish(mark, owner) {
                         // The start finishes it once the ledger is open.
@@ -505,6 +559,59 @@ impl Store {
         }
         *self.moved.sessions.left_out.write() = Some(left_out);
         Ok(())
+    }
+
+    /// The sessions that the ledger has purged. While the main Store has a part to do, it has
+    /// the very session that was deleted, with the mark of its move. After that it has the
+    /// receipt of this purge and nothing else. Anything else can only come from another copy,
+    /// also one that never knew the session, or that has purged it on its own. So a person
+    /// decides, and until then nothing may use or delete what is there.
+    async fn settle_purged(
+        &self,
+        purges: &BTreeMap<String, Purged>,
+        marks: &BTreeMap<String, Mark>,
+    ) -> Result<BTreeMap<String, LeftOut>> {
+        let StorageBackend::Sqlite(db) = &self.backend else {
+            return Ok(BTreeMap::new());
+        };
+        let ids = serde_json::to_string(&purges.keys().collect::<Vec<_>>())?;
+        let found: Vec<(String, bool, Option<i64>, Option<String>)> = sql::query_as(
+            "SELECT ids.value, row.id IS NOT NULL, row.deleted_at_ms, receipt.value \
+             FROM json_each($1) AS ids LEFT JOIN sessions AS row ON row.id=ids.value \
+             LEFT JOIN settings AS receipt ON receipt.key=$2 || ids.value",
+        )
+        .bind(ids)
+        .bind(RECEIPT)
+        .fetch_all(&db.pool)
+        .await
+        .context("look for sessions that the ledger has purged")?;
+        let mut left_out = BTreeMap::new();
+        for (id, row, deleted_at_ms, receipt) in found {
+            let Some(purge) = purges.get(&id) else {
+                continue;
+            };
+            let mark = marks.get(&id);
+            let moved = Mark::Moved {
+                generation: purge.generation,
+            };
+            let before = purge.goes_on
+                && deleted_at_ms == Some(purge.deleted_at_ms)
+                && receipt.is_none()
+                && mark == Some(&moved);
+            let after = !row && receipt == Some(receipt_of(&purge.decision)) && mark.is_none();
+            if before || (purge.goes_on && after) {
+                left_out.insert(id, LeftOut::Unavailable(PURGE_GOES_ON.to_owned()));
+            } else if !after {
+                let held = Mark::Held {
+                    reason: PURGED.to_owned(),
+                };
+                if mark != Some(&held) {
+                    self.mark_session(&id, Some(&held)).await?;
+                }
+                left_out.insert(id, LeftOut::Unavailable(PURGED.to_owned()));
+            }
+        }
+        Ok(left_out)
     }
 
     /// Say so before the restore, which then brings back what the main Store
@@ -539,6 +646,49 @@ impl Store {
             .map(|id| (id, LeftOut::Unavailable(reason.to_owned())))
             .collect())
     }
+}
+
+type Unmatched = BTreeMap<String, Option<String>>;
+
+/// A restored Main may still have a mark but no corresponding session.
+pub(crate) fn orphan_marks(db: &Connection) -> Result<Unmatched> {
+    let mut statement = db.prepare(
+        "SELECT substr(key,length(?1)+1),value FROM settings
+         WHERE substr(key,1,length(?1))=?1 AND NOT EXISTS(
+           SELECT 1 FROM sessions WHERE id=substr(settings.key,length(?1)+1))",
+    )?;
+    let rows = statement.query_map([MARK], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Last read of Main before closure. Start from the sessions themselves:
+/// a session still in the Hub need not have a mark or a ledger row.
+pub(crate) fn closure_sessions(
+    db: &Connection,
+    owners: &BTreeMap<String, u64>,
+) -> Result<(BTreeMap<String, u64>, Unmatched)> {
+    let mut query = db.prepare(
+        "SELECT s.id, m.value FROM sessions AS s
+        LEFT JOIN settings AS m ON m.key=?1 || s.id",
+    )?;
+    let mut rows = query.query([MARK])?;
+    let mut moved = BTreeMap::new();
+    let mut remaining = BTreeMap::new();
+    while let Some(row) = rows.next()? {
+        let id: String = row.get(0)?;
+        let text: Option<String> = row.get(1)?;
+        match text.as_deref().and_then(|s| serde_json::from_str(s).ok()) {
+            Some(Mark::Moved { generation })
+                if !id.is_empty() && generation > 0 && owners.get(&id) == Some(&generation) =>
+            {
+                ensure!(moved.insert(id, generation).is_none(), "duplicate session");
+            }
+            _ => {
+                remaining.insert(id, text);
+            }
+        }
+    }
+    Ok((moved, remaining))
 }
 
 #[cfg(test)]

@@ -23,6 +23,9 @@ pub struct Waiting {
     pub trashed_at_ms: i64,
     /// Why it has not happened yet.
     pub reason: Option<String>,
+    /// Older requests could have come from automatic retention. Never infer intent.
+    #[serde(default)]
+    pub authorized: bool,
 }
 
 fn key(session: &str) -> String {
@@ -54,17 +57,19 @@ pub fn is_early(state: &AppState, members: &[String]) -> bool {
 pub fn waits(state: &Arc<AppState>, root: &str, members: &[String]) -> bool {
     let waits = is_early(state, members);
     if waits {
-        if let Some(trashed_at_ms) = trashed_at_ms(state, root) {
+        let at = trashed_at_ms(state, root);
+        if let Some(trashed_at_ms) = at {
             note(state, root, trashed_at_ms, None);
         }
         let (state, root, members) = (Arc::clone(state), root.to_owned(), members.to_vec());
-        tokio::spawn(async move { run(&state, &root, &members).await });
+        tokio::spawn(async move { run(&state, &root, &members, at).await });
     }
     waits
 }
 
 fn note(state: &AppState, root: &str, trashed_at_ms: i64, reason: Option<String>) {
     let waiting = Waiting {
+        authorized: true,
         trashed_at_ms,
         reason,
     };
@@ -73,8 +78,10 @@ fn note(state: &AppState, root: &str, trashed_at_ms: i64, reason: Option<String>
     }
 }
 
-async fn run(state: &Arc<AppState>, root: &str, members: &[String]) {
-    let at = trashed_at_ms(state, root);
+async fn run(state: &Arc<AppState>, root: &str, members: &[String], at: Option<i64>) {
+    if !is_still_there(state, root, at) {
+        return;
+    }
     let ready = async {
         if back(state, root, at, members).await? {
             passing::drain(state, members).await?;
@@ -161,7 +168,7 @@ pub(in crate::server) async fn back(
 /// A round of the Trash.
 pub fn retry(state: &Arc<AppState>) {
     for (session, waiting) in waiting(state) {
-        if state.hub.is_left_out(&session) {
+        if !waiting.authorized || state.hub.is_left_out(&session) {
             continue; // Its reason is shown with it.
         }
         if trashed_at_ms(state, &session) == Some(waiting.trashed_at_ms) {

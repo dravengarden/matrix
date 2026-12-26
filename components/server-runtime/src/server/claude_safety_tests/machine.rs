@@ -811,6 +811,28 @@ impl Machine {
         }
     }
 
+    /// After driving retry timers, leave the Controller running on real time.
+    /// SQLite threads and the Unix socket need a chance to expose a late send
+    /// before a restart or a person's next action can hide it.
+    pub(super) async fn after_drive(&self) -> Vec<Delivered> {
+        self.real_quiet(Duration::from_millis(1_500)).await
+    }
+
+    /// Keep the last window of each actor Controller open for the full five
+    /// seconds. Actor delivery retries use wall time (one second, then two
+    /// more), so advancing Tokio alone would miss the second retry.
+    pub(super) async fn after_actor_drive(&self) -> Vec<Delivered> {
+        self.real_quiet(QUIET).await
+    }
+
+    async fn real_quiet(&self, quiet: Duration) -> Vec<Delivered> {
+        let start = Instant::now();
+        while let Some(left) = quiet.checked_sub(start.elapsed()) {
+            tokio::time::sleep(left).await;
+        }
+        self.delivered()
+    }
+
     pub(super) fn drop_connection(&self) {
         self.0.lock().connection = None;
     }
@@ -1008,7 +1030,9 @@ fn command_received(state: &mut State, command: CoreCommand) {
             let id = session.session_id.clone();
             if !session.adopt_only {
                 if !state.workers.contains_key(&id) {
-                    state.asked_to_start.push((id.clone(), Instant::now()));
+                    state
+                        .asked_to_start
+                        .push((id.clone(), tokio::time::Instant::now().into_std()));
                 }
                 if state.loses_launches {
                     state.lost_launch = Some(session);
@@ -1058,7 +1082,7 @@ fn command_received(state: &mut State, command: CoreCommand) {
             }
             let staged = state.staged.remove(&session_id).unwrap();
             if !state.workers.contains_key(&session_id) {
-                let asked = (session_id.clone(), Instant::now());
+                let asked = (session_id.clone(), tokio::time::Instant::now().into_std());
                 state.asked_to_start.push(asked);
             }
             state.start(&session_id, staged);
