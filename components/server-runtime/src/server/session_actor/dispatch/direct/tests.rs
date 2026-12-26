@@ -31,6 +31,10 @@ pub(super) fn hit(point: &str) -> Result<()> {
 const ID: &str = "session/s/prompt/1/1";
 
 fn request() -> EffectRequest {
+    prompt_request(false)
+}
+
+fn prompt_request(requested: bool) -> EffectRequest {
     EffectRequest {
         actor: "session:s".into(),
         owner_scope: "o".into(),
@@ -43,7 +47,7 @@ fn request() -> EffectRequest {
             epoch: 1,
             item: "item".into(),
             cmid: Some("m".into()),
-            requested: false,
+            requested,
             origin: Some(Origin::Owner),
             by: Origin::Owner,
             supervision: None
@@ -65,6 +69,10 @@ fn open(dir: &Path) -> Result<HomeWriter> {
 }
 
 fn seed(dir: &Path, paused: bool) -> Result<HomeWriter> {
+    seed_prompt(dir, paused, false)
+}
+
+fn seed_prompt(dir: &Path, paused: bool, requested: bool) -> Result<HomeWriter> {
     let mut home = open(dir)?;
     home.install_core::<rows::SessionTables>()?;
     home.install_core::<record::Sends>()?;
@@ -148,7 +156,7 @@ fn seed(dir: &Path, paused: bool) -> Result<HomeWriter> {
         },
         epoch: 1,
         stage: Stage::Leaving,
-        requested: false,
+        requested,
         cancelled: false,
         over: false,
     });
@@ -174,7 +182,7 @@ fn seed(dir: &Path, paused: bool) -> Result<HomeWriter> {
         effects: &[EffectIntent {
             effect_id: ID,
             class: EffectClass::Unverifiable,
-            payload: &serde_json::to_vec(&request().payload)?,
+            payload: &serde_json::to_vec(&prompt_request(requested).payload)?,
             reservation: 0,
         }],
     })?;
@@ -368,8 +376,8 @@ impl Transport for Fake {
             let marked: String = ledger
                 .read(|db| {
                     Ok(db.query_row(
-                        "SELECT command_id FROM core_delivery_sends WHERE outcome='unknown'",
-                        [],
+                        "SELECT command_id FROM core_delivery_sends WHERE effect=? AND outcome='unknown'",
+                        [ID],
                         |row| row.get(0),
                     )?)
                 })
@@ -507,11 +515,10 @@ async fn refuses_claude_named_accounts_and_pause_and_rechecks_final_gates() -> R
         let dir = tempfile::tempdir()?;
         let path = dir.path();
         let d = handler(seed(path, paused)?, path, mode);
-        let result = send(&d).await;
+        let reply = send(&d).await?;
         if paused {
-            assert!(result.is_err());
+            assert_unstarted(&reply);
         } else {
-            let reply = result?;
             assert_eq!(reply.outcome, EffectOutcome::NotApplied);
             assert_eq!(reply.result[UNSTARTED], true);
             if mode == Mode::Expired {
@@ -558,7 +565,12 @@ async fn owner_return_and_retake_stale_binding_and_old_workers_cannot_send() -> 
             Ok(())
         })?;
         let d = handler(home, path, Mode::Normal);
-        assert!(send(&d).await.is_err(), "{sql}");
+        let result = send(&d).await;
+        if sql.contains("core_session_workers") {
+            assert_unstarted(&result?);
+        } else {
+            assert!(result.is_err(), "{sql}");
+        }
         assert_eq!(d.transport.admissions.load(Ordering::SeqCst), 0);
         assert!(!path.join("frames").exists());
     }
@@ -667,7 +679,12 @@ async fn changes_during_admission_fence_the_leaving_commit() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path();
         let d = handler(seed(path, false)?, path, Mode::ChangeDuringAdmission(sql));
-        assert!(send(&d).await.is_err());
+        let result = send(&d).await;
+        if sql.contains("core_session_workers") {
+            assert_unstarted(&result?);
+        } else {
+            assert!(result.is_err(), "{sql}");
+        }
         assert_eq!(d.transport.admissions.load(Ordering::SeqCst), 1);
         assert!(!path.join("frames").exists());
         let count: i64 = d.ledger.read(|db| {
@@ -693,7 +710,9 @@ async fn repeated_is_uncertain_and_only_a_definite_refusal_returns() -> Result<(
             if mode == Mode::Repeated {
                 assert!(reply.is_err());
             } else {
-                assert_eq!(reply?.outcome, EffectOutcome::NotApplied);
+                let reply = reply?;
+                assert_eq!(reply.outcome, EffectOutcome::NotApplied);
+                assert_eq!(reply.result[UNSTARTED], false);
             }
         }
         assert_eq!(
@@ -731,7 +750,7 @@ async fn old_worker_left_running_after_reload_or_sign_in_gets_no_prompt() -> Res
             Ok(())
         })?;
         let d = handler(home, path, Mode::Normal);
-        assert!(send(&d).await.is_err(), "{change}");
+        assert_unstarted(&send(&d).await?);
         assert_eq!(d.transport.admissions.load(Ordering::SeqCst), 0);
         assert_eq!(d.transport.starts.load(Ordering::SeqCst), 0);
         assert!(!path.join("frames").exists());
@@ -805,5 +824,66 @@ async fn default_worker_ignores_login_generation() -> Result<()> {
     })?;
     let d = handler(home, dir.path(), Mode::Normal);
     assert_eq!(send(&d).await?.outcome, EffectOutcome::Applied);
+    Ok(())
+}
+
+fn assert_unstarted(reply: &EffectReply) {
+    assert_eq!(reply.outcome, EffectOutcome::NotApplied);
+    assert_eq!(reply.result[UNSTARTED], true);
+    assert_eq!(reply.result[PASSES], true);
+}
+
+#[tokio::test]
+async fn only_a_person_with_a_fresh_message_can_send_a_parked_item_again() -> Result<()> {
+    for (requested, stage, old_message, allowed) in [
+        (true, "parked", "old", true),
+        (false, "parked", "old", false),
+        (true, "unconfirmed", "old", false),
+        (true, "parked", "m", false),
+    ] {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path();
+        let mut home = seed_prompt(path, false, requested)?;
+        home.core::<record::Sends, _>(|tx| {
+            tx.execute(
+                "INSERT INTO core_session_prompts SELECT session_id,generation,0,item_id,?,
+                 origin,sender,'old-effect',?,NULL,0,0 FROM core_session_prompts WHERE effect_id=?",
+                (old_message, stage, ID),
+            )?;
+            tx.execute(
+                "INSERT INTO core_delivery_sends VALUES
+                 ('old-effect','handoff:old-effect','s',1,0,'item',?,1,1,'worker','unknown',NULL)",
+                [old_message],
+            )?;
+            Ok(())
+        })?;
+        let d = handler(home, path, Mode::Normal);
+        for _ in 0..2 {
+            let result = d
+                .dispatch_from(
+                    prompt_request(requested),
+                    d.transport.places().acquire_owned().await?,
+                )
+                .await;
+            if allowed {
+                assert_eq!(result?.outcome, EffectOutcome::Applied);
+            } else {
+                assert!(result.is_err());
+            }
+        }
+        assert_eq!(
+            d.transport.starts.load(Ordering::SeqCst),
+            usize::from(allowed)
+        );
+        d.ledger.read(|db| {
+            let outcome: String = db.query_row(
+                "SELECT outcome FROM core_delivery_sends WHERE effect='old-effect'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(outcome, "unknown");
+            Ok(())
+        })?;
+    }
     Ok(())
 }

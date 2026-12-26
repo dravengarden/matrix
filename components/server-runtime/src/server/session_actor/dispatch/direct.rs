@@ -29,6 +29,10 @@ use ports::*;
 use record::Flight;
 use serde_json::json;
 
+fn unstarted(reason: &str) -> EffectReply {
+    not_applied(json!({"reason":reason, PASSES:true, UNSTARTED:true}))
+}
+
 fn denial(r: Refusal) -> EffectReply {
     not_applied(json!({"reason":r.reason, PASSES:r.passes, ACCOUNT_REFUSED:r.account}))
 }
@@ -146,7 +150,9 @@ impl<T: Ports> Direct<T> {
         let seq = self
             .ledger
             .core::<record::Sends, _>(WriteClass::Control, move |tx| {
-                mark.check(tx)?;
+                if let Some(reason) = mark.check(tx)? {
+                    return Ok(Err(reason));
+                }
                 if !cfg!(test) {
                     ledger_format::mark_in_use(tx, &floor, ledger_format::PROMPT_SENDS)?;
                 }
@@ -154,9 +160,13 @@ impl<T: Ports> Direct<T> {
                 mark.insert(tx)?;
                 #[cfg(test)]
                 tests::hit("marking")?;
-                Ok(seq)
+                Ok(Ok(seq))
             })
             .await?;
+        let seq = match seq {
+            Ok(seq) => seq,
+            Err(reason) => return Ok(unstarted(reason)),
+        };
         #[cfg(test)]
         tests::hit("marked")?;
         let mut reply = match prepared {
@@ -177,7 +187,7 @@ impl<T: Ports> Direct<T> {
             }
         };
         drop(place);
-        if reply.outcome == EffectOutcome::NotApplied {
+        if reply.outcome == EffectOutcome::NotApplied && reply.result.get(UNSTARTED).is_none() {
             reply.result[UNSTARTED] = json!(true);
         }
         #[cfg(test)]
@@ -257,7 +267,8 @@ impl<T: Ports> Direct<T> {
                     "no matching admission"
                 );
                 if let Outcome::Refused(reason) = settled.outcome {
-                    return Ok(refused(&reason));
+                    // The worker answered a written frame. Its start counts.
+                    return Ok(not_applied(json!({"reason":reason, UNSTARTED:false})));
                 }
                 Ok(EffectReply {
                     outcome: EffectOutcome::Applied,

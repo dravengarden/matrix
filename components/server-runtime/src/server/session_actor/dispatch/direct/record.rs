@@ -30,7 +30,7 @@ impl CoreTables for Sends {
             CHECK((outcome='unknown')=(result IS NULL)),
             UNIQUE(session,owner,epoch)
         ) STRICT;
-        CREATE UNIQUE INDEX core_delivery_item ON core_delivery_sends(session,item)
+        CREATE INDEX core_delivery_item ON core_delivery_sends(session,item)
             WHERE outcome!='refused';
         CREATE UNIQUE INDEX core_delivery_message ON core_delivery_sends(session,cmid)
             WHERE outcome!='refused' AND cmid IS NOT NULL;
@@ -91,7 +91,7 @@ impl Flight {
             owner: p.generation,
             part: part.generation,
             binding: stored.revision,
-            worker: workers.current().context("no current worker")?.to_owned(),
+            worker: workers.current().unwrap_or_default().to_owned(),
             prompt: p.epoch,
         };
         let command_id = format!("{ID_PREFIX}{}", request.effect_id);
@@ -101,7 +101,9 @@ impl Flight {
             expected,
             command_id,
         };
-        flight.check(db)?;
+        if let Some(reason) = flight.check(db)? {
+            return Ok(Prepared::Known(super::unstarted(reason)));
+        }
         let p = &flight.prompt;
         let body = rows::item(db, cas, &p.session, &p.item)?.context("missing prompt body")?;
         Ok(Prepared::New(
@@ -110,7 +112,8 @@ impl Flight {
         ))
     }
 
-    pub fn check(&self, db: &Connection) -> Result<()> {
+    /// Only a verified, still-leaving effect can be returned as unstarted.
+    pub fn check(&self, db: &Connection) -> Result<Option<&'static str>> {
         let p = &self.prompt;
         let target = &self.expected;
         binding::check(db, &p.session, target.part)?;
@@ -120,11 +123,10 @@ impl Flight {
         );
         let mut workers = binding::workers(db, &p.session)?;
         // Observing a connection here can never install or replace a worker.
-        let seen = workers.connected(&target.worker, Fit::Untold);
-        ensure!(
-            seen.takes_prompts() && workers.current() == Some(target.worker.as_str()),
-            "worker is not current"
-        );
+        let current = workers.current() == Some(target.worker.as_str())
+            && workers
+                .connected(&target.worker, Fit::Untold)
+                .takes_prompts();
         let (stored, _) = binding::read(db, &p.session)?.context("missing binding")?;
         ensure!(stored.revision == target.binding, "worker binding changed");
         let r = &self.request;
@@ -156,9 +158,14 @@ impl Flight {
                 && sent.requested == p.requested,
             "prompt no longer leaving"
         );
+        if !current {
+            return Ok(Some("worker is not current"));
+        }
+        if state.is_paused() && !(sent.requested && p.by.is_owner()) {
+            return Ok(Some("session paused"));
+        }
         ensure!(
-            (!state.is_paused() || (sent.requested && p.by.is_owner()))
-                && state.delivery_hold.is_none()
+            state.delivery_hold.is_none()
                 && !state.moving
                 && !state.fork_staging
                 && state.clear.is_none()
@@ -181,12 +188,25 @@ impl Flight {
                 "notice taken back"
             );
         }
-        Ok(())
+        Ok(None)
     }
 
     pub fn insert(&self, tx: &Connection) -> Result<()> {
         let p = &self.prompt;
         let t = &self.expected;
+        // NoTrace parks the old prompt. Only a person's new message can
+        // reuse its item. Keep every prior command and its outcome intact.
+        let blocked: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM core_delivery_sends s
+             WHERE s.session=?1 AND s.item=?2 AND s.outcome!='refused'
+             AND NOT (?3 AND ?4 IS NOT NULL AND ?4 IS NOT s.cmid AND EXISTS(
+                SELECT 1 FROM core_session_prompts p WHERE p.effect_id=s.effect
+                AND p.session_id=s.session AND p.generation=s.owner AND p.epoch=s.epoch
+                AND p.item_id=s.item AND p.cmid IS s.cmid AND p.stage='parked')))",
+            (&p.session, &p.item, p.requested && p.by.is_owner(), &p.cmid),
+            |row| row.get(0),
+        )?;
+        ensure!(!blocked, "item already sent or uncertain");
         tx.execute(
             "INSERT INTO core_delivery_sends VALUES(?,?,?,?,?,?,?,?,?,?,'unknown',NULL)",
             (
@@ -206,7 +226,9 @@ impl Flight {
     }
 
     pub fn pending(&self, db: &Connection) -> Result<()> {
-        self.check(db)?;
+        if let Some(reason) = self.check(db)? {
+            anyhow::bail!(reason);
+        }
         let t = &self.expected;
         let pending: bool = db.query_row(
             "SELECT EXISTS(SELECT 1 FROM core_delivery_sends WHERE effect=? AND command_id=?
