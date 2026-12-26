@@ -1119,6 +1119,9 @@ visual-test *ARGS:
 # may appear or grow (tools/structure-baseline.json). After moving an offender
 # unchanged, record the move with: bun tools/check-structure.ts --update
 structure-check:
+    python3 tools/check_ledger_border.py
+    python3 -B -m unittest discover -s tools -p check_ledger_border_test.py
+    bash components/*/src/ledger/check-api.sh --schema
     bun x --no-install biome format tools/check-structure.ts tools/check-structure_test.ts
     bun test --timeout 60000 ./tools/check-structure_test.ts
     bun tools/check-structure.ts
@@ -1311,6 +1314,7 @@ test-rust-halves-check:
     bash tools/check-test-halves.sh "$lists/all" "$lists/clock" "$lists/main"
 
 test-rust-sources:
+    bash components/*/src/ledger/check-api.sh
     {{rust_test_env}} cargo nextest run {{rust_test_args}} --no-fail-fast -E '{{rust_source_tests}}'
 
 # Compiles the shared test graph, so `check` can start it before the static

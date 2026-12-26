@@ -19,3 +19,12 @@ register typed operations for the remaining domain rows, replace cross-domain
 casts and raw readers in the host, and supply storage format and limit data
 from the host. Move implementation files together after the concurrent edits
 land. Preserve the SQL bytes, recovery checks and snapshot pins.
+
+`just structure-check` compares the SQL file set and hashes and checks
+`callers.txt` against Rust files naming `actor_ledger` outside the implementation
+and facade. Remove a path when its last reference goes away. New files must
+use the facade. The full gate runs the rustdoc comparison in
+`just test-rust-sources`.
+
+Before counting API additions, cover writes without a turn, domain installation,
+origins at open, completion with a report and journal replay.

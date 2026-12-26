@@ -5,8 +5,10 @@ set -euo pipefail
 dir=components/store/src/ledger
 export LC_ALL=C
 (cd "$dir"/../actor_ledger && sha256sum -- *.sql) | diff -u "$dir/schema.sha256" -
+if [[ ${1:-} == --schema ]]; then exit 0; fi
 doc=target/test-graph/doc/matrix_store.json
-env -u MATRIX_PROVIDER_PACKAGE_PATH -u COWBOY_PROVIDER_PACKAGE_PATH -u CARGO_INCREMENTAL \
+read -ra run_env <<<"$(just --evaluate rust_test_env)"
+"${run_env[@]}" \
   cargo rustdoc -Z feature-unification --config 'resolver.feature-unification="workspace"' \
   -p matrix-store --lib --all-features --locked --target-dir "$PWD/target/test-graph" \
   -- -Z unstable-options --output-format json \
