@@ -368,7 +368,8 @@ async fn delivery_a5_a_person_releases_one_restored_session_or_all() {
         .into_iter()
         .collect();
     let work = json!({"main": 1, "ledger": null, "at_ms": at_ms, "held": held});
-    store.put_setting(WORK, &work).await.unwrap();
+    let noted = format!("INSERT INTO settings(key, value) VALUES('{WORK}', '{work}')");
+    store.execute_for_test(&noted).await.unwrap();
     let all = json!({"hold": hold, "all": true});
     assert_eq!(look().await.0, StatusCode::FORBIDDEN);
     assert_eq!(release(all.clone()).await.0, StatusCode::FORBIDDEN);
