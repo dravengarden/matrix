@@ -42,53 +42,9 @@ impl Kinds {
         Ok(if moved { Self::Rest } else { Self::All })
     }
 
-    /// Only a SQLite Store has a ledger beside it.
-    #[allow(clippy::unused_async)] // The macro awaits either.
-    async fn postgres(_: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> Result<Self> {
-        Ok(Self::All)
-    }
-
     fn has(self, kind: NoticeKind) -> bool {
         self == Self::All || !moves(kind)
     }
-}
-
-/// Archive old Calls on transcript clear while keeping visible any Call whose
-/// opted-in completion notice is unconfirmed OR any active Call whose typed
-/// `request_notify_parent` column opted into parent completion notices.
-pub(in crate::store) async fn clear_calls_on_transcript_clear_pg(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    session_id: &str,
-    calls_before_ms: i64,
-) -> Result<()> {
-    sql::query(
-        "UPDATE managed_call_notices \
-         SET state = 'unknown', reason = 'transcript_cleared', updated_at_ms = GREATEST(updated_at_ms + 1, $2) \
-         WHERE parent_session_id = $1 AND state = 'accepted'",
-    )
-    .bind(session_id)
-    .bind(calls_before_ms)
-    .execute(&mut **tx)
-    .await?;
-    sql::query(
-        "UPDATE managed_agent_calls SET dismissed = TRUE \
-         WHERE parent_session_id = $1 \
-           AND (document::jsonb->>'created_at_ms')::bigint < $2 \
-           AND NOT ( \
-               state NOT IN ('completed', 'failed', 'cancelled') \
-               AND request_notify_parent = TRUE \
-           ) \
-           AND NOT EXISTS ( \
-               SELECT 1 FROM managed_call_notices n \
-               WHERE n.call_id = managed_agent_calls.call_id \
-                 AND n.state != 'consumed' \
-           )",
-    )
-    .bind(session_id)
-    .bind(calls_before_ms)
-    .execute(&mut **tx)
-    .await?;
-    Ok(())
 }
 
 pub(in crate::store) async fn clear_calls_on_transcript_clear_sqlite(
@@ -164,7 +120,6 @@ macro_rules! project_events_fn {
         $p_update:literal,
         $p_delivery:literal,
         $max_fn:literal,
-        $is_pg:expr,
         $kinds:path
     ) => {
         #[allow(clippy::too_many_lines)]
@@ -423,22 +378,6 @@ macro_rules! project_events_fn {
                 return Ok(());
             }
             relevant.sort_by_key(|envelope| envelope.seq);
-            if $is_pg {
-                // Serialize with `adopt_legacy_call_notice_atomic` per parent
-                // session so a concurrent legacy adoption cannot read `events`
-                // before this batch's echoes become visible and insert a fresh
-                // `enqueued` row after projection already ran.
-                let sessions: std::collections::BTreeSet<&str> = relevant
-                    .iter()
-                    .map(|envelope| envelope.session_id.as_str())
-                    .collect();
-                for session_id in sessions {
-                    sql::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-                        .bind(format!("call-notice-adopt:{session_id}"))
-                        .execute(&mut **tx)
-                        .await?;
-                }
-            }
             let kinds = $kinds(tx).await?;
             for envelope in relevant {
                 let seq = i64::try_from(envelope.seq)?;
@@ -480,24 +419,6 @@ macro_rules! project_events_fn {
 }
 
 project_events_fn!(
-    project_events_pg,
-    project_user_chunk_pg,
-    project_turn_end_pg,
-    sqlx::Postgres,
-    "(e.payload ->> 'cmid')",
-    "(e.payload ->> 'kind')",
-    "(e.payload #>> '{update,sessionUpdate}')",
-    "(e.payload #>> '{update,_meta,cowboyDelivery}')",
-    "(p.payload ->> 'cmid')",
-    "(p.payload ->> 'kind')",
-    "(p.payload #>> '{update,sessionUpdate}')",
-    "(p.payload #>> '{update,_meta,cowboyDelivery}')",
-    "GREATEST",
-    true,
-    Kinds::postgres
-);
-
-project_events_fn!(
     project_events_sqlite,
     project_user_chunk_sqlite,
     project_turn_end_sqlite,
@@ -511,6 +432,5 @@ project_events_fn!(
     "json_extract(p.payload, '$.update.sessionUpdate')",
     "json_extract(p.payload, '$.update._meta.cowboyDelivery')",
     "MAX",
-    false,
     Kinds::sqlite
 );

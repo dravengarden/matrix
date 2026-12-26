@@ -24,7 +24,7 @@ mod window;
 use numeric::{clamp_safe_json_tokens, combine_limbs, ratio, to_u64};
 use transactions::{begin_read_tx_sqlite, begin_write_tx_sqlite};
 
-use turns::{KNOWN_PG, ended, missing};
+use turns::ended;
 use window::Window;
 
 use super::{
@@ -36,8 +36,8 @@ use super::{
 };
 use crate::agent_model::{Event, TurnUsage};
 use crate::model::Envelope;
-use crate::store::transcript_steps::{SEGMENTS, Segments, TURN_END};
-use crate::store::transcripts::{Find, Within};
+use crate::store::transcript_steps::{SEGMENTS, Segments};
+use crate::store::transcripts::Within;
 use crate::store::{SqliteStorage, Store};
 
 /// Older turns get no fact.
@@ -282,44 +282,7 @@ macro_rules! agg_select_exprs {
     };
 }
 
-/// Insert or update one canonical event row inside an event-batch transaction,
-/// returning `true` iff this row is a newly inserted `Event::TurnEnd` (as
-/// opposed to a replay of an already-persisted `(session_id, seq)`).
-pub(in crate::store) async fn upsert_event_row_pg(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    env: &Envelope,
-    seq: i64,
-    payload: &serde_json::Value,
-) -> Result<bool> {
-    if matches!(env.event, Event::TurnEnd { .. }) {
-        let inserted = sql::query(
-            "INSERT INTO events(session_id, seq, payload) VALUES ($1, $2, $3) \
-             ON CONFLICT(session_id, seq) DO NOTHING",
-        )
-        .bind(&env.session_id)
-        .bind(seq)
-        .bind(payload)
-        .execute(&mut **tx)
-        .await
-        .with_context(|| format!("INSERT TurnEnd event {}/{}", env.session_id, env.seq))?;
-        if inserted.rows_affected() == 1 {
-            return Ok(true);
-        }
-    }
-    sql::query(
-        "INSERT INTO events(session_id, seq, payload) VALUES ($1, $2, $3) \
-         ON CONFLICT(session_id, seq) DO UPDATE SET payload = EXCLUDED.payload",
-    )
-    .bind(&env.session_id)
-    .bind(seq)
-    .bind(payload)
-    .execute(&mut **tx)
-    .await
-    .with_context(|| format!("UPSERT event {}/{}", env.session_id, env.seq))?;
-    Ok(false)
-}
-
-/// SQLite counterpart of [`upsert_event_row_pg`].
+/// Write the event row to SQLite.
 pub(in crate::store) async fn upsert_event_row_sqlite(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     env: &Envelope,
@@ -1075,15 +1038,6 @@ impl SqliteStorage {
 }
 
 impl_turn_cache_backend!(
-    ready_events_pg,
-    ready_turn_end_pg,
-    write_fact_pg,
-    session_snapshot_pg,
-    sqlx::Postgres,
-    "round(extract(epoch FROM created_at) * 1000)::bigint"
-);
-
-impl_turn_cache_backend!(
     ready_events_sqlite,
     ready_turn_end_sqlite,
     write_fact_sqlite,
@@ -1091,61 +1045,6 @@ impl_turn_cache_backend!(
     sqlx::Sqlite,
     "created_at_ms"
 );
-
-/// PostgreSQL keeps its facts in the transaction of their events.
-pub(in crate::store) async fn project_events_pg(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    events: &[Envelope],
-    newly_inserted_turn_ends: &std::collections::HashSet<(String, u64)>,
-) -> Result<()> {
-    for fact in ready_events_pg(tx, events, newly_inserted_turn_ends).await? {
-        write_fact_pg(tx, &fact).await?;
-    }
-    Ok(())
-}
-
-/// Preserve any retained unprojected `TurnEnd` rows for `session_id` inside the
-/// caller's transaction before `Clear` or session purge removes `events`. For
-/// SQLite `eval_sources::pre_delete` does it before the transaction.
-pub(in crate::store) async fn project_missing_for_session_pg(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    session_id: &str,
-) -> Result<()> {
-    let segments = Segments(
-        sql::query_as(SEGMENTS)
-            .bind(session_id)
-            .fetch_all(&mut **tx)
-            .await?,
-    );
-    let known: Vec<(i64,)> = sql::query_as(KNOWN_PG)
-        .bind(session_id)
-        .fetch_all(&mut **tx)
-        .await?;
-    let ends = Find {
-        kinds: &[TURN_END],
-        ..Find::default()
-    };
-    let (turns, _, _) = match Store::transcript_in(&mut **tx, session_id).await? {
-        Within::Here(mut rows) => {
-            missing(&mut rows, &segments, &known, retained_since(), &ends).await?
-        }
-        // `eval_sources::pre_delete` did it before the transaction.
-        Within::Moved => return Ok(()),
-    };
-    for turn in turns {
-        let Some(session) = session_snapshot_pg(tx, session_id, turn.seq).await? else {
-            break;
-        };
-        let fact = ReadyFact {
-            session_id: session_id.to_owned(),
-            session,
-            turn,
-            mode: ProjectionMode::BackfillMissing,
-        };
-        write_fact_pg(tx, &fact).await?;
-    }
-    Ok(())
-}
 
 impl Store {
     /// Write the facts of turns that have been committed. The caller goes on

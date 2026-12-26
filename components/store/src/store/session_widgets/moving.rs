@@ -3,7 +3,7 @@
 //! the move in this release.
 use std::{path::Path, sync::Arc};
 
-use anyhow::{Context as _, Result, bail, ensure};
+use anyhow::{Context as _, Result, ensure};
 use rusqlite::params;
 use serde::Serialize;
 use serde_json::Value;
@@ -17,7 +17,7 @@ use crate::{
     ledger_format,
     session_rows::Body,
     store::{
-        StorageBackend, Store,
+        Store,
         ledger_place::{Back, Domain, DomainPlace, Place, Table, has, may_move},
         observed_sql as sql,
         session_lineage::purge_list::SessionRows,
@@ -113,9 +113,7 @@ impl Domain for WidgetTables {
 
     async fn read_main(store: &Store) -> Result<Rows> {
         use futures::TryStreamExt as _;
-        let StorageBackend::Sqlite(db) = &store.backend else {
-            bail!("only SQLite widgets move")
-        };
+        let db = store.sqlite();
         let mut builder = Builder::new()?;
         let mut clears =
             sql::query_as::<_, Clear>("SELECT * FROM session_widget_clears ORDER BY session_id")

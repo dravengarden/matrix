@@ -956,19 +956,6 @@ mod admission_report_tests {
         store.migrate().await.unwrap();
         assert_restore_hub_hydrates_experiment_overrides(&store).await;
     }
-
-    #[tokio::test]
-    #[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-    async fn postgres_restore_hub_hydrates_randomized_experiment_assignments() {
-        let url = std::env::var("COWBOY_TEST_POSTGRES_URL")
-            .expect("COWBOY_TEST_POSTGRES_URL must be set for postgres tests");
-        let dir = tempfile::tempdir().unwrap();
-        let store = super::Store::connect(&url, dir.path().join("artifacts"))
-            .await
-            .unwrap();
-        store.migrate().await.unwrap();
-        assert_restore_hub_hydrates_experiment_overrides(&store).await;
-    }
 }
 
 #[cfg(test)]

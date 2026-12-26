@@ -74,17 +74,13 @@ impl Host {
 
     /// Without a log beside the file, so that it can be moved on its own.
     pub(in crate::store::auth) async fn close(&self) {
-        let StorageBackend::Sqlite(file) = self.store.auth_rows().unwrap() else {
-            unreachable!()
-        };
+        let file = self.store.auth_rows().unwrap();
         file.pool.close().await;
     }
 
     /// The names that the main Store keeps.
     async fn names(&self) -> Vec<String> {
-        let StorageBackend::Sqlite(db) = &self.store.backend else {
-            unreachable!()
-        };
+        let db = self.store.sqlite();
         let users = db.list_users().await.unwrap();
         users.into_iter().map(|user| user.username).collect()
     }

@@ -26,7 +26,7 @@ use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
 use super::turn_cache_facts::BackfillState;
-use super::{ObservedStorageMetrics, StorageBackend, Store};
+use super::{ObservedStorageMetrics, SqliteStorage, Store};
 pub use copy_out::{EvalCopyCursor, EvalStoredFact, EvalUnsent};
 pub use families::{DimSpec, Family, FamilySpec};
 use families::{is_lower_hex, is_token48};
@@ -36,7 +36,7 @@ pub use retention::{
     EVAL_DAY_MS, EVAL_HOUR_MS, EVAL_PRUNE_BATCH, EvalAccountWindow, eval_day_start,
 };
 
-pub(super) use sqlite::{durable_sqlite_path, evals_path, migrate_evals_sqlite};
+pub(super) use sqlite::durable_sqlite_path;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[repr(u8)]
@@ -260,10 +260,8 @@ pub(super) struct StoreObservation {
 pub(super) use sqlite::SqliteLedger as EvalLedger;
 
 impl Store {
-    pub(super) async fn with_eval_ledger(backend: StorageBackend) -> Result<Self> {
-        let StorageBackend::Sqlite(main) = &backend else {
-            anyhow::bail!("PostgreSQL is not supported: Matrix runs on SQLite only");
-        };
+    pub(super) async fn with_eval_ledger(backend: SqliteStorage) -> Result<Self> {
+        let main = &backend;
         let eval_ledger = EvalLedger::open(main.durable_database_path()).await?;
         #[cfg(any(test, feature = "test-support"))]
         let origins = {

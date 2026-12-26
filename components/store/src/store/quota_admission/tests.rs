@@ -92,9 +92,7 @@ impl Start {
     }
 
     async fn rows(&self, group: Group) -> Result<Rows> {
-        let StorageBackend::Sqlite(db) = &self.store.backend else {
-            bail!("SQLite")
-        };
+        let db = &self.store.backend;
         let mut connection = db.pool.acquire().await?;
         group.read(&mut connection).await
     }

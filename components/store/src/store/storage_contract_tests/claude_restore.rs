@@ -126,12 +126,6 @@ async fn sqlite_a_restore_holds_every_claude_account_once() {
     a_restore_holds_every_claude_account_once(&test_support::sqlite().await.store).await;
 }
 
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_a_restore_holds_every_claude_account_once() {
-    a_restore_holds_every_claude_account_once(&test_support::postgres().await.store).await;
-}
-
 /// A start after which the owner releases `account`; whether it was held.
 async fn start_and_release(store: &Store, account: &str) -> bool {
     start(store).await;
@@ -170,12 +164,6 @@ pub(in crate::store) async fn an_unobserved_file_holds_once(store: &Store) {
 #[tokio::test]
 async fn sqlite_an_unobserved_file_holds_once() {
     an_unobserved_file_holds_once(&test_support::sqlite().await.store).await;
-}
-
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_an_unobserved_file_holds_once() {
-    an_unobserved_file_holds_once(&test_support::postgres().await.store).await;
 }
 
 #[tokio::test]

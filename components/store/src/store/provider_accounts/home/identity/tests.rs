@@ -1,7 +1,6 @@
 use super::super::{Domain, Settle, handle::Handle, transfer};
 use super::*;
 use crate::store::{
-    StorageBackend,
     ledger_place::choice_tests::{move_out, start},
     provider_accounts::Change,
 };
@@ -338,9 +337,7 @@ fn check_private_copy(main: &Rows, home: &Rows) -> Result<()> {
 async fn either_choice_keeps_complete_owner_groups_and_identifies_the_other_rows() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let (store, _ledger) = start::<Tables>(dir.path()).await;
-    let StorageBackend::Sqlite(db) = &store.backend else {
-        bail!("expected SQLite")
-    };
+    let db = store.sqlite();
     let left = snapshot(true);
     let right = snapshot(false);
     for (selected, other, newer) in [(&left, &right, "b"), (&right, &left, "a")] {

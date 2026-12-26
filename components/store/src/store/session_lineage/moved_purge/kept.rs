@@ -8,15 +8,13 @@ use std::{
     path::PathBuf,
 };
 
-use anyhow::{Context as _, Result, bail, ensure};
+use anyhow::{Context as _, Result, ensure};
 use rusqlite::OptionalExtension as _;
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::task::spawn_blocking;
 
-use super::{
-    PurgeTables, StorageBackend, Store, has_tables, older, overwriting, put_setting, read, sql,
-};
+use super::{PurgeTables, Store, has_tables, older, overwriting, put_setting, read, sql};
 #[cfg(any(test, feature = "test-support"))]
 use crate::store::preferences::faults;
 use crate::{
@@ -110,9 +108,7 @@ impl Store {
     /// # Errors
     /// When one of the databases cannot be read. A damaged note is shown with its session.
     pub async fn kept_texts(&self, ledger: &Ledger) -> Result<BTreeMap<String, Kept>> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            bail!("only a SQLite Store has a ledger")
-        };
+        let db = self.sqlite();
         let noted: Vec<(String, String)> = read(ledger, |db| {
             if !has_tables(db)? {
                 return Ok(Vec::new());
@@ -153,9 +149,7 @@ impl Store {
         texts: usize,
         by: &Value,
     ) -> Result<&'static str> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            bail!("only a SQLite Store has a ledger")
-        };
+        let db = self.sqlite();
         // The copies are beside the ledger. Without them the text would only seem gone.
         let home = self.moved.directory.get().cloned();
         let home = home.context("the copies of earlier choices cannot be reached")?;

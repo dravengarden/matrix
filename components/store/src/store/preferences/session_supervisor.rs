@@ -11,7 +11,7 @@ use crate::store::observed_sql as sql;
 use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use sqlx::{Postgres, Sqlite, Transaction};
+use sqlx::{Sqlite, Transaction};
 use std::collections::BTreeSet;
 
 pub const SESSION_SUPERVISOR_SCOPE: &str = "session_supervisor";
@@ -216,15 +216,6 @@ macro_rules! remove_opt_in_in_tx {
 /// an existing SQLite session-deletion transaction.
 pub(in crate::store) async fn remove_session_opt_in_sqlite(
     tx: &mut Transaction<'_, Sqlite>,
-    session_id: &str,
-) -> Result<()> {
-    remove_opt_in_in_tx!(tx, session_id)
-}
-
-/// Remove `session_id` from its owner's `session_supervisor` preferences inside
-/// an existing PostgreSQL session-deletion transaction.
-pub(in crate::store) async fn remove_session_opt_in_pg(
-    tx: &mut Transaction<'_, Postgres>,
     session_id: &str,
 ) -> Result<()> {
     remove_opt_in_in_tx!(tx, session_id)

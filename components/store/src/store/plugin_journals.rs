@@ -11,13 +11,13 @@
 //! main copy would otherwise block purges even after Home closes it.
 use std::{collections::BTreeMap, path::Path};
 
-use anyhow::{Context as _, Result, bail, ensure};
+use anyhow::{Context as _, Result, ensure};
 use rusqlite::Connection;
 use serde_json::Value;
 use tokio::task::spawn_blocking;
 
 use super::{
-    StorageBackend, Store,
+    Store,
     ledger_place::{Back, Domain, Keep, Place, Settle, Table},
     observed_sql as sql,
 };
@@ -86,9 +86,7 @@ impl Domain for Tables {
     }
 
     async fn read_main(store: &Store) -> Result<Rows> {
-        let StorageBackend::Sqlite(db) = &store.backend else {
-            bail!("only SQLite plugin journals move")
-        };
+        let db = store.sqlite();
         let mut tx = sql::begin(&db.pool).await?;
         let rows = Rows::main(&mut tx).await?;
         sql::commit(tx).await?;
@@ -197,10 +195,6 @@ impl Store {
 }
 
 async fn start(store: &Store, ledger: &Ledger) -> Result<std::path::PathBuf> {
-    ensure!(
-        matches!(&store.backend, StorageBackend::Sqlite(_)),
-        "only SQLite plugin journals move"
-    );
     let look = ledger.clone();
     let home = spawn_blocking(move || look.read(|db| Ok(directory(db)?.to_owned()))).await??;
     store.locate_domain::<Tables>(Some(home.clone())).await?;

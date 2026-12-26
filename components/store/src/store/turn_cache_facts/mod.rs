@@ -25,8 +25,7 @@ use serde_json::Value;
 use crate::agent_model::TurnUsage;
 
 pub(in crate::store) use queries::{
-    BackfillState, ReadyFact, project_events_pg, project_missing_for_session_pg,
-    ready_events_sqlite, upsert_event_row_pg, upsert_event_row_sqlite,
+    BackfillState, ReadyFact, ready_events_sqlite, upsert_event_row_sqlite,
 };
 
 /// Default retention window for `turn_cache_facts` rows (days).

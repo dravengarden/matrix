@@ -128,9 +128,7 @@ impl Store {
             self.moved.writes().contains(&Usage::FORMAT),
             "usage settlement is dark"
         );
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            bail!("usage requires SQLite")
-        };
+        let db = self.sqlite();
         let ledger = self.moved.usage.opened();
         let home = self.moved.usage.looked();
         if keep == Keep::Home {

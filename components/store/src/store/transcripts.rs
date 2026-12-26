@@ -19,7 +19,7 @@ use anyhow::{Context as _, Result, bail, ensure};
 use futures::TryStreamExt as _;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
 
-use super::{StorageBackend, Store, observed_sql as sql};
+use super::{Store, observed_sql as sql};
 use crate::actor_ledger::LocalCas;
 
 mod abandoned;
@@ -143,16 +143,6 @@ struct Dialect {
     anchors: &'static str,
 }
 
-const POSTGRES: Dialect = Dialect {
-    rows: "events",
-    at: "(extract(epoch FROM ts) * 1000)::bigint",
-    event: "payload->>'kind'",
-    update: "payload->'update'->>'sessionUpdate'",
-    cmid: "(payload ->> 'cmid')",
-    payload: "payload::text",
-    object: "NULL::text",
-    anchors: "SELECT session_id, anchor_key, seq FROM transcript_anchors",
-};
 const SQLITE: Dialect = Dialect {
     rows: "events",
     at: "ts_ms",
@@ -161,7 +151,7 @@ const SQLITE: Dialect = Dialect {
     cmid: "json_extract(payload, '$.cmid')",
     payload: "payload",
     object: "CAST(NULL AS TEXT)",
-    anchors: POSTGRES.anchors,
+    anchors: "SELECT session_id, anchor_key, seq FROM transcript_anchors",
 };
 const LEDGER: Dialect = Dialect {
     rows: "core_transcript_rows",
@@ -192,13 +182,12 @@ impl<D: sqlx::Database> Tx<'_, D> {
 }
 
 enum Snapshot<'a> {
-    Postgres(Tx<'a, sqlx::Postgres>),
     Sqlite(Tx<'a, sqlx::Sqlite>),
 }
 
 /// A connection to the main Store inside a transaction of the caller.
 pub trait MainTransaction: private::Lend {}
-impl MainTransaction for sqlx::PgConnection {}
+
 impl MainTransaction for sqlx::SqliteConnection {}
 
 mod private {
@@ -213,16 +202,6 @@ mod private {
             &mut self,
             session_id: &str,
         ) -> impl Future<Output = Result<Option<Loan<'_>>>> + Send;
-    }
-
-    impl Lend for sqlx::PgConnection {
-        // Only sessions of a SQLite Store move.
-        fn lend(
-            &mut self,
-            _session_id: &str,
-        ) -> impl Future<Output = Result<Option<Loan<'_>>>> + Send {
-            std::future::ready(Ok(Some(Loan(Snapshot::Postgres(Tx::Lent(self))))))
-        }
     }
 
     impl Lend for sqlx::SqliteConnection {
@@ -261,10 +240,6 @@ pub struct Transcript<'a> {
 macro_rules! on {
     ($snapshot:expr, $tx:ident => $body:expr) => {
         match $snapshot {
-            Snapshot::Postgres(tx) => {
-                let $tx = tx.connection();
-                $body
-            }
             Snapshot::Sqlite(tx) => {
                 let $tx = tx.connection();
                 $body
@@ -811,10 +786,7 @@ impl Store {
         let Some(private::Loan(snapshot)) = found.context("ask where the transcript is")? else {
             return Ok(Within::Moved);
         };
-        let dialect = match &snapshot {
-            Snapshot::Postgres(_) => &POSTGRES,
-            Snapshot::Sqlite(_) => &SQLITE,
-        };
+        let dialect = &SQLITE;
         Ok(Within::Here(Transcript {
             session_id: session_id.to_owned(),
             snapshot,
@@ -837,8 +809,7 @@ impl Store {
     /// a transcript. It never removes the mark of a session that had moved, so
     /// one that this ledger lacks stays unavailable.
     pub async fn settle_transcript_marks(&self) -> Result<()> {
-        let (StorageBackend::Sqlite(_), Some(home)) = (&self.backend, self.transcripts.0.get())
-        else {
+        let (_, Some(home)) = (&self.backend, self.transcripts.0.get()) else {
             return Ok(());
         };
         let marks = self.transcript_marks().await?;
@@ -919,9 +890,8 @@ impl Store {
                 sessions.extend(moved);
             }
         }
-        if let StorageBackend::Sqlite(db) = &self.backend
-            && !sessions.is_empty()
-        {
+        if !sessions.is_empty() {
+            let db = self.sqlite();
             let here: Vec<String> = sql::query_scalar("SELECT id FROM sessions")
                 .fetch_all(&db.pool)
                 .await

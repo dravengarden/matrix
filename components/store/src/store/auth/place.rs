@@ -13,10 +13,10 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, S
 use super::file::{AuthFile, Lost, Place};
 use crate::store::portolan::authorization::{Gate, keep_sign_ins};
 use crate::store::sqlite::SqliteStorage;
-use crate::store::{ProductUser, StorageBackend, Store, observed_sql as sql};
+use crate::store::{ProductUser, Store, observed_sql as sql};
 
 enum At {
-    File(StorageBackend),
+    File(SqliteStorage),
     Lost(Lost),
 }
 
@@ -41,7 +41,7 @@ impl AuthPlace {
     /// When the sign-ins are lost, or when one is ending and that takes too long.
     pub(in crate::store) async fn confirming(&self) -> Result<Option<&SqliteStorage>> {
         match self.at.get() {
-            Some(At::File(StorageBackend::Sqlite(file))) => {
+            Some(At::File(file)) => {
                 keep_sign_ins(&self.gate).await?;
                 Ok(Some(file))
             }
@@ -113,9 +113,7 @@ impl Store {
     /// something asked before this and so got the rows left behind. The start must
     /// not go on then.
     pub async fn locate_auth(&self) -> Result<Place> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            return Ok(Place::Main);
-        };
+        let db = self.sqlite();
         let Some(main) = db.database_path.clone() else {
             return Ok(Place::Main);
         };
@@ -133,7 +131,7 @@ impl Store {
         let at = match &place {
             Place::Main => return Ok(place),
             Place::File { .. } => match db.open_auth(&path).await {
-                Ok(file) => At::File(StorageBackend::Sqlite(file)),
+                Ok(file) => At::File(file),
                 Err(error) => {
                     tracing::error!(error = %format!("{error:#}"), "the file with the sign-ins cannot be opened");
                     place = Place::Lost(Lost::Unreadable);
@@ -150,10 +148,11 @@ impl Store {
     }
 
     /// The database with the auth rows.
-    pub(in crate::store) fn auth_rows(&self) -> Result<&StorageBackend> {
+    pub(in crate::store) fn auth_rows(&self) -> Result<&SqliteStorage> {
         match self.moved_sign_ins() {
             None => {
-                if let StorageBackend::Sqlite(db) = &self.backend {
+                {
+                    let db = self.sqlite();
                     db.auth.asked.store(true, Ordering::Release);
                 }
                 Ok(&self.backend)
@@ -164,9 +163,9 @@ impl Store {
     }
 
     fn moved_sign_ins(&self) -> Option<&At> {
-        match &self.backend {
-            StorageBackend::Sqlite(db) => db.auth.at.get(),
-            StorageBackend::Postgres(_) => None,
+        {
+            let db = self.sqlite();
+            db.auth.at.get()
         }
     }
 
@@ -190,9 +189,7 @@ impl Store {
     /// one, however long it takes. In the main Store its write lock does this.
     pub(super) async fn ending_sign_ins(&self) -> Option<tokio::sync::RwLockWriteGuard<'_, ()>> {
         match &self.backend {
-            StorageBackend::Sqlite(db) if db.auth.at.get().is_some() => {
-                Some(db.auth.gate.write().await)
-            }
+            db if db.auth.at.get().is_some() => Some(db.auth.gate.write().await),
             _ => None,
         }
     }
@@ -200,11 +197,7 @@ impl Store {
     /// The main Store and the file, if the rows are there.
     pub(in crate::store) fn both(&self) -> Result<Option<(&SqliteStorage, &SqliteStorage)>> {
         match (self.auth_rows()?, &self.backend) {
-            (StorageBackend::Sqlite(file), StorageBackend::Sqlite(main))
-                if self.moved_sign_ins().is_some() =>
-            {
-                Ok(Some((main, file)))
-            }
+            (file, main) if self.moved_sign_ins().is_some() => Ok(Some((main, file))),
             _ => Ok(None),
         }
     }
@@ -274,7 +267,8 @@ pub(super) mod tests;
 #[cfg(test)]
 pub(in crate::store) async fn move_for_test(store: &Store, main: &std::path::Path) {
     tests::relocate(store, main).await;
-    if let StorageBackend::Sqlite(db) = &store.backend {
+    {
+        let db = store.sqlite();
         // The next start in the same process.
         db.auth.asked.store(false, Ordering::Release);
     }

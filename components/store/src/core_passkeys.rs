@@ -80,18 +80,16 @@ impl PasskeyStorage {
     /// Startup-only bridge, before accepting requests. Does not move the tables,
     /// switch host policy, or claim to fence a concurrently running old server.
     async fn open_legacy(namespace: &PluginNamespace, store: &Store) -> Result<Self> {
-        let pool = Self::sqlite_pool(&namespace.backend)?;
+        let pool = Self::sqlite_pool(&namespace.backend);
         Self::validate_ledger(pool).await?;
         let storage = Self { pool: pool.clone() };
         import_from_core(&storage, store).await?;
         Ok(storage)
     }
 
-    fn sqlite_pool(backend: &NamespaceBackend) -> Result<&sqlx::SqlitePool> {
-        let NamespaceBackend::Sqlite(pool) = backend else {
-            anyhow::bail!("Passkey storage requires SQLite");
-        };
-        Ok(pool)
+    fn sqlite_pool(backend: &NamespaceBackend) -> &sqlx::SqlitePool {
+        let NamespaceBackend::Sqlite(pool) = backend;
+        pool
     }
 
     async fn validate_ledger(pool: &sqlx::SqlitePool) -> Result<()> {

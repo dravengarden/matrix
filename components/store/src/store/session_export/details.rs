@@ -13,7 +13,7 @@ impl Store {
     /// # Errors
     /// Outside SQLite, or when a row cannot be read.
     pub async fn session_details(&self, session: &str) -> Result<Option<Details>> {
-        let db = self.session_source()?;
+        let db = self.sqlite();
         let moved = self.work_in_ledger(session).await?;
         let mut tx = sql::begin(&db.pool).await?;
         let Some(stored) = read(&mut tx, session, &moved).await? else {

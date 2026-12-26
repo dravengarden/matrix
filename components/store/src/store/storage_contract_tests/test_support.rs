@@ -22,14 +22,6 @@ pub(super) async fn sqlite_file() -> TestStore {
     open_in(root, &format!("sqlite://{}?mode=rwc", file.display())).await
 }
 
-/// The isolated PostgreSQL database `just test-postgres` provisions for this
-/// test. Panics instead of passing when the fixture is absent.
-pub(super) async fn postgres() -> TestStore {
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL")
-        .expect("COWBOY_TEST_POSTGRES_URL must name an isolated empty database");
-    open(&url).await
-}
-
 async fn open(url: &str) -> TestStore {
     open_in(tempfile::tempdir().unwrap(), url).await
 }

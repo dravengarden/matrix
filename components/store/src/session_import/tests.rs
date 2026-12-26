@@ -30,9 +30,7 @@ impl Main {
     }
 
     async fn sql(&self, text: &str) {
-        let TestPool::Sqlite(pool) = self.store.test_pool() else {
-            panic!("a SQLite Store");
-        };
+        let TestPool::Sqlite(pool) = self.store.test_pool();
         let text = sqlx::AssertSqlSafe(text.to_owned());
         sqlx::raw_sql(text).execute(pool).await.unwrap();
     }

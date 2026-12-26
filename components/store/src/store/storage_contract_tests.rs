@@ -4,11 +4,13 @@ use crate::store::observed_sql as sql;
 
 pub(super) mod account_controls;
 mod account_reset_schedules;
+mod binding_readers;
 pub(super) mod claude_restore;
 mod clear_agent_session;
 mod draft_transfers;
 mod prompt_dispatches;
 mod rollover_observation;
+mod schema;
 mod session_reservations;
 mod test_support;
 mod trash_cascade;
@@ -266,9 +268,7 @@ async fn sqlite_update_session_order_preserves_updated_at_ms_for_unchanged_posit
         .await
         .unwrap();
     let read_updated_at = |store: &Store| {
-        let StorageBackend::Sqlite(db) = &store.backend else {
-            panic!("expected sqlite backend");
-        };
+        let db = store.sqlite();
         let pool = db.pool.clone();
         async move {
             sql::query_as::<_, (String, i64)>("SELECT id, updated_at_ms FROM sessions")
@@ -355,15 +355,6 @@ async fn sqlite_execution_environment_binding_survives_restore() {
         "sqlite://{}",
         root.path().join("sessions.sqlite3").display()
     );
-    execution_binding_restore_contract(&url, root.path()).await;
-}
-
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_execution_environment_binding_survives_restore() {
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL")
-        .expect("COWBOY_TEST_POSTGRES_URL must name an isolated empty database");
-    let root = tempfile::tempdir().unwrap();
     execution_binding_restore_contract(&url, root.path()).await;
 }
 
@@ -459,15 +450,6 @@ async fn sqlite_every_hub_setting_key_round_trips() {
         "sqlite://{}",
         root.path().join("settings.sqlite3").display()
     );
-    hub_settings_round_trip_contract(&url, root.path()).await;
-}
-
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_every_hub_setting_key_round_trips() {
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL")
-        .expect("COWBOY_TEST_POSTGRES_URL must name an isolated empty database");
-    let root = tempfile::tempdir().unwrap();
     hub_settings_round_trip_contract(&url, root.path()).await;
 }
 
@@ -1862,13 +1844,10 @@ async fn run_storage_contract(store: &Store, session_id: &str) -> Result<()> {
                 .await?;
         };
     }
-    match &store.backend {
-        StorageBackend::Postgres(db) => {
-            inject_future!(db);
-        }
-        StorageBackend::Sqlite(db) => {
-            inject_future!(db);
-        }
+    {
+        let db = store.sqlite();
+
+        inject_future!(db);
     }
     let mut older = store
         .load_session_folders()
@@ -1887,9 +1866,9 @@ async fn run_storage_contract(store: &Store, session_id: &str) -> Result<()> {
             .await?
         };
     }
-    let saved = match &store.backend {
-        StorageBackend::Postgres(db) => read_future!(db),
-        StorageBackend::Sqlite(db) => read_future!(db),
+    let saved = {
+        let db = store.sqlite();
+        read_future!(db)
     };
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&saved)?["future_directory"],
@@ -2508,15 +2487,6 @@ async fn sqlite_oidc_logout_is_provider_scoped_fenced_and_replay_safe() {
     .await;
 }
 
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_oidc_logout_is_provider_scoped_fenced_and_replay_safe() {
-    oidc_logout_is_provider_scoped_fenced_and_replay_safe_contract(
-        &test_support::postgres().await.store,
-    )
-    .await;
-}
-
 #[allow(clippy::too_many_lines)] // end-to-end replacement fencing and waiter cleanup contract
 async fn session_replacement_fences_lease_and_removes_waiter_contract(store: &Store) {
     let now = 1_900_000_000_000_i64;
@@ -2653,15 +2623,6 @@ async fn sqlite_session_replacement_fences_lease_and_removes_waiter() {
     .await;
 }
 
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_session_replacement_fences_lease_and_removes_waiter() {
-    session_replacement_fences_lease_and_removes_waiter_contract(
-        &test_support::postgres().await.store,
-    )
-    .await;
-}
-
 async fn capacity_queue_skips_per_user_full_lane_contract(store: &Store) {
     let now = 1_900_000_000_000_i64;
     let user = |id: &str, username: &str| ProductUser {
@@ -2719,12 +2680,6 @@ async fn sqlite_capacity_queue_skips_per_user_full_lane() {
     capacity_queue_skips_per_user_full_lane_contract(&test_support::sqlite().await.store).await;
 }
 
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_capacity_queue_skips_per_user_full_lane() {
-    capacity_queue_skips_per_user_full_lane_contract(&test_support::postgres().await.store).await;
-}
-
 async fn do_shaped_restore_keeps_compact_working_set_contract(store: &Store) {
     let mut highwaters = HashMap::new();
     let mut events = Vec::new();
@@ -2769,84 +2724,4 @@ async fn do_shaped_restore_keeps_compact_working_set_contract(store: &Store) {
 #[tokio::test]
 async fn sqlite_do_shaped_restore_keeps_compact_working_set() {
     do_shaped_restore_keeps_compact_working_set_contract(&test_support::sqlite().await.store).await;
-}
-
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_do_shaped_restore_keeps_compact_working_set() {
-    do_shaped_restore_keeps_compact_working_set_contract(&test_support::postgres().await.store)
-        .await;
-}
-
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_complete_legacy_ledger_is_marked_without_reapplying_schema() {
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL")
-        .expect("COWBOY_TEST_POSTGRES_URL must name an isolated empty database");
-    let root = std::env::temp_dir().join(format!(
-        "cowboy-postgres-baseline-compat-{}",
-        std::process::id()
-    ));
-    let store = Store::connect_without_template(&url, root.join("artifacts"))
-        .await
-        .unwrap();
-    store.migrate().await.unwrap();
-    let StorageBackend::Postgres(storage) = &store.backend else {
-        panic!("expected PostgreSQL backend");
-    };
-    // Compare the complete current ledger, including post-baseline
-    // migrations and their checksums, instead of freezing a version count.
-    let ledger_before: Vec<(i64, Vec<u8>, bool)> =
-        sql::query_as("SELECT version, checksum, success FROM _sqlx_migrations ORDER BY version")
-            .fetch_all(&storage.pool)
-            .await
-            .unwrap();
-    assert!(ledger_before.iter().any(|(version, _, success)| {
-        *version == crate::migration_compat::POSTGRES_BASELINE_VERSION && *success
-    }));
-    sql::query("DELETE FROM _sqlx_migrations WHERE version = $1")
-        .bind(crate::migration_compat::POSTGRES_BASELINE_VERSION)
-        .execute(&storage.pool)
-        .await
-        .unwrap();
-    let machines_before: i64 = sql::query_scalar("SELECT count(*) FROM machines")
-        .fetch_one(&storage.pool)
-        .await
-        .unwrap();
-
-    store.migrate().await.unwrap();
-
-    let ledger_after: Vec<(i64, Vec<u8>, bool)> =
-        sql::query_as("SELECT version, checksum, success FROM _sqlx_migrations ORDER BY version")
-            .fetch_all(&storage.pool)
-            .await
-            .unwrap();
-    assert_eq!(ledger_after, ledger_before);
-    let machines_after: i64 = sql::query_scalar("SELECT count(*) FROM machines")
-        .fetch_one(&storage.pool)
-        .await
-        .unwrap();
-    assert_eq!(machines_after, machines_before);
-    let _ = std::fs::remove_dir_all(root);
-}
-
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_implements_storage_contract() {
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL")
-        .expect("COWBOY_TEST_POSTGRES_URL must name an isolated empty database");
-    let root =
-        std::env::temp_dir().join(format!("cowboy-postgres-contract-{}", std::process::id()));
-    std::fs::create_dir_all(&root).unwrap();
-    let store = Store::connect_without_template(&url, root.join("artifacts"))
-        .await
-        .unwrap();
-    Box::pin(run_storage_contract(&store, "sess-900000002"))
-        .await
-        .unwrap();
-    assert_restore_hot_tail_is_byte_bounded(&store, "sess-900000012")
-        .await
-        .unwrap();
-    drop(store);
-    std::fs::remove_dir_all(root).unwrap();
 }

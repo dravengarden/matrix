@@ -48,12 +48,8 @@ impl Store {
         .bind(since_ms)
         .fetch_one(self.turn_facts().await?.readers())
         .await?;
-        Ok(read_source!(self, |pool, postgres| {
-            let updated = if postgres {
-                "s.updated_at >= to_timestamp(CAST($2 AS BIGINT)::double precision / 1000)"
-            } else {
-                "s.updated_at_ms >= $2"
-            };
+        Ok(read_source!(self, |pool| {
+            let updated = "s.updated_at_ms >= $2";
             let query = format!(
                 "SELECT s.id FROM sessions s WHERE s.id > $1
                    AND ({updated} OR s.id IN (SELECT value FROM json_each($4)))
@@ -166,10 +162,10 @@ impl Store {
     }
 
     async fn eval_session_creation(&self, id: &str) -> Result<Option<i64>> {
-        Ok(read_source!(self, |pool, postgres| {
+        Ok(read_source!(self, |pool| {
             let query = format!(
                 "SELECT {} FROM sessions s WHERE s.id = $1",
-                millis("s.created_at", postgres)
+                millis("s.created_at")
             );
             sql::query_scalar(&query)
                 .bind(id)
@@ -179,7 +175,7 @@ impl Store {
     }
 
     async fn eval_agent_segments(&self, id: &str, through: i64) -> Result<Vec<(i64, i32)>> {
-        Ok(read_source!(self, |pool, _postgres| {
+        Ok(read_source!(self, |pool| {
             sql::query_as(
                 "SELECT start_seq, agent_no FROM session_agent_segments
                 WHERE session_id = $1 AND start_seq <= $2 ORDER BY start_seq",

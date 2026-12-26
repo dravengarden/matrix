@@ -20,24 +20,20 @@ const OWN: &[&str] = &[
 /// How often each file names the tables. Lower a number, or remove the line,
 /// together with the query.
 const LEFT: &[(&str, usize)] = &[
-    ("store.rs", 3),
     ("store/context_start.rs", 3),
     ("store/managed_calls/notice_delivery/projection.rs", 3),
     ("store/native_conversation_purges/queries.rs", 2),
-    ("store/restore.rs", 8),
     ("store/session_agents/advance.rs", 1),
     ("store/session_lineage/explore.rs", 4),
-    ("store/session_lineage/pg.rs", 2),
     ("store/session_lineage/sqlite.rs", 5),
     ("store/session_lineage/turns_and_receipts.rs", 5),
-    ("store/session_metadata.rs", 1),
-    ("store/session_widgets.rs", 4),
+    ("store/session_widgets.rs", 2),
     ("store/sqlite.rs", 8),
     ("store/sqlite/session_metadata.rs", 2),
     ("store/sqlite/startup.rs", 8),
     ("store/sqlite/startup/index_reads.rs", 4),
     ("store/transcript_anchors.rs", 15),
-    ("store/turn_cache_facts/queries.rs", 4),
+    ("store/turn_cache_facts/queries.rs", 2),
 ];
 
 #[path = "../../components/store/src/store/transcripts/direct_reads/query.rs"]

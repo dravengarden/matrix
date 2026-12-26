@@ -15,7 +15,7 @@ use crate::{
         SESSION_DORMANT_SINCE as DORMANT, TRANSCRIPT_ANCHORS_CALLS_SINCE as SINCE,
     },
     store::{
-        DomainPlace, Keep, StorageBackend, Store,
+        DomainPlace, Keep, Store,
         creation_receipts::home as transfer,
         ledger_place::{Domain, Place, Return, Settle, write_copy},
         observed_sql as sql,
@@ -94,9 +94,7 @@ impl Domain for Tables {
     }
 
     async fn read_main(store: &Store) -> Result<Rows> {
-        let StorageBackend::Sqlite(db) = &store.backend else {
-            anyhow::bail!("SQLite only")
-        };
+        let db = store.sqlite();
         Ok(sql::query_as(concat!(
             "SELECT key,value,revision,updated_at_ms FROM settings WHERE ",
             owned!("key"),

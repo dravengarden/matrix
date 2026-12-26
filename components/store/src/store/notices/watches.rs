@@ -12,7 +12,7 @@ use crate::{
     agent_model::PEER_NOTICE_PREFIX,
     ledger_format,
     store::{
-        StorageBackend, Store,
+        Store,
         agent_api_operations::peer_watches::PeerWatch,
         ledger_place::{Back, Domain, Place, Table},
     },
@@ -360,10 +360,6 @@ impl Domain for WatchTables {
     }
 
     async fn read_main(store: &Store) -> Result<Self::Rows> {
-        ensure!(
-            matches!(store.backend, StorageBackend::Sqlite(_)),
-            "only the watches of a SQLite Store move"
-        );
         // A row is there until its result was handed over, so each one is open.
         ensure!(
             store.peer_watches().await?.is_empty(),

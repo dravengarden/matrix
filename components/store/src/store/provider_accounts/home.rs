@@ -6,7 +6,7 @@ use crate::{
     actor_ledger::{Connection, CoreTables, CoreTx},
     ledger_format,
     store::{
-        StorageBackend, Store,
+        Store,
         ledger_place::{Domain, Place, Return, Settle},
         observed_sql as sql,
     },

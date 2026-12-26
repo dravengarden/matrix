@@ -18,7 +18,7 @@
 use std::path::Path;
 
 use super::{
-    StorageBackend, Store,
+    Store,
     ledger_place::{self, Back, Domain, Place, Settle, Table},
     observed_sql as sql,
 };
@@ -27,7 +27,7 @@ use crate::{
     file_origin::DataFile,
     ledger_format::{self, QUOTA_ADMISSION},
 };
-use anyhow::{Context as _, Result, bail, ensure};
+use anyhow::{Context as _, Result, ensure};
 use rusqlite::Connection;
 use sha2::{Digest as _, Sha256};
 
@@ -105,9 +105,7 @@ macro_rules! domain {
                 &store.moved.quota_admission.$field
             }
             async fn read_main(store: &Store) -> Result<Rows> {
-                let StorageBackend::Sqlite(db) = &store.backend else {
-                    bail!("SQLite required")
-                };
+                let db = store.sqlite();
                 let mut connection = db.pool.acquire().await?;
                 Group::$kind.read(&mut connection).await
             }
@@ -233,10 +231,6 @@ fn generation(db: &Connection, table: &str) -> Result<Option<String>> {
 use super::preferences::faults::hit as checkpoint;
 
 fn observed(store: &Store) -> Result<(Option<i64>, Option<i64>)> {
-    ensure!(
-        matches!(store.backend, StorageBackend::Sqlite(_)),
-        "SQLite required"
-    );
     ensure!(
         !store.reset_timers_may_run(),
         "reset timers already started"

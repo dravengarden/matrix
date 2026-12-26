@@ -19,8 +19,8 @@ use tokio::{
 #[cfg(any(test, feature = "test-support"))]
 use super::preferences::faults;
 use super::{
-    StorageBackend, Store, agent_api_operations::ReceiptTables, experiments::ExperimentTables,
-    observed_sql as sql, session_lineage::purge_list,
+    Store, agent_api_operations::ReceiptTables, experiments::ExperimentTables, observed_sql as sql,
+    session_lineage::purge_list,
 };
 use crate::{
     actor_ledger::{CoreTables, CoreTx, Ledger, LocalCas, ObjectRef, WriteClass},
@@ -810,11 +810,10 @@ impl Store {
                 sql::commit(tx).await?;
             }};
         }
-        match &self.backend {
-            StorageBackend::Postgres(db) => set!(sql::begin(&db.pool).await?),
-            StorageBackend::Sqlite(db) => {
-                set!(sql::immediate(&db.pool, "ledger_place::set_marks").await?);
-            }
+        {
+            let db = self.sqlite();
+
+            set!(sql::immediate(&db.pool, "ledger_place::set_marks").await?);
         }
         Ok(())
     }

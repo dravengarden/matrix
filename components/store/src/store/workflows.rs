@@ -102,16 +102,11 @@ impl Store {
     }
 
     async fn is_workflow_agent_in_main(&self, session_id: &str) -> Result<bool> {
-        Ok(super::eval_sources::read_source!(
-            self,
-            |pool, _postgres| {
-                sql::query_scalar(
-                    "SELECT EXISTS(SELECT 1 FROM workflow_agents WHERE session_id = $1)",
-                )
+        Ok(super::eval_sources::read_source!(self, |pool| {
+            sql::query_scalar("SELECT EXISTS(SELECT 1 FROM workflow_agents WHERE session_id = $1)")
                 .bind(session_id)
                 .fetch_one(pool)
                 .await
-            }
-        )?)
+        })?)
     }
 }

@@ -12,7 +12,6 @@ fn only_these_files_name_the_hold_tables() {
             "components/store/src/store/account_controls.rs",
             "components/store/src/store/account_controls/ledger.rs",
             "components/store/src/store/account_controls/ledger/settle.rs",
-            "components/store/src/store/copy.rs",
         ]
     );
 }

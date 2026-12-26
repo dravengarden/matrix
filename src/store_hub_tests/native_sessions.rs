@@ -63,13 +63,10 @@ fn registration<'a>(
 
 async fn seed_owner(store: &Store) {
     let sql = "INSERT INTO users (id,username,password_algo,password_hash) VALUES ('login-owner','login-owner','fixture','fixture')";
-    match store.test_pool() {
-        TestPool::Postgres(db) => {
-            sqlx::query(sql).execute(db).await.unwrap();
-        }
-        TestPool::Sqlite(db) => {
-            sqlx::query(sql).execute(db).await.unwrap();
-        }
+    {
+        let TestPool::Sqlite(db) = store.test_pool();
+
+        sqlx::query(sql).execute(db).await.unwrap();
     }
 }
 
@@ -96,17 +93,13 @@ fn session(completion: &NativeCompletion) -> crate::model::SessionMeta {
 
 async fn row_title(store: &Store, id: &str) -> Option<String> {
     let sql = "SELECT title FROM sessions WHERE id=$1";
-    match store.test_pool() {
-        TestPool::Postgres(db) => sqlx::query_scalar(sql)
+    {
+        let TestPool::Sqlite(db) = store.test_pool();
+        sqlx::query_scalar(sql)
             .bind(id)
             .fetch_optional(db)
             .await
-            .unwrap(),
-        TestPool::Sqlite(db) => sqlx::query_scalar(sql)
-            .bind(id)
-            .fetch_optional(db)
-            .await
-            .unwrap(),
+            .unwrap()
     }
 }
 
@@ -358,9 +351,9 @@ async fn abandoned_replacement_falls_back(
 
 async fn stored_release(store: &Store, id: &str) -> (String, Option<i64>) {
     let query = "SELECT provider_version, provider_auth_generation FROM sessions WHERE id=$1";
-    match store.test_pool() {
-        TestPool::Postgres(db) => sqlx::query_as(query).bind(id).fetch_one(db).await,
-        TestPool::Sqlite(db) => sqlx::query_as(query).bind(id).fetch_one(db).await,
+    {
+        let TestPool::Sqlite(db) = store.test_pool();
+        sqlx::query_as(query).bind(id).fetch_one(db).await
     }
     .unwrap()
 }
@@ -377,23 +370,15 @@ async fn named_release_write_keeps_its_login(store: &Store, meta: &crate::model:
         ("carried-version".into(), Some(generation))
     );
     let query = "UPDATE sessions SET provider_auth_generation=$1 WHERE id=$2";
-    match store.test_pool() {
-        TestPool::Postgres(db) => {
-            sqlx::query(query)
-                .bind(generation + 1)
-                .bind(&meta.id)
-                .execute(db)
-                .await
-                .unwrap();
-        }
-        TestPool::Sqlite(db) => {
-            sqlx::query(query)
-                .bind(generation + 1)
-                .bind(&meta.id)
-                .execute(db)
-                .await
-                .unwrap();
-        }
+    {
+        let TestPool::Sqlite(db) = store.test_pool();
+
+        sqlx::query(query)
+            .bind(generation + 1)
+            .bind(&meta.id)
+            .execute(db)
+            .await
+            .unwrap();
     }
     moved.provider_version = "stale-version".into();
     assert!(store.reload_provider(&moved).await.is_err());
@@ -413,23 +398,15 @@ async fn durable_binding_changes(
     // both discovery and the final locked admission after discovery has raced.
     for version in ["changed-version", meta.provider_version.as_str()] {
         let query = "UPDATE sessions SET provider_version=$1 WHERE id=$2";
-        match store.test_pool() {
-            TestPool::Postgres(db) => {
-                sqlx::query(query)
-                    .bind(version)
-                    .bind(&meta.id)
-                    .execute(db)
-                    .await
-                    .unwrap();
-            }
-            TestPool::Sqlite(db) => {
-                sqlx::query(query)
-                    .bind(version)
-                    .bind(&meta.id)
-                    .execute(db)
-                    .await
-                    .unwrap();
-            }
+        {
+            let TestPool::Sqlite(db) = store.test_pool();
+
+            sqlx::query(query)
+                .bind(version)
+                .bind(&meta.id)
+                .execute(db)
+                .await
+                .unwrap();
         }
         let expected = version == meta.provider_version;
         let invoked = std::sync::atomic::AtomicBool::new(false);
@@ -484,33 +461,20 @@ async fn durable_binding_changes(
         ("temporarily-absent", meta.id.as_str(), true),
     ] {
         let query = "UPDATE sessions SET id=$1 WHERE id=$2";
-        match store.test_pool() {
-            TestPool::Postgres(db) => {
-                sqlx::query("DELETE FROM session_agents WHERE session_id=$1")
-                    .bind(from)
-                    .execute(db)
-                    .await
-                    .unwrap();
-                sqlx::query(query)
-                    .bind(to)
-                    .bind(from)
-                    .execute(db)
-                    .await
-                    .unwrap();
-            }
-            TestPool::Sqlite(db) => {
-                sqlx::query("DELETE FROM session_agents WHERE session_id=$1")
-                    .bind(from)
-                    .execute(db)
-                    .await
-                    .unwrap();
-                sqlx::query(query)
-                    .bind(to)
-                    .bind(from)
-                    .execute(db)
-                    .await
-                    .unwrap();
-            }
+        {
+            let TestPool::Sqlite(db) = store.test_pool();
+
+            sqlx::query("DELETE FROM session_agents WHERE session_id=$1")
+                .bind(from)
+                .execute(db)
+                .await
+                .unwrap();
+            sqlx::query(query)
+                .bind(to)
+                .bind(from)
+                .execute(db)
+                .await
+                .unwrap();
         }
         store.migrate().await.unwrap();
         transport_contract(store, hub, meta, expected).await;

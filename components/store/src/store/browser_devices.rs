@@ -3,15 +3,13 @@
 use crate::store::observed_sql as sql;
 use anyhow::Result;
 
-use super::{SqliteStorage, StorageBackend, Store};
+use super::{SqliteStorage, Store};
 
 impl Store {
     /// Resolve the sign-in file before accessing any of its rows. It can be
     /// separate from the main Store or unavailable after a failed move.
     pub(in crate::store) fn sqlite_auth(&self) -> Result<&SqliteStorage> {
-        let StorageBackend::Sqlite(db) = self.auth_rows()? else {
-            unreachable!("a Store is built on SQLite only");
-        };
+        let db = self.auth_rows()?;
         Ok(db)
     }
 

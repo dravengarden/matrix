@@ -12,7 +12,7 @@ use super::{Delivery, Intent};
 use crate::{
     actor_ledger::{Connection, CoreTables, CoreTx, Ledger, WriteClass},
     ledger_format,
-    store::{StorageBackend, Store, ledger_place::says, observed_sql as sql},
+    store::{Store, ledger_place::says, observed_sql as sql},
     task_notifications::Category,
 };
 
@@ -360,15 +360,11 @@ impl Store {
     /// When the main Store cannot be read.
     pub async fn notifications_may_have_moved(&self) -> Result<bool> {
         const QUERY: &str = "SELECT EXISTS(SELECT 1 FROM settings WHERE key=$1)";
-        Ok(match &self.backend {
-            StorageBackend::Postgres(db) => {
-                let query = sql::query_scalar(QUERY).bind(IN_USE);
-                query.fetch_one(&db.pool).await?
-            }
-            StorageBackend::Sqlite(db) => {
-                let query = sql::query_scalar(QUERY).bind(IN_USE);
-                query.fetch_one(&db.pool).await?
-            }
+        Ok({
+            let db = self.sqlite();
+
+            let query = sql::query_scalar(QUERY).bind(IN_USE);
+            query.fetch_one(&db.pool).await?
         })
     }
 
@@ -376,15 +372,11 @@ impl Store {
     async fn notifications_have_moved(&self) -> Result<bool> {
         const QUERY: &str =
             "SELECT EXISTS(SELECT 1 FROM settings WHERE key=$1 AND value='\"moved\"')";
-        Ok(match &self.backend {
-            StorageBackend::Postgres(db) => {
-                let query = sql::query_scalar(QUERY).bind(IN_USE);
-                query.fetch_one(&db.pool).await?
-            }
-            StorageBackend::Sqlite(db) => {
-                let query = sql::query_scalar(QUERY).bind(IN_USE);
-                query.fetch_one(&db.pool).await?
-            }
+        Ok({
+            let db = self.sqlite();
+
+            let query = sql::query_scalar(QUERY).bind(IN_USE);
+            query.fetch_one(&db.pool).await?
         })
     }
 
@@ -442,13 +434,10 @@ impl Store {
     }
 
     async fn write_notifications_note(&self, query: &'static str) -> Result<()> {
-        match &self.backend {
-            StorageBackend::Postgres(db) => {
-                sql::query(query).bind(IN_USE).execute(&db.pool).await?;
-            }
-            StorageBackend::Sqlite(db) => {
-                sql::query(query).bind(IN_USE).execute(&db.pool).await?;
-            }
+        {
+            let db = self.sqlite();
+
+            sql::query(query).bind(IN_USE).execute(&db.pool).await?;
         }
         Ok(())
     }
@@ -508,9 +497,9 @@ impl Store {
         if self.notifications_are_in(ledger).await? {
             return Ok(());
         }
-        let rows: Vec<Row> = match &self.backend {
-            StorageBackend::Postgres(db) => sql::query_as(PENDING).fetch_all(&db.pool).await?,
-            StorageBackend::Sqlite(db) => sql::query_as(PENDING).fetch_all(&db.pool).await?,
+        let rows: Vec<Row> = {
+            let db = self.sqlite();
+            sql::query_as(PENDING).fetch_all(&db.pool).await?
         };
         let rows: Vec<Pending> = rows
             .into_iter()

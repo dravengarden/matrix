@@ -71,7 +71,6 @@ rustix = { optional = true, version = "1", features = ["process", "fs"] }
 rustls = { optional = true, version = "0.23.45", default-features = false, features = ["ring"] }
 sqlx = { optional = true, version = "0.9.1", default-features = false, features = [
   "runtime-tokio",
-  "postgres",
   "sqlite",
   "macros",
   "chrono",

@@ -103,7 +103,7 @@ impl Store {
         sql::query(query)
             .bind(format!("{BEGIN}{provider}"))
             .bind(on.to_string())
-            .execute(&self.marks_in()?.pool)
+            .execute(&self.sqlite().pool)
             .await
             .context("store where new sessions begin")?;
         Ok(())
@@ -123,7 +123,7 @@ impl Store {
     }
 
     async fn save_birth(&self, session: &str, plan: String) -> Result<()> {
-        let mut tx = begin(self.marks_in()?).await?;
+        let mut tx = begin(self.sqlite()).await?;
         let used: bool = sql::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=$1) \
              OR EXISTS(SELECT 1 FROM settings WHERE key=$2)",
@@ -151,7 +151,7 @@ impl Store {
     /// # Errors
     /// The next start asks again.
     pub async fn drop_birth(&self, session: &str) -> Result<bool> {
-        let mut tx = begin(self.marks_in()?).await?;
+        let mut tx = begin(self.sqlite()).await?;
         let dropped = drop_unregistered(&mut tx, session).await?;
         sql::commit(tx).await?;
         Ok(dropped)
@@ -235,7 +235,7 @@ impl Store {
                 "the session began, and its commit reported an error"
             );
         }
-        let mut tx = begin(self.marks_in()?).await?;
+        let mut tx = begin(self.sqlite()).await?;
         let mark = Mark::Moved { generation: FIRST };
         write_mark(&mut tx, session, Some(&mark)).await?;
         let gone = sql::query("DELETE FROM session_births WHERE session_id=$1")

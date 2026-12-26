@@ -20,7 +20,7 @@ async fn bootstrap_hosts((store, root): (Store, PathBuf)) {
 
 #[tokio::test]
 async fn sqlite_passkey_plugin_round_trip_and_import() {
-    bootstrap_hosts(assert_passkey_plugin_round_trip_and_import(None).await).await;
+    bootstrap_hosts(assert_passkey_plugin_round_trip_and_import().await).await;
 }
 
 async fn assert_bootstrap_runtime_hosts(store: &Store, root: &Path) {

@@ -79,7 +79,7 @@ impl Store {
     /// # Errors
     /// When something differs afterwards. Then nothing is written.
     pub async fn give_back_session(&self, session: &str, back: &Back) -> Result<StoredSession> {
-        let db = self.session_source()?;
+        let db = self.sqlite();
         let moved = self.work_in_ledger(session).await?;
         let mut tx = sql::begin(&db.pool).await?;
         let mark = session_fence::open(&mut tx, session).await?;

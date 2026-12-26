@@ -10,7 +10,7 @@
 use self::ledger::HoldTables;
 use super::ledger_place::{MARKS, Stay};
 use super::provider_accounts::Registry;
-use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
+use super::{SqliteStorage, Store};
 use crate::account_controls::transition::{self, Stored, bounded};
 use crate::account_controls::{
     AccountState, Control, Fence, FenceState, claude_hold, fence_operation_id,
@@ -55,10 +55,7 @@ macro_rules! holds {
 
 macro_rules! dispatch {
     ($store:expr, $method:ident($($arg:expr),* $(,)?)) => {
-        match &$store.backend {
-            StorageBackend::Postgres(db) => db.$method($($arg),*).await,
-            StorageBackend::Sqlite(db) => db.$method($($arg),*).await,
-        }
+        { let db = &$store.backend; db.$method($($arg),*).await }
     };
 }
 
@@ -859,16 +856,6 @@ macro_rules! implementation {
     };
 }
 
-mod postgres {
-    use super::*;
-    implementation!(
-        PostgresStorage,
-        "BEGIN",
-        sqlx::Postgres,
-        sqlx::PgConnection,
-        " FOR SHARE"
-    );
-}
 mod sqlite {
     use super::*;
     implementation!(

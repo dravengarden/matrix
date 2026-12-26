@@ -6,7 +6,7 @@
 //! serialized only for the digest of a choice, see `ledger_place::settle`.
 use std::sync::Arc;
 
-use anyhow::{Context as _, Result, bail, ensure};
+use anyhow::{Context as _, Result, ensure};
 use rusqlite::{OptionalExtension as _, Params, Row as Found, params};
 use serde_json::Value;
 
@@ -15,7 +15,7 @@ use crate::{
     actor_ledger::{Connection, CoreTables, CoreTx},
     ledger_format,
     store::{
-        StorageBackend, Store,
+        Store,
         ledger_place::{Domain, Home, Place},
         observed_sql as sql,
         sqlite::now_ms,
@@ -170,9 +170,7 @@ impl Domain for MachineTables {
     }
 
     async fn read_main(store: &Store) -> Result<Rows> {
-        let StorageBackend::Sqlite(db) = &store.backend else {
-            bail!("the ledger takes Machines only from SQLite")
-        };
+        let db = store.sqlite();
         // One transaction, so that a token and its Machine are of the same commit.
         let mut tx = sql::begin(&db.pool).await?;
         let machines = format!("SELECT {COLUMNS} FROM machines ORDER BY rowid");

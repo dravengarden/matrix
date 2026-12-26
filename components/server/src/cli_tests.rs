@@ -218,13 +218,14 @@ fn serve_accepts_backend_neutral_database_url() {
 
 #[test]
 #[cfg(feature = "full")]
-fn serve_keeps_legacy_postgres_url_compatible() {
+fn serve_refuses_legacy_postgres_url_before_discovery() {
     let cli =
         Cli::try_parse_from(["cowboy", "serve", "--postgres-url", "postgresql:///cowboy"]).unwrap();
     let Command::Serve(args) = cli.command else {
         panic!("expected serve command");
     };
-    assert_eq!(args.database_url(), Some("postgresql:///cowboy"));
+    let mut args = args;
+    assert!(args.resolve_existing_database().is_err());
 }
 
 #[test]

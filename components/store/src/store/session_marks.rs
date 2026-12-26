@@ -29,7 +29,7 @@ use tokio::task::spawn_blocking;
 #[cfg(any(test, feature = "test-support"))]
 use super::preferences::faults;
 use super::{
-    StorageBackend, Store, observed_sql as sql,
+    Store, observed_sql as sql,
     session_fence::{self, MARK},
     session_lineage::moved_purge::{Purged, RECEIPT, purged_under, receipt_of},
     sqlite::SqliteStorage,
@@ -295,18 +295,9 @@ async fn write_mark(
 }
 
 impl Store {
-    fn marks_in(&self) -> Result<&SqliteStorage> {
-        match &self.backend {
-            StorageBackend::Sqlite(db) => Ok(db),
-            StorageBackend::Postgres(_) => bail!("only a SQLite Store has a ledger"),
-        }
-    }
-
     /// Whether the session has a mark of any kind.
     pub(super) async fn has_session_mark(&self, session_id: &str) -> Result<bool> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            return Ok(false);
-        };
+        let db = self.sqlite();
         sql::query_scalar("SELECT EXISTS(SELECT 1 FROM settings WHERE key = $1)")
             .bind(format!("{MARK}{session_id}"))
             .fetch_one(&db.pool)
@@ -315,9 +306,7 @@ impl Store {
     }
 
     async fn session_marks(&self) -> Result<BTreeMap<String, Mark>> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            return Ok(BTreeMap::new());
-        };
+        let db = self.sqlite();
         let rows: Vec<(String, String)> =
             sql::query_as("SELECT key, value FROM settings WHERE substr(key, 1, length($1)) = $1")
                 .bind(MARK)
@@ -334,7 +323,7 @@ impl Store {
     }
 
     async fn mark_session(&self, session_id: &str, mark: Option<&Mark>) -> Result<()> {
-        let mut tx = begin(self.marks_in()?).await?;
+        let mut tx = begin(self.sqlite()).await?;
         write_mark(&mut tx, session_id, mark).await?;
         sql::commit(tx).await?;
         Ok(())
@@ -354,7 +343,7 @@ impl Store {
         session_id: &str,
         commit: impl FnOnce(u64) -> F + Send,
     ) -> Result<()> {
-        let db = self.marks_in()?;
+        let db = self.sqlite();
         let (owner, before) = ask(ledger, session_id).await?;
         ensure!(owner == Owner::Hub, "an actor has this session already");
         self.end_release().await?;
@@ -479,11 +468,10 @@ impl Store {
         let births = self.settle_births().await?;
         let marks = self.session_marks().await?;
         // A Store that never had a ledger is no evidence of anything.
-        let sqlite = matches!(self.backend, StorageBackend::Sqlite(_));
         let unreadable = |reason: String, gone| Look::Unreadable { reason, gone };
         let mut purges = BTreeMap::new();
         let read = |home: PathBuf| anyhow::Ok((read_owners(&home)?, purged_under(&home)?));
-        let (owners, look) = match home.filter(|_| sqlite) {
+        let (owners, look) = match home {
             Some(home) => match spawn_blocking(move || read(home)).await? {
                 Ok((Some((owners, has_sessions)), noted)) => {
                     purges = noted;
@@ -503,7 +491,7 @@ impl Store {
                 unreadable("no ledger is configured".to_owned(), true),
             ),
         };
-        if sqlite {
+        {
             self.settle_hold(&look, floor)
                 .await
                 .context("whether any session may act")?;
@@ -569,9 +557,7 @@ impl Store {
         purges: &BTreeMap<String, Purged>,
         marks: &BTreeMap<String, Mark>,
     ) -> Result<BTreeMap<String, LeftOut>> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            return Ok(BTreeMap::new());
-        };
+        let db = self.sqlite();
         let ids = serde_json::to_string(&purges.keys().collect::<Vec<_>>())?;
         let found: Vec<(String, bool, Option<i64>, Option<String>)> = sql::query_as(
             "SELECT ids.value, row.id IS NOT NULL, row.deleted_at_ms, receipt.value \
@@ -751,7 +737,7 @@ mod tests {
             store.delete_session(id).await.unwrap();
         }
         let expired = sql::query("UPDATE sessions SET purge_after_at_ms=0");
-        let db = store.marks_in().unwrap();
+        let db = store.sqlite();
         expired.execute(&db.pool).await.unwrap();
         let moved = Mark::Moved { generation: 1 };
         store.mark_session("marked", Some(&moved)).await.unwrap();

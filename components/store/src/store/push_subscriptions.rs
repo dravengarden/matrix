@@ -2,7 +2,7 @@
 //! that read them with their own rows are named by the test in `store/auth.rs`.
 
 use super::portolan::{Edit, NotificationUpdate, tombstone};
-use super::{PostgresStorage, SqliteStorage, Store};
+use super::{SqliteStorage, Store};
 use crate::store::observed_sql as sql;
 use anyhow::{Context as _, Result};
 
@@ -319,13 +319,3 @@ impl SqliteStorage {
 }
 
 // auth::push still dispatches to this method until its backend match goes.
-impl PostgresStorage {
-    #[allow(clippy::unused_self)]
-    pub(super) fn change_push(
-        &self,
-        _change: &PushChange<'_>,
-        _capture: bool,
-    ) -> std::future::Ready<Result<i64>> {
-        std::future::ready(Err(anyhow::anyhow!("unsupported database URL scheme")))
-    }
-}

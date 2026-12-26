@@ -489,17 +489,6 @@ async fn sqlite_documents_preserve_conflicts_replay_and_ownership() {
     Box::pin(contract(&store)).await;
 }
 
-#[tokio::test]
-#[ignore = "run with just test-postgres in a disposable database"]
-async fn postgres_documents_preserve_conflicts_replay_and_ownership() {
-    let root = tempfile::tempdir().unwrap();
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated database URL");
-    let store = Store::connect(&url, root.path().join("artifacts"))
-        .await
-        .unwrap();
-    Box::pin(contract(&store)).await;
-}
-
 /// A start must not fail because another writer is at work.
 #[tokio::test]
 async fn draft_folders_wait_for_another_writer() {
@@ -644,17 +633,6 @@ async fn sqlite_workspace_import_and_folder_deletion_preserve_content_and_owners
     workspace_contract(&store).await;
 }
 
-#[tokio::test]
-#[ignore = "run with just test-postgres in a disposable database"]
-async fn postgres_workspace_import_and_folder_deletion_preserve_content_and_owners() {
-    let root = tempfile::tempdir().unwrap();
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated database URL");
-    let store = Store::connect(&url, root.path().join("artifacts"))
-        .await
-        .unwrap();
-    workspace_contract(&store).await;
-}
-
 #[test]
 fn recovery_snapshots_are_spaced_like_obsidian_file_recovery() {
     let minute = 60 * 1000;
@@ -740,9 +718,7 @@ async fn draft_trash_lifecycle_keeps_legacy_json_and_pre_upgrade_create_hash() {
     );
     assert!(archived.deleted && archived.trashed_at_ms.is_some());
     assert_eq!(archived.source_session_id.as_deref(), Some("sess-42"));
-    let StorageBackend::Sqlite(db) = &store.backend else {
-        unreachable!()
-    };
+    let db = store.sqlite();
     let (raw_val, raw_meta): (String, String) = sql::query_as(
         "SELECT value, metadata FROM draft_documents WHERE owner_user_id = 'alice' AND id = 'd-sess'",
     )
@@ -785,9 +761,7 @@ async fn draft_trash_legacy_backfill_and_tombstone_replay() {
             .await
             .unwrap(),
     );
-    let StorageBackend::Sqlite(db) = &store.backend else {
-        unreachable!()
-    };
+    let db = store.sqlite();
     sql::query("DELETE FROM draft_document_trash_meta WHERE document_id = 'd-old'")
         .execute(&db.pool)
         .await
@@ -1063,20 +1037,19 @@ async fn draft_trash_purged_op_replay_restore_receipt_and_rollback_collision() {
     legacy.deleted = false;
     legacy.trashed_at_ms = None;
     let raw_val = serde_json::to_string(&legacy).unwrap();
-    match &store.backend {
-        StorageBackend::Sqlite(db) => {
-            sql::query(
-                "INSERT INTO draft_documents (owner_user_id, id, value, metadata) \
+    {
+        let db = store.sqlite();
+
+        sql::query(
+            "INSERT INTO draft_documents (owner_user_id, id, value, metadata) \
                  VALUES ($1, $2, $3, $3)",
-            )
-            .bind("alice")
-            .bind("d-1")
-            .bind(&raw_val)
-            .execute(&db.pool)
-            .await
-            .unwrap();
-        }
-        StorageBackend::Postgres(_) => unreachable!(),
+        )
+        .bind("alice")
+        .bind("d-1")
+        .bind(&raw_val)
+        .execute(&db.pool)
+        .await
+        .unwrap();
     }
     let healed = store.draft_document("alice", "d-1").await.unwrap().unwrap();
     assert!(healed.revision > tomb.revision);
@@ -1156,9 +1129,10 @@ async fn r3_tombstone_survives_absent_doc_and_offline_write_conflicts_after_roll
     recreated.deleted = false;
     recreated.trashed_at_ms = None;
     let raw = serde_json::to_string(&recreated).unwrap();
-    match &store.backend {
-        StorageBackend::Sqlite(db) => {
-            sql::query(
+    {
+        let db = store.sqlite();
+
+        sql::query(
                 "INSERT INTO draft_documents (owner_user_id, id, value, metadata) VALUES ($1, $2, $3, $3)",
             )
             .bind("alice")
@@ -1167,8 +1141,6 @@ async fn r3_tombstone_survives_absent_doc_and_offline_write_conflicts_after_roll
             .execute(&db.pool)
             .await
             .unwrap();
-        }
-        StorageBackend::Postgres(_) => unreachable!(),
     }
     let stale_write = store
         .mutate_draft_document_in_workspace(

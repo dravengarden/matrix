@@ -39,5 +39,5 @@ fn core_preflight_with_empty_catalog_needs_no_local_auth_plugin_and_writes_nothi
 
 #[tokio::test]
 async fn sqlite_core_fresh_round_trip_without_plugins() {
-    preparation_refuses(fresh_round_trip(None).await);
+    preparation_refuses(fresh_round_trip().await);
 }

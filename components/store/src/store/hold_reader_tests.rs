@@ -63,17 +63,13 @@ impl Book {
 
     /// Whether a workflow or a child agent may use the account.
     async fn child(&self) -> String {
-        use super::child_capacity::{check_account_active_pg, check_account_active_sqlite};
+        use super::child_capacity::check_account_active_sqlite;
         let account = self.account.as_str();
-        let answer = match &self.store.backend {
-            StorageBackend::Postgres(db) => {
-                let mut tx = sql::begin(&db.pool).await.unwrap();
-                check_account_active_pg(&mut tx, OWNER, account).await
-            }
-            StorageBackend::Sqlite(db) => {
-                let mut tx = sql::begin(&db.pool).await.unwrap();
-                check_account_active_sqlite(&mut tx, OWNER, account).await
-            }
+        let answer = {
+            let db = self.store.sqlite();
+
+            let mut tx = sql::begin(&db.pool).await.unwrap();
+            check_account_active_sqlite(&mut tx, OWNER, account).await
         };
         answer.map_or_else(|_| "error".into(), |open| open.to_string())
     }
@@ -166,14 +162,9 @@ impl Book {
             self.set(state).await;
             out.insert(state.as_str().into(), self.readers().await);
         }
-        let postgres = matches!(self.store.backend, StorageBackend::Postgres(_));
+
         let unknown = format!("UPDATE {CONTROLS} SET state = 'made_up'");
-        if postgres {
-            let check = format!("{CONTROLS}_state_check");
-            self.run(&format!("ALTER TABLE {CONTROLS} DROP CONSTRAINT {check}"))
-                .await;
-            self.run(&unknown).await;
-        } else {
+        {
             self.run(&format!("PRAGMA ignore_check_constraints = ON; {unknown}"))
                 .await;
         }
@@ -184,15 +175,7 @@ impl Book {
         self.run(&format!("ALTER TABLE gone RENAME TO {CONTROLS}"))
             .await;
         self.forget().await;
-        if postgres {
-            let states = AccountState::ALL.map(|state| format!("'{}'", state.as_str()));
-            let check = format!(
-                "{CONTROLS}_state_check CHECK (state IN ({}))",
-                states.join(",")
-            );
-            self.run(&format!("ALTER TABLE {CONTROLS} ADD CONSTRAINT {check}"))
-                .await;
-        }
+
         let id = self.account.clone();
         for (what, change) in [
             (
@@ -388,10 +371,4 @@ async fn holds_in_the_ledger_are_read_and_changed_as_recorded() {
         }
     }
     compare(&now);
-}
-
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_holds_are_read_and_changed_as_recorded() {
-    compare(&answers(&std::env::var("MATRIX_TEST_POSTGRES_URL").unwrap(), false).await);
 }

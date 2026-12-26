@@ -170,7 +170,7 @@ impl Writer {
             !session.trim().is_empty() && !operation.trim().is_empty(),
             "missing creation identity"
         );
-        let db = store.marks_in()?;
+        let db = store.sqlite();
         let operation = hex_sha256(operation.as_bytes());
         let request = hex_sha256(&serde_json::to_vec(&request)?);
         let committed = self.reserve(session, &operation, &request).await?;
@@ -236,7 +236,7 @@ impl Store {
         Ok(
             sql::query_scalar("SELECT plan FROM session_births WHERE session_id=$1")
                 .bind(session)
-                .fetch_one(&self.marks_in()?.pool)
+                .fetch_one(&self.sqlite().pool)
                 .await?,
         )
     }

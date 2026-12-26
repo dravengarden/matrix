@@ -11,7 +11,7 @@ use crate::{
     actor_ledger::{CoreTables, CoreTx, Ledger, WriteClass},
     ledger_format,
     store::{
-        StorageBackend, Store,
+        Store,
         ledger_place::{self, Back, Domain, DomainPlace, Place, Table},
         machines::ledger::MachineTables,
         observed_sql as sql,
@@ -163,9 +163,7 @@ impl Domain for Usage {
     }
 
     async fn read_main(store: &Store) -> Result<Rows> {
-        let StorageBackend::Sqlite(db) = &store.backend else {
-            bail!("usage requires SQLite")
-        };
+        let db = store.sqlite();
         let pool = &db.pool;
         Ok(Rows {
             events: main_rows(

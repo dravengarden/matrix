@@ -995,7 +995,7 @@ async fn widget_choice_streams_full_rows_and_purges_each_session() -> Result<()>
         let mut count = 0;
         for row in std::io::BufRead::lines(std::io::BufReader::new(std::fs::File::open(file)?)) {
             let Row::Document(doc) = serde_json::from_str(&row?)? else {
-                bail!("unexpected row")
+                anyhow::bail!("unexpected row")
             };
             assert_eq!(doc.session_id, "b");
             if doc.widget_id.starts_with("doc") {

@@ -11,7 +11,7 @@ use serde_json::Value;
 use self::ledger::MachineTables;
 use super::eval_sources::read_source;
 use super::{
-    EnrolledMachine, StorageBackend, Store, hex_sha256, observed_sql as sql, valid_machine_id,
+    EnrolledMachine, Store, hex_sha256, observed_sql as sql, valid_machine_id,
     validate_encryption_public_key,
 };
 
@@ -20,7 +20,7 @@ mod contract_tests;
 pub(super) mod ledger;
 #[cfg(test)]
 mod ledger_tests;
-mod postgres;
+
 mod sqlite;
 
 /// Ask the ledger if it has the Machines, and otherwise the main Store. The place is
@@ -194,7 +194,7 @@ impl Store {
     /// The last reported inventory, or null for an unknown Machine.
     pub async fn machine_inventory(&self, machine_id: &str) -> Result<Value> {
         let found: Result<Option<Value>> = registry!(self, inventory(machine_id), {
-            Ok(read_source!(self, |pool, _postgres| {
+            Ok(read_source!(self, |pool| {
                 sql::query_scalar::<_, Value>("SELECT inventory FROM machines WHERE id = $1")
                     .bind(machine_id)
                     .fetch_optional(pool)
@@ -207,12 +207,15 @@ impl Store {
     /// Project keys only. The Controller applies the same picker filter
     /// used for `MachineSummary` before counting or materializing workspaces.
     pub async fn card_machine_keys(&self, enrolled: bool) -> Result<Vec<(String, String)>> {
-        registry!(self, card_keys(enrolled), Ok(match &self.backend {
-            StorageBackend::Postgres(db)=>sql::query_as("SELECT id, COALESCE((SELECT jsonb_agg(w->>'id') FROM jsonb_array_elements(inventory->'workspaces') w),'[]'::jsonb)::text FROM machines WHERE revoked_at IS NULL AND (NOT $1 OR public_key IS NOT NULL) LIMIT 301")
-                .bind(enrolled).fetch_all(&db.pool).await?,
-            StorageBackend::Sqlite(db)=>sql::query_as("SELECT id, (SELECT json_group_array(json_extract(w.value,'$.id')) FROM json_each(inventory,'$.workspaces') w) FROM machines WHERE revoked_at_ms IS NULL AND (NOT $1 OR public_key IS NOT NULL) LIMIT 301")
-                .bind(enrolled).fetch_all(&db.pool).await?,
-        }))
+        registry!(
+            self,
+            card_keys(enrolled),
+            Ok({
+                let db = self.sqlite();
+                sql::query_as("SELECT id, (SELECT json_group_array(json_extract(w.value,'$.id')) FROM json_each(inventory,'$.workspaces') w) FROM machines WHERE revoked_at_ms IS NULL AND (NOT $1 OR public_key IS NOT NULL) LIMIT 301")
+                .bind(enrolled).fetch_all(&db.pool).await?
+            })
+        )
     }
 
     /// What the host revision of the ceilings is made of.
@@ -220,16 +223,9 @@ impl Store {
         registry!(
             self,
             stable_rows(),
-            Ok(match &self.backend {
-                StorageBackend::Postgres(db) => {
-                    sql::query_as(
-                    "SELECT id, COALESCE(public_key, ''), platform, architecture, connection_mode \
-                 FROM machines WHERE revoked_at IS NULL ORDER BY id ASC",
-                )
-                .fetch_all(&db.pool)
-                .await?
-                }
-                StorageBackend::Sqlite(db) => {
+            Ok({
+                let db = self.sqlite();
+                {
                     sql::query_as(
                     "SELECT id, COALESCE(public_key, ''), platform, architecture, connection_mode \
                  FROM machines WHERE revoked_at_ms IS NULL ORDER BY id ASC",

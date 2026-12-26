@@ -100,9 +100,7 @@ async fn start(dir: &Path) -> Store {
 
 /// The process ends. Its files may be replaced after that.
 async fn stop(store: Store) {
-    let StorageBackend::Sqlite(db) = &store.backend else {
-        panic!("SQLite")
-    };
+    let db = store.sqlite();
     db.pool.close().await;
 }
 
@@ -178,9 +176,7 @@ async fn seed(dir: &Path) {
         // A binding of an earlier time.
         let native = "INSERT INTO session_native_conversations\
              (session_id,native_conversation_id,created_at_ms,agent_no) VALUES($1,$2,1,1)";
-        let StorageBackend::Sqlite(db) = &store.backend else {
-            panic!("SQLite")
-        };
+        let db = store.sqlite();
         sql::query(native)
             .bind(id)
             .bind(uuid('9'))

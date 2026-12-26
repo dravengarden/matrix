@@ -171,13 +171,13 @@ pub struct ServeArgs {
     #[arg(long, conflicts_with_all = ["check_plugin_hosts", "check_plugin_catalog"])]
     pub check_startup_admission: bool,
 
-    /// `PostgreSQL` or `SQLite` URL for durable Matrix state. When absent, reuse
+    /// `SQLite` URL for durable Matrix state. When absent, reuse
     /// the selected data directory's matrix.sqlite3 or cowboy.sqlite3 if
     /// exactly one exists; otherwise a fresh directory has no persistence.
     #[arg(long, env = crate::config::compat::env_name("MATRIX_DATABASE_URL", "COWBOY_DATABASE_URL"))]
     pub database_url: Option<String>,
 
-    /// Legacy PostgreSQL-only spelling retained for existing deployments.
+    /// Recognize the old option so an obsolete deployment cannot silently open a different file.
     #[arg(long, env = crate::config::compat::env_name("MATRIX_POSTGRES_URL", "COWBOY_POSTGRES_URL"), hide = true)]
     pub postgres_url: Option<String>,
 
@@ -396,8 +396,12 @@ impl ServeArgs {
     }
 
     /// Resolve the inferred database once, before startup or admission checks
-    /// use the URL. Explicit URLs (including the legacy flag) always win.
+    /// use the URL. An explicit URL takes precedence over data directory discovery.
     pub fn resolve_existing_database(&mut self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.postgres_url.is_none(),
+            "the legacy database option is unsupported, use --database-url with SQLite"
+        );
         if self.database_url().is_none() {
             self.database_url = crate::config::compat::existing_sqlite_url(&self.data_dir)?;
         }
@@ -621,8 +625,7 @@ mod tests {
         assert_eq!(args.database_url(), Some("sqlite::memory:"));
         args.database_url = None;
         args.postgres_url = Some("postgresql:///explicit".into());
-        args.resolve_existing_database().unwrap();
-        assert_eq!(args.database_url(), Some("postgresql:///explicit"));
+        assert!(args.resolve_existing_database().is_err());
     }
 
     #[test]

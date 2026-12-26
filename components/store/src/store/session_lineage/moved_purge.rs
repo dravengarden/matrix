@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::task::spawn_blocking;
 
-use super::{StorageBackend, Store, purge_list, worktree_deletions::Worktree};
+use super::{Store, purge_list, worktree_deletions::Worktree};
 #[cfg(any(test, feature = "test-support"))]
 use crate::store::preferences::faults;
 use crate::{
@@ -373,9 +373,7 @@ impl Store {
         retention_days: i64,
         at_rest: impl FnOnce(&Tx<'_>, u64) -> Result<i64> + Send + 'static,
     ) -> Result<bool> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            bail!("only a SQLite Store has a ledger")
-        };
+        let db = self.sqlite();
         ensure!(
             self.every_session_held().is_none(),
             "all sessions are held, so none is purged"
@@ -492,9 +490,7 @@ impl Store {
     }
 
     async fn go_on(&self, ledger: &Ledger, purge: &Decided) -> Result<()> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            bail!("only a SQLite Store has a ledger")
-        };
+        let db = self.sqlite();
         let now_ms = chrono::Utc::now().timestamp_millis();
         let mut tx = sql::begin(&db.pool).await?;
         let found = left(&mut tx, purge).await?;
@@ -540,9 +536,7 @@ impl Store {
     /// The decision that this main Store has carried out, if it has nothing else of the
     /// session. An older ledger does not know it.
     pub(in crate::store) async fn purged_here(&self, session: &str) -> Result<Option<String>> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            return Ok(None);
-        };
+        let db = self.sqlite();
         let receipt: Option<String> = sql::query_scalar(
             "SELECT value FROM settings WHERE key=$1 \
              AND NOT EXISTS(SELECT 1 FROM sessions WHERE id=$2)",
@@ -610,9 +604,7 @@ impl Store {
         session: &str,
         note: (&str, &Value),
     ) -> Result<()> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            bail!("only a SQLite Store has a ledger")
-        };
+        let db = self.sqlite();
         let purge = read(ledger, purged).await?.remove(session);
         let purge = purge.context("the ledger has not deleted this session for good")?;
         let now_ms = chrono::Utc::now().timestamp_millis();

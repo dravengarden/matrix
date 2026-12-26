@@ -1,6 +1,6 @@
 //! Deletion proofs and fork operation receipts have no session foreign key.
 //! Losing one on purge could authorize cleanup or make an operation fresh.
-use anyhow::{Result, bail};
+use anyhow::Result;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use crate::{
     actor_ledger::{CoreTables, CoreTx, Ledger},
     store::{
-        StorageBackend, Store,
+        Store,
         ledger_place::{Back, Domain, Place, Settle, Table},
         observed_sql as sql,
     },
@@ -120,9 +120,7 @@ macro_rules! evidence {
             fn place(store: &Store) -> &Place<Self> { &store.moved.$place }
 
             async fn read_main(store: &Store) -> Result<Self::Rows> {
-                let StorageBackend::Sqlite(db) = &store.backend else {
-                    bail!("only a SQLite Store has a ledger")
-                };
+                let db = store.sqlite();
                 let rows = concat!("SELECT * FROM ",$main," ORDER BY ", $order);
                 Ok(sql::query_as(rows).fetch_all(&db.pool).await?)
             }

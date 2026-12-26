@@ -26,7 +26,7 @@ durable-store copy covers the new tables.
 - Verified-by: test:components/store/src/store/session_agents.rs::agent_one_is_backfilled_and_mirrors_every_projection_writer
 - Verified-by: test:components/store/src/store/session_agents.rs::reconciler_repairs_rows_written_by_a_rolled_back_controller
 - Verified-by: test:components/store/src/store/session_agents.rs::restore_projects_the_active_agent_number
-- Verified-by: test:components/store/src/store/copy.rs::copy_contract_covers_the_complete_migrated_schema
+- Verified-by: test:components/store/src/store/storage_contract_tests/schema.rs::copy_contract_covers_the_complete_migrated_schema
 
 ### req-sg1a02: Runtime frames carry the launching agent's number
 
@@ -83,7 +83,7 @@ including both retention adapters' Controller inputs, and Plugin package
 generation retention, including the catalog retention pass, include every
 agent of every unpurged session.
 
-- Verified-by: test:components/store/src/store/session_lineage/pg.rs::purge_waits_for_uninstall_of_any_agent_provider
+- Verified-by: test:src/store_hub_tests/session_lineage.rs::purge_waits_for_uninstall_of_any_agent_provider
 - Verified-by: test:components/store/src/store/prompt_dispatches.rs::expired_dispatch_purge_waits_for_any_agent_provider_uninstall
 - Verified-by: test:components/store/src/store/auth_generation_retention.rs::retired_agents_pin_their_auth_generation
 - Verified-by: test:components/server-runtime/src/server/background_jobs/auth_retention.rs::named_retention_includes_retired_agent_pins

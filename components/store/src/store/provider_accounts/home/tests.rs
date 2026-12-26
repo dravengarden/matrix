@@ -296,9 +296,7 @@ fn related_rows(side: &str, revision: i64) -> Rows {
 async fn registry_join_keeps_related_rows_and_denials_for_either_choice() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let (store, _ledger) = start::<Tables>(dir.path()).await;
-    let StorageBackend::Sqlite(db) = &store.backend else {
-        bail!("expected SQLite")
-    };
+    let db = store.sqlite();
     let main = related_rows("main", 1);
     let home = related_rows("home", 2);
     for (selected, other) in [(&main, &home), (&home, &main)] {

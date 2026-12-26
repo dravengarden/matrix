@@ -10,7 +10,7 @@ use serde_json::{Map, Value, json};
 
 use super::{Change, Mutation, MutationResult, Receipt, Registry};
 use crate::provider_account::ProviderAccountId;
-use crate::store::{StorageBackend, Store, observed_sql as sql};
+use crate::store::{Store, observed_sql as sql};
 
 mod browsers;
 mod grants;
@@ -290,9 +290,9 @@ impl<'a> Book<'a> {
                         .unwrap()
                 };
             }
-            let found = match &self.store.backend {
-                StorageBackend::Postgres(db) => read!(db),
-                StorageBackend::Sqlite(db) => read!(db),
+            let found = {
+                let db = &self.store.backend;
+                read!(db)
             };
             for line in found {
                 let cells: Vec<_> = line.split('\u{1f}').collect();
@@ -567,15 +567,5 @@ async fn opened(url: &str) -> (Store, tempfile::TempDir) {
 #[tokio::test]
 async fn sqlite_account_registry_contract() {
     let (store, _root) = opened("sqlite::memory:").await;
-    same_answers(&store).await;
-}
-
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_account_registry_contract() {
-    let (_, url) = std::env::vars()
-        .find(|(key, _)| key.ends_with("_TEST_POSTGRES_URL"))
-        .expect("the PostgreSQL gate names an isolated empty database");
-    let (store, _root) = opened(&url).await;
     same_answers(&store).await;
 }
