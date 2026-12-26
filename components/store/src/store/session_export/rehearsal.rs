@@ -9,12 +9,15 @@ pub enum Candidate {
     // The proxy serializes load/resume and checks a managed resume against
     // the exact native ID. Never substitute a fresh conversation on restart.
     Antigravity,
+    // Pi loads its own saved session by ACP ID. A Codex rollout is not evidence.
+    PiOpenAi,
 }
 
 impl Candidate {
     const fn providers(self) -> &'static [&'static str] {
         match self {
             Self::Antigravity => &["antigravity"],
+            Self::PiOpenAi => &["matrix-pi-openai"],
         }
     }
 

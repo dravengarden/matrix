@@ -158,3 +158,8 @@ async fn protected_history_stays_even_in_a_rehearsal() {
 async fn antigravity() {
     round_trip(Candidate::Antigravity).await;
 }
+
+#[tokio::test]
+async fn matrix_pi_openai() {
+    round_trip(Candidate::PiOpenAi).await;
+}

@@ -6,7 +6,10 @@ use crate::store::preferences::faults::KILL_AT;
 
 const ROOT: &str = "MATRIX_TEST_PROVIDER_MOVE_DIR";
 const PROVIDER: &str = "MATRIX_TEST_PROVIDER_MOVE_NAME";
-const CASES: &[Candidate] = &[Candidate::Antigravity];
+const CASES: &[Candidate] = &[
+    Candidate::Antigravity,
+    Candidate::PiOpenAi,
+];
 
 #[tokio::test]
 #[ignore = "runs in a child with an injected crash"]
