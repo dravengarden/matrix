@@ -714,13 +714,33 @@ pub(in crate::remote_runtime) fn retire_unbound_prompts_after_reset(
 /// replaced. The session is occupied meanwhile.
 const ANSWER_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 
+fn is_notice(command: &CoreCommand) -> bool {
+    matches!(command, CoreCommand::Prompt { cmid: Some(cmid), .. }
+        if is_runtime_ledger_notice_cmid(cmid))
+}
+
+/// Whether another worker was reported after the one this prompt was written for,
+/// also when that one has ended since.
+fn bound_to_former_worker(shared: &Shared, session: &str, command: &CoreCommand) -> bool {
+    let CoreCommand::Prompt {
+        expected_worker_epoch: Some(bound),
+        ..
+    } = command
+    else {
+        return false;
+    };
+    let workers = shared.workers.lock();
+    workers.get(session).is_some_and(|worker| {
+        worker.worker_epoch != *bound && !worker.worker_epoch.starts_with("broker-")
+    })
+}
+
 /// Whether the Machine still has to answer this notice. It reports a new worker
 /// before it refuses a prompt that was written for the last one, so the report alone
 /// does not say that the notice is lost. After a second send, or on another
 /// connection, no answer would settle the first one.
 fn answer_is_due(shared: &Shared, key: &str, command: &CoreCommand) -> bool {
-    matches!(command, CoreCommand::Prompt { cmid: Some(cmid), .. }
-        if is_runtime_ledger_notice_cmid(cmid))
+    is_notice(command)
         && shared.sent.lock().contains(key)
         && !shared.retransmitted_sends.lock().contains(key)
 }
@@ -810,7 +830,9 @@ pub(in crate::remote_runtime) fn retire_superseded_prompts_for_snapshot(
 
 /// Preserve unresolved ordinary (non-`call-notice:`) prompts when a
 /// `RemoteRuntime` disconnects: unattempted prompts roll back optimistic
-/// revivals and return to the queue; already-attempted prompts park as drafts.
+/// revivals and return to the queue; already-attempted prompts park as drafts. So does
+/// a notice whose worker was replaced: the next connection does not know that it still
+/// waits for an answer.
 pub(in crate::remote_runtime) fn recover_pending_prompts_on_disconnect(shared: &Shared) {
     let entries: Vec<(String, u64, CoreCommand, bool)> = {
         let pending = shared.pending.lock();
@@ -825,10 +847,12 @@ pub(in crate::remote_runtime) fn recover_pending_prompts_on_disconnect(shared: &
                 let CoreCommand::Prompt { cmid, .. } = cmd else {
                     return None;
                 };
-                if cmid.as_deref().is_some_and(is_runtime_ledger_notice_cmid) {
+                let attempted = attempted.contains(key);
+                let notice = cmid.as_deref().is_some_and(is_runtime_ledger_notice_cmid);
+                if notice && !attempted {
                     return None;
                 }
-                Some((key.clone(), version, cmd.clone(), attempted.contains(key)))
+                Some((key.clone(), version, cmd.clone(), attempted))
             })
             .collect()
     };
@@ -838,6 +862,9 @@ pub(in crate::remote_runtime) fn recover_pending_prompts_on_disconnect(shared: &
         let Some(session_id) = cmd.session_id().map(str::to_owned) else {
             continue;
         };
+        if is_notice(&cmd) && !bound_to_former_worker(shared, &session_id, &cmd) {
+            continue;
+        }
         if was_attempted {
             park_and_retire_ambiguous_pending(
                 shared,

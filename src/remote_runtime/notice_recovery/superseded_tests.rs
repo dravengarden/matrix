@@ -20,6 +20,8 @@ async fn replaced(provider: &str) -> World {
     let text = str::to_owned;
     let origin = crate::model::SessionOrigin::Web;
     let (tmp, title) = (text("/tmp"), text("t"));
+    // Some providers run only where the host allows them.
+    hub.pin_test_runtime(&format!("{provider}=local"));
     hub.create_local_session(text("s"), text(provider), tmp, title, origin, false);
     let worker = |epoch: &str| {
         let mut worker = snapshot("s");
@@ -136,18 +138,23 @@ async fn an_unclear_refusal_does_not_give_the_notice_back() {
     }
 }
 
-/// The next connection reports the new worker, and nothing answers for the last one.
+/// The next connection begins without this one's commands, so nobody would wait for the
+/// answer there. The second worker may have ended before.
 #[tokio::test(start_paused = true)]
 async fn a_lost_connection_does_not_give_the_notice_back() {
     for provider in PROVIDERS {
-        let world = replaced(provider).await;
-        world.runtime.shared.sent.lock().clear();
-        let current = world.runtime.shared.workers.lock().get("s").cloned();
-        world.report(current.unwrap()).await;
-        world.ends_unsent(provider, 1).await;
-        let late = Some("unhanded: too late");
-        world.answer(false, late).await;
-        world.ends_unsent(provider, 1).await;
+        for ended in [false, true] {
+            let world = replaced(provider).await;
+            if ended {
+                let current = world.runtime.shared.workers.lock().get("s").cloned();
+                let mut worker = current.unwrap();
+                worker.state = WorkerState::Crashed;
+                world.report(worker).await;
+            }
+            assert!(world.waits_for_an_answer(), "{provider}");
+            world.runtime.disconnect();
+            world.ends_unsent(provider, 1).await;
+        }
     }
 }
 
