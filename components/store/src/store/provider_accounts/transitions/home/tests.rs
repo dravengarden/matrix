@@ -344,6 +344,8 @@ const RESTORED: Restored<SignInTables> = Restored {
         assert_eq!(tx.execute(ended, [])?, 1);
         Ok(())
     },
+    // Only the keys of the logouts are its own there: `fence_logouts`.
+    also_reads: &["settings"],
     with: || (),
 };
 

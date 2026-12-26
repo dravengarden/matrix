@@ -411,8 +411,6 @@ impl Store {
         const WRITES: &[u32] = &[ledger_format::SIGN_INS];
         crate::store::ledger_place::may_move::<SignInTables>(floor, WRITES)?;
         fence_logouts(self).await?;
-        self.fence_moved::<SignInTables>(&GUARDED, &["INSERT", "UPDATE", "DELETE"])
-            .await?;
         self.move_domain::<SignInTables>(home, ledger, floor, WRITES)
             .await
     }
