@@ -43,6 +43,7 @@ mod unreadable;
 mod unreadable_rows;
 mod wakeups;
 mod with_incidents;
+mod without_worker;
 
 use std::path::Path;
 
