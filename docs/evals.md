@@ -39,6 +39,11 @@ rows of earlier releases.
 The facts of MCP calls stay until their retention ends, also after a purge of
 the session. They have the id of the session, but no text.
 
+In `monitor` and `full` mode a clear or purge first projects the remaining turns
+of its session to Evals facts. These have no place in the main database. While
+`evals.sqlite` cannot be read or written, such a clear or purge fails and deletes
+nothing. It works again when the file does.
+
 ## Facts in Vela
 
 The Controller writes facts to its ledger (`evals.sqlite`), sends
