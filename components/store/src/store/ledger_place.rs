@@ -78,6 +78,8 @@ pub(in crate::store) trait Domain: CoreTables + Sized {
     /// ones that a move left behind. They are guarded against every other change. The
     /// domain then has to be in `session_lineage::purge_list`.
     const WITH_SESSION: bool = false;
+    /// A retention purge must still reach the old rows after a move.
+    const EXPIRES: bool = false;
     /// What shows a person how to settle it once its place is in doubt.
     const COMMAND: &'static str = "";
     /// A ledger that was put back from a copy lacks what came after it, which can be a
@@ -363,7 +365,7 @@ impl<D: Domain> Place<D> {
         *self.looked.lock().unwrap_or_else(PoisonError::into_inner) = home;
     }
 
-    fn looked(&self) -> Option<PathBuf> {
+    pub(in crate::store) fn looked(&self) -> Option<PathBuf> {
         let looked = self.looked.lock();
         looked.unwrap_or_else(PoisonError::into_inner).clone()
     }
@@ -429,7 +431,6 @@ impl Places {
     pub(in crate::store) fn write_usage(&self) {
         let _ = self.later.set(&[ledger_format::USAGE]);
     }
-
 
     /// The formats that this release may put in use.
     #[cfg(any(test, feature = "test-support"))]
@@ -635,13 +636,22 @@ impl Home {
         &self,
         write: impl FnOnce(&CoreTx<'_, D>) -> Result<T> + Send + 'static,
     ) -> Result<T> {
+        self.write_class::<D, T>(WriteClass::Control, write).await
+    }
+
+    /// Streaming writers keep their byte admission class and the generation check.
+    pub(in crate::store) async fn write_class<D: Domain, T: Send + 'static>(
+        &self,
+        class: WriteClass,
+        write: impl FnOnce(&CoreTx<'_, D>) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
         let ledger = self
             .ledger
             .get()
             .ok_or_else(|| LedgerUnavailable::new::<D>("the Home is not open"))?;
         let expected = self.generation.clone();
         ledger
-            .core::<D, T>(WriteClass::Control, move |tx| {
+            .core::<D, T>(class, move |tx| {
                 check::<D>(tx, expected.as_deref())?;
                 write(tx)
             })

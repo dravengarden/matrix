@@ -20,6 +20,7 @@ use crate::{
 
 pub(in crate::store) mod access;
 mod moving;
+mod settle;
 #[cfg(test)]
 mod tests;
 
@@ -49,16 +50,16 @@ impl CoreTables for Usage {
         ) STRICT;
         CREATE TABLE core_usage_moved(
             singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-            at_ms INTEGER NOT NULL, generation TEXT NOT NULL DEFAULT ''
+            at_ms INTEGER NOT NULL, restored INTEGER, generation TEXT NOT NULL DEFAULT ''
         ) STRICT;
         CREATE TABLE core_usage_witness(
             singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-            prepared TEXT NOT NULL, returned TEXT
+            returned TEXT NOT NULL
         ) STRICT;
     "];
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, serde::Serialize)]
 pub(in crate::store) struct Rows {
     events: Vec<Value>,
     producers: Vec<Value>,
@@ -148,6 +149,10 @@ fn require_machines(db: &Connection) -> Result<String> {
 impl Domain for Usage {
     const FORMAT: u32 = ledger_format::USAGE;
     const REPEATS: bool = true;
+    const GUARDED: &'static [&'static str] = &TABLES;
+    const EXPIRES: bool = true;
+    const COPY_IN_DOUBT: bool = true;
+    const COMMAND: &'static str = "matrix operator home-domains";
     type Rows = Rows;
 
     fn place(store: &Store) -> &Place<Self> {

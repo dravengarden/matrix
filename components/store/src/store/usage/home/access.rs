@@ -18,7 +18,7 @@ pub(in crate::store) enum Access {
     #[default]
     Main,
     Closed,
-    Home(SqlitePool, Ledger),
+    Home(SqlitePool, Arc<ledger_place::Home>),
 }
 
 fn projection(columns: &str) -> String {
@@ -31,7 +31,14 @@ fn projection(columns: &str) -> String {
 }
 
 impl Access {
-    pub(super) async fn open(home: &Path, ledger: &Ledger, generation: String) -> Result<Self> {
+    pub(super) async fn open(
+        home: &Path,
+        ledger: Arc<ledger_place::Home>,
+        generation: String,
+    ) -> Result<Self> {
+        ledger
+            .read::<Usage, _>(|db| require_machines(db).map(drop))
+            .await?;
         let views = Arc::new(format!(
             "CREATE TEMP VIEW {EVENTS} AS SELECT {} FROM core_usage_events;
              CREATE TEMP VIEW {PRODUCERS} AS SELECT {} FROM core_usage_producers;
@@ -63,7 +70,7 @@ impl Access {
             })
             .connect_with(options)
             .await?;
-        Ok(Self::Home(pool, ledger.clone()))
+        Ok(Self::Home(pool, ledger))
     }
 }
 
@@ -76,7 +83,7 @@ impl SqliteStorage {
         }
     }
 
-    pub(in crate::store) fn usage_writer(&self) -> Result<Option<Ledger>> {
+    pub(in crate::store) fn usage_writer(&self) -> Result<Option<Arc<ledger_place::Home>>> {
         match &*self.usage.read() {
             Access::Main => Ok(None),
             Access::Closed => bail!("usage unavailable"),
@@ -98,7 +105,7 @@ fn machine_exists(db: &Connection, machine: &str) -> Result<()> {
 }
 
 pub(in crate::store) async fn ingest(
-    ledger: Ledger,
+    ledger: Arc<ledger_place::Home>,
     machine: &str,
     epoch: Option<&str>,
     producer: &str,
@@ -126,7 +133,7 @@ pub(in crate::store) async fn ingest(
     let bytes = serde_json::to_vec(events)?.len();
     let events = events.to_vec();
     ledger
-        .core::<Usage, _>(WriteClass::Stream { bytes }, move |db| {
+        .write_class::<Usage, _>(WriteClass::Stream { bytes }, move |db| {
             ensure!(ledger_place::has::<Usage>(db)?, "usage outside Home");
             require_machines(db)?;
             if let Some(epoch) = epoch {
@@ -177,13 +184,13 @@ pub(in crate::store) async fn ingest(
 }
 
 pub(in crate::store) async fn set_execution(
-    ledger: Ledger,
+    ledger: Arc<ledger_place::Home>,
     account: &str,
     machine: Option<&str>,
 ) -> Result<()> {
     let (account, machine) = (account.to_owned(), machine.map(str::to_owned));
     ledger
-        .core::<Usage, _>(WriteClass::Control, move |tx| {
+        .write::<Usage, _>(move |tx| {
             ensure!(ledger_place::has::<Usage>(tx)?, "usage outside Home");
             require_machines(tx)?;
             if let Some(machine) = machine {
@@ -204,9 +211,9 @@ pub(in crate::store) async fn set_execution(
         .await
 }
 
-pub(in crate::store) async fn purge(ledger: Ledger, cutoff: i64) -> Result<u64> {
+pub(in crate::store) async fn purge(ledger: Arc<ledger_place::Home>, cutoff: i64) -> Result<u64> {
     ledger
-        .core::<Usage, _>(WriteClass::Control, move |tx| {
+        .write::<Usage, _>(move |tx| {
             ensure!(ledger_place::has::<Usage>(tx)?, "usage outside Home");
             Ok(u64::try_from(tx.execute(
                 "DELETE FROM core_usage_events WHERE json_extract(body,'$.received_at_ms') < ?",

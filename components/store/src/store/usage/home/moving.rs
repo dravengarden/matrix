@@ -1,58 +1,29 @@
-//! A prepared generation proves a failed import. A return needs one more
-//! receipt on both sides: an old copy taken during import also says moving.
+//! The shared move proves an interrupted import. On return keep a receipt
+//! on both sides, so a pre-import Main cannot pass for the returned one.
 use super::access::Access;
 use super::*;
 
-const RETURNED: &str = "usage-returned";
+pub(super) const RETURNED: &str = "usage-returned";
 
-fn check(db: &Connection, mark: Option<&str>, returned: Option<&str>) -> Result<bool> {
-    let Some(moved) = ledger_place::says(db, "core_usage_moved")? else {
-        ensure!(mark.is_none() && returned.is_none(), "missing usage ledger");
-        return Ok(false);
-    };
-    if !moved {
-        for table in &Usage::TABLES[..3] {
-            ensure!(
-                ledger_place::says(db, table)? == Some(false),
-                "unmarked usage rows"
-            );
-        }
-    }
-    let witness: Option<(String, Option<String>)> = db
-        .query_row(
-            "SELECT prepared,returned FROM core_usage_witness",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()?;
-    let Some((prepared, back)) = witness else {
-        ensure!(
-            !moved && mark.is_none() && returned.is_none(),
-            "missing usage generation"
-        );
-        return Ok(false);
-    };
-    ensure!(!prepared.is_empty(), "empty usage generation");
-    let moving = format!("moving:{prepared}");
-    if moved {
-        let generation: String =
-            db.query_row("SELECT generation FROM core_usage_moved", [], |r| r.get(0))?;
-        ensure!(
-            generation == prepared
-                && (mark == Some(&moving) || mark == Some(&format!("moved:{prepared}"))),
-            "usage moved in another generation"
-        );
-    } else {
-        ensure!(
-            back.as_deref() == returned && (mark.is_none() || mark == Some(&moving)),
-            "usage return or preparation belongs to another generation"
-        );
-    }
-    Ok(moved)
+pub(super) async fn returned(ledger: &Ledger) -> Result<Option<String>> {
+    let look = ledger.clone();
+    tokio::task::spawn_blocking(move || {
+        look.read(|db| {
+            if ledger_place::says(db, "core_usage_witness")? != Some(true) {
+                return Ok(None);
+            }
+            Ok(Some(db.query_row(
+                "SELECT returned FROM core_usage_witness WHERE singleton=1",
+                [],
+                |r| r.get(0),
+            )?))
+        })
+    })
+    .await?
 }
 
 impl Store {
-    async fn machines_for_usage(&self, ledger: &Ledger) -> Result<()> {
+    pub(super) async fn machines_for_usage(&self, ledger: &Ledger) -> Result<()> {
         let look = ledger.clone();
         let generation = tokio::task::spawn_blocking(move || look.read(require_machines)).await??;
         ensure!(
@@ -78,43 +49,36 @@ impl Store {
     }
 
     async fn resolve_usage(&self, home: &Path, ledger: &Ledger) -> Result<DomainPlace> {
-        let mark = self.moved_mark::<Usage>().await?;
-        let returned = self.mark(RETURNED).await?;
-        let look = ledger.clone();
-        let moved = tokio::task::spawn_blocking(move || {
-            look.read(|db| {
-                let tx = db.unchecked_transaction()?;
-                check(&tx, mark.as_deref(), returned.as_deref())
-            })
-        })
-        .await??;
-        if moved {
-            self.machines_for_usage(ledger).await?;
-        }
         self.locate_domain::<Usage>(Some(home.to_owned())).await?;
+        // Also retain the path and ledger for the shared choice on a lost domain.
+        self.connect_domain::<Usage>(ledger).await?;
         let place = self.place_of::<Usage>().await;
-        ensure!(
-            matches!(place, DomainPlace::Main | DomainPlace::Home),
-            "usage unavailable"
-        );
-        self.open_usage_access(home, ledger, place).await?;
+        match place {
+            DomainPlace::Home => self.machines_for_usage(ledger).await?,
+            DomainPlace::Main => ensure!(
+                returned(ledger).await? == self.mark(RETURNED).await?,
+                "different usage return"
+            ),
+            _ => bail!("usage unavailable"),
+        }
+        self.open_usage_access(home, place).await?;
         Ok(place)
     }
 
-    async fn open_usage_access(
-        &self,
-        home: &Path,
-        ledger: &Ledger,
-        place: DomainPlace,
-    ) -> Result<()> {
+    async fn open_usage_access(&self, home: &Path, place: DomainPlace) -> Result<()> {
         let StorageBackend::Sqlite(db) = &self.backend else {
             bail!("usage requires SQLite")
         };
-        self.connect_domain::<Usage>(ledger).await?;
         let access = if place == DomainPlace::Home {
             let mark = self.moved_mark::<Usage>().await?.context("no usage mark")?;
             let generation = mark.strip_prefix("moved:").context("invalid usage mark")?;
-            Access::open(home, ledger, generation.to_owned()).await?
+            let access = self
+                .stay::<Usage>()
+                .await?
+                .home()
+                .cloned()
+                .context("usage outside Home")?;
+            Access::open(home, access, generation.to_owned()).await?
         } else {
             Access::Main
         };
@@ -122,13 +86,10 @@ impl Store {
         Ok(())
     }
 
-    async fn fence_usage(&self) -> Result<()> {
+    async fn remember_return(&self) -> Result<()> {
         let StorageBackend::Sqlite(db) = &self.backend else {
             bail!("usage requires SQLite")
         };
-        self.fence_moved::<Usage>(&TABLES, &["INSERT", "UPDATE"])
-            .await?;
-        self.fence_deletions::<Usage>(&TABLES).await?;
         // write_back drops the moved mark and puts moving in the transaction
         // that replaces all three tables. Remember that copy even after note_end.
         sql::query(&format!(
@@ -158,35 +119,10 @@ impl Store {
             bail!("usage requires SQLite")
         };
         self.machines_for_usage(ledger).await?;
-        self.fence_usage().await?;
-        let leaving = self
-            .leave::<Usage>(ledger)
-            .await?
-            .context("usage already moved")?;
-        let generation = uuid::Uuid::new_v4().simple().to_string();
-        let prepared = generation.clone();
-        ledger
-            .core::<Usage, _>(WriteClass::Control, move |tx| {
-                ensure!(!ledger_place::has::<Usage>(tx)?, "usage already moved");
-                tx.execute(
-                    "INSERT INTO core_usage_witness(singleton,prepared) VALUES(1,?)
-                ON CONFLICT(singleton) DO UPDATE SET prepared=excluded.prepared",
-                    [prepared],
-                )?;
-                Ok(())
-            })
-            .await?;
+        ledger_place::may_move::<Usage>(floor, writes)?;
+        self.remember_return().await?;
         *db.usage.write() = Access::Closed;
-        let result = self
-            .move_generation(
-                vec![leaving],
-                home,
-                ledger,
-                (floor, writes),
-                None,
-                Some(generation),
-            )
-            .await;
+        let result = self.move_domain::<Usage>(home, ledger, floor, writes).await;
         self.locate_usage(home, ledger).await?;
         result
     }
@@ -196,6 +132,7 @@ impl Store {
         if self.locate_usage(home, ledger).await? == DomainPlace::Main {
             return Ok(());
         }
+        self.remember_return().await?;
         let returning = self.go_back::<Usage>().await?;
         let StorageBackend::Sqlite(db) = &self.backend else {
             bail!("usage requires SQLite")
@@ -208,8 +145,8 @@ impl Store {
                 Box::new(|db| {
                     ensure!(
                         db.execute(
-                            "UPDATE core_usage_witness SET returned=prepared
-                WHERE prepared=(SELECT generation FROM core_usage_moved)",
+                            "INSERT OR REPLACE INTO core_usage_witness
+                        SELECT 1,generation FROM core_usage_moved WHERE singleton=1",
                             []
                         )? == 1,
                         "wrong usage generation"
@@ -278,14 +215,20 @@ impl Store {
         };
         *db.usage.write() = Access::Closed;
         let start = async {
-            if home.is_none() {
+            if ledger.is_none() {
+                self.locate_domain::<Usage>(home.map(Path::to_owned))
+                    .await?;
                 ensure!(
-                    ledger.is_none()
+                    self.usage_place().await == DomainPlace::Main,
+                    "usage ledger unavailable"
+                );
+                ensure!(
+                    home.is_none()
                         && self.moved_mark::<Usage>().await?.is_none()
                         && self.mark(RETURNED).await?.is_none(),
                     "missing usage Home"
                 );
-                self.locate_domain::<Usage>(None).await?;
+
                 *db.usage.write() = Access::Main;
                 if self.mark(ASKED).await?.is_some() {
                     self.set_mark(ASKED, None).await?;

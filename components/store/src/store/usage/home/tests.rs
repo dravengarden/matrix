@@ -1,6 +1,10 @@
 use std::os::unix::process::ExitStatusExt as _;
 
 use super::*;
+use crate::store::{
+    Keep,
+    ledger_place::choice_tests::{Restored, a_choice_always_works},
+};
 use crate::{
     actor_ledger::{HomeWriter, RecoveryEvidence, Startup},
     store::{
@@ -296,7 +300,18 @@ async fn child() {
         return;
     };
     let start = Start::new(Path::new(&dir)).await;
-    if start.dir.join("back").exists() {
+    if let Ok(choice) = std::fs::read_to_string(start.dir.join("choice")) {
+        start.start().await;
+        choose(
+            &start,
+            if choice == "main" {
+                Keep::Main
+            } else {
+                Keep::Home
+            },
+        )
+        .await;
+    } else if start.dir.join("back").exists() {
         start.back().await;
     } else {
         start.there().await;
@@ -521,4 +536,103 @@ async fn restore_older_file(root: &Path, old: &str) {
             .await
             .is_err()
     );
+    let shown = store.usage_doubt().await.unwrap().unwrap();
+    assert!(store.settle_usage(Keep::Main, "stale").await.is_err());
+    let keep = if old == "main.sqlite" {
+        Keep::Home
+    } else {
+        Keep::Main
+    };
+    store
+        .settle_usage(keep, shown["accept"].as_str().unwrap())
+        .await
+        .unwrap();
+    assert!(store.usage_execution_machines().await.unwrap().is_empty());
+    restored.start().await;
+    assert!(store.usage_doubt().await.unwrap().is_none());
+    assert!(store.usage_execution_machines().await.unwrap().is_empty());
+}
+
+async fn choose(start: &Start<'_>, keep: Keep) {
+    let store = &start.store;
+    let shown = store.usage_doubt().await.unwrap().unwrap();
+    store
+        .settle_usage(keep, shown["accept"].as_str().unwrap())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn shared_usage_choice() {
+    a_choice_always_works(&Restored::<Usage>{
+        main:|store|Box::pin(async move{
+            let home=store.moved.usage.looked().unwrap();
+            let floor=home.parent().unwrap().join("floor");
+            std::fs::write(&floor,json!({"schema":1,"readerSchema":Usage::FORMAT}).to_string())?;
+            store.execute_for_test("INSERT INTO machines(id,display_name,connection_mode,platform,architecture,connection_epoch,public_key)
+            VALUES('sample','Sample','outbound_wss','linux','test','current','test-key')").await?;
+            store.set_usage_execution_machine("account",Some("sample")).await?;
+            store.move_machines(&home,&store.moved.usage.opened().unwrap(),&floor).await
+        }),
+        later:|tx|{tx.execute("DELETE FROM core_usage_execution",[])?;Ok(())},
+        also_reads:&[],with:||(),
+    }).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn usage_settlement_survives_kills() {
+    for keep in [Keep::Home, Keep::Main] {
+        let mut points = vec!["after the choice is noted", "after the ledger commit"];
+        if keep == Keep::Main {
+            points.extend(["before the settled rows", "after the settled rows"]);
+        }
+        for point in points {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            let old = root.join("old");
+            {
+                let start = Start::new(root).await;
+                start.seed().await;
+                start
+                    .main()
+                    .execute("VACUUM INTO ?", [old.to_str().unwrap()])
+                    .unwrap();
+                start.there().await;
+                start
+                    .store
+                    .set_usage_execution_machine("account", None)
+                    .await
+                    .unwrap();
+            }
+            for suffix in ["-wal", "-shm"] {
+                let _ = std::fs::remove_file(root.join(format!("main.sqlite{suffix}")));
+            }
+            std::fs::rename(&old, root.join("main.sqlite")).unwrap();
+            std::fs::write(
+                root.join("choice"),
+                if keep == Keep::Main { "main" } else { "home" },
+            )
+            .unwrap();
+            kill(root, point);
+            let start = Start::new(root).await;
+            start.start().await;
+            assert_eq!(
+                start.store.usage_place().await,
+                DomainPlace::Lost,
+                "{point}"
+            );
+            choose(&start, keep).await;
+            assert_eq!(
+                start
+                    .store
+                    .usage_execution_machines()
+                    .await
+                    .unwrap()
+                    .is_empty(),
+                keep == Keep::Home
+            );
+            start.start().await;
+            assert!(start.store.usage_doubt().await.unwrap().is_none());
+        }
+    }
 }

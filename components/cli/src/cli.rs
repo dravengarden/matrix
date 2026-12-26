@@ -448,8 +448,7 @@ impl Cli {
                         )
                         .await;
                 }
-                let database_url =
-                    machine_database_url(args.database_url, &args.data_dir)?;
+                let database_url = machine_database_url(args.database_url, &args.data_dir)?;
                 let store =
                     crate::store::Store::connect(&database_url, args.data_dir.join("artifacts"))
                         .await?;

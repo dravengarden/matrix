@@ -42,7 +42,7 @@ const CHANGES: [&str; 3] = ["INSERT", "UPDATE", "DELETE"];
 
 /// Those that `GUARDED` tables refuse once the rows have left.
 pub(super) fn refused<D: Domain>() -> &'static [&'static str] {
-    if D::WITH_SESSION {
+    if D::WITH_SESSION || D::EXPIRES {
         &CHANGES[..2]
     } else {
         &CHANGES

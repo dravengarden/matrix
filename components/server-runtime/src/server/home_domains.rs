@@ -330,12 +330,16 @@ impl Parts {
     ) -> anyhow::Result<()> {
         if let Some(accept) = accept {
             return match domain {
-                Domain::Catalog => {
+                Domain::Catalog | Domain::Usage => {
                     let keep = match target {
                         Target::Main => Keep::Main,
                         Target::Home => Keep::Home,
                     };
-                    self.store.settle_catalog(keep, &accept).await
+                    if domain == Domain::Usage {
+                        self.store.settle_usage(keep, &accept).await
+                    } else {
+                        self.store.settle_catalog(keep, &accept).await
+                    }
                 }
                 Domain::PinnedDocuments if target == Target::Home => {
                     self.store.settle_pins(&accept).await
@@ -458,6 +462,7 @@ impl HomeDomains {
             });
             let difference = match domain {
                 Domain::Catalog => self.parts.store.catalog_difference().await?,
+                Domain::Usage => self.parts.store.usage_doubt().await?,
                 Domain::PinnedDocuments => self.parts.store.pins_difference().await?,
                 _ => None,
             };
