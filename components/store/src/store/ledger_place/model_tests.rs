@@ -6,7 +6,8 @@ use serde_json::{Value, json};
 
 use super::{
     choice_tests::{
-        Restored, a_choice_always_works, every_table_has_a_fence, move_out, restored, settle, start,
+        Restored, a_choice_always_works, every_table_has_a_fence, move_out, restored, schemas,
+        settle, start,
     },
     *,
 };
@@ -240,6 +241,41 @@ async fn a_domain_does_not_move_with_another_fence() {
     let remove = "DROP TRIGGER model_tickets_moving_delete";
     store.execute_for_test(remove).await.unwrap();
     move_out::<ModelTables>(dir, &store, &ledger).await;
+}
+
+async fn is_refused<D: Domain>(dir: &Path, store: &Store, ledger: &Ledger) {
+    let before = schemas(dir);
+    let (allows, old) = (dir.join("allows"), dir.join("old"));
+    let text = json!({"schema": 1, "readerSchema": D::FORMAT}).to_string();
+    std::fs::write(&allows, text).unwrap();
+    let writes: &'static [u32] = Box::leak(Box::new([D::FORMAT]));
+    let home = dir.join("home");
+    // This release does not write it, or the host may go back to one that cannot read it.
+    for (floor, writes) in [(&allows, &[][..]), (&old, writes)] {
+        let moved = store.move_domain::<D>(&home, ledger, floor, writes).await;
+        let refused = moved.unwrap_err().to_string();
+        assert_eq!(refused, "rollback_release_unverified", "{}", D::NAME);
+        assert_eq!(schemas(dir), before, "{}", D::NAME);
+    }
+}
+
+/// A command that may not move anything leaves nothing behind, no fence and no table.
+#[tokio::test]
+async fn a_move_that_is_not_allowed_changes_no_schema() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let (store, ledger) = start::<ModelTables>(dir).await;
+    tables(&store).await.unwrap();
+    is_refused::<ModelTables>(dir, &store, &ledger).await;
+    is_refused::<CatalogTables>(dir, &store, &ledger).await;
+    is_refused::<HoldTables>(dir, &store, &ledger).await;
+    is_refused::<MachineTables>(dir, &store, &ledger).await;
+    // The commands of the operator, in this release and on a host without a floor.
+    let before = schemas(dir);
+    let (home, floor) = (dir.join("home"), dir.join("old"));
+    assert!(store.move_catalog(&home, &ledger, &floor).await.is_err());
+    assert!(store.move_holds(&home, &ledger, &floor).await.is_err());
+    assert_eq!(schemas(dir), before);
 }
 
 /// The others would lose the generation of their move.

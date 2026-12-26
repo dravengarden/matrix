@@ -237,6 +237,8 @@ fn the_statements_on_receipts_are_in_known_files() {
             // Reads the mark of the approvals.
             "approvals.rs",
             "auth_start_tests.rs",
+            // A mark for each session that moved by itself.
+            "by_session.rs",
             // Reads the mark of the notices.
             "conversation.rs",
             // The catalog's own marks, which a move of the receipts leaves alone.

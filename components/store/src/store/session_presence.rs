@@ -1,4 +1,6 @@
 //! What another domain may ask about the session that its rows belong to.
+use std::collections::BTreeSet;
+
 use anyhow::{Context as _, Result};
 use sqlx::{Postgres, Sqlite, Transaction};
 
@@ -68,6 +70,17 @@ impl Store {
             Some(true) => Presence::Deleted,
             None => Presence::Unknown,
         })
+    }
+
+    /// Every session whose purge the main Store has noted.
+    pub(in crate::store) async fn purged_sessions(&self) -> Result<BTreeSet<String>> {
+        let query = "SELECT session_id FROM session_purges";
+        let all: Vec<String> = main!(
+            self,
+            db,
+            sql::query_scalar(query).fetch_all(&db.pool).await?
+        );
+        Ok(all.into_iter().collect())
     }
 
     /// Those of `sessions` that have no row. Not for use inside a transaction: it
