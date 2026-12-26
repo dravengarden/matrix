@@ -35,6 +35,7 @@ const ELSEWHERE: &[&str] = &[
 /// The same for its settings that go on living in the main Store.
 const SETTINGS_ELSEWHERE: &[&str] = &[
     keys::SESSION_TRASHED_WITH_PREFIX,
+    keys::PERSON_TRASH_SESSION_PREFIX,
     keys::SESSION_TRASH_KEPT_PREFIX,
     // The rows of the worker's epochs replace it.
     keys::SESSION_CLEARED_WORKER_PREFIX,

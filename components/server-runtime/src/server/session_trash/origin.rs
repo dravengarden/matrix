@@ -1,12 +1,15 @@
 //! Positive proof for a single stay in Trash. A lost write (including a crash
 //! after Trash committed) leaves the entry without permission to expire.
 //! Older readers ignore this private setting and see ordinary Trash rows.
-use crate::core::{Hub, settings_keys::PERSON_TRASH_PREFIX};
+use crate::core::{
+    Hub,
+    settings_keys::{PERSON_TRASH_PREFIX, PERSON_TRASH_SESSION_PREFIX},
+};
 
 pub(in crate::server) struct Entry(String);
 
-pub(super) fn session(id: &str) -> Entry {
-    Entry(format!("{PERSON_TRASH_PREFIX}session:{id}"))
+pub(in crate::server) fn session(id: &str) -> Entry {
+    Entry(format!("{PERSON_TRASH_SESSION_PREFIX}{id}"))
 }
 
 pub(in crate::server) fn folder(id: &str) -> Entry {
@@ -27,7 +30,7 @@ impl Entry {
         }
     }
 
-    pub(super) fn deliberate(&self, hub: &Hub, at: i64) -> bool {
+    pub(in crate::server) fn deliberate(&self, hub: &Hub, at: i64) -> bool {
         hub.setting(&self.0).and_then(|value| value.as_i64()) == Some(at)
     }
 }

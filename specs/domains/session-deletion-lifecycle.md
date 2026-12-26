@@ -159,6 +159,8 @@ period. Keep entries placed there automatically or with unknown origin,
 including older entries. Explicit delete, Clear and purge remain available.
 An alert deadline or a failed start with a first prompt never triggers
 automatic Trash. Report items retained by the pause at startup.
+The proof stays in the main Store when a session moves to its actor or back,
+and a lost proof counts as unknown origin.
 
 Keep finished approval rows beyond seven days as history. Neither a
 question that expired unanswered nor a retained decision authorizes a
@@ -171,6 +173,7 @@ until it starts or reports that it could not start.
 - Verified-by: `test:components/server-runtime/src/server/peer_notices/startup_failure_tests.rs::pause_auto_delete_survives_restart_and_keeps_unknown_trash_and_alerts`
 - Verified-by: `test:components/server-runtime/src/server/peer_notices/startup_failure_tests.rs::startup_failure_notice_waits_for_recipient_turn_and_survives_restart`
 - Verified-by: `test:src/core/startup_failure.rs::a_failed_start_keeps_the_first_prompt_after_its_queue_moves`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/trash_marks.rs::only_the_mark_of_a_person_lets_time_delete_a_session_with_an_actor`
 
 ### req-6d2x7g: Caller scope for Trash and purge
 
