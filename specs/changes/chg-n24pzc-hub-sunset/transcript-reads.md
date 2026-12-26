@@ -416,14 +416,15 @@ These open the database file themselves, so they cannot use the interface. They
 stop with `transcript_unavailable` when a session that they would read has moved:
 
 - `tools/context-rollover-report.ts`
-- `tools/claude_permission_replay.py`. Open for Stage 8: it reads only sessions
-  of `claude-code`, which move then, and needs a reader of the ledger by that time.
+- `tools/claude_permission_replay.py`. Historical snapshots only (SQLite migrations
+  67–123). It also refuses archived forks, whose parents may already be gone.
+  The supervisor strategy replay has the same schema limit for incident history.
 
 `.agents/skills/model-intel/scripts/cache-telemetry.ts` does not stop, because one
 moved session would then end the whole periodic audit. It reports what it can
 read, how many sessions have moved, and that the numbers are not complete.
 
-`tools/background-tasks-live-repro.ts` writes `events` of its own test database.
+The old background-task reproduction that wrote `events` directly is retired.
 
 There is no full-text search over `events`.
 `components/machine/src/provider_usage_spool.rs` has an unrelated table `events`.

@@ -31,6 +31,24 @@ pub struct CompletedCall {
 }
 
 impl Store {
+    /// A page for a separate read-only process, without starting work actors.
+    ///
+    /// # Errors
+    /// If a move is unfinished, the stores disagree or a row cannot be read.
+    pub async fn audit_completed_calls(
+        &self,
+        home: &std::path::Path,
+        after: i64,
+        limit: i64,
+    ) -> Result<Vec<CompletedCall>> {
+        self.read_group::<CallTables, _>(
+            home.to_owned(),
+            self.completed_calls_in_main(after, limit),
+            move |db| reads::completed(db, after, limit),
+        )
+        .await
+    }
+
     /// Completed calls in the order of their admission.
     pub async fn completed_calls(&self, after: i64, limit: i64) -> Result<Vec<CompletedCall>> {
         from_place!(

@@ -9,6 +9,7 @@ private workspace content. No real credentials or inference are used.
 """
 import argparse
 import collections
+from contextlib import closing
 import hashlib
 import json
 from pathlib import Path
@@ -36,10 +37,12 @@ WHERE s.provider='claude-code'
   AND json_extract(e.payload,'$.tool_call._cowboy.elicitation') IS NULL
 ORDER BY e.ts_ms,e.session_id,e.seq
 """
-MOVED = """
-SELECT count(*) FROM sessions s
-JOIN settings m ON m.key='transcript_ledger:session:' || s.id
-WHERE s.provider='claude-code'
+HISTORICAL = Path(__file__).with_name("pre-ledger-snapshot.sql").read_text()
+# A deleted parent has no sessions row. Its archived prefix cannot be
+# attributed by this replay, even in a historical snapshot.
+ARCHIVED = """
+SELECT EXISTS (SELECT 1 FROM archived_lineage_segments)
+    OR EXISTS (SELECT 1 FROM archived_lineage_events)
 """
 MOD = r'''
 export function register(on) {
@@ -71,12 +74,19 @@ export function register(on) {
 
 
 def collect(store):
-    # URI mode=ro opens the live WAL consistently without writing it.
-    with sqlite3.connect(Path(store).resolve().as_uri() + "?mode=ro", uri=True) as db:
-        # The rows of a session that moved to the home ledger are not in `events`.
-        moved = db.execute(MOVED).fetchone()[0]
-        if moved:
-            raise RuntimeError(f"transcript_unavailable: {moved} sessions have moved to the home ledger")
+    reason = "transcript_unavailable: need a pre-ledger snapshot (SQLite migrations 67–123) without archived forks"
+    uri = Path(store).resolve().as_uri() + "?mode=ro"
+    try:
+        connection = sqlite3.connect(uri, uri=True)
+    except sqlite3.Error as error:
+        raise RuntimeError(reason) from error
+    with closing(connection) as db:
+        try:
+            db.execute("BEGIN")
+            if db.execute(HISTORICAL).fetchone()[0] != 1 or db.execute(ARCHIVED).fetchone()[0]:
+                raise RuntimeError(reason)
+        except sqlite3.Error as error:
+            raise RuntimeError(reason) from error
         rows = []
         for session, seq, binding, title, name, raw in db.execute(QUERY):
             binding = json.loads(binding)
@@ -156,7 +166,7 @@ def replay(claude, rows):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--claude", type=Path, required=True)
-    parser.add_argument("--store", type=Path, required=True)
+    parser.add_argument("--store", type=Path, required=True, help="pre-ledger SQLite snapshot only")
     parser.add_argument("--receipt", type=Path, required=True)
     args = parser.parse_args()
     rows = collect(args.store)
@@ -174,7 +184,8 @@ def main():
     assert controls[-1]["decision"] == "ask" and controls[-1]["source"] == "native-check", controls[-1]
     receipt = results[:historical_count]
     print("native control decisions preserved:", [row["decision"] for row in controls])
-    args.receipt.write_text(json.dumps(receipt, indent=2) + "\n")
+    with args.receipt.open("x") as output:
+        output.write(json.dumps(receipt, indent=2) + "\n")
     print(collections.Counter((row["decision"], row["source"]) for row in receipt))
 
 

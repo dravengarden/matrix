@@ -194,7 +194,15 @@ async fn audit_calls_follow_the_work_generation_without_finishing_a_move() {
             .execute(&ledger)
             .await
             .unwrap();
-        sqlx::query("INSERT INTO agent_api_operations(owner_user_id,parent_session_id,operation_id,request_hash,created_at_ms) VALUES ('matrix.moved','',?,'moving:g',0)").bind(name).execute(&main).await.unwrap();
+        sqlx::query(
+            "INSERT INTO agent_api_operations
+             (owner_user_id,parent_session_id,operation_id,request_hash,created_at_ms)
+             VALUES ('matrix.moved','',?,'moving:g',0)",
+        )
+        .bind(name)
+        .execute(&main)
+        .await
+        .unwrap();
     }
     // Stopped before the ledger commit.
     assert!(completed_calls(&args).await.is_err());
@@ -246,9 +254,11 @@ async fn audit_calls_follow_the_work_generation_without_finishing_a_move() {
         .await
         .unwrap();
     assert_eq!(completed_calls(&args).await.unwrap()["calls"], json!([]));
-    sqlx::query("INSERT INTO core_calls_moved VALUES ('g')")
-        .execute(&ledger)
-        .await
-        .unwrap();
+    for name in work {
+        sqlx::query(&format!("INSERT INTO core_{name}_moved VALUES ('g')"))
+            .execute(&ledger)
+            .await
+            .unwrap();
+    }
     assert!(completed_calls(&args).await.is_err(), "older Main");
 }

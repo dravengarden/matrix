@@ -33,7 +33,9 @@ pub async fn completed_calls(args: &CompletedCallsArgs) -> anyhow::Result<Value>
     let mut calls = Vec::new();
     let mut last = false;
     while !last && calls.len() < usize::from(args.limit) {
-        let rows = store.completed_calls(after, STEP_ROWS).await?;
+        let rows = store
+            .audit_completed_calls(&args.stores.home, after, STEP_ROWS)
+            .await?;
         last = rows.is_empty();
         for row in rows {
             if calls.len() == usize::from(args.limit) {

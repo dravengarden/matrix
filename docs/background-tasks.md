@@ -456,17 +456,10 @@ Mobile drill-in without a rollback path.
 | T17 | Controller legacy-row decode/backfill (both DBs); Web fallback (I7); old Web ignores `subagent_state`, `observedSeq`, `cowboy_call_anchor` | pass |
 | T18 | live seeded stack, pre-fix vs fixed build | pre-fix Working ×3, fixed Done ×3 |
 
-T18 procedure (`tools/background-tasks-live-repro.ts <controller> <web-root>
-<cdp-endpoint> <out-dir>`): build `cowboy-controller` and the Web bundle from
-the pre-fix commit and from this branch; for each, start the Controller on a
-fresh SQLite database behind a loopback TLS proxy (Option 1 requires an HTTPS
-origin), create the only user through the product's setup and login routes,
-seed one session with three `running` `cowboy_subagent` rows followed by 300
-events, open it with `?session=` in a disposable workshop Chrome context and read
-back to the start (the device caches the whole window), take the tab offline
-(CDP network emulation), stop the Controller, write the three terminal
-snapshots in place at their anchors (the durable state the writer produces)
-plus 20 events, restart the Controller and bring the tab online. Results
+T18 is historical. Its offline fixture edited the Controller database
+directly and has been retired. Use the reconnect and browser tests above
+for current coverage. The original run compared cached task anchors after
+three tasks finished while the browser was offline. Results
 (2026-10-31, Chrome 151): pre-fix build `Working ×3`, fixed build
 `Done ×3`, no reload in either; new Web + old Controller and old Web + new
 Controller both render without errors and stay `Working` (the repair needs
