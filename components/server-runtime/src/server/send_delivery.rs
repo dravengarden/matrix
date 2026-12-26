@@ -1191,6 +1191,7 @@ pub(super) mod tests {
             None,
         );
         state.runtime_router.install("hawk".into(), runtime.clone());
+        runtime.set_hibernation_epoch_supported(true);
         runtime.start(bootstrap);
         tokio::time::timeout(Duration::from_secs(3), async {
             while !runtime.connected() {

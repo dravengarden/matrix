@@ -962,6 +962,7 @@ pub(crate) fn execute_guarded_purge(
 
 #[cfg(test)]
 mod tests {
+    mod returning_worker_tests;
     use super::*;
     use crate::core::{SessionOrigin, SessionRegistration};
     use crate::execution_environment::{
