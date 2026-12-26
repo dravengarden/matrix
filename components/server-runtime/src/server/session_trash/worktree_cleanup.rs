@@ -241,6 +241,58 @@ mod tests {
         }
     }
 
+    /// The ledger can be the older or the newer side, so neither may speak for it.
+    #[tokio::test]
+    async fn a_worktree_stays_while_its_session_has_a_mark() {
+        let fixture = document_fixture().await;
+        let state = &fixture.state;
+        let store = state.store.as_ref().unwrap();
+        let id = "sess-marked";
+        fixture.add(id, "codex", true).await;
+        store.delete_session(id).await.unwrap();
+        state.hub.detach_session(id);
+        let candidate = WorktreeCandidate {
+            session_id: id.into(),
+            runtime: "ovh".into(),
+            incarnation: "incarnation-one".into(),
+            // Enough by itself for a session that nothing is known about.
+            journaled: true,
+            root_identity: "test".into(),
+        };
+        assert!(authorized(state, "hawk", &candidate).await);
+        let marks = [
+            r#"{"state":"held","reason":"the ledger is older"}"#,
+            r#"{"state":"moving","generation":1}"#,
+            r#"{"state":"moved","generation":1}"#,
+        ];
+        // The second time the row is gone.
+        for purged in [false, true] {
+            for mark in marks {
+                store
+                    .execute_for_test(&format!(
+                        "INSERT INTO settings (key,value) VALUES ('session_ledger:session:{id}','{mark}')"
+                    ))
+                    .await
+                    .unwrap();
+                assert!(!authorized(state, "hawk", &candidate).await, "{mark}");
+                store
+                    .execute_for_test(&format!(
+                        "DELETE FROM settings WHERE key='session_ledger:session:{id}'"
+                    ))
+                    .await
+                    .unwrap();
+            }
+            assert!(authorized(state, "hawk", &candidate).await);
+            if !purged {
+                store
+                    .execute_for_test("UPDATE sessions SET deleted_at_ms=1 WHERE id='sess-marked'")
+                    .await
+                    .unwrap();
+                assert_eq!(store.purge_deleted(3).await.unwrap(), 1);
+            }
+        }
+    }
+
     #[tokio::test]
     async fn deleted_session_worktree_skips_disconnected_and_old_peers() {
         let fixture = document_fixture().await;

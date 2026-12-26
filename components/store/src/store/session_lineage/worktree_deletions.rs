@@ -67,7 +67,14 @@ pub(super) const ISOLATED_WEB: &str = "origin = 'web' AND workspace_source_path 
     AND cwd <> ''";
 
 impl Store {
+    /// # Errors
+    /// When the main Store cannot be read.
     pub async fn worktree_deletion(&self, id: &str) -> Result<Evidence> {
+        // The rows of a session with a mark are old, or contradict the ledger. A purge
+        // leaves it alone too. Asked first: with the mark gone, the rows count again.
+        if self.has_session_mark(id).await? {
+            return Ok(Evidence::LiveOrUnsupported);
+        }
         // Absolute deadlines can still be rolled back by plugin uninstall.
         // Wait for the DELETE receipt on those rows.
         let current: Option<(bool, String, Option<String>, bool)> = match &self.backend {
