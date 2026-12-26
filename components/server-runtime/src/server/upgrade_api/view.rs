@@ -93,9 +93,7 @@ fn profile(host: Option<Host>) -> Profile {
 pub fn view_release(args: &[String]) -> Result<()> {
     match args {
         [action] if action == "check-worker" => profile(None).check_worker(),
-        [action, number, approved] if action == "build" => {
-            profile(None).build(BUILD, number.parse()?, approved)
-        }
+        [action] if action == "sign" => profile(None).sign(BUILD),
         [action, rest @ ..]
             if matches!(
                 action.as_str(),
@@ -111,9 +109,7 @@ pub fn view_release(args: &[String]) -> Result<()> {
             println!("{}", profile(Some(config)).operate(action, generation)?);
             Ok(())
         }
-        _ => anyhow::bail!(
-            "view-release build NUMBER APPROVED_COMMIT | status | init|switch|rollback|baseline GENERATION"
-        ),
+        _ => anyhow::bail!("view-release sign | status | init|switch|rollback|baseline GENERATION"),
     }
 }
 

@@ -1,6 +1,7 @@
 //! The signer runs on a dedicated builder. The host only reads a public pin.
 //! The two commands share the claim format and the exact admission checks.
 mod isolation;
+mod signer;
 
 use super::*;
 use crate::local_operator::require_root_path;
@@ -8,13 +9,7 @@ use crate::pack_views::{Fact, View};
 use crate::product_auth::{ProductPrincipal, local_product_principal};
 use cardea_core::kernel_v4::hybrid::{KeyAlg, SEED_LEN, SigningKey, sign_jws};
 use serde_json::{Value, json};
-use std::{
-    fs,
-    io::Read,
-    path::PathBuf,
-    process::{Command, Stdio},
-    time::Instant,
-};
+use std::{fs, io::Read, path::PathBuf, process::Stdio};
 
 #[derive(Clone)]
 pub(crate) struct Profile {
@@ -91,34 +86,6 @@ impl Profile {
         };
         policy.admit(&policy.verify(&release)?)?;
         Ok((release, commit.into()))
-    }
-
-    pub(crate) fn build(&self, script: &str, number: u64, approved: &str) -> Result<()> {
-        ensure!(
-            approved.len() == 40 && approved.bytes().all(|b| b.is_ascii_hexdigit()),
-            "expected a full approved commit"
-        );
-        let start = Instant::now();
-        // No secret on the command line, environment or build worker. Read the
-        // dedicated signer's binary credential stream only after the workers exit.
-        let output = Command::new("bash")
-            .args(["-ec", script, "view-release", approved])
-            .stdin(Stdio::null())
-            .stderr(Stdio::inherit())
-            .output()?;
-        ensure!(output.status.success(), "view build refused");
-        let mut seed = [0; SEED_LEN];
-        std::io::stdin().read_exact(&mut seed)?;
-        let key = SigningKey::from_seed(&seed);
-        seed.fill(0);
-        let (release, commit) =
-            self.sign_for_gate(&key, number, std::str::from_utf8(&output.stdout)?)?;
-        eprintln!(
-            "{}",
-            json!({"action":"built","commit":commit,"number":number,"component":self.component,"artifact":hex_sha256(release.artifact.as_bytes()),"contract":hex_sha256(self.descriptor),"elapsed_ms":start.elapsed().as_millis()})
-        );
-        println!("{}", serde_json::to_string(&release)?);
-        Ok(())
     }
 
     pub(crate) fn operate(&self, action: &str, expected: Option<u64>) -> Result<Value> {
@@ -357,7 +324,7 @@ mod tests {
     use super::*;
     use rand::{RngCore, rngs::OsRng};
 
-    fn sample(root: PathBuf) -> Profile {
+    pub(super) fn sample(root: PathBuf) -> Profile {
         Profile {
             component: "upgrade-overview",
             descriptor: include_bytes!(
@@ -371,7 +338,7 @@ mod tests {
         }
     }
 
-    fn fixture(profile: &Profile, number: u64) -> String {
+    pub(super) fn fixture(profile: &Profile, number: u64) -> String {
         let sample: Value = serde_json::from_str(profile.sample).unwrap();
         let answer = &sample["turns"][0]["expect"]["events"][0];
         let source = format!(
@@ -454,7 +421,7 @@ mod tests {
                 .sign_for_gate(&signer, 1, &(first.clone() + " "))
                 .is_err()
         );
-        let start = Instant::now();
+        let start = std::time::Instant::now();
         let (release, _) = profile.sign_for_gate(&signer, 1, &first)?;
         println!("VIEW signing and verification {:?}", start.elapsed());
         let signed = serde_json::to_vec(&release)?;
