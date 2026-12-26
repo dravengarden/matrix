@@ -440,3 +440,28 @@ async fn a_write_that_must_not_wait_is_alone_or_refused() -> Result<()> {
     assert_eq!(bodies(&ledger)?, "a");
     Ok(())
 }
+
+#[tokio::test]
+async fn a_write_that_must_not_wait_is_seen_when_it_hangs() -> Result<()> {
+    let dir = tempdir()?;
+    let ledger = ledger(dir.path())?;
+    assert!(quiet(&ledger));
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let hangs = {
+        let ledger = ledger.clone();
+        tokio::spawn(async move {
+            ledger
+                .core_now::<Rows, _>(move |_| Ok(wait.recv().ok()))
+                .await
+        })
+    };
+    let until = std::time::Instant::now() + Duration::from_secs(20);
+    while ledger.stalled_for() < Duration::from_millis(60) {
+        assert!(std::time::Instant::now() < until, "nobody saw it");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    go.send(())?;
+    hangs.await??;
+    assert!(quiet(&ledger));
+    Ok(())
+}

@@ -23,6 +23,7 @@ use crate::{
     session_rows::{self as rows, Body, PromptKey, SessionTables, Stage},
 };
 
+pub mod at_rest;
 pub mod back;
 pub mod births;
 pub mod build;

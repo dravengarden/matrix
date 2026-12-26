@@ -21,6 +21,7 @@ use super::{
     StorageBackend, Store,
     ledger_place::{ANOTHER_MOVE, DROP_MARK, MARKS, OLDER_COPY, PUT_MARK},
     observed_sql as sql,
+    session_lineage::purge_list,
     session_presence::LOOK,
 };
 use crate::{
@@ -571,6 +572,9 @@ impl Store {
             writes.contains(&D::FORMAT) && ledger_format::reader_floor(floor) >= D::FORMAT,
             "rollback_release_unverified"
         );
+        if to_home {
+            purge_list::listed(D::NAME)?;
+        }
         let _turn = self.moved.by_session.turn.write().await;
         let (ledger, pool) = self.by_session::<D>()?;
         let found: (bool, bool) = sql::query_as(LOOK).bind(session).fetch_one(pool).await?;
