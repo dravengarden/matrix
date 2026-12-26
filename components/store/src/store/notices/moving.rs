@@ -21,7 +21,7 @@ use crate::{
             ledger::{self as calls, CallTables},
         },
         tasks::{self, TaskCommands, TaskTables},
-        workflows::ledger::{self as workflows, WorkflowCommands, WorkflowTables},
+        workflows::ledger::{self as workflows, WorkflowTables},
     },
 };
 
@@ -38,7 +38,6 @@ pub(in crate::store) const WORK: [&str; 5] = [
 pub struct WorkCommands {
     pub calls: Arc<dyn CallCommands>,
     pub tasks: Arc<dyn TaskCommands>,
-    pub workflows: Arc<dyn WorkflowCommands>,
     pub notices: Arc<dyn NoticeCommands>,
     pub new: Arc<dyn NewWork>,
 }
@@ -53,7 +52,6 @@ impl Store {
     pub async fn connect_work(&self, ledger: &Ledger, commands: WorkCommands) -> Result<()> {
         self.moved.calls.connect(commands.calls);
         self.moved.task_commands.set(commands.tasks);
-        self.moved.workflow_commands.set(commands.workflows);
         self.moved.notices.connect(commands.notices);
         self.moved.new_work.set(commands.new);
         self.connect_notice_rows(ledger).await?;

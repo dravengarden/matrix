@@ -1,6 +1,5 @@
 //! Live TurnEnd settlement watcher, startup & periodic reconciler, and
-//! non-circular confirmed cleanup for durable Tier B subagents
-//! (`docs/antigravity-m3-complete-subagents.md` §5.4).
+//! non-circular confirmed cleanup for Swarm workers.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -30,7 +29,7 @@ const NOTICE_PAGE_SIZE: i64 = 100;
 const HISTORY_STORE_PAGE_SIZE: usize = 256;
 const MAX_HISTORY_STORE_PAGES: usize = 32;
 
-/// Main Controller background task for durable Tier B subagents:
+/// Main Controller background task for Swarm workers:
 /// 1. Subscribes to Hub `TurnEnd` & mode-change events for immediate settlement.
 /// 2. Recovers unsettled `subagent_notices` on boot and every 30 s.
 /// 3. Reconciles `starting`, `running`, `stopping`, and unconfirmed `killed` rows.
@@ -312,7 +311,7 @@ async fn reconcile_running_subagent(state: &Arc<AppState>, rec: &SubagentSession
     }
 }
 
-/// Settle a running Tier B child turn on `TurnEnd` or unexpected child failure.
+/// Settle a running Swarm worker turn on `TurnEnd` or unexpected child failure.
 /// When `expected_turn_seq` is `Some`, refuses to settle if a newer turn has
 /// started since the caller gathered its evidence.
 pub async fn on_child_turn_end(
@@ -557,7 +556,7 @@ async fn extract_latest_assistant_reply(
     }
 }
 
-/// Non-circular cleanup for a `stopping` Tier B subagent:
+/// Non-circular cleanup for a `stopping` Swarm worker:
 /// confirms (a) Machine `Close`/`AbandonPreparation` receipt AND (b) durable
 /// child deletion (`deleted_at`) before marking `killed` + `confirmed`.
 pub async fn cleanup_stopping_subagent(state: &Arc<AppState>, rec: &SubagentSessionRecord) {
@@ -625,7 +624,7 @@ pub async fn cleanup_aborted_start(
     }
 }
 
-/// Cleanup after a failed `subagents.start` or failed turn when no start lease is held.
+/// Cleanup after a failed worker start or failed turn when no start lease is held.
 pub async fn cleanup_failed_start(
     state: &Arc<AppState>,
     subagent_id: &str,

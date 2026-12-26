@@ -60,7 +60,6 @@ pub use reply::{Reply, ReplyKind};
 pub use session_agents::AgentRequest;
 pub use session_reads::SessionReadScope;
 pub use telemetry_resolution::TelemetryInstallationLease;
-pub use workflow::WorkflowRpcError;
 pub use workspace::WorkspaceCodeScope;
 
 use crate::machine_protocol::plugin_recovery::RecoveryObservation;
@@ -241,8 +240,6 @@ struct Connection {
     gateway_installs: Arc<execution::GatewayInstalls>,
     bg_control_lane: Arc<tokio::sync::Semaphore>,
     bg_wait_lane: Arc<tokio::sync::Semaphore>,
-    workflows: Option<crate::machine_protocol::workflow::Capability>,
-    wf_control_lane: Arc<tokio::sync::Semaphore>,
     tx: mpsc::UnboundedSender<MachineCommand>,
     connected_at: std::time::Instant,
 }

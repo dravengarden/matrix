@@ -186,13 +186,10 @@ impl Store {
                 ),
                 "machine_enrollment_changed"
             );
-            let active: Option<i32> = sql::query_scalar("SELECT agent_no FROM session_agents WHERE session_id=$1 AND state='active' AND provider_account_id=$2").bind(&scope.session_id).bind(scope.account_id.as_str()).fetch_optional(&mut *tx).await?;
-            let any_agent: bool = sql::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM session_agents WHERE session_id=$1)",
-            )
-            .bind(&scope.session_id)
-            .fetch_one(&mut *tx)
-            .await?;
+            let (active, any_agent) = self.current_agent(&mut tx, &scope.session_id).await?;
+            let active = active
+                .filter(|(_, account)| account.as_deref() == Some(scope.account_id.as_str()))
+                .map(|(number, _)| number);
             let legacy_only = receipt.revocation.as_ref().is_some_and(|plan| {
                 plan.sessions
                     .iter()
@@ -363,13 +360,10 @@ impl Store {
                 )
                 .await?;
                 anyhow::ensure!(connection_is_current(), "machine_connection_changed");
-                let active: Option<i32> = sql::query_scalar("SELECT agent_no FROM session_agents WHERE session_id=$1 AND state='active' AND provider_account_id=$2").bind(&evidence.session_id).bind(evidence.account_id.as_str()).fetch_optional(&mut *tx).await?;
-                let any_agent: bool = sql::query_scalar(
-                    "SELECT EXISTS(SELECT 1 FROM session_agents WHERE session_id=$1)",
-                )
-                .bind(&evidence.session_id)
-                .fetch_one(&mut *tx)
-                .await?;
+                let (active, any_agent) = self.current_agent(&mut tx, &evidence.session_id).await?;
+                let active = active
+                    .filter(|(_, account)| account.as_deref() == Some(evidence.account_id.as_str()))
+                    .map(|(number, _)| number);
                 let legacy_only = receipt.revocation.as_ref().is_some_and(|plan| {
                     plan.sessions.iter().any(|target| {
                         target.session_id == evidence.session_id && target.agent_nos == [1]

@@ -225,7 +225,6 @@ async fn only_the_work_itself_changes_its_lease() -> Result<()> {
     for (kind, right) in [
         (WorkKind::Call, "call:a"),
         (WorkKind::Command, "task:a"),
-        (WorkKind::Workflow, "workflow:a"),
         (WorkKind::Watch, "notices:other"),
         // Only the Controller, or the notice that ends it.
         (WorkKind::Swarm, own.as_str()),

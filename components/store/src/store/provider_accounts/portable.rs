@@ -100,6 +100,7 @@ macro_rules! locked_revocation { ($tx:expr, $owner:expr, $operation:expr) => {{
     let receipt: Receipt = serde_json::from_str(&value)?;
     ensure!(!receipt.account_id.is_default() && !receipt.revocation_completed
         && receipt.revocation.as_ref().is_some_and(|plan| plan.portable_credentials), "portable_revocation_scope_mismatch");
+    ensure!(receipt.revocation.as_ref().is_some_and(|plan| !plan.has_unknown_agents()), "session_agents_unknown");
     let registry = RegistryRow::found($tx.registry_row($owner).await?)?.registry()?;
     ensure!(registry.accounts.iter().any(|account| account.id == receipt.account_id && account.revoking && !account.enabled),
         "account_not_revoking");

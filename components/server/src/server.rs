@@ -1328,12 +1328,6 @@ fn spawn_background_tasks(
             ),
         ),
         tokio::spawn(
-            matrix_server_runtime::server::workflows::reconcile::run_reconciler(
-                Arc::clone(state),
-                state.shutdown.clone(),
-            ),
-        ),
-        tokio::spawn(
             matrix_server_runtime::server::experiments_api::run_guardrail_watcher(
                 Arc::clone(state),
                 state.shutdown.clone(),
