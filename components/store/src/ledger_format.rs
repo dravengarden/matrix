@@ -69,10 +69,10 @@ pub const ACKNOWLEDGEMENTS: u32 = 1001;
 /// that they send messages to: once the notices are gone, no other row of the main
 /// Store could commit its end.
 pub const WORK: u32 = 1002;
-/// Widgets are in the ledger. All of them move at once, after the last session.
-pub const WIDGETS: u32 = 1003;
 /// Stable creation keys for the remaining kinds of session births.
 pub const SESSION_BIRTHS: u32 = 1028;
+/// Widgets are in the ledger. All of them move at once, after the last session.
+pub const WIDGETS: u32 = 1003;
 /// Everything that writes notices.
 pub const NOTICE_WRITERS: &[u32] = &[WORK];
 
@@ -96,9 +96,9 @@ const KINDS: &[u32] = &[
     GUARD,
     ACKNOWLEDGEMENTS,
     WORK,
-    WIDGETS,
     SESSION_BIRTHS,
     DISPATCH_HOLDS,
+    WIDGETS,
 ];
 
 /// The newest format this release reads.

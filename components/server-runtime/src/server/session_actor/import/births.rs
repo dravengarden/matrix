@@ -119,8 +119,7 @@ impl<B: PoolBackend, E: ActorPackExecutor> Moves<'_, B, E> {
                     &status.meta,
                     facts,
                 )
-                .await
-                .context(super::Stays(vec![Refusal::Hub("birth_registration")]))?;
+                .await?;
                 (managed, Some(digest))
             }
             None => (self.hub.is_managed_child(session), None),
