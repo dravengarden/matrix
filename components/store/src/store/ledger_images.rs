@@ -9,10 +9,10 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result};
 use parking_lot::RwLock;
 
-use super::{SqliteStorage, StorageBackend, Store, observed_sql as sql};
+use super::{SqliteStorage, Store, observed_sql as sql};
 
 /// A key of the Store itself, outside the Hub's settings, as in
 /// `creation_receipts`.
@@ -28,9 +28,7 @@ impl Store {
     /// Note durably that the ledger may hold transcripts. Call it before the
     /// first one is written there.
     pub async fn expect_ledger_images(&self) -> Result<()> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            bail!("the ledger takes transcripts only from SQLite");
-        };
+        let db = self.sqlite();
         sql::query(
             "INSERT INTO settings(key, value, updated_at_ms) VALUES (?1, 'true', ?2) \
              ON CONFLICT(key) DO NOTHING",

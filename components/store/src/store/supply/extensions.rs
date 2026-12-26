@@ -6,8 +6,8 @@
 //! - Full-ledger SQL passive spend aggregation
 
 use super::{
-    BillingMode, Card, ChargeKind, CostProvenance, Evidence, Facet, Lineage, Pin, Protocol,
-    StorageBackend, Store, Task, valid_text,
+    BillingMode, Card, ChargeKind, CostProvenance, Evidence, Facet, Lineage, Pin, Protocol, Store,
+    Task, valid_text,
 };
 use crate::model::short_id::{self, TIER_M, is_prefixed_crockford, mint_m};
 use crate::provider_account::ProviderAccountId;
@@ -246,29 +246,21 @@ pub struct PassiveSpendAggregate {
 }
 
 macro_rules! read_backend {
-    ($s:expr, $db:ident, $body:expr) => {
-        match &$s.backend {
-            StorageBackend::Postgres($db) => $body,
-            StorageBackend::Sqlite($db) => $body,
-        }
-    };
+    ($s:expr, $db:ident, $body:expr) => {{
+        let $db = $s.sqlite();
+        $body
+    }};
 }
 pub(super) use read_backend;
 
 macro_rules! write_backend {
     ($s:expr, $tx:ident, $origin:literal, $body:block) => {
-        match &$s.backend {
-            StorageBackend::Postgres(db) => {
-                let mut $tx = sql::begin(&db.pool).await?;
-                $body
-                sql::commit($tx).await?;
-            }
-            StorageBackend::Sqlite(db) => {
-                let mut $tx = sql::immediate(&db.pool, $origin).await?;
-                $body
-                sql::commit($tx).await?;
-            }
-        }
+        {
+let db = $s.sqlite();
+let mut $tx = sql::immediate(&db.pool, $origin).await?;
+            $body
+            sql::commit($tx).await?;
+}
     };
 }
 pub(super) use write_backend;
@@ -700,12 +692,8 @@ impl Store {
         provider_key: &str,
         requested_id: &str,
     ) -> Result<EnsuredCustomAccount> {
-        let is_pg = matches!(&self.backend, StorageBackend::Postgres(_));
-        let lock_sql = if is_pg {
-            "SELECT revision,value FROM provider_account_registries WHERE owner_user_id=$1 FOR UPDATE"
-        } else {
-            "SELECT revision,value FROM provider_account_registries WHERE owner_user_id=$1"
-        };
+        let lock_sql =
+            "SELECT revision,value FROM provider_account_registries WHERE owner_user_id=$1";
         let ensured;
         write_backend!(self, tx, "supply::verify_explicit_custom_account", {
             let row: Option<(i64, String)> = sql::query_as(lock_sql)
@@ -759,12 +747,8 @@ impl Store {
         provider_key: &str,
         label: &str,
     ) -> Result<EnsuredCustomAccount> {
-        let is_pg = matches!(&self.backend, StorageBackend::Postgres(_));
-        let lock_sql = if is_pg {
-            "SELECT revision,value FROM provider_account_registries WHERE owner_user_id=$1 FOR UPDATE"
-        } else {
-            "SELECT revision,value FROM provider_account_registries WHERE owner_user_id=$1"
-        };
+        let lock_sql =
+            "SELECT revision,value FROM provider_account_registries WHERE owner_user_id=$1";
         let ensured;
         write_backend!(self, tx, "supply::provision_or_reuse_custom_account", {
             let row: Option<(i64, String)> = sql::query_as(lock_sql)

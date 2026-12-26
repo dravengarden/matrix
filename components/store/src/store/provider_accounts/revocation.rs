@@ -49,7 +49,8 @@ pub struct SessionTarget {
 impl SessionTarget {
     /// Stands for the agents of a session that nobody can say yet. No agent gets this
     /// number, so its stop is never confirmed. A release that does not know what it means
-    /// can still read the plan, and neither erases nor completes anything either.
+    /// can still read the plan. It never completes it and keeps the keys, but it removes the
+    /// browser profile, as in every revocation there.
     const UNKNOWN: u32 = i32::MAX.unsigned_abs();
 
     fn unknown(session_id: String) -> Self {

@@ -230,9 +230,7 @@ async fn sqlite_restart_retains_prepared_fence_and_corruption_fails_closed() {
         retained.current.is_none(),
         "startup cannot adopt private legacy selection or replay Prepared"
     );
-    let StorageBackend::Sqlite(db) = &store.backend else {
-        unreachable!()
-    };
+    let db = store.sqlite();
     sql::query("UPDATE telemetry_binding_journal SET document = '{}' WHERE slot = 'telemetry'")
         .execute(&db.pool)
         .await

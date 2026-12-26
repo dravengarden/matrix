@@ -12,7 +12,7 @@ use crate::{
     agent_model::NoticeKind,
     ledger_format,
     store::{
-        NoticeDeliveryState as State, StorageBackend, Store,
+        NoticeDeliveryState as State, Store,
         ledger_place::{Back, Domain, Place, Table, with},
         managed_calls::{kind_key, kind_table},
         observed_sql as sql,
@@ -355,9 +355,7 @@ impl Domain for NoticeTables {
     }
 
     async fn read_main(store: &Store) -> Result<Vec<Imported>> {
-        let StorageBackend::Sqlite(db) = &store.backend else {
-            bail!("only the notices of a SQLite Store move")
-        };
+        let db = store.sqlite();
         let mut rows = Vec::new();
         for (kind, subject) in MOVES {
             let table = kind_table(kind);

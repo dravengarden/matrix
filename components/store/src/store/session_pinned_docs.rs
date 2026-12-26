@@ -15,7 +15,7 @@ use self::{
 };
 use super::session_presence::Presence;
 use super::transcripts::{Find, Kind};
-use super::{NullableFieldUpdate, StorageBackend, Store};
+use super::{NullableFieldUpdate, Store};
 use crate::model::short_id;
 
 pub mod home;
@@ -202,10 +202,7 @@ impl std::error::Error for PinnedDocError {}
 
 macro_rules! dispatch {
     ($store:expr, $method:ident($($arg:expr),* $(,)?)) => {
-        match &$store.backend {
-            StorageBackend::Postgres(db) => db.$method($($arg),*).await,
-            StorageBackend::Sqlite(db) => db.$method($($arg),*).await,
-        }
+        $store.sqlite().$method($($arg),*).await
     };
 }
 

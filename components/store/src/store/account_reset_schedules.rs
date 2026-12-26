@@ -9,7 +9,7 @@
 use crate::store::observed_sql as sql;
 use anyhow::{Context as _, Result};
 
-use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
+use super::{SqliteStorage, Store};
 
 /// One persisted named-account reset schedule.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,10 +44,7 @@ fn decode(row: Row) -> AccountResetSchedule {
 
 macro_rules! dispatch {
     ($store:expr, $method:ident($($arg:expr),* $(,)?)) => {
-        match &$store.backend {
-            StorageBackend::Postgres(db) => db.$method($($arg),*).await,
-            StorageBackend::Sqlite(db) => db.$method($($arg),*).await,
-        }
+        $store.sqlite().$method($($arg),*).await
     };
 }
 
@@ -156,19 +153,17 @@ impl Store {
 const COLUMNS: &str = "owner_id, account_id, fire_at_ms, next_attempt_at_ms, attempt_count, \
                        idempotency_key, authority";
 
-macro_rules! shared_impl {
-    ($backend:ty) => {
-        impl $backend {
-            async fn upsert_account_reset_schedule_raw(
-                &self,
-                owner: &str,
-                account: &str,
-                fire_at_ms: i64,
-                idempotency_key: &str,
-                authority: &str,
-            ) -> Result<()> {
-                sql::query(
-                    "INSERT INTO provider_account_reset_schedules \
+impl SqliteStorage {
+    async fn upsert_account_reset_schedule_raw(
+        &self,
+        owner: &str,
+        account: &str,
+        fire_at_ms: i64,
+        idempotency_key: &str,
+        authority: &str,
+    ) -> Result<()> {
+        sql::query(
+            "INSERT INTO provider_account_reset_schedules \
                      (owner_id, account_id, fire_at_ms, next_attempt_at_ms, attempt_count, \
                       idempotency_key, authority) \
                      VALUES ($1, $2, $3, $3, 0, $4, $5) \
@@ -176,123 +171,110 @@ macro_rules! shared_impl {
                      fire_at_ms = excluded.fire_at_ms, \
                      next_attempt_at_ms = excluded.next_attempt_at_ms, attempt_count = 0, \
                      idempotency_key = excluded.idempotency_key, authority = excluded.authority",
-                )
-                .bind(owner)
-                .bind(account)
-                .bind(fire_at_ms)
-                .bind(idempotency_key)
-                .bind(authority)
-                .execute(&self.pool)
-                .await
-                .context("UPSERT provider_account_reset_schedules")?;
-                Ok(())
-            }
+        )
+        .bind(owner)
+        .bind(account)
+        .bind(fire_at_ms)
+        .bind(idempotency_key)
+        .bind(authority)
+        .execute(&self.pool)
+        .await
+        .context("UPSERT provider_account_reset_schedules")?;
+        Ok(())
+    }
 
-            async fn account_reset_schedule_raw(
-                &self,
-                owner: &str,
-                account: &str,
-            ) -> Result<Option<Row>> {
-                sql::query_as(&format!(
-                    "SELECT {COLUMNS} FROM provider_account_reset_schedules \
+    async fn account_reset_schedule_raw(&self, owner: &str, account: &str) -> Result<Option<Row>> {
+        sql::query_as(&format!(
+            "SELECT {COLUMNS} FROM provider_account_reset_schedules \
                      WHERE owner_id = $1 AND account_id = $2"
-                ))
-                .bind(owner)
-                .bind(account)
-                .fetch_optional(&self.pool)
-                .await
-                .context("SELECT provider_account_reset_schedules")
-            }
+        ))
+        .bind(owner)
+        .bind(account)
+        .fetch_optional(&self.pool)
+        .await
+        .context("SELECT provider_account_reset_schedules")
+    }
 
-            async fn account_reset_schedules_raw(&self, owner: &str) -> Result<Vec<Row>> {
-                sql::query_as(&format!(
-                    "SELECT {COLUMNS} FROM provider_account_reset_schedules \
+    async fn account_reset_schedules_raw(&self, owner: &str) -> Result<Vec<Row>> {
+        sql::query_as(&format!(
+            "SELECT {COLUMNS} FROM provider_account_reset_schedules \
                      WHERE owner_id = $1 ORDER BY account_id"
-                ))
-                .bind(owner)
-                .fetch_all(&self.pool)
-                .await
-                .context("SELECT owner provider_account_reset_schedules")
-            }
+        ))
+        .bind(owner)
+        .fetch_all(&self.pool)
+        .await
+        .context("SELECT owner provider_account_reset_schedules")
+    }
 
-            async fn due_account_reset_schedules_raw(
-                &self,
-                now_ms: i64,
-                limit: i64,
-            ) -> Result<Vec<Row>> {
-                sql::query_as(&format!(
-                    "SELECT {COLUMNS} FROM provider_account_reset_schedules \
+    async fn due_account_reset_schedules_raw(&self, now_ms: i64, limit: i64) -> Result<Vec<Row>> {
+        sql::query_as(&format!(
+            "SELECT {COLUMNS} FROM provider_account_reset_schedules \
                      WHERE next_attempt_at_ms <= $1 \
                      ORDER BY next_attempt_at_ms, owner_id, account_id LIMIT $2"
-                ))
-                .bind(now_ms)
-                .bind(limit)
-                .fetch_all(&self.pool)
-                .await
-                .context("SELECT due provider_account_reset_schedules")
-            }
+        ))
+        .bind(now_ms)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await
+        .context("SELECT due provider_account_reset_schedules")
+    }
 
-            async fn claim_account_reset_schedule_raw(
-                &self,
-                owner: &str,
-                account: &str,
-                idempotency_key: &str,
-            ) -> Result<u64> {
-                Ok(sql::query(
-                    "DELETE FROM provider_account_reset_schedules \
+    async fn claim_account_reset_schedule_raw(
+        &self,
+        owner: &str,
+        account: &str,
+        idempotency_key: &str,
+    ) -> Result<u64> {
+        Ok(sql::query(
+            "DELETE FROM provider_account_reset_schedules \
                      WHERE owner_id = $1 AND account_id = $2 AND idempotency_key = $3",
-                )
-                .bind(owner)
-                .bind(account)
-                .bind(idempotency_key)
-                .execute(&self.pool)
-                .await
-                .context("claim provider_account_reset_schedules")?
-                .rows_affected())
-            }
+        )
+        .bind(owner)
+        .bind(account)
+        .bind(idempotency_key)
+        .execute(&self.pool)
+        .await
+        .context("claim provider_account_reset_schedules")?
+        .rows_affected())
+    }
 
-            async fn defer_account_reset_schedule_raw(
-                &self,
-                owner: &str,
-                account: &str,
-                idempotency_key: &str,
-                next_attempt_at_ms: i64,
-                failed: i32,
-            ) -> Result<u64> {
-                Ok(sql::query(
-                    "UPDATE provider_account_reset_schedules \
+    async fn defer_account_reset_schedule_raw(
+        &self,
+        owner: &str,
+        account: &str,
+        idempotency_key: &str,
+        next_attempt_at_ms: i64,
+        failed: i32,
+    ) -> Result<u64> {
+        Ok(sql::query(
+            "UPDATE provider_account_reset_schedules \
                      SET next_attempt_at_ms = $4, attempt_count = attempt_count + $5 \
                      WHERE owner_id = $1 AND account_id = $2 AND idempotency_key = $3",
-                )
-                .bind(owner)
-                .bind(account)
-                .bind(idempotency_key)
-                .bind(next_attempt_at_ms)
-                .bind(failed)
-                .execute(&self.pool)
-                .await
-                .context("defer provider_account_reset_schedules")?
-                .rows_affected())
-            }
+        )
+        .bind(owner)
+        .bind(account)
+        .bind(idempotency_key)
+        .bind(next_attempt_at_ms)
+        .bind(failed)
+        .execute(&self.pool)
+        .await
+        .context("defer provider_account_reset_schedules")?
+        .rows_affected())
+    }
 
-            async fn delete_account_reset_schedule_raw(
-                &self,
-                owner: &str,
-                account: &str,
-            ) -> Result<Option<String>> {
-                sql::query_scalar(
-                    "DELETE FROM provider_account_reset_schedules \
+    async fn delete_account_reset_schedule_raw(
+        &self,
+        owner: &str,
+        account: &str,
+    ) -> Result<Option<String>> {
+        sql::query_scalar(
+            "DELETE FROM provider_account_reset_schedules \
                      WHERE owner_id = $1 AND account_id = $2 RETURNING idempotency_key",
-                )
-                .bind(owner)
-                .bind(account)
-                .fetch_optional(&self.pool)
-                .await
-                .context("DELETE provider_account_reset_schedules")
-            }
-        }
-    };
+        )
+        .bind(owner)
+        .bind(account)
+        .fetch_optional(&self.pool)
+        .await
+        .context("DELETE provider_account_reset_schedules")
+    }
 }
-
-shared_impl!(PostgresStorage);
-shared_impl!(SqliteStorage);

@@ -93,9 +93,9 @@ impl InstallCase {
         // Historical deadlines must not be regenerated between child opens.
         step.expires_at_ms = 1_700_000_000_000;
         if self == Self::ProjectingAuthentication {
-            step.plugin_kind = cowboy_plugin_sdk::PluginKind::AgentProvider;
+            step.plugin_kind = plugin_sdk::PluginKind::AgentProvider;
         } else if self == Self::WorkspaceExtension {
-            step.plugin_kind = cowboy_plugin_sdk::PluginKind::WorkspaceExtension;
+            step.plugin_kind = plugin_sdk::PluginKind::WorkspaceExtension;
         }
         step.envelope_digest = digest(&serde_json::to_vec(&self.desired()).unwrap());
         step
@@ -104,9 +104,9 @@ impl InstallCase {
     pub(super) fn desired(self) -> crate::machine_protocol::DesiredPlugin {
         let step = crate::machine_protocol::plugin_install::fixture();
         let kind = if self == Self::ProjectingAuthentication {
-            cowboy_plugin_sdk::PluginKind::AgentProvider
+            plugin_sdk::PluginKind::AgentProvider
         } else if self == Self::WorkspaceExtension {
-            cowboy_plugin_sdk::PluginKind::WorkspaceExtension
+            plugin_sdk::PluginKind::WorkspaceExtension
         } else {
             step.plugin_kind
         };

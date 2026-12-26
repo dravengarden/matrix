@@ -70,11 +70,7 @@ fn watch() -> PeerWatch {
 
 /// What the projection runs when it reads the echo of a notice of `s`.
 async fn echo(store: &Store, cmid: &str, actor: bool) -> bool {
-    let max = match store.backend {
-        StorageBackend::Postgres(_) => "GREATEST",
-        StorageBackend::Sqlite(_) => "MAX",
-    };
-    let accept = accept_echo_sql(cmid, max, actor);
+    let accept = accept_echo_sql(cmid, "MAX", actor);
     let settled = on_pool!(store, db => sql::query(&accept)
         .bind("s")
         .bind(cmid)
