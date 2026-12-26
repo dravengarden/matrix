@@ -153,7 +153,7 @@ fn delivery_a6_retired_id_keeps_the_body_once() {
             epoch,
             retired: true
         },
-        true
+        false
     ));
     home.restart();
     home.commit(

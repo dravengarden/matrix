@@ -1,6 +1,6 @@
 //! The Machine counts actual frames, including any repeat after a reopen.
 use super::{
-    evidence::{listen, settle, shown, text},
+    evidence::{listen, over, settle, shown, text},
     notices::{NOTICE, tell},
     *,
 };
@@ -47,6 +47,7 @@ async fn after_exit(notice: Option<(&str, String, Command)>) {
     assert_eq!((&frames[0].text, frames[0].id.as_str()), (&body, id));
     assert_eq!(text(&actors, id).as_ref(), Some(&body));
     machine.lose_worker("s");
+    over(&actors).await;
     settle(&actors).await;
     let mut copies = vec![recovered(&actors)];
     actors.end(End::Crash).await;
