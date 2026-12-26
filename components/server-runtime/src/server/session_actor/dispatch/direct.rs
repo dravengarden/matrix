@@ -169,7 +169,7 @@ impl<T: Ports> Direct<T> {
         let ports = self.transport.clone();
         let seq = here
             .change(move |tx, session| {
-                if let Some(reason) = mark.check(tx)? {
+                if let Some(reason) = mark.before_mark(tx)? {
                     return Ok(Err(reason));
                 }
                 if !cfg!(test) {

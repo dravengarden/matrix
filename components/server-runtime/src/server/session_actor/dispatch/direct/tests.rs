@@ -158,16 +158,20 @@ fn seed_state(dir: &Path, state: &State) -> Result<HomeWriter> {
 }
 
 fn decide(state: &State, command: Command) -> State {
-    let facts = Facts {
+    let facts = facts();
+    Session::decide(state, Input { facts, command }, Now::from_unix_ms(1000))
+        .unwrap()
+        .state
+}
+
+fn facts() -> Facts {
+    Facts {
         prompts_held: false,
         open: true,
         context: Context::Open,
         unread: false,
         known: Vec::new(),
-    };
-    Session::decide(state, Input { facts, command }, Now::from_unix_ms(1000))
-        .unwrap()
-        .state
+    }
 }
 
 fn submitted() -> State {
@@ -193,14 +197,14 @@ fn commit_prompt(
     state: &State,
     request: &EffectRequest,
     revision: i64,
-) -> Result<()> {
+) -> Result<crate::actor_ledger::Receipt> {
     let effects = [EffectIntent {
         effect_id: &request.effect_id,
         class: EffectClass::Unverifiable,
         payload: &serde_json::to_vec(&request.payload)?,
         reservation: 0,
     }];
-    commit_state(home, state, &request.effect_id, revision, &effects)?;
+    let receipt = commit_state(home, state, &request.effect_id, revision, &effects)?;
     let home_epoch = home.epoch()?;
     let attempt = home.start_attempt(&Attempt {
         effect_id: request.effect_id.clone(),
@@ -208,7 +212,7 @@ fn commit_prompt(
         attempt_generation: 0,
     })?;
     home.mark_may_have_sent(&attempt)?;
-    Ok(())
+    Ok(receipt)
 }
 
 fn commit_state(
@@ -217,7 +221,7 @@ fn commit_state(
     op_id: &str,
     revision: i64,
     effects: &[EffectIntent<'_>],
-) -> Result<()> {
+) -> Result<crate::actor_ledger::Receipt> {
     let snapshot: Value = serde_json::from_slice(&snapshot::encode::<Session>(state)?)?;
     let home_epoch = home.epoch()?;
     home.commit(&Transition {
@@ -238,8 +242,7 @@ fn commit_state(
         wakes: &[],
         objects: &[],
         effects,
-    })?;
-    Ok(())
+    })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -262,6 +265,7 @@ enum Mode {
     Policy,
     ClearAtGate,
     OutdatedAtGate,
+    PauseDuringPrepare,
     StopAtGate,
     StopAfterGate,
     CancelAtGate,
@@ -368,6 +372,18 @@ impl Ports for Fake {
         self.admissions.fetch_add(1, Ordering::SeqCst);
         if self.mode == Mode::Limit {
             return Err(no("limit", true));
+        }
+        if self.mode == Mode::PauseDuringPrepare {
+            self.ledger
+                .write_async(WriteClass::Control, |home| {
+                    let mut before = submitted();
+                    before.sent.as_mut().unwrap().requested = false;
+                    let paused = decide(&before, Command::Pause { on: true });
+                    assert!(paused.is_paused());
+                    commit_state(home, &paused, "pause", 1, &[])
+                })
+                .await
+                .unwrap();
         }
         if let Mode::ChangeDuringAdmission(sql) = self.mode {
             self.ledger
@@ -823,6 +839,52 @@ async fn lost_delivery_survives_return_and_an_older_main_view() -> Result<()> {
 }
 
 #[tokio::test]
+async fn pause_during_prepare_returns_the_prompt_without_marking_or_writing() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path();
+    let d = handler(seed(path, false)?, path, Mode::PauseDuringPrepare).await;
+    let reply = send(&d).await?;
+    assert_unstarted(&reply);
+    assert_eq!(reply.result["reason"], "session paused");
+    assert_eq!(d.transport.admissions.load(Ordering::SeqCst), 1);
+    assert_eq!(d.transport.starts.load(Ordering::SeqCst), 0);
+    assert!(!path.join("frames").exists());
+    d.ledger.read(|db| {
+        let count: i64 = db.query_row("SELECT count(*) FROM core_delivery_sends", [], |row| {
+            row.get(0)
+        })?;
+        assert_eq!(count, 0);
+        Ok(())
+    })
+}
+
+#[tokio::test]
+async fn withdrawn_prompt_returns_unstarted_only_for_the_matching_effect() -> Result<()> {
+    for cancelled in [true, false] {
+        let dir = tempfile::tempdir()?;
+        let mut state = submitted();
+        let sent = state.sent.as_mut().unwrap();
+        sent.requested = false;
+        sent.cancelled = cancelled;
+        sent.over = !cancelled;
+        let d = handler(seed_state(dir.path(), &state)?, dir.path(), Mode::Normal).await;
+        let mut foreign = request();
+        foreign.payload["item"] = json!("another");
+        assert!(
+            d.dispatch_from(foreign, d.transport.places().try_acquire_owned()?)
+                .await
+                .is_err()
+        );
+        let reply = send(&d).await?;
+        assert_unstarted(&reply);
+        assert_eq!(reply.result["reason"], "prompt no longer leaving");
+        assert_eq!(d.transport.admissions.load(Ordering::SeqCst), 0);
+        assert!(!dir.path().join("frames").exists());
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn changes_during_admission_fence_the_leaving_commit() -> Result<()> {
     for sql in [
         "UPDATE core_session_parts SET generation=2",
@@ -1071,91 +1133,114 @@ async fn unknown_then_no_trace_then_owner_send_draft_writes_one_new_frame() -> R
     let path = dir.path();
     let mut d = handler(seed_prompt(path, false, true)?, path, Mode::Lost).await;
     assert!(dispatch(&d, prompt_request(true)).await.is_err());
-    let state = decide(&submitted(), Command::Unconfirmed { epoch: 1 });
-    let parked = decide(
-        &state,
-        Command::NoTrace {
-            epoch: 1,
-            absent: vec!["m".into()],
-            own: vec!["m".into()],
-        },
-    );
-    assert_eq!(parked.drafts[0].kind, Kind::Recovery);
-    let next = decide(
-        &parked,
-        Command::SendDraft {
-            id: "item".into(),
-            cmid: Some("fresh".into()),
-            front: false,
-            by: Origin::Owner,
-        },
-    );
-    let sent = next.sent.as_ref().unwrap();
-    assert!(sent.requested);
-    assert_eq!(sent.epoch, 2);
-    assert_eq!(sent.item.id, "item");
-    assert_eq!(sent.item.cmid.as_deref(), Some("fresh"));
-    let mut fresh = prompt_request(true);
-    fresh.effect_id = NEW_ID.into();
-    fresh.payload["epoch"] = json!(sent.epoch);
-    fresh.payload["cmid"] = json!(sent.item.cmid);
-    let request = fresh.clone();
-    d.ledger
-        .write_async(WriteClass::Control, move |home| {
-            home.core::<rows::SessionTables, _>(|tx| {
-                rows::set_prompt(
-                    tx,
-                    rows::PromptKey {
-                        session: "s",
-                        generation: 1,
-                        epoch: 1,
-                    },
-                    rows::Stage::Parked,
-                    None,
-                    2,
-                )?;
-                tx.execute("UPDATE core_session_parts SET place='main'", [])?;
-                assert!(bridge_allowed(
-                    tx,
-                    "s",
-                    "item",
-                    Some("fresh"),
-                    NEW_ID,
-                    true
-                )?);
-                assert!(!bridge_allowed(tx, "s", "item", Some("fresh"), ID, true)?);
-                assert!(!bridge_allowed(tx, "s", "item", Some("m"), NEW_ID, true)?);
-                assert!(!bridge_allowed(
-                    tx,
-                    "s",
-                    "item",
-                    Some("fresh"),
-                    NEW_ID,
-                    false
-                )?);
-                tx.execute("UPDATE core_session_parts SET place='actor'", [])?;
-                let author = serde_json::to_string(&Origin::Owner)?;
-                rows::prompt_leaves(
-                    tx,
-                    rows::PromptKey {
-                        session: "s",
-                        generation: 1,
-                        epoch: 2,
-                    },
-                    &rows::NewPrompt {
-                        item: "item",
-                        cmid: Some("fresh"),
-                        origin: &author,
-                        sender: &author,
-                        effect_id: NEW_ID,
-                    },
-                    3,
-                )?;
+    use super::super::super::{SessionActor, Turn, load, sought};
+    let actor = SessionActor::new(d.ledger.cas().clone());
+    let mut before = submitted();
+    before.sent.as_mut().unwrap().requested = true;
+    let mut fresh = None;
+    for revision in 1..=3 {
+        let turn = Turn {
+            actor: &actor,
+            id: "s",
+            generation: 1,
+            now_ms: revision,
+            before,
+            supervision: None,
+            asked: None,
+            by_message: false,
+            unstarted: false,
+        };
+        let command = match revision {
+            1 => Command::Unconfirmed { epoch: 1 },
+            2 => {
+                let ids = sought("s", 1, turn.before.sent.as_ref().unwrap());
+                Command::NoTrace {
+                    epoch: 1,
+                    absent: ids.clone(),
+                    own: ids,
+                }
+            }
+            _ => {
+                assert_eq!(turn.before.drafts[0].kind, Kind::Recovery);
+                Command::SendDraft {
+                    id: "item".into(),
+                    cmid: Some("fresh".into()),
+                    front: false,
+                    by: Origin::Owner,
+                }
+            }
+        };
+        turn.may_be(&command)?;
+        let message = (revision == 3).then(|| "fresh".to_owned());
+        let decision = turn.decide(
+            Input {
+                facts: facts(),
+                command,
+            },
+            None,
+            message,
+            None,
+        )?;
+        before = load(decision.state)?;
+        let write = decision.rows.unwrap();
+        let next = before.clone();
+        let request = if revision == 3 {
+            let [effect] = decision.effects.as_slice() else {
+                panic!("expected exactly one new send")
+            };
+            assert_eq!(effect.effect_id, NEW_ID);
+            let sent = next.sent.as_ref().unwrap();
+            assert!(sent.requested);
+            assert_eq!(sent.item.id, "item");
+            assert_eq!(sent.item.cmid.as_deref(), Some("fresh"));
+            fresh = Some(EffectRequest {
+                effect_id: effect.effect_id.clone(),
+                payload: effect.payload.clone(),
+                ..prompt_request(true)
+            });
+            fresh.clone()
+        } else {
+            assert!(decision.effects.is_empty());
+            None
+        };
+        d.ledger
+            .write_async(WriteClass::Control, move |home| {
+                let receipt = if let Some(request) = request {
+                    commit_prompt(home, &next, &request, revision)?
+                } else {
+                    commit_state(home, &next, &format!("decision-{revision}"), revision, &[])?
+                };
+                write(home, &receipt)?;
+                if revision == 2 {
+                    home.core::<rows::SessionTables, _>(|tx| {
+                        tx.execute("UPDATE core_session_parts SET place='main'", [])?;
+                        assert!(bridge_allowed(
+                            tx,
+                            "s",
+                            "item",
+                            Some("fresh"),
+                            NEW_ID,
+                            true
+                        )?);
+                        assert!(!bridge_allowed(tx, "s", "item", Some("fresh"), ID, true)?);
+                        assert!(!bridge_allowed(tx, "s", "item", Some("m"), NEW_ID, true)?);
+                        assert!(!bridge_allowed(
+                            tx,
+                            "s",
+                            "item",
+                            Some("fresh"),
+                            NEW_ID,
+                            false
+                        )?);
+                        tx.execute("UPDATE core_session_parts SET place='actor'", [])?;
+                        Ok(())
+                    })?;
+                }
                 Ok(())
-            })?;
-            commit_prompt(home, &next, &request, 1)
-        })
-        .await?;
+            })
+            .await?;
+    }
+    let fresh = fresh.unwrap();
     Arc::get_mut(&mut d.transport).unwrap().mode = Mode::Recovery;
     for _ in 0..2 {
         assert!(dispatch(&d, prompt_request(true)).await.is_err());

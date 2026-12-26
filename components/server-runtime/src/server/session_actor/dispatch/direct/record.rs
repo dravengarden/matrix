@@ -72,8 +72,7 @@ impl Flight {
             expected,
             command_id,
         };
-        flight.require_available(db)?;
-        if let Some(reason) = flight.check(db)? {
+        if let Some(reason) = flight.before_mark(db)? {
             return Ok(Prepared::Known(super::unstarted(reason)));
         }
         let p = &flight.prompt;
@@ -85,7 +84,7 @@ impl Flight {
     }
 
     /// Only a verified, still-leaving effect can be returned as unstarted.
-    pub fn check(&self, db: &Connection) -> Result<Option<&'static str>> {
+    fn check(&self, db: &Connection) -> Result<Option<&'static str>> {
         let p = &self.prompt;
         let target = &self.expected;
         check_owner(db, p, target.part)?;
@@ -117,15 +116,15 @@ impl Flight {
         let state = super::super::super::load(envelope.get_mut("state").map(Value::take))?;
         let sent = state.sent.as_ref().context("no prompt leaving")?;
         ensure!(
-            sent.stage == Stage::Leaving
-                && sent.epoch == p.epoch
+            sent.epoch == p.epoch
                 && sent.item.id == p.item
                 && sent.item.cmid == p.cmid
-                && !sent.cancelled
-                && !sent.over
                 && sent.requested == p.requested,
-            "prompt no longer leaving"
+            "different prompt"
         );
+        if sent.stage != Stage::Leaving || sent.cancelled || sent.over {
+            return Ok(Some("prompt no longer leaving"));
+        }
         if !current {
             return Ok(Some("worker is not current"));
         }
@@ -151,15 +150,14 @@ impl Flight {
             .filter(|id| crate::agent_model::is_reserved_call_notice_cmid(id))
         {
             let notice = inbox::notice(db, &p.session, id)?.context("no notice")?;
-            ensure!(
-                notice.state == NoticeState::Sending && !notice.untold,
-                "notice taken back"
-            );
+            if notice.state != NoticeState::Sending || notice.untold {
+                return Ok(Some("notice taken back"));
+            }
         }
         Ok(None)
     }
 
-    fn require_available(&self, db: &Connection) -> Result<()> {
+    pub fn before_mark(&self, db: &Connection) -> Result<Option<&'static str>> {
         let p = &self.prompt;
         ensure!(
             super::Sends::available(
@@ -172,13 +170,12 @@ impl Flight {
             )?,
             "session has an unresolved send or this prompt already left"
         );
-        Ok(())
+        self.check(db)
     }
 
     pub fn insert(&self, tx: &Connection) -> Result<()> {
         let p = &self.prompt;
         let t = &self.expected;
-        self.require_available(tx)?;
         tx.execute(
             "INSERT INTO core_delivery_sends VALUES(?,?,?,?,?,?,?,?,?,?,'unknown',NULL)",
             (
