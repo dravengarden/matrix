@@ -1,7 +1,17 @@
 import { parse, SyntaxKind as K, type Node } from "@typespec/compiler/ast";
 import { check, identifier, validate, type Descriptor, type Shape } from "./ir.ts";
 
-const reserved = new Set(["Text", "Int", "Token", "Bool", "Int64", "Nullable", "List", "Map"]);
+const reserved = new Set([
+  "Text",
+  "Finite",
+  "Int",
+  "Token",
+  "Bool",
+  "Int64",
+  "Nullable",
+  "List",
+  "Map",
+]);
 
 function bare(n: Node): void {
   check(
@@ -55,6 +65,9 @@ function alias(n: Node): Shape {
         rest: literal(args[1]),
         max: number(args[2]),
       };
+    case "Finite":
+      arity(0);
+      return { kind: "finite" };
     case "Int":
       arity(2);
       return { kind: "int", min: number(args[0]), max: number(args[1]) };

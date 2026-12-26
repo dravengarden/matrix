@@ -109,6 +109,7 @@ impl CoreTables for CatalogTables {
             UNIQUE(owner, write)
         ) STRICT;
     ",
+        "ALTER TABLE core_catalog_moved ADD COLUMN generation TEXT NOT NULL DEFAULT ''",
     ];
 }
 
@@ -333,7 +334,7 @@ impl Domain {
             remember(tx, owner, &start, &self.of(owner))?;
         }
         tx.execute(
-            "INSERT INTO core_catalog_moved VALUES(1,?,?,?)",
+            "INSERT INTO core_catalog_moved(singleton,rows,digest,at_ms) VALUES(1,?,?,?)",
             params![self.0.len(), self.digest()?, at_ms],
         )?;
         Ok(())

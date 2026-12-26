@@ -237,6 +237,40 @@ fn the_first_message_waits_for_the_workspace_and_leaves_alike_in_the_hub() {
     }
 }
 
+/// A message that waits for its workspace has not left. The Machine comes back without
+/// a worker for it, and it stays in the queue, is no draft, and leaves once.
+#[test]
+fn a_message_that_waits_for_its_workspace_is_not_taken_for_a_lost_one() {
+    for there in [false, true] {
+        let (directory, machine) = new_one();
+        let dir = directory.path();
+        process(begins(dir, &machine, there));
+        gone(dir);
+        process(async {
+            let mut controller = runs(dir, &machine).await;
+            let ready = Arc::new(Semaphore::new(0));
+            can_create_when(&controller, true, Arc::clone(&ready)).await;
+            let receipt = sends(&controller, "op", json!({})).await;
+            let id = receipt["session_id"].as_str().unwrap();
+            assert_eq!(controller.hub().is_actor_session(id), there);
+            let waiting = items_of(&controller, id);
+            assert_eq!(waiting[0], [FIRST], "{there}");
+            controller.reconnect(&machine).await;
+            controller.settle_handoffs(false).await;
+            // The actors look for lost prompts every five seconds.
+            nothing_leaves(&machine, 0).await;
+            tokio::time::sleep(Duration::from_secs(6)).await;
+            assert_eq!(items_of(&controller, id), waiting, "{there}");
+            ready.add_permits(1);
+            until("the message arrives", async || first(&machine) == 1).await;
+            nothing_leaves(&machine, 1).await;
+            assert_eq!(json!(items_of(&controller, id)), json!([[], waiting[1]]));
+            controller.end(End::Release).await;
+        });
+        gone(dir);
+    }
+}
+
 /// With the switch off, or when no session can begin at an actor, the old session
 /// comes back to the Hub, as before.
 #[test]

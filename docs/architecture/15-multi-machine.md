@@ -178,7 +178,7 @@ planes. DeepSeek gateways expose only official balance fields through
 content-free usage event to the local Machine Unix socket. Machine commits it
 to a SQLite WAL before acknowledging the gateway, replays ordered batches over
 Machine protocol v2, and deletes them only after the controller commits and
-acknowledges the sequence watermark. PostgreSQL uniqueness on Machine,
+acknowledges the sequence watermark. Uniqueness on Machine,
 producer, and sequence makes reconnect replay idempotent.
 
 The UI labels these aggregates `Matrix measured`; they cover only requests
