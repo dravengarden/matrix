@@ -723,6 +723,25 @@ const fn done() -> Reply {
     }
 }
 
+/// Project a committed envelope and, only for the open session, its texts.
+/// The caller pins the read transaction across the whole list.
+pub(super) fn read_projection(
+    db: &Connection,
+    cas: &LocalCas,
+    id: &str,
+    generation: u64,
+    mut envelope: Value,
+    open: bool,
+) -> Result<(ActorView, Option<crate::core::ActorRows>)> {
+    let state = load(envelope.get_mut("state").map(Value::take))?;
+    let rows = if open {
+        Some(shown::rows(&state, shown::texts(db, cas, id)?))
+    } else {
+        None
+    };
+    Ok((view(id, Some(generation), &state), rows))
+}
+
 fn load(state: Option<Value>) -> Result<State> {
     let state = state.context("the session has no state")?;
     Ok(snapshot::decode::<Session>(&serde_json::to_vec(&state)?)?)

@@ -9,6 +9,9 @@ mod btw;
 #[cfg(test)]
 pub(in crate::server) use btw::handle as side_question;
 pub(in crate::server) use btw::send_gate as side_question_gate;
+// Dark until the migration selects a reader for the connection.
+#[allow(dead_code)]
+pub(in crate::server) mod edge_view;
 mod fanout;
 pub(in crate::server) mod legacy_bootstrap;
 use legacy_bootstrap::send_legacy_snapshots;

@@ -527,6 +527,13 @@ const REPEATS: &[&str] = &[
 ];
 
 #[tokio::test]
+async fn edge_view_follows_both_directions() {
+    let desk = Desk::new(full()).await;
+    crate::server::client_ws::edge_view::tests::round_trip(desk.moves(), S).await;
+    desk.end().await;
+}
+
+#[tokio::test]
 async fn a_session_goes_to_its_actor_and_back_without_a_change() {
     let mut desk = Desk::new(full()).await;
     let before = desk.main().await;
