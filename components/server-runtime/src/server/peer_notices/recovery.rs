@@ -1019,7 +1019,7 @@ mod tests {
                 assert!(
                     state
                         .hub
-                        .accept_runtime_snapshot(&fixtures::worker(target, "running"))
+                        .accept_runtime_snapshot(&fixtures::worker(target, "running"), false)
                 );
                 state.hub.set_status(target, Status::Running, None);
             }

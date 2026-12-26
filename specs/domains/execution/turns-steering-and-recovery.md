@@ -90,6 +90,25 @@ a placeholder or idle snapshot cannot silently settle it. Match completion
 to the restored turn. Partial stream failure can retain the native worker
 but must not replay completed work.
 
+A Machine that connects reports its idle workers first and then repeats the
+events that nobody acknowledged. A worker that reports without the restored turn
+is therefore not yet evidence against it: the session stays Busy, with its slot
+taken, until the end of the turn or the last event that the worker had reported
+arrives, for at most 15 seconds after its first report. Then its history decides.
+Nothing leaves the queue meanwhile. The look at the turn, the row about it, the
+beginning of the wait and the end of the turn exclude each other.
+
+An end that arrives later adds a status row that corrects the earlier one. After
+another Controller restart in between, the earlier status stays, and a person goes
+on. Managed calls and subagents wait for a repeated end only while their Machine
+has been connected for less than 15 seconds; a later one does not reopen a call or
+a subagent that failed.
+
+A stop that somebody asked for outlasts a cancelled end that arrives after the
+interruption: an automatic prompt that came back undelivered waits for a person,
+also one that waited for its execution Machine, and after another restart. A turn
+that finishes before the stop reaches it lets the queue go on, as without a restart.
+
 Source: `src/remote_runtime/turn_end.rs`, `src/core/runtime_reconciliation.rs`,
 `src/acp_prompt_finish.rs`.
 
@@ -97,6 +116,15 @@ Source: `src/remote_runtime/turn_end.rs`, `src/core/runtime_reconciliation.rs`,
 - Verified-by: `test:src/core/runtime_reconciliation_tests.rs::idle_worker_cannot_silently_settle_a_restored_busy_turn`
 - Verified-by: `test:src/core/runtime_reconciliation_tests.rs::persisted_completion_only_settles_its_own_restored_turn`
 - Verified-by: `test:src/acp_session_conformance_tests.rs::partial_stream_failure_keeps_native_session_without_replaying_completed_work`
+- Verified-by: `test:src/remote_runtime/restart_replay_tests.rs::a_turn_whose_end_is_still_repeated_is_not_reported_as_cut_off`
+- Verified-by: `test:src/remote_runtime/restart_replay_tests.rs::a_worker_that_repeats_nothing_is_judged_in_time`
+- Verified-by: `test:src/remote_runtime/restart_replay_tests.rs::a_sweep_does_not_judge_a_worker_that_has_just_reported`
+- Verified-by: `test:src/remote_runtime/restart_replay_tests.rs::an_end_that_arrives_with_the_judgement_still_counts`
+- Verified-by: `test:src/remote_runtime/restart_replay_tests.rs::an_end_that_comes_too_late_corrects_the_history`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/runner/stopped_child/tests.rs::a_call_whose_child_was_cut_off_fails_once_its_machine_had_its_time`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/interrupted.rs::a_stop_that_is_answered_late_still_waits_for_a_person`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/interrupted.rs::a_turn_that_finishes_despite_a_stop_lets_the_queue_go_on`
+- Verified-by: `test:components/session-rules/tests/session.rs::a_normal_end_after_a_stop_lets_the_queue_go_on_as_without_a_restart`
 
 ### req-v8hqq5: Advertise only implemented ACP client capabilities
 
