@@ -3,7 +3,7 @@
 //! A binding transfer must drain old flights before publishing its new owner.
 use std::path::PathBuf;
 
-use cowboy::session_binding::rows as binding;
+use crate::session_binding::rows as binding;
 use tokio::sync::oneshot;
 
 use super::{

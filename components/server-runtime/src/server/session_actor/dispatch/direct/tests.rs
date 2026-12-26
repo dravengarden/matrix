@@ -5,7 +5,7 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-use cowboy::session_binding::{Binding, Release};
+use crate::session_binding::{Binding, Release};
 
 use super::super::{EffectOutcome, FROM_SEQ, Item};
 use super::*;
