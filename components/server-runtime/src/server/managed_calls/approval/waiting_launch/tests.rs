@@ -120,13 +120,13 @@ async fn dispatch(state: Arc<AppState>, meta: SessionMeta, call: DeferredCall) -
 
 /// One look of the sweep at everything that waits.
 async fn sweep(case: &Case) -> Vec<(String, launch::Launch)> {
-    recovery::sweep(case.state(), case.store(), false, dispatch).await
+    recovery::sweep(case.state(), case.store(), dispatch).await
 }
 
 /// The same for other tests. The calls that it recorded.
 pub(in crate::server) async fn launches(state: &Arc<AppState>) -> Vec<String> {
     let store = state.store.as_ref().unwrap();
-    let launched = recovery::sweep(state, store, false, dispatch).await;
+    let launched = recovery::sweep(state, store, dispatch).await;
     let call = |(_, launch)| match launch {
         launch::Launch::Dispatched(call) => Some(call),
         _ => None,

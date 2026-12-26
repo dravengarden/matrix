@@ -611,6 +611,17 @@ impl Store {
         )
     }
 
+    /// Count the rows the paused seven-day sweep would remove, without
+    /// changing the revision, notices, or any saved decision.
+    pub async fn retained_terminal_approvals(&self, before_ms: i64) -> Result<u64> {
+        from_place!(
+            self,
+            CallTables,
+            self.sqlite().retained_terminal_approvals(before_ms).await,
+            move |db| rows::retained(db, before_ms)
+        )
+    }
+
     /// Delete terminal rows last updated before `before_ms` that no longer
     /// pin recovery and have no unsettled outcome notice.
     pub async fn prune_terminal_approvals(&self, before_ms: i64) -> Result<u64> {
@@ -1225,6 +1236,24 @@ impl SqliteStorage {
                 .fetch_all(&self.pool)
                 .await?,
         )
+    }
+
+    async fn retained_terminal_approvals(&self, before_ms: i64) -> Result<u64> {
+        let count: i64 = sql::query_scalar(
+            "SELECT count(*) FROM managed_call_approvals a
+             WHERE state IN ('admitted','expired','discarded') AND updated_at_ms < $1
+               AND COALESCE(policy_apply_state,'') <> 'pending'
+               AND COALESCE(deferred_dispatch_state,'') <> 'pending'
+               AND NOT EXISTS (SELECT 1 FROM approval_notices n WHERE n.approval_id = a.approval_id
+                 AND (n.state IN ('enqueued','accepted')
+                   OR (n.state='unknown' AND n.reason='dispatch_unconfirmed')
+                   OR (n.state='unknown' AND n.reason IN ('worker_stopped','turn_unconfirmed')
+                       AND n.echo_seq IS NOT NULL)))",
+        )
+        .bind(before_ms)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(count.try_into()?)
     }
 
     async fn prune_terminal_approvals(&self, before_ms: i64) -> Result<u64> {

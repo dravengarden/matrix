@@ -1232,8 +1232,8 @@
     "call:commit_reserved_trash": 1,
     "call:delete_session": 2,
     "call:purge_expired_draft": 1,
-    "call:purge_trashed_folders": 2,
-    "call:purge_trashed_folders_guarded": 1,
+    "call:purge_trashed_folders": 1,
+    "call:purge_trashed_folders_guarded": 2,
     "call:reserve_retirement_trash": 1,
     "call:reserve_startup_failure_trash": 1,
     "call:reserve_trash_items": 1,
@@ -1243,6 +1243,9 @@
     "call:trash_idle_sessions_with_cascade": 1,
     "call:trash_retention_days": 2,
     "ordering:sessions": 1
+  },
+  "components/server-runtime/src/server/session_trash/origin.rs": {
+    "call:set_setting": 1
   },
   "components/server-runtime/src/server/session_trash/startup_failures.rs": {
     "ordering:pending_commit_lock": 1
@@ -4360,7 +4363,6 @@
     "call:commit_reserved_trash": 1,
     "call:install_trash": 2,
     "call:persist_trash": 3,
-    "call:purge_trashed_folders": 1,
     "call:reserve_trash_items": 1,
     "call:reserve_trash_items_inner": 3,
     "call:restore_items_checked": 1,
@@ -4372,14 +4374,15 @@
     "call:trash_deletion_allowed": 2,
     "call:trash_standing": 1,
     "call:trash_state": 6,
-    "ordering:folders": 15,
+    "ordering:folders": 14,
     "ordering:sessions": 13,
     "ordering:settings": 2,
     "setting:SESSION_TRASH_KEPT_PREFIX": 1,
     "setting:SESSION_TRASHED_WITH_PREFIX": 2,
     "store_write:ReplaceSessionFolders": 1,
     "store_write:SetSessionsTrashed": 1,
-    "store_write:UpdateSessionPlacement": 1
+    "store_write:UpdateSessionPlacement": 1,
+    "call:purge_folders": 3
   },
   "src/core/session_triggers.rs": {
     "call:set_session_trigger": 1,
