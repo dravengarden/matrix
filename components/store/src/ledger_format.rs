@@ -85,7 +85,7 @@ pub const AUTH: u32 = 1015;
 /// the restores dealt with.
 pub const HOLDS: u32 = 1016;
 /// Provisional. Direct delivery records for actor-owned sessions.
-pub const PROMPT_SENDS: u32 = 1029;
+pub const PROMPT_SENDS: u32 = 1039;
 /// Frozen Supply and Portolan rows, each with its own move generation.
 pub const SUPPLY_PORTOLAN: u32 = 1030;
 /// Everything that writes notices.
