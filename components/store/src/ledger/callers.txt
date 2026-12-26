@@ -123,9 +123,7 @@ components/server-runtime/src/server/task_actor/commands.rs
 components/server-runtime/src/server/transcript_moves.rs
 components/server-runtime/src/server/transcript_moves/service.rs
 components/server-runtime/src/server/work_commands/tests.rs
-components/server-runtime/src/server/work_commands/tests/new_work.rs
 components/server-runtime/src/server/work_commands/tests/startup.rs
-components/server-runtime/src/server/workflow_actor.rs
 components/server/src/server/session_marks_tests.rs
 components/store/src/file_origin_tests.rs
 components/store/src/ledger_format_tests.rs
