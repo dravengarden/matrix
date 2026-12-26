@@ -2,6 +2,7 @@
 //! person asked for. Its later wakeups, scheduled drafts and notices wait.
 
 use super::*;
+use crate::account_protection;
 use crate::matrix_session_rules::session;
 use stop::{Restart, Unasked};
 
@@ -78,6 +79,18 @@ pub(in crate::core) enum Start {
     Waits {
         tell: bool,
     },
+}
+
+/// Whether the starts of the session that nobody asked for are counted.
+fn counted(meta: &SessionMeta) -> bool {
+    let table = account_protection::of(&meta.provider, meta.provider_account_id.is_default());
+    let older = meta.provider == "claude-code";
+    account_protection::covers(
+        "automatic_starts",
+        &meta.provider,
+        older,
+        table.counts_restarts(),
+    )
 }
 
 impl Hub {
@@ -159,7 +172,7 @@ impl Hub {
         let Some(cmid) = cmid.filter(|cmid| is_unasked(cmid)) else {
             return Unasked::Free;
         };
-        if s.meta.provider != "claude-code" {
+        if !counted(&s.meta) {
             return Unasked::Free;
         }
         let restart = self.automatic_restart(&s.meta.id);
@@ -242,8 +255,8 @@ impl Hub {
         caller: &crate::prompt_origin::RequestCaller,
         resolved_original: Option<&(String, crate::prompt_origin::DeliveryOrigin)>,
     ) -> bool {
-        let provider = self.inspect_session(session_id, |s| s.meta.provider == "claude-code");
-        if caller.is_person() || provider != Some(true) {
+        let counted = self.inspect_session(session_id, |s| counted(&s.meta));
+        if caller.is_person() || counted != Some(true) {
             return false;
         }
         // Only the actor knows whether the one start is used.
@@ -277,9 +290,9 @@ impl Hub {
     ) -> &'static str {
         let program = !caller.is_person();
         let unasked = cmid.map_or(program, |cmid| is_unasked(cmid) || retry::of_unasked(cmid));
-        let counted = || program && self.automatic_restart(&s.meta.id).is_some();
-        match (s.meta.provider == "claude-code", program) {
-            (true, true) if unasked || counted() => retry::BY_PROGRAM,
+        let after = || program && self.automatic_restart(&s.meta.id).is_some();
+        match (counted(&s.meta), program) {
+            (true, true) if unasked || after() => retry::BY_PROGRAM,
             (true, false) if unasked => retry::BY_PERSON,
             _ => "",
         }

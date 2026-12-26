@@ -6,6 +6,7 @@
 //! part of a release: nothing at run time changes it, and a change of it is
 //! recorded in `tools/claude-boundary-baseline.json` and released alone.
 //! Loosening a row needs the owner's word.
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 /// Between the starts of two sessions of an account, and of two runs.
@@ -64,6 +65,50 @@ pub struct Protection {
     pub automatic_starts: AutomaticStarts,
     pub side_questions: SideQuestions,
     pub programs: Programs,
+}
+
+impl Protection {
+    /// The owner can block it, and its limit stops it.
+    #[must_use]
+    pub fn has_controls(self) -> bool {
+        self.holds < Holds::Nothing
+    }
+
+    #[must_use]
+    pub fn held_by_refusals(self) -> bool {
+        self.holds == Holds::RefusalsBlockAndLimit
+    }
+
+    #[must_use]
+    pub fn spaces_sessions(self) -> bool {
+        self.start_spacing == StartSpacing::SessionsAndRuns
+    }
+
+    #[must_use]
+    pub fn spaces_runs(self) -> bool {
+        self.start_spacing < StartSpacing::None
+    }
+
+    /// One automatic start after a failure, and no second one.
+    #[must_use]
+    pub fn counts_restarts(self) -> bool {
+        self.automatic_starts < AutomaticStarts::Free
+    }
+
+    #[must_use]
+    pub fn waits_in_crash_loop(self) -> bool {
+        self.automatic_starts == AutomaticStarts::OnceNeverInCrashLoop
+    }
+
+    #[must_use]
+    pub fn counts_side_questions(self) -> bool {
+        self.side_questions == SideQuestions::Counted
+    }
+
+    #[must_use]
+    pub fn programs_only_propose(self) -> bool {
+        self.programs == Programs::LookAndPropose
+    }
 }
 
 const STRICTEST: Protection = Protection {
@@ -160,6 +205,35 @@ pub fn known(provider: &str) -> bool {
     row(provider).is_some()
 }
 
+static DIFFERENCES: parking_lot::Mutex<BTreeSet<(&'static str, String)>> =
+    parking_lot::Mutex::new(BTreeSet::new());
+
+/// Whether `rule` covers an account of `provider`, while each rule still has its
+/// `older` list beside the `table`. Either is enough. A Provider without a row is
+/// in no older list, so only one with a row can differ. That is reported once.
+#[must_use]
+pub fn covers(rule: &'static str, provider: &str, older: bool, table: bool) -> bool {
+    if older != table && known(provider) {
+        let first = DIFFERENCES.lock().insert((rule, provider.to_owned()));
+        if first {
+            tracing::error!(
+                event_name = signal_codes::SignalCode::AccountProtectionDiffers.as_str(),
+                operation = rule,
+                provider,
+                count = differences(),
+                "the table of protected accounts differs from the list of a rule; the stricter counts"
+            );
+        }
+    }
+    older || table
+}
+
+/// How many rules differed from the table for a Provider, in this process.
+#[must_use]
+pub fn differences() -> usize {
+    DIFFERENCES.lock().len()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -219,6 +293,20 @@ mod tests {
         {
             assert!(!loosened(STRICTEST, *default), "{provider}");
             assert!(!loosened(STRICTEST, *named), "{provider}");
+        }
+    }
+
+    #[test]
+    fn the_stricter_of_both_counts() {
+        let before = differences();
+        assert!(!covers("a rule", "codex", false, false));
+        assert!(covers("a rule", "claude-code", true, true));
+        assert!(covers("a rule", "invented", false, true));
+        assert_eq!(differences(), before);
+        for _ in 0..2 {
+            assert!(covers("a loose row", "claude-code", true, false));
+            assert!(covers("a loose list", "claude-code", false, true));
+            assert_eq!(differences(), before + 2);
         }
     }
 

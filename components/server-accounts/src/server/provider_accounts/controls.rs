@@ -23,6 +23,7 @@ use super::*;
 use crate::account_controls::{
     self as policy, AccountState, Control, Fence, FenceState, Gate, GateInput,
 };
+use crate::account_protection::{self, covers};
 use crate::core::{SessionMeta, wait_reason};
 use crate::provider_account::{
     AccountFenceAction, AccountFenceObservation, AccountFenceRequest, ProviderAccountId,
@@ -517,7 +518,7 @@ pub(super) async fn observation_guard<'a>(
     state: &'a AppState,
     provider: &str,
 ) -> Option<tokio::sync::MutexGuard<'a, ()>> {
-    if crate::provider_account::supports_account_controls(provider) {
+    if has_controls(provider) {
         Some(state.account_controls.writes.lock().await)
     } else {
         None
@@ -568,7 +569,7 @@ async fn standing(
     provider: &str,
     account: &ProviderAccountId,
 ) -> Result<Standing, &'static str> {
-    if account.is_default() || !crate::provider_account::supports_account_controls(provider) {
+    if account.is_default() || !has_controls(provider) {
         return Ok(Standing::Is(AccountState::Ok));
     }
     let cache = &state.account_controls;
@@ -654,9 +655,18 @@ pub fn scheduled_reset_waits_now(state: &AppState, account: &ProviderAccountId) 
 }
 
 fn governed(meta: &SessionMeta) -> bool {
-    crate::provider_account::named_only(&meta.provider)
-        || (!meta.provider_account_id.is_default()
-            && crate::provider_account::supports_account_controls(&meta.provider))
+    let default = meta.provider_account_id.is_default();
+    let older = crate::provider_account::named_only(&meta.provider)
+        || (!default && crate::provider_account::supports_account_controls(&meta.provider));
+    let table = claude::protection(meta).has_controls();
+    covers("controls", &meta.provider, older, table)
+}
+
+/// Whether named accounts of `provider` can be blocked and cleared.
+pub(super) fn has_controls(provider: &str) -> bool {
+    let older = crate::provider_account::supports_account_controls(provider);
+    let table = account_protection::of(provider, false).has_controls();
+    covers("named_controls", provider, older, table)
 }
 
 pub fn uncertain_key(session: &str) -> String {
@@ -1168,9 +1178,7 @@ impl Controls {
         let sessions = self.env.sessions();
         let accounts = accounts
             .iter()
-            .filter(|(id, provider)| {
-                !id.is_default() && crate::provider_account::supports_account_controls(provider)
-            })
+            .filter(|(id, provider)| !id.is_default() && has_controls(provider))
             .map(|(id, provider)| {
                 let account = id.as_str();
                 let control = self.cache.control(account);

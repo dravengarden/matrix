@@ -134,7 +134,12 @@ macro_rules! insert_portable_session {
 macro_rules! observe_account_admitted {
     ($tx:expr, $account:expr, $provider:expr) => {{
         let provider = $provider;
-        if crate::provider_account::supports_account_controls(provider) {
+        if crate::account_protection::covers(
+            "observation",
+            provider,
+            crate::provider_account::supports_account_controls(provider),
+            crate::account_protection::of(provider, false).has_controls(),
+        ) {
             use crate::store::account_controls::ReadHold as _;
             ensure!(
                 !$tx.hold($account.as_str()).await?.blocked()?,

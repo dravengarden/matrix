@@ -272,9 +272,9 @@
       }
     },
     "account-protection": {
-      "reason": "chg-n94nxc: the table of protected accounts, as the present lists have them; nothing reads it yet",
+      "reason": "The table gained the question whether a check applies, which takes the stricter of the old list and the table. No value of a row changed.",
       "entries": {
-        "components/store/src/account_protection.rs": "952d71d0ba2703a2d942c325975dea7c6fb11fe9fafcf93c0c18e1f11cd84177"
+        "components/store/src/account_protection.rs": "bb2883ce5769e8cd5c060791c93f57861485134db95a957f539e5b7b05b0ac37"
       }
     }
   }

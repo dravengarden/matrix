@@ -89,9 +89,7 @@ pub async fn apply(
     let card = registry
         .accounts
         .iter()
-        .find(|card| {
-            card.id == id && crate::provider_account::supports_account_controls(&card.provider_id)
-        })
+        .find(|card| card.id == id && has_controls(&card.provider_id))
         .ok_or("account_unavailable")?;
     let requires_admission = crate::provider_account::requires_service_admission(&card.provider_id);
     controls.refresh().await.map_err(|_| "unavailable")?;

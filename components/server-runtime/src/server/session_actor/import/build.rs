@@ -6,6 +6,7 @@ use serde_json::Value;
 
 use super::{Import, Stays, Text, timers};
 use crate::{
+    account_protection,
     agent_model::{SCHED_PREFIX, WAKEUP_PREFIX},
     core::Leaving,
     matrix_session_rules::{
@@ -139,6 +140,13 @@ fn item(row: &QueuedMessage) -> Result<(Item, Text)> {
 }
 
 /// What of the queue has no place in the state of an actor.
+/// The default account and the named ones have the same rule here.
+fn counts_restarts(provider: &str) -> bool {
+    let table = account_protection::of(provider, false).counts_restarts();
+    let older = provider == "claude-code";
+    account_protection::covers("actor_starts", provider, older, table)
+}
+
 fn unfit(queue: &[Item], drafts: &[Item]) -> Vec<Refusal> {
     let all = || queue.iter().chain(drafts);
     let ids: BTreeSet<_> = all().map(|item| &item.id).collect();
@@ -265,7 +273,7 @@ pub fn import(sides: &Sides<'_>, generation: u64, now_ms: i64) -> Result<Import>
     let restart = setting(stored, keys::SESSION_AUTOMATIC_RESTART_PREFIX);
     let provider = stored.columns.get("provider").and_then(Value::as_str);
     let identity = Identity {
-        counts_restarts: provider == Some("claude-code"),
+        counts_restarts: counts_restarts(provider.unwrap_or_default()),
         timer_prefix: format!("{SCHED_PREFIX}{}-", stored.id),
         managed: sides.managed,
         automated: sides.automated,

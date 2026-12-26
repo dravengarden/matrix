@@ -345,7 +345,7 @@ impl Cache {
 
 fn active<'a>(state: &'a AppState, meta: &SessionMeta) -> Option<&'a Brake> {
     let brake = state.account_controls.crash_brake.get()?;
-    (claude::holds(meta) && brake.rest().is_some()).then_some(brake)
+    (claude::waits_in_crash_loop(meta) && brake.rest().is_some()).then_some(brake)
 }
 
 /// Whether the session of `meta` may not start a worker now.

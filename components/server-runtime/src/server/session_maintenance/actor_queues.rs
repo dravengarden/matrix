@@ -7,6 +7,7 @@ use futures::future::BoxFuture;
 
 use super::*;
 use crate::{
+    account_protection,
     core::SessionMeta,
     matrix_session_rules::{Status as RuleStatus, queue::Drain, request},
     supervisor::p10::EgressVendor,
@@ -206,7 +207,13 @@ pub(super) fn show_prompts_held(hub: &Hub, heads: &Heads) {
 /// Not for a protected Provider. One that is not known here may be of Claude.
 fn retries_slowly(sessions: &[SessionMeta], id: &str) -> bool {
     let meta = sessions.iter().find(|meta| meta.id == id);
-    meta.is_some_and(|meta| EgressVendor::from_provider(&meta.provider) == EgressVendor::Ordinary)
+    meta.is_some_and(|meta| {
+        let provider = meta.provider.as_str();
+        let default = meta.provider_account_id.is_default();
+        let table = account_protection::of(provider, default).programs_only_propose();
+        let older = EgressVendor::from_provider(provider) != EgressVendor::Ordinary;
+        !account_protection::covers("slow_retry", provider, older, table)
+    })
 }
 
 /// Where the queues of actors come from, once there are any.

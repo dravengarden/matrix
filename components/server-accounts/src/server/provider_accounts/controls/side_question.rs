@@ -14,6 +14,7 @@
 //! of none that failed. Nothing here sends or repeats anything.
 use super::*;
 use crate::account_controls::claude_hold::ClaudeRefusal;
+use crate::account_protection::covers;
 use crate::agent_model::Status;
 use crate::remote_runtime::btw::{Ended, Ending, Gate as SendGate, Listener};
 use std::collections::VecDeque;
@@ -86,9 +87,11 @@ fn account(meta: &SessionMeta) -> Account {
     (meta.owner_user_id.clone(), id)
 }
 
-/// The Claude account of `meta`. Other Providers have no limit per account.
+/// The account of `meta` if its side questions are counted.
 fn claude_account(meta: &SessionMeta) -> Option<Account> {
-    (meta.provider == "claude-code").then(|| account(meta))
+    let (older, table) = (meta.provider == "claude-code", claude::protection(meta));
+    let table = table.counts_side_questions();
+    covers("side_questions", &meta.provider, older, table).then(|| account(meta))
 }
 
 struct Question {

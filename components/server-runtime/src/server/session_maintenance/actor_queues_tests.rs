@@ -150,7 +150,7 @@ impl World {
             let provider = if n % 3 == 2 {
                 "claude-code"
             } else {
-                "test-provider"
+                "matrix-pi-openai"
             };
             session(&fixture.state, id, MACHINES[n % 2], provider);
         }
@@ -341,7 +341,7 @@ async fn pair(machine: &str) -> (World, Heads) {
     let world = World::new().await;
     let state = world.state();
     for id in ["hub", "actor"] {
-        session(state, id, machine, "test-provider");
+        session(state, id, machine, "matrix-pi-openai");
         state.hub.set_status(id, Status::Exited, None);
     }
     join(state, machine, &[]);
@@ -626,7 +626,7 @@ async fn an_actor_waits_for_its_machine_its_workspace_and_its_provider() {
     fences.write().remove(&key);
     assert_eq!(round(&heads), 1);
 
-    session(state, "far", "never-connected", "test-provider");
+    session(state, "far", "never-connected", "matrix-pi-openai");
     state.hub.set_status("far", Status::Exited, None);
     let heads = Heads::from([("far".to_owned(), Some(head("f")))]);
     assert_eq!(round(&heads), 0);

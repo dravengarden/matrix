@@ -131,13 +131,17 @@ pub(super) fn subject(shared: &Shared, command: &CoreCommand) -> Option<SessionM
         CoreCommand::StopSession { command_id, .. } if command_id.starts_with("reset-") => {}
         _ => return None,
     }
-    named_native(shared, command.session_id()?)
+    guarded(shared, command.session_id()?)
 }
 
-fn named_native(shared: &Shared, session: &str) -> Option<SessionMeta> {
+/// The session, if its account has rules for the last step.
+fn guarded(shared: &Shared, session: &str) -> Option<SessionMeta> {
     let meta = shared.hub.session_info(session)?.meta;
-    (crate::provider_account::native_only(&meta.provider) && !meta.provider_account_id.is_default())
-        .then_some(meta)
+    let default = meta.provider_account_id.is_default();
+    let older = crate::provider_account::native_only(&meta.provider) && !default;
+    let table = crate::account_protection::of(&meta.provider, default);
+    let table = table.held_by_refusals() || table.spaces_sessions();
+    crate::account_protection::covers("last_look", &meta.provider, older, table).then_some(meta)
 }
 
 /// Whether the never attempted `command` of `meta` may go out. `take` when it
@@ -197,7 +201,7 @@ pub(super) async fn record_event(
         } => detail.clone(),
         _ => return Ok(()),
     };
-    if named_native(shared, session).is_none()
+    if guarded(shared, session).is_none()
         || native_admission::event(
             shared,
             session,
@@ -223,7 +227,7 @@ pub(super) async fn record_snapshot(shared: &Shared, worker: &WorkerSnapshot) ->
     };
     let known = shared.hub.status(&worker.session_id) == Some(Status::Crashed);
     if known
-        || named_native(shared, &worker.session_id).is_none()
+        || guarded(shared, &worker.session_id).is_none()
         || !shared.hub.matches_runtime_snapshot_binding(worker)
     {
         return Ok(());

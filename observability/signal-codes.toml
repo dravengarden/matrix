@@ -134,6 +134,15 @@ ui_domains = ["transcript", "richtext", "draft", "queue", "delivery", "network",
 "uncached_input_tokens" = "cowboy.usage.uncached_input_tokens"
 "unsaved" = "cowboy.unsaved"
 
+[codes."account.protection_differs"]
+level = "error"
+channel = "tracing"
+owner = "components/store/src/account_protection.rs"
+disposition = "fix"
+description = "the table of protected accounts differs from the list of a rule"
+fingerprint = ["operation", "provider"]
+fields = { "operation" = "scalar", "provider" = "scalar", "count" = "scalar" }
+
 [codes."actor.work_held"]
 level = "error"
 channel = "tracing"

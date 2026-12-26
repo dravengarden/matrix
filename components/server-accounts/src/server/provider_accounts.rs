@@ -146,7 +146,7 @@ pub async fn named_only_admitted(
         return Ok(());
     }
     if !account.is_default()
-        && crate::provider_account::supports_account_controls(provider)
+        && controls::has_controls(provider)
         && controls::blocked(state, account).await?
     {
         return Err("account_blocked");

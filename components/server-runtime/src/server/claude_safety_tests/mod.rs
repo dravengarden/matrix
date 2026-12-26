@@ -27,6 +27,7 @@ mod machine;
 mod moved_session;
 mod not_stored;
 mod notice_replay;
+mod protected_accounts;
 mod real_start;
 mod refused_notice;
 mod refused_start;

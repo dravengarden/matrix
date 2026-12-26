@@ -12,6 +12,7 @@ use super::claude_pace::{Pace, Runs};
 use super::reconcile::TICK;
 use super::*;
 use crate::account_controls::claude_hold::{self, ClaudeRefusal};
+use crate::account_protection::{self, Protection, covers};
 use crate::remote_runtime::account_gate::{Admission, Gate as SendGate, Recorder};
 
 /// How long the frame that carries a refusal waits to be acknowledged for the
@@ -77,11 +78,11 @@ pub fn send_gate(state: &Arc<AppState>) -> SendGate {
         let Some(controls) = weak.upgrade().as_ref().and_then(of) else {
             return Admission::Held;
         };
-        if !holds(meta) {
-            return Admission::Open;
-        }
-        if controls.refusal(meta).is_some() {
+        if holds(meta) && controls.refusal(meta).is_some() {
             return Admission::Held;
+        }
+        if !in_turn(meta) {
+            return Admission::Open;
         }
         let pace = &controls.cache.claude_paces.transport;
         controls
@@ -112,11 +113,11 @@ pub fn start_wait(
     take: bool,
     asked: &crate::core::Asked,
 ) -> Option<&'static str> {
-    if !holds(meta) {
-        return None;
-    }
     if crash_brake::holds_back(state, meta, take, asked) {
         return Some(wait_reason::CRASH_LOOP);
+    }
+    if !in_turn(meta) {
+        return None;
     }
     let controls = of(state)?;
     let paces = &controls.cache.claude_paces;
@@ -150,7 +151,8 @@ pub fn run_turn(
     provider: &str,
     account: &ProviderAccountId,
 ) -> Result<Option<RunTurn>, std::time::Duration> {
-    if provider != "claude-code" {
+    let table = account_protection::of(provider, account.is_default()).spaces_runs();
+    if !covers("runs", provider, provider == "claude-code", table) {
         return Ok(None);
     }
     let cache = &state.account_controls;
@@ -174,7 +176,7 @@ pub fn run_turn(
 
 /// The queue of `meta` waits because its Machine cannot be reached.
 pub fn cut_off(state: &Arc<AppState>, meta: &SessionMeta) {
-    if holds(meta)
+    if in_turn(meta)
         && let Some(controls) = of(state)
     {
         let now = controls.env.now_ms();
@@ -192,7 +194,7 @@ pub fn machine_connects(state: &Arc<AppState>, machine: &str) {
         .env
         .sessions()
         .into_iter()
-        .filter(|meta| holds(meta) && meta.machine_id == machine)
+        .filter(|meta| in_turn(meta) && meta.machine_id == machine)
         .map(|meta| meta.provider_account_id)
         .collect();
     let now = controls.env.now_ms();
@@ -211,8 +213,30 @@ pub fn set_start_gap(state: &AppState, gap: std::time::Duration) {
     }
 }
 
-pub(super) fn holds(meta: &SessionMeta) -> bool {
+fn named_claude(meta: &SessionMeta) -> bool {
     meta.provider == "claude-code" && !meta.provider_account_id.is_default()
+}
+
+pub(super) fn protection(meta: &SessionMeta) -> Protection {
+    account_protection::of(&meta.provider, meta.provider_account_id.is_default())
+}
+
+/// Whether a refusal holds the account of `meta`.
+pub(super) fn holds(meta: &SessionMeta) -> bool {
+    let table = protection(meta).held_by_refusals();
+    covers("refusals", &meta.provider, named_claude(meta), table)
+}
+
+/// Whether the sessions of its account start in turn.
+fn in_turn(meta: &SessionMeta) -> bool {
+    let table = protection(meta).spaces_sessions();
+    covers("session_starts", &meta.provider, named_claude(meta), table)
+}
+
+/// Whether they wait for a person in a crash loop.
+pub(super) fn waits_in_crash_loop(meta: &SessionMeta) -> bool {
+    let table = protection(meta).waits_in_crash_loop();
+    covers("crash_loop", &meta.provider, named_claude(meta), table)
 }
 
 impl Controls {

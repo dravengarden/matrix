@@ -4,6 +4,7 @@ use super::{Definition, Disposition, FieldKind, Level};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(usize)]
 pub enum SignalCode {
+    AccountProtectionDiffers,
     ActorWorkHeld,
     BrowserAdoptNetworkReplaced,
     BrowserControlFailed,
@@ -336,6 +337,7 @@ impl SignalCode {
 
 #[rustfmt::skip]
 pub static DEFINITIONS: &[Definition] = &[
+    Definition { code: SignalCode::AccountProtectionDiffers, name: "account.protection_differs", level: Level::Error, channel: "tracing", owner: "components/store/src/account_protection.rs", disposition: Disposition::Fix, description: "the table of protected accounts differs from the list of a rule", fields: &[("count", FieldKind::Scalar), ("operation", FieldKind::Scalar), ("provider", FieldKind::Scalar)], fingerprint: &["operation", "provider"], legacy_name: None, budget: None, locked_by: &[], retired: false },
     Definition { code: SignalCode::ActorWorkHeld, name: "actor.work_held", level: Level::Error, channel: "tracing", owner: "components/server-runtime/src/actor_runtime/guard.rs", disposition: Disposition::Fix, description: "work of an actor was stopped and waits for the owner", fields: &[("age_ms", FieldKind::Scalar), ("count", FieldKind::Scalar), ("operation", FieldKind::Scalar), ("pending", FieldKind::Scalar), ("reason", FieldKind::Scalar), ("session_id", FieldKind::Scalar)], fingerprint: &["reason", "operation"], legacy_name: None, budget: None, locked_by: &[], retired: false },
     Definition { code: SignalCode::BrowserAdoptNetworkReplaced, name: "browser.adopt.network_replaced", level: Level::Warning, channel: "tracing", owner: "components/machine/src/machine_browser/manager/reconcile.rs", disposition: Disposition::Fix, description: "browser adopt network replaced", fields: &[], fingerprint: &[], legacy_name: None, budget: None, locked_by: &[], retired: false },
     Definition { code: SignalCode::BrowserControlFailed, name: "browser.control.failed", level: Level::Warning, channel: "tracing", owner: "components/machine/src/machine_browser/manager/supervision.rs", disposition: Disposition::Fix, description: "browser control failed", fields: &[("browser_instance", FieldKind::Scalar)], fingerprint: &[], legacy_name: None, budget: None, locked_by: &[], retired: false },

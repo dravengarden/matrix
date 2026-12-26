@@ -10,7 +10,7 @@ const NOTICE: &str = "session-notice:child:initial:child";
 
 fn crashed(state: &Arc<AppState>) -> Arc<RemoteRuntime> {
     let mut meta = crate::store::fixtures::session(ID);
-    meta.provider = "test-provider".into();
+    meta.provider = "matrix-pi-openai".into();
     assert!(state.hub.project_persisted_session(meta));
     let snapshot = crate::server::peer_notices::tests::worker(ID, "crashed");
     let runtime = RemoteRuntime::for_test(state.hub.clone(), vec![snapshot]);
