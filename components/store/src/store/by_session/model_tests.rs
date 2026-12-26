@@ -13,6 +13,7 @@ use super::{
     *,
 };
 use crate::{
+    file_origin::SNAPSHOT_ID,
     session_rows::SessionTables,
     store::{
         ledger_place::{
@@ -542,7 +543,8 @@ async fn one_operation_asks_for_several_parts_while_a_move_waits() {
     let mut moved = Box::pin(move_there::<NoteTables>(&store, dir, "a", true));
     assert!(futures::poll!(&mut moved).is_pending());
     for session in ["a", "b"] {
-        assert_eq!(stay.side_of::<NoteTables>(session).await.unwrap(), None);
+        let here = stay.side_of::<NoteTables>(session).await.unwrap();
+        assert!(here.is_none());
     }
     assert!(futures::poll!(&mut moved).is_pending());
     drop(stay);
@@ -606,13 +608,46 @@ async fn a_session_with_open_work_does_not_move() {
     let refused = move_there::<NoteTables>(&store, dir, "a", false).await;
     assert!(refused.unwrap_err().to_string().contains("is open"));
     let stay = store.sessions_stay().await;
-    let generation = stay.side_of::<NoteTables>("a").await.unwrap().unwrap();
-    ledger
-        .read(|db| check::<NoteTables>(db, "a", &generation))
+    let mut here = stay.side_of::<NoteTables>("a").await.unwrap().unwrap();
+    ledger.read(|db| here.check::<NoteTables>(db)).unwrap();
+    "other".clone_into(&mut here.generation);
+    assert!(ledger.read(|db| here.check::<NoteTables>(db)).is_err());
+}
+
+/// The main Store has said where the session is, and then the ledger is put back from a
+/// copy of the same move.
+#[tokio::test]
+async fn an_older_copy_of_the_same_move_answers_no_reader() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let (store, ledger) = start(dir).await;
+    fill(&CASE, &store, "a").await;
+    (CASE.ends)(&store, "a").await.unwrap();
+    move_there::<NoteTables>(&store, dir, "a", true)
+        .await
         .unwrap();
-    assert!(
-        ledger
-            .read(|db| check::<NoteTables>(db, "a", "other"))
-            .is_err()
-    );
+    let here = {
+        let stay = store.sessions_stay().await;
+        stay.side_of::<NoteTables>("a").await.unwrap().unwrap()
+    };
+    let checked = || ledger.read(|db| here.check::<NoteTables>(db));
+    checked().unwrap();
+
+    // No start has seen this copy yet, so only its own mark tells.
+    let file = Connection::open(dir.join("home/home.sqlite3")).unwrap();
+    let live: i64 = file
+        .query_row("PRAGMA application_id", [], |row| row.get(0))
+        .unwrap();
+    for (id, fits) in [(SNAPSHOT_ID, false), (live, true)] {
+        file.pragma_update(None, "application_id", id).unwrap();
+        assert_eq!(checked().is_ok(), fits, "{id}");
+        let change = here.check::<NoteTables>(&file);
+        assert_eq!(change.is_ok(), fits, "{id}");
+    }
+    // A start has recorded it, and a person deals with it.
+    restore_ledger(&ledger, 1).await;
+    let refused = checked().unwrap_err().to_string();
+    assert!(refused.contains(OLDER_COPY), "{refused}");
+    choose(&store, "a", Keep::Home).await;
+    checked().unwrap();
 }
