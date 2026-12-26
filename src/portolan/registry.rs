@@ -144,8 +144,7 @@ fn documents(map: &mut Registry) {
         }
     }
 }
-pub(super) const TABLES: [(&str, &str); 3] = [
-    ("postgres", include_str!("postgres.txt")),
+pub(super) const TABLES: [(&str, &str); 2] = [
     ("sqlite", include_str!("sqlite.txt")),
     ("evals_sqlite", include_str!("evals_sqlite.txt")),
 ];

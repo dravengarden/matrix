@@ -7,7 +7,7 @@ impl Supervisor {
     ///
     /// Slow path — **post-restart resume**: after a daemon restart,
     /// [`crate::core::Hub::restore`] brings session metadata + event history back from
-    /// postgres, but `senders` starts empty, so a restored session has no
+    /// the database, but `senders` starts empty, so a restored session has no
     /// agent process. Without reviving it here the first command returned
     /// `unknown session`, which the WS layer turns into a fire-and-forget
     /// [`Outbound::Error`], so the prompt never reached an agent (the Web UI
