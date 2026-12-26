@@ -15,7 +15,7 @@ use crate::matrix_session_rules::{
     Rules,
     trash::{self, Command, Event, Refusal},
 };
-use crate::session_folders::{FolderActor, FolderOwner};
+use crate::session_folders::{FolderActor, FolderOwner, SessionFolder};
 
 /// The one refusal every wake or work path returns for a trashed session.
 pub const TRASHED_SESSION_REFUSAL: &str = "This session is in Trash. Restore it to continue.";
@@ -755,17 +755,21 @@ impl Hub {
                 .keys()
                 .filter_map(|id| folders.placement_of(id).map(str::to_owned))
                 .collect();
-            let mut eligible = Vec::new();
+            // In the order of the request, which is the order of the answer.
+            let eligible: Vec<String>;
             let targets = if let Some(expected) = expected {
-                for folder in folders.trashed() {
-                    if expected
-                        .iter()
-                        .any(|(id, at)| *id == folder.id && Some(*at) == folder.trashed_at_ms)
-                    {
-                        eligible.push(folder.id);
-                    } else if retention {
-                        occupied.insert(folder.id);
-                    }
+                let trashed = folders.trashed();
+                let same = |folder: &SessionFolder, (id, at): &(String, i64)| {
+                    *id == folder.id && Some(*at) == folder.trashed_at_ms
+                };
+                eligible = (expected.iter())
+                    .filter(|wanted| trashed.iter().any(|folder| same(folder, wanted)))
+                    .map(|(id, _)| id.clone())
+                    .collect();
+                if retention {
+                    let others = (trashed.into_iter())
+                        .filter(|folder| !expected.iter().any(|wanted| same(folder, wanted)));
+                    occupied.extend(others.map(|folder| folder.id));
                 }
                 &eligible[..]
             } else {

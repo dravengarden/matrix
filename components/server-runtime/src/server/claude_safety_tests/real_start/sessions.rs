@@ -33,6 +33,7 @@ mod held_change;
 mod prompts;
 mod restored;
 mod settled;
+mod trash_marks;
 mod unreadable;
 mod widgets;
 
@@ -664,7 +665,9 @@ fn a_session_in_the_trash_moves_restarts_and_comes_back_without_a_send() {
         session_trash::trash(controller.state(), &owner(), &[], &gone)
             .await
             .unwrap();
+        assert!(trash_marks::deliberate(&controller));
         shifts(&controller, dir, "home").await;
+        assert!(trash_marks::deliberate(&controller));
         assert!(hub.is_actor_session(MOVED) && hub.session_is_trashed(MOVED));
         assert!(scheduled(&controller));
         controller.end(End::Crash).await;
@@ -678,6 +681,7 @@ fn a_session_in_the_trash_moves_restarts_and_comes_back_without_a_send() {
             let controller = runs(dir, &machine).await;
             let hub = controller.hub();
             assert!(hub.is_actor_session(MOVED) && hub.session_is_trashed(MOVED));
+            assert!(trash_marks::deliberate(&controller));
             until("it is kept", async || !scheduled(&controller)).await;
             assert_eq!(items(&controller), kept);
             nothing_leaves(&machine, 0).await;
@@ -704,6 +708,7 @@ fn a_session_in_the_trash_moves_restarts_and_comes_back_without_a_send() {
             .unwrap();
         shifts(&controller, dir, "main").await;
         assert!(!hub.is_actor_session(MOVED) && hub.session_is_trashed(MOVED));
+        assert!(trash_marks::deliberate(&controller));
         assert_eq!(items(&controller), kept);
         assert!(!scheduled(&controller));
         nothing_leaves(&machine, 0).await;
