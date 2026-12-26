@@ -5,7 +5,7 @@ use rusqlite::{OptionalExtension as _, Params, Row, params};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use super::{
-    StorageBackend, Store,
+    Store,
     rules::{Counts, Load, Run, over_limit},
     steps::{Command, Reply},
     types::{
@@ -583,9 +583,7 @@ impl Domain for WorkflowTables {
     }
 
     async fn read_main(store: &Store) -> Result<Vec<Whole>> {
-        let StorageBackend::Sqlite(db) = &store.backend else {
-            bail!("only the workflows of a SQLite Store move")
-        };
+        let db = store.sqlite();
         let (mut rows, mut refused) = (Vec::new(), Vec::new());
         for record in db.all_workflows().await? {
             let id = record.workflow_id.clone();

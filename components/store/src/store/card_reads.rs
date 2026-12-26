@@ -1,19 +1,17 @@
 //! Projection-only access. Event bodies never enter the Card reader.
 use super::transcripts::{Find, Order};
 use super::{
-    StorageBackend, Store,
+    Store,
     ledger_place::from_place,
     managed_calls::ledger::{CallTables, reads},
     observed_sql as sql,
 };
 use anyhow::Result;
 macro_rules! both {
-    ($store:expr,$db:ident,$body:block) => {
-        match &$store.backend {
-            StorageBackend::Postgres($db) => $body,
-            StorageBackend::Sqlite($db) => $body,
-        }
-    };
+    ($store:expr,$db:ident,$body:block) => {{
+        let $db = $store.sqlite();
+        $body
+    }};
 }
 pub(super) fn resource_table(kind: &str) -> Result<&'static str> {
     match kind {
@@ -84,12 +82,8 @@ impl Store {
         self.catalog().await?.route_members(owner, id).await
     }
     pub async fn card_account_count(&self, owner: &str) -> Result<i64> {
-        Ok(match &self.backend {
-            StorageBackend::Postgres(db)=>sql::query_scalar("SELECT COALESCE((SELECT jsonb_array_length(value::jsonb->'accounts') FROM provider_account_registries WHERE owner_user_id=$1),0)::bigint")
-                .bind(owner).fetch_one(&db.pool).await?,
-            StorageBackend::Sqlite(db)=>sql::query_scalar("SELECT COALESCE((SELECT json_array_length(value,'$.accounts') FROM provider_account_registries WHERE owner_user_id=$1),0)")
-                .bind(owner).fetch_one(&db.pool).await?,
-        })
+        Ok(sql::query_scalar("SELECT COALESCE((SELECT json_array_length(value,'$.accounts') FROM provider_account_registries WHERE owner_user_id=$1),0)")
+            .bind(owner).fetch_one(&self.sqlite().pool).await?)
     }
     pub async fn card_event_bounds(&self, id: &str) -> Result<(Option<i64>, Option<i64>)> {
         let mut rows = self.transcript(id).await?;
@@ -153,12 +147,8 @@ impl Store {
     }
 
     async fn card_call_index_in_main(&self, parent: &str) -> Result<Vec<(String, String)>> {
-        Ok(match &self.backend {
-            StorageBackend::Postgres(db)=>sql::query_as("SELECT call_id,document::jsonb->>'provider' FROM managed_agent_calls WHERE parent_session_id=$1 AND dismissed=FALSE ORDER BY admission_order LIMIT 4097")
-                .bind(parent).fetch_all(&db.pool).await?,
-            StorageBackend::Sqlite(db)=>sql::query_as("SELECT call_id,json_extract(document,'$.provider') FROM managed_agent_calls WHERE parent_session_id=$1 AND dismissed=FALSE ORDER BY admission_order LIMIT 4097")
-                .bind(parent).fetch_all(&db.pool).await?,
-        })
+        Ok(sql::query_as("SELECT call_id,json_extract(document,'$.provider') FROM managed_agent_calls WHERE parent_session_id=$1 AND dismissed=FALSE ORDER BY admission_order LIMIT 4097")
+            .bind(parent).fetch_all(&self.sqlite().pool).await?)
     }
     pub async fn card_history_len(&self, owner: &str) -> Result<i64> {
         Ok(both!(self, db, {
@@ -253,10 +243,5 @@ mod tests {
     #[tokio::test]
     async fn sqlite_card_readers() {
         contract(None).await;
-    }
-    #[tokio::test]
-    #[ignore = "requires the isolated PostgreSQL fixture"]
-    async fn postgres_card_readers() {
-        contract(Some(std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap())).await;
     }
 }

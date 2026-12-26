@@ -17,14 +17,6 @@ async fn login_discovery_is_owner_scoped_paged_and_never_falls_back_to_old_gener
     login_discovery_contract(&url, &dir.path().join("artifacts")).await;
 }
 
-#[tokio::test]
-#[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
-async fn postgres_login_discovery_contract() {
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated database URL");
-    let dir = tempfile::tempdir().unwrap();
-    login_discovery_contract(&url, &dir.path().join("artifacts")).await;
-}
-
 async fn login_discovery_contract(url: &str, artifacts: &std::path::Path) {
     let store = Store::connect(url, artifacts.to_path_buf()).await.unwrap();
     store.migrate().await.unwrap();
@@ -622,24 +614,12 @@ async fn changed_enrollment_cannot_complete_old_dispatch(
     original_key: &str,
 ) {
     async fn replace_key(store: &Store, machine: &str, key: &str) {
-        macro_rules! update {
-            ($db:expr) => {
-                sql::query("UPDATE machines SET encryption_public_key=$2 WHERE id=$1")
-                    .bind(machine)
-                    .bind(key)
-                    .execute(&$db.pool)
-                    .await
-                    .unwrap()
-            };
-        }
-        match &store.backend {
-            StorageBackend::Sqlite(db) => {
-                update!(db);
-            }
-            StorageBackend::Postgres(db) => {
-                update!(db);
-            }
-        }
+        sql::query("UPDATE machines SET encryption_public_key=$2 WHERE id=$1")
+            .bind(machine)
+            .bind(key)
+            .execute(&store.sqlite().pool)
+            .await
+            .unwrap();
     }
     let changed_key = "replacement-enrollment-fixture";
     replace_key(store, &completion.machine_id, changed_key).await;
@@ -849,18 +829,6 @@ async fn sqlite_native_binding_checks_current_authority_without_granting_runtime
         "sqlite://{}?mode=rwc",
         dir.path().join("binding.sqlite").display()
     );
-    let store = Store::connect(&url, dir.path().join("artifacts"))
-        .await
-        .unwrap();
-    store.migrate().await.unwrap();
-    native_binding_contract(&store, None).await;
-}
-
-#[tokio::test]
-#[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
-async fn postgres_native_binding_contract() {
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated database URL");
-    let dir = tempfile::tempdir().unwrap();
     let store = Store::connect(&url, dir.path().join("artifacts"))
         .await
         .unwrap();
@@ -1332,18 +1300,6 @@ async fn sqlite_login_dispatch_survives_restart_without_redispatch() {
     assert_eq!(Some(after.receipt), before);
 }
 
-#[tokio::test]
-#[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
-async fn postgres_login_dispatch_contract() {
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated database URL");
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::connect(&url, dir.path().join("artifacts"))
-        .await
-        .unwrap();
-    store.migrate().await.unwrap();
-    contract(&store).await;
-}
-
 async fn rejection_contract(store: &Store) -> (Request, Receipt) {
     let created = create_account(store).await;
     let input = Request {
@@ -1560,13 +1516,11 @@ async fn setup_sqlite_native_donor_fixture() -> SqliteNativeDonorFixture {
         .unwrap();
     store.migrate().await.unwrap();
     let owner = "login-owner";
-    if let StorageBackend::Sqlite(db) = &store.backend {
-        sql::query("INSERT INTO users (id,username,password_algo,password_hash) VALUES ($1,$1,'fixture','fixture')")
-            .bind(owner)
-            .execute(&db.pool)
-            .await
-            .unwrap();
-    }
+    sql::query("INSERT INTO users (id,username,password_algo,password_hash) VALUES ($1,$1,'fixture','fixture')")
+        .bind(owner)
+        .execute(&store.sqlite().pool)
+        .await
+        .unwrap();
     let created = create_account(&store).await;
     let machine_id = "native-machine";
     let key = base64::engine::general_purpose::STANDARD.encode(

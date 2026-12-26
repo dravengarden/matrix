@@ -11,100 +11,6 @@ async fn sqlite_notice_delivery_contract_is_atomic_and_consistent() {
     Box::pin(conformance("sqlite::memory:")).await;
 }
 
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_notice_delivery_contract_matches_sqlite() {
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated database URL");
-    Box::pin(conformance(&url)).await;
-}
-
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_begin_dispatch_waits_for_concurrent_settlement_row_lock() {
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated database URL");
-    let root = std::env::temp_dir().join(format!("cowboy-pg-notice-lock-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&root).unwrap();
-    let store = Store::connect(&url, root.join("artifacts")).await.unwrap();
-    store.migrate().await.unwrap();
-    let parent = format!("pg-lock-parent-{}", uuid::Uuid::new_v4());
-    let call_id = format!("pg-lock-call-{}", uuid::Uuid::new_v4());
-    let completion_id = format!("{CALL_NOTICE_PREFIX}{call_id}");
-    let meta = serde_json::from_value(json!({
-        "id": parent,
-        "provider": "codex",
-        "machine_id": "hawk",
-        "cwd": "/workspace",
-        "title": "pg-lock",
-        "origin": "api",
-        "status": "running"
-    }))
-    .unwrap();
-    store.insert_session(&meta).await.unwrap();
-    let (rec, req) = make_notify_call(&parent, &call_id, &format!("req-{call_id}"), true);
-    store.admit_managed_call(&rec, &req).await.unwrap();
-    assert!(
-        store
-            .advance_managed_call_through(&rec, &complete_steps(&rec, 200))
-            .await
-            .unwrap()
-    );
-    let DispatchClaim::Claimed(_) = store
-        .begin_call_notice_dispatch(&parent, &completion_id, "cmd-lock-1", 300)
-        .await
-        .unwrap()
-    else {
-        panic!("expected initial Claimed");
-    };
-
-    // Hold a concurrent PostgreSQL settlement transaction locking the exact row
-    // and updating it from `enqueued` -> `accepted` without committing yet.
-    let pool = sqlx::PgPool::connect(&url).await.unwrap();
-    let mut tx = sql::begin(&pool).await.unwrap();
-    let updated = sql::query(
-        "UPDATE managed_call_notices \
-         SET state = 'accepted', echo_seq = 1, updated_at_ms = updated_at_ms + 1 \
-         WHERE parent_session_id = $1 AND completion_id = $2",
-    )
-    .bind(&parent)
-    .bind(&completion_id)
-    .execute(&mut *tx)
-    .await
-    .unwrap();
-    assert_eq!(updated.rows_affected(), 1);
-
-    // Retry `begin_call_notice_dispatch` with the SAME `command_id`: because it
-    // locks the row `FOR UPDATE`, it must block behind the uncommitted settlement
-    // transaction rather than returning a stale `Claimed` from the old tuple.
-    let store_retry = store.clone();
-    let parent_retry = parent.clone();
-    let completion_retry = completion_id.clone();
-    let mut retry_handle = tokio::spawn(async move {
-        store_retry
-            .begin_call_notice_dispatch(&parent_retry, &completion_retry, "cmd-lock-1", 305)
-            .await
-            .unwrap()
-    });
-    assert!(
-        tokio::time::timeout(std::time::Duration::from_millis(80), &mut retry_handle)
-            .await
-            .is_err(),
-        "begin_call_notice_dispatch retry must block on PostgreSQL FOR UPDATE row lock"
-    );
-    sql::commit(tx).await.unwrap();
-    let outcome = tokio::time::timeout(std::time::Duration::from_secs(5), retry_handle)
-        .await
-        .expect("retry unblocks after settlement commits")
-        .unwrap();
-    assert_eq!(
-        outcome,
-        DispatchClaim::AlreadyHandled(NoticeDeliveryState::Accepted),
-        "retry must see the committed Accepted state instead of returning a stale Claimed stamp"
-    );
-
-    pool.close().await;
-    let _ = std::fs::remove_dir_all(&root);
-}
-
 pub(super) fn make_notify_call(
     parent: &str,
     call_id: &str,
@@ -250,9 +156,7 @@ async fn an_adoption_is_taken_back_by_the_second_read() {
     store.insert_session(&meta.unwrap()).await.unwrap();
     let (call, request) = make_notify_call("parent", "call", "request", true);
     store.admit_managed_call(&call, &request).await.unwrap();
-    let StorageBackend::Sqlite(db) = &store.backend else {
-        panic!("sqlite")
-    };
+    let db = store.sqlite();
     let id = "call-notice:call";
     let state = async || {
         let row = store
@@ -482,6 +386,14 @@ async fn conformance(url: &str) {
     assert_eq!(accepted.echo_seq, Some(1));
     assert_eq!(
         store
+            .begin_call_notice_dispatch("parent-a", "call-notice:call-1", "cmd-2", 304)
+            .await
+            .unwrap(),
+        DispatchClaim::AlreadyHandled(NoticeDeliveryState::Accepted),
+        "the same command must not claim an accepted notice again"
+    );
+    assert_eq!(
+        store
             .call_notice_echo_outcome("parent-a", "call-notice:call-1")
             .await
             .unwrap(),
@@ -633,34 +545,11 @@ async fn conformance(url: &str) {
             .unwrap()
     );
     let nul_json = r#"{"labels":{"notify":"parent"},"raw":"payload with \u0000 nul escape"}"#;
-    match &store.backend {
-        crate::store::StorageBackend::Postgres(pg) => {
-            sql::query(
-                "UPDATE managed_agent_calls SET request_document = $1 WHERE call_id = 'call-nul'",
-            )
-            .bind(nul_json)
-            .execute(&pg.pool)
-            .await
-            .unwrap();
-            let backfilled: bool = sql::query_scalar(
-                "SELECT replace(request_document, $nul$\\u0000$nul$, $replacement$\\uFFFD$replacement$)::json #>> '{labels,notify}' = 'parent' \
-                 FROM managed_agent_calls WHERE call_id = 'call-nul'",
-            )
-            .fetch_one(&pg.pool)
-            .await
-            .unwrap();
-            assert!(backfilled);
-        }
-        crate::store::StorageBackend::Sqlite(sq) => {
-            sql::query(
-                "UPDATE managed_agent_calls SET request_document = ?1 WHERE call_id = 'call-nul'",
-            )
-            .bind(nul_json)
-            .execute(&sq.pool)
-            .await
-            .unwrap();
-        }
-    }
+    sql::query("UPDATE managed_agent_calls SET request_document = ?1 WHERE call_id = 'call-nul'")
+        .bind(nul_json)
+        .execute(&store.sqlite().pool)
+        .await
+        .unwrap();
 
     let (c4, req4) = make_notify_call("parent-a", "call-4", "req-4", true);
     store.admit_managed_call(&c4, &req4).await.unwrap();

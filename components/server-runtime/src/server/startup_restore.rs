@@ -72,9 +72,15 @@ pub async fn restore_hub_from_store(store: &Store, hub: &Hub) -> anyhow::Result<
     if let Some(reason) = store.every_session_held() {
         hub.hold_every_session(reason);
     }
-    let mut advances = store.pending_agent_advances().await?;
-    advances.retain(|(id, _)| !left_out.contains_key(id) && !hub.is_left_out(id));
-    hub.restore_agent_advance_reservations(advances)?;
+    for (id, _) in store.pending_agent_advances().await? {
+        if !hub.is_left_out(&id) {
+            left_out.entry(id).or_insert_with(|| {
+                crate::store::session_marks::LeftOut::Unavailable(
+                    "unfinished session agent advance requires operator recovery".to_owned(),
+                )
+            });
+        }
+    }
     residency::await_actors(store, hub, &mut left_out);
     lap!("settings");
     let (mut restored, cold_projections) =
@@ -159,29 +165,77 @@ pub async fn restore_hub_from_store(store: &Store, hub: &Hub) -> anyhow::Result<
     Ok(())
 }
 
-/// S1 may only resume an already durable operation; no new advance is initiated.
-pub async fn recover_session_agent_advances(state: Arc<AppState>) {
-    use crate::remote_runtime::session_agent_advance::{AgentAdvanceAction, AgentAdvanceDriver};
-    let Some(store) = state.store.as_ref() else {
-        return;
-    };
-    loop {
-        for (session, operation) in state.hub.reserved_agent_advances() {
-            let driver = AgentAdvanceDriver {
-                hub: &state.hub,
-                supervisor: state.supervisor.as_ref(),
-                store,
-                machine: &state.machine_control,
-            };
-            if let Err(error) = driver
-                .drive(&session, &operation, AgentAdvanceAction::Resume)
-                .await
-            {
-                tracing::debug!(%session, %operation, %error, "pending session agent advance");
-            }
-        }
-        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+#[cfg(test)]
+#[tokio::test]
+async fn unfinished_legacy_advance_holds_only_its_session() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::connect("sqlite::memory:", dir.path().join("artifacts")).await?;
+    store.migrate().await?;
+    for id in ["pending", "ready", "held"] {
+        store
+            .insert_session(&crate::store::fixtures::session(id))
+            .await?;
     }
+    store
+        .execute_for_test(
+            r#"INSERT INTO settings(key,value) VALUES
+               ('session_ledger:session:held','{"state":"held","reason":"needs settlement"}')"#,
+        )
+        .await?;
+    let Some(crate::store::session_marks::LeftOut::Unavailable(original)) =
+        store.left_out_sessions().await?.remove("held")
+    else {
+        panic!("expected an existing hold before inserting the advance");
+    };
+    store
+        .execute_for_test(
+            "INSERT INTO session_agent_advances VALUES
+             ('held','h','{}','{}','stop_requested',NULL,1,1),
+             ('pending','o','{}','{}','planned',NULL,1,1),
+             ('ready','p','{}','{}','aborted',NULL,1,1)",
+        )
+        .await?;
+    let hub = Hub::new();
+    let (tx, mut dispatches) = tokio::sync::mpsc::channel(4);
+    hub.set_dispatch_tx(tx);
+    restore_hub_from_store(&store, &hub).await?;
+    assert_eq!(hub.left_out_reason("held"), Some(original));
+    for id in ["pending", "held"] {
+        assert!(hub.is_left_out(id));
+        assert!(hub.session_info(id).is_none());
+        assert_eq!(
+            hub.submit(
+                id,
+                "test".into(),
+                vec![],
+                None,
+                &crate::prompt_origin::RequestCaller::Person
+            ),
+            crate::core::PromptAdmission::Rejected
+        );
+    }
+    assert!(matches!(
+        dispatches.try_recv(),
+        Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+    ));
+    let visible = hub.session_list_for_client(|_| true);
+    let held = visible.iter().find(|row| row.id == "pending").unwrap();
+    assert_eq!(
+        held.history_unavailable.as_deref(),
+        Some("unfinished session agent advance requires operator recovery")
+    );
+    assert!(!hub.is_left_out("ready"));
+    assert!(hub.session_info("ready").is_some());
+    let mut pending = store.pending_agent_advances().await?;
+    pending.sort();
+    assert_eq!(
+        pending,
+        vec![
+            ("held".to_owned(), "h".to_owned()),
+            ("pending".to_owned(), "o".to_owned())
+        ]
+    );
+    Ok(())
 }
 
 async fn restore_launch_policies(store: &Store, hub: &Hub) -> anyhow::Result<()> {

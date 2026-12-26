@@ -3,14 +3,11 @@
 use crate::store::observed_sql as sql;
 use anyhow::{Context as _, Result};
 
-use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
+use super::{SqliteStorage, Store};
 
 impl Store {
     pub async fn get_session_active_spec(&self, session_id: &str) -> Result<Option<String>> {
-        match &self.backend {
-            StorageBackend::Postgres(db) => db.get_session_active_spec(session_id).await,
-            StorageBackend::Sqlite(db) => db.get_session_active_spec(session_id).await,
-        }
+        self.sqlite().get_session_active_spec(session_id).await
     }
 
     /// Replace the session's pin, or remove it to resume automatic discovery.
@@ -20,63 +17,47 @@ impl Store {
         active_spec_id: Option<&str>,
         now_ms: i64,
     ) -> Result<()> {
-        match &self.backend {
-            StorageBackend::Postgres(db) => {
-                db.set_session_active_spec(session_id, active_spec_id, now_ms)
-                    .await
-            }
-            StorageBackend::Sqlite(db) => {
-                db.set_session_active_spec(session_id, active_spec_id, now_ms)
-                    .await
-            }
-        }
+        self.sqlite()
+            .set_session_active_spec(session_id, active_spec_id, now_ms)
+            .await
     }
 }
 
-macro_rules! implementation {
-    ($backend:ty) => {
-        impl $backend {
-            async fn get_session_active_spec(&self, session_id: &str) -> Result<Option<String>> {
-                sql::query_scalar(
-                    "SELECT active_spec_id FROM session_active_spec WHERE session_id = $1",
-                )
-                .bind(session_id)
-                .fetch_optional(&self.pool)
-                .await
-                .context("read session active spec")
-            }
+impl SqliteStorage {
+    async fn get_session_active_spec(&self, session_id: &str) -> Result<Option<String>> {
+        sql::query_scalar("SELECT active_spec_id FROM session_active_spec WHERE session_id = $1")
+            .bind(session_id)
+            .fetch_optional(&self.pool)
+            .await
+            .context("read session active spec")
+    }
 
-            async fn set_session_active_spec(
-                &self,
-                session_id: &str,
-                active_spec_id: Option<&str>,
-                now_ms: i64,
-            ) -> Result<()> {
-                match active_spec_id {
-                    Some(spec_id) => sql::query(
-                        "INSERT INTO session_active_spec (session_id, active_spec_id, updated_at_ms) \
+    async fn set_session_active_spec(
+        &self,
+        session_id: &str,
+        active_spec_id: Option<&str>,
+        now_ms: i64,
+    ) -> Result<()> {
+        match active_spec_id {
+            Some(spec_id) => sql::query(
+                "INSERT INTO session_active_spec (session_id, active_spec_id, updated_at_ms) \
                          VALUES ($1, $2, $3) ON CONFLICT (session_id) DO UPDATE SET \
                          active_spec_id = excluded.active_spec_id, updated_at_ms = excluded.updated_at_ms",
-                    )
-                    .bind(session_id)
-                    .bind(spec_id)
-                    .bind(now_ms)
-                    .execute(&self.pool)
-                    .await,
-                    None => sql::query("DELETE FROM session_active_spec WHERE session_id = $1")
-                        .bind(session_id)
-                        .execute(&self.pool)
-                        .await,
-                }
-                .context("write session active spec")?;
-                Ok(())
-            }
+            )
+            .bind(session_id)
+            .bind(spec_id)
+            .bind(now_ms)
+            .execute(&self.pool)
+            .await,
+            None => sql::query("DELETE FROM session_active_spec WHERE session_id = $1")
+                .bind(session_id)
+                .execute(&self.pool)
+                .await,
         }
-    };
+        .context("write session active spec")?;
+        Ok(())
+    }
 }
-
-implementation!(PostgresStorage);
-implementation!(SqliteStorage);
 
 #[cfg(test)]
 mod tests {
@@ -169,14 +150,6 @@ mod tests {
             "sqlite://{}",
             root.path().join("sessions.sqlite3").display()
         );
-        assert_pin_contract(&url).await;
-    }
-
-    #[tokio::test]
-    #[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-    async fn postgres_session_active_spec_contract() {
-        let url = std::env::var("COWBOY_TEST_POSTGRES_URL")
-            .expect("COWBOY_TEST_POSTGRES_URL must name an isolated empty database");
         assert_pin_contract(&url).await;
     }
 }

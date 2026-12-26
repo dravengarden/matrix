@@ -59,7 +59,7 @@ async fn read(state: &AppState, scope: &Scope, uri: &Uri) -> Response {
     let now = chrono::Utc::now().timestamp_millis();
     let mode = store.evals_mode();
     let registry = registry::snapshot(state);
-    let (counts, vela) = if mode.enabled() {
+    let (counts, vela, _oldest) = if mode.enabled() {
         match evidence(state, scope, now).await {
             Ok(evidence) => evidence,
             Err(error) => return error.into_response(),
@@ -70,9 +70,30 @@ async fn read(state: &AppState, scope: &Scope, uri: &Uri) -> Response {
             ..EvalHealthCounts::default()
         };
         let probe = reader(state).map(|_| ());
-        (counts, vela_body(probe, None, EvalUnsent::default(), now))
+        (
+            counts,
+            vela_body(probe, None, EvalUnsent::default(), now),
+            None,
+        )
     };
-    let mut body = health_body(mode, counts, capture_counts(), now);
+    let totals = capture_counts();
+    #[cfg(target_os = "linux")]
+    let observation = state.evals.observe(scope, now, "health").map(|mut obs| {
+        snapshot(&mut obs, &counts, totals, _oldest);
+        obs
+    });
+    let mut body = health_body(mode, counts, totals, now);
+    #[cfg(target_os = "linux")]
+    if let Some(obs) = observation {
+        let expected = BTreeMap::from([
+            ("schema", &body["schema"]),
+            ("capture", &body["capture"]),
+            ("lanes_24h", &body["lanes_24h"]),
+            ("projectors", &body["projectors"]),
+            ("oldest_unsent_age_ms", &vela["oldest_unsent_age_ms"]),
+        ]);
+        obs.compare_expected(&expected);
+    }
     body["vela"] = vela;
     body["registry"] = registry::health(&registry);
     body["schemas"] = json!(
@@ -86,11 +107,46 @@ async fn read(state: &AppState, scope: &Scope, uri: &Uri) -> Response {
     Json(cap(body, Detail::Compact, trim)).into_response()
 }
 
+#[cfg(target_os = "linux")]
+fn snapshot(
+    obs: &mut super::query::observation::Observation,
+    counts: &EvalHealthCounts,
+    totals: CaptureCounts,
+    oldest: Option<i64>,
+) {
+    if counts.lanes.len() > 4096 || counts.projectors.len() > 4096 {
+        obs.reject();
+        return;
+    }
+    let mut lanes = Vec::new();
+    for report in &counts.lanes {
+        if !obs.reserve(96) {
+            return;
+        }
+        lanes.push(json!({"lane":report.lane,"family":report.family,
+            "emitted":report.measures.get("emitted").copied().unwrap_or_default(),
+            "dropped":report.measures.get("dropped").copied().unwrap_or_default(),
+            "lag_ms":report.measures.get("lag_ms")}));
+    }
+    let mut projectors = Vec::new();
+    for (family, row) in &counts.projectors {
+        if !obs.reserve(96) {
+            return;
+        }
+        projectors.push(json!({"family":family,"updated_at_ms":row.updated_at_ms,"rows_projected":row.rows_projected,
+            "last_error_code":row.last_error_code.as_ref().map(|code| code.as_str())}));
+    }
+    obs.input =
+        json!({"tag":"health","oldest":oldest,"emitted":totals.emitted,"dropped":totals.dropped});
+    obs.input["lanes"] = Value::Array(lanes);
+    obs.input["projectors"] = Value::Array(projectors);
+}
+
 async fn evidence(
     state: &AppState,
     scope: &Scope,
     now: i64,
-) -> Result<(EvalHealthCounts, Value), Failure> {
+) -> Result<(EvalHealthCounts, Value, Option<i64>), Failure> {
     let store = state.store.as_ref().ok_or(Failure::Unavailable)?;
     let _permit = EVALS_READ
         .admit((
@@ -110,7 +166,8 @@ async fn evidence(
     let (counts, unsent) = work.map_err(Failure::storage)?;
     let probe = probe(state, horizon.anchor.as_ref()).await;
     let through = Some(horizon.complete_through_ms);
-    Ok((counts, vela_body(probe, through, unsent, now)))
+    let oldest = unsent.oldest_ingested_ms;
+    Ok((counts, vela_body(probe, through, unsent, now), oldest))
 }
 
 /// Whether Vela answers, and has what was sent to it.
@@ -245,7 +302,7 @@ mod tests {
     #[test]
     fn evals_health_projects_bounded_diagnostics_without_cursors() {
         let counts = EvalHealthCounts {
-            backend: "postgres",
+            backend: "sqlite",
             rows: 12,
             lanes: [(3, 1), (1, 0)]
                 .map(|(emitted, dropped)| EvalLaneCounts {
@@ -281,7 +338,7 @@ mod tests {
                 "schema": "matrix.evals.health/v1",
                 "resolved_query": {},
                 "mode": "monitor",
-                "ledger": {"backend":"postgres","rows":12,"bytes":null},
+                "ledger": {"backend":"sqlite","rows":12,"bytes":null},
                 "capture": {"emitted_total":5,"dropped_total":2,"emitted_24h":4,"dropped_24h":1},
                 "projectors": [{"family":"turn","cursor_age_ms":1,"rows_projected":3,"last_error_code":"source_decode"}],
                 "facts_24h": [{"family":"turn","rows":7}],

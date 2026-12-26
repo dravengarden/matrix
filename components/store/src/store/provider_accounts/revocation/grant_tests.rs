@@ -1,6 +1,6 @@
+use crate::store::Store;
 use crate::store::observed_sql as sql;
 use crate::store::provider_accounts::{Change, Mutation, MutationResult, grants};
-use crate::store::{StorageBackend, Store};
 
 const OWNER: &str = "grant-revocation-owner";
 
@@ -14,35 +14,11 @@ async fn local_wipe_waits_for_persisted_login_cleanup() {
 }
 
 #[tokio::test]
-#[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
-async fn postgres_local_wipe_login_cleanup_admission() {
-    let dir = tempfile::tempdir().unwrap();
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap();
-    let store = Store::connect(&url, dir.path().join("artifacts"))
-        .await
-        .unwrap();
-    cleanup_admission_contract(&store, true).await;
-}
-
-#[tokio::test]
 async fn local_wipe_rejects_leader_only_login_exit() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::connect("sqlite::memory:", dir.path().join("artifacts"))
         .await
         .unwrap();
-    cleanup_admission_contract(&store, false).await;
-}
-
-#[tokio::test]
-#[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
-async fn postgres_local_wipe_rejects_leader_only_login_exit() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::connect(
-        &std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap(),
-        dir.path().join("artifacts"),
-    )
-    .await
-    .unwrap();
     cleanup_admission_contract(&store, false).await;
 }
 
@@ -335,18 +311,8 @@ pub(super) async fn fixture(store: &Store) -> Vec<(&'static str, grants::Receipt
     ));
     for (owner, receipt) in &fixtures {
         let value = serde_json::to_string(receipt).unwrap();
-        macro_rules! insert { ($db:expr) => {
-            sql::query("INSERT INTO provider_account_grants (owner_user_id,operation_id,request_hash,value) VALUES ($1,$2,'fixture',$3)")
-                .bind(owner).bind(&receipt.operation_id).bind(&value).execute(&$db.pool).await.unwrap()
-        }; }
-        match &store.backend {
-            StorageBackend::Postgres(db) => {
-                insert!(db);
-            }
-            StorageBackend::Sqlite(db) => {
-                insert!(db);
-            }
-        }
+        sql::query("INSERT INTO provider_account_grants (owner_user_id,operation_id,request_hash,value) VALUES ($1,$2,'fixture',$3)")
+            .bind(owner).bind(&receipt.operation_id).bind(&value).execute(&store.sqlite().pool).await.unwrap();
     }
     fixtures
 }
@@ -563,11 +529,6 @@ async fn retired_grant_cleanup_contract(url: &str) {
 async fn retired_tree_proof_admits_local_grant_cleanup() {
     retired_grant_cleanup_contract("sqlite::memory:").await;
 }
-#[tokio::test]
-#[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
-async fn postgres_retired_tree_proof_admits_local_grant_cleanup() {
-    retired_grant_cleanup_contract(&std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap()).await;
-}
 
 async fn rollback_stop_proof_contract(url: &str) {
     use super::agent_stops::AgentStop;
@@ -630,9 +591,4 @@ async fn rollback_stop_proof_contract(url: &str) {
 #[tokio::test]
 async fn rollback_stop_proof_is_reconciled_without_downgrade() {
     rollback_stop_proof_contract("sqlite::memory:").await;
-}
-#[tokio::test]
-#[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
-async fn postgres_rollback_stop_proof_is_reconciled_without_downgrade() {
-    rollback_stop_proof_contract(&std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap()).await;
 }

@@ -2,13 +2,13 @@
 //! persistence, worst-case bound clamping/reservation, and idempotent replay.
 
 use super::super::admission_shadow::{ActiveSessionAgent, SessionCohort, SessionShadowRecord};
-use super::super::{StorageBackend, Store, observed_sql as sql};
+use super::super::{Store, observed_sql as sql};
 use super::types::{
     ADMISSION_COLS, AdmissionRow, NewP10AdmissionRecord, NewP10Reservation, P10AdmissionDecision,
     P10AdmissionRecord, P10AtomicLegacyAdmissionOutcome, P10AtomicLegacyAdmissionRequest,
     P10ReservationKey, P10ReservationRecord, RESERVATION_COLS, RESERVATION_WHERE, ReservationRow,
     clamp_reservations_to_derived_maximum, collect_freeze_pairs, compute_legacy_binding_digest,
-    derive_legacy_cohort_and_maximum, encode_freeze_pairs, freeze_lock_keys, is_lower_hex64,
+    derive_legacy_cohort_and_maximum, encode_freeze_pairs, is_lower_hex64,
     prepare_reservation_batch, valid_text, verify_legacy_session_enrollments,
 };
 use anyhow::{Context as _, Result, ensure};
@@ -46,24 +46,11 @@ pub(super) struct TxActiveAgentRow {
     policy_snapshot: Option<String>,
 }
 
-pub(super) const PG_SESSION_SQL: &str = "SELECT id, owner_user_id, required_policy_schema, machine_id, \
-    provider, provider_account_id, provider_version, provider_generation_digest, \
-    provider_auth_generation, execution_binding::text AS execution_binding, \
-    round(extract(epoch FROM created_at) * 1000)::bigint AS created_at_ms \
-    FROM sessions \
-    WHERE id = $1 AND (($2 = 'local' AND owner_user_id IS NULL) OR owner_user_id = $2)";
-
 pub(super) const SQLITE_SESSION_SQL: &str = "SELECT id, owner_user_id, required_policy_schema, machine_id, \
     provider, provider_account_id, provider_version, provider_generation_digest, \
     provider_auth_generation, execution_binding, created_at_ms \
     FROM sessions \
     WHERE id = $1 AND (($2 = 'local' AND owner_user_id IS NULL) OR owner_user_id = $2)";
-
-pub(super) const PG_ACTIVE_AGENT_SQL: &str = "SELECT agent_no, provider, provider_account_id, \
-    provider_version, provider_generation_digest, provider_auth_generation, \
-    execution_binding::text AS execution_binding, agent_id, agent_revision, backend_id, \
-    policy_digest, policy_snapshot \
-    FROM session_agents WHERE session_id = $1 AND state = 'active'";
 
 pub(super) const SQLITE_ACTIVE_AGENT_SQL: &str = "SELECT agent_no, provider, provider_account_id, \
     provider_version, provider_generation_digest, provider_auth_generation, \
@@ -131,17 +118,9 @@ pub(super) fn decode_tx_session(
 }
 
 macro_rules! read_shadow_session_tx {
-    ($tx:expr, $is_pg:expr, $owner:expr, $session_id:expr) => {{
-        let session_sql = if $is_pg {
-            $crate::store::admission_ledger::atomic::PG_SESSION_SQL
-        } else {
-            $crate::store::admission_ledger::atomic::SQLITE_SESSION_SQL
-        };
-        let agent_sql = if $is_pg {
-            $crate::store::admission_ledger::atomic::PG_ACTIVE_AGENT_SQL
-        } else {
-            $crate::store::admission_ledger::atomic::SQLITE_ACTIVE_AGENT_SQL
-        };
+    ($tx:expr, $owner:expr, $session_id:expr) => {{
+        let session_sql = $crate::store::admission_ledger::atomic::SQLITE_SESSION_SQL;
+        let agent_sql = $crate::store::admission_ledger::atomic::SQLITE_ACTIVE_AGENT_SQL;
         let row: Option<$crate::store::admission_ledger::atomic::TxSessionRow> =
             $crate::store::observed_sql::query_as(session_sql)
                 .bind($session_id)
@@ -474,7 +453,7 @@ macro_rules! load_admission_reservations_tx {
 
 impl Store {
     /// Atomically verify a legacy (pre-P7 or P7-required) session cohort and
-    /// immutable binding, check freeze state under owner + shared freeze locks,
+    /// immutable binding, check freeze state inside the write transaction,
     /// clamp reservations to `derived_maximum`, and persist both the
     /// `p10_admission_records` row and all `p10_reservation_ledger` holds in
     /// one transaction. Identical replays return existing rows; changed inputs
@@ -486,15 +465,11 @@ impl Store {
         validate_atomic_request(req)?;
         let freeze_pairs = collect_freeze_pairs(req.freeze_scopes, req.freeze_capabilities)?;
         let freeze_keys_json = encode_freeze_pairs(&freeze_pairs)?;
-        let freeze_locks = freeze_lock_keys(&freeze_pairs);
-        let owner_lock = format!("matrix:p10:ledger:{}", req.owner_user_id);
 
-        let outcome = write_backend!(self, "p10_admission_ledger::atomic_admit", tx, is_pg, {
-            pg_lock_key!(is_pg, tx, &owner_lock);
-            pg_lock_shared_keys!(is_pg, tx, &freeze_locks);
+        let outcome = write_backend!(self, "p10_admission_ledger::atomic_admit", tx, {
             ensure_unfrozen_pairs_tx!(tx, &freeze_pairs);
 
-            let shadow = read_shadow_session_tx!(tx, is_pg, req.owner_user_id, req.session_id)
+            let shadow = read_shadow_session_tx!(tx, req.owner_user_id, req.session_id)
                 .context("legacy session not found")?;
             let (expected_adm, clamped, derived_maximum) = prepare_atomic_plan(req, &shadow)?;
             let batch = prepare_reservation_batch(req.owner_user_id, &clamped)?;

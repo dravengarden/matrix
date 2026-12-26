@@ -412,10 +412,3 @@ async fn record(url: &str) {
 async fn a_native_login_is_chosen_with_the_recorded_reads() {
     record("sqlite::memory:").await;
 }
-
-#[tokio::test]
-#[ignore = "requires the owned isolated PostgreSQL fixture"]
-async fn postgres_a_native_login_is_chosen_with_the_recorded_reads() {
-    let url = std::env::var("MATRIX_TEST_POSTGRES_URL").expect("isolated PostgreSQL fixture");
-    record(&url).await;
-}

@@ -7,8 +7,9 @@
 
 use super::policy_profiles::{EffectivePolicy, Floor, Input, registry::Resource, snapshot::Scope};
 use super::provider_accounts::Registry;
+use super::supply::dispatch::Holds;
 use super::supply::{Card, Evidence, Lineage, Pin, Protocol, Task};
-use super::{StorageBackend, Store, observed_sql as sql};
+use super::{Store, observed_sql as sql};
 use anyhow::{Context as _, Result, ensure};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -303,12 +304,10 @@ struct OfferingJoinRow {
 }
 
 macro_rules! read_backend {
-    ($store:expr, $db:ident, $body:expr) => {
-        match &$store.backend {
-            StorageBackend::Postgres($db) => $body,
-            StorageBackend::Sqlite($db) => $body,
-        }
-    };
+    ($store:expr, $db:ident, $body:expr) => {{
+        let $db = $store.sqlite();
+        $body
+    }};
 }
 
 fn ensure_owner(owner: &str) -> Result<()> {
@@ -419,24 +418,11 @@ fn decode_model(owner: &str, pin: Pin, payload: &str) -> Result<ModelShadowRecor
     })
 }
 
-const PG_SESSION_SQL: &str = "SELECT id, owner_user_id, required_policy_schema, machine_id, \
-    provider, provider_account_id, provider_version, provider_generation_digest, \
-    provider_auth_generation, execution_binding::text AS execution_binding, \
-    round(extract(epoch FROM created_at) * 1000)::bigint AS created_at_ms \
-    FROM sessions \
-    WHERE id = $1 AND (($2 = 'local' AND owner_user_id IS NULL) OR owner_user_id = $2)";
-
 const SQLITE_SESSION_SQL: &str = "SELECT id, owner_user_id, required_policy_schema, machine_id, \
     provider, provider_account_id, provider_version, provider_generation_digest, \
     provider_auth_generation, execution_binding, created_at_ms \
     FROM sessions \
     WHERE id = $1 AND (($2 = 'local' AND owner_user_id IS NULL) OR owner_user_id = $2)";
-
-const PG_ACTIVE_AGENT_SQL: &str = "SELECT agent_no, provider, provider_account_id, \
-    provider_version, provider_generation_digest, provider_auth_generation, \
-    execution_binding::text AS execution_binding, agent_id, agent_revision, backend_id, \
-    policy_digest, policy_snapshot \
-    FROM session_agents WHERE session_id = $1 AND state = 'active'";
 
 const SQLITE_ACTIVE_AGENT_SQL: &str = "SELECT agent_no, provider, provider_account_id, \
     provider_version, provider_generation_digest, provider_auth_generation, \
@@ -709,142 +695,6 @@ fn decode_pi_dispatch_row(
     })
 }
 
-macro_rules! read_snapshot_tx {
-    ($tx:expr, $query:expr, $session_sql:expr, $agent_sql:expr) => {{
-        let owner = $query.owner_user_id.as_str();
-        let session = if let Some(session_id) = &$query.session_id {
-            ensure!(!session_id.is_empty(), "missing session_id");
-            let session_row: Option<SessionRow> = sql::query_as($session_sql)
-                .bind(session_id)
-                .bind(owner)
-                .fetch_optional(&mut *$tx)
-                .await?;
-            match session_row {
-                Some(row) => {
-                    let pending: bool = sql::query_scalar(
-                        "SELECT EXISTS(SELECT 1 FROM session_policy_intents WHERE session_id = $1)",
-                    )
-                    .bind(session_id)
-                    .fetch_one(&mut *$tx)
-                    .await?;
-                    let agent_row: Option<ActiveAgentRow> = sql::query_as($agent_sql)
-                        .bind(session_id)
-                        .fetch_optional(&mut *$tx)
-                        .await?;
-                    Some(decode_session_record(row, pending, agent_row)?)
-                }
-                None => None,
-            }
-        } else {
-            None
-        };
-
-        let mut policy_profiles = Vec::with_capacity($query.policy_profiles.len());
-        let mut missing_policy_profiles = Vec::new();
-        for (id, revision) in &$query.policy_profiles {
-            ensure!(
-                !id.is_empty() && *revision > 0,
-                "invalid policy profile key"
-            );
-            let row: Option<PolicyProfileRow> = sql::query_as(POLICY_PROFILE_SQL)
-                .bind(owner)
-                .bind(id)
-                .bind(*revision)
-                .fetch_optional(&mut *$tx)
-                .await?;
-            if let Some(r) = row {
-                policy_profiles.push(decode_policy_profile(
-                    owner,
-                    id,
-                    *revision,
-                    &r.payload,
-                    r.digest,
-                    r.archived,
-                    r.head_archived,
-                )?);
-            } else {
-                missing_policy_profiles.push((id.clone(), *revision));
-            }
-        }
-
-        let agent_policy_profiles = if let Some((agent_id, revision)) = &$query.agent_policy_pin {
-            ensure!(
-                !agent_id.is_empty() && *revision > 0,
-                "invalid agent policy binding key"
-            );
-            let rows: Vec<AgentPolicyProfileRow> = sql::query_as(AGENT_POLICY_PROFILES_SQL)
-                .bind(owner)
-                .bind(agent_id)
-                .bind(*revision)
-                .fetch_all(&mut *$tx)
-                .await?;
-            decode_agent_policy_rows(owner, rows)?
-        } else {
-            Vec::new()
-        };
-
-        let account = if let Some((account_id, expected_revision)) = &$query.account {
-            ensure!(
-                *expected_revision >= 0 && !account_id.is_empty(),
-                "invalid account lookup key"
-            );
-            let row: Option<(i64, String)> = sql::query_as(ACCOUNT_REGISTRY_SQL)
-                .bind(owner)
-                .fetch_optional(&mut *$tx)
-                .await?;
-            decode_account_row(owner, *expected_revision, account_id, row)?
-        } else {
-            None
-        };
-
-        let offering = if let Some(pin) = &$query.offering {
-            ensure!(
-                !pin.id.is_empty() && pin.revision > 0,
-                "invalid offering pin"
-            );
-            let row: Option<OfferingJoinRow> = sql::query_as(OFFERING_JOIN_SQL)
-                .bind(owner)
-                .bind(&pin.id)
-                .bind(pin.revision)
-                .fetch_optional(&mut *$tx)
-                .await?;
-            row.map(|r| decode_offering_row(owner, r)).transpose()?
-        } else {
-            None
-        };
-
-        let pi_dispatch_reservation = if let Some(op) = &$query.pi_dispatch_operation_id {
-            ensure!(!op.is_empty(), "missing operation_id");
-            let row: Option<(String, String)> = sql::query_as(PI_DISPATCH_ONE_SQL)
-                .bind(owner)
-                .bind(op)
-                .fetch_optional(&mut *$tx)
-                .await?;
-            row.map(|(r, d)| decode_pi_dispatch_row(owner, op, r, d))
-                .transpose()?
-        } else {
-            None
-        };
-
-        ShadowStoreSnapshot {
-            owner_user_id: owner.to_owned(),
-            requested_session_id: $query.session_id.clone(),
-            session,
-            requested_policy_profiles: $query.policy_profiles.clone(),
-            policy_profiles,
-            missing_policy_profiles,
-            requested_agent_policy_pin: $query.agent_policy_pin.clone(),
-            agent_policy_profiles,
-            requested_account: $query.account.clone(),
-            account,
-            requested_offering: $query.offering.clone(),
-            offering,
-            requested_pi_dispatch_operation_id: $query.pi_dispatch_operation_id.clone(),
-            pi_dispatch_reservation,
-        }
-    }};
-}
-
 impl Store {
     /// Read a session's authoritative creation cohort (`sessions.required_policy_schema`),
     /// pending policy-intent status, and active `session_agents` projection for one owner.
@@ -1040,6 +890,26 @@ impl Store {
     ) -> Result<Option<PiDispatchReservationShadowRecord>> {
         ensure_owner(owner)?;
         ensure!(!operation_id.is_empty(), "missing operation_id");
+        let stay = self.stay::<Holds>().await?;
+        if let Some(home) = stay.home() {
+            let (id, op) = (owner.to_owned(), operation_id.to_owned());
+            let row: Option<(String, String)> = home
+                .read::<Holds, _>(move |db| {
+                    use rusqlite::OptionalExtension as _;
+                    Ok(db
+                        .query_row(
+                            "SELECT recipient_digest,dispatch_digest FROM core_dispatch_holds
+                    WHERE owner_user_id=? AND operation_id=?",
+                            [id, op],
+                            |r| Ok((r.get(0)?, r.get(1)?)),
+                        )
+                        .optional()?)
+                })
+                .await?;
+            return row
+                .map(|(r, d)| decode_pi_dispatch_row(owner, operation_id, r, d))
+                .transpose();
+        }
         let row: Option<(String, String)> = read_backend!(
             self,
             db,
@@ -1049,6 +919,7 @@ impl Store {
                 .fetch_optional(&db.pool)
                 .await?
         );
+        self.still_in_main::<Holds>().await?;
         row.map(|(r, d)| decode_pi_dispatch_row(owner, operation_id, r, d))
             .transpose()
     }
@@ -1061,6 +932,20 @@ impl Store {
     ) -> Result<Vec<PiDispatchReservationShadowRecord>> {
         ensure_owner(owner)?;
         ensure!((1..=1000).contains(&limit), "invalid reservation page size");
+        let stay = self.stay::<Holds>().await?;
+        if let Some(home) = stay.home() {
+            let id = owner.to_owned();
+            let rows:Vec<(String,String,String)> = home.read::<Holds,_>(move |db| {
+                let mut query = db.prepare("SELECT operation_id,recipient_digest,dispatch_digest FROM core_dispatch_holds
+                    WHERE owner_user_id=? ORDER BY operation_id LIMIT ?")?;
+                Ok(query.query_map(rusqlite::params![id,i64::from(limit)],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?
+                    .collect::<rusqlite::Result<_>>()?)
+            }).await?;
+            return rows
+                .into_iter()
+                .map(|(op, r, d)| decode_pi_dispatch_row(owner, &op, r, d))
+                .collect();
+        }
         let rows: Vec<(String, String, String)> = read_backend!(
             self,
             db,
@@ -1070,6 +955,7 @@ impl Store {
                 .fetch_all(&db.pool)
                 .await?
         );
+        self.still_in_main::<Holds>().await?;
         rows.into_iter()
             .map(|(op, r, d)| decode_pi_dispatch_row(owner, &op, r, d))
             .collect()
@@ -1078,29 +964,155 @@ impl Store {
     /// Capture one owner's complete read-only shadow snapshot inside a single
     /// atomic read-only transaction (`REPEATABLE READ READ ONLY` on `PostgreSQL`,
     /// deferred read transaction on `SQLite`).
+    #[allow(clippy::too_many_lines)]
     pub async fn read_shadow_snapshot(
         &self,
         query: &ShadowReadQuery,
     ) -> Result<ShadowStoreSnapshot> {
         ensure_owner(&query.owner_user_id)?;
-        match &self.backend {
-            StorageBackend::Postgres(db) => {
-                let mut tx = sql::begin(&db.pool).await?;
-                sql::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-                    .execute(&mut *tx)
+        let db = self.sqlite();
+        let mut tx = sql::begin(&db.pool).await?;
+        let snapshot = {
+            let owner = query.owner_user_id.as_str();
+            let session = if let Some(session_id) = &query.session_id {
+                ensure!(!session_id.is_empty(), "missing session_id");
+                let session_row: Option<SessionRow> = sql::query_as(SQLITE_SESSION_SQL)
+                    .bind(session_id)
+                    .bind(owner)
+                    .fetch_optional(&mut *tx)
                     .await?;
-                let snapshot = read_snapshot_tx!(tx, query, PG_SESSION_SQL, PG_ACTIVE_AGENT_SQL);
-                sql::commit(tx).await?;
-                Ok(snapshot)
+                match session_row {
+                    Some(row) => {
+                        let pending: bool = sql::query_scalar(
+                                "SELECT EXISTS(SELECT 1 FROM session_policy_intents WHERE session_id = $1)",
+                            )
+                            .bind(session_id)
+                            .fetch_one(&mut *tx)
+                            .await?;
+                        let agent_row: Option<ActiveAgentRow> =
+                            sql::query_as(SQLITE_ACTIVE_AGENT_SQL)
+                                .bind(session_id)
+                                .fetch_optional(&mut *tx)
+                                .await?;
+                        Some(decode_session_record(row, pending, agent_row)?)
+                    }
+                    None => None,
+                }
+            } else {
+                None
+            };
+
+            let mut policy_profiles = Vec::with_capacity(query.policy_profiles.len());
+            let mut missing_policy_profiles = Vec::new();
+            for (id, revision) in &query.policy_profiles {
+                ensure!(
+                    !id.is_empty() && *revision > 0,
+                    "invalid policy profile key"
+                );
+                let row: Option<PolicyProfileRow> = sql::query_as(POLICY_PROFILE_SQL)
+                    .bind(owner)
+                    .bind(id)
+                    .bind(*revision)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+                if let Some(r) = row {
+                    policy_profiles.push(decode_policy_profile(
+                        owner,
+                        id,
+                        *revision,
+                        &r.payload,
+                        r.digest,
+                        r.archived,
+                        r.head_archived,
+                    )?);
+                } else {
+                    missing_policy_profiles.push((id.clone(), *revision));
+                }
             }
-            StorageBackend::Sqlite(db) => {
-                let mut tx = sql::begin(&db.pool).await?;
-                let snapshot =
-                    read_snapshot_tx!(tx, query, SQLITE_SESSION_SQL, SQLITE_ACTIVE_AGENT_SQL);
-                sql::commit(tx).await?;
-                Ok(snapshot)
+
+            let agent_policy_profiles = if let Some((agent_id, revision)) = &query.agent_policy_pin
+            {
+                ensure!(
+                    !agent_id.is_empty() && *revision > 0,
+                    "invalid agent policy binding key"
+                );
+                let rows: Vec<AgentPolicyProfileRow> = sql::query_as(AGENT_POLICY_PROFILES_SQL)
+                    .bind(owner)
+                    .bind(agent_id)
+                    .bind(*revision)
+                    .fetch_all(&mut *tx)
+                    .await?;
+                decode_agent_policy_rows(owner, rows)?
+            } else {
+                Vec::new()
+            };
+
+            let account = if let Some((account_id, expected_revision)) = &query.account {
+                ensure!(
+                    *expected_revision >= 0 && !account_id.is_empty(),
+                    "invalid account lookup key"
+                );
+                let row: Option<(i64, String)> = sql::query_as(ACCOUNT_REGISTRY_SQL)
+                    .bind(owner)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+                decode_account_row(owner, *expected_revision, account_id, row)?
+            } else {
+                None
+            };
+
+            let offering = if let Some(pin) = &query.offering {
+                ensure!(
+                    !pin.id.is_empty() && pin.revision > 0,
+                    "invalid offering pin"
+                );
+                let row: Option<OfferingJoinRow> = sql::query_as(OFFERING_JOIN_SQL)
+                    .bind(owner)
+                    .bind(&pin.id)
+                    .bind(pin.revision)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+                row.map(|r| decode_offering_row(owner, r)).transpose()?
+            } else {
+                None
+            };
+
+            let pi_dispatch_reservation = if let Some(op) = &query.pi_dispatch_operation_id {
+                ensure!(!op.is_empty(), "missing operation_id");
+                let row: Option<(String, String)> = sql::query_as(PI_DISPATCH_ONE_SQL)
+                    .bind(owner)
+                    .bind(op)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+                row.map(|(r, d)| decode_pi_dispatch_row(owner, op, r, d))
+                    .transpose()?
+            } else {
+                None
+            };
+
+            ShadowStoreSnapshot {
+                owner_user_id: owner.to_owned(),
+                requested_session_id: query.session_id.clone(),
+                session,
+                requested_policy_profiles: query.policy_profiles.clone(),
+                policy_profiles,
+                missing_policy_profiles,
+                requested_agent_policy_pin: query.agent_policy_pin.clone(),
+                agent_policy_profiles,
+                requested_account: query.account.clone(),
+                account,
+                requested_offering: query.offering.clone(),
+                offering,
+                requested_pi_dispatch_operation_id: query.pi_dispatch_operation_id.clone(),
+                pi_dispatch_reservation,
             }
+        };
+        sql::commit(tx).await?;
+        // A single main-Store snapshot cannot include holds from another database.
+        if query.pi_dispatch_operation_id.is_some() {
+            self.still_in_main::<Holds>().await?;
         }
+        Ok(snapshot)
     }
 }
 
@@ -1115,17 +1127,6 @@ mod tests {
     };
     use crate::store::provider_accounts::{Account, Registry};
     use std::collections::BTreeSet;
-
-    fn test_postgres_url() -> String {
-        std::env::var("MATRIX_TEST_POSTGRES_URL")
-            .ok()
-            .or_else(|| {
-                std::env::vars()
-                    .find(|(key, _)| key.ends_with("_TEST_POSTGRES_URL"))
-                    .map(|(_, value)| value)
-            })
-            .expect("isolated PostgreSQL fixture URL required")
-    }
 
     fn base_floors() -> Vec<Floor> {
         use Input::{
@@ -1158,16 +1159,10 @@ mod tests {
     }
 
     macro_rules! exec_backend {
-        ($store:expr, $db:ident, $body:expr) => {
-            match &$store.backend {
-                StorageBackend::Postgres($db) => {
-                    let _ = $body;
-                }
-                StorageBackend::Sqlite($db) => {
-                    let _ = $body;
-                }
-            }
-        };
+        ($store:expr, $db:ident, $body:expr) => {{
+            let $db = $store.sqlite();
+            let _ = $body;
+        }};
     }
 
     async fn seed_owner_user(store: &Store, user_id: &str) -> Result<()> {
@@ -1552,69 +1547,6 @@ mod tests {
                 .await
                 .is_err()
         );
-        Ok(())
-    }
-
-    #[tokio::test]
-    #[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-    async fn postgres_admission_shadow_copy_parity() -> Result<()> {
-        let pg_url = test_postgres_url();
-        let dir = tempfile::tempdir()?;
-        let artifacts = dir.path().join("artifacts");
-        let pg_store = Store::connect(&pg_url, artifacts.clone()).await?;
-        pg_store.migrate().await?;
-
-        let query = populate_shadow_fixture(&pg_store).await?;
-        let bob = "fedcba9876543210fedcba9876543210";
-        let pg_snap = pg_store.read_shadow_snapshot(&query).await?;
-        let pg_prep7 = pg_store
-            .read_shadow_session(&query.owner_user_id, "sess-prep7")
-            .await?;
-        let pg_holds = pg_store
-            .read_shadow_pi_dispatch_reservations_for_owner(&query.owner_user_id, 10)
-            .await?;
-        let pg_bob = pg_store
-            .read_shadow_snapshot(&ShadowReadQuery {
-                owner_user_id: bob.to_owned(),
-                ..query.clone()
-            })
-            .await?;
-
-        let sqlite_url = format!(
-            "sqlite://{}",
-            dir.path().join("shadow-copy.sqlite").display()
-        );
-        let _report =
-            crate::store::postgres_to_sqlite(&pg_url, &sqlite_url, artifacts.clone()).await?;
-
-        let sqlite_store = Store::connect(&sqlite_url, artifacts).await?;
-        sqlite_store.migrate().await?;
-
-        let sqlite_snap = sqlite_store.read_shadow_snapshot(&query).await?;
-        let sqlite_prep7 = sqlite_store
-            .read_shadow_session(&query.owner_user_id, "sess-prep7")
-            .await?;
-        let sqlite_holds = sqlite_store
-            .read_shadow_pi_dispatch_reservations_for_owner(&query.owner_user_id, 10)
-            .await?;
-        let sqlite_bob = sqlite_store
-            .read_shadow_snapshot(&ShadowReadQuery {
-                owner_user_id: bob.to_owned(),
-                ..query
-            })
-            .await?;
-
-        assert_eq!(pg_snap, sqlite_snap);
-        assert_eq!(pg_prep7, sqlite_prep7);
-        assert_eq!(pg_holds, sqlite_holds);
-        assert_eq!(pg_bob, sqlite_bob);
-        assert!(sqlite_bob.session.is_none());
-        assert!(sqlite_bob.account.is_none());
-        assert!(sqlite_bob.offering.is_none());
-        assert!(sqlite_bob.pi_dispatch_reservation.is_none());
-
-        sqlite_store.close_for_test().await;
-        pg_store.close_for_test().await;
         Ok(())
     }
 }

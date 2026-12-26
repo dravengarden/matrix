@@ -36,24 +36,14 @@ impl Store {
 
     async fn read_evidences(&self) -> Result<Evidences> {
         const PENDING: &str = "SELECT session_id FROM session_policy_intents";
-        macro_rules! read {
-            ($db:expr, $evidence:expr) => {{
-                let mut tx = sql::begin(&$db.pool).await?;
-                let pending: Vec<String> = sql::query_scalar(PENDING).fetch_all(&mut *tx).await?;
-                let rows: Vec<Evidence> = sql::query_as($evidence).fetch_all(&mut *tx).await?;
-                sql::rollback(tx).await?;
-                (pending, rows)
-            }};
-        }
-        let (pending, evidences) = match &self.backend {
-            StorageBackend::Postgres(db) => read!(
-                db,
-                evidence!(
-                    "round(extract(epoch FROM s.created_at) * 1000)::bigint",
-                    all
-                )
-            ),
-            StorageBackend::Sqlite(db) => read!(db, evidence!("s.created_at_ms", all)),
+        let (pending, evidences) = {
+            let mut tx = sql::begin(&self.sqlite().pool).await?;
+            let pending: Vec<String> = sql::query_scalar(PENDING).fetch_all(&mut *tx).await?;
+            let rows: Vec<Evidence> = sql::query_as(evidence!("s.created_at_ms", all))
+                .fetch_all(&mut *tx)
+                .await?;
+            sql::rollback(tx).await?;
+            (pending, rows)
         };
         let mut rows: HashMap<String, Vec<Evidence>> = HashMap::with_capacity(evidences.len());
         for row in evidences {
@@ -104,25 +94,12 @@ mod tests {
         for id in ids {
             let meta = crate::store::fixtures::session(id);
             store.insert_session(&meta).await.unwrap();
-            macro_rules! origin {
-                ($db:expr, $stamp:literal) => {
-                    sql::query_as(concat!(
-                        "SELECT machine_id, ",
-                        $stamp,
-                        " FROM sessions WHERE id = $1"
-                    ))
+            let (placement, incarnation): (String, i64) =
+                sql::query_as("SELECT machine_id, created_at_ms FROM sessions WHERE id = $1")
                     .bind(id)
-                    .fetch_one(&$db.pool)
+                    .fetch_one(&store.sqlite().pool)
                     .await
-                    .unwrap()
-                };
-            }
-            let (placement, incarnation): (String, i64) = match &store.backend {
-                StorageBackend::Postgres(db) => {
-                    origin!(db, "round(extract(epoch FROM created_at) * 1000)::bigint")
-                }
-                StorageBackend::Sqlite(db) => origin!(db, "created_at_ms"),
-            };
+                    .unwrap();
             let scope = Scope {
                 owner: "local".into(),
                 session: (*id).to_owned(),
@@ -241,24 +218,6 @@ mod tests {
     async fn a_second_active_agent_is_answered_like_the_single_read() {
         let (_dir, store) = store(&MIXED[..6]).await;
         second_agent_contract(&store).await;
-    }
-
-    #[tokio::test]
-    #[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
-    async fn postgres_batch_answers_like_the_single_reads() {
-        const UNLINK: &str = "DO $$ DECLARE c record; BEGIN FOR c IN SELECT conname FROM pg_constraint WHERE conrelid='session_policy_intents'::regclass AND contype='f' LOOP EXECUTE format('ALTER TABLE session_policy_intents DROP CONSTRAINT %I', c.conname); END LOOP; END $$";
-        let url = std::env::var("MATRIX_TEST_POSTGRES_URL").unwrap();
-        let (_dir, store) = store_at(&url, &MIXED[..6]).await;
-        // Startup reads the same rows through the policy check.
-        store.load_startup_sessions(&HashSet::new()).await.unwrap();
-        second_agent_contract(&store).await;
-        execute(&store, "DELETE FROM session_agents WHERE agent_no=2").await;
-        bad_row_contract(&store, UNLINK).await;
-        let pins = HashSet::new();
-        let refused = store.load_startup_sessions(&pins).await.err().unwrap();
-        assert_eq!(refused.to_string(), "pending_policy_intent");
-        execute(&store, "DELETE FROM session_policy_intents").await;
-        assert!(store.load_startup_sessions(&pins).await.is_err());
     }
 
     #[tokio::test]

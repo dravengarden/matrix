@@ -347,6 +347,9 @@ pub(crate) fn view(session: &str, generation: Option<u64>, state: &State) -> Act
         settings: state.settings.clone(),
         clear: state.clear.clone(),
         wakeup: state.wakeup.as_ref().map(|held| held.at_ms),
+        untouched: (state.untouched.iter())
+            .flat_map(|draft| draft.left_as.iter().cloned())
+            .collect(),
     }
 }
 
@@ -768,6 +771,25 @@ const fn done() -> Reply {
         events: Vec::new(),
         sent: None,
     }
+}
+
+/// Project a committed envelope and, only for the open session, its texts.
+/// The caller pins the read transaction across the whole list.
+pub(super) fn read_projection(
+    db: &Connection,
+    cas: &LocalCas,
+    id: &str,
+    generation: u64,
+    mut envelope: Value,
+    open: bool,
+) -> Result<(ActorView, Option<crate::core::ActorRows>)> {
+    let state = load(envelope.get_mut("state").map(Value::take))?;
+    let rows = if open {
+        Some(shown::rows(&state, shown::texts(db, cas, id)?))
+    } else {
+        None
+    };
+    Ok((view(id, Some(generation), &state), rows))
 }
 
 fn load(state: Option<Value>) -> Result<State> {

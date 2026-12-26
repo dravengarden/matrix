@@ -4,7 +4,7 @@
 //! place. The texts name no database error, so both backends must answer them.
 use super::{
     adoption::{OWNER, approved, definition},
-    tests::{postgres, store},
+    tests::store,
     *,
 };
 use crate::store::{
@@ -57,14 +57,6 @@ async fn the_profile_of_the_defaults_is_unchanged() {
 }
 
 #[tokio::test]
-#[ignore = "requires isolated PostgreSQL via just test-postgres"]
-async fn postgres_the_profile_of_the_defaults_is_unchanged() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = postgres(dir.path(), true).await;
-    check("defaults.txt", &defaults_profile(&store).await, DEFAULTS);
-}
-
-#[tokio::test]
 async fn revisions_staged_inside_a_replacement_are_unchanged() {
     let dir = tempfile::tempdir().unwrap();
     let store = short_id::seeded(7, store(dir.path(), true)).await;
@@ -73,26 +65,9 @@ async fn revisions_staged_inside_a_replacement_are_unchanged() {
 }
 
 #[tokio::test]
-#[ignore = "requires isolated PostgreSQL via just test-postgres"]
-async fn postgres_revisions_staged_inside_a_replacement_are_unchanged() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = short_id::seeded(7, postgres(dir.path(), true)).await;
-    let lines = short_id::seeded(8, Box::pin(staged(&store))).await;
-    check("staged.txt", &lines, STAGED);
-}
-
-#[tokio::test]
 async fn the_agents_that_supply_and_bindings_accept_are_unchanged() {
     let dir = tempfile::tempdir().unwrap();
     let store = store(dir.path(), true).await;
-    supply_and_targets(&store).await;
-}
-
-#[tokio::test]
-#[ignore = "requires isolated PostgreSQL via just test-postgres"]
-async fn postgres_the_agents_that_supply_and_bindings_accept_are_unchanged() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = postgres(dir.path(), true).await;
     supply_and_targets(&store).await;
 }
 
@@ -114,39 +89,27 @@ async fn settings(store: &Store, revision: i64, concurrent: u32) {
     for (key, value) in defaults::keys("codex").iter().zip(values) {
         let query = "INSERT INTO settings(key,value,revision) VALUES($1,$2,$3) \
              ON CONFLICT(key) DO UPDATE SET value=excluded.value,revision=excluded.revision";
-        match &store.backend {
-            StorageBackend::Postgres(db) => sql::query(query)
-                .bind(key)
-                .bind(value)
-                .bind(revision)
-                .execute(&db.pool)
-                .await
-                .map(drop),
-            StorageBackend::Sqlite(db) => sql::query(query)
-                .bind(key)
-                .bind(value)
-                .bind(revision)
-                .execute(&db.pool)
-                .await
-                .map(drop),
-        }
-        .unwrap();
+        sql::query(query)
+            .bind(key)
+            .bind(value)
+            .bind(revision)
+            .execute(&store.sqlite().pool)
+            .await
+            .map(drop)
+            .unwrap();
     }
 }
 
 /// Write the profile as a change of the defaults does, in its transaction.
 async fn shadow(store: &Store) -> Result<()> {
-    macro_rules! run {
-        ($db:expr) => {{
-            let mut tx = sql::begin(&$db.pool).await?;
-            $db.shadow_defaults(&mut tx, OWNER, "codex").await?;
-            sql::commit(tx).await?;
-        }};
-    }
-    match &store.backend {
-        StorageBackend::Postgres(db) => run!(db),
-        StorageBackend::Sqlite(db) => run!(db),
-    }
+    {
+        let mut tx = sql::begin(&store.sqlite().pool).await?;
+        store
+            .sqlite()
+            .shadow_defaults(&mut tx, OWNER, "codex")
+            .await?;
+        sql::commit(tx).await?;
+    };
     Ok(())
 }
 
@@ -154,11 +117,10 @@ async fn shadow(store: &Store) -> Result<()> {
 async fn floors_of(store: &Store) -> String {
     let query = "SELECT id||' '||CAST(revision AS TEXT)||' '||payload||' '||digest \
          FROM policy_profiles WHERE payload LIKE '%defaults%' ORDER BY revision";
-    let rows: Vec<String> = match &store.backend {
-        StorageBackend::Postgres(db) => sql::query_scalar(query).fetch_all(&db.pool).await,
-        StorageBackend::Sqlite(db) => sql::query_scalar(query).fetch_all(&db.pool).await,
-    }
-    .unwrap();
+    let rows: Vec<String> = sql::query_scalar(query)
+        .fetch_all(&store.sqlite().pool)
+        .await
+        .unwrap();
     let mut line = format!("{rows:?}");
     for (owner, concurrency) in [(OWNER, 2), (OWNER, 4), (OWNERS[1], 2)] {
         let legacy = EffectivePolicy {

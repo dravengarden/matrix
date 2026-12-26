@@ -188,25 +188,12 @@ async fn sqlite_install_journal_contract() {
         .await
         .unwrap();
     contract(&store).await;
-    let StorageBackend::Sqlite(db) = &store.backend else {
-        unreachable!()
-    };
+    let db = store.sqlite();
     let synchronous: i64 = sql::query_scalar("PRAGMA synchronous")
         .fetch_one(&db.pool)
         .await
         .unwrap();
     assert_eq!(synchronous, 2);
-}
-
-#[tokio::test]
-#[ignore = "requires isolated PostgreSQL fixture: just test-postgres"]
-async fn postgres_install_journal_contract() {
-    let root = tempfile::tempdir().unwrap();
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated PostgreSQL fixture");
-    let store = Store::connect(&url, root.path().join("artifacts"))
-        .await
-        .unwrap();
-    contract(&store).await;
 }
 
 #[tokio::test]
@@ -230,9 +217,7 @@ async fn reopen_reconstructs_every_interrupted_phase_without_replaying_or_claimi
         store.begin_plugin_install(&intent).await.unwrap();
         advance(&store, &intent, *phase).await;
     }
-    let StorageBackend::Sqlite(db) = &store.backend else {
-        unreachable!()
-    };
+    let db = store.sqlite();
     db.pool.close().await;
     drop(store);
     let reopened = Store::connect(&url, root.path().join("artifacts"))
@@ -271,9 +256,7 @@ async fn contended_recovery_reserves_sqlite_writer_before_snapshot() {
         .begin_plugin_install(&fixture("contention"))
         .await
         .unwrap();
-    let StorageBackend::Sqlite(db) = &store.backend else {
-        unreachable!()
-    };
+    let db = store.sqlite();
     let mut writer = sql::begin(&db.pool).await.unwrap();
     sql::query("UPDATE plugin_install_operations SET phase = 'installing'")
         .execute(&mut *writer)
@@ -303,9 +286,7 @@ async fn unknown_schema_or_corrupt_evidence_aborts_recovery_transaction() {
         store.migrate().await.unwrap();
         let mut intent = fixture("corrupt");
         store.begin_plugin_install(&intent).await.unwrap();
-        let StorageBackend::Sqlite(db) = &store.backend else {
-            unreachable!()
-        };
+        let db = store.sqlite();
         let statement = match corruption {
             "digest" => "UPDATE plugin_install_operations SET intent_sha256 = 'invalid'",
             "owner" => "UPDATE plugin_install_operations SET service_id = 'foreign'",

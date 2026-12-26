@@ -27,9 +27,9 @@ runtime check.
 - Paired PostgreSQL/SQLite migrations that must stay textually equivalent
   are asserted equal after mapping `BIGINT` to `INTEGER`.
 
-- Verified-by: `test:src/migration_policy.rs::published_postgres_migrations_are_immutable`
-- Verified-by: `test:src/migration_policy.rs::published_sqlite_migrations_are_immutable`
-- Verified-by: `test:src/migration_policy.rs::doc_translation_cache_and_session_active_spec_migrations_have_backend_parity`
+- Verified-by: `test:tools/source-scans/migration_policy.rs::published_postgres_migrations_are_immutable`
+- Verified-by: `test:tools/source-scans/migration_policy.rs::published_sqlite_migrations_are_immutable`
+- Verified-by: `test:tools/source-scans/migration_policy.rs::doc_translation_cache_and_session_active_spec_migrations_have_backend_parity`
 
 ### req-6d2w4b: Startup migration tolerates rollback, not tampering
 
@@ -59,8 +59,7 @@ version 8 (`sqlite/0008_baseline.sql`). Older history was squashed into it
 - Verified-by: `test:components/store/src/migration_compat.rs::only_a_complete_verified_legacy_ledger_needs_a_marker`
 - Verified-by: `test:components/store/src/migration_compat.rs::partial_or_modified_history_fails_closed`
 - Verified-by: `test:components/store/src/store/sqlite.rs::complete_legacy_ledger_is_marked_without_reapplying_schema`
-- Verified-by: `check:test-postgres`
-- Verified-by: `test:src/migration_policy.rs::baselines_preserve_predecessor_rollback_ledgers`
+- Verified-by: `test:tools/source-scans/migration_policy.rs::baselines_preserve_predecessor_rollback_ledgers`
 
 ### req-6d2w4d: Data-preserving migrations carry a fixture
 
@@ -73,22 +72,18 @@ Existing rows survive, and the new constraints are enforced afterwards.
 - Verified-by: `test:src/migration_policy.rs::sqlite_session_auth_method_migration_preserves_legacy_sessions`
 - Verified-by: `test:src/migration_policy.rs::sqlite_pinned_doc_plugin_resource_migration_preserves_rows_and_enforces_constraint`
 
-### req-6d2w4e: Backend parity through shared contracts
+### req-6d2w4e: SQLite is the only database
 
 Storage behaviour is specified once, as a shared `*_contract(store)` function
-run by a `sqlite_*` test and an ignored `postgres_*` twin.
+run by a `sqlite_*` test.
 
-- `just test-postgres` (part of the complete gate) collects every ignored
-  `*::postgres_*` test. It refuses an empty selection, never consumes a
-  caller-provided database URL and runs a private Unix-socket cluster with a
-  database per test.
-- A new storage behaviour lands with both twins. A SQLite-only test does not
-  establish PostgreSQL behaviour.
+- PostgreSQL is not supported. No gate runs it, and what is left of it in the
+  code is being removed.
+- A schema change needs a SQLite migration only.
 
 - Verified-by: `test:components/store/src/store/storage_contract_tests.rs::sqlite_implements_storage_contract`
 - Verified-by: `test:components/store/src/store/storage_contract_tests.rs::sqlite_execution_environment_binding_survives_restore`
 - Verified-by: `test:components/store/src/store/session_pinned_docs/tests.rs::sqlite_pinned_docs_pending_feedback`
-- Verified-by: `check:test-postgres`
 
 ### req-6d2w4f: Stored text drops NUL instead of the write
 
@@ -128,7 +123,6 @@ overwrites it.
 | Machines and Plugin operations | `connection_epoch` fence |
 
 - Verified-by: `test:components/store/src/store/draft_documents/tests.rs::sqlite_documents_preserve_conflicts_replay_and_ownership`
-- Verified-by: `check:test-postgres`
 - Verified-by: `test:components/store/src/store/draft_documents/tests.rs::draft_trash_purge_optimistic_checks_reject_stale_or_live_drafts`
 - Verified-by: `test:components/store/src/store/colocated_binding/tests.rs::sqlite_colocated_binding_cas`
 
@@ -207,7 +201,6 @@ Source: `components/store/src/store/sqlite.rs`,
 - Verified-by: `test:components/server-auth/src/server/secure_transport/reserved_tests.rs::sqlite_reserved_browser_binding_unavailable_fails_before_dispatch`
 - Verified-by: `test:components/server-auth/src/server/secure_transport/reserved_tests.rs::sqlite_reserved_browser_binding_issuance_still_uses_main_writer`
 - Verified-by: `test:components/store/src/store/browser_devices.rs::sqlite_binding_is_immutable_scoped_and_expires`
-- Verified-by: `check:test-postgres`
 - Verified-by: `test:components/server-runtime/src/server/background_tasks_tests.rs::sqlite_reserved_focused_bootstrap_and_lookup_progress_under_writer_contention`
 - Verified-by: `test:src/core/session_residency.rs::bootstrap_joins_an_already_owned_background_flight`
 - Verified-by: `test:components/server-runtime/src/server/machine_connection/picker_hidden/tests.rs::picker_hidden_summary_is_republished_after_service_reload`
@@ -289,4 +282,4 @@ expired authority or unavailable storage.
 
 - Verified-by: manual: Race concurrent consumers on SQLite and PostgreSQL and restart after prepare, consume and effect start to verify at most one dispatch.
 - Verified-by: `test:components/store/src/store/cardea_v4.rs::sqlite_cardea_v4_restart_and_single_effect`
-- Verified-by: `test:src/migration_policy.rs::cardea_v4_migrations_have_backend_parity`
+- Verified-by: `test:tools/source-scans/migration_policy.rs::cardea_v4_migrations_have_backend_parity`

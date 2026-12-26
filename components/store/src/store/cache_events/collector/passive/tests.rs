@@ -30,26 +30,14 @@ async fn contract(url: &str, artifacts: &std::path::Path) {
     .enumerate()
     {
         let seq = i64::try_from(index).unwrap() + 1;
-        macro_rules! write {
-            ($pool:expr) => {
-                sql::query(insert)
-                    .bind(seq)
-                    .bind(ANTHROPIC)
-                    .bind(account)
-                    .bind(at)
-                    .execute(&$pool)
-                    .await
-                    .unwrap()
-            };
-        }
-        match &store.backend {
-            StorageBackend::Postgres(db) => {
-                write!(db.pool);
-            }
-            StorageBackend::Sqlite(db) => {
-                write!(db.pool);
-            }
-        }
+        sql::query(insert)
+            .bind(seq)
+            .bind(ANTHROPIC)
+            .bind(account)
+            .bind(at)
+            .execute(&store.sqlite().pool)
+            .await
+            .unwrap();
         let mut evidence = quota();
         if index == 1 {
             evidence["rate_limit"] = json!({"provider":"anthropic","status":200,"observed_at":"2026-12-13T11:00:00Z","headers":{"anthropic-ratelimit-requests-remaining":"10"}});
@@ -130,17 +118,6 @@ async fn check_identity_usage(store: &Store) {
 async fn sqlite_passive_usage() {
     let dir = tempfile::tempdir().unwrap();
     contract("sqlite::memory:", dir.path()).await;
-}
-
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres"]
-async fn postgres_passive_usage() {
-    let dir = tempfile::tempdir().unwrap();
-    contract(
-        &std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap(),
-        dir.path(),
-    )
-    .await;
 }
 
 #[test]

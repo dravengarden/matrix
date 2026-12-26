@@ -12,7 +12,7 @@ use serde::Serialize;
 
 #[cfg(any(test, feature = "test-support"))]
 use super::faults;
-use super::{StorageBackend, Store, side::Side, sql};
+use super::{Store, side::Side, sql};
 use crate::actor_ledger::Connection;
 
 /// How much there is. Never what.
@@ -119,49 +119,6 @@ macro_rules! fence {
     };
 }
 
-macro_rules! erase {
-    ($tx:ident, $gone:ident, $drafts:ident) => {{
-        let found = count!($tx, $gone);
-        ensure!(
-            found.drafts == $drafts,
-            "there are old copies of {} drafts, not of {}; nothing was erased",
-            found.drafts,
-            $drafts
-        );
-        if found.drafts == 0 {
-            return Ok(found);
-        }
-        fence!($tx, "moved", "returned");
-        #[cfg(any(test, feature = "test-support"))]
-        faults::hit("after the fence opened")?;
-        let mut erased = [0; 3];
-        for (owner, id) in &$gone.deleted {
-            for (erased, delete) in erased.iter_mut().zip([
-                "DELETE FROM draft_documents WHERE owner_user_id=$1 AND id=$2",
-                "DELETE FROM draft_document_history WHERE owner_user_id=$1 AND document_id=$2",
-                "DELETE FROM draft_document_trash_meta WHERE owner_user_id=$1 AND document_id=$2",
-            ]) {
-                let rows = sql::query(delete)
-                    .bind(owner)
-                    .bind(id)
-                    .execute(&mut *$tx)
-                    .await?;
-                *erased += rows.rows_affected();
-            }
-        }
-        ensure!(
-            erased == [found.documents, found.versions, found.trash_rows],
-            "other rows would go than were counted"
-        );
-        #[cfg(any(test, feature = "test-support"))]
-        faults::hit("after the old copies are deleted")?;
-        fence!($tx, "returned", "moved");
-        #[cfg(any(test, feature = "test-support"))]
-        faults::hit("after the fence closed")?;
-        found
-    }};
-}
-
 impl Store {
     /// How many old copies there are. It changes nothing.
     ///
@@ -171,15 +128,10 @@ impl Store {
         // No move while this runs.
         let side = self.library.side.read().await;
         let gone = self.gone_drafts(&side).await?;
-        Ok(match &self.backend {
-            StorageBackend::Postgres(db) => {
-                let mut tx = sql::begin(&db.pool).await?;
-                count!(tx, gone)
-            }
-            StorageBackend::Sqlite(db) => {
-                let mut tx = sql::begin(&db.pool).await?;
-                count!(tx, gone)
-            }
+        Ok({
+            let db = self.sqlite();
+            let mut tx = sql::begin(&db.pool).await?;
+            count!(tx, gone)
         })
     }
 
@@ -191,31 +143,63 @@ impl Store {
     pub async fn erase_old_copies_of_deleted_drafts(&self, drafts: usize) -> Result<OldCopies> {
         let side = self.library.side.read().await;
         let gone = self.gone_drafts(&side).await?;
-        let erased = match &self.backend {
-            StorageBackend::Postgres(db) => {
-                let mut tx = sql::begin(&db.pool).await?;
-                let erased = erase!(tx, gone, drafts);
-                sql::commit(tx).await?;
-                erased
-            }
-            StorageBackend::Sqlite(db) => {
-                let mut tx = sql::immediate(&db.pool, "library::erase").await?;
-                // Without it the text stays in the file until its pages are used
-                // again. The setting is that of the connection.
-                let before: i64 = sql::query_scalar("PRAGMA secure_delete")
-                    .fetch_one(&mut *tx)
-                    .await?;
-                let on: i64 = sql::query_scalar("PRAGMA secure_delete=ON")
-                    .fetch_one(&mut *tx)
-                    .await?;
-                ensure!(on == 1, "the file would keep the text");
-                let erased = erase!(tx, gone, drafts);
-                let _: i64 = sql::query_scalar(&format!("PRAGMA secure_delete={before}"))
-                    .fetch_one(&mut *tx)
-                    .await?;
-                sql::commit(tx).await?;
-                erased
-            }
+        let erased = {
+            let db = self.sqlite();
+            let mut tx = sql::immediate(&db.pool, "library::erase").await?;
+            // Without it the text stays in the file until its pages are used
+            // again. The setting is that of the connection.
+            let before: i64 = sql::query_scalar("PRAGMA secure_delete")
+                .fetch_one(&mut *tx)
+                .await?;
+            let on: i64 = sql::query_scalar("PRAGMA secure_delete=ON")
+                .fetch_one(&mut *tx)
+                .await?;
+            ensure!(on == 1, "the file would keep the text");
+            let erased = {
+                let found = count!(tx, gone);
+                ensure!(
+                    found.drafts == drafts,
+                    "there are old copies of {} drafts, not of {}; nothing was erased",
+                    found.drafts,
+                    drafts
+                );
+                if found.drafts == 0 {
+                    return Ok(found);
+                }
+                fence!(tx, "moved", "returned");
+                #[cfg(any(test, feature = "test-support"))]
+                faults::hit("after the fence opened")?;
+                let mut erased = [0; 3];
+                for (owner, id) in &gone.deleted {
+                    for (erased, delete) in erased.iter_mut().zip([
+                    "DELETE FROM draft_documents WHERE owner_user_id=$1 AND id=$2",
+                    "DELETE FROM draft_document_history WHERE owner_user_id=$1 AND document_id=$2",
+                    "DELETE FROM draft_document_trash_meta WHERE owner_user_id=$1 AND document_id=$2",
+                ]) {
+                    let rows = sql::query(delete)
+                        .bind(owner)
+                        .bind(id)
+                        .execute(&mut *tx)
+                        .await?;
+                    *erased += rows.rows_affected();
+                }
+                }
+                ensure!(
+                    erased == [found.documents, found.versions, found.trash_rows],
+                    "other rows would go than were counted"
+                );
+                #[cfg(any(test, feature = "test-support"))]
+                faults::hit("after the old copies are deleted")?;
+                fence!(tx, "returned", "moved");
+                #[cfg(any(test, feature = "test-support"))]
+                faults::hit("after the fence closed")?;
+                found
+            };
+            let _: i64 = sql::query_scalar(&format!("PRAGMA secure_delete={before}"))
+                .fetch_one(&mut *tx)
+                .await?;
+            sql::commit(tx).await?;
+            erased
         };
         #[cfg(any(test, feature = "test-support"))]
         faults::hit("after the erasing")?;

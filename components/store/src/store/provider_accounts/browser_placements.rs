@@ -3,7 +3,7 @@
 //! for state queries and captured into the account's revocation plan under
 //! the same lock. Removed only by confirmed revocation evidence. Never
 //! dispatch authority or evidence that an instance is running.
-use super::super::{StorageBackend, Store};
+use super::super::Store;
 use super::Registry;
 use crate::provider_account::ProviderAccountId;
 use crate::store::observed_sql as sql;
@@ -100,37 +100,42 @@ impl Store {
         expected: u64,
     ) -> Result<Option<Retirement>> {
         let slot = retirement_slot(account, machine);
-        macro_rules! begin { ($db:expr) => {{
-            let mut tx = sql::begin(&$db.pool).await?;
+        Ok({
+            let mut tx = sql::begin(&self.sqlite().pool).await?;
             let revision: Option<i64> = sql::query_scalar("UPDATE browser_placements SET profile_revision=profile_revision WHERE owner_user_id=$1 AND account_id=$2 AND machine_id=$3 RETURNING profile_revision")
-                .bind(owner).bind(account.as_str()).bind(machine).fetch_optional(&mut *tx).await?;
-            let Some(revision) = revision else { return Ok(None) };
+            .bind(owner).bind(account.as_str()).bind(machine).fetch_optional(&mut *tx).await?;
+            let Some(revision) = revision else {
+                return Ok(None);
+            };
             let current = u64::try_from(revision)?;
             let existing: Option<String> = sql::query_scalar("SELECT result FROM provider_account_operations WHERE owner_user_id=$1 AND operation_id=$2")
-                .bind(owner).bind(&slot).fetch_optional(&mut *tx).await?;
+            .bind(owner).bind(&slot).fetch_optional(&mut *tx).await?;
             let pending = if let Some(value) = existing {
                 serde_json::from_str::<PendingRetirement>(&value)?
             } else {
-                if current != expected { return Ok(None); }
+                if current != expected {
+                    return Ok(None);
+                }
                 let pending = PendingRetirement {
-                    receipt: super::Receipt { account_id: account.clone(), ..Default::default() },
+                    receipt: super::Receipt {
+                        account_id: account.clone(),
+                        ..Default::default()
+                    },
                     retirement: Retirement {
                         operation_id: format!("revoke-{}", uuid::Uuid::new_v4().simple()),
                         before_revision: current,
                     },
                 };
                 sql::query("INSERT INTO provider_account_operations (owner_user_id,operation_id,request_hash,result) VALUES ($1,$2,$3,$4)")
-                    .bind(owner).bind(&slot).bind(&pending.retirement.operation_id)
-                    .bind(serde_json::to_string(&pending)?).execute(&mut *tx).await?;
+                .bind(owner).bind(&slot).bind(&pending.retirement.operation_id)
+                .bind(serde_json::to_string(&pending)?).execute(&mut *tx).await?;
                 pending
             };
-            if expected != current && expected != pending.retirement.before_revision { return Ok(None); }
+            if expected != current && expected != pending.retirement.before_revision {
+                return Ok(None);
+            }
             sql::commit(tx).await?;
             Some(pending.retirement)
-        }} }
-        Ok(match &self.backend {
-            StorageBackend::Postgres(db) => begin!(db),
-            StorageBackend::Sqlite(db) => begin!(db),
         })
     }
 
@@ -149,30 +154,32 @@ impl Store {
         instance_id: &str,
         now_ms: i64,
     ) -> Result<std::result::Result<(), Refusal>> {
-        macro_rules! admit { ($db:expr) => {{
-            let mut tx = sql::begin(&$db.pool).await?;
+        {
+            let mut tx = sql::begin(&self.sqlite().pool).await?;
             let locked = sqlite_observe::query_origin("provider_accounts::browser_placements", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
-                .bind(owner).execute(&mut *tx)).await?;
+            .bind(owner).execute(&mut *tx)).await?;
             if locked.rows_affected() != 1 {
                 return Ok(Err(Refusal::AccountUnavailable));
             }
-            let value: String = sql::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1")
-                .bind(owner).fetch_one(&mut *tx).await?;
+            let value: String = sql::query_scalar(
+                "SELECT value FROM provider_account_registries WHERE owner_user_id=$1",
+            )
+            .bind(owner)
+            .fetch_one(&mut *tx)
+            .await?;
             let registry: Registry = serde_json::from_str(&value)?;
             let entry = registry.accounts.iter().find(|entry| &entry.id == account);
             match entry {
                 Some(entry) if !entry.available() => return Ok(Err(Refusal::AccountUnavailable)),
-                Some(entry) if !entry.browser_enabled => return Ok(Err(Refusal::BrowserNotEnabled)),
+                Some(entry) if !entry.browser_enabled => {
+                    return Ok(Err(Refusal::BrowserNotEnabled));
+                }
                 Some(_) => {}
                 None => return Ok(Err(Refusal::AccountUnavailable)),
             }
             admit_placement!(tx, owner, account, machine_id, instance_id, now_ms);
             sql::commit(tx).await?;
-        }} }
-        match &self.backend {
-            StorageBackend::Postgres(db) => admit!(db),
-            StorageBackend::Sqlite(db) => admit!(db),
-        }
+        };
         Ok(Ok(()))
     }
 
@@ -186,30 +193,18 @@ impl Store {
         machine_id: &str,
         profile_revision: u64,
     ) -> Result<()> {
-        macro_rules! write { ($db:expr) => {{
-            sql::query("UPDATE browser_placements SET profile_revision=$4 WHERE owner_user_id=$1 AND account_id=$2 AND machine_id=$3")
-                .bind(owner).bind(account.as_str()).bind(machine_id)
-                .bind(i64::try_from(profile_revision).unwrap_or(i64::MAX))
-                .execute(&$db.pool).await?;
-        }} }
-        match &self.backend {
-            StorageBackend::Postgres(db) => write!(db),
-            StorageBackend::Sqlite(db) => write!(db),
-        }
+        sql::query("UPDATE browser_placements SET profile_revision=$4 WHERE owner_user_id=$1 AND account_id=$2 AND machine_id=$3")
+            .bind(owner).bind(account.as_str()).bind(machine_id)
+            .bind(i64::try_from(profile_revision).unwrap_or(i64::MAX))
+            .execute(&self.sqlite().pool).await?;
         Ok(())
     }
 
     pub async fn upsert_browser_placement(&self, owner: &str, placement: &Placement) -> Result<()> {
-        macro_rules! write { ($db:expr) => {{
-            sql::query("INSERT INTO browser_placements (owner_user_id,account_id,machine_id,instance_id,profile_revision,last_open_ms) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (owner_user_id,account_id,machine_id) DO UPDATE SET instance_id=excluded.instance_id,profile_revision=excluded.profile_revision,last_open_ms=excluded.last_open_ms")
-                .bind(owner).bind(placement.account_id.as_str()).bind(&placement.machine_id).bind(&placement.instance_id)
-                .bind(i64::try_from(placement.profile_revision).unwrap_or(i64::MAX)).bind(placement.last_open_ms)
-                .execute(&$db.pool).await?;
-        }} }
-        match &self.backend {
-            StorageBackend::Postgres(db) => write!(db),
-            StorageBackend::Sqlite(db) => write!(db),
-        }
+        sql::query("INSERT INTO browser_placements (owner_user_id,account_id,machine_id,instance_id,profile_revision,last_open_ms) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (owner_user_id,account_id,machine_id) DO UPDATE SET instance_id=excluded.instance_id,profile_revision=excluded.profile_revision,last_open_ms=excluded.last_open_ms")
+            .bind(owner).bind(placement.account_id.as_str()).bind(&placement.machine_id).bind(&placement.instance_id)
+            .bind(i64::try_from(placement.profile_revision).unwrap_or(i64::MAX)).bind(placement.last_open_ms)
+            .execute(&self.sqlite().pool).await?;
         Ok(())
     }
 
@@ -218,14 +213,8 @@ impl Store {
         owner: &str,
         account: &ProviderAccountId,
     ) -> Result<Vec<Placement>> {
-        macro_rules! read { ($db:expr) => {
-            sql::query_as::<_, (String, String, i64, i64)>("SELECT machine_id,instance_id,profile_revision,last_open_ms FROM browser_placements WHERE owner_user_id=$1 AND account_id=$2 ORDER BY machine_id")
-                .bind(owner).bind(account.as_str()).fetch_all(&$db.pool).await?
-        }; }
-        let rows = match &self.backend {
-            StorageBackend::Postgres(db) => read!(db),
-            StorageBackend::Sqlite(db) => read!(db),
-        };
+        let rows = sql::query_as::<_, (String, String, i64, i64)>("SELECT machine_id,instance_id,profile_revision,last_open_ms FROM browser_placements WHERE owner_user_id=$1 AND account_id=$2 ORDER BY machine_id")
+            .bind(owner).bind(account.as_str()).fetch_all(&self.sqlite().pool).await?;
         Ok(rows
             .into_iter()
             .map(
@@ -243,10 +232,9 @@ impl Store {
     /// Include offline Machines when auditing placements at Controller startup.
     pub async fn browser_placement_machines(&self) -> Result<Vec<String>> {
         let query = "SELECT DISTINCT machine_id FROM browser_placements";
-        Ok(match &self.backend {
-            StorageBackend::Postgres(db) => sql::query_scalar(query).fetch_all(&db.pool).await?,
-            StorageBackend::Sqlite(db) => sql::query_scalar(query).fetch_all(&db.pool).await?,
-        })
+        Ok(sql::query_scalar(query)
+            .fetch_all(&self.sqlite().pool)
+            .await?)
     }
 
     /// Every placement on one Machine, across owners: what a reconnected
@@ -255,14 +243,8 @@ impl Store {
         &self,
         machine_id: &str,
     ) -> Result<Vec<(String, ProviderAccountId)>> {
-        macro_rules! read { ($db:expr) => {
-            sql::query_as::<_, (String, String)>("SELECT owner_user_id,account_id FROM browser_placements WHERE machine_id=$1 ORDER BY owner_user_id,account_id")
-                .bind(machine_id).fetch_all(&$db.pool).await?
-        }; }
-        let rows = match &self.backend {
-            StorageBackend::Postgres(db) => read!(db),
-            StorageBackend::Sqlite(db) => read!(db),
-        };
+        let rows = sql::query_as::<_, (String, String)>("SELECT owner_user_id,account_id FROM browser_placements WHERE machine_id=$1 ORDER BY owner_user_id,account_id")
+            .bind(machine_id).fetch_all(&self.sqlite().pool).await?;
         Ok(rows
             .into_iter()
             .filter_map(|(owner, account)| {
@@ -280,14 +262,8 @@ impl Store {
         owner: &str,
         account: &ProviderAccountId,
     ) -> Result<Vec<String>> {
-        macro_rules! read { ($db:expr) => {
-            sql::query_scalar::<_, String>("SELECT machine_id FROM provider_native_generations WHERE owner_user_id=$1 AND account_id=$2 ORDER BY machine_id")
-                .bind(owner).bind(account.as_str()).fetch_all(&$db.pool).await?
-        }; }
-        Ok(match &self.backend {
-            StorageBackend::Postgres(db) => read!(db),
-            StorageBackend::Sqlite(db) => read!(db),
-        })
+        Ok(sql::query_scalar::<_, String>("SELECT machine_id FROM provider_native_generations WHERE owner_user_id=$1 AND account_id=$2 ORDER BY machine_id")
+            .bind(owner).bind(account.as_str()).fetch_all(&self.sqlite().pool).await?)
     }
 
     pub async fn remove_browser_placement(
@@ -296,20 +272,16 @@ impl Store {
         account: &ProviderAccountId,
         machine_id: &str,
     ) -> Result<()> {
-        macro_rules! delete { ($db:expr) => {{
-            let mut tx = sql::begin(&$db.pool).await?;
+        {
+            let mut tx = sql::begin(&self.sqlite().pool).await?;
             sql::query("DELETE FROM browser_placements WHERE owner_user_id=$1 AND account_id=$2 AND machine_id=$3")
-                .bind(owner).bind(account.as_str()).bind(machine_id).execute(&mut *tx).await?;
+            .bind(owner).bind(account.as_str()).bind(machine_id).execute(&mut *tx).await?;
             sql::query("DELETE FROM provider_account_operations WHERE owner_user_id=$1 AND operation_id=$2")
-                .bind(owner).bind(retirement_slot(account, machine_id)).execute(&mut *tx).await?;
+            .bind(owner).bind(retirement_slot(account, machine_id)).execute(&mut *tx).await?;
             sql::query("DELETE FROM browser_pending_navigations WHERE owner_user_id=$1 AND browser_key=$2 AND machine_id=$3")
-                .bind(owner).bind(account.as_str()).bind(machine_id).execute(&mut *tx).await?;
+            .bind(owner).bind(account.as_str()).bind(machine_id).execute(&mut *tx).await?;
             sql::commit(tx).await?;
-        }} }
-        match &self.backend {
-            StorageBackend::Postgres(db) => delete!(db),
-            StorageBackend::Sqlite(db) => delete!(db),
-        }
+        };
         Ok(())
     }
 }

@@ -6,17 +6,11 @@ use anyhow::{Result, ensure};
 use super::Tx;
 use crate::ledger_format::{self, GUARD, SESSIONS};
 
-/// Tests move sessions before a release does.
-#[cfg(any(test, feature = "test-support"))]
-const WRITES: &[u32] = &[SESSIONS, GUARD];
-#[cfg(not(any(test, feature = "test-support")))]
-const WRITES: &[u32] = ledger_format::WRITES;
-
 /// This release has to put sessions and the storm guard in use, and the host has to
 /// refuse every release that cannot read both.
 #[derive(Debug, Clone)]
 pub struct Gate {
-    floor: PathBuf,
+    pub(crate) floor: PathBuf,
     writes: &'static [u32],
 }
 
@@ -26,7 +20,7 @@ impl Gate {
     pub const fn new(floor: PathBuf) -> Self {
         Self {
             floor,
-            writes: WRITES,
+            writes: ledger_format::WRITES,
         }
     }
 
@@ -57,6 +51,9 @@ impl Gate {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::actor_ledger::{HomeWriter, RecoveryEvidence, Startup};
+    use crate::ledger_format::LedgerState;
+    use crate::session_rows::SessionTables;
 
     /// Not while a rollback may still select a release that cannot read them.
     #[test]
@@ -79,5 +76,25 @@ mod tests {
         };
         let refused = without.check().unwrap_err().to_string();
         assert_eq!(refused, "this release does not move sessions");
+    }
+
+    /// A release without the guard would let go what waits.
+    #[test]
+    fn a_release_without_the_guard_refuses_a_ledger_with_a_moved_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let floor = dir.path().join("floor.json");
+        std::fs::write(&floor, format!(r#"{{"schema":1,"readerSchema":{GUARD}}}"#)).unwrap();
+        let evidence = RecoveryEvidence {
+            deleted: &[],
+            revoked: &[],
+        };
+        let mut home = HomeWriter::open(dir.path(), 10, 1_000, Startup::Live, evidence).unwrap();
+        home.install_core::<SessionTables>().unwrap();
+        let is = |reader| ledger_format::inspect_as(dir.path(), reader);
+        assert_eq!(is(SESSIONS), LedgerState::Unused);
+        let gate = Gate::new(floor);
+        home.core::<SessionTables, _>(|tx| gate.open(tx)).unwrap();
+        assert!(matches!(is(SESSIONS), LedgerState::TooNew(_)));
+        assert_eq!(is(GUARD), LedgerState::InUse(GUARD));
     }
 }

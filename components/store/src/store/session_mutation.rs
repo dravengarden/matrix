@@ -3,7 +3,7 @@
 //! No serving path writes the new table. A later accepted compatibility
 //! writer must atomically commit ownership and the receipt before enabling
 //! new-format admission. This reader alone is not a rollback writer floor.
-use super::{StorageBackend, Store, observed_sql as sql};
+use super::{Store, observed_sql as sql};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
@@ -84,26 +84,13 @@ impl Store {
         key: &ReceiptKey,
     ) -> Result<Option<MutationReceipt>> {
         let statement = "SELECT fingerprint, format_version, outcome_json FROM session_mutation_receipts WHERE authority_scope=$1 AND command_domain=$2 AND target_scope=$3 AND operation_id=$4";
-        let row: Option<(String, i32, String)> = match &self.backend {
-            StorageBackend::Postgres(db) => {
-                sql::query_as(statement)
-                    .bind(&key.authority_scope)
-                    .bind(&key.command_domain)
-                    .bind(&key.target_scope)
-                    .bind(&key.operation_id)
-                    .fetch_optional(&db.pool)
-                    .await?
-            }
-            StorageBackend::Sqlite(db) => {
-                sql::query_as(statement)
-                    .bind(&key.authority_scope)
-                    .bind(&key.command_domain)
-                    .bind(&key.target_scope)
-                    .bind(&key.operation_id)
-                    .fetch_optional(&db.pool)
-                    .await?
-            }
-        };
+        let row: Option<(String, i32, String)> = sql::query_as(statement)
+            .bind(&key.authority_scope)
+            .bind(&key.command_domain)
+            .bind(&key.target_scope)
+            .bind(&key.operation_id)
+            .fetch_optional(&self.sqlite().pool)
+            .await?;
         row.map(|(fingerprint, version, json)| {
             ensure!(
                 version == RECEIPT_FORMAT_VERSION,
@@ -198,20 +185,10 @@ mod tests {
         // Run the predecessor's exact embedded migration set against a DB
         // with the new, empty additive schema; exercise its unchanged legacy
         // writers, then re-upgrade. No authoritative new rows exist.
-        match &store.backend {
-            StorageBackend::Postgres(db) => {
-                predecessor_migrator(sqlx::migrate!("../../migrations"), 124)
-                    .run(&db.pool)
-                    .await
-                    .unwrap();
-            }
-            StorageBackend::Sqlite(db) => {
-                predecessor_migrator(sqlx::migrate!("../../migrations/sqlite"), 99)
-                    .run(&db.pool)
-                    .await
-                    .unwrap();
-            }
-        }
+        predecessor_migrator(sqlx::migrate!("../../migrations/sqlite"), 99)
+            .run(&store.sqlite().pool)
+            .await
+            .unwrap();
         store
             .update_status(&session.id, crate::agent_model::Status::Crashed)
             .await
@@ -236,11 +213,5 @@ mod tests {
     #[tokio::test]
     async fn sqlite_inert_mutation_schema_predecessor_compatibility() {
         empty_schema_rollback_contract("sqlite::memory:").await;
-    }
-
-    #[tokio::test]
-    #[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-    async fn postgres_inert_mutation_schema_predecessor_compatibility() {
-        empty_schema_rollback_contract(&std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap()).await;
     }
 }

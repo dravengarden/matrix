@@ -1,7 +1,6 @@
 //! Only the person-facing HTTP handler can supply the authorization check.
 use super::{
-    BTreeMap, Group, LINKS, Link, Method, Registry, Result, StorageBackend, Store, ensure, sql,
-    verified_groups,
+    BTreeMap, Group, LINKS, Link, Method, Registry, Result, Store, ensure, sql, verified_groups,
 };
 use anyhow::Context;
 
@@ -65,20 +64,18 @@ impl Store {
         person: impl Fn() -> bool,
         method: impl Fn(&str) -> Option<Method>,
     ) -> Result<()> {
-        let (begin, lock) = match self.backend {
-            StorageBackend::Postgres(_) => ("BEGIN", " FOR UPDATE"),
-            StorageBackend::Sqlite(_) => ("BEGIN IMMEDIATE", ""),
-        };
         let request = serde_json::to_string(change)?;
         both!(self, db, {
-            let mut tx = sql::labeled_begin(&db.pool, begin, "identities::change_identity").await?;
+            let mut tx =
+                sql::labeled_begin(&db.pool, "BEGIN IMMEDIATE", "identities::change_identity")
+                    .await?;
             ensure!(
                 person() && change.confirmed && (1..=128).contains(&change.operation_id.len()),
                 "confirmation required"
             );
-            let raw: String = sql::query_scalar(&format!(
-                "SELECT value FROM provider_account_registries WHERE owner_user_id=$1{lock}"
-            ))
+            let raw: String = sql::query_scalar(
+                "SELECT value FROM provider_account_registries WHERE owner_user_id=$1",
+            )
             .bind(owner)
             .fetch_one(&mut *tx)
             .await?;
@@ -98,7 +95,7 @@ impl Store {
                 ("account_metadata", "account_id"),
             ] {
                 sql::query(&format!(
-                    "SELECT {key} FROM {table} WHERE owner_user_id=$1 ORDER BY {key}{lock}"
+                    "SELECT {key} FROM {table} WHERE owner_user_id=$1 ORDER BY {key}"
                 ))
                 .bind(owner)
                 .fetch_all(&mut *tx)

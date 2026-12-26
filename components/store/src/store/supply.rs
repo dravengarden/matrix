@@ -1,12 +1,14 @@
 //! Owner-scoped immutable catalog and exact Agent choices. Append collisions
 //! are CAS failures, never upserts. Catalog edits cannot change old edges.
-use super::{StorageBackend, Store, observed_sql as sql};
+use super::{Store, observed_sql as sql};
 use crate::model::short_id;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+pub mod dispatch;
 mod extensions;
+pub mod home;
 pub use extensions::{
     EnsuredCustomAccount, PassiveSpendAggregate, PassiveSpendAggregateBucket, ServingHostPin,
 };
@@ -183,17 +185,15 @@ impl Card {
     }
 }
 macro_rules! read {
-    ($s:expr,$db:ident,$body:expr) => {
-        match &$s.backend {
-            StorageBackend::Postgres($db) => $body,
-            StorageBackend::Sqlite($db) => $body,
-        }
-    };
+    ($s:expr,$db:ident,$body:expr) => {{
+        let $db = $s.sqlite();
+        $body
+    }};
 }
 macro_rules! write {
-($s:expr,$tx:ident,$body:block)=>{match &$s.backend{
-StorageBackend::Postgres(db)=>{let mut $tx=sql::begin(&db.pool).await?;$body sql::commit($tx).await?;}
-StorageBackend::Sqlite(db)=>{let mut $tx=sql::immediate(&db.pool,"supply::append").await?;$body sql::commit($tx).await?;}
+($s:expr,$tx:ident,$body:block)=>{{
+let db = $s.sqlite();
+let mut $tx=sql::immediate(&db.pool,"supply::append").await?;$body sql::commit($tx).await?;
 }}
 }
 // After the macros that it uses.
@@ -249,14 +249,8 @@ impl Store {
         write!(self, tx, {
             // Serialize with mutate_provider_accounts on this owner's registry.
             // SQLite holds the writer lock from BEGIN IMMEDIATE.
-            let select = if matches!(&self.backend, StorageBackend::Postgres(_)) {
-                sql::query("SET LOCAL synchronous_commit = on")
-                    .execute(&mut *tx)
-                    .await?;
-                "SELECT revision,value FROM provider_account_registries WHERE owner_user_id=$1 FOR UPDATE"
-            } else {
-                "SELECT revision,value FROM provider_account_registries WHERE owner_user_id=$1"
-            };
+            let select =
+                "SELECT revision,value FROM provider_account_registries WHERE owner_user_id=$1";
             let (revision, value): (i64, String) = sql::query_as(select)
                 .bind(owner)
                 .fetch_one(&mut *tx)
@@ -860,15 +854,8 @@ impl Store {
             valid_text(owner) && !entries.is_empty() && entries.len() <= 2000,
             "invalid catalog ingest batch"
         );
-        let is_pg = matches!(&self.backend, StorageBackend::Postgres(_));
         let mut pins = Vec::with_capacity(entries.len());
         write!(self, tx, {
-            if is_pg {
-                sql::query("SELECT pg_advisory_xact_lock(hashtext('matrix:supply:ingest:' || $1))")
-                    .bind(owner)
-                    .execute(&mut *tx)
-                    .await?;
-            }
             let mut models_map = index_cards(sql::query_as(
                 "SELECT id,revision,payload FROM models c WHERE owner_user_id=$1 AND revision=(SELECT MAX(revision) FROM models h WHERE h.owner_user_id=c.owner_user_id AND h.id=c.id)",
             ).bind(owner).fetch_all(&mut *tx).await?)?;
@@ -1056,19 +1043,9 @@ impl Store {
         };
         card.validate()?;
         let provider_payload = serde_json::to_string(&card)?;
-        let is_pg = matches!(&self.backend, StorageBackend::Postgres(_));
         let prov_id = req.provider_head.map(|p| p.id.as_str());
         let committed_pin;
         write!(self, tx, {
-            if is_pg {
-                sql::query("SET LOCAL synchronous_commit = on")
-                    .execute(&mut *tx)
-                    .await?;
-                sql::query("SELECT pg_advisory_xact_lock(hashtext('matrix:supply:custom:' || $1))")
-                    .bind(owner)
-                    .execute(&mut *tx)
-                    .await?;
-            }
             let head: Option<CustomEndpointHeadRow> = sql::query_as(
                 "SELECT revision,origin,credential_generation,descriptor_digest FROM custom_endpoints WHERE owner_user_id=$1 AND provider_key=$2 ORDER BY revision DESC LIMIT 1",
             ).bind(owner).bind(req.verified.key()).fetch_optional(&mut *tx).await?;

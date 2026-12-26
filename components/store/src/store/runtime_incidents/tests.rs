@@ -128,7 +128,7 @@ async fn same_answers(store: &Store) {
     }
 
     // Its event can come again after a later crash, which stays open.
-    for (id, seq) in [("before", 7), ("after", 9)] {
+    for (id, seq) in [("before", 7), ("same", 8), ("after", 9)] {
         let crash = incident(id, T - 200, Some("again"), json!({"lifecycle_seq": seq}));
         store.upsert_runtime_incident(&crash).await.unwrap();
     }
@@ -136,6 +136,8 @@ async fn same_answers(store: &Store) {
     assert_eq!(recover().await.unwrap(), 1);
     assert_eq!(recover().await.unwrap(), 0);
     assert_eq!(one(store, "before").await.state, "recovered");
+    // Equal is not before: the crash at the very event stays open.
+    assert_eq!(one(store, "same").await.state, "active");
     assert_eq!(one(store, "after").await.state, "active");
 
     let filter = DiagnosticLogFilter {
@@ -371,13 +373,4 @@ async fn a_ledger_that_hangs_holds_up_nobody_for_long() {
     assert!(since.elapsed() < std::time::Duration::from_secs(4));
     assert_eq!(store.incident_writes_lost(), 5);
     db.execute_batch("ROLLBACK").unwrap();
-}
-
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_runtime_incident_contract() {
-    let (_, url) = std::env::vars()
-        .find(|(key, _)| key.ends_with("_TEST_POSTGRES_URL"))
-        .expect("the PostgreSQL gate names an isolated empty database");
-    contract(&url).await;
 }

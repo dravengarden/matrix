@@ -204,17 +204,6 @@ async fn sqlite_machine_receipt_atomic_contract() {
     contract(&store).await;
 }
 
-#[tokio::test]
-#[ignore = "requires isolated PostgreSQL fixture: just test-postgres"]
-async fn postgres_machine_receipt_atomic_contract() {
-    let root = tempfile::tempdir().unwrap();
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated PostgreSQL fixture");
-    let store = Store::connect(&url, root.path().join("artifacts"))
-        .await
-        .unwrap();
-    contract(&store).await;
-}
-
 async fn unresolved(store: &Store) -> (Vec<InstallOperation>, usize) {
     let service = "service-test";
     (
@@ -324,17 +313,6 @@ async fn sqlite_failed_staging_resolution_is_audited_and_releases_the_slot() {
 }
 
 #[tokio::test]
-#[ignore = "requires isolated PostgreSQL fixture: just test-postgres"]
-async fn postgres_failed_staging_resolution_is_audited_and_releases_the_slot() {
-    let root = tempfile::tempdir().unwrap();
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated PostgreSQL fixture");
-    let store = Store::connect(&url, root.path().join("artifacts"))
-        .await
-        .unwrap();
-    staging_resolution_contract(&store).await;
-}
-
-#[tokio::test]
 async fn applied_receipt_survives_repeated_cold_open_without_finishing_or_renewing_authority() {
     let root = tempfile::tempdir().unwrap();
     let url = format!("sqlite://{}", root.path().join("receipt.sqlite").display());
@@ -372,9 +350,7 @@ async fn applied_receipt_survives_repeated_cold_open_without_finishing_or_renewi
                     .is_err()
             );
         }
-        let StorageBackend::Sqlite(db) = &store.backend else {
-            unreachable!()
-        };
+        let db = store.sqlite();
         db.pool.close().await;
     }
 }
@@ -401,9 +377,7 @@ async fn invalid_receipts_fail_closed_without_rewriting_any_progress() {
             .record_plugin_install_receipt(&intent, &saved_receipt)
             .await
             .unwrap();
-        let StorageBackend::Sqlite(db) = &store.backend else {
-            unreachable!()
-        };
+        let db = store.sqlite();
         match corruption {
             "missing" => {
                 sql::query("UPDATE plugin_install_operations SET machine_receipt = NULL, machine_receipt_sha256 = NULL").execute(&db.pool).await.unwrap();
@@ -503,17 +477,6 @@ async fn concurrent_receipt_writers_cannot_change_the_first_terminal_observation
     concurrent_receipt_writers_cannot_change_the_first_terminal_observation_contract(&store).await;
 }
 
-#[tokio::test]
-#[ignore = "requires isolated PostgreSQL fixture: just test-postgres"]
-async fn postgres_concurrent_receipt_writers_cannot_change_the_first_terminal_observation() {
-    let root = tempfile::tempdir().unwrap();
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated PostgreSQL fixture");
-    let store = Store::connect(&url, root.path().join("artifacts"))
-        .await
-        .unwrap();
-    concurrent_receipt_writers_cannot_change_the_first_terminal_observation_contract(&store).await;
-}
-
 /// Recovering a fenced attempt accepts only its exact terminal receipt, once.
 async fn terminal_receipt_reconciliation_is_exact_and_releases_only_a_fenced_attempt_contract(
     store: &Store,
@@ -590,40 +553,6 @@ async fn terminal_receipt_reconciliation_is_exact_and_releases_only_a_fenced_att
     }
 }
 
-#[tokio::test]
-#[ignore = "requires isolated PostgreSQL fixture: just test-postgres"]
-async fn postgres_terminal_receipt_reconciliation_is_exact_and_releases_only_a_fenced_attempt_applied()
- {
-    let root = tempfile::tempdir().unwrap();
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated PostgreSQL fixture");
-    let store = Store::connect(&url, root.path().join("artifacts"))
-        .await
-        .unwrap();
-    terminal_receipt_reconciliation_is_exact_and_releases_only_a_fenced_attempt_contract(
-        &store,
-        applied(),
-    )
-    .await;
-}
-
-#[tokio::test]
-#[ignore = "requires isolated PostgreSQL fixture: just test-postgres"]
-async fn postgres_terminal_receipt_reconciliation_is_exact_and_releases_only_a_fenced_attempt_rejected()
- {
-    let root = tempfile::tempdir().unwrap();
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated PostgreSQL fixture");
-    let store = Store::connect(&url, root.path().join("artifacts"))
-        .await
-        .unwrap();
-    terminal_receipt_reconciliation_is_exact_and_releases_only_a_fenced_attempt_contract(
-        &store,
-        InstallOutcome::Rejected {
-            reason: InstallRejection::TargetChanged,
-        },
-    )
-    .await;
-}
-
 /// Finalization recovery keeps an acknowledged install's applied receipt.
 async fn acknowledged_install_can_resume_finalization_without_replacing_its_receipt_contract(
     store: &Store,
@@ -671,18 +600,6 @@ async fn acknowledged_install_can_resume_finalization_without_replacing_its_rece
         .await;
 }
 
-#[tokio::test]
-#[ignore = "requires isolated PostgreSQL fixture: just test-postgres"]
-async fn postgres_acknowledged_install_can_resume_finalization_without_replacing_its_receipt() {
-    let root = tempfile::tempdir().unwrap();
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated PostgreSQL fixture");
-    let store = Store::connect(&url, root.path().join("artifacts"))
-        .await
-        .unwrap();
-    acknowledged_install_can_resume_finalization_without_replacing_its_receipt_contract(&store)
-        .await;
-}
-
 /// A durable Unknown Machine outcome stays fenced.
 async fn unknown_machine_outcome_cannot_later_be_promoted_to_applied_contract(store: &Store) {
     store.migrate().await.unwrap();
@@ -713,17 +630,6 @@ async fn unknown_machine_outcome_cannot_later_be_promoted_to_applied_contract(st
 async fn unknown_machine_outcome_cannot_later_be_promoted_to_applied() {
     let root = tempfile::tempdir().unwrap();
     let store = Store::connect("sqlite::memory:", root.path().join("artifacts"))
-        .await
-        .unwrap();
-    unknown_machine_outcome_cannot_later_be_promoted_to_applied_contract(&store).await;
-}
-
-#[tokio::test]
-#[ignore = "requires isolated PostgreSQL fixture: just test-postgres"]
-async fn postgres_unknown_machine_outcome_cannot_later_be_promoted_to_applied() {
-    let root = tempfile::tempdir().unwrap();
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated PostgreSQL fixture");
-    let store = Store::connect(&url, root.path().join("artifacts"))
         .await
         .unwrap();
     unknown_machine_outcome_cannot_later_be_promoted_to_applied_contract(&store).await;

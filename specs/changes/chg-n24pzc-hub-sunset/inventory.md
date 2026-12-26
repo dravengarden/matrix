@@ -6,6 +6,18 @@ stage in [spec.md](spec.md) that moves the item. The old table itself is
 deleted in Stage 11. Where a row says Stage 6 or 7, the rows of Claude sessions
 follow in Stage 8.
 
+## Tables left for final removal
+
+These 33 main Store tables have no current writer. Keep the tables and their
+rows until the final Store cleanup. Startup still creates the eight CI and
+registry tables required by the SQLite copy contract. The account checks keep
+reading `swarm_members` until the subagent checks are verified.
+
+- `session_widget_html_stage_begins`, `session_widget_html_stage_chunks`, `session_widget_html_stages`, `session_widget_html_versions`.
+- `swarm_members`, `swarm_messages`, `swarm_notices`, `swarm_operations`, `swarm_read_cursors`, `swarm_tasks`, `swarms`.
+- `automation_approval_challenges`, `automation_capacity_locks`, `automation_machine_fences`, `automation_notification_deliveries`, `automation_notification_intents`, `automation_operation_receipts`, `automation_revision_bindings`, `automation_revisions`, `automation_run_descendants`, `automation_runs`, `automations`.
+- `binding_snapshots`, `ci_hosts`, `ci_jobs`, `ci_workers`, `registry_bundles`, `registry_candidates`, `registry_changes`, `registry_releases`, `registry_revisions`, `session_mutation_receipts`, `turn_cache_backfill_state`.
+
 ## Durable tables
 
 | Tables | Target | Stage |
@@ -16,7 +28,7 @@ follow in Stage 8.
 | `session_turn_completions`, `prompt_dispatches`, `pi_dispatch_reservations` | Turn state and effect outcomes of `session` | 7 |
 | `session_mutation_receipts`, `session_duplicate_receipts`, `agent_api_operations` | `session` state (seen commands) and ledger receipts; API receipts keep digest and result | 7, 10 |
 | `scheduled_wakeups` | Wakes of `session` | 7 |
-| `session_agents`, `session_agent_segments`, `session_agent_advances` | `session` state; an advance is an effect | 7 |
+| `session_agents`, `session_agent_segments`, `session_agent_advances` | Session state and legacy advance journal. Startup holds only sessions with unfinished advances | 7 |
 | `provider_session_transitions`, `provider_session_transition_commits`, `provider_session_transition_stops` | Effects of `session` | 7 |
 | `session_worker_task_observations`, `task_acknowledgements` | `task` actor; acknowledgement in `principal` | 9, 10 |
 | `session_widgets`, `session_widget_clears`, `session_widget_interactions`, `session_widget_html_versions`, `session_widget_html_stages`, `session_widget_html_stage_begins`, `session_widget_html_stage_chunks` | `doc` actors and Objects; index in `session` | 7 |
@@ -154,7 +166,7 @@ All retire with Stages 7 and 8. The code is deleted in Stage 11.
 
 | Fields | Target | Stage |
 | --- | --- | --- |
-| `sessions`, `reserved_session_ids`, `clear_epochs`, `context_edits`, `config_in_flight`, `restart_interrupted`, `lost_execution`, `lost_drafts` | `session` | 7 |
+| `sessions`, `reserved_session_ids`, `clear_epochs`, `context_edits`, `config_in_flight`, `restart_interrupted`, `lost_execution`, `lost_drafts`, `left_handoffs` | `session` | 7 |
 | `residency_store`, `residency_metrics`, `memory_ceilings` | Committed state in memory; the residency loader ends | 7 |
 | `moved` | Not needed: the ledger position and hold of a moved session, which the `session` actor reads itself | 7 |
 | `agent_advance_reservations`, `agent_advance_gates` | Effect of `session` | 7 |
@@ -379,7 +391,7 @@ answer, only the wrong one. These exist today:
 | Query | Reads | Effect |
 | --- | --- | --- |
 | `store/eval_sources/events.rs`, `pre_delete.rs` | `events` and the rows of a session that is deleted | A moved session gives Evals nothing. The transcript reader provides it. All other sources ask the domain that owns the rows, so whoever moves a domain changes its reader in the same file |
-| The model audit, `cache-telemetry.ts` | `events`, to see that no turn lacks its cache facts | New turns of a moved session are not there. The audit says "unknown" as soon as one session has moved. The Store has the answer, `moved_turns_without_facts`; the read API of the audit has to pass it on, before the first session moves |
+| The model audit, `cache-telemetry.ts` | `events`, to see that no turn lacks its cache facts | With the Controller and Home specified, the audit uses `moved-events` and `cache-facts`. Without them, completeness is unknown for moved sessions |
 
 `swarm_members` looks like such a table and is not. It is read in `child_capacity.rs`,
 `provider_accounts/revocation/completion.rs` and `session_metadata.rs`. No code

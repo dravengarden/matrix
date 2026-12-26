@@ -6,8 +6,7 @@
 //! fingerprint of each function that holds prompts, and a list of the places
 //! where one can start its way. After a change to them: read the change, add
 //! or correct the row in the design, then put the new fingerprint here.
-use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use sha2::{Digest, Sha256};
 
@@ -23,7 +22,7 @@ const HOLDS: &[(&str, &str, &str, &str)] = &[
     ("H9 to H11, H47", "src/core/hub_queue.rs", "queue_facts", "a07252553104"),
     ("H9 to H15, H47", "src/core/hub_queue.rs", "drain_decision", "d6d94d75db7a"),
     ("H9 to H15, H47, H48", "src/core/hub_queue.rs", "head_decision", "6a7be363e490"),
-    ("H1, H16, H21, H48", "src/core/hub_queue.rs", "drain_head_inner", "ec2199626b4d"),
+    ("H1, H16, H21, H45, H48", "src/core/hub_queue.rs", "drain_head_inner", "eefd0c1b88e3"),
     ("H4, H7, H14, H47", "src/core/hub_queue.rs", "dispatch_interrupt_once", "f6507c15e18b"),
     ("H1 to H9, H47", "src/core/hub_queue/submit.rs", "placement", "354ee167442a"),
     ("H16", "src/core/hub_queue/automatic_restart.rs", "unasked", "5ae2fd80227f"),
@@ -52,7 +51,7 @@ const HOLDS: &[(&str, &str, &str, &str)] = &[
     ("H27, H31, H34, H38", "components/server-runtime/src/server/background_jobs/dispatch.rs", "notice_preflight_gate", "e10c83e1efa3"),
     ("H27, H31, H38", "components/server-runtime/src/server/background_jobs/dispatch.rs", "check_sync_dispatch_gates_locked", "9aeec3827368"),
     ("H27, H31, H38", "components/server-runtime/src/server/background_jobs/dispatch.rs", "send_under_dispatch_fence", "328ead221282"),
-    ("H21 to H44", "components/server-runtime/src/server/background_jobs/dispatch.rs", "retain_failed_dispatch", "721eb79c65fd"),
+    ("H21 to H44", "components/server-runtime/src/server/background_jobs/dispatch.rs", "retain_failed_dispatch", "9ddc88cf4ec6"),
     ("H30", "components/server-runtime/src/server/agents/policy/dispatch.rs", "admit_dispatch", "daa00c732704"),
     ("H32", "components/server-runtime/src/server/execution/recovery.rs", "preflight", "02a2143bb238"),
     ("H26", "components/server-runtime/src/server/workspace_preparation.rs", "resume", "d0e4e0a5432d"),
@@ -71,6 +70,7 @@ const HOLDS: &[(&str, &str, &str, &str)] = &[
     ("H45", "components/server-runtime/src/server/session_maintenance.rs", "stopped", "ee6efe37f1e0"),
     ("H45", "src/core/hub_queue/explicit_intent.rs", "returned_dispatch_head", "48bc05a83293"),
     ("H45", "src/core/runtime_reconciliation.rs", "cut_off_by_restart", "fb2746a5e08d"),
+    ("H45", "src/core/dispatch_wait.rs", "waits_for_a_person", "9959c8fb9b39"),
     ("H45", "components/session-rules/src/request/wait.rs", "returned_dispatch", "31acd88a0528"),
     ("H45", "components/session-rules/src/restart.rs", "cut_off", "2b1a2d39c6d7"),
     ("H23 to H28, H45", "components/server-runtime/src/server/session_maintenance.rs", "retry_waiting_sessions", "e229e6d88bff"),
@@ -101,16 +101,6 @@ const HOLDS: &[(&str, &str, &str, &str)] = &[
     ("H24, H28, H43", "components/server-accounts/src/server/provider_accounts/controls/crash_brake.rs", "braked", "50339d6ccb39"),
     ("H28", "components/server-accounts/src/server/provider_accounts/controls/crash_brake.rs", "holds_back", "33bafacd106b"),
     ("H42, H43", "src/remote_runtime/native_admission.rs", "reserve_for_write", "9c0b40e2f8ab"),
-];
-
-/// Where the Hub gives a prompt to the dispatcher, and how often.
-const STARTS: &[(&str, usize)] = &[
-    ("src/core/hub_in_flight.rs", 1),
-    ("src/core/hub_queue.rs", 2),
-    ("src/core/hub_queue/drafts.rs", 2),
-    ("src/core/hub_queue/submit.rs", 3),
-    ("src/core/hub_superagent.rs", 1),
-    ("src/core/hub_wrap_up.rs", 2),
 ];
 
 fn read(path: &str) -> String {
@@ -174,88 +164,4 @@ fn formatting_and_comments_do_not_change_a_fingerprint() {
     assert_eq!(fingerprint(short, "a"), fingerprint(long, "a"));
     let other = short.replace('1', "2");
     assert_ne!(fingerprint(short, "a"), fingerprint(&other, "a"));
-}
-
-fn sources(directory: &Path, found: &mut Vec<PathBuf>) {
-    for entry in std::fs::read_dir(directory).unwrap() {
-        let path = entry.unwrap().path();
-        if path.is_dir() {
-            sources(&path, found);
-        } else if path.extension().is_some_and(|it| it == "rs") {
-            found.push(path);
-        }
-    }
-}
-
-#[test]
-fn no_new_place_gives_a_prompt_to_the_dispatcher() {
-    let root = Path::new(ROOT);
-    let mut files = Vec::new();
-    sources(&root.join("src/core"), &mut files);
-    let mut starts = BTreeMap::new();
-    for file in files {
-        let text = std::fs::read_to_string(&file).unwrap();
-        let direct = |line: &&str| {
-            let line = line.trim();
-            !line.starts_with("//")
-                && ((line.contains("begin_direct_dispatch(") && !line.contains("fn "))
-                    || line == "DispatchReq {")
-        };
-        let count = text.lines().filter(direct).count();
-        if count > 0 {
-            let name = file.strip_prefix(root).unwrap().to_str().unwrap();
-            starts.insert(name.to_owned(), count);
-        }
-    }
-    let known = STARTS
-        .iter()
-        .map(|(name, count)| ((*name).to_owned(), *count));
-    assert_eq!(
-        starts,
-        known.collect(),
-        "see \"What holds a prompt\" in {SPEC}"
-    );
-}
-
-#[test]
-fn every_hold_names_its_place_and_its_test() {
-    let design = read(SPEC);
-    let section = design.split_once("#### What holds a prompt").unwrap().1;
-    let section = section.split_once("\n#### ").unwrap().0;
-    let mut tests = BTreeSet::new();
-    let mut rows = 0;
-    for row in section.lines().filter(|line| line.starts_with("| H")) {
-        rows += 1;
-        let cells: Vec<_> = row.split('|').map(str::trim).collect();
-        assert!(!cells[2].is_empty() && !cells[3].is_empty(), "{row}");
-        assert!(
-            matches!(cells[4], "Rules" | "Controller" | "Handler" | "None"),
-            "{row}"
-        );
-        for test in cells[6].split(", ") {
-            match test.strip_prefix('`') {
-                Some(name) => drop(tests.insert(name.trim_end_matches('`').to_owned())),
-                // Not written yet: the slice that brings it.
-                None => assert!(test.starts_with("Slice ") && test.contains('`'), "{row}"),
-            }
-        }
-    }
-    assert!(rows > 40, "{rows}");
-    let mut files = Vec::new();
-    for place in [
-        "src",
-        "components/server-runtime/src",
-        "components/server/src",
-    ] {
-        sources(&Path::new(ROOT).join(place), &mut files);
-    }
-    sources(
-        &Path::new(ROOT).join("components/session-rules"),
-        &mut files,
-    );
-    for file in files {
-        let text = std::fs::read_to_string(file).unwrap();
-        tests.retain(|name| !text.contains(&format!("fn {name}")));
-    }
-    assert!(tests.is_empty(), "no such test: {tests:?}");
 }

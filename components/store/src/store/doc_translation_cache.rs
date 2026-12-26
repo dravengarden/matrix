@@ -4,7 +4,7 @@ use crate::store::observed_sql as sql;
 use anyhow::{Context as _, Result, ensure};
 use sqlx::QueryBuilder;
 
-use super::{PostgresStorage, SqliteStorage, Store};
+use super::{SqliteStorage, Store};
 
 mod ledger;
 
@@ -48,10 +48,7 @@ fn unique_keys(cache_keys: &[String]) -> Vec<&str> {
 
 macro_rules! dispatch {
     ($store:expr, $method:ident($($arg:expr),*)) => {
-        match &$store.backend {
-            crate::store::StorageBackend::Postgres(db) => db.$method($($arg),*).await,
-            crate::store::StorageBackend::Sqlite(db) => db.$method($($arg),*).await,
-        }
+        $store.sqlite().$method($($arg),*).await
     };
 }
 
@@ -143,217 +140,204 @@ impl Store {
 // Keep the queries and their bounds identical on the two backends. QueryBuilder
 // generates the appropriate parameter syntax; both support the window functions
 // and conflict handling used here.
-macro_rules! implementation {
-    ($backend:ty, $db:ty) => {
-        impl $backend {
-            async fn get_doc_translations(
-                &self,
-                cache_keys: &[&str],
-            ) -> Result<Vec<DocTranslationCacheEntry>> {
-                let mut entries = Vec::new();
-                for chunk in cache_keys.chunks(BATCH_SIZE) {
-                    let mut query = QueryBuilder::<$db>::new(
-                        "SELECT cache_key, route_hash, target_lang, provider_model, prompt_ver, \
+
+impl SqliteStorage {
+    async fn get_doc_translations(
+        &self,
+        cache_keys: &[&str],
+    ) -> Result<Vec<DocTranslationCacheEntry>> {
+        let mut entries = Vec::new();
+        for chunk in cache_keys.chunks(BATCH_SIZE) {
+            let mut query = QueryBuilder::<sqlx::Sqlite>::new(
+                "SELECT cache_key, route_hash, target_lang, provider_model, prompt_ver, \
                          translated_md, byte_len, created_at_ms, last_accessed_ms \
                          FROM doc_translation_cache WHERE cache_key IN (",
-                    );
-                    let mut keys = query.separated(", ");
-                    for key in chunk {
-                        keys.push_bind(*key);
-                    }
-                    keys.push_unseparated(")");
-                    entries.extend(
-                        sql::wrap(query.build_query_as::<DocTranslationCacheEntry>())
-                            .fetch_all(&self.pool)
-                            .await
-                            .context("read document translations")?,
-                    );
-                }
-                Ok(entries)
+            );
+            let mut keys = query.separated(", ");
+            for key in chunk {
+                keys.push_bind(*key);
             }
-
-            /// The next entries by key, to copy them all.
-            async fn doc_translations_after(
-                &self,
-                key: &str,
-                limit: i64,
-            ) -> Result<Vec<DocTranslationCacheEntry>> {
-                sql::query_as(
-                    "SELECT cache_key, route_hash, target_lang, provider_model, prompt_ver, \
-                     translated_md, byte_len, created_at_ms, last_accessed_ms \
-                     FROM doc_translation_cache WHERE cache_key > $1 ORDER BY cache_key LIMIT $2",
-                )
-                .bind(key)
-                .bind(limit)
-                .fetch_all(&self.pool)
-                .await
-                .context("copy document translations")
-            }
-
-            async fn put_doc_translations(
-                &self,
-                entries: &[&DocTranslationCacheEntry],
-            ) -> Result<()> {
-                if entries.is_empty() {
-                    return Ok(());
-                }
-                let mut tx = sql::begin(&self.pool).await?;
-                for chunk in entries.chunks(BATCH_SIZE) {
-                    let mut query = QueryBuilder::<$db>::new(
-                        "INSERT INTO doc_translation_cache \
-                         (cache_key, route_hash, target_lang, provider_model, prompt_ver, \
-                          translated_md, byte_len, created_at_ms, last_accessed_ms) ",
-                    );
-                    query.push_values(chunk, |mut row, entry| {
-                        row.push_bind(&entry.cache_key)
-                            .push_bind(&entry.route_hash)
-                            .push_bind(&entry.target_lang)
-                            .push_bind(&entry.provider_model)
-                            .push_bind(&entry.prompt_ver)
-                            .push_bind(&entry.translated_md)
-                            .push_bind(entry.byte_len)
-                            .push_bind(entry.created_at_ms)
-                            .push_bind(entry.last_accessed_ms);
-                    });
-                    query.push(" ON CONFLICT (cache_key) DO NOTHING");
-                    sql::wrap(query.build())
-                        .execute(&mut *tx)
-                        .await
-                        .context("insert document translations")?;
-                }
-                sql::commit(tx)
-                    .await
-                    .context("commit document translations")
-            }
-
-            async fn touch_doc_translations(
-                &self,
-                cache_keys: &[&str],
-                now_ms: i64,
-                older_than_ms: i64,
-            ) -> Result<()> {
-                if cache_keys.is_empty() {
-                    return Ok(());
-                }
-                let mut tx = sql::begin(&self.pool).await?;
-                for chunk in cache_keys.chunks(BATCH_SIZE) {
-                    let mut query = QueryBuilder::<$db>::new(
-                        "UPDATE doc_translation_cache SET last_accessed_ms = ",
-                    );
-                    query
-                        .push_bind(now_ms)
-                        .push(" WHERE last_accessed_ms < ")
-                        .push_bind(older_than_ms)
-                        .push(" AND cache_key IN (");
-                    let mut keys = query.separated(", ");
-                    for key in chunk {
-                        keys.push_bind(*key);
-                    }
-                    keys.push_unseparated(")");
-                    sql::wrap(query.build())
-                        .execute(&mut *tx)
-                        .await
-                        .context("touch document translations")?;
-                }
-                sql::commit(tx)
-                    .await
-                    .context("commit document translation touch")
-            }
-
-            async fn trim_doc_translation_cache_lru(
-                &self,
-                max_bytes: i64,
-                max_rows: i64,
-            ) -> Result<u64> {
-                // Removing the oldest rows until both caps are met keeps the
-                // longest newest-first prefix that fits them; the key breaks
-                // timestamp ties. Measuring takes no write lock, and each
-                // delete is a short transaction of its own, so a trim of a
-                // full cache never holds up other writers.
-                let stats = self.doc_translation_cache_stats().await?;
-                let mut excess_rows = stats.total_rows.saturating_sub(max_rows);
-                let mut excess_bytes = stats.total_bytes.saturating_sub(max_bytes);
-                let mut deleted = 0;
-                while excess_rows > 0 || excess_bytes > 0 {
-                    let oldest: Vec<(String, i64, i32)> = sql::query_as(
-                        "SELECT cache_key, last_accessed_ms, byte_len \
-                         FROM doc_translation_cache \
-                         ORDER BY last_accessed_ms, cache_key LIMIT $1",
-                    )
-                    .bind(i64::try_from(BATCH_SIZE)?)
+            keys.push_unseparated(")");
+            entries.extend(
+                sql::wrap(query.build_query_as::<DocTranslationCacheEntry>())
                     .fetch_all(&self.pool)
                     .await
-                    .context("read the oldest document translations")?;
-                    let mut victims = Vec::new();
-                    let mut newest_ms = 0;
-                    for (key, accessed_ms, byte_len) in oldest {
-                        if excess_rows <= 0 && excess_bytes <= 0 {
-                            break;
-                        }
-                        excess_rows -= 1;
-                        excess_bytes -= i64::from(byte_len);
-                        newest_ms = accessed_ms;
-                        victims.push(key);
-                    }
-                    if victims.is_empty() {
-                        break;
-                    }
-                    // A row used since then is no longer one of the oldest.
-                    let mut query = QueryBuilder::<$db>::new(
-                        "DELETE FROM doc_translation_cache WHERE last_accessed_ms <= ",
-                    );
-                    query.push_bind(newest_ms).push(" AND cache_key IN (");
-                    let mut keys = query.separated(", ");
-                    for key in &victims {
-                        keys.push_bind(key.as_str());
-                    }
-                    keys.push_unseparated(")");
-                    let result = sql::wrap(query.build())
-                        .execute(&self.pool)
-                        .await
-                        .context("trim document translation cache")?;
-                    // Another trim is at work: the next one sees what is left.
-                    if result.rows_affected() == 0 {
-                        break;
-                    }
-                    deleted += result.rows_affected();
-                }
-                Ok(deleted)
-            }
+                    .context("read document translations")?,
+            );
+        }
+        Ok(entries)
+    }
 
-            async fn clear_doc_translation_cache(&self, route_hash: Option<&str>) -> Result<u64> {
-                let result = match route_hash {
-                    Some(hash) => {
-                        sql::query("DELETE FROM doc_translation_cache WHERE route_hash = $1")
-                            .bind(hash)
-                            .execute(&self.pool)
-                            .await
-                    }
-                    None => {
-                        sql::query("DELETE FROM doc_translation_cache")
-                            .execute(&self.pool)
-                            .await
-                    }
-                }
-                .context("clear document translation cache")?;
-                Ok(result.rows_affected())
-            }
+    /// The next entries by key, to copy them all.
+    async fn doc_translations_after(
+        &self,
+        key: &str,
+        limit: i64,
+    ) -> Result<Vec<DocTranslationCacheEntry>> {
+        sql::query_as(
+            "SELECT cache_key, route_hash, target_lang, provider_model, prompt_ver, \
+                     translated_md, byte_len, created_at_ms, last_accessed_ms \
+                     FROM doc_translation_cache WHERE cache_key > $1 ORDER BY cache_key LIMIT $2",
+        )
+        .bind(key)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await
+        .context("copy document translations")
+    }
 
-            async fn doc_translation_cache_stats(&self) -> Result<DocTranslationCacheStats> {
-                sql::query_as(
-                    "SELECT COUNT(*) AS total_rows, COALESCE(SUM(byte_len), 0) AS total_bytes \
-                     FROM doc_translation_cache",
-                )
-                .fetch_one(&self.pool)
+    async fn put_doc_translations(&self, entries: &[&DocTranslationCacheEntry]) -> Result<()> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let mut tx = sql::begin(&self.pool).await?;
+        for chunk in entries.chunks(BATCH_SIZE) {
+            let mut query = QueryBuilder::<sqlx::Sqlite>::new(
+                "INSERT INTO doc_translation_cache \
+                         (cache_key, route_hash, target_lang, provider_model, prompt_ver, \
+                          translated_md, byte_len, created_at_ms, last_accessed_ms) ",
+            );
+            query.push_values(chunk, |mut row, entry| {
+                row.push_bind(&entry.cache_key)
+                    .push_bind(&entry.route_hash)
+                    .push_bind(&entry.target_lang)
+                    .push_bind(&entry.provider_model)
+                    .push_bind(&entry.prompt_ver)
+                    .push_bind(&entry.translated_md)
+                    .push_bind(entry.byte_len)
+                    .push_bind(entry.created_at_ms)
+                    .push_bind(entry.last_accessed_ms);
+            });
+            query.push(" ON CONFLICT (cache_key) DO NOTHING");
+            sql::wrap(query.build())
+                .execute(&mut *tx)
                 .await
-                .context("read document translation cache stats")
+                .context("insert document translations")?;
+        }
+        sql::commit(tx)
+            .await
+            .context("commit document translations")
+    }
+
+    async fn touch_doc_translations(
+        &self,
+        cache_keys: &[&str],
+        now_ms: i64,
+        older_than_ms: i64,
+    ) -> Result<()> {
+        if cache_keys.is_empty() {
+            return Ok(());
+        }
+        let mut tx = sql::begin(&self.pool).await?;
+        for chunk in cache_keys.chunks(BATCH_SIZE) {
+            let mut query = QueryBuilder::<sqlx::Sqlite>::new(
+                "UPDATE doc_translation_cache SET last_accessed_ms = ",
+            );
+            query
+                .push_bind(now_ms)
+                .push(" WHERE last_accessed_ms < ")
+                .push_bind(older_than_ms)
+                .push(" AND cache_key IN (");
+            let mut keys = query.separated(", ");
+            for key in chunk {
+                keys.push_bind(*key);
+            }
+            keys.push_unseparated(")");
+            sql::wrap(query.build())
+                .execute(&mut *tx)
+                .await
+                .context("touch document translations")?;
+        }
+        sql::commit(tx)
+            .await
+            .context("commit document translation touch")
+    }
+
+    async fn trim_doc_translation_cache_lru(&self, max_bytes: i64, max_rows: i64) -> Result<u64> {
+        // Removing the oldest rows until both caps are met keeps the
+        // longest newest-first prefix that fits them; the key breaks
+        // timestamp ties. Measuring takes no write lock, and each
+        // delete is a short transaction of its own, so a trim of a
+        // full cache never holds up other writers.
+        let stats = self.doc_translation_cache_stats().await?;
+        let mut excess_rows = stats.total_rows.saturating_sub(max_rows);
+        let mut excess_bytes = stats.total_bytes.saturating_sub(max_bytes);
+        let mut deleted = 0;
+        while excess_rows > 0 || excess_bytes > 0 {
+            let oldest: Vec<(String, i64, i32)> = sql::query_as(
+                "SELECT cache_key, last_accessed_ms, byte_len \
+                         FROM doc_translation_cache \
+                         ORDER BY last_accessed_ms, cache_key LIMIT $1",
+            )
+            .bind(i64::try_from(BATCH_SIZE)?)
+            .fetch_all(&self.pool)
+            .await
+            .context("read the oldest document translations")?;
+            let mut victims = Vec::new();
+            let mut newest_ms = 0;
+            for (key, accessed_ms, byte_len) in oldest {
+                if excess_rows <= 0 && excess_bytes <= 0 {
+                    break;
+                }
+                excess_rows -= 1;
+                excess_bytes -= i64::from(byte_len);
+                newest_ms = accessed_ms;
+                victims.push(key);
+            }
+            if victims.is_empty() {
+                break;
+            }
+            // A row used since then is no longer one of the oldest.
+            let mut query = QueryBuilder::<sqlx::Sqlite>::new(
+                "DELETE FROM doc_translation_cache WHERE last_accessed_ms <= ",
+            );
+            query.push_bind(newest_ms).push(" AND cache_key IN (");
+            let mut keys = query.separated(", ");
+            for key in &victims {
+                keys.push_bind(key.as_str());
+            }
+            keys.push_unseparated(")");
+            let result = sql::wrap(query.build())
+                .execute(&self.pool)
+                .await
+                .context("trim document translation cache")?;
+            // Another trim is at work: the next one sees what is left.
+            if result.rows_affected() == 0 {
+                break;
+            }
+            deleted += result.rows_affected();
+        }
+        Ok(deleted)
+    }
+
+    async fn clear_doc_translation_cache(&self, route_hash: Option<&str>) -> Result<u64> {
+        let result = match route_hash {
+            Some(hash) => {
+                sql::query("DELETE FROM doc_translation_cache WHERE route_hash = $1")
+                    .bind(hash)
+                    .execute(&self.pool)
+                    .await
+            }
+            None => {
+                sql::query("DELETE FROM doc_translation_cache")
+                    .execute(&self.pool)
+                    .await
             }
         }
-    };
-}
+        .context("clear document translation cache")?;
+        Ok(result.rows_affected())
+    }
 
-implementation!(PostgresStorage, sqlx::Postgres);
-implementation!(SqliteStorage, sqlx::Sqlite);
+    async fn doc_translation_cache_stats(&self) -> Result<DocTranslationCacheStats> {
+        sql::query_as(
+            "SELECT COUNT(*) AS total_rows, COALESCE(SUM(byte_len), 0) AS total_bytes \
+                     FROM doc_translation_cache",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .context("read document translation cache stats")
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -576,13 +560,5 @@ mod tests {
         drop(writer);
         assert_eq!(store.trim_doc_translation_cache_lru(6, 1).await.unwrap(), 1);
         assert_eq!(read_entries(&store, &["b".into()]).await.len(), 1);
-    }
-
-    #[tokio::test]
-    #[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-    async fn postgres_doc_translation_cache_contract() {
-        let url = std::env::var("COWBOY_TEST_POSTGRES_URL")
-            .expect("COWBOY_TEST_POSTGRES_URL must name an isolated empty database");
-        cache_contract(&url).await;
     }
 }

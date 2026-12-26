@@ -1265,20 +1265,6 @@ async fn sqlite_p10_management_contract() {
     run_p10_management_contract(None).await;
 }
 
-#[tokio::test]
-#[ignore = "requires the isolated PostgreSQL fixture"]
-async fn postgres_p10_management_contract() {
-    let url = std::env::var("MATRIX_TEST_POSTGRES_URL")
-        .or_else(|_| {
-            std::env::vars()
-                .find(|(key, _)| key.ends_with("_TEST_POSTGRES_URL"))
-                .map(|(_, val)| val)
-                .ok_or(std::env::VarError::NotPresent)
-        })
-        .expect("isolated PostgreSQL URL required");
-    run_p10_management_contract(Some(url)).await;
-}
-
 fn environment_write(
     slug: &str,
     expected_revision: i64,

@@ -1,7 +1,7 @@
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
-use super::{EvalLedger, Family, is_token48, read_ledger, write_ledger};
+use super::{Family, is_token48, read_ledger, write_ledger};
 use crate::store::{Store, observed_sql as sql, strip_nul_str};
 
 pub const EVAL_HOUR_MS: i64 = 3_600_000;

@@ -70,11 +70,7 @@ fn watch() -> PeerWatch {
 
 /// What the projection runs when it reads the echo of a notice of `s`.
 async fn echo(store: &Store, cmid: &str, actor: bool) -> bool {
-    let max = match store.backend {
-        StorageBackend::Postgres(_) => "GREATEST",
-        StorageBackend::Sqlite(_) => "MAX",
-    };
-    let accept = accept_echo_sql(cmid, max, actor);
+    let accept = accept_echo_sql(cmid, "MAX", actor);
     let settled = on_pool!(store, db => sql::query(&accept)
         .bind("s")
         .bind(cmid)
@@ -298,11 +294,4 @@ impl Store {
 #[tokio::test]
 async fn a_moved_session_answers_for_its_rows() {
     rows_of_a_moved_session("sqlite::memory:").await;
-}
-
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_a_moved_session_answers_for_its_rows() {
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated database URL");
-    rows_of_a_moved_session(&url).await;
 }

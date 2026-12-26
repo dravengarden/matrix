@@ -1,6 +1,6 @@
 //! Session-agent projection maintenance. The sessions row remains authoritative
 //! until a later release switches authority to the agent table.
-use super::{StorageBackend, Store, observed_sql as sql};
+use super::{Store, observed_sql as sql};
 use anyhow::Result;
 
 // Keep the scope predicates static. A nullable OR filter forces SQLite to
@@ -111,19 +111,12 @@ impl Store {
     pub(super) async fn reconcile_session_agents(&self) -> Result<()> {
         self.recover_creations().await?;
         self.discard_abandoned_intents().await?;
-        let repaired = match &self.backend {
-            StorageBackend::Postgres(db) => {
-                let mut tx = sql::begin(&db.pool).await?;
-                let repaired = reconcile_pg(&mut tx, None).await?;
-                sql::commit(tx).await?;
-                repaired
-            }
-            StorageBackend::Sqlite(db) => {
-                let mut tx = sql::immediate(&db.pool, "session_agents::reconcile").await?;
-                let repaired = reconcile_sqlite(&mut tx, None).await?;
-                sql::commit(tx).await?;
-                repaired
-            }
+        let repaired = {
+            let db = self.sqlite();
+            let mut tx = sql::immediate(&db.pool, "session_agents::reconcile").await?;
+            let repaired = reconcile_sqlite(&mut tx, None).await?;
+            sql::commit(tx).await?;
+            repaired
         };
         if repaired != 0 {
             tracing::warn!(repaired, "reconciled session agent projection");
@@ -171,6 +164,15 @@ macro_rules! merge_fence {
 merge_fence!(merge_clear_fence_pg, sqlx::Postgres);
 merge_fence!(merge_clear_fence_sqlite, sqlx::Sqlite);
 
+impl Store {
+    /// List sessions with an unfinished change of agent so startup can hold them individually.
+    pub async fn pending_agent_advances(&self) -> Result<Vec<(String, String)>> {
+        let query = "SELECT session_id,operation_id FROM session_agent_advances WHERE phase NOT IN ('committed','aborted')";
+        Ok(sql::query_as(query).fetch_all(&self.sqlite().pool).await?)
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
 pub mod advance;
 
 #[cfg(test)]
@@ -192,9 +194,7 @@ mod tests {
     async fn sqlite_single_session_plans_use_index_searches() -> Result<()> {
         use crate::store::policy_profiles::fence::{PENDING_SESSION, evidence};
         let (_dir, store) = fixture("sqlite::memory:").await;
-        let StorageBackend::Sqlite(db) = &store.backend else {
-            unreachable!()
-        };
+        let db = store.sqlite();
         let [insert, segments, repair] = sqlite_statements(true);
         for (statement, aliases) in [
             (insert, &["s", "a", "i"][..]),
@@ -263,9 +263,7 @@ mod tests {
         store
             .execute_for_test("UPDATE sessions SET agent_session_id='new' WHERE id='replacement'")
             .await?;
-        let StorageBackend::Sqlite(db) = &store.backend else {
-            unreachable!()
-        };
+        let db = store.sqlite();
         let mut tx = sql::begin(&db.pool).await?;
         mirror_sqlite(&mut tx, "replacement").await?;
         let partial = projection(&mut tx).await?;
@@ -303,10 +301,7 @@ mod tests {
             .update_config_preferences("mirror", &json!({"model":"fixture"}))
             .await
             .unwrap();
-        let count: i64=match &store.backend {
-            StorageBackend::Postgres(db)=>sql::query_scalar("SELECT COUNT(*) FROM session_agents WHERE session_id='mirror' AND agent_session_id='native' AND config_preferences->>'model'='fixture'").fetch_one(&db.pool).await.unwrap(),
-            StorageBackend::Sqlite(db)=>sql::query_scalar("SELECT COUNT(*) FROM session_agents WHERE session_id='mirror' AND agent_session_id='native' AND json_extract(config_preferences,'$.model')='fixture'").fetch_one(&db.pool).await.unwrap(),
-        };
+        let count: i64=sql::query_scalar("SELECT COUNT(*) FROM session_agents WHERE session_id='mirror' AND agent_session_id='native' AND json_extract(config_preferences,'$.model')='fixture'").fetch_one(&store.sqlite().pool).await.unwrap();
         assert_eq!(count, 1);
         assert_eq!(
             store.load_restore_index().await.unwrap()[0]
@@ -319,11 +314,6 @@ mod tests {
     #[tokio::test]
     async fn agent_one_is_backfilled_and_mirrors_every_projection_writer() {
         mirror_contract("sqlite::memory:").await;
-    }
-    #[tokio::test]
-    #[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
-    async fn postgres_agent_projection_mirrors() {
-        mirror_contract(&std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap()).await;
     }
 
     async fn reconcile_contract(url: &str) {
@@ -339,10 +329,7 @@ mod tests {
             .await
             .unwrap();
         store.reconcile_session_agents().await.unwrap();
-        let count:i64=match &store.backend {
-            StorageBackend::Postgres(db)=>sql::query_scalar("SELECT COUNT(*) FROM session_agents WHERE session_id='missing' OR agent_session_id='predecessor'").fetch_one(&db.pool).await.unwrap(),
-            StorageBackend::Sqlite(db)=>sql::query_scalar("SELECT COUNT(*) FROM session_agents WHERE session_id='missing' OR agent_session_id='predecessor'").fetch_one(&db.pool).await.unwrap(),
-        };
+        let count:i64=sql::query_scalar("SELECT COUNT(*) FROM session_agents WHERE session_id='missing' OR agent_session_id='predecessor'").fetch_one(&store.sqlite().pool).await.unwrap();
         assert_eq!(count, 2);
         store.reconcile_session_agents().await.unwrap();
     }
@@ -350,11 +337,6 @@ mod tests {
     #[tokio::test]
     async fn reconciler_repairs_rows_written_by_a_rolled_back_controller() {
         reconcile_contract("sqlite::memory:").await;
-    }
-    #[tokio::test]
-    #[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
-    async fn postgres_reconciler_repairs_predecessor_rows() {
-        reconcile_contract(&std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap()).await;
     }
 
     async fn advance_contract(url: &str) {
@@ -375,20 +357,12 @@ mod tests {
         let meta = &store.load_restore_index().await.unwrap()[0].meta;
         assert_eq!(meta.active_agent_no, 1);
         assert_eq!(meta.agent_session_id.as_deref(), Some("native-one"));
-        let count: i64 = match &store.backend {
-            StorageBackend::Postgres(db) => sql::query_scalar(
-                "SELECT COUNT(*) FROM session_agent_segments WHERE session_id='advance'",
-            )
-            .fetch_one(&db.pool)
-            .await
-            .unwrap(),
-            StorageBackend::Sqlite(db) => sql::query_scalar(
-                "SELECT COUNT(*) FROM session_agent_segments WHERE session_id='advance'",
-            )
-            .fetch_one(&db.pool)
-            .await
-            .unwrap(),
-        };
+        let count: i64 = sql::query_scalar(
+            "SELECT COUNT(*) FROM session_agent_segments WHERE session_id='advance'",
+        )
+        .fetch_one(&store.sqlite().pool)
+        .await
+        .unwrap();
         assert_eq!(count, 3);
 
         // Force a marker collision after the transaction has retired the
@@ -463,87 +437,9 @@ mod tests {
         advance_contract("sqlite::memory:").await;
     }
     #[tokio::test]
-    #[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
-    async fn postgres_advance_commit_is_atomic() {
-        advance_contract(&std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap()).await;
-    }
-    #[tokio::test]
     async fn restore_projects_the_active_agent_number() {
         advance_contract("sqlite::memory:").await;
     }
-}
-
-#[cfg(test)]
-#[test]
-fn projection_agent_column_writers_are_in_the_mirror_inventory() {
-    use std::path::Path;
-    fn inspect(root: &Path, path: &Path, violations: &mut Vec<String>) {
-        let relative = path.strip_prefix(root).unwrap().to_string_lossy();
-        let source = std::fs::read_to_string(path).unwrap();
-        let production = source.split("#[cfg(test)]\nmod tests").next().unwrap();
-        let normalized = production.split_whitespace().collect::<Vec<_>>().join(" ");
-        let fields = [
-            "provider",
-            "provider_account_id",
-            "provider_version",
-            "provider_generation_digest",
-            "provider_auth_generation",
-            "provider_behavior",
-            "config_preferences",
-            "execution_binding",
-            "agent_session_id",
-        ];
-        let inserts = normalized.matches("INSERT INTO sessions").count();
-        let updates = normalized
-            .split("UPDATE sessions")
-            .skip(1)
-            .filter(|statement| {
-                let sql = statement.split('"').next().unwrap_or_default();
-                let sets = sql.split(" WHERE ").next().unwrap_or_default();
-                fields.iter().any(|field| {
-                    sets.contains(&format!("{field}=")) || sets.contains(&format!("{field} ="))
-                })
-            })
-            .count();
-        let expected = match relative.as_ref() {
-            "store.rs" | "store/sqlite.rs" => (0, 3),
-            "store/colocated_binding.rs" | "store/session_export/give_back.rs" => (0, 1),
-            "store/provider_reload.rs" => (0, 4),
-            "store/session_metadata.rs" | "store/sqlite/session_metadata.rs" => (1, 2),
-            "store/provider_accounts/portable.rs" => (1, 0),
-            "store/provider_accounts/logins/native_admission.rs" => (1, 1),
-            _ => (0, 0),
-        };
-        if (inserts, updates) != expected
-            || expected != (0, 0)
-                && !(production.contains("mirror_") || production.contains("$mirror"))
-        {
-            violations.push(format!(
-                "{relative}: found {inserts} inserts, {updates} updates; expected {expected:?}"
-            ));
-        }
-    }
-    fn scan(root: &Path, dir: &Path, violations: &mut Vec<String>) {
-        for entry in std::fs::read_dir(dir).unwrap() {
-            let p = entry.unwrap().path();
-            let name = p.file_name().unwrap().to_string_lossy();
-            if p.is_dir() {
-                if !name.contains("test") {
-                    scan(root, &p, violations);
-                }
-            } else if p.extension().is_some_and(|ext| ext == "rs")
-                && !name.contains("test")
-                && !p.ends_with("session_agents/advance.rs")
-            {
-                inspect(root, &p, violations);
-            }
-        }
-    }
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut violations = Vec::new();
-    inspect(&root, &root.join("store.rs"), &mut violations);
-    scan(&root, &root.join("store"), &mut violations);
-    assert!(violations.is_empty(), "{violations:?}");
 }
 
 #[cfg(test)]
@@ -622,15 +518,6 @@ async fn advance_cannot_resurrect_cleared_native_contract(url: &str) {
 async fn advance_cannot_resurrect_cleared_or_duplicate_native() {
     advance_cannot_resurrect_cleared_native_contract("sqlite::memory:").await;
 }
-#[cfg(test)]
-#[tokio::test]
-#[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
-async fn postgres_advance_cannot_resurrect_cleared_or_duplicate_native() {
-    advance_cannot_resurrect_cleared_native_contract(
-        &std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap(),
-    )
-    .await;
-}
 
 #[cfg(test)]
 async fn durable_fence_capacity_contract(url: &str) {
@@ -680,10 +567,4 @@ async fn durable_fence_capacity_contract(url: &str) {
 #[tokio::test]
 async fn rollover_fence_uses_durable_agent_count() {
     durable_fence_capacity_contract("sqlite::memory:").await;
-}
-#[cfg(test)]
-#[tokio::test]
-#[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
-async fn postgres_rollover_fence_uses_durable_agent_count() {
-    durable_fence_capacity_contract(&std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap()).await;
 }

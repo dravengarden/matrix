@@ -858,13 +858,21 @@ async fn await_provider_reload_rollback(
     cancel_gen: u64,
     pre_effect_stop_id: Option<&str>,
 ) -> RollbackAwaitOutcome {
+    // Every reload takes the ownership before it begins. So while the ownership is
+    // still that of this cancellation, the record is not of a newer reload.
+    let operation = shared.hub.provider_reload_operation(session_id);
+    if !cancellation_owner_still_active(shared, session_id, cancel_gen) {
+        return RollbackAwaitOutcome::Superseded;
+    }
     match shared.hub.prepare_provider_reload_rollback(
         session_id,
         kept,
         expected_target,
+        operation.as_deref(),
         cleared,
         pre_effect_stop_id,
     ) {
+        crate::core::PrepareProviderReloadRollback::Superseded => RollbackAwaitOutcome::Superseded,
         crate::core::PrepareProviderReloadRollback::NotApplicable
         | crate::core::PrepareProviderReloadRollback::AppliedWithoutStore => {
             if cancellation_owner_still_active(shared, session_id, cancel_gen) {
@@ -915,7 +923,7 @@ async fn await_provider_reload_rollback(
                     }
                 }
                 Ok(Ok(Err(error))) => {
-                    // R3-H8: Postgres may have committed the rollback and lost
+                    // R3-H8: the database may have committed the rollback and lost
                     // the reply. Keep the rollback uncertain and reconcile
                     // against live SQL by durable `operation_id` before
                     // settling; never drop uncertainty on an ambiguous error.
@@ -2617,6 +2625,7 @@ pub(super) mod tests {
             "reconcile-f11",
             Some(&surviving),
             ("3.6.58", "sha256:target"),
+            None,
             false,
             None,
         );
@@ -3497,5 +3506,162 @@ pub(super) mod tests {
             .await,
             crate::core::StopAttemptOutcome::Confirmed
         ));
+    }
+
+    /// Who waits for storage before a stop leaves finds that its reload is over by
+    /// then, and perhaps that another one has begun. That one keeps its record.
+    #[tokio::test]
+    async fn a_stop_does_not_bring_back_the_record_of_its_ended_reload() {
+        use crate::core::{ReloadCommitOutcome, StopAttemptOutcome, StoreWrite};
+        const S: &str = "s";
+        const NEW: (&str, &str) = ("3.6.58", "sha256:new");
+        const NEWER: (&str, &str) = ("3.6.59", "sha256:newer");
+        for (next, stop_is_written) in [
+            (None, false),
+            (Some(NEW), false),
+            (Some(NEWER), false),
+            (None, true),
+            (Some(NEW), true),
+            (Some(NEWER), true),
+        ] {
+            let case = format!("{next:?} {stop_is_written}");
+            let health = std::sync::Arc::new(crate::core::PersistenceHealth::default());
+            let (sink, mut writes) = crate::core::StoreSink::channel(64, health);
+            let (hub, _runtime, _worker, _, behavior) = named_reload_fixture(S, Some(sink));
+            let begin = |(version, digest): (&str, &str)| {
+                let expected = hub.session_info(S).unwrap().meta;
+                let carry = crate::core::NamedReleaseCarry {
+                    session_id: S.into(),
+                    auth_generation: 2,
+                    version: version.into(),
+                    digest: digest.into(),
+                };
+                hub.begin_provider_reload(
+                    &expected,
+                    version,
+                    digest,
+                    &behavior,
+                    false,
+                    Some(&carry),
+                )
+                .unwrap();
+            };
+            let mut asked = |stop: bool| loop {
+                match writes.try_recv().ok()? {
+                    StoreWrite::ReloadProviderWithRollback { ack_id, .. } if !stop => {
+                        return ack_id;
+                    }
+                    StoreWrite::MarkReloadStopAttempted { ack_id, .. } if stop => return ack_id,
+                    _ => {}
+                }
+            };
+            let acks = hub.store_ack_sink();
+            let wait = Duration::from_secs(5);
+            begin(NEW);
+            let written = asked(false).unwrap();
+            let stop = hub.persist_reload_stop_attempted(S, "reset-1", wait);
+            tokio::pin!(stop);
+            assert!(futures::poll!(&mut stop).is_pending(), "{case}");
+            let mut stop_written = None;
+            if stop_is_written {
+                acks.complete(written, Ok(true));
+                assert!(futures::poll!(&mut stop).is_pending(), "{case}");
+                stop_written = Some(asked(true).expect("the stop is written"));
+            }
+            // The reload ends, and a person may begin another.
+            hub.set_status(S, Status::Running, None);
+            assert!(!hub.has_provider_reload_rollback(S), "{case}");
+            if let Some(next) = next {
+                begin(next);
+            }
+            let key = Hub::rollback_setting_key(S);
+            let known = hub.setting(&key);
+            assert_eq!(
+                known.as_ref().is_some_and(|it| !it.is_null()),
+                next.is_some()
+            );
+            let next_written = asked(false);
+
+            acks.complete(stop_written.unwrap_or(written), Ok(true));
+            let stop = stop.await;
+            // The stop is not for whatever the session has now.
+            assert!(
+                matches!(stop, StopAttemptOutcome::DefinitivelyRejected(_)),
+                "{case}"
+            );
+            if !stop_is_written {
+                assert!(asked(true).is_none(), "{case}: nothing is written for it");
+            }
+            assert_eq!(hub.setting(&key), known, "{case}");
+            let Some(next) = next else {
+                assert!(!hub.has_provider_reload_rollback(S), "{case}");
+                continue;
+            };
+            // Storage refuses the other one, and that is what it hears.
+            acks.complete(next_written.unwrap(), Ok(false));
+            let outcome = hub.confirm_provider_reload_committed_with_wake(S, next, wait, None);
+            assert!(
+                matches!(
+                    outcome.await,
+                    ReloadCommitOutcome::DefinitivelyRejected { .. }
+                ),
+                "{case}"
+            );
+        }
+    }
+
+    /// The declaration of a reload is denied while a person begins another one, to
+    /// the same release. What is cancelled is the first.
+    #[tokio::test]
+    async fn a_cancelled_reload_spares_the_one_that_came_after() {
+        const S: &str = "s";
+        const NEW: (&str, &str) = ("3.6.58", "sha256:new");
+        let health = std::sync::Arc::new(crate::core::PersistenceHealth::default());
+        let (sink, _writes) = crate::core::StoreSink::channel(64, health);
+        let (hub, runtime, worker, _, behavior) = named_reload_fixture(S, Some(sink));
+        let begin = || {
+            let fence = runtime.begin_reload_fence(S);
+            let owner = runtime.shared.active_reset_owners.lock()[S];
+            let expected = hub.session_info(S).unwrap().meta;
+            let carry = crate::core::NamedReleaseCarry {
+                session_id: S.into(),
+                auth_generation: 2,
+                version: NEW.0.into(),
+                digest: NEW.1.into(),
+            };
+            hub.begin_provider_reload(&expected, NEW.0, NEW.1, &behavior, false, Some(&carry))
+                .unwrap();
+            fence.disarm();
+            (hub.provider_reload_operation(S), owner)
+        };
+        let (first, cancels) = begin();
+        hub.set_status(S, Status::Running, None);
+        let (second, _) = begin();
+        assert!(second.is_some() && first != second);
+        let update = hub.session_info(S).unwrap().meta.provider_update;
+        assert!(update.is_some());
+
+        let cancelled =
+            cancel_claimed_reset(&runtime.shared, S, NEW, "reset-1", cancels, None).await;
+        assert_eq!(cancelled, CancelOutcome::Superseded);
+        // The other one begins just after the cancellation has seen that it may go on.
+        let prepared = hub.prepare_provider_reload_rollback(
+            S,
+            Some(&worker),
+            NEW,
+            first.as_deref(),
+            false,
+            None,
+        );
+        assert!(matches!(
+            prepared,
+            crate::core::PrepareProviderReloadRollback::Superseded
+        ));
+        assert_eq!(hub.provider_reload_operation(S), second);
+        let after = hub.session_info(S).unwrap().meta.provider_update;
+        assert_eq!(
+            after.map(|it| it.started_at_ms),
+            update.map(|it| it.started_at_ms)
+        );
     }
 }

@@ -2,7 +2,7 @@
 //! The macro keeps the state machine/SQL identical across both storage backends;
 //! only transaction durability and existing session timestamp columns differ.
 
-use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
+use super::{SqliteStorage, Store};
 use crate::plugin_operation::resolution::{
     MAX_RESOLUTION_BYTES, ResolutionIntent, ResolutionPermit, ResolutionReceipt,
 };
@@ -175,10 +175,7 @@ impl Record {
 
 macro_rules! dispatch {
     ($store:expr, $method:ident($($arg:expr),* $(,)?)) => {
-        match &$store.backend {
-            StorageBackend::Postgres(db) => db.$method($($arg),*).await,
-            StorageBackend::Sqlite(db) => db.$method($($arg),*).await,
-        }
+        $store.sqlite().$method($($arg),*).await
     };
 }
 
@@ -570,22 +567,6 @@ macro_rules! implement_journal {
 }
 
 implement_journal!(
-    PostgresStorage,
-    "SET LOCAL synchronous_commit = on",
-    "LOCK TABLE plugin_uninstall_operations, plugin_install_operations, plugin_install_staging_resolutions IN SHARE ROW EXCLUSIVE MODE",
-    "UPDATE sessions SET deleted_at = to_timestamp($2::bigint::double precision / 1000), purge_after_at = to_timestamp($3::bigint::double precision / 1000), \
-     status = CASE WHEN status IN ('starting','running','busy') THEN 'exited' ELSE status END \
-     WHERE id = $1 AND machine_id = $4 AND provider = $5 AND deleted_at IS NULL",
-    "deleted_at IS NULL",
-    "UPDATE machines SET id = id WHERE id = $1 AND connection_epoch = $2 AND revoked_at IS NULL",
-    |tx, session, _now| crate::store::session_lineage::seal_lineage_on_delete_pg(tx, session),
-    |tx, session| crate::store::preferences::session_supervisor::remove_session_opt_in_pg(
-        tx, session
-    ),
-    "strpos",
-    r#""C""#
-);
-implement_journal!(
     SqliteStorage,
     "SELECT 1",
     // Reserve the WAL writer before any journal SELECT, even for an empty
@@ -607,18 +588,6 @@ implement_journal!(
     "instr",
     "BINARY"
 );
-
-impl PostgresStorage {
-    async fn unfinished_plugin_uninstalls(&self) -> Result<Vec<(String, String)>> {
-        sql::query_as(
-            "SELECT DISTINCT machine_id, plugin_id FROM plugin_uninstall_operations \
-             WHERE phase NOT IN ('completed', 'compensated', 'aborted')",
-        )
-        .fetch_all(&self.pool)
-        .await
-        .context("list unfinished Plugin uninstalls")
-    }
-}
 
 impl SqliteStorage {
     async fn unfinished_plugin_uninstalls(&self) -> Result<Vec<(String, String)>> {
@@ -872,19 +841,6 @@ mod overview_tests {
         let store = Store::connect("sqlite::memory:", root.path().join("artifacts"))
             .await
             .unwrap();
-        query_contract(&store).await;
-    }
-
-    #[tokio::test]
-    #[ignore = "requires isolated PostgreSQL fixture: just test-postgres"]
-    async fn postgres_upgrade_overview_queries() {
-        let root = tempfile::tempdir().unwrap();
-        let store = Store::connect(
-            &std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated PostgreSQL fixture"),
-            root.path().join("artifacts"),
-        )
-        .await
-        .unwrap();
         query_contract(&store).await;
     }
 }

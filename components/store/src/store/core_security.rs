@@ -102,23 +102,16 @@ impl Store {
     fn security_location(&self, dir: &PluginDir, id: &NamespaceId) -> Result<StorageLocation> {
         let path = namespace_path(dir, id)?;
         let root = dir.root().canonicalize()?;
-        match &self.backend {
-            StorageBackend::Postgres(_) => Ok(StorageLocation::Postgres {
-                data_root: root,
-                schema: crate::plugin_host::postgres_schema_name(id.as_str())?,
-            }),
-            StorageBackend::Sqlite(db) => {
-                let database = db
-                    .durable_database_path()
-                    .context("CoreSecurity requires file-backed SQLite")?
-                    .canonicalize()?;
-                let relative = path.strip_prefix(dir.root())?;
-                Ok(StorageLocation::Sqlite {
-                    database,
-                    namespace: root.join(relative),
-                })
-            }
-        }
+        let database = self
+            .sqlite()
+            .durable_database_path()
+            .context("CoreSecurity requires file-backed SQLite")?
+            .canonicalize()?;
+        let relative = path.strip_prefix(dir.root())?;
+        Ok(StorageLocation::Sqlite {
+            database,
+            namespace: root.join(relative),
+        })
     }
 
     pub async fn open_core_passkeys(

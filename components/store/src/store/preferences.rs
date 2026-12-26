@@ -1,5 +1,5 @@
 //! Typed user preferences. A scope revision and its replay receipt commit together.
-use super::{StorageBackend, Store};
+use super::Store;
 use crate::store::observed_sql as sql;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -320,6 +320,7 @@ impl Store {
         self.update_preferences_as(owner, operation, change, None, None)
             .await
     }
+    #[allow(clippy::too_many_lines)]
     pub async fn update_preferences_as(
         &self,
         owner: &str,
@@ -370,53 +371,96 @@ impl Store {
                 anyhow::bail!("preferences unavailable: {reason}")
             }
         }
-        macro_rules! write { ($db:expr) => {{
-            let mut tx = sql::begin(&$db.pool).await?;
+        Ok({
+            let mut tx = sql::begin(&self.sqlite().pool).await?;
             // Acquire the owner's writer lock before reading, including on SQLite.
             sql::query("INSERT INTO user_preference_owners (owner_user_id, revision) VALUES ($1, 1) ON CONFLICT (owner_user_id) DO UPDATE SET revision=user_preference_owners.revision+1")
-                .bind(owner).execute(&mut *tx).await?;
-            source::unmoved(sql::query_scalar("SELECT revision FROM user_preference_owners WHERE owner_user_id=$1")
-                .bind(source::MARK).fetch_optional(&mut *tx).await?)?;
+            .bind(owner).execute(&mut *tx).await?;
+            source::unmoved(
+                sql::query_scalar(
+                    "SELECT revision FROM user_preference_owners WHERE owner_user_id=$1",
+                )
+                .bind(source::MARK)
+                .fetch_optional(&mut *tx)
+                .await?,
+            )?;
             let receipt: Option<(String,String)> = sql::query_as("SELECT request_hash,result FROM user_preference_operations WHERE owner_user_id=$1 AND operation_id=$2")
-                .bind(owner).bind(operation).fetch_optional(&mut *tx).await?;
+            .bind(owner).bind(operation).fetch_optional(&mut *tx).await?;
             if let Some((old_hash, result)) = receipt {
-                if agent_session.is_some() && person_only_scope(&change.scope) {return Ok(PreferenceResult::Invalid("owner_only_preference"));}
-                if let Some(c)=commit && !known_commit!(&mut *tx, owner, operation, agent_session, c) {
+                if agent_session.is_some() && person_only_scope(&change.scope) {
+                    return Ok(PreferenceResult::Invalid("owner_only_preference"));
+                }
+                if let Some(c) = commit
+                    && !known_commit!(&mut *tx, owner, operation, agent_session, c)
+                {
                     return Ok(PreferenceResult::Invalid("operation_reused"));
                 }
-                return Ok(if hash == old_hash { PreferenceResult::Applied(serde_json::from_str(&result)?) }
-                    else { PreferenceResult::Invalid("operation_reused") });
+                return Ok(if hash == old_hash {
+                    PreferenceResult::Applied(serde_json::from_str(&result)?)
+                } else {
+                    PreferenceResult::Invalid("operation_reused")
+                });
             }
             // Receipt lookup (including the exact old request hash) must
             // precede retirement. The transaction rolls back on either
             // replay or refusal; no new delegation preference is committed.
-            let value: Option<String> = sql::query_scalar("SELECT value FROM user_preferences WHERE owner_user_id=$1 AND scope=$2")
-                .bind(owner).bind(&change.scope).fetch_optional(&mut *tx).await?;
+            let value: Option<String> = sql::query_scalar(
+                "SELECT value FROM user_preferences WHERE owner_user_id=$1 AND scope=$2",
+            )
+            .bind(owner)
+            .bind(&change.scope)
+            .fetch_optional(&mut *tx)
+            .await?;
             let (next, privileged) = match rules::decide(value.as_deref(), change, authority)? {
                 rules::Decided::Answer(answer) => return Ok(answer),
                 rules::Decided::Store { next, privileged } => (next, privileged),
             };
             let encoded = serde_json::to_string(&next)?;
             sql::query("INSERT INTO user_preferences (owner_user_id,scope,value) VALUES ($1,$2,$3) ON CONFLICT (owner_user_id,scope) DO UPDATE SET value=excluded.value")
-                .bind(owner).bind(&change.scope).bind(&encoded).execute(&mut *tx).await?;
+            .bind(owner).bind(&change.scope).bind(&encoded).execute(&mut *tx).await?;
             sql::query("INSERT INTO user_preference_operations (owner_user_id,operation_id,request_hash,result) VALUES ($1,$2,$3,$4)")
-                .bind(owner).bind(operation).bind(&hash).bind(&encoded).execute(&mut *tx).await?;
+            .bind(owner).bind(operation).bind(&hash).bind(&encoded).execute(&mut *tx).await?;
             if privileged {
-                $db.confirm_step_up(&mut tx,owner,operation,commit.ok_or_else(||anyhow::anyhow!("missing confirmation"))?).await?;
+                self.sqlite()
+                    .confirm_step_up(
+                        &mut tx,
+                        owner,
+                        operation,
+                        commit.ok_or_else(|| anyhow::anyhow!("missing confirmation"))?,
+                    )
+                    .await?;
             }
-            if barrier.enabled && let Some(projection)=super::portolan::project(&next)?.or_else(||(change.scope==SKILLS_SCOPE).then(||super::portolan::tombstone("preferences","skills"))){
-                $db.append_portolan(&mut tx,super::portolan::Edit{owner,operation,digest:commit.map_or(hash.as_str(),|c|c.digest),agent_session,base,projection,privileged}).await?;
+            if barrier.enabled
+                && let Some(projection) = super::portolan::project(&next)?.or_else(|| {
+                    (change.scope == SKILLS_SCOPE)
+                        .then(|| super::portolan::tombstone("preferences", "skills"))
+                })
+            {
+                self.sqlite()
+                    .append_portolan(
+                        &mut tx,
+                        super::portolan::Edit {
+                            owner,
+                            operation,
+                            digest: commit.map_or(hash.as_str(), |c| c.digest),
+                            agent_session,
+                            base,
+                            projection,
+                            privileged,
+                        },
+                    )
+                    .await?;
             }
             if privileged {
-                super::portolan::authorization::request().ok_or_else(||anyhow::anyhow!("missing authorization"))?.check(owner,true)?;
+                super::portolan::authorization::request()
+                    .ok_or_else(|| anyhow::anyhow!("missing authorization"))?
+                    .check(owner, true)?;
             }
             sql::commit(tx).await?;
-            if barrier.enabled { self.portolan.notify.notify_one(); }
+            if barrier.enabled {
+                self.portolan.notify.notify_one();
+            }
             PreferenceResult::Applied(next)
-        }}; }
-        Ok(match &self.backend {
-            StorageBackend::Postgres(db) => write!(db),
-            StorageBackend::Sqlite(db) => write!(db),
         })
     }
 }
@@ -455,20 +499,18 @@ mod tests {
         };
         let hash = crate::digest::hex_sha256(&serde_json::to_vec(&change).unwrap());
         let encoded = serde_json::to_string(&committed).unwrap();
-        macro_rules! seed_legacy {
-            ($db:expr) => {{
-                sql::query("INSERT INTO user_preferences (owner_user_id, scope, value) VALUES ($1, $2, $3)")
-                    .bind(&owner).bind(DELEGATION_SCOPE).bind(&encoded)
-                    .execute(&$db.pool).await.unwrap();
-                sql::query("INSERT INTO user_preference_operations (owner_user_id, operation_id, request_hash, result) VALUES ($1, $2, $3, $4)")
-                    .bind(&owner).bind("legacy").bind(&hash).bind(&encoded)
-                    .execute(&$db.pool).await.unwrap();
-            }};
-        }
-        match &store.backend {
-            StorageBackend::Sqlite(db) => seed_legacy!(db),
-            StorageBackend::Postgres(db) => seed_legacy!(db),
-        }
+        sql::query(
+            "INSERT INTO user_preferences (owner_user_id, scope, value) VALUES ($1, $2, $3)",
+        )
+        .bind(&owner)
+        .bind(DELEGATION_SCOPE)
+        .bind(&encoded)
+        .execute(&store.sqlite().pool)
+        .await
+        .unwrap();
+        sql::query("INSERT INTO user_preference_operations (owner_user_id, operation_id, request_hash, result) VALUES ($1, $2, $3, $4)")
+            .bind(&owner).bind("legacy").bind(&hash).bind(&encoded)
+            .execute(&store.sqlite().pool).await.unwrap();
         let retired = Preferences {
             values: retired_delegation_values(),
             ..committed.clone()
@@ -521,22 +563,14 @@ mod tests {
         );
         // No owner-level writes have been committed: even the old stored
         // preference bytes remain available to a rollback.
-        macro_rules! raw {
-            ($db:expr) => {
-                sql::query_scalar::<_, String>(
-                    "SELECT value FROM user_preferences WHERE owner_user_id=$1 AND scope=$2",
-                )
-                .bind(&owner)
-                .bind(DELEGATION_SCOPE)
-                .fetch_one(&$db.pool)
-                .await
-                .unwrap()
-            };
-        }
-        let raw = match &store.backend {
-            StorageBackend::Sqlite(db) => raw!(db),
-            StorageBackend::Postgres(db) => raw!(db),
-        };
+        let raw = sql::query_scalar::<_, String>(
+            "SELECT value FROM user_preferences WHERE owner_user_id=$1 AND scope=$2",
+        )
+        .bind(&owner)
+        .bind(DELEGATION_SCOPE)
+        .fetch_one(&store.sqlite().pool)
+        .await
+        .unwrap();
         assert_eq!(raw, encoded);
     }
 
@@ -689,9 +723,7 @@ mod tests {
             (empty.revision, empty.values),
             (0, json!({"legacy_labels":{}}))
         );
-        let StorageBackend::Sqlite(db) = &store.backend else {
-            panic!("sqlite")
-        };
+        let db = store.sqlite();
         let stored = json!({"scope":"subscriptions","revision":4,"values":{"legacy_labels":{"codex":"OpenAI · Pika"}}});
         sql::query("INSERT INTO user_preferences (owner_user_id,scope,value) VALUES ('owner','subscriptions',$1)")
             .bind(stored.to_string())
@@ -751,20 +783,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
-    async fn postgres_preferences_contract() {
-        let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated database URL");
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::connect(&url, dir.path().join("artifacts"))
-            .await
-            .unwrap();
-        store.migrate().await.unwrap();
-        contract(&store).await;
-        retired_delegation_contract(&store).await;
-        skills::tests::persistence_contract(&store).await;
-    }
-
-    #[tokio::test]
     async fn replaying_a_committed_legacy_operation_succeeds_under_stricter_validation() {
         let dir = tempfile::tempdir().unwrap();
         let url = format!(
@@ -786,9 +804,7 @@ mod tests {
             revision: 1,
             values: json!({"enabled": true, "min_context_tokens": 80_000, "idle_minutes": {"Bad Id": 60}}),
         };
-        let StorageBackend::Sqlite(db) = &store.backend else {
-            panic!("sqlite")
-        };
+        let db = store.sqlite();
         sql::query(
             "INSERT INTO user_preference_operations (owner_user_id, operation_id, request_hash, result) VALUES ($1, $2, $3, $4)",
         )

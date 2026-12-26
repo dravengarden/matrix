@@ -1,5 +1,5 @@
 use super::{Store, test_support};
-use crate::store::{StorageBackend, observed_sql as sql};
+use crate::store::observed_sql as sql;
 
 /// A schedule is owner-scoped, replaced in place, deferred and claimed only
 /// under its own key, and claimed exactly once.
@@ -143,12 +143,6 @@ async fn sqlite_account_reset_schedules_contract() {
     assert_account_reset_schedules_contract(&test_support::sqlite().await.store).await;
 }
 
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_account_reset_schedules_contract() {
-    assert_account_reset_schedules_contract(&test_support::postgres().await.store).await;
-}
-
 async fn schedule_both(store: &Store) {
     store
         .upsert_account_reset_schedule("owner-r", "acct", 5_000, "named-12345678", "sha256:r")
@@ -224,9 +218,7 @@ async fn an_unchecked_store_keeps_its_schedules_and_runs_no_timer() {
 
     // A restore is known, but the check fails.
     store.origins().suppose(Main, Some(7));
-    let StorageBackend::Sqlite(db) = &store.backend else {
-        panic!("a Store in a file")
-    };
+    let db = store.sqlite();
     let note = async |value: &str| {
         let noted = sql::query(
             "INSERT INTO settings(key, value, updated_at_ms) \
@@ -264,15 +256,4 @@ async fn an_unchecked_store_keeps_its_schedules_and_runs_no_timer() {
     );
     entry.await.unwrap();
     assert_eq!(notice(false, 45).await, None);
-}
-
-/// Nobody can observe it, so its schedules stay and the timers run.
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_keeps_its_schedules_over_a_start() {
-    let test = test_support::postgres().await;
-    schedule_both(&test.store).await;
-    let withdrawn = test.store.withdraw_resets_after_restore(42).await;
-    assert!(withdrawn.is_empty() && test.store.reset_timers_may_run());
-    assert_eq!(schedules(&test.store).await, (1, true));
 }

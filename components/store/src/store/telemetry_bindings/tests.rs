@@ -196,17 +196,6 @@ async fn sqlite_binding_journal_contract() {
 }
 
 #[tokio::test]
-#[ignore = "requires the owned isolated PostgreSQL fixture"]
-async fn postgres_binding_journal_contract() {
-    let root = tempfile::tempdir().unwrap();
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated PostgreSQL fixture");
-    let store = Store::connect(&url, root.path().join("artifacts"))
-        .await
-        .unwrap();
-    contract(&store).await;
-}
-
-#[tokio::test]
 async fn sqlite_restart_retains_prepared_fence_and_corruption_fails_closed() {
     let root = tempfile::tempdir().unwrap();
     let url = format!("sqlite://{}", root.path().join("bindings.sqlite").display());
@@ -241,9 +230,7 @@ async fn sqlite_restart_retains_prepared_fence_and_corruption_fails_closed() {
         retained.current.is_none(),
         "startup cannot adopt private legacy selection or replay Prepared"
     );
-    let StorageBackend::Sqlite(db) = &store.backend else {
-        unreachable!()
-    };
+    let db = store.sqlite();
     sql::query("UPDATE telemetry_binding_journal SET document = '{}' WHERE slot = 'telemetry'")
         .execute(&db.pool)
         .await

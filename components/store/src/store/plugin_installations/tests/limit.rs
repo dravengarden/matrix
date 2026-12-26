@@ -7,10 +7,10 @@ use crate::plugin_operation::installation::machine_fixture;
 async fn phases(store: &Store) -> Vec<(String, i64)> {
     const SQL: &str =
         "SELECT phase, COUNT(*) FROM plugin_install_operations GROUP BY phase ORDER BY phase";
-    match &store.backend {
-        StorageBackend::Postgres(db) => sql::query_as(SQL).fetch_all(&db.pool).await.unwrap(),
-        StorageBackend::Sqlite(db) => sql::query_as(SQL).fetch_all(&db.pool).await.unwrap(),
-    }
+    sql::query_as(SQL)
+        .fetch_all(&store.sqlite().pool)
+        .await
+        .unwrap()
 }
 
 /// An operation for a Plugin of its own.
@@ -171,26 +171,9 @@ async fn sqlite() -> (tempfile::TempDir, Store) {
     (root, store)
 }
 
-async fn postgres() -> (tempfile::TempDir, Store) {
-    let (_, url) = std::env::vars()
-        .find(|(key, _)| key.ends_with("_TEST_POSTGRES_URL"))
-        .expect("the PostgreSQL gate names an isolated empty database");
-    let root = tempfile::tempdir().unwrap();
-    let store = Store::connect(&url, root.path().join("artifacts"))
-        .await
-        .unwrap();
-    (root, store)
-}
-
 #[tokio::test]
 async fn sqlite_a_long_journal_is_recovered_and_accepts_installs() {
     long_journal(&sqlite().await.1).await;
-}
-
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_a_long_journal_is_recovered_and_accepts_installs() {
-    long_journal(&postgres().await.1).await;
 }
 
 #[tokio::test]
@@ -199,18 +182,6 @@ async fn sqlite_only_open_operations_fill_the_journal() {
 }
 
 #[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_only_open_operations_fill_the_journal() {
-    full_journal(&postgres().await.1).await;
-}
-
-#[tokio::test]
 async fn sqlite_kept_generations() {
     kept_generations(&sqlite().await.1).await;
-}
-
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_kept_generations() {
-    kept_generations(&postgres().await.1).await;
 }

@@ -255,25 +255,18 @@ pub(super) struct StoreObservation {
     turn_cache_backfill: parking_lot::Mutex<BackfillState>,
 }
 
-pub(super) enum EvalLedger {
-    Postgres(sqlx::PgPool),
-    Sqlite(sqlite::SqliteLedger),
-}
+pub(super) use sqlite::SqliteLedger as EvalLedger;
 
 impl Store {
     pub(super) async fn with_eval_ledger(backend: StorageBackend) -> Result<Self> {
-        let eval_ledger = match &backend {
-            StorageBackend::Postgres(storage) => EvalLedger::Postgres(storage.pool.clone()),
-            StorageBackend::Sqlite(storage) => EvalLedger::Sqlite(
-                sqlite::SqliteLedger::open(storage.durable_database_path()).await?,
-            ),
+        let StorageBackend::Sqlite(main) = &backend else {
+            anyhow::bail!("PostgreSQL is not supported: Matrix runs on SQLite only");
         };
+        let eval_ledger = EvalLedger::open(main.durable_database_path()).await?;
         #[cfg(any(test, feature = "test-support"))]
         let origins = {
             let origins = Arc::<crate::file_origin::Origins>::default();
-            if let StorageBackend::Sqlite(db) = &backend {
-                origins.seeded_main.store(db.seeded, Ordering::Relaxed);
-            }
+            origins.seeded_main.store(main.seeded, Ordering::Relaxed);
             origins
         };
         Ok(Self {
@@ -294,6 +287,7 @@ impl Store {
             incidents: std::sync::Arc::default(),
             moved: std::sync::Arc::default(),
             plugin_journals: std::sync::Arc::default(),
+            #[cfg(any(test, feature = "test-support"))]
             advance_policy: std::sync::Arc::default(),
             portolan: std::sync::Arc::default(),
             agent_use: std::sync::Arc::default(),
@@ -340,7 +334,7 @@ impl Store {
     }
 
     pub(super) async fn migrate_eval_ledger(&self) -> Result<()> {
-        if let Ok(EvalLedger::Sqlite(ledger)) = self.eval_ledger() {
+        if let Ok(ledger) = self.eval_ledger() {
             ledger.migrate().await?;
         }
         Ok(())
@@ -348,54 +342,34 @@ impl Store {
 
     #[cfg(any(test, feature = "test-support"))]
     pub async fn close_for_test(&self) {
-        match &self.backend {
-            StorageBackend::Postgres(backend) => backend.pool.close().await,
-            StorageBackend::Sqlite(backend) => {
-                if let Ok(EvalLedger::Sqlite(ledger)) = self.eval_ledger() {
-                    ledger.close().await;
-                }
-                if let Some(readers) = &backend.reservations {
-                    tokio::join!(backend.pool.close(), readers.close());
-                } else {
-                    backend.pool.close().await;
-                }
-            }
+        let backend = self.sqlite();
+        if let Ok(ledger) = self.eval_ledger() {
+            ledger.close().await;
+        }
+        if let Some(readers) = &backend.reservations {
+            tokio::join!(backend.pool.close(), readers.close());
+        } else {
+            backend.pool.close().await;
         }
     }
 }
 
-// Ledger schemas and prepared SQL are shared. Expand each query with concrete
-// SQLx types in the two arms, so writes use the dedicated SQLite writer.
 macro_rules! read_ledger {
-    ($ledger:expr, |$pool:ident| $body:expr) => {
-        match $ledger {
-            EvalLedger::Postgres($pool) => $body,
-            EvalLedger::Sqlite(ledger) => {
-                let $pool = ledger.readers();
-                $body
-            }
-        }
-    };
+    ($ledger:expr, |$pool:ident| $body:expr) => {{
+        let $pool = $ledger.readers();
+        $body
+    }};
 }
 
 macro_rules! write_ledger {
     ($store:expr, |$tx:ident| $body:block) => {{
         use crate::store::observed_sql as sql;
 
-        match $store.eval_ledger()? {
-            EvalLedger::Postgres(pool) => {
-                let mut $tx = sql::begin(pool).await?;
-                let result = $body;
-                sql::commit($tx).await?;
-                result
-            }
-            EvalLedger::Sqlite(ledger) => {
-                let mut $tx = sql::immediate(ledger.writer(), "eval_ledger").await?;
-                let result = $body;
-                sql::commit($tx).await?;
-                result
-            }
-        }
+        let ledger = $store.eval_ledger()?;
+        let mut $tx = sql::immediate(ledger.writer(), "eval_ledger").await?;
+        let result = $body;
+        sql::commit($tx).await?;
+        result
     }};
 }
 

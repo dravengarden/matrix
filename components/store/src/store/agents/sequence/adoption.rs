@@ -1,9 +1,6 @@
 //! Adopting resources asks a person when a pin allows more, and a replacement
 //! can adopt an agent that is already there. A refusal of either writes nothing.
-use super::{
-    tests::{postgres, store},
-    *,
-};
+use super::{tests::store, *};
 use crate::store::policy_profiles::registry::Selection;
 use std::sync::{
     Arc,
@@ -23,11 +20,10 @@ async fn everything(store: &Store) -> Vec<String> {
         "SELECT id||'|'||folder_revision||'|'||defaults_json FROM session_folders ORDER BY id",
         "SELECT proof_id||'|'||operation_id||'|'||digest FROM portolan_approvals ORDER BY 1",
     ] {
-        let found: Vec<String> = match &store.backend {
-            StorageBackend::Postgres(db) => sql::query_scalar(query).fetch_all(&db.pool).await,
-            StorageBackend::Sqlite(db) => sql::query_scalar(query).fetch_all(&db.pool).await,
-        }
-        .unwrap();
+        let found: Vec<String> = sql::query_scalar(query)
+            .fetch_all(&store.sqlite().pool)
+            .await
+            .unwrap();
         lines.extend(found);
     }
     lines
@@ -120,13 +116,6 @@ const ASKED: usize = 7;
 async fn each_wider_pin_asks_for_the_approval_of_exactly_this_adoption() {
     let dir = tempfile::tempdir().unwrap();
     Box::pin(asks_for_each(&store(dir.path(), true).await)).await;
-}
-
-#[tokio::test]
-#[ignore = "requires isolated PostgreSQL via just test-postgres"]
-async fn postgres_each_wider_pin_asks_for_the_approval_of_exactly_this_adoption() {
-    let dir = tempfile::tempdir().unwrap();
-    Box::pin(asks_for_each(&postgres(dir.path(), true).await)).await;
 }
 
 async fn asks_for_each(store: &Store) {
