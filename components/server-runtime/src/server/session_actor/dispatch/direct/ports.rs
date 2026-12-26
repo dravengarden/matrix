@@ -1,6 +1,6 @@
 //! The session lane supplies account admission and a connection. The connection
 //! owns the final gate. No worker-map guard can be passed to the sender.
-use super::{Arc, Connection, Ledger, Line, LocalCas, Result, Semaphore};
+use super::{Arc, Connection, Line, LocalCas, PromptRows, Result, Semaphore};
 use crate::provider_account::ProviderAccountId;
 use crate::remote_runtime::{
     RemoteRuntime,
@@ -62,7 +62,7 @@ pub trait Ports: Send + Sync + 'static {
     fn from_seq(&self, db: &Connection, session: &str) -> Result<u64>;
     fn prepare(
         &self,
-        ledger: &Ledger,
+        here: &PromptRows,
         cas: &LocalCas,
         expected: Expected,
     ) -> impl Future<Output = Result<Self::SessionIdentity, Refusal>> + Send;

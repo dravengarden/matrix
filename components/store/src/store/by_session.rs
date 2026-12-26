@@ -31,6 +31,7 @@ use crate::{
     ledger_format,
 };
 
+pub(super) mod prompts;
 mod settle;
 
 #[cfg(test)]
@@ -275,26 +276,33 @@ pub(in crate::store) fn forget<D: SessionDomain>(tx: &CoreTx<'_, D>, session: &s
 /// way to its rows: each method looks again in its own transaction, because another file
 /// can be in the place of the ledger since [`Stay::side_of`], also an older copy from the
 /// same move. A closure gets the ID of the session, and asks for no other one.
-pub(in crate::store) struct Here<D> {
+pub struct Here<D> {
     at: Arc<At>,
     part: PhantomData<fn() -> D>,
 }
 
 struct At {
     session: String,
-    generation: String,
-    /// The state directory of the Home.
-    home: PathBuf,
+    location: Location,
     ledger: Ledger,
 }
 
+enum Location {
+    Part { generation: String, home: PathBuf },
+    Prompt(prompts::Owner),
+}
+
 impl At {
-    fn check<D: SessionDomain>(&self, db: &Connection) -> Result<()> {
+    fn check<D: CoreTables>(&self, db: &Connection) -> Result<()> {
+        let (generation, home) = match &self.location {
+            Location::Part { generation, home } => (generation, home),
+            Location::Prompt(owner) => return owner.check(db, &self.session),
+        };
         let there = there(db, D::NAME, &self.session)?;
-        let there = there.filter(|there| there.step == HOME && there.generation == self.generation);
+        let there = there.filter(|there| there.step == HOME && &there.generation == generation);
         let there = there.with_context(|| format!("{} of this session are not here", D::NAME))?;
         ensure!(
-            !ledger_restored_since(db, &self.home, there.restored)?,
+            !ledger_restored_since(db, home, there.restored)?,
             "{} of this session lost: {OLDER_COPY}",
             D::NAME
         );
@@ -302,39 +310,47 @@ impl At {
     }
 }
 
-impl<D: SessionDomain> Here<D> {
+impl<D> Clone for Here<D> {
+    fn clone(&self) -> Self {
+        Self {
+            at: self.at.clone(),
+            part: PhantomData,
+        }
+    }
+}
+
+impl<D: CoreTables> Here<D> {
     /// Read committed rows, all from the same commit.
     ///
     /// # Errors
     /// When this ledger does not have the session any more, or `read` fails.
-    pub(in crate::store) async fn rows<T: Send + 'static>(
+    pub async fn rows<T: Send + 'static>(
         &self,
         read: impl FnOnce(&Connection, &str) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        let at = Arc::clone(&self.at);
-        let read = move || {
-            at.ledger.read(|db| {
-                let tx = db.unchecked_transaction()?;
-                at.check::<D>(&tx)?;
-                read(&tx, &at.session)
-            })
-        };
-        spawn_blocking(read).await?
+        let here = self.clone();
+        spawn_blocking(move || here.rows_now(read)).await?
+    }
+
+    /// Same transaction as `rows`, for a synchronous final admission gate.
+    pub fn rows_now<T>(&self, read: impl FnOnce(&Connection, &str) -> Result<T>) -> Result<T> {
+        self.at.ledger.read(|db| {
+            let tx = db.unchecked_transaction()?;
+            self.at.check::<D>(&tx)?;
+            read(&tx, &self.at.session)
+        })
     }
 
     /// Change rows in one commit.
     ///
     /// # Errors
     /// Like `rows`. Nothing has changed then.
-    pub(in crate::store) async fn change<T: Send + 'static>(
+    pub async fn change<T: Send + 'static>(
         &self,
         write: impl FnOnce(&CoreTx<'_, D>, &str) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        let at = Arc::clone(&self.at);
-        let write = move |tx: &CoreTx<'_, D>| {
-            at.check::<D>(tx)?;
-            write(tx, &at.session)
-        };
+        let here = self.clone();
+        let write = move |tx: &CoreTx<'_, D>| write(&here.within(tx)?, &here.at.session);
         self.at.ledger.core(WriteClass::Control, write).await
     }
 
@@ -342,7 +358,6 @@ impl<D: SessionDomain> Here<D> {
     ///
     /// # Errors
     /// When this ledger does not have the session any more. The whole commit has to fail.
-    #[cfg_attr(not(test), expect(dead_code, reason = "comes with the first part"))]
     pub(in crate::store) fn within<'a, T: CoreTables>(
         &self,
         tx: &CoreTx<'a, T>,
@@ -443,8 +458,10 @@ impl Store {
         let home = self.moved.directory.get();
         let at = At {
             session: session.to_owned(),
-            generation,
-            home: home.context("the Home is not open")?.clone(),
+            location: Location::Part {
+                generation,
+                home: home.context("the Home is not open")?.clone(),
+            },
             ledger: ledger.clone(),
         };
         Ok(Here {

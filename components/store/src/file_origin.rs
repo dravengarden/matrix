@@ -227,7 +227,7 @@ impl Origins {
     ///
     /// # Errors
     /// When the ledger is unobserved, unreadable or from another restore.
-    pub fn check_open_ledger(&self, db: &Connection) -> Result<()> {
+    pub(crate) fn check_open_ledger(&self, db: &Connection) -> Result<()> {
         let dir = self.dir.get().context("no Home state directory")?;
         let seen = self
             .last_restore(DataFile::Ledger)

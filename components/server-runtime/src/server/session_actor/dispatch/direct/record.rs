@@ -1,41 +1,11 @@
 //! A send is a permanent witness, including after a return and another move.
 //! An uncertain row has no programmatic transition back to sendable.
 use super::super::{EffectOutcome, LocalCas, NoticeState, inbox};
-use super::{
-    Connection, CoreTables, EffectReply, EffectRequest, Expected, Prompt, Stage, Text, binding,
-    rows,
-};
+use super::{Connection, EffectReply, EffectRequest, Expected, Prompt, Stage, Text, binding, rows};
 use crate::remote_runtime::handoff::ID_PREFIX;
 use crate::session_binding::workers::Fit;
 use anyhow::{Context as _, Result, ensure};
 use serde_json::Value;
-
-pub(super) struct Sends;
-impl CoreTables for Sends {
-    const NAME: &'static str = "delivery";
-    const STEPS: &'static [&'static str] = &["
-        CREATE TABLE core_delivery_sends(
-            effect TEXT PRIMARY KEY,
-            command_id TEXT NOT NULL UNIQUE,
-            session TEXT NOT NULL,
-            owner INTEGER NOT NULL,
-            epoch INTEGER NOT NULL,
-            item TEXT NOT NULL,
-            cmid TEXT,
-            part INTEGER NOT NULL,
-            revision INTEGER NOT NULL,
-            worker TEXT NOT NULL,
-            outcome TEXT NOT NULL CHECK(outcome IN ('unknown','refused','delivered')),
-            result TEXT,
-            CHECK((outcome='unknown')=(result IS NULL)),
-            UNIQUE(session,owner,epoch)
-        ) STRICT;
-        CREATE INDEX core_delivery_item ON core_delivery_sends(session,item)
-            WHERE outcome!='refused';
-        CREATE UNIQUE INDEX core_delivery_message ON core_delivery_sends(session,cmid)
-            WHERE outcome!='refused' AND cmid IS NOT NULL;
-    "];
-}
 
 pub(super) struct Flight {
     pub request: EffectRequest,

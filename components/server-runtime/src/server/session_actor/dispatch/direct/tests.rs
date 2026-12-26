@@ -5,6 +5,7 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
+use crate::actor_ledger::WriteClass;
 use crate::remote_runtime::handoff::Settled;
 use crate::session_binding::{Binding, Release, workers::Epoch};
 
@@ -84,7 +85,7 @@ fn seed_prompt(dir: &Path, paused: bool, requested: bool) -> Result<HomeWriter> 
 fn seed_state(dir: &Path, state: &State) -> Result<HomeWriter> {
     let mut home = open(dir)?;
     home.install_core::<rows::SessionTables>()?;
-    home.install_core::<record::Sends>()?;
+    home.install_core::<Sends>()?;
     home.core::<rows::SessionTables, _>(|tx| {
         tx.execute_batch(binding::STEP)?;
         rows::take(tx, "s")?;
@@ -331,7 +332,7 @@ impl Ports for Fake {
     }
     async fn prepare(
         &self,
-        _: &Ledger,
+        _: &PromptRows,
         _: &LocalCas,
         expected: Expected,
     ) -> Result<Prepared, Refusal> {
@@ -491,13 +492,16 @@ async fn clear(ledger: &Ledger) {
         .unwrap();
 }
 
-fn handler(home: HomeWriter, dir: &Path, mode: Mode) -> Direct<Fake> {
+async fn handler(home: HomeWriter, dir: &Path, mode: Mode) -> Direct<Fake> {
     let ledger = Ledger::start(home);
-    let origins = Arc::new(Origins::default());
+    let store = Store::connect("sqlite::memory:", dir.join("artifacts"))
+        .await
+        .unwrap();
+    let origins = store.origins();
     origins.locate(dir.to_owned());
     origins.suppose(crate::file_origin::DataFile::Ledger, None);
     Direct {
-        origins,
+        store,
         ledger: ledger.clone(),
         floor: dir.join("floor"),
         transport: Arc::new(Fake {
@@ -527,7 +531,7 @@ async fn one_frame_even_after_concurrent_claims_and_lost_or_foreign_receipts() -
     for mode in [Mode::Normal, Mode::Lost, Mode::WrongReceipt] {
         let dir = tempfile::tempdir()?;
         let path = dir.path();
-        let d = handler(seed(path, false)?, path, mode);
+        let d = handler(seed(path, false)?, path, mode).await;
         let (a, b) = tokio::join!(send(&d), send(&d));
         let retry = send(&d).await;
         if mode == Mode::Normal {
@@ -565,7 +569,7 @@ async fn refuses_claude_named_accounts_and_pause_and_rechecks_final_gates() -> R
     ] {
         let dir = tempfile::tempdir()?;
         let path = dir.path();
-        let d = handler(seed(path, paused)?, path, mode);
+        let d = handler(seed(path, paused)?, path, mode).await;
         let reply = send(&d).await?;
         if paused {
             assert_unstarted(&reply);
@@ -622,7 +626,7 @@ async fn owner_return_and_retake_stale_binding_and_old_workers_cannot_send() -> 
             );
             Ok(())
         })?;
-        let d = handler(home, path, Mode::Normal);
+        let d = handler(home, path, Mode::Normal).await;
         let result = send(&d).await;
         if sql.contains("core_session_workers") {
             assert_unstarted(&result?);
@@ -640,7 +644,7 @@ async fn owner_return_and_retake_stale_binding_and_old_workers_cannot_send() -> 
 #[ignore = "child killed by the crash test"]
 async fn child() -> Result<()> {
     let dir = PathBuf::from(std::env::var("DIRECT_TEST_HOME")?);
-    let d = handler(seed(&dir, false)?, &dir, Mode::Normal);
+    let d = handler(seed(&dir, false)?, &dir, Mode::Normal).await;
     send(&d).await?;
     bail!("kill point missed")
 }
@@ -662,7 +666,7 @@ async fn kills_on_both_sides_of_each_commit_and_write_never_repeat() -> Result<(
             .env(faults::KILL_AT, point)
             .status()?;
         assert_eq!(status.signal(), Some(9), "{point}");
-        let d = handler(open(path)?, path, Mode::Normal);
+        let d = handler(open(path)?, path, Mode::Normal).await;
         let result = send(&d).await;
         if point == "settled" {
             assert_eq!(result?.outcome, EffectOutcome::Applied);
@@ -687,7 +691,7 @@ async fn kills_on_both_sides_of_each_commit_and_write_never_repeat() -> Result<(
 async fn lost_delivery_survives_return_and_an_older_main_view() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path();
-    let d = handler(seed(path, false)?, path, Mode::Lost);
+    let d = handler(seed(path, false)?, path, Mode::Lost).await;
     assert!(send(&d).await.is_err());
     d.ledger
         .core::<rows::SessionTables, _>(WriteClass::Control, |tx| {
@@ -757,7 +761,7 @@ async fn changes_during_admission_fence_the_leaving_commit() -> Result<()> {
     ] {
         let dir = tempfile::tempdir()?;
         let path = dir.path();
-        let d = handler(seed(path, false)?, path, Mode::ChangeDuringAdmission(sql));
+        let d = handler(seed(path, false)?, path, Mode::ChangeDuringAdmission(sql)).await;
         let result = send(&d).await;
         if sql.contains("core_session_workers") {
             assert_unstarted(&result?);
@@ -783,7 +787,7 @@ async fn repeated_is_uncertain_and_only_a_definite_refusal_returns() -> Result<(
     for mode in [Mode::Repeated, Mode::Refused] {
         let dir = tempfile::tempdir()?;
         let path = dir.path();
-        let d = handler(seed(path, false)?, path, mode);
+        let d = handler(seed(path, false)?, path, mode).await;
         for _ in 0..2 {
             let reply = send(&d).await;
             if mode == Mode::Repeated {
@@ -828,7 +832,7 @@ async fn old_worker_left_running_after_reload_or_sign_in_gets_no_prompt() -> Res
             assert_eq!(workers.current(), None);
             Ok(())
         })?;
-        let d = handler(home, path, Mode::Normal);
+        let d = handler(home, path, Mode::Normal).await;
         assert_unstarted(&send(&d).await?);
         assert_eq!(d.transport.admissions.load(Ordering::SeqCst), 0);
         assert_eq!(d.transport.starts.load(Ordering::SeqCst), 0);
@@ -855,7 +859,7 @@ async fn only_codex_of_all_provider_manifests_reaches_admission_and_handoff() ->
         assert!(providers.insert(id.to_owned()), "duplicate provider {id}");
         let dir = tempfile::tempdir()?;
         let path = dir.path();
-        let mut d = handler(seed(path, false)?, path, Mode::Normal);
+        let mut d = handler(seed(path, false)?, path, Mode::Normal).await;
         Arc::get_mut(&mut d.transport).unwrap().provider = id.to_owned();
         let reply = send(&d).await?;
         let allowed = id == "codex";
@@ -901,7 +905,7 @@ async fn default_worker_ignores_login_generation() -> Result<()> {
         assert_eq!(binding::workers(tx, "s")?.current(), Some("worker"));
         Ok(())
     })?;
-    let d = handler(home, dir.path(), Mode::Normal);
+    let d = handler(home, dir.path(), Mode::Normal).await;
     assert_eq!(send(&d).await?.outcome, EffectOutcome::Applied);
     Ok(())
 }
@@ -931,7 +935,7 @@ async fn only_a_person_with_a_fresh_message_can_send_a_parked_item_again() -> Re
             )?;
             Ok(())
         })?;
-        home.core::<record::Sends, _>(|tx| {
+        home.core::<Sends, _>(|tx| {
             tx.execute(
                 "INSERT INTO core_delivery_sends VALUES
                  ('old-effect','handoff:old-effect','s',1,0,'item',?,1,1,'worker','unknown',NULL)",
@@ -939,7 +943,7 @@ async fn only_a_person_with_a_fresh_message_can_send_a_parked_item_again() -> Re
             )?;
             Ok(())
         })?;
-        let d = handler(home, path, Mode::Normal);
+        let d = handler(home, path, Mode::Normal).await;
         for _ in 0..2 {
             let result = d
                 .dispatch_from(
@@ -980,7 +984,7 @@ async fn unknown_then_no_trace_then_owner_send_draft_writes_one_new_frame() -> R
     }
     let dir = tempfile::tempdir()?;
     let path = dir.path();
-    let mut d = handler(seed_prompt(path, false, true)?, path, Mode::Lost);
+    let mut d = handler(seed_prompt(path, false, true)?, path, Mode::Lost).await;
     assert!(dispatch(&d, prompt_request(true)).await.is_err());
     let state = decide(&submitted(), Command::Unconfirmed { epoch: 1 });
     let parked = decide(
@@ -1088,7 +1092,7 @@ async fn delivery_hold_returns_only_the_verified_unsent_prompt() -> Result<()> {
     let path = dir.path();
     let mut state = submitted();
     state.delivery_hold = Some("waiting".into());
-    let d = handler(seed_state(path, &state)?, path, Mode::Normal);
+    let d = handler(seed_state(path, &state)?, path, Mode::Normal).await;
     // A foreign payload cannot use the hold to claim a definitive refusal.
     assert!(send(&d).await.is_err());
     let reply = d
@@ -1132,7 +1136,7 @@ async fn a_replaced_ledger_cannot_authorize_or_settle_a_send() -> Result<()> {
     ] {
         let dir = tempfile::tempdir()?;
         let path = dir.path();
-        let d = handler(seed(path, false)?, path, mode);
+        let d = handler(seed(path, false)?, path, mode).await;
         if mode == Mode::Normal {
             restore(&d.ledger).await;
         }
@@ -1140,7 +1144,8 @@ async fn a_replaced_ledger_cannot_authorize_or_settle_a_send() -> Result<()> {
             assert!(send(&d).await.is_err());
         }
         let marked = matches!(mode, Mode::RestoreAtGate | Mode::RestoreAfterWrite);
-        assert!(bridge_read(&d.ledger, Some(&d.origins), |_| Ok(())).is_err());
+        let access = PromptAccess::acquire(Some(&d.store), &d.ledger, "s", 1, true).await;
+        assert!(access.here.rows(|_, _| Ok(())).await.is_err());
         let written = mode == Mode::RestoreAfterWrite;
         assert_eq!(
             d.transport.starts.load(Ordering::SeqCst),
@@ -1163,7 +1168,7 @@ async fn a_replaced_ledger_cannot_authorize_or_settle_a_send() -> Result<()> {
 async fn a_snapshot_cannot_answer_even_a_remembered_receipt() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path();
-    let d = handler(seed(path, false)?, path, Mode::Normal);
+    let d = handler(seed(path, false)?, path, Mode::Normal).await;
     assert_eq!(send(&d).await?.outcome, EffectOutcome::Applied);
     let file = Connection::open(path.join("home.sqlite3"))?;
     file.pragma_update(None, "application_id", crate::file_origin::SNAPSHOT_ID)?;
