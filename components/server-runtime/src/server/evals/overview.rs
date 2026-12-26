@@ -158,21 +158,21 @@ impl Overview {
         }
         .total(data, &ctx.budget, None);
         #[cfg(target_os = "linux")]
-        if let Some((obs, _pause)) = ctx.budget.snapshot(&mut ctx.observation) {
-            if obs.reserve(256) {
-                use super::query::observation;
-                let d = &metric.declaration;
-                let updated: Vec<_> = families
-                    .iter()
-                    .filter_map(|family| ctx.projectors.get(family.as_str()))
-                    .collect();
-                let score = json!({"metric":observation::metric(metric),"domain":d.domain,"version":d.version,"role":d.role,
+        if let Some((obs, _pause)) = ctx.budget.snapshot(&mut ctx.observation)
+            && obs.reserve(256)
+        {
+            use super::query::observation;
+            let d = &metric.declaration;
+            let updated: Vec<_> = families
+                .iter()
+                .filter_map(|family| ctx.projectors.get(family.as_str()))
+                .collect();
+            let score = json!({"metric":observation::metric(metric),"domain":d.domain,"version":d.version,"role":d.role,
                 "unit":d.unit,"direction":d.direction,"lifecycle":d.lifecycle,"updated":updated,
                 "current":obs.total(total.as_ref(),excluded,Some(&seed)),
                 "previous":obs.total(baseline.as_ref(),data.excluded(&families,previous),Some(&format!("{seed}|previous"))),
                 "seed":observation::seed(&format!("{seed}|delta"))});
-                obs.input["scores"].as_array_mut().unwrap().push(score);
-            }
+            obs.input["scores"].as_array_mut().unwrap().push(score);
         }
         let before = estimate(
             metric,
@@ -253,15 +253,15 @@ fn sparkline(ctx: &mut Context, data: &Data, slice: &Slice<'_>) -> Value {
         .and_then(|mut cells| cells.remove(&None))
         .unwrap_or_default();
     #[cfg(target_os = "linux")]
-    if let Some((obs, _pause)) = ctx.budget.snapshot(&mut ctx.observation) {
-        if obs.reserve(0) {
-            let points = obs.buckets(groups.iter().map(|(&at, cell)| (at, cell)), None);
-            if let Some(score) = obs.input["scores"]
-                .as_array_mut()
-                .and_then(|v| v.last_mut())
-            {
-                score["sparkline"] = points;
-            }
+    if let Some((obs, _pause)) = ctx.budget.snapshot(&mut ctx.observation)
+        && obs.reserve(0)
+    {
+        let points = obs.buckets(groups.iter().map(|(&at, cell)| (at, cell)), None);
+        if let Some(score) = obs.input["scores"]
+            .as_array_mut()
+            .and_then(|v| v.last_mut())
+        {
+            score["sparkline"] = points;
         }
     }
     if ctx.budget.timed_out() {
