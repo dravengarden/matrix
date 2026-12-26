@@ -1,6 +1,9 @@
 {
   "actions": {
     "verify": {
+      "needs": {
+        "os": "linux"
+      },
       "resources": {
         "cores": {
           "min": 6
