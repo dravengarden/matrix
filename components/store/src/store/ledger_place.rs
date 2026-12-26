@@ -586,6 +586,15 @@ fn check<D: Domain>(db: &Connection, expected: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+/// The same, and it is no copy that was put back. So nothing goes through a ledger that
+/// `connect_domain` has not looked at yet, or through a connection that finds another file.
+fn check_file<D: Domain>(db: &Connection, home: &Path, expected: Option<&str>) -> Result<()> {
+    check::<D>(db, expected)?;
+    let copy = D::COPY_IN_DOUBT && is_copy::<D>(db, home)?;
+    ensure!(!copy, "{} lost: {OLDER_COPY}", D::NAME);
+    Ok(())
+}
+
 impl Home {
     /// Read committed rows.
     pub(in crate::store) async fn read<D: Domain, T: Send + 'static>(
@@ -597,17 +606,13 @@ impl Home {
             // One transaction, so that several queries see the same commit.
             let checked = |db: &Connection| {
                 let tx = db.unchecked_transaction()?;
-                check::<D>(&tx, home.generation.as_deref())?;
+                check_file::<D>(&tx, &home.path, home.generation.as_deref())?;
                 read(&tx)
             };
             if let Some(ledger) = home.ledger.get() {
                 return ledger.read(checked);
             }
-            let db = open_read_only(&home.path)?.context("the ledger is gone")?;
-            // Until the Home is open, each read can find another file.
-            let copy = D::COPY_IN_DOUBT && has::<D>(&db)? && is_copy::<D>(&db, &home.path)?;
-            ensure!(!copy, "{} lost: {OLDER_COPY}", D::NAME);
-            checked(&db)
+            checked(&open_read_only(&home.path)?.context("the ledger is gone")?)
         })
         .await?
         .map_err(unavailable::<D>)
@@ -632,10 +637,10 @@ impl Home {
             .ledger
             .get()
             .ok_or_else(|| LedgerUnavailable::new::<D>("the Home is not open"))?;
-        let expected = self.generation.clone();
+        let (path, expected) = (self.path.clone(), self.generation.clone());
         ledger
             .core::<D, T>(WriteClass::Control, move |tx| {
-                check::<D>(tx, expected.as_deref())?;
+                check_file::<D>(tx, &path, expected.as_deref())?;
                 write(tx)
             })
             .await
@@ -1409,6 +1414,8 @@ impl Store {
 
 #[cfg(test)]
 pub(in crate::store) mod choice_tests;
+#[cfg(test)]
+mod copy_tests;
 #[cfg(test)]
 mod missing_tests;
 #[cfg(test)]

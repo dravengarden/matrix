@@ -5867,11 +5867,13 @@ loses, and `accept`. The choice is
   one until a person has chosen. The file witness beside the ledger tells: a backup has
   a mark, and any other copy an older start. Not noticed: a copy without the mark that is
   taken after a start and put back before the next one. The backups all have the mark.
-- Each read and write compares the generation of the move in its own transaction. A
+- Each read and write asks this, and compares the generation of the move, in its own
+  transaction, so a connection that opens later uses no backup in the place of the
+  ledger. A
   ledger that takes the place of the right one later is refused, and once the Home opens
-  with it, the domain is in doubt. So is one whose rows cannot be read later. An older copy
-  is looked for until the Home is open. Not noticed: a file that is replaced under the
-  running Controller.
+  with it, the domain is in doubt. So is one whose rows cannot be read later. The
+  connections that are open keep the file that they have. Not noticed: a copy of this
+  run without the mark that takes the place of the ledger under the running Controller.
 - After 30 seconds in doubt the owner gets an alarm: kind `domain_unavailable`, priority
   P1, reason `holds_unavailable` or `machines_unavailable`. It goes through the list that
   the host program reads, and needs neither a ledger nor an open Home. What was told is in
