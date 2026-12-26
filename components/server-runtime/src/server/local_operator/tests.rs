@@ -337,3 +337,47 @@ async fn a_held_session_is_shown_and_settled_only_with_a_grant() {
     operator.server.abort();
     let _ = operator.server.await;
 }
+
+#[tokio::test]
+async fn outbox_choice_through_home_domains() {
+    let operator = without_a_home().await;
+    operator.store.execute_for_test(
+        "INSERT INTO agent_api_operations(owner_user_id,parent_session_id,operation_id,request_hash,created_at_ms)
+         VALUES('matrix.moved','','outbox','moved:gone',0)"
+    ).await.unwrap();
+    operator
+        .store
+        .locate_outbox_for_test(&operator.root.path().join("missing"))
+        .await
+        .unwrap();
+    let ask = async |body| {
+        operator
+            .ask("home-domains", "home-domains/outbox/move", body)
+            .await
+    };
+    let missing = serde_json::json!({"to":"main"});
+    let denied = StatusCode::FORBIDDEN;
+    assert_eq!(ask(missing.clone()).await, (denied, denied));
+    operator.grant();
+    let refused = (StatusCode::OK, StatusCode::CONFLICT);
+    assert_eq!(ask(missing).await, refused);
+    assert_eq!(
+        ask(serde_json::json!({"to":"main","accept":"stale"})).await,
+        refused
+    );
+    let shown = operator
+        .client
+        .get("http://localhost/v1/home-domains")
+        .send()
+        .await
+        .unwrap();
+    let shown: serde_json::Value = shown.json().await.unwrap();
+    let accept = shown["domains"]["outbox"]["difference"]["accept"]
+        .as_str()
+        .unwrap();
+    let body = serde_json::json!({"to":"main","accept":accept});
+    assert_eq!(ask(body).await, (StatusCode::OK, StatusCode::OK));
+    assert!(operator.store.outbox_difference().await.unwrap().is_none());
+    operator.server.abort();
+    let _ = operator.server.await;
+}

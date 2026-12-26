@@ -137,6 +137,10 @@ pub(in crate::store) trait Settle: Domain<Rows: serde::Serialize> {
     /// Remove every row, and the one in `core_<NAME>_moved`, with all that the ledger
     /// still wanted to do for them.
     fn clear(tx: &CoreTx<'_, Self>) -> Result<()>;
+    /// Restore any Main tables needed by Home writers before publishing Home.
+    fn prepare_home(_store: &Store) -> impl Future<Output = Result<()>> + Send {
+        std::future::ready(Ok(()))
+    }
     /// What this process has to know besides, before anybody can use the rows again.
     fn settled(_store: &Store, _keep: Keep) {}
 }
@@ -437,6 +441,7 @@ impl Store {
         let (path, ledger) = (D::place(self).looked(), D::place(self).opened());
         let path: PathBuf = path.context("no Home is configured")?;
         let ledger = ledger.context("the Home is not open")?;
+        D::prepare_home(self).await?;
         // After an older copy of the same move the mark still fits, and would open the
         // domain once the ledger has dealt with the restore.
         if both.mark.as_deref() != Some(UNREADABLE) {

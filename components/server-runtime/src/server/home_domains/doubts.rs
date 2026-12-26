@@ -17,6 +17,7 @@ pub enum Doubt {
     Holds,
     Machines,
     Usage,
+    Outbox,
     #[cfg(test)]
     AccountRegistry,
 }
@@ -34,6 +35,9 @@ pub async fn shown(store: &Store) -> anyhow::Result<Map<String, Value>> {
     ];
     if crate::ledger_format::READER >= crate::ledger_format::USAGE {
         doubts.push(("usage", store.usage_doubt().await?));
+    }
+    if cfg!(test) || crate::ledger_format::READER >= crate::ledger_format::OUTBOX {
+        doubts.push(("outbox", store.outbox_difference().await?));
     }
     let doubts = doubts.into_iter().filter_map(|(name, difference)| {
         let shown = json!({"place": "in_doubt", "difference": difference?});
@@ -55,6 +59,9 @@ pub async fn settle(
     accept: Option<String>,
 ) -> anyhow::Result<()> {
     let Some(accept) = accept else {
+        if matches!(doubt, Doubt::Outbox) {
+            bail!("an outbox choice needs --accept");
+        }
         bail!("this release moves neither holds nor Machines; a choice needs --accept");
     };
     let keep = match target {
@@ -76,6 +83,10 @@ pub async fn settle(
             Doubt::AccountRegistry => {
                 let store = state.store.as_ref().context("no store")?;
                 store.settle_account_registry(keep, &accept).await
+            }
+            Doubt::Outbox => {
+                let store = state.store.as_ref().context("no store")?;
+                store.settle_outbox(keep, &accept).await
             }
             Doubt::Machines => {
                 let store = state.store.as_ref().context("no store")?;

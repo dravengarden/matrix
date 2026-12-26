@@ -713,6 +713,7 @@
   "components/server-runtime/src/server/home_domains/doubts.rs": {
     "call:settle_holds": 1,
     "call:settle_machines": 1,
+    "call:settle_outbox": 1,
     "call:settle_usage": 1
   },
   "components/server-runtime/src/server/library.rs": {
@@ -3508,6 +3509,7 @@
   "components/store/src/store/task_notifications/outbox/settle.rs": {
     "call:insert_missing": 1,
     "call:take_excluded": 1,
+    "call:write_formats": 1,
     "ordering:sessions": 1,
     "main:update:notification_intents:Outbox::change_main:aa3f935787d5988a": 1,
     "main:delete from:{table}:Outbox::clear:d682d1eaf2d7e902": 1

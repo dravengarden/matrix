@@ -95,7 +95,11 @@ impl Rows {
 
 impl Settle for Outbox {
     type With = Option<String>;
-    const AFTER: &'static str = "Choosing Main leaves rows of missing sessions and purged delegations in the evidence copy. Unexpanded pending occurrences stay on hold for inspection. No push or route is dispatched by a choice.";
+    const AFTER: &'static str = "Choosing Main leaves rows of missing sessions and purged delegations in the evidence copy. Unexpanded pending occurrences stay on hold for inspection. If Home is older than Main, notifications for events and completed or failed calls that Main handed to Home and acknowledged after that backup can be missing from both outboxes. Neither choice recovers them. No push or route is dispatched by a choice.";
+
+    async fn prepare_home(store: &Store) -> Result<()> {
+        handover::prepare(&store.sqlite().pool).await
+    }
 
     async fn read_main_for_choice(store: &Store, home: Option<&Rows>) -> Result<Rows> {
         let mut main = Self::read_main(store).await?;
@@ -222,6 +226,12 @@ impl Store {
             })
         })
         .await?
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn locate_outbox_for_test(&self, path: &Path) -> Result<()> {
+        self.moved.write_formats(&[Outbox::FORMAT]);
+        self.locate_domain::<Outbox>(Some(path.to_owned())).await
     }
 
     pub async fn outbox_difference(&self) -> Result<Option<Value>> {
