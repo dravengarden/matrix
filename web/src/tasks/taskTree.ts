@@ -10,6 +10,7 @@ import {
   callActive,
   callModelLabel,
   callStateLabel,
+  callWaitText,
   elapsedLabel,
   type ManagedCallSummary,
 } from "../managedCalls";
@@ -324,6 +325,8 @@ export function taskHeadline(task: TaskSummary): string {
   if (task.source === "call" && task.call) {
     const call = task.call;
     if (callActive(call.state)) {
+      const waiting = callWaitText(call);
+      if (waiting) return waiting;
       const stage = call.state === "queued"
         ? "Queued"
         : call.state === "starting"

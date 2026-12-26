@@ -138,4 +138,4 @@ pub(in crate::server::managed_calls) fn worker_may_have_prompt(
 }
 
 #[cfg(test)]
-pub(super) mod tests;
+pub(in crate::server::managed_calls) mod tests;

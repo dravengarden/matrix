@@ -5,6 +5,7 @@ import {
   callExecutionParameters,
   callsOverview,
   callStateLabel,
+  callWaitText,
   callTitle,
   callModelLabel,
   callUsageRows,
@@ -219,4 +220,22 @@ test("a call's start is as short as it stays unambiguous", () => {
     startedLabel(new Date(2025, 11, 30, 8, 0).getTime(), now),
     "Dec 30, 2025 08:00",
   );
+});
+
+test("a call that waits says for what, and is not shown as running", () => {
+  const now = new Date(2026, 11, 26, 12, 0).getTime();
+  const until_ms = new Date(2026, 11, 29, 23, 28).getTime();
+  const quota = { kind: "quota", quota_group: "gemini", until_ms } as const;
+  assert.equal(callStateLabel({ state: "running", cancel_requested: false, waiting_for: quota }), "Waiting");
+  assert.equal(callStateLabel({ state: "stopping", cancel_requested: true, waiting_for: quota }), "Stopping");
+  assert.equal(callWaitText({ waiting_for: quota }, now), "Waiting for the gemini quota until Dec 29 23:28");
+  assert.equal(
+    callWaitText({ waiting_for: { ...quota, quota_group: null } }, now),
+    "Waiting for the quota until Dec 29 23:28",
+  );
+  assert.equal(
+    callWaitText({ waiting_for: { kind: "call", call_id: "call-1" } }, now),
+    "Waiting for the result of call call-1",
+  );
+  assert.equal(callWaitText({}, now), null);
 });

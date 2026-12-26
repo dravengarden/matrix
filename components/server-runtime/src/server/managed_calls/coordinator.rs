@@ -50,6 +50,7 @@ mod context_only;
 mod fable_gate;
 mod observation;
 mod preflight;
+mod quota_refusal;
 pub(in crate::server::managed_calls) mod readiness;
 pub(super) mod replay;
 mod review_routing;
@@ -1109,7 +1110,7 @@ async fn start(
         super::runner::ensure_runner(state, &record);
     }
     state.managed_calls.notify();
-    envelope(&wait_started(state, ledger, &record, deadline).await)
+    super::waiting_for::envelope(state, &wait_started(state, ledger, &record, deadline).await).await
 }
 
 /// A policy refusal becomes a question for the session's person: the agent

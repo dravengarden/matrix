@@ -409,7 +409,11 @@ pub(super) async fn load(state: &AppState, meta: &SessionMeta) -> anyhow::Result
         .await?;
     for call in calls {
         let delivery = deliveries.get(&call.call_id);
+        let held = crate::server::managed_calls::waiting_for::held(state, &call).await;
         let mut row = TaskRow::call(call);
+        if held.is_some() {
+            row.status = Status::Queued;
+        }
         row.result_delivery = result_delivery(
             delivery.map(|notice| notice.state),
             delivery.and_then(|notice| notice.reason.as_deref()),

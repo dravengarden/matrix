@@ -878,6 +878,10 @@ pub(super) async fn prepare_target(
     }) {
         return Err(error("preset_unavailable", "not_submitted"));
     }
+    if let (Some(preset), Some((version, digest))) = (explicit, &ready.generation) {
+        let agent = &ready.target.agent;
+        super::quota_refusal::refuse(state, meta, agent, &ready.account, preset, version, digest)?;
+    }
     let quota = ready.quota.as_ref().map(|(q, now)| (q, *now));
     route_call(
         state,

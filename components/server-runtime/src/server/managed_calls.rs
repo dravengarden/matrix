@@ -26,6 +26,7 @@ pub(in crate::server) mod runner;
 mod selection;
 pub(super) use selection::skills::preset_matches;
 mod wait_observation;
+pub mod waiting_for;
 
 #[cfg(test)]
 pub(super) use approval::made_up_launches;
@@ -117,19 +118,18 @@ pub async fn list(
                 .await
                 .unwrap_or_default();
             let missing = notice_delivery::missing_results::of(store, &parent, &deliveries).await;
-            let summaries: Vec<_> = calls
-                .iter()
-                .map(|call| {
-                    let mut summary = json!(call.summary());
-                    if let Some(delivery) = deliveries.get(&call.call_id) {
-                        summary["notice_delivery"] = json!(delivery);
-                    }
-                    if missing.contains(&call.call_id) {
-                        summary["result_may_be_missing"] = json!(true);
-                    }
-                    summary
-                })
-                .collect();
+            let mut summaries = Vec::with_capacity(calls.len());
+            for call in &calls {
+                let mut summary = json!(call.summary());
+                if let Some(delivery) = deliveries.get(&call.call_id) {
+                    summary["notice_delivery"] = json!(delivery);
+                }
+                if missing.contains(&call.call_id) {
+                    summary["result_may_be_missing"] = json!(true);
+                }
+                waiting_for::add(&state, call, &mut summary).await;
+                summaries.push(summary);
+            }
             Json(json!({"schema":1,"calls":summaries,"next_before":next,
                 "current_placement":placement,"parent_runtime_ready":parent_runtime_ready}))
             .into_response()
@@ -157,7 +157,9 @@ pub async fn inspect(
                     .await
                     .ok()
                     .flatten();
-                Json(json!({"schema":1,"call":record,"dismissed":dismissed,"notice_delivery":notice_delivery}))
+                let mut call = json!(record);
+                waiting_for::add(&state, &record, &mut call).await;
+                Json(json!({"schema":1,"call":call,"dismissed":dismissed,"notice_delivery":notice_delivery}))
                     .into_response()
             }
             Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),

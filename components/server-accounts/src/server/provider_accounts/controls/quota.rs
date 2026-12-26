@@ -273,6 +273,19 @@ pub fn inspect_quota_hold(
     })
 }
 
+/// The same for a session that does not exist yet: `meta` says on which
+/// account and release it would run, and `model` which model it would use.
+pub fn inspect_new_session_hold(
+    state: &Arc<AppState>,
+    meta: &SessionMeta,
+    model: Option<&str>,
+    now_ms: i64,
+) -> QuotaHoldCheck {
+    of(state).map_or(QuotaHoldCheck::Unknown, |controls| {
+        controls.inspect_new_session_hold(meta, model, now_ms)
+    })
+}
+
 /// Whether `account_id` is in a higher-severity non-quota control state
 /// (anything other than `Ok` or `RateLimited`).
 pub fn account_is_stopped(state: &Arc<AppState>, account_id: &str) -> bool {
@@ -287,6 +300,29 @@ pub fn account_has_active_issue(state: &Arc<AppState>, account_id: &str, now_ms:
 
 impl Controls {
     pub(super) fn inspect_quota_hold(&self, meta: &SessionMeta, now_ms: i64) -> QuotaHoldCheck {
+        self.inspect_hold_of(meta, || self.dispatch_group(meta), now_ms)
+    }
+
+    pub(super) fn inspect_new_session_hold(
+        &self,
+        meta: &SessionMeta,
+        model: Option<&str>,
+        now_ms: i64,
+    ) -> QuotaHoldCheck {
+        let group = || {
+            model
+                .filter(|_| !legacy_antigravity(meta))
+                .and_then(policy::quota_group)
+        };
+        self.inspect_hold_of(meta, group, now_ms)
+    }
+
+    fn inspect_hold_of(
+        &self,
+        meta: &SessionMeta,
+        group: impl FnOnce() -> Option<&'static str>,
+        now_ms: i64,
+    ) -> QuotaHoldCheck {
         if !governed(meta) {
             return QuotaHoldCheck::Unknown;
         }
@@ -297,9 +333,8 @@ impl Controls {
         let control = self.cache.control(account);
         let revision = control.as_ref().map_or(0, |c| c.revision);
         let holds = self.enforced_holds(account, control.as_ref());
-        let group = self.dispatch_group(meta);
         let Some((scope, until)) =
-            policy::outage::held(control.as_ref(), holds.as_ref(), group, now_ms)
+            policy::outage::held(control.as_ref(), holds.as_ref(), group(), now_ms)
         else {
             return QuotaHoldCheck::None {
                 control_revision: revision,

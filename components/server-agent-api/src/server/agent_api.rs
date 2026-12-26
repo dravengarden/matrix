@@ -720,23 +720,22 @@ impl SessionHost<'_> {
             std::collections::HashMap::new()
         };
         actions::read_parent(&self.state.hub, self.state.store.as_ref(), self.meta).await?;
-        let calls = page
-            .into_iter()
-            .map(|row| {
-                let summary = row.summary();
-                let mut item = json!({"call_id":row.call_id,"request_id":row.request_id,"provider":row.provider,
+        let mut calls = Vec::with_capacity(page.len());
+        for row in page {
+            let summary = row.summary();
+            let mut item = json!({"call_id":row.call_id,"request_id":row.request_id,"provider":row.provider,
                     "state":row.state,"purpose":row.purpose,"updated_at_ms":row.updated_at_ms,
                     "created_at_ms":row.created_at_ms,"started_at_ms":row.started_at_ms,"finished_at_ms":row.finished_at_ms,
                     "configuration":row.configuration,"preset":row.preset,"provider_account_id":row.provider_account_id,
                     "labels":row.labels,"input_revision":row.input_revision,
                     "usage":summary.usage,"reused_from":summary.reused_from,
                     "has_result":summary.has_result,"verdict":summary.verdict,"findings":summary.finding_count});
-                if let Some(delivery) = deliveries.get(&row.call_id) {
-                    item["notice_delivery"] = json!(delivery);
-                }
-                item
-            })
-            .collect::<Vec<_>>();
+            if let Some(delivery) = deliveries.get(&row.call_id) {
+                item["notice_delivery"] = json!(delivery);
+            }
+            super::managed_calls::waiting_for::add(self.state, row, &mut item).await;
+            calls.push(item);
+        }
         Ok(json!({"calls":calls,"next_before":next}))
     }
 

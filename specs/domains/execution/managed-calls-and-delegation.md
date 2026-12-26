@@ -131,10 +131,33 @@ that is still `starting` as `exited`, so that it is not shown as starting for
 good and the cleanup of finished children reaches it. A child that crashed keeps
 its status and reason; a continued conversation keeps its status.
 
+The same holds for a call that is cancelled, or answered by an identical review,
+before it asked for a worker. If a cancelled call may have asked for one, its
+child is settled only where the connected Machine shows no worker.
+
 Source: `components/server-runtime/src/server/managed_calls/runner/refused_child.rs`.
 
 - Verified-by: `test:components/server-runtime/src/server/managed_calls/runner/refused_child/tests.rs::a_child_whose_call_ended_does_not_stay_starting`
 - Verified-by: `test:components/server-runtime/src/server/managed_calls/runner/refused_child/tests.rs::a_child_that_crashed_keeps_its_reason`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/runner/refused_child/tests.rs::the_child_of_a_review_that_another_one_answered_does_not_stay_starting`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/runner/refused_child/tests.rs::the_child_of_a_review_cancelled_while_it_waited_does_not_stay_starting`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/runner/refused_child/tests.rs::a_cancelled_call_declares_no_unknown_worker_stopped`
+
+### req-w8q3hd: A call that waits says for what
+
+An active call whose agent does not work yet names in its answers and in the web
+view what it waits for: the identical earlier review, or the quota group with the
+end of its limit. A call whose prompt a quota limit holds is not shown as running.
+A call for an explicitly chosen preset whose quota is used up for more than one
+hour is refused at once, with that end; nothing is recorded or sent, and no other
+model takes its place. This changes no gate and no hold.
+
+Source: `components/server-runtime/src/server/managed_calls/waiting_for.rs`,
+`components/server-runtime/src/server/managed_calls/coordinator/quota_refusal.rs`.
+
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/waiting_for/tests.rs::a_call_whose_prompt_waits_for_a_quota_says_so_and_is_not_running`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/waiting_for/tests.rs::a_review_that_an_earlier_one_will_answer_names_it`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/coordinator/quota_refusal/tests.rs::a_chosen_preset_whose_quota_is_used_up_for_hours_is_refused_at_once`
 
 ### req-e1000h: Swarm status respects participant visibility
 

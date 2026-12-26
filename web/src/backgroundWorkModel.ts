@@ -1,7 +1,7 @@
 import { type toolOrigin } from "./backgroundTaskOrigins";
 export { createToolOriginLookup, toolOrigin } from "./backgroundTaskOrigins";
 import { record } from "./tools/result";
-import { callConversationId, elapsedLabel } from "./managedCalls";
+import { callConversationId, callWaitText, elapsedLabel } from "./managedCalls";
 import {
   extractRawShellCommand,
   flattenShellCommandText,
@@ -175,6 +175,7 @@ function statusOf(task: TaskSummary): WorkStatus {
   if (
     task.watch?.state === "queued" ||
     task.call?.state === "queued" ||
+    task.call?.waiting_for ||
     task.unified?.status === "queued" ||
     task.group === "waiting"
   )
@@ -276,6 +277,8 @@ function taskActivity(task: TaskSummary, status: WorkStatus): string {
       task.chip
     );
   }
+  const waiting = task.call && callWaitText(task.call);
+  if (waiting && !task.health) return waiting;
   if (task.health || status === "queued" || task.group === "stopping")
     return task.health || task.chip;
   const activity = task.subagent?.activity;

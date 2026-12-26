@@ -24,7 +24,7 @@ pub(super) enum Place {
     Unconfirmed,
 }
 
-pub(super) fn cmid(call: &str) -> String {
+pub(in crate::server::managed_calls) fn cmid(call: &str) -> String {
     format!("{}{call}", crate::core::MANAGED_CALL_CMID_PREFIX)
 }
 

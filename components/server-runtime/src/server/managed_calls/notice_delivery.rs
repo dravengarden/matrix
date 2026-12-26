@@ -1053,11 +1053,11 @@ pub async fn dispatch_result_action(
         }
         Ok(Some(record)) => {
             let mut value = super::runner::outcome::envelope_with_notice(state, &record).await;
-            value["state"] = serde_json::json!("error");
+            let call_state = std::mem::replace(&mut value["state"], serde_json::json!("error"));
             value["error"] = serde_json::json!({
                 "code": "not_ready",
                 "admission": "accepted",
-                "call_state": record.state.code(),
+                "call_state": call_state,
             });
             value
         }
@@ -1089,9 +1089,10 @@ where
     if super::super::superagent::restricted(state, meta).await? {
         return Err("superagent_scope_denied".to_owned());
     }
-    let (value, reservation) =
+    let (mut value, reservation) =
         prepare_windowed_result_in(state.store.as_ref(), ledger, call_id, Some(budget), window)
             .await?;
+    super::waiting_for::add_to_pending(state, ledger, call_id, &mut value).await;
     if let Some(reservation) = reservation {
         reservation.commit();
     }
@@ -1116,7 +1117,7 @@ where
     if super::super::superagent::restricted(state, meta).await? {
         return Err("superagent_scope_denied".to_owned());
     }
-    let value = read_windowed_result_in(
+    let mut value = read_windowed_result_in(
         &state.hub,
         state.store.as_ref(),
         ledger,
@@ -1128,6 +1129,7 @@ where
     if value.get("state").and_then(serde_json::Value::as_str) != Some("error") {
         super::leased::result_read(state, &ledger.placement().parent_session_id, call_id).await;
     }
+    super::waiting_for::add_to_pending(state, ledger, call_id, &mut value).await;
     Ok(value)
 }
 

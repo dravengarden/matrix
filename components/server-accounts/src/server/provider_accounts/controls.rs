@@ -55,7 +55,8 @@ pub use crash_brake::{
 pub use dispatch::{before_dispatch, handoff};
 pub use quota::{
     ConfirmedQuotaHold, QuotaHoldCheck, account_has_active_issue, account_is_stopped,
-    inspect_quota_hold, quota_accounts, quota_changes, restore_quota_holds,
+    inspect_new_session_hold, inspect_quota_hold, quota_accounts, quota_changes,
+    restore_quota_holds,
 };
 pub use reconcile::{start, turn_end_listener};
 
@@ -659,6 +660,11 @@ fn governed(meta: &SessionMeta) -> bool {
             && crate::provider_account::supports_account_controls(&meta.provider))
 }
 
+fn legacy_antigravity(meta: &SessionMeta) -> bool {
+    meta.provider == "antigravity"
+        && !policy::release_supports_m2_orchestrator(&meta.provider_version)
+}
+
 pub fn uncertain_key(session: &str) -> String {
     format!(
         "{}{session}",
@@ -865,9 +871,7 @@ impl Controls {
         // continue running non-Orchestrator turns normally when AccountState::Ok
         // (zero-outage deploy), but fall back to conservative quota_group=None
         // so they park during any active scoped rate-limit hold (§7.3).
-        let legacy_antigravity = meta.provider == "antigravity"
-            && !policy::release_supports_m2_orchestrator(&meta.provider_version);
-        if legacy_antigravity {
+        if legacy_antigravity(meta) {
             None
         } else {
             self.quota_group(&meta.id)

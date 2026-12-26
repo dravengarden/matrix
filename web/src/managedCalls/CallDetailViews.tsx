@@ -19,6 +19,7 @@ import {
   callExecutionParameters,
   callModelLabel,
   callStateLabel,
+  callWaitText,
   callTimesTitle,
   callTitle,
   callTone,
@@ -64,11 +65,12 @@ export function ResultSection({
   touch: boolean;
 }): React.JSX.Element {
   const result = detail.result;
+  const waiting = callWaitText(detail);
   if (!result) {
     return (
       <Typography variant="body2" color="text.secondary">
         {callActive(detail.state)
-          ? "The child is still working. The result appears here when its turn ends."
+          ? waiting ?? "The child is still working. The result appears here when its turn ends."
           : "No result was captured."}
       </Typography>
     );
@@ -167,7 +169,7 @@ export function CallExecutionMetadata({
         value={
           call.cancel_requested && callActive(call.state)
             ? "Stop requested; waiting for the child to confirm"
-            : callStateLabel(call)
+            : callWaitText(call) ?? callStateLabel(call)
         }
       />
       {call.error && (

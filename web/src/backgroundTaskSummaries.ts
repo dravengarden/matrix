@@ -190,6 +190,7 @@ function callGroupOf(call: ManagedCallSummary): DisplayGroup {
 }
 
 function callChip(call: ManagedCallSummary): string {
+  if (call.waiting_for) return "Waiting";
   switch (call.state) {
     case "queued":
       return "Queued";

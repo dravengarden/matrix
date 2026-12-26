@@ -580,7 +580,7 @@ pub(in crate::server::managed_calls) async fn envelope_with_notice(
     state: &super::AppState,
     record: &Record,
 ) -> serde_json::Value {
-    let mut value = super::super::coordinator::envelope(record);
+    let mut value = super::super::waiting_for::envelope(state, record).await;
     if super::super::wait_observation::wants_notice(record)
         && let Some(store) = &state.store
         && let Ok(Some(delivery)) = store

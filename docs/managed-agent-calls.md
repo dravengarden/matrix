@@ -709,6 +709,11 @@ the reviewer could not read. The reviewer reports other gaps (including missing
 earlier findings or checks it could not run) in the summary and returns all
 findings from the available evidence.
 
+A call that names a preset whose quota is used up for more than one hour is
+refused at once with `quota_held`, `quota_group` and `until_ms`. Nothing is
+recorded or sent, and Matrix picks no other preset. A shorter limit, and one that
+begins after admission, makes the call wait as before.
+
 Already-admitted reviews keep their v1 instructions. Replaying `review.start`
 across the upgrade yields a different request digest because new admissions
 use v2. If submission was uncertain, look up the original request before
@@ -1152,6 +1157,13 @@ unchanged. Both SQLite and PostgreSQL need deterministic conformance.
 | completed | Native turn completed and final result was durably captured |
 | failed | A known terminal failure, with classified cause and retained output |
 | cancelled | Cancellation and applicable child termination confirmed |
+
+While an active call waits, its answers and the web view also have
+`waiting_for`: `{"kind":"call","call_id"}` for a review whose result an identical
+earlier call will give, or `{"kind":"quota","quota_group","until_ms"}` for a
+prompt that a quota limit keeps in the queue of the child. The latter is shown as
+`queued`, although its ledger state is `running`: its agent has nothing to do yet.
+Nothing else follows from this field; the gates decide on their own.
 
 `reconnecting` is connection health, not a replacement for the durable execution
 state. An unknown launch/termination outcome is exposed explicitly and fences

@@ -837,11 +837,12 @@ CALLS_SDK: r#"
 export type CallTiming = {created_at_ms:number;started_at_ms:number|null;finished_at_ms:number|null;updated_at_ms:number};
 export type CallConfiguration = {model?:string;reasoning_effort?:string;effort?:string};
 export type CallUsage = {total_tokens:number;input_tokens:number;output_tokens:number;cached_input_tokens:number|null;uncached_input_tokens:number|null;cache_write_tokens:number|null;reasoning_tokens:number|null};
-export type CallSummary = CallTiming & {call_id:string;request_id:string;provider:string;provider_account_id:string|null;state:string;purpose:string;configuration:CallConfiguration|null;preset:string|null;has_result:boolean;verdict:string|null;findings:number|null;labels:Record<string,string>;input_revision:string|null;usage:CallUsage|null;reused_from:string|null};
+export type CallWait = {kind:"call";call_id:string}|{kind:"quota";quota_group:string|null;until_ms:number};
+export type CallSummary = CallTiming & {call_id:string;request_id:string;provider:string;provider_account_id:string|null;state:string;purpose:string;configuration:CallConfiguration|null;preset:string|null;has_result:boolean;verdict:string|null;findings:number|null;labels:Record<string,string>;input_revision:string|null;usage:CallUsage|null;reused_from:string|null;waiting_for?:CallWait};
 export type CallView = CallTiming & {
   state:string;call_id:string;request_id:string;
   resolved:{provider:string;provider_account_id:string|null;machine_id:string;workspace_id:string;child_session_id?:string|null;preset:string|null;configuration:CallConfiguration|null;selection:string|null};
-  labels?:Record<string,string>;cancel_requested:boolean;usage:CallUsage|null;reused_from:string|null;error:{code:string}|null;result?:{text:string;range:TextRange;structured_omitted?:string[]};//result() only
+  waiting_for?:CallWait;labels?:Record<string,string>;cancel_requested:boolean;usage:CallUsage|null;reused_from:string|null;error:{code:string}|null;result?:{text:string;range:TextRange;structured_omitted?:string[]};//result() only
 };
 export type CallCapabilities = {
   enabled:boolean;default:string;review_input_reuse:boolean;routing_resolver?:1|2;
@@ -1327,8 +1328,9 @@ mod tests {
                 < 1500
         );
         // +64: the standalone browsers namespace (chg-9c8gx3).
+        // +144: what a call waits for (req-w8q3hd).
         assert!(
-            SDK.len() < 14 * 1024 + 64,
+            SDK.len() < 14 * 1024 + 64 + 144,
             "read SDK: {} UTF-8 bytes",
             SDK.len()
         );

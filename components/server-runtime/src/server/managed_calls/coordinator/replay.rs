@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use super::{envelope, error, wait_started};
+use super::{error, wait_started};
 use crate::managed_calls::lifecycle::Record;
 use crate::managed_calls::service::Ledger;
 use crate::managed_calls::{Conversation, Request};
@@ -139,7 +139,8 @@ pub async fn replay(
         return error("request_conflict", "not_submitted");
     }
     super::super::runner::ensure_runner(state, original);
-    envelope(&wait_started(state, ledger, original, deadline).await)
+    let current = wait_started(state, ledger, original, deadline).await;
+    crate::server::managed_calls::waiting_for::envelope(state, &current).await
 }
 
 /// A racing duplicate of this request may have been admitted since the first

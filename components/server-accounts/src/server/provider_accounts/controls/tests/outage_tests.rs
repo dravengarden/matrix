@@ -148,6 +148,25 @@ async fn an_unproven_record_confirms_no_outage_and_no_absence() {
     );
 }
 
+/// A session that does not exist yet waits like one that has its model.
+#[tokio::test]
+async fn a_new_session_would_wait_for_the_quota_of_its_model() {
+    let world = World::on("sqlite::memory:").await;
+    world.refuse("s1").await;
+    let known = meta(&world.fake, "s1");
+    let mut new = known.clone();
+    new.id = "not-there".into();
+    let ask = |of: &SessionMeta, model| world.controls.inspect_new_session_hold(of, model, START);
+    let waits = world.controls.inspect_quota_hold(&known, START);
+    assert!(matches!(waits, QuotaHoldCheck::Confirmed(_)));
+    assert_eq!(ask(&new, Some("gemini-4-neon")), waits);
+    assert_eq!(ask(&new, None), waits);
+    let other = ask(&new, Some("claude-opus-5-5"));
+    assert!(matches!(other, QuotaHoldCheck::None { .. }));
+    new.provider = "codex".into();
+    assert_eq!(ask(&new, None), QuotaHoldCheck::Unknown);
+}
+
 /// What a usage reading can do for a Claude account: nothing while it is held
 /// or limited, and a missing or old one no more than today at any time.
 #[tokio::test]

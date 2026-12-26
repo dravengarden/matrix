@@ -288,3 +288,29 @@ test("delegate context usage stays unknown on stale compaction evidence", () => 
     "",
   );
 });
+
+test("a call that waits for an earlier review is queued and names it", () => {
+  const item = backgroundWorkItem(
+    callSummary({
+      call_id: "waiting",
+      request_id: "waiting",
+      provider: "antigravity",
+      purpose: "review",
+      labels: {},
+      placement: { parent_session_id: "parent", machine_id: "workshop", workspace_id: "work" },
+      child_session_id: "child",
+      state: "starting",
+      waiting_for: { kind: "call", call_id: "original" },
+      created_at_ms: now,
+      updated_at_ms: now,
+      input_revision: null,
+      runtime_machine_id: "workshop",
+      provider_version: null,
+      cancel_requested: false,
+      has_result: false,
+      error: null,
+    }),
+  );
+  assert.equal(item.status, "queued");
+  assert.equal(item.activity, "Waiting for the result of call original");
+});

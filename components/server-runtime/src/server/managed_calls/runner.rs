@@ -31,6 +31,7 @@ mod refused_child;
 mod registration;
 mod stopped_child;
 use actor_child::Place;
+pub(super) use actor_child::cmid;
 pub use recovery::recover;
 use refused_child::release_refused_child;
 use registration::{classify_registration_error, reserve_child};
@@ -728,7 +729,7 @@ async fn reuse_review(
     // No worker started; only a fresh child's registration needs retiring.
     if let Err(code) = review_admissible(state, record) {
         if matches!(request.conversation, Conversation::Fresh {}) {
-            state.supervisor.delete_session(&record.child_session_id);
+            release_refused_child(state, record, request);
         }
         advance(state, store, record, fail(code, None)).await;
         return Some(Step::Again);
@@ -818,6 +819,7 @@ async fn reuse_source(state: &AppState, store: &Store, record: &Record, original
     if !original.state.terminal() {
         return Step::Wait(Duration::from_secs(2));
     }
+    refused_child::release_answered_child(state, store, record).await;
     if let Err(code) = review_admissible(state, record) {
         advance(state, store, record, fail(code, None)).await;
         return Step::Again;
@@ -1272,18 +1274,7 @@ async fn observe(
 ) -> Step {
     let child = record.child_session_id.as_str();
     let Some(cursor) = record.child_cursor else {
-        // Only a call that recorded its cursor can have sent a prompt.
-        let cancelled = record.state == State::Stopping;
-        advance(state, store, record, move |next| {
-            if cancelled {
-                next.state = State::Cancelled;
-            } else {
-                next.state = State::Failed;
-                next.error = Some(CallError::new("launch_lost", None));
-            }
-        })
-        .await;
-        return Step::Again;
+        return refused_child::end_unsent(state, store, record).await;
     };
     if let Some(step) = withdraw_unstarted(state, store, record).await {
         return step;

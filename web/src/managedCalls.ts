@@ -20,6 +20,12 @@ export type ManagedCallState =
   | "failed"
   | "cancelled";
 
+/** Why an active call does not work yet: an identical earlier review will
+ * answer it, or its prompt waits for the end of a quota limit. */
+export type CallWait =
+  | { kind: "call"; call_id: string }
+  | { kind: "quota"; quota_group: string | null; until_ms: number };
+
 export interface CallUsage {
   total_tokens: number;
   input_tokens: number;
@@ -55,6 +61,7 @@ export interface ManagedCallSummary {
   input_revision: string | null;
   has_result: boolean;
   notice_delivery?: { state: string; reason?: string };
+  waiting_for?: CallWait;
   /** The agent may not have received the result, and no person has written since. */
   result_may_be_missing?: boolean;
   usage?: CallUsage | null;
@@ -140,8 +147,9 @@ export function isManagedChild(session: SessionMeta | undefined): boolean {
 }
 
 export function callStateLabel(
-  call: Pick<ManagedCallSummary, "state" | "cancel_requested" | "reused_from">,
+  call: Pick<ManagedCallSummary, "state" | "cancel_requested" | "reused_from" | "waiting_for">,
 ): string {
+  if (call.waiting_for && !call.cancel_requested) return "Waiting";
   if (call.state === "completed" && call.reused_from) return "Reused";
   switch (call.state) {
     case "queued":
@@ -161,6 +169,18 @@ export function callStateLabel(
     case "cancelled":
       return "Cancelled";
   }
+}
+
+/** What the call waits for, in words; null while it does not wait. */
+export function callWaitText(
+  call: Pick<ManagedCallSummary, "waiting_for">,
+  nowMs: number = Date.now(),
+): string | null {
+  const wait = call.waiting_for;
+  if (!wait) return null;
+  if (wait.kind === "call") return `Waiting for the result of call ${wait.call_id}`;
+  const quota = wait.quota_group ? `the ${wait.quota_group.replaceAll("_", "/")} quota` : "the quota";
+  return `Waiting for ${quota} until ${startedLabel(wait.until_ms, nowMs)}`;
 }
 
 export type CallTone = "active" | "success" | "error" | "neutral";

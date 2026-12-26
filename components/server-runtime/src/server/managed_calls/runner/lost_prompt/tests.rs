@@ -11,7 +11,7 @@ use tokio::sync::{mpsc, watch};
 
 const CMID: &str = "managed-call:call";
 
-pub(in super::super) struct Restarted {
+pub(in crate::server::managed_calls) struct Restarted {
     pub fixture: Fixture,
     pub record: Record,
     pub dispatches: mpsc::Receiver<crate::core::DispatchReq>,
@@ -27,16 +27,19 @@ async fn restarted() -> Restarted {
 }
 
 /// The same before its prompt was handed over.
-pub(in super::super) async fn running() -> Restarted {
+pub(in crate::server::managed_calls) async fn running() -> Restarted {
     running_with("codex").await
 }
 
-pub(in super::super) async fn running_with(child: &str) -> Restarted {
+pub(in crate::server::managed_calls) async fn running_with(child: &str) -> Restarted {
     running_labelled(child, &[]).await
 }
 
 /// The same with a call that has these labels too.
-pub(in super::super) async fn running_labelled(child: &str, labels: &[(&str, &str)]) -> Restarted {
+pub(in crate::server::managed_calls) async fn running_labelled(
+    child: &str,
+    labels: &[(&str, &str)],
+) -> Restarted {
     let mut fixture = fixture().await;
     fixture.add("parent", "codex", false).await;
     fixture.add("child", child, false).await;
@@ -146,7 +149,7 @@ impl Restarted {
     }
 
     /// Follow the call once, and say what became of it.
-    pub async fn look(&mut self, mut follow: Follow) -> (State, Option<String>) {
+    pub(in super::super) async fn look(&mut self, mut follow: Follow) -> (State, Option<String>) {
         let state = &self.fixture.state;
         let store = state.store.as_ref().unwrap();
         observe(state, store, &self.record, &mut follow).await;
