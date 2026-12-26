@@ -10,6 +10,7 @@ const CASES: &[Candidate] = &[
     Candidate::Antigravity,
     Candidate::PiOpenAi,
     Candidate::PiGemini,
+    Candidate::PiDeepSeek,
 ];
 
 #[tokio::test]

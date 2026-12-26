@@ -13,6 +13,8 @@ pub enum Candidate {
     PiOpenAi,
     // The same Pi loader checks the saved model against this plug-in.
     PiGemini,
+    // Pi state belongs to this plug-in even when another harness uses the same model.
+    PiDeepSeek,
 }
 
 impl Candidate {
@@ -21,6 +23,7 @@ impl Candidate {
             Self::Antigravity => &["antigravity"],
             Self::PiOpenAi => &["matrix-pi-openai"],
             Self::PiGemini => &["matrix-pi-gemini"],
+            Self::PiDeepSeek => &["matrix-pi-deepseek"],
         }
     }
 

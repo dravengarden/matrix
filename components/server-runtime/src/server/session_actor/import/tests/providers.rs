@@ -168,3 +168,8 @@ async fn matrix_pi_openai() {
 async fn matrix_pi_gemini() {
     round_trip(Candidate::PiGemini).await;
 }
+
+#[tokio::test]
+async fn matrix_pi_deepseek() {
+    round_trip(Candidate::PiDeepSeek).await;
+}
