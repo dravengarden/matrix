@@ -124,6 +124,19 @@ async fn shows(controller: &HubController, text: &str) {
     panic!("{text} is lost\n{}", controller.explain().await);
 }
 
+/// A process that comes later finds the text in the Store.
+async fn stored(controller: &HubController, text: &str) {
+    let store = controller.store();
+    for _ in 0..500 {
+        let rows = store.durable_session_events_after("s", -1, 1_000).await;
+        if (rows.unwrap().iter()).any(|row| format!("{row:?}").contains(text)) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("{text} is not stored\n{}", controller.explain().await);
+}
+
 async fn until(controller: &HubController, status: Status) {
     for _ in 0..1_500 {
         if controller.hub().status("s") == Some(status) {
@@ -205,6 +218,7 @@ async fn another_controller_goes_on_with_what_the_turn_reports() {
             let controller = running(directory.path(), &machine, case).await;
             machine.say("s", "one", "the answer");
             shows(&controller, "the answer").await;
+            stored(&controller, "the answer").await;
             controller.end(how).await;
             machine.say("s", "two", "said without a Controller");
             let controller = HubController::start(directory.path(), &machine).await;
