@@ -401,6 +401,8 @@ pub(in crate::store) struct Places {
     /// one, see `account_controls::Deciding`.
     pub(super) hold_changes: tokio::sync::RwLock<()>,
     pub(super) catalog: super::agents::home::place::Catalog,
+    pub(super) supply: Place<super::supply::home::Supply>,
+    pub(super) portolan: Place<super::supply::home::Portolan>,
     pub(super) pins: super::session_pinned_docs::home::PinPlace,
     pub(super) notices: super::notices::start::Notices,
     pub(super) watches: Place<super::notices::watches::WatchTables>,
