@@ -876,3 +876,52 @@ mod tests {
         assert!(failed && reaped);
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn monotonic_lease_fails_closed_on_missing_malformed_or_wrong_boot() {
+    // Old serialized runner specifications can still supply a lease.
+    let format_monotonic_lease_deadline = |ttl: u64| {
+        format!(
+            "{}:{}",
+            current_boot_id(),
+            monotonic_now_ms().saturating_add(ttl)
+        )
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let missing = tmp.path().join("missing");
+    assert!(!lease_is_valid(&missing), "missing lease must fail closed");
+
+    let malformed = tmp.path().join("malformed");
+    fs::write(&malformed, "not-a-valid-lease\n").unwrap();
+    assert!(
+        !lease_is_valid(&malformed),
+        "malformed lease must fail closed"
+    );
+
+    let wrong_boot = tmp.path().join("wrong_boot");
+    fs::write(
+        &wrong_boot,
+        "00000000-0000-0000-0000-000000000000:999999999999\n",
+    )
+    .unwrap();
+    assert!(
+        !lease_is_valid(&wrong_boot),
+        "wrong boot_id must fail closed"
+    );
+
+    let expired = tmp.path().join("expired");
+    fs::write(&expired, format_monotonic_lease_deadline(0)).unwrap();
+    assert!(
+        !lease_is_valid(&expired),
+        "expired monotonic lease must fail closed"
+    );
+
+    let valid = tmp.path().join("valid");
+    fs::write(&valid, format_monotonic_lease_deadline(60_000)).unwrap();
+    assert!(
+        lease_is_valid(&valid),
+        "fresh monotonic lease must be valid"
+    );
+}

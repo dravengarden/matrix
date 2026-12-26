@@ -313,3 +313,23 @@ fn retired_orchestration_settings_keep_the_session_restricted() {
     let effective = defaults.effective(Some(&current), &child, fenced(&hub, &child));
     assert!(!effective.commands && !effective.swarm);
 }
+
+#[test]
+fn retired_orchestration_preserves_explicit_off_across_edits() {
+    let raw = json!({"schema":1,"revision":4,"subagents":false,"workflows":false});
+    let current = decode(Some(raw.clone())).unwrap();
+    let update: Update =
+        serde_json::from_value(json!({"revision":4,"values":{"swarm":false}})).unwrap();
+    let proposed = update.apply(Some(&current)).unwrap();
+    let saved = stored_override(&proposed, Some(&raw));
+    assert_eq!(
+        saved,
+        json!({"schema":1,"revision":4,"subagents":false,"workflows":false,"swarm":false})
+    );
+    for key in ["subagents", "workflows"] {
+        let update: Update =
+            serde_json::from_value(json!({"revision":4,"values":{(key):true}})).unwrap();
+        assert!(update.apply(Some(&current)).is_err());
+        assert!(json!(proposed).get(key).is_none());
+    }
+}

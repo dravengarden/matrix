@@ -14,7 +14,6 @@ pub const MAX_TOTAL_TIER_B_PER_PARENT: i64 = 16;
 pub const MAX_ACTIVE_TIER_B_PER_MACHINE: i64 = 8;
 /// Maximum non-killed (`state <> 'killed'`) Swarm workers per runtime Machine.
 pub const MAX_TOTAL_TIER_B_PER_MACHINE: i64 = 32;
-/// Maximum custom subagent type definitions per parent session.
 
 pub const ROLE_MAX_BYTES: usize = 128;
 pub const PROMPT_PREVIEW_MAX_BYTES: usize = 512;

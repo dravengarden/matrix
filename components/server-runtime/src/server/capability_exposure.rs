@@ -280,6 +280,18 @@ impl Update {
     }
 }
 
+// Preserve rollback settings only in storage. They cannot be edited,
+// advertised or used to grant capabilities by this release.
+fn stored_override(proposed: &Override, expected: Option<&Value>) -> Value {
+    let mut value = json!(proposed);
+    for key in ["subagents", "workflows"] {
+        if let Some(old) = expected.and_then(|raw| raw.get(key)) {
+            value[key] = old.clone();
+        }
+    }
+    value
+}
+
 fn revision(current: Option<&Override>) -> u64 {
     current.map_or(0, |document| document.revision)
 }
@@ -545,7 +557,7 @@ async fn save(
             .into_response();
     }
     proposed.revision = next_revision;
-    let value = json!(proposed);
+    let value = stored_override(&proposed, expected.as_ref());
     match store
         .compare_and_put_setting(&key, expected.as_ref(), &value)
         .await
