@@ -1,4 +1,5 @@
-import type { Alarm, AlarmCause, AlarmKind } from "./alarm";
+import type { Alarm, OwnCause } from "./alarm";
+import { HomeAlarmBook } from "./home-alarms";
 import type { Outbox } from "./outbox";
 import {
   clockAnswer,
@@ -10,8 +11,7 @@ import {
   type ReportAnswer,
 } from "./report";
 import type { Timing } from "./settings";
-import { type Row, rows, type Sql } from "./sql";
-import { isOneOf } from "./values";
+import { type Row, rows, type Sql, word } from "./sql";
 
 export interface NodeView {
   readonly node: string;
@@ -32,10 +32,25 @@ interface NodeRow extends NodeView {
   readonly matrix_ms: number;
 }
 
-function word<T extends string>(row: Row, column: string, words: readonly T[]): T {
-  const value = row.text(column);
-  if (!isOneOf(value, words)) throw new Error(`column ${column} has an unknown word`);
-  return value;
+const LISTS = ["ok", "no_list", "broken_list"] as const;
+type ListState = (typeof LISTS)[number];
+
+/** null: this report says nothing about it. */
+function listOf({ alarms }: Report): ListState | null {
+  if (alarms === undefined) return null;
+  if (alarms === null || !alarms.complete) return "no_list";
+  return alarms.broken > 0 ? "broken_list" : "ok";
+}
+
+function ownCause(kind: OwnCause["kind"], row: Row): OwnCause {
+  switch (kind) {
+    case "home_silent":
+      return { kind, reason: word(row, "reason", ["no_report", "never_reported"]) };
+    case "matrix_not_answering":
+      return { kind, reason: word(row, "reason", ["failing", "unreachable"]) };
+    case "alarms_unreadable":
+      return { kind, reason: word(row, "reason", ["no_list", "broken_list"]) };
+  }
 }
 
 /**
@@ -46,11 +61,13 @@ export class Presence {
   readonly #sql: Sql;
   readonly #outbox: Outbox;
   readonly #timing: Timing;
+  readonly #book: HomeAlarmBook;
 
   constructor(sql: Sql, outbox: Outbox, timing: Timing) {
     this.#sql = sql;
     this.#outbox = outbox;
     this.#timing = timing;
+    this.#book = new HomeAlarmBook(sql, outbox);
     sql.exec(`CREATE TABLE IF NOT EXISTS node (
       node TEXT PRIMARY KEY,
       seq INTEGER NOT NULL,
@@ -69,6 +86,12 @@ export class Presence {
       opened_ms INTEGER NOT NULL,
       PRIMARY KEY (node, kind)
     ) STRICT`);
+    // Only of nodes that have sent a list at least once.
+    sql.exec(`CREATE TABLE IF NOT EXISTS list (
+      node TEXT PRIMARY KEY,
+      state TEXT NOT NULL,
+      since_ms INTEGER NOT NULL
+    ) STRICT, WITHOUT ROWID`);
   }
 
   /** The signature has been checked. Time and number decide here, beside the last report. */
@@ -83,6 +106,7 @@ export class Presence {
     }
     const first = last === null || last.seq === NEVER;
     const gap = first || now - last.received_ms >= this.#timing.late_ms;
+    const { alarms, ...presence } = report;
     const sameAnswer = !gap && (last.matrix === "ok") === (report.matrix === "ok");
     this.#sql.exec(
       `INSERT INTO node (node, seq, received_ms, report, state, steady_ms, matrix, matrix_ms)
@@ -93,7 +117,7 @@ export class Presence {
       report.node,
       report.seq,
       now,
-      JSON.stringify(report),
+      JSON.stringify(presence),
       last?.state ?? "healthy",
       gap ? now : last.steady_ms,
       report.matrix,
@@ -102,7 +126,11 @@ export class Presence {
     const node = this.#node(report.node);
     if (node === null) throw new Error("the stored report is missing");
     this.#checkMatrix(node, now);
-    return { accepted: true, state: this.#checkSilence(node, now) };
+    // Presence first: nothing in the list can keep a Home from being alive.
+    const state = this.#checkSilence(node, now);
+    this.#checkList(node, listOf(report), gap, now);
+    const stored = alarms ? this.#book.receive(report.node, alarms, now) : [];
+    return { accepted: true, state, alarms: { v: 1, stored } };
   }
 
   /** Silence that begins without any message. */
@@ -130,6 +158,9 @@ export class Presence {
       if (known.has(node)) continue;
       this.#resolve(node, "home_silent", now);
       this.#resolve(node, "matrix_not_answering", now);
+      this.#resolve(node, "alarms_unreadable", now);
+      this.#book.forget(node);
+      this.#sql.exec("DELETE FROM list WHERE node = ?", node);
       this.#sql.exec("DELETE FROM node WHERE node = ?", node);
     }
   }
@@ -193,14 +224,44 @@ export class Presence {
     }
   }
 
-  #isOpen(node: string, kind: AlarmKind): boolean {
+  /**
+   * Whether the alarms of Matrix come through. A node that has never sent a list is not
+   * missed, but one that has stopped is. While Matrix does not answer, that is the alarm.
+   */
+  #checkList(node: NodeRow, found: ListState | null, gap: boolean, now: number): void {
+    const [row] = rows(this.#sql, "SELECT state, since_ms FROM list WHERE node = ?", node.node);
+    if (row === undefined && found === null) return;
+    const last =
+      row === undefined ? null : { state: word(row, "state", LISTS), since: row.int("since_ms") };
+    const asked = node.matrix === "ok";
+    const state = asked ? (found ?? "no_list") : (last?.state ?? "ok");
+    const goesOn = last !== null && (last.state === "ok") === (state === "ok") && asked && !gap;
+    const since = goesOn ? last.since : now;
+    if (last?.state !== state || last.since !== since) {
+      this.#sql.exec(
+        `INSERT INTO list (node, state, since_ms) VALUES (?, ?, ?)
+         ON CONFLICT (node) DO UPDATE SET state = excluded.state, since_ms = excluded.since_ms`,
+        node.node,
+        state,
+        since,
+      );
+    }
+    const lasted = now - since;
+    if (state === "ok") {
+      if (lasted >= this.#timing.steady_ms) this.#resolve(node.node, "alarms_unreadable", now);
+    } else if (lasted >= this.#timing.list_ms) {
+      this.#open(node, { kind: "alarms_unreadable", reason: state }, lasted, now);
+    }
+  }
+
+  #isOpen(node: string, kind: OwnCause["kind"]): boolean {
     return (
       rows(this.#sql, "SELECT 1 AS n FROM incident WHERE node = ? AND kind = ?", node, kind)
         .length > 0
     );
   }
 
-  #open(node: NodeRow, cause: AlarmCause, lasted: number, now: number): void {
+  #open(node: NodeRow, cause: OwnCause, lasted: number, now: number): void {
     if (this.#isOpen(node.node, cause.kind)) return;
     const incident = crypto.randomUUID();
     this.#sql.exec(
@@ -214,7 +275,9 @@ export class Presence {
     this.#announce(node.node, cause, "opened", incident, now, lasted, now);
   }
 
-  #resolve(node: string, kind: AlarmKind, now: number): void {
+  #resolve(node: string, kind: OwnCause["kind"], now: number): void {
+    // A DELETE that finds nothing is billed as a row, and this runs with each good report.
+    if (!this.#isOpen(node, kind)) return;
     const [row] = rows(
       this.#sql,
       "DELETE FROM incident WHERE node = ? AND kind = ? RETURNING incident, reason, opened_ms",
@@ -222,17 +285,14 @@ export class Presence {
       kind,
     );
     if (row === undefined) return;
-    const cause: AlarmCause =
-      kind === "home_silent"
-        ? { kind, reason: word(row, "reason", ["no_report", "never_reported"]) }
-        : { kind, reason: word(row, "reason", ["failing", "unreachable"]) };
+    const cause = ownCause(kind, row);
     const opened = row.int("opened_ms");
     this.#announce(node, cause, "resolved", row.text("incident"), opened, now - opened, now);
   }
 
   #announce(
     home: string,
-    cause: AlarmCause,
+    cause: OwnCause,
     state: Alarm["state"],
     incident: string,
     opened: number,
@@ -244,7 +304,7 @@ export class Presence {
       id: crypto.randomUUID(),
       incident,
       home,
-      priority: "P1",
+      priority: cause.kind === "alarms_unreadable" ? "P2" : "P1",
       ...cause,
       state,
       target: { type: "home", alias: home },

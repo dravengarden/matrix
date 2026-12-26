@@ -299,10 +299,3 @@ impl Store {
 async fn a_moved_session_answers_for_its_rows() {
     rows_of_a_moved_session("sqlite::memory:").await;
 }
-
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_a_moved_session_answers_for_its_rows() {
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated database URL");
-    rows_of_a_moved_session(&url).await;
-}

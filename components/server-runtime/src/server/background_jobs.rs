@@ -507,7 +507,7 @@ async fn retry_conditional_pending_write(
         {
             Ok(true) => return Ok(true),
             Ok(false) => {
-                // If an earlier attempt of THIS write failed after PostgreSQL
+                // If an earlier attempt of THIS write failed after the database
                 // committed (lost commit response), the row already carries our
                 // `receipt_key` in `enqueued` with no claim stamp. Read back
                 // that receipt, keeping DB lookup failures retryable (Finding 7).

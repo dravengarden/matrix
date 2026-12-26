@@ -58,11 +58,7 @@ async fn contract(url: &str) -> Result<()> {
     let dir = tempfile::tempdir()?;
     let store = Store::connect(url, data.path().join("artifacts")).await?;
     store.migrate().await?;
-    let manifest = if url.starts_with("sqlite") {
-        include_str!("../sqlite.txt")
-    } else {
-        include_str!("../postgres.txt")
-    };
+    let manifest = include_str!("../sqlite.txt");
     let actual = store
         .portolan_catalog()
         .await?
@@ -267,11 +263,6 @@ async fn sqlite_portolan() -> Result<()> {
         dir.path().join("db").display()
     ))
     .await
-}
-#[tokio::test]
-#[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
-async fn postgres_portolan() -> Result<()> {
-    contract(&std::env::var("COWBOY_TEST_POSTGRES_URL")?).await
 }
 #[test]
 fn stale_ref_lock_requires_exact_reconstruction() -> Result<()> {

@@ -43,6 +43,8 @@ mod context_fence_tests;
 mod declarations;
 mod deferred_notice_receipts;
 #[cfg(test)]
+mod late_echo_tests;
+#[cfg(test)]
 mod moved_output_tests;
 #[cfg(test)]
 mod restart_replay_tests;
@@ -1718,7 +1720,7 @@ impl RemoteRuntime {
     /// Stop accepting a deployment boundary only after every command already
     /// handed off by the Hub has been acknowledged by its worker. If the
     /// runtime stays unavailable through the deadline, return prompts to the
-    /// durable Hub queue before the Postgres writer is closed.
+    /// durable Hub queue before the Store writer is closed.
     #[cfg(any(test, feature = "test-support"))]
     pub async fn graceful_shutdown(&self, timeout: Duration) {
         let deadline = tokio::time::Instant::now() + timeout;

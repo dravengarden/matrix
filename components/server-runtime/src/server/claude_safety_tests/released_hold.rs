@@ -145,21 +145,28 @@ async fn only_a_person_lets_the_queue_go_on_after_an_unclear_interruption() {
         hold_in_the_hub(&controller, session).await;
         controller.submit(session, "next", "next").await;
     }
-    for (session, error) in ENDS {
-        let held = (session, OPERATION);
-        nobody_else_releases(&controller, &machine, held, &format!("{error:?}")).await;
-    }
+    // Each session keeps its own sequence of refusals and full quiet periods.
+    // Only the person below may change the shared delivery count.
+    let check = async |controller: &HubController, prefix: &str| {
+        let machine = &machine;
+        let checks = ENDS.map(|(session, error)| async move {
+            let held = (session, OPERATION);
+            let case = format!("{prefix}{error:?}");
+            nobody_else_releases(controller, machine, held, &case).await;
+        });
+        futures::future::join_all(checks).await;
+    };
+    check(&controller, "").await;
     let stored = controller.hub().store_barrier().unwrap().await;
     assert!(stored.unwrap().unwrap());
     controller.end(End::Crash).await;
 
     // The hold came back from the store, and the rule is the same.
     let controller = HubController::start(directory.path(), &machine).await;
-    for (session, error) in ENDS {
+    for (session, _) in ENDS {
         idle(&controller, session).await;
-        let (held, case) = ((session, OPERATION), format!("restarted, {error:?}"));
-        nobody_else_releases(&controller, &machine, held, &case).await;
     }
+    check(&controller, "restarted, ").await;
     for (n, (session, error)) in ENDS.into_iter().enumerate() {
         let sent = ENDS.len() + n;
         assert_eq!(machine.settled().await.len(), sent, "{error:?}");

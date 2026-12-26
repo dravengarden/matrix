@@ -7,12 +7,7 @@
 //! notes each choice before anything changes, with the generation of the ledger's rows,
 //! and has the mark of a doubt before the ledger changes.
 //! `model_tests.rs` has a small domain with all of it.
-use std::{
-    fs,
-    io::{ErrorKind, Write as _},
-    os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _},
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail, ensure};
 use rusqlite::Connection;
@@ -23,8 +18,8 @@ use tokio::task::spawn_blocking;
 use super::faults;
 use super::{
     Arc, DROP_MARK, Domain, Home, MARKS, MOVED, PUT_MARK, Source, StorageBackend, Store,
-    UNREADABLE, deal_with_restores, generation, has, is_copy, move_mark, moved_table,
-    open_read_only, sql,
+    UNREADABLE, copies::write_copy, deal_with_restores, generation, has, is_copy, move_mark,
+    moved_table, open_read_only, sql,
 };
 use crate::{
     actor_ledger::{CoreTx, WriteClass},
@@ -65,7 +60,7 @@ pub(in crate::store) trait Settle: Domain<Rows: serde::Serialize> {
     /// on that `With` shows and that ends by itself. It is never the answer to what the
     /// rows say, for example that something in them has begun: nothing can end it while
     /// the domain is in doubt, and so nobody could ever choose. It goes on as uncertain.
-    /// Call `model_tests::a_choice_always_works` for each domain.
+    /// Call `choice_tests::a_choice_always_works` for each domain.
     fn join(kept: Self::Rows, other: Option<&Self::Rows>, with: &Self::With) -> Result<Self::Rows>;
     /// What a person has to know about the rows of one side, without a secret.
     fn facts(rows: &Self::Rows) -> Value;
@@ -74,7 +69,9 @@ pub(in crate::store) trait Settle: Domain<Rows: serde::Serialize> {
     fn loses(joined: &Self::Rows, sides: &[&Self::Rows]) -> Value;
     /// What a person can still read of both sides after the choice, in a file beside the
     /// ledger. It has to be complete, also what the rows only refer to, but it has no
-    /// secret: then it is `facts`.
+    /// secret, no key, no token and no digest of one: then it is `facts`.
+    /// Rows of a session without its ID have to be inside the row that names it, or its
+    /// purge does not find them there.
     fn copy(rows: &Self::Rows) -> Result<Value> {
         Ok(serde_json::to_value(rows)?)
     }
@@ -144,30 +141,6 @@ impl<D: Settle> Both<D> {
         }
         shown
     }
-}
-
-/// The directory beside the ledger with what both sides had before each choice. A file
-/// stays until a person removes it.
-const BEFORE: &str = "before-choices";
-
-fn write_copy(home: &Path, name: &str, copy: &Value) -> Result<PathBuf> {
-    let directory = home.join(BEFORE);
-    match fs::DirBuilder::new().mode(0o700).create(&directory) {
-        Err(error) if error.kind() != ErrorKind::AlreadyExists => return Err(error.into()),
-        _ => {}
-    }
-    let path = directory.join(name);
-    let mut options = fs::File::options();
-    let mut file = options
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&path)?;
-    file.write_all(&serde_json::to_vec(copy)?)?;
-    file.sync_all()?;
-    fs::File::open(&directory)?.sync_all()?;
-    fs::File::open(home)?.sync_all()?;
-    Ok(path)
 }
 
 /// The key in `settings` of the last choice. The name of the domain follows.
@@ -335,8 +308,7 @@ impl Store {
             copy["domain"] = D::NAME.into();
             copy["main"] = D::copy(&both.main)?;
             copy["home"] = D::copy(&there.rows)?;
-            let name = format!("{}-{}.json", D::NAME, uuid::Uuid::new_v4());
-            let write = spawn_blocking(move || write_copy(&home, &name, &copy));
+            let write = spawn_blocking(move || write_copy(&home, D::NAME, copy));
             let path = write.await?.context("keep a copy of both sides")?;
             choice["both_sides"] = path.display().to_string().into();
         }

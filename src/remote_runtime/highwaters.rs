@@ -440,6 +440,7 @@ fn project_admitted_worker_event(
             detail,
         } = event
         {
+            super::prompt_tracking::worker_left(shared, session_id);
             fail_config_startup(
                 shared,
                 session_id,

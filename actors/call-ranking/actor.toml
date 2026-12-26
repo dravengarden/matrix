@@ -1,0 +1,7 @@
+name = "call-ranking"
+language = "typescript"
+prefix = "ranking:"
+spec = "chg-swqe90"
+capabilities = ["read"]
+receives = []
+hot_update = false

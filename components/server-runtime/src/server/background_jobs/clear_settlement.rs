@@ -90,7 +90,7 @@ pub(super) async fn commit_clear(
         Attempt::Definite => return ClearOutcome::NotCommitted,
         Attempt::Unconfirmed => {}
     }
-    // PostgreSQL may have committed and the reply been lost. Nothing else of
+    // The database may have committed and the reply been lost. Nothing else of
     // this writer runs meanwhile, so no later write of the session can land
     // first; the wait is bounded.
     let mut wait = Duration::from_millis(100);
