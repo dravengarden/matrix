@@ -9,10 +9,13 @@ use serde_json::json;
 
 use super::*;
 use crate::{
-    actor_ledger::{HomeWriter, LedgerBusy, RecoveryEvidence, Startup},
-    session_binding, session_details,
+    actor_ledger::{HomeWriter, LedgerBusy, LedgerReads as _, RecoveryEvidence, Startup},
+    digest::hex_sha256,
+    ledger_format::LedgerState,
     store::{
+        by_session::{Places, model_tests::NoteTables},
         ledger_place::model_tests::ModelTables,
+        library::{documents, rows::LibraryTables},
         preferences::faults::KILL_AT,
         session_lineage::worktree_deletions::Evidence,
         session_marks::{Side, births::keyed::Keys},
@@ -48,7 +51,7 @@ const LEDGER: &str = "SELECT 'item', session_id FROM core_session_items \
      UNION ALL SELECT 'conversation', session_id FROM core_session_natives \
      UNION ALL SELECT 'worker', session_id FROM core_session_workers \
      UNION ALL SELECT 'part', session_id FROM core_session_parts \
-     UNION ALL SELECT 'detail', session_id FROM core_session_details \
+     UNION ALL SELECT DISTINCT 'detail', session_id FROM core_session_details \
      UNION ALL SELECT 'completion', session_id FROM core_session_completions \
      UNION ALL SELECT 'actor', actor FROM actors \
         WHERE actor NOT IN (SELECT actor FROM deleted) \
@@ -64,8 +67,8 @@ fn rest() -> Rest {
     Rest {
         worktree: Some(Worktree {
             runtime: "host-a".into(),
-            execution: "host-b".into(),
-            incarnation: "current".into(),
+            execution: "host-a".into(),
+            incarnation: crate::UNATTESTED_WEB_WORKTREE.into(),
         }),
         natives: vec![PurgedSessionNativeScope {
             agent_no: 1,
@@ -91,6 +94,7 @@ async fn start(dir: &Path) -> Store {
         .settle_session_marks(Some(state(dir)), None)
         .await
         .unwrap();
+    store.purges_for_test(dir);
     store
 }
 
@@ -167,13 +171,6 @@ async fn seed(dir: &Path) {
         Ok(tx.execute(moved, [])?)
     };
     ledger.core(WriteClass::Control, moved).await.unwrap();
-    // No release makes these tables yet.
-    let rest = |tx: &Tx<'_>| {
-        let tx = tx.of::<SessionTables>();
-        tx.execute_batch(session_binding::rows::STEP)?;
-        Ok(tx.execute_batch(session_details::rows::STEP)?)
-    };
-    ledger.core(WriteClass::Control, rest).await.unwrap();
     for id in [S, OTHER] {
         let mut session = crate::store::fixtures::session(id);
         session.provider = "antigravity".into();
@@ -204,17 +201,17 @@ async fn seed(dir: &Path) {
                     )?;
                     let ticket = "INSERT INTO core_model_tickets VALUES(?,0,0)";
                     tx.execute(ticket, [id])?;
-                    for row in [
-                        "core_birth_keys VALUES(?1,?1,'r','d',1)",
-                        "core_session_parts VALUES(?,'actor',1)",
-                        "core_session_bindings(session_id,revision,agent_no,cwd) VALUES(?,1,1,'/')",
-                        "core_session_natives VALUES(?,'n',1,1,NULL,NULL)",
-                        "core_session_workers VALUES(?,'e',1,NULL,NULL,NULL,'ended',1,'/',0)",
-                        "core_session_details VALUES(?,'column','title','\"t\"',NULL)",
-                        "core_session_completions VALUES(?,0,'m',1,1)",
-                    ] {
-                        tx.execute(&format!("INSERT INTO {row}"), [id])?;
-                    }
+                    let key = "INSERT INTO core_birth_keys VALUES(?1,?1,'r','d',1)";
+                    tx.execute(key, [id])?;
+                    let (native, cwd) =
+                        (uuid(if id == S { '1' } else { '2' }), format!("/work/{id}"));
+                    let state = fixtures::State {
+                        machine: "host-a",
+                        cwd: &cwd,
+                        source: "/source",
+                        native: &native,
+                    };
+                    fixtures::put(tx, id, &state)?;
                     Ok(())
                 })
                 .await
@@ -231,14 +228,10 @@ async fn seed(dir: &Path) {
     stop(store).await;
 }
 
-const fn at_rest(rest: Rest) -> AtRest {
-    AtRest { rest, revision: 7 }
-}
-
 /// The next sweep tries again when the writer is still busy with something else.
 async fn purge(store: &Store, ledger: &Ledger) -> Result<bool> {
     loop {
-        let purge = store.purge_moved(ledger, S, 3, |_, _| Ok(at_rest(rest())));
+        let purge = store.purge_moved(ledger, S, 3, |_, _| Ok(7));
         match purge.await {
             Err(error) if error.is::<LedgerBusy>() => tokio::task::yield_now().await,
             result => return result,
@@ -257,7 +250,10 @@ fn is_purged(dir: &Path, ledger: &Ledger, case: &str) {
             format!("native {S} {native} pending"),
             format!("purge {S}"),
             format!("session {OTHER}"),
-            format!("worktree {S} host-a host-b current"),
+            format!(
+                "worktree {S} host-a host-a {}",
+                crate::UNATTESTED_WEB_WORKTREE
+            ),
         ],
         "{case}"
     );
@@ -282,6 +278,17 @@ fn is_purged(dir: &Path, ledger: &Ledger, case: &str) {
         ],
         "{case}"
     );
+    assert_eq!(birth_key(ledger, S), ("purged".into(), None, 1), "{case}");
+    assert_eq!(birth_key(ledger, OTHER).0, "r", "{case}");
+}
+
+/// Request, plan, and whether it is used up.
+fn birth_key(ledger: &Ledger, session: &str) -> (String, Option<String>, i64) {
+    let query = "SELECT request,decision,committed FROM core_birth_keys WHERE session_id=?";
+    let row = |row: &rusqlite::Row<'_>| Ok((row.get(0)?, row.get(1)?, row.get(2)?));
+    ledger
+        .read(|db| Ok(db.query_row(query, [session], row)?))
+        .unwrap()
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -317,7 +324,7 @@ async fn a_purge_records_what_the_ledger_says_and_not_the_old_rows() {
     }
     // Its time is not over, and the other one was never deleted.
     let long = i64::from(i32::MAX);
-    let rest_of = |_: &Tx<'_>, _| -> Result<AtRest> { panic!("nobody asks for it") };
+    let rest_of = |_: &Tx<'_>, _| -> Result<i64> { panic!("nobody asks for it") };
     assert!(!store.purge_moved(&ledger, S, long, rest_of).await.unwrap());
     assert!(!store.purge_moved(&ledger, OTHER, 3, rest_of).await.unwrap());
     // The purge of the main Store leaves it alone, and so does the clean-up.
@@ -334,8 +341,8 @@ async fn a_purge_records_what_the_ledger_says_and_not_the_old_rows() {
         store.worktree_deletion(S).await.unwrap(),
         Evidence::Deleted {
             runtime: "host-a".into(),
-            execution: "host-b".into(),
-            incarnation: "current".into(),
+            execution: "host-a".into(),
+            incarnation: crate::UNATTESTED_WEB_WORKTREE.into(),
         }
     );
     assert_eq!(store.finish_purges(&ledger).await.unwrap(), 0);
@@ -622,4 +629,448 @@ async fn a_person_can_say_once_that_a_session_stays_deleted() {
             stop(store).await;
         }
     }
+}
+
+/// Nobody but the ledger says what goes, and in doubt the worktree stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_purge_removes_comes_from_the_ledger_and_belongs_to_nobody_else() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    seed(dir).await;
+    let ledger = ledger(dir).await;
+    let found = |change: &'static str, others: &'static [&'static str]| {
+        ledger.core::<PurgeTables, _>(WriteClass::Control, move |tx| {
+            tx.execute_batch(change)?;
+            let others: Vec<String> = others.iter().map(|cwd| (*cwd).into()).collect();
+            let found = found::rest(tx, S, &others);
+            // Nothing of the change stays.
+            Err::<(), _>(anyhow::Error::new(Found(
+                found.map_err(|e| format!("{e:#}")),
+            )))
+        })
+    };
+    let ask = async |change, others| {
+        let error = found(change, others).await.unwrap_err();
+        error.downcast::<Found>().unwrap().0
+    };
+    assert_eq!(ask("", &["/work", "/work/sess-purged-2"]).await, Ok(rest()));
+    let kept = Ok(Rest {
+        worktree: None,
+        ..rest()
+    });
+    assert_eq!(ask("", &["/work/sess-purged/sub"]).await, kept);
+    let shares = "UPDATE core_session_bindings SET cwd='/work/sess-purged' \
+                  WHERE session_id='sess-other'";
+    assert_eq!(ask(shares, &[]).await, kept);
+    // It works below the top of its worktree, and another one beside it.
+    let below = "UPDATE core_session_bindings SET cwd='/work/sess-purged/a' \
+                 WHERE session_id='sess-purged'";
+    assert_eq!(ask(below, &["/work/sess-purged/b"]).await, kept);
+    for gone in [
+        "UPDATE core_session_parts SET place='leaving'",
+        "DELETE FROM core_session_bindings",
+        "DELETE FROM core_session_details",
+    ] {
+        assert!(ask(gone, &[]).await.is_err(), "{gone}");
+    }
+
+    let mut purge = Decided {
+        session: S.into(),
+        generation: 1,
+        decision: "d".into(),
+        deleted_at_ms: 1,
+        rest: rest(),
+    };
+    purge.rest.natives[0].session_id = OTHER.into();
+    let gate = Gate {
+        format: TEST_SESSION_STATE,
+        writes: &[TEST_SESSION_STATE],
+        floor: dir.join("purge-floor.json"),
+    };
+    let foreign = ledger.core::<PurgeTables, _>(WriteClass::Control, move |tx| {
+        decide(tx, &purge, 7, 1, &gate)
+    });
+    let error = foreign.await.unwrap_err().to_string();
+    assert!(error.contains("another session"), "{error}");
+}
+
+#[derive(Debug)]
+struct Found(Result<Rest, String>);
+
+impl std::fmt::Display for Found {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:?}", self.0)
+    }
+}
+
+impl std::error::Error for Found {}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_purged_before_the_host_refuses_older_releases() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    seed(dir).await;
+    let (store, ledger) = (start(dir).await, ledger(dir).await);
+    let before = (main_rows(dir), ledger_rows(&ledger));
+    let floor = dir.join("purge-floor.json");
+    let older = TEST_SESSION_STATE - 1;
+    let text = format!(r#"{{"schema":1,"readerSchema":{older}}}"#);
+    std::fs::write(&floor, text).unwrap();
+    let error = purge(&store, &ledger).await.unwrap_err().to_string();
+    assert_eq!(error, "rollback_release_unverified");
+    assert_eq!((main_rows(dir), ledger_rows(&ledger)), before);
+    store.purges_for_test(dir);
+    assert!(purge(&store, &ledger).await.unwrap());
+    let state = ledger_format::inspect_as(&state(dir), older);
+    assert!(matches!(state, LedgerState::TooNew(_)), "{state:?}");
+}
+
+/// `S` is purged, and then its ledger comes back from before, with `open_work` in it.
+async fn older_ledger(dir: &Path, open_work: &str) -> Evidence {
+    seed(dir).await;
+    let copy = dir.join("before.sqlite3");
+    let open = ledger(dir).await;
+    open.read(|db| Ok(db.execute("VACUUM INTO ?", [copy.to_str().unwrap()])?))
+        .unwrap();
+    let store = start(dir).await;
+    assert!(purge(&store, &open).await.unwrap());
+    let evidence = store.worktree_deletion(S).await.unwrap();
+    stop(store).await;
+    drop(open);
+    // Its writer has closed the files once another one can open them.
+    drop(ledger(dir).await);
+    drop(ledger(dir).await);
+    for end in ["-wal", "-shm"] {
+        let _ = std::fs::remove_file(state(dir).join(format!("home.sqlite3{end}")));
+    }
+    let db = Connection::open(&copy).unwrap();
+    db.execute_batch(open_work).unwrap();
+    db.close().unwrap();
+    std::fs::copy(&copy, state(dir).join("home.sqlite3")).unwrap();
+    evidence
+}
+
+/// The process dies in between, and the person says it again.
+async fn settle_deleted(dir: &Path) {
+    let by = json!("person");
+    for failing in [true, false] {
+        let (store, open) = (start(dir).await, ledger(dir).await);
+        let left = store.left_out_sessions().await.unwrap();
+        assert!(format!("{:?}", left.get(S)).contains("Unavailable"));
+        let shown = store.show_held_session(&open, S).await.unwrap();
+        assert_eq!(shown["deleted_for_good"], true, "{shown}");
+        let before = (main_rows(dir), ledger_rows(&open));
+        for side in [Side::Hub, Side::Actor] {
+            let settled = store.settle_held_session(&open, S, side, &by).await;
+            assert!(settled.is_err(), "{side:?} would bring it back");
+        }
+        assert_eq!((main_rows(dir), ledger_rows(&open)), before);
+        let settled = store.settle_held_session(&open, S, Side::Deleted, &by);
+        if failing {
+            let point = "after a purge was noted again";
+            assert!(faults::failing_at(point, settled).await.is_err());
+        } else {
+            settled.await.unwrap();
+        }
+        stop(store).await;
+    }
+}
+
+/// The ledger comes back from before the purge. Its actor must not get the session again.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_older_ledger_ends_the_actor_of_a_purged_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let evidence = older_ledger(dir, "").await;
+    settle_deleted(dir).await;
+    let (store, open) = (start(dir).await, ledger(dir).await);
+    let left = store.left_out_sessions().await.unwrap();
+    assert_eq!(left.keys().collect::<Vec<_>>(), [OTHER]);
+    // The purge was that of this main Store, so its evidence is right.
+    assert_eq!(store.worktree_deletion(S).await.unwrap(), evidence);
+    let rows = ledger_rows(&open);
+    let of_it = rows.iter().filter(|row| row.contains(S));
+    let expected = [format!("birth key {S}"), format!("purge {S} 0")];
+    assert_eq!(
+        of_it.collect::<Vec<_>>(),
+        expected.iter().collect::<Vec<_>>()
+    );
+    assert!(rows.contains(&format!("actor session:{OTHER}")));
+}
+
+/// What was open in the older ledger is over: nothing of it is sent, and every text that
+/// somebody may look for can still be read.
+#[tokio::test(flavor = "multi_thread")]
+async fn open_work_in_an_older_ledger_does_not_keep_a_purged_session() {
+    let receipt = format!(
+        "INSERT INTO actor_components VALUES('session:{S}','matrix.session');
+         INSERT INTO log(receipt,actor,revision,state) VALUES(901,'session:{S}',7,x'');
+         INSERT INTO log(receipt,actor,revision,state) VALUES(902,'session:{OTHER}',7,x'');"
+    );
+    let effect = |id: &str, class: i64| {
+        let payload = format!(r#"{{"kind":"prompt","text":"{id}"}}"#);
+        format!(
+            "INSERT INTO effects(effect_id,receipt,class,payload,day,cost)
+             VALUES('{id}',901,{class},CAST('{payload}' AS BLOB),1,2);"
+        )
+    };
+    let effects = format!(
+        "{receipt} INSERT INTO budget VALUES(1,4,0); {} {}",
+        effect("e1", 1),
+        effect("e3", 3)
+    );
+    let message = |id: i64, parked: bool, (receipt, to): (i64, &str)| {
+        format!(
+            r#"INSERT INTO deliveries(epoch,kind,receipt,recipient,payload,at_ms,due_at_ms,parked)
+               SELECT epoch,'message',{receipt},'session:{to}',
+                   CAST('{{"text":"hello {id}"}}' AS BLOB),0,0,{parked} FROM home;"#
+        )
+    };
+    let messages = format!(
+        "{receipt} {} {} {}",
+        message(1, false, (902, S)),
+        message(2, true, (902, S)),
+        message(3, false, (901, OTHER))
+    );
+    let due = |ledger: &Ledger| {
+        let handled = [("matrix.session", "prompt")];
+        ledger.read(|db| db.due_effects(&handled, i64::MAX, 10))
+    };
+    for (case, open_work) in [("effects", effects), ("messages", messages)] {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        older_ledger(dir, &open_work).await;
+        let is_effects = case == "effects";
+        let offered = due(&ledger(dir).await).unwrap().len();
+        assert_eq!(offered, if is_effects { 2 } else { 0 }, "{case}");
+        settle_deleted(dir).await;
+        let (store, open) = (start(dir).await, ledger(dir).await);
+        let left = store.left_out_sessions().await.unwrap();
+        assert_eq!(left.keys().collect::<Vec<_>>(), [OTHER], "{case}");
+        assert!(due(&open).unwrap().is_empty(), "{case}");
+        let unread = &decision(dir)["unread"];
+        assert_eq!(unread["items"], json!([{"id": "draft", "text": "{}"}]));
+        if is_effects {
+            let ended = "SELECT execution, outcome || may_have_sent || (charged IS NULL) \
+                         || length(payload) FROM effects";
+            let ended = open.read(|db| Ok(rows(db, ended))).unwrap();
+            assert_eq!(ended, ["Abandoned Unknown110"; 2]);
+            let texts = [&unread["effects"][0], &unread["effects"][1]];
+            assert_eq!(texts.map(|it| &it["payload"]["text"]), ["e1", "e3"]);
+        } else {
+            let from = format!("session:{OTHER}");
+            let of = |id: i64| json!({"of": from, "payload": {"text": format!("hello {id}")}});
+            assert_eq!(unread["messages"], json!([of(1), of(2)]));
+            assert_eq!(unread["sent"], json!([of(3)]));
+            // Its sender hears that nobody took them, and gets nothing of the session.
+            let told = "SELECT recipient, CAST(payload AS TEXT) FROM deliveries \
+                        WHERE kind='message' ORDER BY id";
+            let told = open.read(|db| Ok(rows(db, told))).unwrap();
+            assert_eq!(told.len(), 2);
+            assert!(told.iter().all(|it| it.contains("matrix.undelivered")));
+            assert!(told[0].starts_with(&from) && told[0].contains("hello 1"));
+            assert!(told[1].starts_with(&from) && told[1].contains("hello 2"));
+        }
+    }
+}
+
+/// The draft is in neither place then, and the library waits for an answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_draft_on_its_way_in_an_older_ledger_shows_in_the_trash() {
+    let restore = json!({
+        "owner": "me", "operation": "op", "session": S, "document": "doc",
+        "expected_revision": 1, "expected_trashed_at_ms": 5, "row": "r", "row_key": "k",
+    });
+    let refused = json!({"type": "refused", "reason": "changed"});
+    let moved = json!({"type": "moved"});
+    for (direction, restore, answer) in [
+        ("give", "NULL".to_owned(), &moved),
+        ("give", "NULL".to_owned(), &refused),
+        ("take", format!("'{restore}'"), &moved),
+    ] {
+        let record = json!({
+            "moves": {"direction": direction, "draft": "k"}, "answer": answer, "ended": false,
+        });
+        let document = json!({
+            "id": "doc", "kind": "document", "title": "T", "body": "the text", "revision": 1,
+            "body_revision": 1, "metadata_revision": 1, "updated_at_ms": 5, "deleted": true,
+        });
+        let open_work = format!(
+            "{} INSERT INTO core_domains VALUES('{}',{});
+             INSERT INTO core_library_documents
+                 VALUES('me','doc','{document}',5,'{S}',NULL,NULL,0,'{document}');
+             INSERT INTO core_library_transfers VALUES('t','me','op','{S}','doc','k',{restore},5);
+             INSERT INTO core_session_transfers VALUES('{S}','t','{record}',0);",
+            LibraryTables::STEPS.concat(),
+            LibraryTables::NAME,
+            LibraryTables::STEPS.len(),
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        older_ledger(dir, &open_work).await;
+        let trash = |ledger: &Ledger| ledger.read(documents::trashed).unwrap();
+        assert!(trash(&ledger(dir).await).is_empty(), "it is hidden");
+        settle_deleted(dir).await;
+        let (store, open) = (start(dir).await, ledger(dir).await);
+        let left = store.left_out_sessions().await.unwrap();
+        assert_eq!(left.keys().collect::<Vec<_>>(), [OTHER]);
+        assert_eq!(trash(&open), [("me".into(), "doc".into(), 5)]);
+        let shown = open.read(|db| documents::document(db, "me", "doc"));
+        assert_eq!(shown.unwrap().unwrap().body, "the text");
+        assert!(open.read(documents::transfers).unwrap().is_empty());
+    }
+}
+
+/// What the main Store keeps of the word of a person.
+fn decision(dir: &Path) -> Value {
+    let query = "SELECT value FROM settings WHERE key LIKE 'session_ledger:decision:%'";
+    let text: String = main_db(dir).query_row(query, [], |row| row.get(0)).unwrap();
+    serde_json::from_str(&text).unwrap()
+}
+
+/// Its rows go with the decision, and its mark with the next sweep.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_purge_reaches_a_domain_whose_sessions_move_one_by_one() {
+    use crate::store::by_session::{choice_tests::move_there, model_tests::CASE};
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    seed(dir).await;
+    let (store, ledger) = (start(dir).await, ledger(dir).await);
+    store.connect_by_session(&ledger, &state(dir));
+    for id in [S, OTHER] {
+        (CASE.main)(&store, id).await.unwrap();
+        (CASE.ends)(&store, id).await.unwrap();
+        let moved = move_there::<NoteTables>(&store, dir, id, true);
+        moved.await.unwrap();
+    }
+    let there = || {
+        let query = "SELECT 'row', session_id FROM core_notes_deliveries \
+                     UNION ALL SELECT 'place', session_id FROM core_by_session_places ORDER BY 1, 2";
+        ledger.read(|db| Ok(rows(db, query))).unwrap()
+    };
+    assert_eq!(there().len(), 4);
+    assert!(purge(&store, &ledger).await.unwrap());
+    assert_eq!(there(), [format!("place {OTHER}"), format!("row {OTHER}")]);
+    let marks = async || {
+        let mut marks = store.marked_sessions(NoteTables::NAME).await.unwrap();
+        marks.sort();
+        marks
+    };
+    assert_eq!(marks().await, [OTHER, S]);
+    for _ in 0..2 {
+        store.forget_purged_session_rows().await.unwrap();
+        assert_eq!(marks().await, [OTHER]);
+        assert_eq!(there().len(), 2);
+    }
+}
+
+/// A session that went back is purged in the main Store. Its key stays used.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sweep_takes_the_digests_out_of_a_creation_key() {
+    use crate::store::session_marks::births::keyed::Writer;
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    seed(dir).await;
+    let (store, ledger) = (start(dir).await, ledger(dir).await);
+    store.open_session_ledger(&ledger);
+    let request = json!({"prompt": "yes"});
+    let digests = [
+        hex_sha256(b"key"),
+        hex_sha256(request.to_string().as_bytes()),
+    ];
+    let put = move |tx: &CoreTx<'_, Keys>| {
+        let row = "INSERT INTO core_birth_keys VALUES(?,'sess-back',?,'d',1)";
+        Ok(tx.execute(row, digests)?)
+    };
+    ledger.core(WriteClass::Control, put).await.unwrap();
+    store
+        .execute_for_test(
+            "INSERT INTO session_purges(session_id, purged_at_ms) VALUES('sess-back',1)",
+        )
+        .await
+        .unwrap();
+    let floor = dir.join("birth-floor.json");
+    std::fs::write(&floor, r#"{"schema":1,"readerSchema":9999}"#).unwrap();
+    let writer = Writer::for_test(ledger.clone(), floor);
+    let retry = async || {
+        let create = || panic!("it would be created again");
+        let claim = writer.claim(&store, "sess-back", "codex", "key", request.clone(), create);
+        claim.await.unwrap_err().to_string()
+    };
+    assert_eq!(retry().await, "birth already consumed");
+    store.forget_purged_session_rows().await.unwrap();
+    assert_eq!(birth_key(&ledger, "sess-back"), ("purged".into(), None, 1));
+    assert_eq!(birth_key(&ledger, S).0, "r", "its actor has it");
+    assert_eq!(retry().await, "creation key already bound");
+}
+
+/// An error of the main Store after the decision leaves the rest to the next start or sweep.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sweep_finishes_an_open_purge() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    seed(dir).await;
+    let (store, ledger) = (start(dir).await, ledger(dir).await);
+    let failed = faults::failing_at("after the purge commit", purge(&store, &ledger));
+    assert!(failed.await.is_err());
+    assert_eq!(
+        store.finish_open_purges().await.unwrap(),
+        0,
+        "no Home is open"
+    );
+    store.open_session_ledger(&ledger);
+    assert_eq!(store.finish_open_purges().await.unwrap(), 1);
+    is_purged(dir, &ledger, "by the sweep");
+}
+
+/// Whatever keeps one session, the others go on.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_refused_session_does_not_stop_the_others() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    seed(dir).await;
+    let (store, ledger) = (start(dir).await, ledger(dir).await);
+    store.connect_by_session(&ledger, &state(dir));
+    store.open_session_ledger(&ledger);
+    ledger.install_core::<NoteTables>().unwrap();
+    ledger.install_core::<Places>().unwrap();
+    let rows_of = |tx: &CoreTx<'_, NoteTables>| {
+        for id in ["a-kept", "b-goes"] {
+            tx.execute(
+                "INSERT INTO core_notes_deliveries VALUES(?1,?1,'done')",
+                [id],
+            )?;
+            tx.execute(
+                "INSERT INTO core_by_session_places VALUES('notes',?,'home','g',NULL)",
+                [id],
+            )?;
+        }
+        Ok(tx.execute_batch(
+            "CREATE TRIGGER core_notes_keep BEFORE DELETE ON core_notes_deliveries
+             WHEN OLD.session_id='a-kept' BEGIN SELECT RAISE(ABORT,'it is open'); END",
+        )?)
+    };
+    ledger.core(WriteClass::Control, rows_of).await.unwrap();
+    for id in ["a-kept", "b-goes"] {
+        let purged =
+            format!("INSERT INTO session_purges(session_id,purged_at_ms) VALUES('{id}',1)");
+        store.execute_for_test(&purged).await.unwrap();
+    }
+    let error = store.forget_purged_session_rows().await.unwrap_err();
+    assert!(format!("{error:#}").contains("it is open"), "{error:#}");
+    let left = "SELECT 'row', session_id FROM core_notes_deliveries";
+    let left = ledger.read(|db| Ok(rows(db, left))).unwrap();
+    assert_eq!(left, ["row a-kept"]);
+
+    // A purge that was decided, and whose note this release cannot read, comes first.
+    let failed = faults::failing_at("after the purge commit", purge(&store, &ledger));
+    assert!(failed.await.is_err());
+    let unreadable = |tx: &Tx<'_>| {
+        let row = "INSERT INTO core_purge_sessions VALUES('a-kept',1,'d',1,'{\"new\":1}',1,NULL)";
+        Ok(tx.execute(row, [])?)
+    };
+    ledger.core(WriteClass::Control, unreadable).await.unwrap();
+    assert_eq!(store.finish_open_purges().await.unwrap(), 1);
+    assert!(ledger_rows(&ledger).contains(&"purge a-kept 1".to_owned()));
+    assert!(ledger_rows(&ledger).contains(&format!("purge {S} 0")));
 }

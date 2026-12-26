@@ -54,7 +54,7 @@ pub(super) async fn put_sqlite(
     Ok(())
 }
 
-fn placement(
+pub(super) fn placement(
     id: &str,
     runtime: String,
     raw: Option<String>,
