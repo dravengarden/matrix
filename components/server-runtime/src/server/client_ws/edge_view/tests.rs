@@ -228,11 +228,15 @@ async fn restart_reads_committed_rows_and_refuses_an_old_store_or_wrong_scope() 
     hub.show_actor_rows(ID, ActorRows::default());
     assert_ne!(bootstrap(&hub, ID, Some(receipt)), expected);
     let mut missing = reader(&host, &Hub::new(), ID, true);
-    assert!(missing.read(&person(), None).await.is_err());
+    // No Store row means no authority to publish the ledger row or its queue.
+    assert_eq!(
+        wire(&missing.read(&person(), None).await?),
+        [json!(Outbound::Sessions { sessions: vec![] })]
+    );
     let mut edge = reader(&host, &hub, ID, true);
     hub.unmark_session(ID);
-    assert!(edge.read(&person(), Some(start.through)).await.is_err());
-    assert!(edge.current.is_none());
+    let unmarked = edge.read(&person(), Some(start.through)).await?;
+    assert_eq!(wire(&unmarked), expected[..1]);
     hub.mark_session(ID, SessionMark::Moved);
     let restored = edge.read(&person(), Some(start.through)).await?;
     assert_eq!(wire(&restored), expected);
@@ -254,7 +258,27 @@ async fn restart_reads_committed_rows_and_refuses_an_old_store_or_wrong_scope() 
     );
     let mut wrong = reader(&host, &hub, ID, true);
     wrong.scope = "wrong".into();
-    assert!(wrong.read(&person(), None).await.is_err());
+    let refused = wrong.read(&person(), None).await?;
+    assert_eq!(refused.messages.len(), 1);
+    let Outbound::Sessions { sessions } = refused.messages[0].as_ref() else {
+        panic!("wrong scope exposed a queue");
+    };
+    assert!(
+        sessions
+            .iter()
+            .find(|row| row.id == ID)
+            .unwrap()
+            .history_unavailable
+            .is_some()
+    );
+    assert!(
+        sessions
+            .iter()
+            .find(|row| row.id == "ordinary")
+            .unwrap()
+            .history_unavailable
+            .is_none()
+    );
     host.shutdown().await?;
     Ok(())
 }
@@ -334,6 +358,218 @@ async fn interrupted_socket_keeps_only_the_unsent_suffix() -> Result<()> {
             .messages
             .is_empty()
     );
+    host.shutdown().await?;
+    Ok(())
+}
+
+fn remove() -> Command {
+    decide(Rule::RemoveQueued { id: "item".into() }, None)
+}
+
+#[tokio::test]
+async fn edge_regression_duplicate_after_removal_survives_failed_read_and_resume() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (host, hub) = setup(dir.path()).await?;
+    commit(&host, "submit", submit()).await?;
+    let receipt = commit(&host, "remove", remove()).await?;
+    let mut view = reader(&host, &hub, ID, true);
+    let start = view.read(&person(), None).await?.through;
+    let mut live = hub.subscribe();
+    hub.confirm_proven_delivery(ID, "sent");
+    let mut patch = live.try_recv()?.outbound().clone();
+    let Outbound::SyncPatch {
+        version, confirmed, ..
+    } = &mut patch
+    else {
+        panic!("expected receipt");
+    };
+    assert_eq!(confirmed.as_slice(), ["sent"]);
+    *version = receipt;
+    let expected = [json!(patch)];
+    tokio::time::timeout(std::time::Duration::from_secs(2), view.changed()).await??;
+    // Simulate a stale read that the position check refuses.
+    view.current.as_mut().unwrap().0.ledger += 1;
+    assert!(view.read(&person(), Some(start)).await.is_err());
+    view.current.as_mut().unwrap().0 = start;
+    let batch = view.read(&person(), Some(start)).await?;
+    assert_eq!(wire(&batch), expected);
+    assert_eq!(wire(&view.read(&person(), Some(start)).await?), expected);
+    assert!(
+        view.read(&person(), Some(batch.through))
+            .await?
+            .messages
+            .is_empty()
+    );
+    host.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn edge_regression_submit_and_removal_between_reads() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (host, hub) = setup(dir.path()).await?;
+    let mut view = reader(&host, &hub, ID, true);
+    let start = view.read(&person(), None).await?.through;
+    hub.confirm_proven_delivery("ordinary", "unrelated");
+    commit(&host, "submit", submit()).await?;
+    let receipt = commit(&host, "remove", remove()).await?;
+    let mut expected = hub.queue_resync(ID).unwrap();
+    let Outbound::SyncPatch {
+        confirmed,
+        version,
+        resync,
+        ..
+    } = &mut expected
+    else {
+        panic!("expected queue");
+    };
+    *version = receipt;
+    *resync = false;
+    confirmed.push("sent".into());
+    let batch = view.read(&person(), Some(start)).await?;
+    assert_eq!(wire(&batch), [json!(expected)]);
+    assert!(
+        view.read(&person(), Some(batch.through))
+            .await?
+            .messages
+            .is_empty()
+    );
+    host.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn edge_regression_another_owners_left_out_actor_does_not_block_the_list() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (host, original) = setup(dir.path()).await?;
+    let hub = Hub::new();
+    register(&hub, "ordinary", "codex", false);
+    let mut row = original.session_info(ID).unwrap().meta;
+    row.owner_user_id = Some("other".into());
+    hub.leave_out(
+        ID,
+        Some(row),
+        SessionMark::Unavailable("restore failed".into()),
+    );
+    let mut view = reader(&host, &hub, "ordinary", true);
+    assert_eq!(
+        wire(&view.read(&person(), None).await?),
+        bootstrap(&hub, "ordinary", None)
+    );
+    let mut owner = person();
+    owner.user_id = "other".into();
+    let mut other = View::new(
+        host.ledger().clone(),
+        hub.clone(),
+        SCOPE.into(),
+        owner.clone(),
+        Some(ID.into()),
+        true,
+    );
+    let shown = hub.session_list_for_client(|id| owner.can_see(id));
+    assert_eq!(
+        shown[0].history_unavailable.as_deref(),
+        Some("restore failed")
+    );
+    assert_eq!(
+        wire(&other.read(&owner, None).await?),
+        [json!(Outbound::Sessions { sessions: shown })]
+    );
+    host.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn edge_regression_moving_session_has_no_queue() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (host, hub) = setup(dir.path()).await?;
+    let mut view = reader(&host, &hub, ID, true);
+    let start = view.read(&person(), None).await?.through;
+    hub.mark_session(ID, SessionMark::Moving);
+    hub.confirm_proven_delivery(ID, "held");
+    let held = view.read(&person(), Some(start)).await?;
+    assert!(
+        held.messages
+            .iter()
+            .all(|m| !matches!(m.as_ref(), Outbound::SyncPatch { .. }))
+    );
+    let list = view.read(&person(), None).await?;
+    assert_eq!(list.messages.len(), 1);
+    assert!(
+        matches!(list.messages[0].as_ref(), Outbound::Sessions{sessions} if sessions.len() == 2)
+    );
+    let normal = reader(&host, &hub, "ordinary", true)
+        .read(&person(), None)
+        .await?;
+    assert_eq!(
+        wire(&normal).last(),
+        bootstrap(&hub, "ordinary", None).last()
+    );
+    host.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn edge_regression_missing_generation_and_global_hold_keep_display_rows() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (host, hub) = setup(dir.path()).await?;
+    register(&hub, "unknown", "codex", false);
+    hub.mark_session("unknown", SessionMark::Moved);
+    hub.show_actor("unknown", Some(crate::core::ActorView::default()));
+    assert_eq!(hub.work_owner("unknown"), crate::core::WorkOwner::Actor);
+    let mut normal = reader(&host, &hub, ID, true);
+    let available = normal.read(&person(), None).await?;
+    let expected = bootstrap(&hub, ID, Some(available.through.ledger));
+    assert_eq!(wire(&available).last(), expected.last());
+    let blocked = reader(&host, &hub, "unknown", true)
+        .read(&person(), None)
+        .await?;
+    assert_eq!(blocked.messages.len(), 1);
+    let Outbound::Sessions { sessions } = blocked.messages[0].as_ref() else {
+        panic!("expected list");
+    };
+    assert!(
+        sessions
+            .iter()
+            .find(|row| row.id == "unknown")
+            .unwrap()
+            .history_unavailable
+            .is_some()
+    );
+    hub.hold_every_session("cannot read ledger".into());
+    let list = hub.session_list_for_client(|owner| person().can_see(owner));
+    assert_eq!(
+        wire(&normal.read(&person(), None).await?),
+        [json!(Outbound::Sessions { sessions: list })]
+    );
+    host.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn edge_regression_confirmations_and_lag_on_an_ordinary_queue() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (host, hub) = setup(dir.path()).await?;
+    let mut view = reader(&host, &hub, "ordinary", true);
+    let first = view.read(&person(), None).await?.through;
+    for id in ["original", "recovery-original", "original"] {
+        hub.confirm_proven_delivery("ordinary", id);
+    }
+    let batch = view.read(&person(), Some(first)).await?;
+    assert_eq!(batch.messages.len(), 1);
+    assert_eq!(
+        wire(&batch)[0]["confirmed"],
+        json!(["original", "recovery-original"])
+    );
+    let (sender, receiver) = tokio::sync::broadcast::channel(1);
+    view.events = receiver;
+    let mut live = hub.subscribe();
+    for id in ["missed", "also missed"] {
+        hub.confirm_proven_delivery("ordinary", id);
+        assert!(sender.send(live.try_recv()?).is_ok());
+    }
+    let resynced = view.read(&person(), Some(batch.through)).await?;
+    assert_eq!(wire(&resynced), bootstrap(&hub, "ordinary", None));
     host.shutdown().await?;
     Ok(())
 }

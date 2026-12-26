@@ -63,6 +63,8 @@ pub(in crate::server) struct View {
     deltas: bool,
     commits: watch::Receiver<()>,
     events: broadcast::Receiver<Arc<FanoutFrame>>,
+    pending: Vec<String>,
+    lagged: bool,
     current: Option<(Position, Snapshot)>,
     history: VecDeque<(Position, Vec<Arc<Outbound>>)>,
 }
@@ -85,29 +87,77 @@ impl View {
             principal,
             open,
             deltas,
+            pending: Vec::new(),
+            lagged: false,
             current: None,
             history: VecDeque::new(),
         }
     }
 
+    // A queue patch can be the only remaining evidence of a confirmation.
+    // A watch wakeup can win the select, so read also drains buffered frames.
+    fn observe(&mut self, frame: &FanoutFrame) -> bool {
+        if self
+            .current
+            .as_ref()
+            .is_some_and(|(_, s)| s.global.is_some())
+            && global::wake(frame.outbound())
+        {
+            return true;
+        }
+        if let Outbound::SyncPatch {
+            state, confirmed, ..
+        } = frame.outbound()
+        {
+            if self
+                .open
+                .as_deref()
+                .is_some_and(|id| state.strip_prefix("queue:") == Some(id))
+            {
+                for id in confirmed {
+                    if !self.pending.contains(id) {
+                        self.pending.push(id.clone());
+                    }
+                }
+                return true;
+            }
+            return state == "title" || state == "order";
+        }
+        frame.sessions_seq().is_some()
+    }
+
+    fn reset(&mut self) {
+        self.pending.clear();
+        self.events = self.events.resubscribe();
+        self.lagged = true;
+    }
+
     pub async fn changed(&mut self) -> Result<()> {
-        loop {
+        while !self.lagged && self.pending.is_empty() {
             tokio::select! {
                 result = self.commits.changed() => return Ok(result?),
                 event = self.events.recv() => match event {
-                    Ok(frame) => {
-                        if frame.sessions_seq().is_some()
-                            || self.current.as_ref().is_some_and(|(_, s)| s.global.is_some())
-                                && global::wake(frame.outbound())
-                            || matches!(frame.outbound(), Outbound::SyncPatch { state, .. }
-                                if state == "title" || state == "order" || state.starts_with("queue:"))
-                        {
-                            return Ok(());
-                        }
-                    }
-                    Err(broadcast::error::RecvError::Lagged(_)) => return Ok(()),
+                    Ok(frame) => if self.observe(&frame) { break; },
+                    Err(broadcast::error::RecvError::Lagged(_)) => self.reset(),
                     Err(error) => return Err(error.into()),
                 }
+            }
+        }
+        Ok(())
+    }
+
+    fn drain(&mut self) {
+        // Bound work to what was waiting when this read began.
+        for _ in 0..self.events.len() {
+            match self.events.try_recv() {
+                Ok(frame) => {
+                    self.observe(&frame);
+                }
+                Err(broadcast::error::TryRecvError::Lagged(_)) => {
+                    self.reset();
+                    break;
+                }
+                Err(_) => break,
             }
         }
     }
@@ -124,8 +174,9 @@ impl View {
         self.publish(next, after)
     }
 
-    async fn capture(&self, principal: &ProductPrincipal) -> Result<Snapshot> {
+    async fn capture(&mut self, principal: &ProductPrincipal) -> Result<Snapshot> {
         ensure!(principal == &self.principal, "client identity changed");
+        self.drain();
         let (ledger, hub) = (self.ledger.clone(), self.hub.clone());
         let (scope, person, open) = (self.scope.clone(), principal.clone(), self.open.clone());
         tokio::task::spawn_blocking(move || {
@@ -135,7 +186,11 @@ impl View {
     }
 
     fn publish(&mut self, next: Snapshot, after: Option<Position>) -> Result<Batch> {
-        self.install(next)?;
+        let carry = self
+            .current
+            .as_ref()
+            .is_some_and(|(_, old)| next.same_queue(old, self.open.as_deref()));
+        self.install(next, carry)?;
         let (through, snapshot) = self.current.as_ref().expect("installed snapshot");
         let messages = if after == Some(*through) {
             VecDeque::new()
@@ -146,24 +201,39 @@ impl View {
                 .flat_map(|(_, messages)| messages.iter().cloned())
                 .collect()
         } else {
-            snapshot.bootstrap().into_iter().map(Arc::new).collect()
+            let receipts = if carry { self.pending.as_slice() } else { &[] };
+            snapshot
+                .bootstrap(receipts)
+                .into_iter()
+                .map(Arc::new)
+                .collect()
         };
+        self.pending.clear();
+        self.lagged = false;
         Ok(Batch {
             through: *through,
             messages,
         })
     }
 
-    fn install(&mut self, next: Snapshot) -> Result<()> {
+    fn install(&mut self, next: Snapshot, carry: bool) -> Result<()> {
         if let Some((position, old)) = &self.current {
             ensure!(
                 next.receipt >= position.ledger && next.watermark >= position.hub,
                 "read position regressed"
             );
-            let mut messages = next.changes(old, self.deltas)?;
+            let receipts = if carry { self.pending.as_slice() } else { &[] };
+            let mut messages = if self.lagged {
+                next.bootstrap(receipts)
+            } else {
+                next.changes(old, self.deltas, receipts)?
+            };
             let advanced = match (&next.global, &old.global) {
                 (Some(new), Some(prior)) => {
-                    messages.extend(new.changes(prior)?);
+                    let changes = new.changes(prior)?;
+                    if !self.lagged {
+                        messages.extend(changes);
+                    }
                     new.advanced(prior)
                 }
                 (None, None) => false,
@@ -173,7 +243,7 @@ impl View {
             if compatible && !advanced && messages.is_empty() && next.receipt == position.ledger {
                 return Ok(());
             }
-            if !compatible {
+            if !compatible || self.lagged {
                 self.history.clear();
             }
             if self.history.len() == RETAIN {
