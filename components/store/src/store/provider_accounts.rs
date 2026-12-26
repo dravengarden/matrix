@@ -1,7 +1,10 @@
 //! User-owned subscription metadata, independent of Machine placement and secrets.
 use super::Store;
 use crate::provider_account::{NativeIdentity, ProviderAccountId};
-use crate::store::observed_sql as sql;
+use crate::store::{
+    observed_sql as sql,
+    session_marks::agents::{KNOWN, Moved},
+};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -522,14 +525,16 @@ impl Store {
                 && registry.accounts.iter().any(|account| &account.id == id && account.revoking) {
                 return Ok(MutationResult::Invalid("account_revoking"));
             }
-            if let Change::BeginRevocation { id } = &input.change {
-                // The advance plan owns forward-only activation. Refuse a new
-                // capture of its target until that durable operation settles.
-                let targets: Vec<serde_json::Value> = sql::query_scalar("SELECT a.to_agent FROM session_agent_advances a JOIN sessions s ON s.id=a.session_id WHERE COALESCE(s.owner_user_id,CASE WHEN s.required_policy_schema=1 THEN 'local' END)=$1 AND a.phase NOT IN ('committed','aborted')").bind(owner).fetch_all(&mut *tx).await?;
-                if targets.iter().any(|target| target["provider_account_id"] == id.as_str()) {
-                    return Ok(MutationResult::Invalid("session_agent_advance_pending"));
-                }
-            }
+            // After the lock of the registry, so that no agent changes there any more.
+            let mut moved = if let Change::BeginRevocation { id } = &input.change {
+                let known = format!("{KNOWN} WHERE COALESCE(s.owner_user_id,CASE WHEN s.required_policy_schema=1 THEN 'local' END)=$1");
+                let mut moved = self.moved_agents(sql::query_as(&known).bind(owner).fetch_all(&mut *tx).await?).await;
+                // An advance only goes forward once its Machine was asked. The account is off
+                // now, and the agents of the session are known when the advance has ended.
+                let pending = sql::query_as(revocation::unknown_agents::ADVANCES).bind(owner).fetch_all(&mut *tx).await?;
+                revocation::unknown_agents::to_account(pending, id).for_each(|session| moved.leave_open(session));
+                moved
+            } else { Moved::default() };
             let account_id = match registry.apply(&input.change) {
                 Ok(id) => id, Err(code) => return Ok(MutationResult::Invalid(code)),
             };
@@ -547,14 +552,16 @@ impl Store {
                     .bind(owner).bind(account_id.as_str()).fetch_all(&mut *tx).await?;
                 let grants: Vec<(String, String)> = sql::query_as(concat!("SELECT operation_id,value FROM provider_account_grants WHERE owner_user_id=$1 AND ", $grant_account, "=$2 ORDER BY operation_id"))
                     .bind(owner).bind(account_id.as_str()).fetch_all(&mut *tx).await?;
-                let sessions: Vec<(String, Option<String>, i32)> = sql::query_as("SELECT s.id,s.machine_id,a.agent_no FROM sessions s JOIN session_agents a ON a.session_id=s.id WHERE COALESCE(s.owner_user_id,CASE WHEN s.required_policy_schema=1 THEN 'local' END)=$1 AND a.provider_account_id=$2 UNION SELECT s.id,s.machine_id,1 FROM sessions s WHERE COALESCE(s.owner_user_id,CASE WHEN s.required_policy_schema=1 THEN 'local' END)=$1 AND s.provider_account_id=$2 AND NOT EXISTS(SELECT 1 FROM session_agents a WHERE a.session_id=s.id) ORDER BY 1,3")
+                let sessions: Vec<revocation::AgentRow> = sql::query_as(revocation::AGENTS_HERE)
                     .bind(owner).bind(account_id.as_str()).fetch_all(&mut *tx).await?;
+                let sessions = revocation::all_agents(sessions, &mut moved, &account_id);
                 let browsers: Vec<(String, String)> = sql::query_as("SELECT machine_id,instance_id FROM browser_placements WHERE owner_user_id=$1 AND account_id=$2 ORDER BY machine_id")
                     .bind(owner).bind(account_id.as_str()).fetch_all(&mut *tx).await?;
                 let portable = registry.accounts.iter().any(|account| account.id == account_id && account.portable_credentials);
                 Some(
                     revocation::Plan::capture(&account_id, logins, grants, sessions, browsers)?
-                        .with_portable(portable),
+                        .with_portable(portable)
+                        .with_unknown(moved.unknown.iter().cloned()),
                 )
             } else { None };
             if matches!(input.change, Change::BeginRevocation { .. }) {
@@ -585,7 +592,7 @@ impl Store {
             let receipt = Receipt { registry, account_id, revocation, revocation_completed: false, remote_wipes: BTreeMap::new(), local_wipes: BTreeMap::new(), login_stops: BTreeMap::new(), browser_revocations: BTreeMap::new(), browser_share_id: None, ..Receipt::default() };
             sql::query("INSERT INTO provider_account_operations (owner_user_id,operation_id,request_hash,result) VALUES ($1,$2,$3,$4)")
                 .bind(owner).bind(operation).bind(&hash).bind(serde_json::to_string(&receipt)?).execute(&mut *tx).await?;
-            $capture(&mut tx, owner, operation, &receipt).await?;
+            $capture(&mut tx, owner, operation, &receipt, &moved).await?;
             sql::commit(tx).await?;
             MutationResult::Applied(receipt)
         }}; }

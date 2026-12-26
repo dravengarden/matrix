@@ -2,7 +2,11 @@
 //! for protocol-72 agent 1; recorded retired proof never dispatches a stop.
 use super::{SessionTarget, stops::Evidence};
 use crate::session_agent_key::SessionAgentKey;
-use crate::store::{Store, observed_sql as sql, provider_accounts::Receipt};
+use crate::store::{
+    Store, observed_sql as sql,
+    provider_accounts::Receipt,
+    session_marks::agents::{KNOWN, Moved},
+};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
@@ -40,12 +44,19 @@ pub(in crate::store) async fn capture_retired_sqlite(
     owner: &str,
     operation: &str,
     receipt: &Receipt,
+    moved: &Moved,
 ) -> Result<()> {
     let Some(plan) = &receipt.revocation else {
         return Ok(());
     };
-    let rows: Vec<(String,i32,Option<serde_json::Value>)>=sql::query_as("SELECT a.session_id,a.agent_no,a.exit_evidence FROM session_agents a JOIN sessions s ON s.id=a.session_id WHERE COALESCE(s.owner_user_id,CASE WHEN s.required_policy_schema=1 THEN 'local' END)=$1 AND a.provider_account_id=$2 AND a.state='retired'")
+    let mut rows: Vec<(String,i64,Option<serde_json::Value>)>=sql::query_as("SELECT a.session_id,a.agent_no,a.exit_evidence FROM session_agents a JOIN sessions s ON s.id=a.session_id WHERE COALESCE(s.owner_user_id,CASE WHEN s.required_policy_schema=1 THEN 'local' END)=$1 AND a.provider_account_id=$2 AND a.state='retired' AND typeof(a.agent_no)='integer'")
                 .bind(owner).bind(receipt.account_id.as_str()).fetch_all(&mut **tx).await?;
+    rows.retain(|(session, ..)| moved.is_here(session));
+    let there = moved.of_account(receipt.account_id.as_str());
+    for (session, _, agent) in there.filter(|(.., agent)| !agent.active) {
+        rows.push((session.clone(), agent.agent_no, agent.exit.clone()));
+    }
+    rows.retain(|(_, number, _)| super::valid_number(*number));
     for (session, number, exit) in rows {
         if !plan.sessions.iter().any(|target| {
             target.session_id == session
@@ -84,6 +95,33 @@ pub(in crate::store) async fn capture_retired_sqlite(
 }
 
 impl Store {
+    /// The number and the account of the active agent, and whether the session has any
+    /// agent.
+    pub(super) async fn current_agent(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        session: &str,
+    ) -> Result<(Option<(i32, Option<String>)>, bool)> {
+        let known = format!("{KNOWN} WHERE s.id=$1");
+        let known = sql::query_as(&known).bind(session);
+        let moved = self.moved_agents(known.fetch_all(&mut **tx).await?).await;
+        anyhow::ensure!(moved.unknown.is_empty(), "session_agents_unknown");
+        if let Some(agents) = moved.agents(session) {
+            let active = agents.iter().find(|agent| agent.active);
+            let active = active
+                .map(|agent| anyhow::Ok((i32::try_from(agent.agent_no)?, agent.account.clone())));
+            return Ok((active.transpose()?, true));
+        }
+        let active = "SELECT agent_no,provider_account_id FROM session_agents WHERE session_id=$1 AND state='active'";
+        let active = sql::query_as(active).bind(session);
+        let any = "SELECT EXISTS(SELECT 1 FROM session_agents WHERE session_id=$1)";
+        let any = sql::query_scalar(any).bind(session);
+        Ok((
+            active.fetch_optional(&mut **tx).await?,
+            any.fetch_one(&mut **tx).await?,
+        ))
+    }
+
     pub async fn provider_account_agent_stop(
         &self,
         owner: &str,
@@ -108,14 +146,12 @@ impl Store {
         target: &SessionTarget,
         account: &crate::provider_account::ProviderAccountId,
     ) -> Result<SessionAgentKey> {
-        let query = "SELECT agent_no,provider_account_id FROM session_agents WHERE session_id=$1 AND state='active'";
-        let row: Option<(i32, String)> = sql::query_as(query)
-            .bind(&target.session_id)
-            .fetch_optional(&self.sqlite().pool)
-            .await?;
-        let number = if let Some((number, current_account)) = row {
+        let mut tx = sql::begin(&self.sqlite().pool).await?;
+        let (active, _) = self.current_agent(&mut tx, &target.session_id).await?;
+        sql::commit(tx).await?;
+        let number = if let Some((number, current_account)) = active {
             anyhow::ensure!(
-                current_account == account.as_str(),
+                current_account.as_deref() == Some(account.as_str()),
                 "stop_requires_current_agent"
             );
             u32::try_from(number)?
@@ -164,6 +200,9 @@ pub(in crate::store::provider_accounts) async fn all_satisfied_sqlite(
     receipt: &Receipt,
     plan: &super::Plan,
 ) -> Result<bool> {
+    if plan.has_unknown_agents() {
+        return Ok(false);
+    }
     for target in &plan.sessions {
         anyhow::ensure!(
             !target.agent_nos.is_empty() && target.agent_nos.iter().all(|n| *n > 0),

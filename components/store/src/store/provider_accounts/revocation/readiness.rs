@@ -35,7 +35,15 @@ impl Store {
             .as_ref()
             .context("revocation_plan_missing")?;
         let mut missing = Vec::new();
-        for target in &plan.sessions {
+        for session in plan.agents_unknown() {
+            missing.push(Missing {
+                kind: self
+                    .why_agents_are_unknown(session, &receipt.account_id)
+                    .await?,
+                target: session.to_owned(),
+            });
+        }
+        for target in plan.sessions.iter().filter(|target| !target.is_unknown()) {
             missing.extend(agent_session_missing(self, owner, operation, &receipt, target).await?);
         }
         for target in &plan.logins {

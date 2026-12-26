@@ -2,10 +2,12 @@
 
 This optional Matrix MCP server Plugin runs `fleet-mcp` over stdio on Linux
 x86_64 and macOS arm64. Its startup discovery matches the `tools/list`
-response from Fleet 0.1.0. Refresh it when the server schema changes.
+response of `fleet-mcp --tools script` at Fleet commit `f563a42`. Refresh it
+when the server schema changes.
 
 - `fleet_status` summarizes hosts, queues, degraded services and incidents.
-- `fleet_query` reads machine, job and service records.
+- `fleet_read` reads jobs, hosts, services, incidents and changes: `help` shows
+  the API, `code` runs a read-only script and `log` returns the log of a job.
 - `fleet_execute` requests an authorized action with a stable operation ID.
 - `fleet_receipt` checks the outcome using that same ID.
 
