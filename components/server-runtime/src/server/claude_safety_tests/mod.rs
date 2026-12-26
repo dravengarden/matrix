@@ -39,6 +39,7 @@ mod settled_pause;
 mod trashed_move;
 mod turn;
 mod unreadable;
+mod unreadable_rows;
 mod wakeups;
 mod with_incidents;
 
