@@ -56,7 +56,6 @@ export class Output {
   }
   accept({ entry, update }) {
     if (entry != null) {
-      if (!Number.isSafeInteger(entry) || entry <= this.entry) return;
       this.entry = entry;
       this.flush ??= this.clock.setTimeout(() => {
         this.flush = undefined;
@@ -89,7 +88,8 @@ export class Output {
     }
   }
   text({ messageId: id, content, sessionUpdate }) {
-    if (content?.type !== "text" || typeof content.text !== "string") return;
+    if (typeof id !== "string" || content?.type !== "text" || typeof content.text !== "string")
+      return;
     const full = sessionUpdate === "agent_message";
     const old = this.message?.id === id ? this.message : undefined;
     let text = content.text;

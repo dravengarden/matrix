@@ -10,6 +10,7 @@ export class Bridge {
   sequence = 0;
   failures = 0;
   timers = new Map();
+  sentKeys = new Set();
   constructor({ open, send, home, clock = globalThis, random = Math.random }) {
     Object.assign(this, { open, send, home, clock, random });
   }
@@ -67,7 +68,13 @@ export class Bridge {
     }
     if (!this.output || params.sessionId !== this.id) return fail("Unknown session");
     if (method === "session/prompt") {
-      if (!params.idempotencyKey || this.pending || this.cancelling || this.reconnecting)
+      if (
+        !params.idempotencyKey ||
+        this.sentKeys.has(params.idempotencyKey) ||
+        this.pending ||
+        this.cancelling ||
+        this.reconnecting
+      )
         return fail(unsent);
       this.guard = false;
       this.pending = { params, result, fail };
@@ -91,6 +98,7 @@ export class Bridge {
     this.clear("prompt");
     p.sent = true;
     const { prompt, idempotencyKey } = p.params;
+    this.sentKeys.add(idempotencyKey);
     this.rpc("session/prompt", { sessionId: this.remote, prompt, idempotencyKey }, (reply) => {
       if (reply.error) return this.reject("The agent rejected the prompt.");
       this.pending = undefined;
@@ -150,14 +158,16 @@ export class Bridge {
         },
       );
     } catch (error) {
-      if (attempt === this.attempt) this.cut(error.status);
+      if (attempt === this.attempt) this.cut(error?.status);
     }
   }
   list(all, cursor) {
     this.setup("session/list", { cursor }, ({ sessions, nextCursor }) => {
       all.push(...sessions);
       if (nextCursor) return this.list(all, nextCursor);
-      const first = all.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))[0];
+      const first = all.sort(
+        (a, b) => Date.parse(a.createdAt ?? a.updatedAt) - Date.parse(b.createdAt ?? b.updatedAt),
+      )[0];
       this.remote = first?.sessionId;
       const params = { cwd: "/", mcpServers: [] };
       if (first) {
@@ -193,7 +203,13 @@ export class Bridge {
     }
   }
   frame({ id, method, params, ...reply }) {
-    if (method === "session/update" && params.sessionId === this.remote) {
+    if (method === "session/update" && this.remote && params.sessionId === this.remote) {
+      // A repeated idle must not acknowledge a later cancel.
+      if (
+        params.entry != null &&
+        (!Number.isSafeInteger(params.entry) || params.entry <= this.output.entry)
+      )
+        return;
       if (this.pending?.sent && this.reconnecting) this.reject(unknown);
       const wasRunning = this.output.running;
       this.output.accept(params);

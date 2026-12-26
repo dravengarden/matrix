@@ -1,6 +1,10 @@
 import { test } from "bun:test";
 import assert from "node:assert/strict";
-import { ownedNodeInputs, ownedNodeIntegrity, rewriteSharedImports } from "../components/provider-runtime/owned-sources.ts";
+import {
+  ownedNodeInputs,
+  ownedNodeIntegrity,
+  rewriteSharedImports,
+} from "../components/provider-runtime/owned-sources.ts";
 
 test("parent-path imports outside the archive are refused", () => {
   for (const source of [

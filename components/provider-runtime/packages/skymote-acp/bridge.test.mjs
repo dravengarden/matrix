@@ -204,3 +204,41 @@ test("restart from a delayed digest without storing text", async (t) => {
   const c = await setup(t, { fake: a.fake, resume: a.sessionId });
   assert.match(c.updates()[2].content.text, /missing/);
 });
+
+test("a repeated key after an uncertain reply never reaches the socket", async (t) => {
+  const { fake, prompt, tick, reply } = await setup(t);
+  fake.drop = "after";
+  prompt();
+  await tick(500);
+  assert.match(reply().error.message, /not known/);
+  prompt(3);
+  assert.match(reply(3).error.message, /not sent/);
+  await tick(0);
+  assert.equal(fake.stored.length, 1);
+});
+
+test("replayed idle cannot confirm a new cancel", async (t) => {
+  const { fake, prompt, tick, reply, call } = await setup(t);
+  fake.state("running");
+  fake.state("idle");
+  fake.state("running");
+  fake.ignoreCancel = true;
+  call(4, "session/cancel");
+  await tick(0);
+  fake.emit(fake.history[1]);
+  prompt();
+  assert.match(reply().error.message, /not sent/);
+});
+
+test("no connection for a v1 client or side effects from reverse requests", async (t) => {
+  const replies = [];
+  const b = new Bridge({ send: (f) => replies.push(f), open: () => assert.fail() });
+  b.receive({ id: 0, method: "initialize", params: { protocolVersion: 1 } });
+  assert.match(replies[0].error.message, /must speak ACP v2/);
+  const { fake, frames } = await setup(t);
+  const count = frames.length;
+  fake.socket.emit("message", {
+    data: JSON.stringify({ method: "mcp/message", id: 42, params: {} }),
+  });
+  assert.equal(frames.length, count);
+});
