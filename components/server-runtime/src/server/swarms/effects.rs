@@ -167,7 +167,6 @@ impl Handler {
         }
         let start = StartSubagentRequest {
             prompt: input.prompt,
-            type_name: None,
             role: Some(input.name.clone()),
             workspace: input.workspace,
             model: input.agent.model,

@@ -214,3 +214,20 @@ fn navigation_cannot_cross_a_site_or_older_machine_protocol_boundary() {
         }
     }
 }
+
+#[test]
+fn retired_orchestration_old_peer_stays_connected() {
+    let control = MachineControl::default();
+    let (tx, mut commands) = mpsc::unbounded_channel();
+    let token = control.install("peer".into(), "epoch".into(), false, 61, tx);
+    let offer = serde_json::json!({
+        "event":"workflow_capability", "observed_at_ms":1,
+        "capability":{"ready":true,"max_concurrent":2,"worker_policy_supported":true}
+    });
+    control.record_remote(&token, serde_json::from_value(offer).unwrap());
+    assert!(control.send_workflow_rpc_reply("peer", "w".into(), "run".into(), "rpc".into()));
+    let reply = serde_json::to_value(commands.try_recv().unwrap()).unwrap();
+    assert_eq!(reply["request"]["response"]["code"], "workflow_removed");
+    assert!(control.is_current(&token));
+    assert_eq!(control.connection_protocol("peer"), Some(61));
+}

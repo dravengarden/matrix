@@ -29,9 +29,8 @@ use crate::machine_protocol::{
 use crate::runtime_wire::{SubagentLaunchPolicy, SwarmLaunchPolicy};
 use crate::store::subagents::{
     AdmitSubagentStart, AdmitSubagentStartOutcome, AdmitSubagentTurn, AdmitSubagentTurnOutcome,
-    SubagentDefinitionRecord, SubagentSessionRecord, SubagentState, SubagentStopTarget,
-    SubagentTurnState, SubagentWorkspaceMode, UpsertSubagentDefinition,
-    UpsertSubagentDefinitionOutcome, completion_id_for_subagent_turn,
+    SubagentSessionRecord, SubagentState, SubagentStopTarget, SubagentTurnState,
+    SubagentWorkspaceMode, completion_id_for_subagent_turn,
 };
 use crate::store::{NoticeDeliveryState, session_fence as fence};
 use crate::supervisor::SessionOwner;
@@ -47,11 +46,7 @@ pub const MAX_SUBAGENT_READ_WAIT_SECS: u64 = 30;
 const PREPARE_OBSERVE_TIMEOUT: Duration = Duration::from_secs(60);
 const POLL_INTERVAL: Duration = Duration::from_millis(200);
 const MAX_SUBAGENT_PROMPT_BYTES: usize = 65_536;
-const MAX_SYSTEM_PROMPT_BYTES: usize = 32_768;
-const MAX_DESCRIPTION_BYTES: usize = 512;
 const MAX_ROLE_BYTES: usize = 80;
-
-const RESERVED_TYPE_NAMES: &[&str] = &["self", "research"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SubagentError {
@@ -69,21 +64,8 @@ impl SubagentError {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub struct DefineSubagentRequest {
-    pub name: String,
-    pub description: String,
-    pub system_prompt: String,
-    #[serde(default)]
-    pub enable_write_tools: bool,
-    #[serde(default)]
-    pub enable_mcp_tools: bool,
-}
-
-#[derive(Debug, Clone, Deserialize)]
 pub struct StartSubagentRequest {
     pub prompt: String,
-    #[serde(default)]
-    pub type_name: Option<String>,
     #[serde(default)]
     pub role: Option<String>,
     pub workspace: String,
@@ -192,16 +174,6 @@ pub(crate) fn now_ms() -> i64 {
     Utc::now().timestamp_millis()
 }
 
-fn valid_type_name(name: &str) -> bool {
-    let bytes = name.as_bytes();
-    !bytes.is_empty()
-        && bytes.len() <= 48
-        && bytes[0].is_ascii_lowercase()
-        && bytes
-            .iter()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
-}
-
 pub(crate) fn confirmed_session_mode(hub: &Hub, session_id: &str) -> Option<String> {
     if hub.config_option_change_pending(session_id, "mode") {
         return None;
@@ -265,119 +237,12 @@ pub fn parent_supports_subagent_worktrees(state: &AppState, parent_session_id: &
     )
 }
 
-/// Persist or update a custom subagent type definition for `parent_session_id`.
-pub async fn define_subagent(
-    state: &Arc<AppState>,
-    parent_session_id: &str,
-    req: DefineSubagentRequest,
-) -> Result<SubagentDefinitionRecord, SubagentError> {
-    if state.hub.is_orchestrated_child(parent_session_id)
-        || state.hub.is_managed_child(parent_session_id)
-    {
-        return Err(SubagentError::new(
-            "nested_subagent_forbidden",
-            "subagent and managed child sessions cannot define subagents",
-        ));
-    }
-    if !valid_type_name(&req.name) {
-        return Err(SubagentError::new(
-            "invalid_argument",
-            "name must match ^[a-z][a-z0-9_-]{0,47}$",
-        ));
-    }
-    if RESERVED_TYPE_NAMES.contains(&req.name.as_str()) {
-        return Err(SubagentError::new(
-            "reserved_type_name",
-            format!("subagent type {:?} is built-in and immutable", req.name),
-        ));
-    }
-    if req.description.trim().is_empty() || req.description.len() > MAX_DESCRIPTION_BYTES {
-        return Err(SubagentError::new(
-            "invalid_argument",
-            "description must be 1..512 bytes",
-        ));
-    }
-    if req.system_prompt.trim().is_empty() || req.system_prompt.len() > MAX_SYSTEM_PROMPT_BYTES {
-        return Err(SubagentError::new(
-            "invalid_argument",
-            "system_prompt must be 1..32768 bytes",
-        ));
-    }
-    let Some(store) = state.store.as_ref() else {
-        return Err(SubagentError::new(
-            "storage_unavailable",
-            "durable storage unavailable",
-        ));
-    };
-    match store
-        .upsert_subagent_definition(UpsertSubagentDefinition {
-            parent_session_id: parent_session_id.to_owned(),
-            name: req.name,
-            description: req.description,
-            system_prompt: req.system_prompt,
-            enable_write_tools: req.enable_write_tools,
-            enable_mcp_tools: req.enable_mcp_tools,
-            now_ms: now_ms(),
-        })
-        .await
-    {
-        Ok(UpsertSubagentDefinitionOutcome::Saved(rec)) => Ok(rec),
-        Ok(UpsertSubagentDefinitionOutcome::CapacityExceeded) => Err(SubagentError::new(
-            "definition_capacity",
-            "maximum of 32 custom subagent definitions per session reached",
-        )),
-        Err(error) => Err(SubagentError::new("storage_error", error.to_string())),
-    }
-}
 
 struct ResolvedType {
     name: String,
     system_prompt: String,
     enable_write_tools: bool,
     enable_mcp_tools: bool,
-}
-
-async fn resolve_type(
-    state: &AppState,
-    parent_session_id: &str,
-    type_name: Option<&str>,
-) -> Result<ResolvedType, SubagentError> {
-    let name = type_name.unwrap_or("self");
-    match name {
-        "self" => Ok(ResolvedType {
-            name: "self".to_owned(),
-            system_prompt: String::new(),
-            enable_write_tools: true,
-            enable_mcp_tools: true,
-        }),
-        "research" => Ok(ResolvedType {
-            name: "research".to_owned(),
-            system_prompt: "You are a read-only codebase research subagent. Inspect files and report findings concisely with exact paths and line references.".to_owned(),
-            enable_write_tools: false,
-            enable_mcp_tools: false,
-        }),
-        custom => {
-            let Some(store) = state.store.as_ref() else {
-                return Err(SubagentError::new("storage_unavailable", "durable storage unavailable"));
-            };
-            let Some(def) = store
-                .get_subagent_definition(parent_session_id, custom)
-                .await
-                .map_err(|e| SubagentError::new("storage_error", e.to_string()))?
-            else {
-                return Err(SubagentError::new(
-                    "unknown_subagent_type",
-                    format!("unknown subagent type {custom:?}"),
-                ));
-            };
-            Ok(ResolvedType {
-                name: def.name,
-                system_prompt: def.system_prompt,
-                enable_write_tools: def.enable_write_tools,
-                enable_mcp_tools: def.enable_mcp_tools,
-            })
-        }
-    }
 }
 
 /// Emit a Controller-projected `SUBAGENT_UPDATE` (`cowboy_subagent`) onto the
@@ -648,7 +513,7 @@ async fn refuse_new_child(
         .map_err(|refusal| SubagentError::new(refusal.code, refusal.message()))
 }
 
-/// Start a durable Tier B subagent (`workspace: "share" | "branch"`).
+/// Start a Swarm worker (`workspace: "share" | "branch"`).
 pub async fn start_subagent(
     state: &Arc<AppState>,
     parent_session_id: &str,
@@ -668,7 +533,7 @@ pub async fn start_subagent(
             enable_write_tools: policy.enable_write_tools,
             enable_mcp_tools: policy.enable_mcp_tools,
         },
-        None => resolve_type(state, parent_session_id, req.type_name.as_deref()).await?,
+        None => return Err(SubagentError::new("removed", "Only Swarm can start a worker.")),
     };
     let role: String = req
         .role
@@ -1211,48 +1076,6 @@ async fn wait_for_turn_settle(
         }
         if Instant::now() >= deadline {
             return Ok(rec);
-        }
-        tokio::time::sleep(POLL_INTERVAL).await;
-    }
-}
-
-/// Long-poll `wait_seconds <= 30` and withdraw pending `subagent-notice:` rows
-/// (`turn_seq <= read_turn_seq`) under the settlement fence once settled.
-pub async fn read_subagent(
-    state: &Arc<AppState>,
-    parent_session_id: &str,
-    subagent_id: &str,
-    wait_seconds: u64,
-) -> Result<SubagentView, SubagentError> {
-    let store = state
-        .store
-        .as_ref()
-        .ok_or_else(|| SubagentError::new("storage_unavailable", "durable storage unavailable"))?;
-    let clamped = wait_seconds.min(MAX_SUBAGENT_READ_WAIT_SECS);
-    let deadline = Instant::now() + Duration::from_secs(clamped);
-    loop {
-        let Some(rec) = store
-            .subagent_session(parent_session_id, subagent_id)
-            .await
-            .map_err(|e| SubagentError::new("storage_error", e.to_string()))?
-        else {
-            return Err(SubagentError::new(
-                "subagent_not_found",
-                "durable subagent not found",
-            ));
-        };
-        if !rec.state.is_active() {
-            withdraw_notices_for_result_read(
-                state,
-                parent_session_id,
-                subagent_id,
-                rec.active_turn_seq,
-            )
-            .await;
-            return Ok(SubagentView::from_record(&rec));
-        }
-        if Instant::now() >= deadline {
-            return Ok(SubagentView::from_record(&rec));
         }
         tokio::time::sleep(POLL_INTERVAL).await;
     }

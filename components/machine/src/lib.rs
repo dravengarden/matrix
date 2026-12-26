@@ -53,7 +53,6 @@ mod boot_identity;
 #[cfg(feature = "machine-host")]
 mod failure_signals;
 #[cfg(feature = "machine-host")]
-pub mod workflows;
 
 #[cfg(feature = "machine-host")]
 pub mod code_observer;

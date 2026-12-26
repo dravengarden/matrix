@@ -867,6 +867,22 @@ impl Checker<'_> {
 
     fn unknown(&mut self, path: &str, span: std::ops::Range<usize>) {
         let (line, column) = self.position(span.start);
+        if self.scope == Scope::Service
+            && matches!(path, "capabilities.workflows" | "capabilities.subagents")
+        {
+            self.diagnostics.push(Diagnostic {
+                severity: Severity::Warning,
+                code: "retired-capability",
+                path: path.to_owned(),
+                line,
+                column,
+                message: format!("{path} is ignored because the feature was removed"),
+                expected: None,
+                found: None,
+                hint: Some("Remove this key from the configuration.".into()),
+            });
+            return;
+        }
         let known = self
             .scope
             .fields()

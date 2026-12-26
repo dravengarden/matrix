@@ -647,7 +647,7 @@ async fn delegate_copies_effective_agent_tools_capabilities_and_mcp_before_prepa
     // A legacy enable cannot be carried into a non-Antigravity delegate, and a
     // Claude planner has no Swarm to pass on.
     assert!(!expected.commands && !expected.swarm && expected.code_extras);
-    assert!(!expected.subagents && !expected.workflows && !expected.code_reads);
+    assert!(!expected.code_reads);
     assert_eq!(
         hub.setting(&format!("{SESSION_CAPABILITIES_PREFIX}{}", target.id))
             .unwrap()["revision"],
@@ -2403,9 +2403,7 @@ async fn claude_placement_writes_refused_at_both_layers() {
             | "capabilities.commands"
             | "capabilities.post_edit_inject"
             | "capabilities.post_edit_observe"
-            | "capabilities.subagents"
             | "capabilities.swarm"
-            | "capabilities.workflows"
             | "delegation.codex_min_remaining_percent"
             | "delegation.sol_max_active_per_parent"
             | "diagnostics.signal_digest_enabled"

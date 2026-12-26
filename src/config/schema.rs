@@ -114,11 +114,7 @@ pub const PROJECTS_PICKER_HIDDEN: Key<Vec<String>> =
     Key::new(Scope::Service, "projects.picker_hidden");
 
 pub const CAPABILITIES_COMMANDS: Key<Patterns> = Key::new(Scope::Service, "capabilities.commands");
-pub const CAPABILITIES_SUBAGENTS: Key<Patterns> =
-    Key::new(Scope::Service, "capabilities.subagents");
 pub const CAPABILITIES_SWARM: Key<Patterns> = Key::new(Scope::Service, "capabilities.swarm");
-pub const CAPABILITIES_WORKFLOWS: Key<Patterns> =
-    Key::new(Scope::Service, "capabilities.workflows");
 pub const CAPABILITIES_CODE_READS: Key<Patterns> =
     Key::new(Scope::Service, "capabilities.code_reads");
 pub const CAPABILITIES_CODE_EXTRAS: Key<Patterns> =
@@ -226,19 +222,9 @@ pub static SERVICE_FIELDS: &[Field] = &[
         "Antigravity remote sessions that can start Matrix background commands. Other Providers and native sessions cannot enable them.",
     ),
     capability_field(
-        &CAPABILITIES_SUBAGENTS,
-        Cow::Borrowed(ANTIGRAVITY_REMOTE),
-        "Sessions that can define, start or send to Matrix subagents.",
-    ),
-    capability_field(
         &CAPABILITIES_SWARM,
         Cow::Borrowed(&[]),
         "Sessions that can create Swarms or add Swarm workers.",
-    ),
-    capability_field(
-        &CAPABILITIES_WORKFLOWS,
-        Cow::Borrowed(&[]),
-        "Sessions that can start Workflows.",
     ),
     capability_field(
         &CAPABILITIES_CODE_READS,

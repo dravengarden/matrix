@@ -75,9 +75,7 @@ pub enum PostEditMode {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Capability {
     Commands,
-    Subagents,
     Swarm,
-    Workflows,
     CodeReads,
     CodeExtras,
     CodeChecks,
@@ -87,9 +85,7 @@ impl Capability {
     const fn as_str(self) -> &'static str {
         match self {
             Self::Commands => "commands",
-            Self::Subagents => "subagents",
             Self::Swarm => "swarm",
-            Self::Workflows => "workflows",
             Self::CodeReads => "code_reads",
             Self::CodeExtras => "code_extras",
             Self::CodeChecks => "code_checks",
@@ -101,9 +97,7 @@ impl Capability {
 pub struct CapabilityPolicy {
     pub run_mode: RunMode,
     pub commands: bool,
-    pub subagents: bool,
     pub swarm: bool,
-    pub workflows: bool,
     pub code_reads: bool,
     pub code_extras: bool,
     pub post_edit: PostEditMode,
@@ -128,9 +122,7 @@ impl CapabilityPolicy {
         Self {
             run_mode,
             commands: commands_supported(meta) && enabled(&schema::CAPABILITIES_COMMANDS),
-            subagents: enabled(&schema::CAPABILITIES_SUBAGENTS),
             swarm: swarm_supported(meta) && enabled(&schema::CAPABILITIES_SWARM),
-            workflows: enabled(&schema::CAPABILITIES_WORKFLOWS),
             code_reads: enabled(&schema::CAPABILITIES_CODE_READS),
             code_extras: enabled(&schema::CAPABILITIES_CODE_EXTRAS),
             post_edit,
@@ -140,9 +132,7 @@ impl CapabilityPolicy {
     fn effective(mut self, update: Option<&Override>, meta: &SessionMeta, fenced: bool) -> Self {
         if let Some(update) = update {
             self.commands = update.commands.unwrap_or(self.commands);
-            self.subagents = update.subagents.unwrap_or(self.subagents);
             self.swarm = update.swarm.unwrap_or(self.swarm);
-            self.workflows = update.workflows.unwrap_or(self.workflows);
             self.code_reads = update.code_reads.unwrap_or(self.code_reads);
             self.code_extras = update.code_extras.unwrap_or(self.code_extras);
             self.post_edit = update.post_edit.unwrap_or(self.post_edit);
@@ -151,18 +141,14 @@ impl CapabilityPolicy {
         self.swarm &= swarm_supported(meta);
         if fenced {
             self.commands = false;
-            self.subagents = false;
             self.swarm = false;
-            self.workflows = false;
         }
         self
     }
 
     fn widens(self, next: Self) -> bool {
         (!self.commands && next.commands)
-            || (!self.subagents && next.subagents)
             || (!self.swarm && next.swarm)
-            || (!self.workflows && next.workflows)
             || (!self.code_reads && next.code_reads)
             || (!self.code_extras && next.code_extras)
             || self.post_edit < next.post_edit
@@ -206,31 +192,11 @@ pub fn refusal(capability: Capability, meta: &SessionMeta) -> (&'static str, &'s
             "native_background_preferred",
             "Use the native Antigravity run_command tool for background shell commands.",
         ),
-        Capability::Subagents if provider.starts_with("codex") => (
-            "native_subagents_preferred",
-            "Use Codex's native subagent tools for subagents.",
-        ),
-        Capability::Subagents if provider.starts_with("claude") => (
-            "native_subagents_preferred",
-            "Use the native Agent tool for subagents.",
-        ),
-        Capability::Subagents if native_antigravity => (
-            "native_subagents_preferred",
-            "Use the native Antigravity invoke_subagent tool for subagents.",
-        ),
         Capability::Commands => (
             "capability_disabled",
             "Matrix background commands are disabled for this session.",
         ),
-        Capability::Subagents => (
-            "capability_disabled",
-            "Matrix subagents are disabled for this session.",
-        ),
         Capability::Swarm => ("capability_disabled", "Swarm is disabled for this session."),
-        Capability::Workflows => (
-            "capability_disabled",
-            "Workflows are disabled for this session.",
-        ),
         Capability::CodeReads => (
             "capability_disabled",
             "Matrix code reads are disabled for this session.",
@@ -263,11 +229,7 @@ struct Override {
     #[serde(skip_serializing_if = "Option::is_none")]
     commands: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    subagents: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     swarm: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    workflows: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     code_reads: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -281,7 +243,11 @@ fn key(session: &str) -> String {
 }
 
 fn decode(raw: Option<Value>) -> Option<Override> {
-    let document: Override = serde_json::from_value(raw?).ok()?;
+    let mut raw = raw?;
+    let values = raw.as_object_mut()?;
+    values.remove("workflows");
+    values.remove("subagents");
+    let document: Override = serde_json::from_value(raw).ok()?;
     (document.schema == SCHEMA).then_some(document)
 }
 
@@ -346,15 +312,11 @@ pub(super) fn inherit_effective(state: &AppState, source: &SessionMeta, target: 
         effective.commands && commands_supported(target),
         defaults.commands,
     );
-    document.subagents =
-        inherited_flag(document.subagents, effective.subagents, defaults.subagents);
     document.swarm = inherited_flag(
         document.swarm,
         effective.swarm && swarm_supported(target),
         defaults.swarm,
     );
-    document.workflows =
-        inherited_flag(document.workflows, effective.workflows, defaults.workflows);
     document.code_reads = inherited_flag(
         document.code_reads,
         effective.code_reads,

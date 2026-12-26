@@ -1047,11 +1047,6 @@ fn cancel_session_command(
     if caller.is_person() {
         state.hub.lift_automatic_hold(session_id);
     }
-    let st = Arc::clone(state);
-    let sid = session_id.to_owned();
-    tokio::spawn(async move {
-        super::workflows::cancel_workflows_for_parent(&st, &sid, false, "parent_cancelled").await;
-    });
     state.supervisor.send(session_id, AgentCommand::Cancel)
 }
 

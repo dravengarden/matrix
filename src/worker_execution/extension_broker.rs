@@ -110,14 +110,8 @@ struct Discovery {
     background_commands: bool,
     /// True when the `cowboy` MCP server advertised an accepted Antigravity Orchestrator grant.
     orchestrator_accepted: bool,
-    /// True when the `cowboy` MCP server advertised durable subagent support.
-    durable_subagents: bool,
-    /// True when the `cowboy` MCP server advertised worktree-capable durable subagents.
-    subagent_worktrees: bool,
     /// True when the `cowboy` MCP server advertised Stage 3 Cowboy-hosted Swarm support.
     cowboy_swarm: bool,
-    /// True when the `cowboy` MCP server advertised Stage 4 Target-hosted Workflow support.
-    cowboy_workflows: bool,
     /// Bounded copy of `cowboy` MCP `capabilities.experimental` (<= 16 entries, <= 4 KiB).
     experimental: Option<serde_json::Map<String, Value>>,
     /// Set when a required server failed: the session must not start.
@@ -133,10 +127,7 @@ impl Discovery {
         let mut capabilities = json!({
             "backgroundCommands": background_commands,
             "orchestratorAccepted": !is_orchestrated_child && self.orchestrator_accepted,
-            "durableSubagents": !is_orchestrated_child && self.durable_subagents,
-            "subagentWorktrees": !is_orchestrated_child && self.subagent_worktrees,
             "cowboySwarm": !is_orchestrated_child && self.cowboy_swarm,
-            "cowboyWorkflows": !is_orchestrated_child && self.cowboy_workflows,
         });
         if !is_orchestrated_child && let Some(experimental) = &self.experimental {
             let mut experimental = experimental.clone();
@@ -158,10 +149,7 @@ struct ServerInit {
     tools: Vec<Value>,
     background_commands: bool,
     orchestrator_accepted: bool,
-    durable_subagents: bool,
-    subagent_worktrees: bool,
     cowboy_swarm: bool,
-    cowboy_workflows: bool,
     experimental: Option<serde_json::Map<String, Value>>,
 }
 
@@ -447,17 +435,8 @@ impl Broker {
                         if init.orchestrator_accepted {
                             discovery.orchestrator_accepted = true;
                         }
-                        if init.durable_subagents {
-                            discovery.durable_subagents = true;
-                        }
-                        if init.subagent_worktrees {
-                            discovery.subagent_worktrees = true;
-                        }
                         if init.cowboy_swarm {
                             discovery.cowboy_swarm = true;
-                        }
-                        if init.cowboy_workflows {
-                            discovery.cowboy_workflows = true;
                         }
                         if init.experimental.is_some() {
                             discovery.experimental = init.experimental;
@@ -549,8 +528,6 @@ impl Broker {
                 "capabilities": {
                     "backgroundCommands": false,
                     "orchestratorAccepted": false,
-                    "durableSubagents": false,
-                    "subagentWorktrees": false,
                     "cowboySwarm": false,
                 },
             }});
@@ -983,20 +960,8 @@ impl Server {
             .pointer("/capabilities/experimental/cowboyOrchestrator/accepted")
             .and_then(Value::as_bool)
             == Some(true);
-        let durable_subagents = ready
-            .pointer("/capabilities/experimental/cowboySubagents/enabled")
-            .and_then(Value::as_bool)
-            == Some(true);
-        let subagent_worktrees = ready
-            .pointer("/capabilities/experimental/cowboySubagents/worktrees")
-            .and_then(Value::as_bool)
-            == Some(true);
         let cowboy_swarm = ready
             .pointer("/capabilities/experimental/cowboySwarm/enabled")
-            .and_then(Value::as_bool)
-            == Some(true);
-        let cowboy_workflows = ready
-            .pointer("/capabilities/experimental/cowboyWorkflows/enabled")
             .and_then(Value::as_bool)
             == Some(true);
         let experimental = bounded_experimental(&ready);
@@ -1010,10 +975,7 @@ impl Server {
             tools,
             background_commands,
             orchestrator_accepted,
-            durable_subagents,
-            subagent_worktrees,
             cowboy_swarm,
-            cowboy_workflows,
             experimental,
         })
     }

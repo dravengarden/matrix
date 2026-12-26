@@ -17,7 +17,6 @@ use super::background_jobs::lifecycle_incidents::{
     announce_lifecycle_incident, record_lifecycle_incident,
 };
 use super::notifications::occurrence_of;
-use super::workflows::reconcile::{notify_prompt_echoes_committed, notify_turn_ends_committed};
 
 /// Whether a turn has just ended in this process, or a start finds that it did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,14 +39,6 @@ pub async fn apply(store: &Store, session_id: &str, seen: Seen) -> anyhow::Resul
         tests::crash_before(*step)?;
         run(*step, store, session_id, &new, seen).await?;
     }
-    // Only hints for work that also looks for itself.
-    let id = || session_id.to_owned();
-    notify_prompt_echoes_committed(new.prompts.iter().map(|seq| (id(), *seq)).collect());
-    let ends = new.rows.iter().filter_map(|row| match &row.envelope.event {
-        Event::TurnEnd { stop_reason, .. } => Some((id(), row.envelope.seq, stop_reason.clone())),
-        _ => None,
-    });
-    notify_turn_ends_committed(ends.collect());
     Ok(())
 }
 

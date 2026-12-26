@@ -136,9 +136,7 @@ pub(super) fn initialize(params: &Value, surface: &Surface) -> Value {
     let mut experimental = json!({
         "cowboyCommands": {"enabled": surface.commands},
         "cowboyOrchestrator": {"accepted": surface.orchestrator_accepted},
-        "cowboySubagents": {"enabled": surface.subagents_enabled, "worktrees": surface.subagents_worktrees},
         "cowboySwarm": {"enabled": surface.swarm_enabled},
-        "cowboyWorkflows": {"enabled": surface.workflows_enabled}
     });
     if let Some(assigned) = surface.launch_profile.profile.as_deref() {
         experimental["cowboyMcpProfile"] = json!({

@@ -235,10 +235,6 @@ impl Controls {
                     control.reason.clone(),
                 )
                 .await;
-            let _ = self
-                .env
-                .stop_account_workflows(control.account_id.clone(), control.reason.clone())
-                .await;
             let Ok(machines) = self.account_machines(&control.account_id).await else {
                 continue;
             };

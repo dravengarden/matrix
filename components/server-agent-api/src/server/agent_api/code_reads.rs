@@ -448,9 +448,7 @@ mod tests {
         let mut policy = CapabilityPolicy {
             run_mode: RunMode::Native,
             commands: false,
-            subagents: false,
             swarm: false,
-            workflows: false,
             code_reads: false,
             code_extras: false,
             post_edit: PostEditMode::Shadow,

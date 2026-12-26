@@ -1,7 +1,7 @@
 //! The same calls to a Store that has its commands and browsers, and to one whose
 //! rows have moved.
 use super::*;
-use super::{super::workflows::located, browsers};
+use super::{super::located::located, browsers};
 use crate::store::{
     NoticeDeliveryState,
     standalone_browsers::{Mutated, NewBrowser, StandaloneBrowser as Browser, Update},

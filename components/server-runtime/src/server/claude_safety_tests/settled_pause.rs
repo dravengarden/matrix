@@ -24,9 +24,6 @@ use crate::server::managed_calls::complete_and_notify;
 
 use crate::server::client_commands::{refuse_command, settled_pause};
 use crate::server::client_ws;
-use crate::server::workflows::spawn::dispatch_agent_turn;
-use crate::store::fixtures::{workflow, workflow_agent};
-use crate::store::workflows::{AdmitWorkflowAgentOutcome, WorkflowRpcKind};
 use crate::superagent::{DispatchContext, PROMPT_PREFIX};
 
 /// Its worker sleeps.
@@ -253,43 +250,6 @@ async fn nothing_goes_to_the_worker_of_a_settled_session_without_its_queue() {
     controller.hub().resume_for_person(RUNS);
     supervisor.send(RUNS, prompt("direct")).unwrap();
     assert!(machine.wait_for(4).await, "{}", controller.explain().await);
-    controller.end(End::Release).await;
-}
-
-/// The step says why, and nobody sends it again.
-#[tokio::test]
-async fn a_follow_up_of_a_workflow_fails_at_a_settled_session() {
-    const CHILD: &str = "child-a";
-    let directory = tempfile::tempdir().unwrap();
-    let machine = Machine::default();
-    let controller = settled(directory.path(), &machine, &["parent", CHILD]).await;
-    let (state, store) = (controller.state(), controller.store());
-    let at_ms = Utc::now().timestamp_millis();
-    let mut new = workflow("w", "parent", at_ms);
-    new.owner_user_id = OWNER_ID.into();
-    new.deadline_ms = at_ms + 3_600_000;
-    store.admit_workflow(new.clone()).await.unwrap();
-    let runs = store.mark_workflow_running("w", &new.run_incarnation, at_ms);
-    assert!(runs.await.unwrap().is_some());
-    let kind = WorkflowRpcKind::AgentRun;
-    let reserved = store.check_or_reserve_workflow_rpc("w", "ask", kind, "h", at_ms);
-    reserved.await.unwrap();
-    let mut agent = workflow_agent("a", &new, "ask", at_ms);
-    agent.owner_user_id = OWNER_ID.into();
-    let agent = store.admit_workflow_agent_run(agent).await.unwrap();
-    let AdmitWorkflowAgentOutcome::Admitted(agent) = agent else {
-        panic!("{agent:?}")
-    };
-    assert_eq!(agent.session_id, CHILD);
-    let step = dispatch_agent_turn(state, &store, &agent, "look again", None);
-    let failed = step.await.unwrap_err();
-    assert_eq!(failed.code, "dispatch_failed");
-    assert_eq!(failed.message, PAUSE_NEEDS_A_PERSON);
-    // Longer than two rounds of what looks after workflows.
-    tokio::time::sleep(Duration::from_secs(5)).await;
-    assert!(machine.settled().await.is_empty());
-    assert_eq!(machine.launches(), 0);
-    assert!(queue(&controller, CHILD).is_empty());
     controller.end(End::Release).await;
 }
 

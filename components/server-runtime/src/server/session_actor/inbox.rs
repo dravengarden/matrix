@@ -24,7 +24,7 @@ use crate::{
     server::{
         call_actor,
         notice_actor::{self, Message, Report},
-        task_actor, workflow_actor,
+        task_actor,
     },
     session_rows::{self as rows, SessionTables},
     store::notices::watches,
@@ -241,7 +241,7 @@ fn may_say(from: &str, session: &str, command: &ToSession) -> bool {
     match work.kind {
         WorkKind::Call => is(call_actor::PREFIX),
         WorkKind::Command => is(task_actor::PREFIX),
-        WorkKind::Workflow => is(workflow_actor::PREFIX),
+        WorkKind::Workflow => false,
         // The notices of the session that watches keep the watch, and its target has
         // the same lease. `may_end` compares the two.
         WorkKind::Watch => notices.is_some(),

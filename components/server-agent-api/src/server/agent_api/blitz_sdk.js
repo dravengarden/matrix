@@ -6,8 +6,6 @@ const LIST_KEYS = {
   "calls.list": ["calls"],
   "docs.list": ["docs"],
   "commands.list": ["commands"],
-  "subagents.list": ["subagents"],
-  "workflows.list": ["workflows"],
   "automations.list": ["automations"],
   "automations.runs": ["runs"],
   "automations.triage": ["items"],
@@ -64,7 +62,6 @@ function suggestFor(namespace, key, target) {
     if (key === "tasks") {
       const alt = [];
       if (has("calls")) alt.push("matrix.calls.list()");
-      if (has("subagents")) alt.push("matrix.subagents.list()");
       if (alt.length > 0) return `use ${alt.join(" or ")}`;
     }
     return null;
@@ -96,9 +93,6 @@ function suggestFor(namespace, key, target) {
   if (namespace === "commands" && (key === "status" || key === "get") && has("read")) {
     return "use matrix.commands.read(command_id)";
   }
-  if (namespace === "subagents" && (key === "status" || key === "get") && has("read")) {
-    return "use matrix.subagents.read(subagent_id)";
-  }
   if (namespace === "documents" && key === "get" && has("read")) {
     return "use matrix.documents.read(id)";
   }
@@ -106,9 +100,6 @@ function suggestFor(namespace, key, target) {
     return has("runs")
       ? "use matrix.automations.get(id) or matrix.automations.runs(id)"
       : "use matrix.automations.get(id)";
-  }
-  if (namespace === "workflows" && (key === "read" || key === "status") && has("get")) {
-    return "use matrix.workflows.get(workflow_id)";
   }
   return null;
 }
@@ -349,10 +340,6 @@ export default function createSdk(rawCall, kinds = /** @type {string[]} */ (/*qu
         list: query,
         read: keyed("command_id", ["id"]),
       }),
-      subagents: namespace("subagents", {
-        list: query,
-        read: keyed("subagent_id", ["id"]),
-      }),
       automations: namespace("automations", {
         list: query,
         get: keyed("id", ["automation", "slug"]),
@@ -364,10 +351,6 @@ export default function createSdk(rawCall, kinds = /** @type {string[]} */ (/*qu
         status: none,
         models: none,
         read: query,
-      }),
-      workflows: namespace("workflows", {
-        list: none,
-        get: keyed("workflow_id", ["id"]),
       }),
       code: namespace("code", {
         search: (text, q) =>

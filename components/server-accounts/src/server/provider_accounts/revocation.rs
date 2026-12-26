@@ -95,162 +95,6 @@ async fn stop_account_subagents(state: &Arc<super::super::AppState>, account_id:
         .is_ok_and(|remaining| remaining.is_empty())
 }
 
-fn unix_now_ms() -> i64 {
-    i64::try_from(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis(),
-    )
-    .unwrap_or(i64::MAX)
-}
-
-async fn cleanup_workflow_agent_for_account(
-    state: &Arc<super::super::AppState>,
-    store: &crate::store::Store,
-    agent: &crate::store::workflows::WorkflowAgentRecord,
-) {
-    let confirmed = close_and_delete_child_confirmed(state, &agent.session_id).await;
-    if confirmed {
-        let _ = store
-            .update_workflow_agent_cleanup_flags(
-                &agent.agent_id,
-                true,
-                true,
-                true,
-                None,
-                unix_now_ms(),
-            )
-            .await;
-    }
-}
-
-/// Stop and confirm cleanup for every active or unconfirmed Stage 4
-/// Target-hosted workflow and workflow child agent belonging to `account_id`
-/// so account stop/revocation cannot proceed while a workflow is still alive.
-pub(super) async fn stop_account_workflows_confirmed(
-    state: &Arc<super::super::AppState>,
-    account_id: &str,
-    reason: &str,
-) -> bool {
-    let Some(store) = state.store.as_ref() else {
-        return true;
-    };
-    let now_ms = unix_now_ms();
-    if let Ok(marked) = store
-        .mark_workflows_cancelling_for_account(account_id, now_ms)
-        .await
-    {
-        for wf in &marked {
-            state.hub.broadcast_workflow_updated(
-                &wf.parent_session_id,
-                &wf.workflow_id,
-                "cancelling",
-            );
-        }
-    }
-    let mut scope_set = tokio::task::JoinSet::new();
-    for machine_id in state.machine_control.connected_workflow_machines() {
-        let control = Arc::clone(&state.machine_control);
-        let acct = account_id.to_owned();
-        let why = reason.to_owned();
-        scope_set.spawn(async move {
-            let _ = control
-                .workflow_command(
-                    &machine_id,
-                    crate::machine_protocol::workflow::Command::StopScope {
-                        scope: crate::machine_protocol::background_command::Scope::Account(acct),
-                        reason: why,
-                    },
-                    std::time::Duration::from_secs(20),
-                )
-                .await;
-        });
-    }
-    while scope_set.join_next().await.is_some() {}
-
-    let Ok(wfs) = store
-        .active_or_unconfirmed_workflows_for_account(account_id)
-        .await
-    else {
-        return false;
-    };
-    for wf in &wfs {
-        if wf.target_cleanup_confirmed {
-            continue;
-        }
-        if let Ok(crate::machine_protocol::workflow::Response::Stopped {
-            cleanup_confirmed,
-            terminal,
-            ..
-        }) = state
-            .machine_control
-            .workflow_command(
-                &wf.target_machine_id,
-                crate::machine_protocol::workflow::Command::Stop {
-                    workflow_id: wf.workflow_id.clone(),
-                    reason: reason.to_owned(),
-                },
-                std::time::Duration::from_secs(20),
-            )
-            .await
-        {
-            let confirmed = terminal
-                .as_ref()
-                .map_or(cleanup_confirmed, |r| r.cleanup_confirmed);
-            if confirmed {
-                let _ = store
-                    .settle_workflow_terminal(crate::store::workflows::SettleWorkflowTerminal {
-                        workflow_id: wf.workflow_id.clone(),
-                        terminal_state: crate::store::workflows::WorkflowState::Stopped,
-                        exit_code: terminal.as_ref().and_then(|r| r.exit_code),
-                        error_line: terminal.as_ref().and_then(|r| r.error_line),
-                        error_message: Some(reason.to_owned()),
-                        output_tail: String::new(),
-                        output_total_bytes: 0,
-                        output_truncated: false,
-                        target_cleanup_confirmed: true,
-                        notice_text: format!(
-                            "[Matrix] Workflow {} stopped ({reason})",
-                            wf.workflow_id
-                        ),
-                        current_boot_id: "account-control".to_owned(),
-                        suppress_notice: true,
-                        now_ms: unix_now_ms(),
-                    })
-                    .await;
-                let _ = store
-                    .mark_workflow_target_cleanup_confirmed(&wf.workflow_id, unix_now_ms())
-                    .await;
-            }
-        }
-    }
-
-    let Ok(agents) = store
-        .active_or_unconfirmed_workflow_agents_for_account(account_id)
-        .await
-    else {
-        return false;
-    };
-    for agent in &agents {
-        cleanup_workflow_agent_for_account(state, store, agent).await;
-    }
-
-    let remaining_wfs = store
-        .active_or_unconfirmed_workflows_for_account(account_id)
-        .await
-        .map_or(1, |v| v.len());
-    let remaining_agents = store
-        .active_or_unconfirmed_workflow_agents_for_account(account_id)
-        .await
-        .map_or(1, |v| v.len());
-    remaining_wfs == 0 && remaining_agents == 0
-}
-
-async fn stop_account_workflows(state: &Arc<super::super::AppState>, account_id: &str) -> bool {
-    stop_account_workflows_confirmed(state, account_id, "account_revoking").await
-}
-
 async fn close_and_delete_child_confirmed(
     state: &Arc<super::super::AppState>,
     session_id: &str,
@@ -358,13 +202,11 @@ pub async fn reconcile(
                 .map_err(anyhow::Error::msg)
         },
         |account_id| async move { stop_account_subagents(state, &account_id).await },
-        |account_id| async move { stop_account_workflows(state, &account_id).await },
     );
     let report = run.await.map_err(|_| "revocation_reconciliation_failed")?;
     let ready = report.sessions_stopped()
         && report.background_commands_stopped()
-        && report.subagents_stopped()
-        && report.workflows_stopped();
+        && report.subagents_stopped();
     let mut result = serde_json::to_value(report).map_err(|_| "unavailable")?;
     result["worker_trees"] = worker_trees::run(state, owner, operation)
         .await

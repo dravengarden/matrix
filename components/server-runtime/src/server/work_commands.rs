@@ -14,7 +14,6 @@ use super::{
     managed_calls::moved_session::Desk,
     notice_actor::{self, NoticeActor},
     task_actor::{self, TaskActor},
-    workflow_actor::{self, WorkflowActor},
 };
 use crate::{
     actor_runtime::RustActor,
@@ -36,7 +35,6 @@ use crate::{
             TaskCommands,
             steps::{Answer, Command as Browser, Step as TaskStep},
         },
-        workflows::ledger::WorkflowCommands,
     },
 };
 
@@ -61,7 +59,6 @@ pub fn commands(
         new: Arc::new(new),
         calls: actors.clone(),
         tasks: actors.clone(),
-        workflows: actors.clone(),
         notices: actors,
     }
 }
@@ -171,15 +168,6 @@ impl TaskCommands for Actors {
     }
 }
 
-impl WorkflowCommands for Actors {
-    fn step<'a>(
-        &'a self,
-        workflow: &'a str,
-        command: workflow_actor::Command,
-    ) -> Said<'a, workflow_actor::Reply> {
-        Box::pin(self.give::<WorkflowActor>(workflow, command))
-    }
-}
 
 impl NoticeCommands for Actors {
     fn clear<'a>(&'a self, session: &'a str, generation: u64) -> Said<'a, ()> {

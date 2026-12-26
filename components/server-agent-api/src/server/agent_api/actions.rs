@@ -660,6 +660,22 @@ pub(super) async fn account_owner(
 
 use super::super::agent_api_bridge::active_preference_owner;
 
+fn retired_action(action: &str) -> Option<Value> {
+    (action.starts_with("workflows.") || action.starts_with("subagents."))
+        .then(|| action_error(action, "orchestration_removed".into()))
+}
+
+#[test]
+fn retired_orchestration_adapter_gets_a_terminal_reply() {
+    for action in ["workflows.start", "subagents.start", "subagents.read"] {
+        let reply = retired_action(action).unwrap();
+        assert_eq!(reply["error"]["code"], "orchestration_removed");
+        assert!(reply["error"]["message"].as_str().unwrap().contains("Do not retry"));
+        assert!(!super::manifest::is_declared_action(action));
+    }
+    assert!(retired_action("swarm.add").is_none());
+}
+
 pub(in crate::server) async fn invoke(
     state: &Arc<AppState>,
     meta: &SessionMeta,
@@ -670,6 +686,9 @@ pub(in crate::server) async fn invoke(
     invocation: super::super::agent_api_bridge::Invocation,
 ) -> Value {
     let started = tokio::time::Instant::now();
+    if let Some(error) = retired_action(action) {
+        return error;
+    }
     if let Err(reason) = super::authorize_tool(state, meta, action).await {
         return action_error(action, reason.into());
     }
@@ -1010,11 +1029,7 @@ fn check_orchestrated_child_action(
         return Ok(());
     }
     if meta.workflow_agent_id.is_some() {
-        return if action == "workflows.agent_finish" {
-            Ok(())
-        } else {
-            Err("workflow_agent_mutation_forbidden")
-        };
+        return Err("workflow_agent_mutation_forbidden");
     }
     if meta.swarm_member_id.is_some() {
         let Some(policy) = meta.swarm_policy.as_ref() else {
@@ -1125,16 +1140,6 @@ async fn execute(
             super::command_actions::execute_start(state, meta, args, operation, invocation).await
         }
         "commands.stop" => super::command_actions::execute_stop(state, meta, args).await,
-        "subagents.start" => {
-            super::subagent_actions::execute_start(state, meta, args, operation).await
-        }
-        "subagents.send" => {
-            super::subagent_actions::execute_send(state, meta, args, operation).await
-        }
-        "subagents.stop" => {
-            super::subagent_actions::execute_stop(state, meta, args, operation).await
-        }
-        "subagents.kill" => super::subagent_actions::execute_kill(state, meta, args).await,
         "automations.check"
         | "automations.stage"
         | "automations.pause"
@@ -1145,19 +1150,6 @@ async fn execute(
         }
         action if action.starts_with("swarm.") => {
             super::swarm_actions::execute(state, meta, action, args, operation).await
-        }
-        "workflows.start" => {
-            super::workflow_actions::execute_start(state, meta, args, operation).await
-        }
-        "workflows.stop" => super::workflow_actions::execute_stop(state, meta, args).await,
-        "workflows.agent_finish" => {
-            super::workflow_actions::execute_agent_finish(
-                state,
-                meta,
-                args,
-                invocation.worker_epoch.clone(),
-            )
-            .await
         }
         "superagent.follow_up" | "superagent.propose" => Ok(success(
             super::super::superagent::execute(state, meta, action, args, operation).await?,
@@ -1212,10 +1204,6 @@ async fn without_operation(
             .await
             .map(success),
         "commands.read" => super::command_actions::execute_read(state, meta, args.clone()).await,
-        "subagents.read" => super::subagent_actions::execute_read(state, meta, args.clone()).await,
-        "subagents.define" => {
-            super::subagent_actions::execute_define(state, meta, args.clone()).await
-        }
         _ => return None,
     })
 }
@@ -1382,9 +1370,6 @@ async fn receipt(
                 .map_err(|_| "unavailable")?;
             Ok(success(receipt.unwrap_or(json!({"status":"unknown"}))))
         }
-        "workflows" => super::workflow_actions::receipt(state, meta, &input.operation)
-            .await
-            .map_err(Into::into),
         "logins" | "promotions" => {
             super::account_actions::login_receipt(state, meta, &input.domain, &input.operation)
                 .await

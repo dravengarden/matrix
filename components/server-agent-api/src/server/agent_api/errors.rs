@@ -45,7 +45,7 @@ fn shared_hint(code: &str) -> Option<&'static str> {
             "operate only within the assigned automation/run and its allowed operations; see help for automations"
         }
         "session_has_moved" => {
-            "this session has moved to the new session store, which cannot start calls, subagents, workflows or watches yet, or it is moving now; nothing was started; do the work in this session itself, or tell the owner"
+            "this session has moved to the new session store, which cannot start calls or watches yet, or it is moving now; nothing was started; do the work in this session itself, or tell the owner"
         }
         "preferences_unavailable" => {
             "the owner's preference snapshot is unavailable; do not assume defaults; retry the read later or report the missing context"
@@ -291,6 +291,7 @@ pub(super) fn action_hint(action: &str, code: &str) -> String {
         "invalid_argument" => "check the declared argument names, types and bounds",
         "owner_only_preference" => "only the person with authority over this change may make it directly. An agent cannot retry it on their behalf",
         "swarm_worker_mutation_forbidden" | "swarm_worker_policy_missing" => "use only operations permitted by the swarm worker's own policy; let the coordinator perform other effects",
+        "orchestration_removed" => "RunWorkflow and managed subagents were removed. Do not retry. Use in-turn Subagent or a managed call.",
         "subagent_mutation_forbidden" | "workflow_agent_mutation_forbidden" => "use only the assigned child operations; report other requested effects to the parent",
         "would_interrupt_caller" => "do not interrupt, reset or remove the currently executing session; arrange the change after its turn",
         "interrupt_requires_target_from_queue_options" => "read queue.options for the target session and supply its current target to the interrupt delivery",
@@ -310,11 +311,8 @@ pub(super) fn action_hint(action: &str, code: &str) -> String {
         "invalid_model" => "use a currently advertised model option or omit the model override",
         "model_retired" => "GPT 6.2 is retired for new Codex work: name an astra-6-3-* preset (astra-6-3-medium by default, astra-6-3-high only for the critical class); existing 6.2 children can still be continued",
         "astra_max_approval_required" => "Astra efforts above high (xhigh, max, ultra, persistent) need the owner's explicit request or approval in this turn; use astra-6-3-medium (or astra-6-3-high for the critical class), or ask the owner in chat first",
-        "reserved_type_name" | "unknown_subagent_type" => "use an available built-in or custom subagent type from subagents.list; use a new name when defining a custom type",
         "invalid_args" | "schema_validation_failed" | "invalid_policy" => "validate the structured arguments, result and policy against the declared workflow schema",
         "workspace_prepare_failed" | "runtime_prepare_failed" | "invalid_preparation" | "worker_registration_failed" | "child_registration_failed" => "the child could not be prepared; inspect the permitted execution placement and original receipt",
-        "workflow_start_uncertain" => "workflow launch is unconfirmed; inspect matrix_receipt for the original operation without starting a replacement blindly",
-        "workflow_start_refused" => "inspect workflow and Machine readiness before retrying; reconcile the original operation first",
         "environment_error" | "spawn_failed" => "check the command's allowed working directory and environment on the Target Machine; inspect its original receipt before retrying",
         "read_timeout" => "read a smaller command output window or wait for the command to finish",
 

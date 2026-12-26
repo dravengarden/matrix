@@ -10,10 +10,9 @@ pub(super) async fn line(state: &AppState, target: &str) -> Option<String> {
     let Some(store) = state.store.as_ref() else {
         return format_line([("subagent", subagents.await), ("scheduled draft", drafts)]);
     };
-    let (calls, commands, workflows, wakeups, subagents) = tokio::join!(
+    let (calls, commands, wakeups, subagents) = tokio::join!(
         store.managed_call_counts(target),
         store.active_or_unconfirmed_background_commands_for_session(target),
-        store.list_workflows(target),
         store.load_wakeups(),
         subagents,
     );
@@ -26,12 +25,6 @@ pub(super) async fn line(state: &AppState, target: &str) -> Option<String> {
             }),
         ),
         ("subagent", subagents),
-        (
-            "workflow",
-            workflows.map_or(0, |rows| {
-                rows.iter().filter(|row| !row.state.is_terminal()).count()
-            }),
-        ),
         (
             "scheduled wakeup",
             match state.hub.actor_view(target) {

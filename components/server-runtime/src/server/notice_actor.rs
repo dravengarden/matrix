@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     call_actor::{self, approvals},
     managed_calls::moved_session::{Settled, settled, told},
-    task_actor, workflow_actor,
+    task_actor,
 };
 use crate::actor_ledger::Connection;
 use crate::actor_runtime::{ActorCall, ActorInput, Decision, Delivered, RustActor};
@@ -424,7 +424,6 @@ fn by_producer(session: &str, input: ActorInput<Command>) -> Result<ActorInput<C
             if [
                 task_actor::PREFIX,
                 call_actor::PREFIX,
-                workflow_actor::PREFIX,
                 approvals::PREFIX,
             ]
             .iter()
@@ -434,7 +433,6 @@ fn by_producer(session: &str, input: ActorInput<Command>) -> Result<ActorInput<C
             ensure!(
                 task_actor::commands::may_say(&from, &command)
                     || call_actor::may_say(&from, &command)
-                    || workflow_actor::may_say(&from, &command)
                     || approvals::may_say(&from, &command),
                 "{from} speaks about other work"
             );

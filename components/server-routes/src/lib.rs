@@ -659,5 +659,4 @@ fn session_tool_routes(state: &AppState) -> Router<Arc<AppState>> {
         .merge(pinned_docs::routes())
         .merge(mcp_bindings::routes())
         .merge(swarms::http::routes())
-        .merge(workflows::http::routes())
 }

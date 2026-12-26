@@ -653,11 +653,6 @@ pub(super) async fn canonical_notice_payload(
             .subagent_notice(session_id, cmid)
             .await?
             .map(|n| (n.state, n.notice_text)),
-        // Swarm wakes are subagent turns now. No ledger holds this kind.
-        Some(NoticeKind::Workflow) => store
-            .workflow_notice(session_id, cmid)
-            .await?
-            .map(|n| (n.state, n.notice_text)),
         Some(NoticeKind::Peer) => store
             .peer_notice(session_id, cmid)
             .await?
@@ -666,11 +661,10 @@ pub(super) async fn canonical_notice_payload(
             .approval_notice(session_id, cmid)
             .await?
             .map(|n| (n.ledger.state, n.ledger.notice_text)),
-        Some(NoticeKind::Call | NoticeKind::Swarm) | None => None,
+        Some(NoticeKind::Call | NoticeKind::Swarm | NoticeKind::Workflow) | None => None,
     };
     if NoticeKind::from_cmid(cmid).is_some_and(|kind| kind != NoticeKind::Call) {
         return Ok(stored.and_then(|(state, text)| {
-            // A workflow notice still awaiting Target sync is not deliverable.
             (!matches!(
                 state,
                 NoticeDeliveryState::Consumed | NoticeDeliveryState::PendingSync

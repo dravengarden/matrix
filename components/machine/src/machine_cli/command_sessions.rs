@@ -14,7 +14,6 @@ pub(super) fn handle(
         protocol,
         execution_manager,
         background_commands,
-        workflows,
         service_id,
         machine_id,
         events,
@@ -167,18 +166,15 @@ pub(super) fn handle(
             request_id,
             *request,
         ),
-        MachineCommand::Workflow {
-            request_id,
-            request,
-        } => spawn_workflow_command(
-            workflows,
-            execution_manager,
-            workspaces,
-            worktree_roots,
-            events,
-            request_id,
-            *request,
-        ),
+        MachineCommand::Workflow { request_id, .. } => {
+            let _ = events.send(MachineEvent::WorkflowResponse {
+                request_id,
+                response: Box::new(crate::machine_protocol::workflow::Response::Refused {
+                    code: "workflow_removed".into(),
+                    message: "RunWorkflow was removed. Do not retry.".into(),
+                }),
+            });
+        }
         MachineCommand::AdapterRequest {
             request_id,
             adapter,
@@ -483,7 +479,6 @@ pub(super) fn start_execution_and_background(
 ) -> anyhow::Result<(
     Arc<execution::Manager>,
     Arc<crate::background_commands::Manager>,
-    Arc<crate::workflows::Manager>,
 )> {
     let execution_config = startup
         .execution_config_path
@@ -525,14 +520,7 @@ pub(super) fn start_execution_and_background(
         startup.sockets.clone(),
         startup.execution_env.clone(),
     )?;
-    let workflows = crate::workflows::Manager::from_machine_cli(
-        startup.state_dir,
-        startup.service_id,
-        startup.machine_id,
-        startup.sockets,
-        startup.execution_env,
-    )?;
-    Ok((execution, background_commands, workflows))
+    Ok((execution, background_commands))
 }
 
 pub(super) async fn reconcile_welcome_components(
@@ -589,7 +577,7 @@ fn spawn_execution_command(
     });
 }
 
-/// What this Machine knows about the session a command or workflow belongs to.
+/// What this Machine knows about the session a command belongs to.
 fn target_context(
     execution_manager: &execution::Manager,
     workspaces: &WorkspaceConfig,
@@ -647,72 +635,6 @@ fn spawn_background_command(
             response: Box::new(response),
         });
     });
-}
-
-fn spawn_workflow_command(
-    workflows: Arc<crate::workflows::Manager>,
-    execution_manager: Arc<execution::Manager>,
-    workspaces: Arc<WorkspaceConfig>,
-    worktree_roots: crate::session_workspace::WorktreeRoots,
-    events: tokio::sync::mpsc::UnboundedSender<MachineEvent>,
-    request_id: String,
-    command: crate::machine_protocol::workflow::Command,
-) {
-    let target_ctx = match &command {
-        crate::machine_protocol::workflow::Command::Start {
-            session_id,
-            workspace_root,
-            source_path,
-            ..
-        } => Some(target_context(
-            &execution_manager,
-            &workspaces,
-            &worktree_roots,
-            (session_id, workspace_root, source_path.as_deref()),
-        )),
-        _ => None,
-    };
-    tokio::spawn(async move {
-        let response = workflows.handle_command(command, target_ctx).await;
-        let _ = events.send(MachineEvent::WorkflowResponse {
-            request_id,
-            response: Box::new(response),
-        });
-    });
-}
-
-pub(super) fn spawn_workflow_worker_policy_watcher(
-    protocol: u16,
-    workflows: &Arc<crate::workflows::Manager>,
-    providers: &Arc<crate::machine_plugins::MachinePluginStore>,
-    events: &tokio::sync::mpsc::UnboundedSender<MachineEvent>,
-) -> Option<tokio::task::JoinHandle<()>> {
-    (protocol >= crate::machine_protocol::WORKFLOWS_PROTOCOL_VERSION).then(|| {
-        let wf_mgr = Arc::clone(workflows);
-        let providers = Arc::clone(providers);
-        let conn_events = events.clone();
-        tokio::spawn(async move {
-            let mut tick = tokio::time::interval(std::time::Duration::from_secs(10));
-            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            loop {
-                tick.tick().await;
-                if conn_events.is_closed() {
-                    return;
-                }
-                let supported = match providers.worker_command() {
-                    Some(worker) => {
-                        crate::machine_broker::mcp_launch::ensure_worker_accepts_workflow_agent_policy(
-                            &worker,
-                        )
-                        .await
-                        .is_ok()
-                    }
-                    None => false,
-                };
-                wf_mgr.set_worker_policy_supported(supported);
-            }
-        })
-    })
 }
 
 #[cfg(test)]

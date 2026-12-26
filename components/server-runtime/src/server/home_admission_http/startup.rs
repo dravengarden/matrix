@@ -45,7 +45,6 @@ use crate::server::{
     principal::PrincipalActor,
     session_actor::{SessionActor, service::Service},
     task_actor::TaskActor,
-    workflow_actor::WorkflowActor,
 };
 use crate::{home_admission::NodeRole, oidc::cardea_v4::Profile};
 
@@ -726,8 +725,7 @@ fn with_own_actors<B: PoolBackend, E: ActorPackExecutor + 'static>(
         .with_rust_actor(NoticeActor)
         .with_rust_actor(CallActor)
         .with_rust_actor(ApprovalActor)
-        .with_rust_actor(TaskActor)
-        .with_rust_actor(WorkflowActor);
+        .with_rust_actor(TaskActor);
     let runs_sessions = sessions.is_some();
     if let Some(hub) = sessions {
         let actor = SessionActor::new(runtime.cas().clone()).shown_in(hub);

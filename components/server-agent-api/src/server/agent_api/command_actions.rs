@@ -802,13 +802,9 @@ mod tests {
         };
         let status = |meta: &SessionMeta| crate::server::agent_api::status(state, meta, &grant);
         let unavailable = status(&ag);
-        for absent in ["commands", "swarm", "workflows", "orchestrator_accepted"] {
+        for absent in ["commands", "swarm", "workflows", "subagents", "orchestrator_accepted"] {
             assert!(unavailable.get(absent).is_none(), "{absent}");
         }
-        assert_eq!(
-            unavailable["subagents"],
-            json!({"enabled":true,"worktrees":false})
-        );
         let (hawk_tx, _hawk_rx) = tokio::sync::mpsc::unbounded_channel();
         let (ovh_tx, _ovh_rx) = tokio::sync::mpsc::unbounded_channel();
         let hawk =
@@ -828,10 +824,7 @@ mod tests {
         );
         let remote = status(&ag);
         assert_eq!(remote["commands"], json!({"enabled":true}));
-        assert_eq!(
-            remote["subagents"],
-            json!({"enabled":true,"worktrees":true})
-        );
+        assert!(remote.get("subagents").is_none());
         assert!(remote.get("swarm").is_none());
         assert!(remote.get("workflows").is_none());
         let codex = status(&native);

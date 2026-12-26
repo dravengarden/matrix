@@ -22,8 +22,7 @@ fn default_matrix_matches_exact_provider_and_run_mode() {
             let policy = CapabilityPolicy::defaults(&config, &meta);
             let antigravity_remote = provider == "antigravity" && remote;
             assert_eq!(policy.commands, antigravity_remote);
-            assert_eq!(policy.subagents, antigravity_remote);
-            assert!(!policy.swarm && !policy.workflows);
+            assert!(!policy.swarm);
             assert!(!policy.code_reads && !policy.code_extras);
             assert_eq!(policy.post_edit, PostEditMode::Off);
             assert_eq!(
@@ -56,23 +55,23 @@ fn selectors_respect_both_axes_and_inject_implies_observe() {
     .unwrap();
     let hub = Hub::new();
     let remote = CapabilityPolicy::defaults(&config, &register(&hub, "remote", "codex", true));
-    assert!(!remote.commands && remote.swarm && remote.workflows);
-    assert!(remote.code_reads && !remote.subagents && !remote.code_extras);
+    assert!(!remote.commands && remote.swarm);
+    assert!(remote.code_reads && !remote.code_extras);
     assert_eq!(remote.post_edit, PostEditMode::Inject);
 
     let native = CapabilityPolicy::defaults(&config, &register(&hub, "native", "codex", false));
-    assert!(!native.commands && native.subagents && native.swarm && native.workflows);
+    assert!(!native.commands && native.swarm);
     assert!(native.code_reads);
     assert_eq!(native.post_edit, PostEditMode::Off);
 
     let variant =
         CapabilityPolicy::defaults(&config, &register(&hub, "variant", "codex-deepseek", true));
-    assert!(!variant.commands && !variant.swarm && variant.workflows);
+    assert!(!variant.commands && !variant.swarm);
     assert!(!variant.code_reads);
     assert_eq!(variant.post_edit, PostEditMode::Shadow);
 
     let ag = CapabilityPolicy::defaults(&config, &register(&hub, "ag", "antigravity", false));
-    assert!(ag.code_extras && ag.subagents && ag.workflows);
+    assert!(ag.code_extras);
     assert!(!ag.commands && !ag.code_reads);
     assert_eq!(ag.post_edit, PostEditMode::Off);
 }
@@ -123,7 +122,7 @@ fn commands_cannot_widen_beyond_antigravity_remote() {
 }
 
 #[test]
-fn hard_invariants_override_all_four_creation_switches_only() {
+fn hard_invariants_override_creation_switches_only() {
     let hub = Hub::new();
     let meta = register(&hub, "parent", "antigravity", true);
     let defaults = CapabilityPolicy::defaults(&Config::defaults(Scope::Service), &meta);
@@ -133,7 +132,7 @@ fn hard_invariants_override_all_four_creation_switches_only() {
     })))
     .unwrap();
     let unfenced = defaults.effective(Some(&update), &meta, fenced(&hub, &meta));
-    assert!(unfenced.commands && unfenced.subagents && unfenced.swarm && unfenced.workflows);
+    assert!(unfenced.commands && unfenced.swarm);
     let managed = ExecutionBinding::from_record(json!(ManagedChildV1 {
         schema: 1,
         phase: "managed_child".into(),
@@ -179,7 +178,7 @@ fn hard_invariants_override_all_four_creation_switches_only() {
     ] {
         assert!(fenced(&hub, &blocked));
         let policy = defaults.effective(Some(&update), &blocked, fenced(&hub, &blocked));
-        assert!(!policy.commands && !policy.subagents && !policy.swarm && !policy.workflows);
+        assert!(!policy.commands && !policy.swarm);
         assert!(policy.code_reads && policy.code_extras);
         assert_eq!(policy.post_edit, PostEditMode::Inject);
     }
@@ -229,13 +228,13 @@ fn inheritance_copies_override_at_revision_zero_without_overwriting_edits() {
     let (sink, mut writes) = StoreSink::channel(8, Arc::new(PersistenceHealth::default()));
     let hub = Hub::with_store(Some(sink));
     let document =
-        json!({"schema":1,"revision":17,"commands":false,"workflows":true,"post_edit":"inject"});
+        json!({"schema":1,"revision":17,"commands":false,"post_edit":"inject"});
     hub.load_settings(vec![(key("source"), document.clone())]);
     inherit(&hub, "source", "target");
     assert_eq!(
         hub.setting(&key("target")),
         Some(
-            json!({"schema":1,"revision":0,"commands":false,"workflows":true,"post_edit":"inject"})
+            json!({"schema":1,"revision":0,"commands":false,"post_edit":"inject"})
         )
     );
     assert_eq!(hub.setting(&key("source")), Some(document));
@@ -260,25 +259,17 @@ fn inheritance_copies_override_at_revision_zero_without_overwriting_edits() {
 #[test]
 fn fixed_refusals_use_native_family_and_mode() {
     let hub = Hub::new();
-    for (provider, remote, command_pointer, subagent_pointer) in [
-        ("codex", true, "exec_command", "Codex's native subagent"),
-        (
-            "codex-deepseek",
-            false,
-            "exec_command",
-            "Codex's native subagent",
-        ),
-        ("claude-code", true, "Bash", "native Agent"),
-        ("claude-deepseek", false, "Bash", "native Agent"),
-        ("antigravity", false, "run_command", "invoke_subagent"),
+    for (provider, remote, command_pointer) in [
+        ("codex", true, "exec_command"),
+        ("codex-deepseek", false, "exec_command"),
+        ("claude-code", true, "Bash"),
+        ("claude-deepseek", false, "Bash"),
+        ("antigravity", false, "run_command"),
     ] {
         let meta = register(&hub, provider, provider, remote);
         let (code, message) = refusal(Capability::Commands, &meta);
         assert_eq!(code, "native_background_preferred");
         assert!(message.contains(command_pointer));
-        let (code, message) = refusal(Capability::Subagents, &meta);
-        assert_eq!(code, "native_subagents_preferred");
-        assert!(message.contains(subagent_pointer));
     }
     for provider in ["antigravity", "grok", "other"] {
         let meta = register(&hub, &format!("disabled-{provider}"), provider, true);
@@ -290,22 +281,32 @@ fn fixed_refusals_use_native_family_and_mode() {
             )
         );
         assert_eq!(
-            refusal(Capability::Subagents, &meta),
-            (
-                "capability_disabled",
-                "Matrix subagents are disabled for this session."
-            )
-        );
-        assert_eq!(
             refusal(Capability::Swarm, &meta),
             ("capability_disabled", "Swarm is disabled for this session.")
         );
-        assert_eq!(
-            refusal(Capability::Workflows, &meta),
-            (
-                "capability_disabled",
-                "Workflows are disabled for this session."
-            )
-        );
     }
+}
+
+#[test]
+fn retired_orchestration_settings_keep_the_session_restricted() {
+    let hub = Hub::new();
+    let meta = register(&hub, "old", "antigravity", true);
+    let legacy = json!({"schema":1,"revision":4,"subagents":true,"workflows":true,"swarm":false});
+    let current = decode(Some(legacy)).unwrap();
+    assert_eq!(json!(current), json!({"schema":1,"revision":4,"swarm":false}));
+    hub.set_setting(
+        "session_workflow_agent_identity:old".into(),
+        json!({"workflow_id":"w","parent_session_id":"parent","agent_id":"a"}),
+    );
+    hub.set_setting(
+        "session_workflow_agent_policy:old".into(),
+        json!({"workflow_id":"w","parent_session_id":"parent","agent_id":"a",
+               "read_only":false,"allow_mcp":true,"depth":1}),
+    );
+    hub.restore_workflow_agent_identities();
+    let child = hub.session_info(&meta.id).unwrap().meta;
+    assert!(child.is_orchestrated_child());
+    assert!(child.closing);
+    assert!(child.workflow_agent_policy.is_none());
+    assert!(fenced(&hub, &child));
 }

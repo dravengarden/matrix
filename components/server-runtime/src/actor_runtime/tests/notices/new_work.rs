@@ -2,7 +2,6 @@ use anyhow::bail;
 
 use crate::{
     managed_calls::lifecycle::Record as Call,
-    server::workflow_actor,
     store::{
         agent_api_operations::peer_watches::{PeerWatch, PeerWatchAdmission},
         background_commands::{AdmitBackgroundCommand, AdmitBackgroundCommandOutcome},
@@ -10,7 +9,6 @@ use crate::{
             new_work::{NewCall, NewWork},
             start::Said,
         },
-        workflows::AdmitWorkflow,
     },
 };
 
@@ -24,10 +22,6 @@ impl NewWork for NothingNew {
         _: Option<(&'static str, String)>,
     ) -> Said<'_, AdmitBackgroundCommandOutcome> {
         Box::pin(async { bail!("no new command") })
-    }
-
-    fn workflow(&self, _: AdmitWorkflow) -> Said<'_, Option<workflow_actor::Reply>> {
-        Box::pin(async { bail!("no new workflow") })
     }
 
     fn call<'a>(&'a self, _: NewCall<'a>) -> Said<'a, String> {

@@ -35,7 +35,6 @@ pub mod quota_actor;
 pub mod spec_review;
 pub mod task_actor;
 pub mod work_commands;
-pub mod workflow_actor;
 pub use agent_tools::launch_extensions;
 pub use mcp_bindings::defaults::launch_mcp;
 pub mod dormant_pins;
@@ -160,7 +159,6 @@ pub use matrix_server_accounts::server::{
 };
 pub mod superagent;
 pub mod swarms;
-pub mod workflows;
 pub use plugin_install::api_machine_plugin_install;
 pub mod plugin_history;
 pub use matrix_server_plugins::server::plugin_uninstall;

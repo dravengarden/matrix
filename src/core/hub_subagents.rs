@@ -4,9 +4,8 @@ use super::{Hub, HubInner};
 use crate::model::settings_keys::{
     SESSION_SUBAGENT_PARENT_PREFIX, SESSION_SUBAGENT_POLICY_PREFIX, SESSION_SWARM_IDENTITY_PREFIX,
     SESSION_SWARM_POLICY_PREFIX, SESSION_WORKFLOW_AGENT_IDENTITY_PREFIX,
-    SESSION_WORKFLOW_AGENT_POLICY_PREFIX,
 };
-use crate::runtime_wire::{SubagentLaunchPolicy, SwarmLaunchPolicy, WorkflowAgentLaunchPolicy};
+use crate::runtime_wire::{SubagentLaunchPolicy, SwarmLaunchPolicy};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Weak};
 
@@ -92,19 +91,6 @@ impl Hub {
         });
     }
 
-    /// Notify viewers of `parent_session_id` that a Stage 4 workflow changed.
-    pub fn broadcast_workflow_updated(
-        &self,
-        parent_session_id: &str,
-        workflow_id: &str,
-        state: &str,
-    ) {
-        self.fanout(super::Outbound::WorkflowUpdated {
-            session_id: parent_session_id.to_owned(),
-            workflow_id: workflow_id.to_owned(),
-            state: state.to_owned(),
-        });
-    }
 
     #[must_use]
     pub fn is_swarm_worker(&self, session_id: &str) -> bool {
@@ -170,40 +156,12 @@ impl Hub {
             if let Some(ident) = self.setting(&ident_key).and_then(|value| {
                 serde_json::from_value::<PersistedWorkflowAgentIdentity>(value).ok()
             }) {
-                let policy_key = format!("{SESSION_WORKFLOW_AGENT_POLICY_PREFIX}{}", meta.id);
-                let policy = self.setting(&policy_key).and_then(|value| {
-                    serde_json::from_value::<WorkflowAgentLaunchPolicy>(value).ok()
-                });
                 meta.workflow_id = Some(ident.workflow_id);
                 meta.workflow_parent_id = Some(ident.parent_session_id);
                 meta.workflow_agent_id = Some(ident.agent_id);
-                meta.workflow_agent_policy = policy;
+                meta.workflow_agent_policy = None;
+                meta.closing = true;
             }
-        }
-    }
-
-    /// Persist and project Stage 4 workflow child agent identity & trusted
-    /// launch policy onto `session_id` before launching the child worker.
-    pub fn set_workflow_agent_identity(&self, session_id: &str, policy: WorkflowAgentLaunchPolicy) {
-        let ident = PersistedWorkflowAgentIdentity {
-            workflow_id: policy.workflow_id.clone(),
-            parent_session_id: policy.parent_session_id.clone(),
-            agent_id: policy.agent_id.clone(),
-        };
-        self.set_setting(
-            format!("{SESSION_WORKFLOW_AGENT_IDENTITY_PREFIX}{session_id}"),
-            serde_json::to_value(&ident).unwrap_or(serde_json::Value::Null),
-        );
-        self.set_setting(
-            format!("{SESSION_WORKFLOW_AGENT_POLICY_PREFIX}{session_id}"),
-            serde_json::to_value(&policy).unwrap_or(serde_json::Value::Null),
-        );
-        let mut sessions = self.inner.sessions.lock();
-        if let Some(s) = sessions.get_mut(session_id) {
-            s.meta.workflow_id = Some(ident.workflow_id);
-            s.meta.workflow_parent_id = Some(ident.parent_session_id);
-            s.meta.workflow_agent_id = Some(ident.agent_id);
-            s.meta.workflow_agent_policy = Some(policy);
         }
     }
 
@@ -218,40 +176,13 @@ impl Hub {
             }) else {
                 continue;
             };
-            let policy_key = format!("{SESSION_WORKFLOW_AGENT_POLICY_PREFIX}{}", meta.id);
-            let policy = self
-                .setting(&policy_key)
-                .and_then(|value| serde_json::from_value::<WorkflowAgentLaunchPolicy>(value).ok());
             let mut guard = self.inner.sessions.lock();
             if let Some(s) = guard.get_mut(&meta.id) {
                 s.meta.workflow_id = Some(ident.workflow_id);
                 s.meta.workflow_parent_id = Some(ident.parent_session_id);
                 s.meta.workflow_agent_id = Some(ident.agent_id);
-                s.meta.workflow_agent_policy = policy;
-            }
-        }
-    }
-
-    /// Reconcile restored Hub sessions against authoritative durable
-    /// `workflow_agents` rows at startup (fail-closed).
-    pub fn reconcile_workflow_agent_identities(
-        &self,
-        durable: &[(String, WorkflowAgentLaunchPolicy)],
-    ) {
-        let map: std::collections::HashMap<&str, &WorkflowAgentLaunchPolicy> = durable
-            .iter()
-            .map(|(sid, policy)| (sid.as_str(), policy))
-            .collect();
-        let mut guard = self.inner.sessions.lock();
-        for session in guard.values_mut() {
-            if let Some(&policy) = map.get(session.meta.id.as_str()) {
-                session.meta.workflow_id = Some(policy.workflow_id.clone());
-                session.meta.workflow_parent_id = Some(policy.parent_session_id.clone());
-                session.meta.workflow_agent_id = Some(policy.agent_id.clone());
-                session.meta.workflow_agent_policy = Some(policy.clone());
-            } else if session.meta.workflow_agent_id.is_some() {
-                session.meta.workflow_agent_policy = None;
-                session.meta.closing = true;
+                s.meta.workflow_agent_policy = None;
+                s.meta.closing = true;
             }
         }
     }

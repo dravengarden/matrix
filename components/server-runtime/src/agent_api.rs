@@ -78,8 +78,6 @@ pub const READ_OPERATIONS: &[&str] = &[
     "widgets.read",
     "commands.list",
     "commands.read",
-    "subagents.list",
-    "subagents.read",
     "automations.list",
     "automations.get",
     "automations.runs",
@@ -88,8 +86,6 @@ pub const READ_OPERATIONS: &[&str] = &[
     "swarm.status",
     "swarm.models",
     "swarm.read",
-    "workflows.list",
-    "workflows.get",
     "preferences.schema",
     "preferences.get",
     "skills.list",
@@ -134,12 +130,6 @@ pub const INVOKE_OPERATIONS: &[&str] = &[
     "commands.start",
     "commands.stop",
     "commands.read",
-    "subagents.define",
-    "subagents.start",
-    "subagents.send",
-    "subagents.read",
-    "subagents.stop",
-    "subagents.kill",
     "automations.check",
     "automations.stage",
     "automations.pause",
@@ -158,9 +148,6 @@ pub const INVOKE_OPERATIONS: &[&str] = &[
     "swarm.title",
     "swarm.plan",
     "swarm.close",
-    "workflows.start",
-    "workflows.stop",
-    "workflows.agent_finish",
     "preferences.update",
     "superagent.follow_up",
     "superagent.propose",
@@ -370,9 +357,7 @@ pub const HELP_TOPICS: &[&str] = &[
     "widgets",
     "widgets.json_render",
     "commands",
-    "subagents",
     "swarm",
-    "workflows",
     "automations",
     "preferences",
     "skills",
@@ -439,9 +424,7 @@ fn exact_operation_help(op: &str) -> Option<&'static str> {
 pub struct HelpExposure {
     pub query: bool,
     pub commands: bool,
-    pub subagents: bool,
     pub swarm: bool,
-    pub workflows: bool,
     pub code_reads: bool,
     pub code_extras: bool,
 }
@@ -450,9 +433,7 @@ impl HelpExposure {
     pub const ALL: Self = Self {
         query: true,
         commands: true,
-        subagents: true,
         swarm: true,
-        workflows: true,
         code_reads: true,
         code_extras: true,
     };
@@ -464,9 +445,7 @@ pub fn disabled_topic(topic: &str, e: &HelpExposure) -> Option<&'static str> {
         let capability = match part.split('.').next().unwrap_or(part) {
             "query" | "cards" if !e.query => Some("query"),
             "commands" if !e.commands => Some("commands"),
-            "subagents" if !e.subagents => Some("subagents"),
             "swarm" if !e.swarm => Some("swarm"),
-            "workflows" if !e.workflows => Some("workflows"),
             "code" => match part {
                 "code" if !e.code_reads && !e.code_extras => Some("code_reads"),
                 "code.diagnostics" | "code.hover" | "code.summary" | "code.post_edit"
@@ -497,9 +476,7 @@ pub fn revision_for(e: &HelpExposure) -> String {
     hash.update([
         e.query as u8,
         e.commands as u8,
-        e.subagents as u8,
         e.swarm as u8,
-        e.workflows as u8,
         e.code_reads as u8,
         e.code_extras as u8,
     ]);
@@ -511,9 +488,7 @@ fn filtered_sdk(e: &HelpExposure) -> String {
         .iter()
         .filter(|(name, _)| match *name {
             "COMMANDS_SDK" => e.commands,
-            "SUBAGENTS_SDK" => e.subagents,
             "SWARM_SDK" => e.swarm,
-            "WORKFLOWS_SDK" => e.workflows,
             "CODE_COMMON_SDK" => e.code_reads || e.code_extras,
             "CODE_READS_SDK" => e.code_reads,
             "CODE_EXTRAS_SDK" => e.code_extras,
@@ -536,7 +511,7 @@ fn action_help(e: &HelpExposure) -> serde_json::Value {
             .replace("|\"commands\"", "");
     }
     let mut value = json!({"api":API_VERSION,"types":types,"preferences":"help(\"preferences\")","accounts":"help(\"accounts\")"});
-    for topic in ["commands", "subagents", "swarm", "workflows"] {
+    for topic in ["commands", "swarm"] {
         if disabled_topic(topic, e).is_none() {
             value[topic] = json!(format!("help(\"{topic}\")"));
         }
@@ -594,7 +569,7 @@ fn single_help(topic: &str, exposure: &HelpExposure) -> Option<serde_json::Value
         Some(("widgets", "json_render" | "json-render")) => "widgets.json_render",
         Some((
             namespace @ ("docs" | "accounts" | "preferences" | "skills" | "superagent" | "commands"
-            | "automations" | "code" | "subagents" | "swarm" | "workflows"),
+            | "automations" | "code" | "swarm"),
             _,
         )) => namespace,
         Some(_) if INVOKE_OPERATIONS.contains(&topic) => "actions",
@@ -673,18 +648,12 @@ fn single_help(topic: &str, exposure: &HelpExposure) -> Option<serde_json::Value
         "commands" => Some(
             json!({"api":API_VERSION,"types":([SDK_HEADER,COMMANDS_SDK,COMMANDS_TYPES].concat())}),
         ),
-        "subagents" => Some(
-            json!({"api":API_VERSION,"types":([SDK_HEADER,SUBAGENTS_SDK,SUBAGENTS_TYPES].concat())}),
-        ),
         "automations" => Some(
             json!({"api":API_VERSION,"types":([SDK_HEADER,AUTOMATIONS_SDK,AUTOMATIONS_TYPES].concat())}),
         ),
         "swarm" => {
             Some(json!({"api":API_VERSION,"types":([SDK_HEADER,SWARM_SDK,SWARM_TYPES].concat())}))
         }
-        "workflows" => Some(
-            json!({"api":API_VERSION,"types":([SDK_HEADER,WORKFLOWS_SDK,WORKFLOWS_TYPES].concat())}),
-        ),
         "actions" | "receipts" => Some(action_help(exposure)),
         _ => None,
     }?;
@@ -712,8 +681,6 @@ pub fn revision() -> &'static str {
             DOCS_TOPIC_SDK,
             DOCS_ACTION,
             COMMANDS_TYPES,
-            SUBAGENTS_TYPES,
-            WORKFLOWS_TYPES,
             ACCOUNTS_SDK,
             CODE_READS_TYPES,
             CODE_EXTRAS_TYPES,
@@ -934,13 +901,9 @@ WIDGETS_SDK: r#"export interface Cowboy{widgets: {list(q?:any):CodeP;read(id:str
 "#,
 COMMANDS_SDK: r#"export interface Cowboy{commands: {list(q?:any):CodeP;read(id:string,q?:any):CodeP}}//help("commands")
 "#,
-SUBAGENTS_SDK: r#"export interface Cowboy{subagents: {list():CodeP;read(id:string):CodeP}}//help("subagents")
-"#,
 AUTOMATIONS_SDK: r#"export interface Cowboy{automations: {list(q?:any):CodeP;get(i:string,q?:any):CodeP;runs(i:string,q?:any):CodeP;run_detail(i:string):CodeP;triage(q?:any):CodeP}}//help("automations")
 "#,
 SWARM_SDK: r#"export interface Cowboy{swarm: {status():CodeP;models():CodeP;read(q?:any):CodeP}}//help("swarm")
-"#,
-WORKFLOWS_SDK: r#"export interface Cowboy{workflows: {list():CodeP;get(id:string):CodeP}}//help("workflows")
 "#,
 CODE_PROMISE: r#"type CodeP=Promise<unknown>;
 "#,
@@ -1023,17 +986,6 @@ export type BgRead = {command_id:string;status:BgCommand["status"];cleanup_state
 // - commands.stop (requires operation): {command_id:string,reason?:string} -> BgCommand.
 "#;
 
-/// Complete `subagents` declarations and action signatures; discovered on demand.
-const SUBAGENTS_TYPES: &str = r#"
-export type DurableSubagent = {subagent_id:string;child_session_id:string;type_name:string;role:string;tier:"durable";
-  state:"starting"|"running"|"idle"|"stopping"|"failed"|"killed";workspace:"share"|"branch";workspace_path:string|null;
-  branch:string|null;model:string|null;enable_write_tools:boolean;enable_mcp_tools:boolean;turns:number;
-  active_turn_seq:number;stop_target?:{turn_seq:number;delivery_worker_epoch:string;delivery_turn_id:string};report:string|null;error:string|null;created_at_ms:number;updated_at_ms:number};
-// Read-only: matrix.subagents.list() -> {subagents:DurableSubagent[]}; matrix.subagents.read(subagent_id) -> DurableSubagent.
-// Actions via matrix_execute: subagents.{define,start,send,read,stop,kill}.
-// subagents.stop requires operation and {subagent_id,expected_target:DurableSubagent["stop_target"]}.
-"#;
-
 /// Complete `swarm` declarations and action signatures; discovered on demand.
 const SWARM_TYPES: &str = r#"
 // Read-only (side-effect-free): matrix.swarm.status(), matrix.swarm.models(), matrix.swarm.read({channel?,since?,limit?}).
@@ -1046,16 +998,6 @@ const SWARM_TYPES: &str = r#"
 // - swarm.model / swarm.kill (operation, coordinator only): {name,model} / {name}.
 // - swarm.stop / swarm.resume (operation, coordinator only): {name}.
 // - swarm.title / swarm.plan / swarm.close (operation, coordinator only).
-"#;
-
-/// Complete `workflows` declarations and action signatures; discovered on demand.
-const WORKFLOWS_TYPES: &str = r#"
-// Read-only: matrix.workflows.list() -> {workflows:WorkflowSummary[]}; matrix.workflows.get(workflow_id) -> WorkflowDetail.
-// Actions via matrix_execute:
-// - workflows.start (operation, root only): {script?:string,script_path?:string,description?:string,cwd?:string,args?:object,wait_ms_before_async?:number,timeout_seconds?:number}.
-// - workflows.stop (operation, root only): {workflow_id:string,reason?:string}.
-// - workflows.agent_finish (operation, workflow child only): {turn_seq:number,turn_token:string,result:unknown,head_commit?:string}.
-// Receipt: matrix_receipt({domain:"workflows",operation}).
 "#;
 
 /// Detailed preference results are discovered only by callers using this domain.
@@ -1345,9 +1287,7 @@ mod tests {
         let index = super::help("index", &disabled).unwrap();
         for op in [
             "commands.start",
-            "subagents.read",
             "swarm.status",
-            "workflows.start",
             "code.hover",
             "code.search",
         ] {
@@ -1389,7 +1329,6 @@ mod tests {
     fn json_render_help_uses_a_shim_compatible_topic() {
         let flat = help("widgets.json_render").unwrap();
         assert!(HELP_TOPICS.contains(&"widgets.json_render"));
-        assert!(HELP_TOPICS.contains(&"subagents"));
         assert!(
             flat["types"]
                 .as_str()

@@ -356,45 +356,26 @@ impl MachineLink<'_> {
             });
             return;
         }
-        if let MachineEvent::WorkflowCapability { capability, .. } = event {
-            self.state
-                .machine_control
-                .set_workflows_capability(self.connection, Some(capability));
-            return;
-        }
-        if let MachineEvent::WorkflowTerminal { report } = event {
-            let wf_state = Arc::clone(self.state);
-            let source_machine_id = self.connection.machine_id().to_owned();
-            tokio::spawn(async move {
-                crate::server::workflows::handle_terminal_report(
-                    &wf_state,
-                    &source_machine_id,
-                    *report,
-                )
-                .await;
-            });
-            return;
-        }
         if let MachineEvent::WorkflowRpc {
             workflow_id,
             run_incarnation,
             rpc_id,
-            request,
+            ..
         } = event
         {
-            let wf_state = Arc::clone(self.state);
-            let source_machine_id = self.connection.machine_id().to_owned();
-            tokio::spawn(async move {
-                crate::server::workflows::rpc::handle_workflow_rpc(
-                    wf_state,
-                    source_machine_id,
-                    workflow_id,
-                    run_incarnation,
-                    rpc_id,
-                    *request,
-                )
-                .await;
-            });
+            self.state.machine_control.send_workflow_rpc_reply(
+                self.connection.machine_id(),
+                workflow_id,
+                run_incarnation,
+                rpc_id,
+            );
+            return;
+        }
+        // Older Machines still advertise the retired runner.
+        if matches!(
+            event,
+            MachineEvent::WorkflowCapability { .. } | MachineEvent::WorkflowTerminal { .. }
+        ) {
             return;
         }
         self.fail_signed_out_login(&event);

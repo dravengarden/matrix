@@ -146,16 +146,6 @@ pub trait Env: Send + Sync + 'static {
         Box::pin(async { true })
     }
 
-    /// Stop every active/unconfirmed Stage 4 Target-hosted workflow and child
-    /// agent for an account whose control state stops units.
-    fn stop_account_workflows(
-        &self,
-        _account_id: String,
-        _reason: String,
-    ) -> futures::future::BoxFuture<'static, bool> {
-        Box::pin(async { true })
-    }
-
     /// Whether `(meta.provider_account_id, pinned agy_build)` has an explicit
     /// acceptance grant for M2 Antigravity Orchestrator models
     /// (`docs/antigravity-d3-background-commands.md` §7.4). Fails closed (`false`).
@@ -361,17 +351,6 @@ impl Env for AppEnv {
                 &reason,
             )
             .await
-        })
-    }
-
-    fn stop_account_workflows(
-        &self,
-        account_id: String,
-        reason: String,
-    ) -> futures::future::BoxFuture<'static, bool> {
-        let state = Arc::clone(&self.0);
-        Box::pin(async move {
-            super::revocation::stop_account_workflows_confirmed(&state, &account_id, &reason).await
         })
     }
 

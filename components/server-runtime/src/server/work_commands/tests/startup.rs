@@ -1,6 +1,5 @@
 //! The start of the Controller itself, in the order of `server.rs`.
 use super::*;
-use crate::server::workflow_actor::Step;
 use crate::{
     actor_ledger::Connection,
     core::Hub,
@@ -146,15 +145,6 @@ async fn change(store: &Store, home: &Arc<HomeAdmissionHttpService>, round: usiz
     };
     let task = task_actor::Command::Command(task);
     actors.give::<TaskActor>("a-bg0", task).await.unwrap();
-    let step = match round {
-        0 => Step::Runs {
-            incarnation: "run-a-w".into(),
-        },
-        _ => Step::Cancel { plan: false },
-    };
-    let step = workflow_actor::Command { at_ms: 30, step };
-    let reply = actors.give::<WorkflowActor>("a-w", step).await.unwrap();
-    assert_eq!(reply, workflow_actor::Reply::Yes);
     let (target, prompt) = ("b".into(), "p".into());
     let watch = match round {
         0 => watches::Command::Settle {
@@ -303,8 +293,6 @@ async fn finished(dir: &Path) -> Vec<String> {
         "DELETE FROM managed_agent_calls WHERE state NOT IN ('completed','failed','cancelled')",
         "UPDATE background_commands SET state='completed', cleanup_state='confirmed',
              finished_at_ms=20 WHERE finished_at_ms IS NULL",
-        "UPDATE workflows SET state='completed', cleanup_state='confirmed',
-             target_cleanup_confirmed=1, finished_at_ms=20",
         "UPDATE managed_call_notices SET state='consumed'",
         "UPDATE background_command_notices SET state='consumed'",
         "INSERT INTO settings(key,value) SELECT 'session_ledger:session:'||id,
