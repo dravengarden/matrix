@@ -40,7 +40,7 @@ pub struct Kept {
 }
 
 /// Where a removed text may still be. The person has to read it with the answer.
-pub const STILL_THERE: &str = "The text is removed from both databases. Their log files may have the old pages until they are written over, and older backups have it until they expire.";
+pub const STILL_THERE: &str = "The kept text is removed. It may still be in other places: a sender has the message that came back to it. The history and the messages of the ended session in the ledger go with its normal clean-up, which does not write over them. The log files of both databases have the old pages until they are written over, and older backups have it until they expire.";
 
 impl Kept {
     fn add(&mut self, unread: Value) {

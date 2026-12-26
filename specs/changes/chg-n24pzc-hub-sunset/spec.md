@@ -1909,8 +1909,9 @@ Hub first. That stays until a session can have its details and its binding in th
     session from the files in `before-choices`. The rest of the notes stays. When those
     files cannot be reached, it removes nothing and says so. Copies in backups of the
     databases go with those backups, and the log files of both databases may have the old
-    pages until they are written over; the answer to the person says both. A sender keeps
-    the message that came back to it.
+    pages until they are written over. A sender keeps the message that came back to it. The
+    history and the messages of the ended session in the ledger go with the normal clean-up,
+    which does not overwrite them. The answer to the person names all of this.
   - A note that cannot be read shows its session as unreadable. It hides nothing of the
     others, and only the texts of that session cannot be removed until it is repaired.
   - Nothing calls the action until the owner has decided what a person may erase. It has

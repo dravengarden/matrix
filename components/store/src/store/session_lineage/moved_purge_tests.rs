@@ -1008,6 +1008,51 @@ async fn kept_texts_of_a_purged_session_go_only_by_the_word_of_a_person() {
     assert_eq!(unread, (S.to_owned(), true));
 }
 
+/// The answer to the person says what the removal does not reach: here a sender has its
+/// message again. The text of an effect is gone from the file.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_answer_of_a_removal_names_what_it_does_not_reach() {
+    let (effect, message) = ("text of an effect", "text of a message");
+    let open_work = format!(
+        r#"INSERT INTO actor_components VALUES('session:{S}','matrix.session');
+           INSERT INTO log(receipt,actor,revision,state) VALUES(901,'session:{S}',7,x'');
+           INSERT INTO log(receipt,actor,revision,state) VALUES(902,'session:{OTHER}',7,x'');
+           INSERT INTO budget VALUES(1,2,0);
+           INSERT INTO effects(effect_id,receipt,class,payload,day,cost)
+               VALUES('e1',901,1,CAST('{{"kind":"prompt","text":"{effect}"}}' AS BLOB),1,2);
+           INSERT INTO deliveries(epoch,kind,receipt,recipient,payload,at_ms,due_at_ms,parked)
+               SELECT epoch,'message',902,'session:{S}',
+                   CAST('{{"text":"{message}"}}' AS BLOB),0,0,0 FROM home;"#
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    older_ledger(dir, &open_work).await;
+    settle_deleted(dir).await;
+    let (store, open) = (start(dir).await, ledger(dir).await);
+    store.connect_by_session(&open, &state(dir));
+    let kept = store.kept_texts(&open).await.unwrap().remove(S).unwrap();
+    let shown = json!(kept.notes).to_string();
+    assert!(shown.contains(effect) && shown.contains(message), "{shown}");
+    let by = json!("person");
+    let removal = store.remove_kept_texts(&open, S, kept.texts, &by);
+    let answer = removal.await.unwrap();
+    for place in ["a sender", "clean-up", "log files", "backups"] {
+        assert!(answer.contains(place), "{answer}");
+    }
+    stop(store).await;
+    drop(open);
+    drop(ledger(dir).await);
+    let has = |file: &str, text: &str| {
+        let bytes = std::fs::read(dir.join(file)).unwrap();
+        bytes.windows(text.len()).any(|at| at == text.as_bytes())
+    };
+    for text in [effect, message] {
+        assert!(!has("main.sqlite", text), "{text}");
+    }
+    assert!(!has("home/home.sqlite3", effect));
+    assert!(has("home/home.sqlite3", message), "its sender has it");
+}
+
 /// A damaged note hides nothing of the other sessions, and stops only the removal of its own.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unreadable_note_hides_only_its_own_texts() {

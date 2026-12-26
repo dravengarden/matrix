@@ -4,7 +4,7 @@ use anyhow::Result;
 use rusqlite::OptionalExtension as _;
 use serde_json::{Value, json};
 
-use super::{ACTOR, Tx};
+use super::{ACTOR, Tx, overwriting};
 use crate::{
     actor_ledger::{Connection, LocalCas, unfinished},
     file_origin::has_table,
@@ -47,7 +47,8 @@ pub(super) fn close(tx: &Tx<'_>, session: &str, now_ms: i64) -> Result<Value> {
     let there = "SELECT 1 FROM actors WHERE actor=? AND actor NOT IN (SELECT actor FROM deleted)";
     let there: Option<i64> = tx.query_row(there, [&actor], |row| row.get(0)).optional()?;
     if there.is_some() {
-        tx.end_stale_actor(&actor)?;
+        // The payloads of its effects go here.
+        overwriting(tx, || tx.end_stale_actor(&actor))?;
     }
     end_transfers(tx, session, now_ms)?;
     Ok(unread)
