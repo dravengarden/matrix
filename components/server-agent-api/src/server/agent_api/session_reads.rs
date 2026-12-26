@@ -162,7 +162,10 @@ pub async fn actor_transcript(
             let (rows, start) = view
                 .log_window(status, query.after, query.before, EVENT_WINDOW)
                 .await
-                .map_err(|_| "session_unavailable")?;
+                .map_err(|error| {
+    tracing::warn!(%error, session = view.session_id(), "transcript window unavailable");
+    "session_unavailable"
+})?;
             Ok(query.page(&rows, start))
         }
         "history" => {
@@ -170,7 +173,10 @@ pub async fn actor_transcript(
             let (rows, _, start) = view
                 .history_page(before, crate::core::HISTORY_PAGE)
                 .await
-                .map_err(|_| "unavailable")?;
+                .map_err(|error| {
+    tracing::warn!(%error, session = view.session_id(), "transcript history unavailable");
+    "unavailable"
+})?;
             Ok(query.page(&rows, start))
         }
         "search" => event_reads::actor_search(view, &args).await,

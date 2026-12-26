@@ -487,10 +487,10 @@ pub(super) async fn actor_event(
     args: &Value,
 ) -> Result<Value, String> {
     event_keys(args, false)?;
-    let event = view
-        .event(event_seq(args)?)
-        .await
-        .map_err(|_| "unavailable")?;
+    let event = view.event(event_seq(args)?).await.map_err(|error| {
+        tracing::warn!(%error, session = view.session_id(), "transcript event unavailable");
+        "unavailable"
+    })?;
     event_page(
         event,
         args,

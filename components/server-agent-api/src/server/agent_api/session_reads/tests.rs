@@ -819,7 +819,7 @@ async fn transcript_view_skips_unknown_events_across_page_boundaries() {
         .collect();
     home.append("s", rows).await;
     // Simulate a downgrade. The middle run covers a whole fetch and its lookahead.
-    let changed = cowboy::actor_ledger::Connection::open(home.path().join("home.sqlite3"))
+    let changed = crate::actor_ledger::Connection::open(home.path().join("home.sqlite3"))
         .unwrap()
         .execute(
             r#"UPDATE core_transcript_rows SET event_kind='later', payload='{"kind":"later"}'
