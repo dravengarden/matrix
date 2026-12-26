@@ -286,6 +286,8 @@ fn build_runtime() -> std::io::Result<tokio::runtime::Runtime> {
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .thread_name("matrix-persistence")
+        // The store writer nests deeper than other tasks. An overflow ends the process.
+        .thread_stack_size(8 * 1024 * 1024)
         .enable_all()
         .build()
 }
