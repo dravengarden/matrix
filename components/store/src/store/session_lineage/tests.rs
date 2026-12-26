@@ -515,7 +515,12 @@ async fn lineage_freeze_floor_rebases_subagent_anchor_in_reducer_and_durable_tab
 
 #[tokio::test]
 async fn lineage_question_pages_paginate_in_sql_and_survive_parent_purge() {
-    let (store, _dir) = test_store().await;
+    let dir = tempfile::tempdir().unwrap();
+    let url = format!("sqlite://{}", dir.path().join("main.sqlite").display());
+    let store = Store::connect(&url, dir.path().join("artifacts"))
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
     store.insert_session(&session("parent-q")).await.unwrap();
     store.insert_session(&session("child-q")).await.unwrap();
     let user_msg = |seq: u64, text: &str| Envelope {
@@ -548,6 +553,10 @@ async fn lineage_question_pages_paginate_in_sql_and_survive_parent_purge() {
 
     store.delete_session("parent-q").await.unwrap();
     assert_eq!(store.purge_deleted(-1).await.unwrap(), 1);
+    // A fresh offline reader has no parent session to look up.
+    let store = Store::connect_read_only(&url, dir.path().join("unused"))
+        .await
+        .unwrap();
     let archived_edge = store.lineage_edge("child-q").await.unwrap().unwrap();
     assert!(archived_edge.segment_id.is_some());
 
@@ -1153,4 +1162,33 @@ async fn clear_conversation_atomically_invalidates_un_edged_reserved_duplicate_r
             .segment_id
             .is_some()
     );
+}
+
+async fn purge_waits_for_uninstall_of_any_agent_provider_contract(url: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = crate::store::Store::connect(url, dir.path().join("artifacts"))
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+    store
+        .insert_session(&crate::store::fixtures::session("guarded"))
+        .await
+        .unwrap();
+    crate::store::fixtures::advance_agent(&store, "guarded", 2, "claude-code", "default", None)
+        .await;
+    store.execute_for_test("INSERT INTO plugin_uninstall_operations(operation_id,service_id,machine_id,plugin_id,intent,intent_sha256,phase,created_at_ms,updated_at_ms) VALUES ('op','svc','hawk','codex','{}','digest','prepared',0,0)").await.unwrap();
+    store.delete_session("guarded").await.unwrap();
+    assert_eq!(store.purge_deleted(-1).await.unwrap(), 0);
+    store
+        .execute_for_test(
+            "UPDATE plugin_uninstall_operations SET phase='completed' WHERE operation_id='op'",
+        )
+        .await
+        .unwrap();
+    assert_eq!(store.purge_deleted(-1).await.unwrap(), 1);
+}
+
+#[tokio::test]
+async fn purge_waits_for_uninstall_of_any_agent_provider() {
+    purge_waits_for_uninstall_of_any_agent_provider_contract("sqlite::memory:").await;
 }

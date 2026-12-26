@@ -29,13 +29,37 @@ pub(in crate::store) struct Table {
     pub rows: Vec<Value>,
 }
 
+impl Table {
+    /// Apply additions and replacements in a shared settlement transaction.
+    pub(in crate::store) async fn upsert(&self, db: &mut sqlx::SqliteConnection) -> Result<()> {
+        put(db, self, false).await
+    }
+
+    /// During settlement keep the chosen Main rows and add missing evidence.
+    pub(in crate::store) async fn insert_missing(
+        &self,
+        db: &mut sqlx::SqliteConnection,
+    ) -> Result<()> {
+        put(db, self, true).await
+    }
+}
+
 /// A domain that goes back together with others.
 pub(in crate::store) trait Back: Domain {
+    /// Retain this second mark with the returned rows, even after `note_end`.
+    const RETURN_RECEIPT: Option<&'static str> = None;
     /// Everything that `clear` empties, the row of the move included.
     const TABLES: &'static [&'static str];
+    /// Insert missing rows only. The original table may keep rows without a reader.
+    const IMMUTABLE: &'static [&'static str] = &[];
     /// The rows as `read_main` will find them. What only the ledger can say about a
     /// row that is over is left out. An error refuses the way back.
     fn for_main(db: &Connection) -> Result<Self::Rows>;
+    /// Drop CAS references and record any return witness in the same commit
+    /// as the rows, after the last comparison.
+    fn before_clear(_tx: &CoreTx<'_, Self>) -> Result<()> {
+        Ok(())
+    }
     /// The tables, those first that others refer to.
     fn tables(rows: &Self::Rows) -> Result<Vec<Table>>;
 }
@@ -44,19 +68,27 @@ type Compare = Box<
     dyn for<'a> FnOnce(&'a Store) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>> + Send,
 >;
 type Clear = Box<dyn FnOnce(&CoreTx<'_, Together>) -> Result<()> + Send>;
-type Read = fn(&Connection) -> Result<(Vec<Table>, Compare, Clear)>;
+type Restored = Vec<(Table, bool)>;
+type Read = fn(&Connection) -> Result<(Restored, Compare, Clear)>;
 
 /// A domain on its way back. Nobody else reads or writes it.
 pub(in crate::store) struct Returning<'a> {
     name: &'static str,
+    receipt: Option<&'static str>,
     place: RwLockWriteGuard<'a, Source>,
     has: fn(&Connection) -> Result<bool>,
     read: Read,
 }
 
-fn read_of<D: Back>(db: &Connection) -> Result<(Vec<Table>, Compare, Clear)> {
+fn read_of<D: Back>(db: &Connection) -> Result<(Restored, Compare, Clear)> {
     let rows = D::for_main(db)?;
-    let tables = D::tables(&rows)?;
+    let tables = D::tables(&rows)?
+        .into_iter()
+        .map(|table| {
+            let immutable = D::IMMUTABLE.contains(&table.name);
+            (table, immutable)
+        })
+        .collect();
     let (main, last) = (rows.clone(), rows);
     let compare: Compare = Box::new(move |store| {
         Box::pin(async move {
@@ -72,6 +104,7 @@ fn read_of<D: Back>(db: &Connection) -> Result<(Vec<Table>, Compare, Clear)> {
             "the ledger has other {}",
             D::NAME
         );
+        D::before_clear(&tx)?;
         for table in D::TABLES {
             tx.execute(&format!("DELETE FROM {table}"), [])?;
         }
@@ -103,7 +136,7 @@ async fn remove(db: &mut sqlx::SqliteConnection, table: &Table) -> Result<()> {
     Ok(())
 }
 
-async fn put(db: &mut sqlx::SqliteConnection, table: &Table) -> Result<()> {
+async fn put(db: &mut sqlx::SqliteConnection, table: &Table, immutable: bool) -> Result<()> {
     let columns: Vec<String> = sql::query_scalar("SELECT name FROM pragma_table_info($1)")
         .bind(table.name)
         .fetch_all(&mut *db)
@@ -117,13 +150,17 @@ async fn put(db: &mut sqlx::SqliteConnection, table: &Table) -> Result<()> {
         .filter(|name| !table.key.contains(&name.as_str()) && !table.kept.contains(&name.as_str()))
         .map(|name| format!("{name}=excluded.{name}"))
         .collect();
+    let action = if immutable {
+        "NOTHING".to_owned()
+    } else {
+        format!("UPDATE SET {}", changes.join(","))
+    };
     let query = format!(
-        "INSERT INTO {} ({}) VALUES ({}) ON CONFLICT ({}) DO UPDATE SET {}",
+        "INSERT INTO {} ({}) VALUES ({}) ON CONFLICT ({}) DO {action}",
         table.name,
         columns.join(","),
         values.join(","),
         table.key.join(","),
-        changes.join(",")
     );
     for row in &table.rows {
         let given = row.as_object().context("a row is an object")?;
@@ -151,6 +188,7 @@ impl Store {
         self.fence::<D>().await?;
         Ok(Returning {
             name: D::NAME,
+            receipt: D::RETURN_RECEIPT,
             place,
             has: has::<D>,
             read: read_of::<D>,
@@ -160,7 +198,13 @@ impl Store {
     /// Write all rows into the main Store, in one commit. It has two fences around
     /// them, one for the domains and one for each session with an actor. Both are away
     /// inside this transaction only.
-    async fn write_back(&self, tables: &[Table], names: &[&str], moving: &str) -> Result<()> {
+    async fn write_back(
+        &self,
+        tables: &[(Table, bool)],
+        names: &[&str],
+        receipts: &[&str],
+        moving: &str,
+    ) -> Result<()> {
         let db = self.sqlite();
         let mut tx = sql::immediate(&db.pool, "ledger_place::write_back").await?;
         let sessions: Vec<(String, String)> =
@@ -179,17 +223,30 @@ impl Store {
                 .execute(&mut *tx)
                 .await?;
         }
-        for table in tables.iter().rev() {
-            remove(&mut tx, table).await?;
+        for (table, immutable) in tables.iter().rev() {
+            if !immutable {
+                remove(&mut tx, table).await?;
+            }
         }
-        for table in tables {
-            put(&mut tx, table).await?;
+        for (table, immutable) in tables {
+            put(&mut tx, table, *immutable).await?;
         }
         for name in names {
             sql::query(PUT_MARK)
                 .bind(MARKS)
                 .bind(name)
                 .bind(moving)
+                .execute(&mut *tx)
+                .await?;
+        }
+        for name in receipts {
+            let (_, generation) = moving
+                .split_once(':')
+                .context("missing return generation")?;
+            sql::query(PUT_MARK)
+                .bind(MARKS)
+                .bind(name)
+                .bind(generation)
                 .execute(&mut *tx)
                 .await?;
         }
@@ -232,7 +289,8 @@ impl Store {
         let names: Vec<_> = all.iter().map(|one| one.name).collect();
         #[cfg(any(test, feature = "test-support"))]
         faults::hit("before the main commit")?;
-        self.write_back(&tables, &names, moving).await?;
+        let receipts: Vec<_> = all.iter().filter_map(|one| one.receipt).collect();
+        self.write_back(&tables, &names, &receipts, moving).await?;
         #[cfg(any(test, feature = "test-support"))]
         faults::hit("after the main commit")?;
         for compare in compares {

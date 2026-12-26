@@ -87,8 +87,6 @@ impl SqliteStorage {
             crate::store::session_lineage::seal_lineage_on_clear_sqlite(&mut tx, session_id, now)
                 .await?;
             crate::store::transcripts::note_clear(&mut tx, session_id, now).await?;
-            crate::store::turn_cache_facts::project_missing_for_session_sqlite(&mut tx, session_id)
-                .await?;
             sql::query("DELETE FROM events WHERE session_id = ?1")
                 .bind(session_id)
                 .execute(&mut *tx)

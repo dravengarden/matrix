@@ -17,6 +17,7 @@ fn only_these_files_name_the_stored_orders() {
             // Both are sorted again by `arrange_sessions`.
             "store/sqlite.rs",
             "store/sqlite/startup/index_reads.rs",
+            "store/storage_contract_tests/schema.rs",
         ]
     );
 }

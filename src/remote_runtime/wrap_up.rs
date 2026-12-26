@@ -1492,12 +1492,13 @@ mod tests {
         assert!(!runtime.shared.pending.lock().contains_key("cmd-notice"));
         let (queue, drafts) = hub.queue_and_drafts("s-sync", |_| true).unwrap();
         assert!(queue.is_empty());
-        assert_eq!(
-            drafts.len(),
-            1,
-            "only ordinary prompt becomes a recovery draft"
-        );
-        assert!(drafts[0].id.starts_with("recovery-"));
+        // The notice is kept for a person too. The rest is about the other one.
+        let (drafts, notices): (Vec<_>, Vec<_>) = drafts
+            .into_iter()
+            .partition(|draft| draft.id.starts_with("recovery-"));
+        assert_eq!((drafts.len(), notices.len()), (1, 1));
+        assert_eq!(notices[0].text, "notice");
+        assert!(hub.remove_draft("s-sync", &notices[0].id));
         assert_eq!(
             drafts[0].cmid, None,
             "recovery draft must keep cmid=None to avoid premature delivery confirmation"

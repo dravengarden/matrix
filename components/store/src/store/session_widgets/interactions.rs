@@ -2,11 +2,22 @@
 //! ordinary user prompt; this table only remembers which input, revision and
 //! option labels it answered, keyed by that prompt's client message id.
 use super::super::Store;
-use super::StoredWidget;
+use super::{
+    StoredWidget,
+    home::{self, WidgetTables},
+    moving,
+    order::WidgetAdmission,
+};
 use crate::store::observed_sql as sql;
 use crate::store::transcripts::Find;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
+
+/// A recovered click older than this needs an explicit send by its owner.
+pub const RECOVERY_WINDOW_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// Schema of the documents that widget interactions refer to.
+pub(super) const DOCUMENT_SCHEMA: &str = "cowboy.widget/1";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredInteraction {
@@ -41,6 +52,21 @@ fn interaction(row: Row) -> Result<StoredInteraction> {
 
 const COLUMNS: &str =
     "cmid, revision, node_id, group_key, signature, labels, message, created_at_ms";
+
+// Only a confirmed absence permits recovery. An uncertain click stays pending.
+fn needs_delivery(session: &str, delivered: Result<bool>) -> bool {
+    match delivered {
+        Ok(found) => !found,
+        Err(error) => {
+            tracing::warn!(
+                error = %format_args!("{error:#}"),
+                session,
+                "cannot tell whether a widget decision arrived"
+            );
+            false
+        }
+    }
+}
 
 impl Store {
     /// The widget's decisions, newest first: `active` keeps only those no
@@ -99,6 +125,29 @@ impl Store {
         write: &super::order::OrderedWidgetWrite,
         cmid: &str,
     ) -> Result<bool> {
+        let stay = self.stay::<WidgetTables>().await?;
+        let movement = write.admission.movement.clone();
+        if let Some(owner) = stay.home() {
+            let session = write.session_id().to_owned();
+            let admitted = write.generation();
+            let id = cmid.to_owned();
+            return owner
+                .read::<WidgetTables, _>(move |db| {
+                    let current: String =
+                        db.query_row("SELECT generation FROM core_widgets_moved", [], |row| {
+                            row.get(0)
+                        })?;
+                    if movement.as_ref() != Some(&current) {
+                        return Ok(false);
+                    }
+                    home::check_documents(db, &moving::cas(db)?, &session)?;
+                    home::deliverable(db, &session, admitted, &id)
+                })
+                .await;
+        }
+        if movement.is_some() {
+            return Ok(false);
+        }
         let sql = "SELECT COUNT(*) FROM session_widget_interactions i \
              JOIN session_widgets w ON w.session_id = i.session_id AND w.widget_id = i.widget_id \
              WHERE i.session_id = $1 AND i.cmid = $2 AND i.retired = FALSE AND i.delivery_settled = FALSE AND w.cleared = FALSE \
@@ -156,6 +205,48 @@ impl Store {
         &self,
         since_ms: i64,
     ) -> Result<Vec<(super::order::WidgetAdmission, String, String)>> {
+        self.pending_decisions(since_ms, since_ms).await
+    }
+
+    /// Main can only requeue recent clicks. The Home actor can also preserve
+    /// older ones as recovery drafts, so it needs every pending click.
+    pub async fn widget_decisions_for_recovery(
+        &self,
+        since_ms: i64,
+    ) -> Result<Vec<(WidgetAdmission, String, String)>> {
+        self.pending_decisions(since_ms, i64::MIN).await
+    }
+
+    async fn pending_decisions(
+        &self,
+        since_ms: i64,
+        home_since_ms: i64,
+    ) -> Result<Vec<(WidgetAdmission, String, String)>> {
+        let stay = self.stay::<WidgetTables>().await?;
+        if let Some(owner) = stay.home() {
+            let (movement, clicks) = owner
+                .read::<WidgetTables, _>(move |db| {
+                    let movement: String =
+                        db.query_row("SELECT generation FROM core_widgets_moved", [], |row| {
+                            row.get(0)
+                        })?;
+                    Ok((movement, home::undelivered(db, home_since_ms)?))
+                })
+                .await?;
+            let mut pending = Vec::new();
+            for click in clicks {
+                let delivered = self
+                    .already_delivered(owner, &click.session, &click.cmid)
+                    .await;
+                if !needs_delivery(&click.session, delivered) {
+                    continue;
+                }
+                let mut admission = WidgetAdmission::recorded(click.session, click.generation);
+                admission.movement = Some(movement.clone());
+                pending.push((admission, click.cmid, click.message));
+            }
+            return Ok(pending);
+        }
         let select = "SELECT i.session_id, i.cmid, i.message, i.generation FROM session_widget_interactions i \
              JOIN session_widgets w ON w.session_id = i.session_id AND w.widget_id = i.widget_id \
              WHERE i.retired = FALSE AND i.delivery_settled = FALSE AND w.cleared = FALSE AND i.created_at_ms >= $1 \
@@ -166,18 +257,8 @@ impl Store {
             .await?;
         let mut pending = Vec::with_capacity(rows.len());
         for (session_id, cmid, message, generation) in rows {
-            match self.prompt_echoed(&session_id, &cmid).await {
-                Ok(false) => {}
-                Ok(true) => continue,
-                // It may have arrived, so it stays with its widget.
-                Err(error) => {
-                    tracing::warn!(
-                        error = %format_args!("{error:#}"),
-                        session = %session_id,
-                        "cannot tell whether a widget decision arrived"
-                    );
-                    continue;
-                }
+            if !needs_delivery(&session_id, self.prompt_echoed(&session_id, &cmid).await) {
+                continue;
             }
             // A record without a generation predates it: it was admitted in
             // the generation current now unless a Clear tombstoned its widget,
@@ -281,7 +362,7 @@ mod tests {
             .insert_session(&super::super::super::storage_contract_tests::session("s1"))
             .await
             .unwrap();
-        let document = json!({"schema":"cowboy.widget/1","title":"t","root":{"type":"divider"}});
+        let document = json!({"schema":DOCUMENT_SCHEMA,"title":"t","root":{"type":"divider"}});
         store
             .publish_session_widget(
                 &store.widget_write_now("s1").await.unwrap(),

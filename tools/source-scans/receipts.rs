@@ -54,8 +54,12 @@ fn the_statements_on_receipts_are_in_known_files() {
             "ledger_tests.rs",
             "ledger_tests.rs",
             "lost_sign_ins.rs",
+            "model_audit_tests.rs",
             // Reads the marks of moved work.
             "moved.rs",
+            "movement.rs",
+            // Checks the Usage move and return marks together.
+            "moving.rs",
             // The catalog's tests, which read and break its own marks.
             "orders.rs",
             "place_tests.rs",
@@ -69,6 +73,8 @@ fn the_statements_on_receipts_are_in_known_files() {
             "restored.rs",
             // The way back of the creation receipts reads the mark of their own move.
             "settle.rs",
+            // Session purge reads only the outbox move mark to remove retained route receipts.
+            "sqlite.rs",
             // A start of the server that finds the mark of an open move.
             "startup.rs",
             // A test that changes the note of the library's move.

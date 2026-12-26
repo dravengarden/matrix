@@ -6,11 +6,11 @@
  * conversation text, never calls DeepSeek or any external API).
  *
  * Usage:
- *   bun tools/replay-supervisor-strategy.ts [--db <readonly-store-path>] [--json] [--export-l3-json <path>]
+ *   bun tools/replay-supervisor-strategy.ts [--db <pre-ledger-snapshot>] [--json] [--export-l3-json <path>]
  */
 
 import { Database } from "bun:sqlite";
-import { existsSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import {
   AGGRESSIVE_THRESHOLDS,
   CONSERVATIVE_THRESHOLDS,
@@ -161,13 +161,28 @@ function parseContextTokens(rawLastUsage: string | null): number {
   return 25_000;
 }
 
+function openSnapshot(path: string): Database {
+  let db: Database | undefined;
+  const reason = "Replay requires a pre-ledger snapshot (SQLite migrations 67–123).";
+  try {
+    db = new Database(path, { readonly: true });
+    db.run("BEGIN");
+    const sql = readFileSync(new URL("./pre-ledger-snapshot.sql", import.meta.url), "utf8");
+    if (db.query<{ historical: number }, []>(sql).get()?.historical === 1) return db;
+  } catch (cause) {
+    db?.close();
+    throw new Error(reason, { cause });
+  }
+  db.close();
+  throw new Error(reason);
+}
+
 /**
  * Extract deduplicated historical quota/hold windows from a read-only SQLite
  * Store (never reading prompts, events text or credentials).
  */
 export function extractHawkQuotaWindows(dbPath: string): HawkQuotaWindow[] {
-  if (!existsSync(dbPath)) return [];
-  const db = new Database(dbPath, { readonly: true });
+  const db = openSnapshot(dbPath);
   try {
     const rows = db
       .query(
@@ -601,7 +616,7 @@ function evaluateProfile(
 }
 
 export function runOfflineReplay(dbPath: string | null = null): ReplayReport {
-  const hawkWindows = dbPath ? extractHawkQuotaWindows(dbPath) : [];
+  const hawkWindows = dbPath !== null ? extractHawkQuotaWindows(dbPath) : [];
   const defaultEval = evaluateProfile(DEFAULT_THRESHOLDS, R0_LABELLED_SCENARIOS, hawkWindows);
   const aggressiveEval = evaluateProfile(AGGRESSIVE_THRESHOLDS, R0_LABELLED_SCENARIOS, hawkWindows);
   const conservativeEval = evaluateProfile(
@@ -616,7 +631,7 @@ export function runOfflineReplay(dbPath: string | null = null): ReplayReport {
   const peakCost =
     (totalInputTokens / 1_000_000) * DEEPSEEK_FLASH_PEAK_INPUT_USD_PER_MTOK +
     (maxOutputTokens / 1_000_000) * DEEPSEEK_FLASH_PEAK_OUTPUT_USD_PER_MTOK;
-  const dbFlag = dbPath ? ` --db ${dbPath}` : " --db <readonly-store-copy>";
+  const dbFlag = dbPath ? ` --db ${dbPath}` : " --db <pre-ledger-snapshot>";
 
   return {
     dbPath,
@@ -647,7 +662,8 @@ function parseCliArgs(argv: readonly string[]): {
   let exportPath: string | null = null;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
-    if (arg === "--db" && argv[i + 1]) {
+    if (arg === "--db") {
+      if (!argv[i + 1]) throw new Error("--db requires a pre-ledger snapshot");
       dbPath = argv[++i]!;
     } else if (arg === "--json") {
       json = true;
@@ -662,7 +678,9 @@ if (import.meta.main) {
   const args = parseCliArgs(process.argv.slice(2));
   const report = runOfflineReplay(args.dbPath);
   if (args.exportPath) {
-    writeFileSync(args.exportPath, `${JSON.stringify(report.l3ExportedCases, null, 2)}\n`);
+    writeFileSync(args.exportPath, `${JSON.stringify(report.l3ExportedCases, null, 2)}\n`, {
+      flag: "wx",
+    });
   }
   if (args.json) {
     console.log(JSON.stringify(report, null, 2));

@@ -9,6 +9,8 @@ use crate::model::{Envelope, SessionMeta, SessionOrigin};
 use crate::provider_account::ProviderAccountId;
 use crate::store::{ProductUser, Store};
 
+mod place;
+
 fn sample_user(id: &str, username: &str) -> ProductUser {
     ProductUser {
         id: id.to_owned(),
@@ -1163,12 +1165,11 @@ async fn startup_reconcile_repairs_rollback_inserted_unmetered_zero_cache_writes
         .await
         .expect("startup reconcile");
 
-    let db = store.sqlite();
     let rows: Vec<(String, Option<i64>, Option<i64>)> = sql::query_as(
         "SELECT session_id, cache_write_tokens, other_uncached_input_tokens
          FROM turn_cache_facts ORDER BY session_id",
     )
-    .fetch_all(&db.pool)
+    .fetch_all(store.facts_pool())
     .await
     .expect("read repaired rows");
 
@@ -1787,7 +1788,6 @@ async fn sqlite_phase4c_resume_cause_attribution_and_aggregation() {
         )
         .await
         .expect("replay seq 1");
-    let db = store.sqlite();
     let (replayed_thread, replayed_gen, replayed_model, replayed_cause): (
         Option<String>,
         String,
@@ -1796,7 +1796,7 @@ async fn sqlite_phase4c_resume_cause_attribution_and_aggregation() {
     ) = sql::query_as(
         "SELECT agent_session_id, provider_generation_digest, model, resume_cause          FROM turn_cache_facts WHERE session_id = 'sess-800' AND turn_end_seq = 1",
     )
-    .fetch_one(&db.pool)
+    .fetch_one(store.facts_pool())
     .await
     .expect("read replayed seq 1");
     assert_eq!(replayed_thread.as_deref(), Some("native-a"));
@@ -1979,12 +1979,11 @@ async fn r2_f17_f18_f19_preference_switch_live_refusal_and_null_replay_safety() 
     // F19: Simulate a pre-migration row whose agent_session_id IS NULL while
     // provider_generation_digest and model are populated, then change the
     // session's current thread & model and replay seq 1's TurnEnd!
-    let db = &store.backend;
     sql::query(
         "UPDATE turn_cache_facts SET agent_session_id = NULL, model = 'model-legacy' \
          WHERE session_id = 'sess-r2-tcf' AND turn_end_seq = 1",
     )
-    .execute(&db.pool)
+    .execute(store.facts_pool())
     .await
     .expect("seed pre-migration null agent_session_id");
 
@@ -2029,7 +2028,7 @@ async fn r2_f17_f18_f19_preference_switch_live_refusal_and_null_replay_safety() 
         "SELECT agent_session_id, provider_generation_digest, model, resume_cause \
          FROM turn_cache_facts WHERE session_id = 'sess-r2-tcf' AND turn_end_seq = 1",
     )
-    .fetch_one(&db.pool)
+    .fetch_one(store.facts_pool())
     .await
     .expect("read replayed row");
     assert_eq!(
@@ -2094,7 +2093,7 @@ async fn r2_f17_f18_f19_preference_switch_live_refusal_and_null_replay_safety() 
     sql::query(
         "DELETE FROM turn_cache_facts WHERE session_id = 'sess-r2-tcf' AND turn_end_seq = 1",
     )
-    .execute(&db.pool)
+    .execute(store.facts_pool())
     .await
     .expect("simulate unprojected historical TurnEnd");
     store
@@ -2122,7 +2121,7 @@ async fn r2_f17_f18_f19_preference_switch_live_refusal_and_null_replay_safety() 
         "SELECT provider_version, provider_generation_digest, model, agent_session_id, resume_cause \
          FROM turn_cache_facts WHERE session_id = 'sess-r2-tcf' AND turn_end_seq = 1",
     )
-    .fetch_one(&db.pool)
+    .fetch_one(store.facts_pool())
     .await
     .expect("read unprojected replayed row");
     assert_eq!(
@@ -2343,14 +2342,11 @@ async fn resume_attribution_compares_turns_of_the_same_agent_contract(url: &str)
         .await
         .unwrap();
     let query = "SELECT turn_end_seq,agent_no,provider,resume_cause,agent_id,agent_revision FROM turn_cache_facts WHERE session_id=$1 ORDER BY turn_end_seq";
-    let rows: Vec<Observed> = {
-        let db = &store.backend;
-        sql::query_as(query)
-            .bind(id)
-            .fetch_all(&db.pool)
-            .await
-            .unwrap()
-    };
+    let rows: Vec<Observed> = sql::query_as(query)
+        .bind(id)
+        .fetch_all(store.facts_pool())
+        .await
+        .unwrap();
     assert_eq!(
         rows,
         vec![

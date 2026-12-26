@@ -1,6 +1,20 @@
 //! Offline Supply and Portolan moves. Their main rows remain a frozen copy:
 //! foreign keys still name them and no release writes either ledger domain.
 //! The operator must open the two databases exclusively for a move or repair.
+//!
+//! Before assigning a released format (1030 is provisional) or moving live rows:
+//!
+//! - Keep the shared `Home::read` and `Home::write` restore checks on every
+//!   transaction, including open ledgers. A `Keep::Home` join can add spent
+//!   proofs and `capture_gap` without changing the generation. An earlier
+//!   copy could allow proof reuse or push pending deliveries automatically.
+//! - Preserve the registry witness checked by Supply. The registry mover
+//!   must support REPEATS and pair Main's `account_registry = moved:<generation>`
+//!   with the same generation in `core_account_registry_moved` at singleton=1.
+//!   Missing or mismatched evidence must leave Supply in Main.
+//!
+//! Supply settlement checks both foreign keys against Main before recording
+//! a choice. Keep both stores exclusive through confirmation.
 use crate::{
     actor_ledger::{Connection, CoreTables, CoreTx, Ledger},
     digest::hex_sha256,
@@ -35,7 +49,6 @@ pub(in crate::store) struct Supply;
 pub(in crate::store) struct Portolan;
 
 impl Set for Supply {
-    // The registry mover is developed separately. Absent evidence refuses the move.
     const PREDECESSOR: &'static str = "account_registry";
     const TABLES: &'static [Table] = rows::SUPPLY;
 
@@ -93,7 +106,7 @@ macro_rules! collection {
                 "_moved(
                     singleton INTEGER PRIMARY KEY CHECK(singleton=1),
                     digest TEXT NOT NULL, at_ms INTEGER NOT NULL,
-                    generation TEXT NOT NULL DEFAULT ''
+                    generation TEXT NOT NULL DEFAULT '', restored INTEGER
                 ) STRICT;"
             )];
         }
@@ -101,6 +114,7 @@ macro_rules! collection {
         impl Domain for $part {
             const FORMAT: u32 = ledger_format::SUPPLY_PORTOLAN;
             const REPEATS: bool = true;
+            const COPY_IN_DOUBT: bool = true;
             const GUARDED: &'static [&'static str] = &[$(Self::TABLES[$index].0),+];
             type Rows = Rows;
 
@@ -126,10 +140,13 @@ macro_rules! collection {
         }
 
         impl Settle for $part {
-            type With = ();
+            type With = rows::References;
             const AFTER: &'static str = $after;
 
-            fn join(kept: Rows, other: Option<&Rows>, (): &()) -> Result<Rows> {
+            fn join(kept: Rows, other: Option<&Rows>, refs: &Self::With) -> Result<Rows> {
+                if Self::NAME == Supply::NAME {
+                    refs.check(&kept)?;
+                }
                 rows::join(kept, other)
             }
 
@@ -139,7 +156,7 @@ macro_rules! collection {
 
             fn copy(rows: &Rows) -> Result<serde_json::Value> {
                 if rows.contains_key("portolan_approvals") {
-                    Ok(Self::facts(rows))
+                    rows::portolan_copy(rows)
                 } else {
                     Ok(serde_json::to_value(rows)?)
                 }
@@ -227,38 +244,30 @@ async fn send<D: Set + Domain<Rows = Rows>>(
     Ok(())
 }
 
-async fn back<D: Set + Return<Rows = Rows>>(store: &Store, ledger: &Ledger) -> Result<()> {
+// A restored copy can have the same generation. Only return from the
+// connected Home whose rows were checked, never a second caller-supplied ledger.
+async fn back<D: Set + Return<Rows = Rows>>(store: &Store) -> Result<()> {
+    let ledger = D::place(store).opened().context("the Home is not open")?;
     inspect::<D>(store).await?;
-    verify_ledger::<D>(store, ledger).await?;
-    store.return_domain::<D>(ledger).await
+    store.return_domain::<D>(&ledger).await
 }
 
-// Never clear a different ledger supplied by the caller.
-async fn verify_ledger<D: Set + Domain<Rows = Rows>>(store: &Store, ledger: &Ledger) -> Result<()> {
-    let stay = store.stay::<D>().await?;
-    let home = stay
-        .home()
-        .context("the domain is still in the main Store")?;
-    let generation = |db: &Connection| -> Result<String> {
-        let query = format!("SELECT generation FROM core_{}_moved", D::NAME);
-        Ok(db.query_row(&query, [], |r| r.get(0))?)
-    };
-    let expected = home.read::<D, _>(generation).await?;
-    let ledger = ledger.clone();
-    let found = tokio::task::spawn_blocking(move || ledger.read(generation)).await??;
-    ensure!(
-        !expected.is_empty() && found == expected,
-        "different Home ledger"
-    );
-    Ok(())
+async fn doubt<D: Settle<With = rows::References>>(
+    store: &Store,
+) -> Result<Option<serde_json::Value>> {
+    store
+        .doubt::<D>(&rows::References::load::<D>(store).await?)
+        .await
 }
 
-async fn doubt<D: Settle<With = ()>>(store: &Store) -> Result<Option<serde_json::Value>> {
-    store.doubt::<D>(&()).await
-}
-
-async fn choose<D: Settle<With = ()>>(store: &Store, keep: Keep, accept: &str) -> Result<()> {
-    store.settle::<D>(keep, accept, &()).await
+async fn choose<D: Settle<With = rows::References>>(
+    store: &Store,
+    keep: Keep,
+    accept: &str,
+) -> Result<()> {
+    store
+        .settle::<D>(keep, accept, &rows::References::load::<D>(store).await?)
+        .await
 }
 
 async fn connect<D: Domain>(store: &Store, ledger: &Ledger) -> Result<()> {
@@ -316,9 +325,9 @@ impl Collection {
     /// Give a verified frozen copy back to the main Store.
     ///
     /// # Errors
-    /// Refuses a different generation or changed rows.
-    pub async fn return_to_main(self, store: &Store, ledger: &Ledger) -> Result<()> {
-        run!(self, back, store, ledger)
+    /// Requires a connected Home and refuses an unavailable or changed copy.
+    pub async fn return_to_main(self, store: &Store) -> Result<()> {
+        run!(self, back, store)
     }
 
     /// Register the open Home after location, including a domain in doubt.

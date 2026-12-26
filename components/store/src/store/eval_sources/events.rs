@@ -39,19 +39,27 @@ impl Store {
         after_id: &str,
         limit: i64,
     ) -> Result<Vec<String>> {
+        // The facts are in another file.
+        let with_facts: String = sql::query_scalar(
+            "SELECT json_group_array(DISTINCT session_id) FROM turn_cache_facts
+             WHERE session_id > $1 AND occurred_at_ms >= $2",
+        )
+        .bind(after_id)
+        .bind(since_ms)
+        .fetch_one(self.turn_facts().await?.readers())
+        .await?;
         Ok(read_source!(self, |pool| {
-            let updated = { "s.updated_at_ms >= $2" };
+            let updated = "s.updated_at_ms >= $2";
             let query = format!(
-                "SELECT s.id FROM sessions s WHERE s.id > $1 AND
-                    ({updated} OR EXISTS (
-                        SELECT 1 FROM turn_cache_facts f
-                        WHERE f.session_id = s.id AND f.occurred_at_ms >= $2))
+                "SELECT s.id FROM sessions s WHERE s.id > $1
+                   AND ({updated} OR s.id IN (SELECT value FROM json_each($4)))
                  ORDER BY s.id LIMIT $3",
             );
             sql::query_scalar(&query)
                 .bind(after_id)
                 .bind(since_ms)
                 .bind(limit)
+                .bind(&with_facts)
                 .fetch_all(pool)
                 .await
         })?)
@@ -61,6 +69,17 @@ impl Store {
         &self,
         session_id: &str,
         expected_creation: Option<i64>,
+    ) -> Result<EventProgress> {
+        self.project_eval_session(session_id, expected_creation, false)
+            .await
+    }
+
+    /// `leaving`: the transcript is about to be deleted.
+    pub(super) async fn project_eval_session(
+        &self,
+        session_id: &str,
+        expected_creation: Option<i64>,
+        leaving: bool,
     ) -> Result<EventProgress> {
         if !self.evals_mode().enabled() {
             return Ok(EventProgress::default());
@@ -76,7 +95,7 @@ impl Store {
             session_created_at_ms: created_ms,
         };
         let previous_seq = self.eval_session_cursor(&session).await?.unwrap_or(-1);
-        let turns = self.eval_turn_page(&session, previous_seq).await?;
+        let turns = self.eval_turn_page(&session, previous_seq, leaving).await?;
         let Some(through) = turns.last().map(|row| row.seq) else {
             return Ok(EventProgress {
                 checkpoint: Some((created_ms, previous_seq)),
@@ -168,7 +187,12 @@ impl Store {
         })?)
     }
 
-    async fn eval_turn_page(&self, session: &EvalSessionKey, after: i64) -> Result<Vec<TurnRow>> {
+    async fn eval_turn_page(
+        &self,
+        session: &EvalSessionKey,
+        after: i64,
+        leaving: bool,
+    ) -> Result<Vec<TurnRow>> {
         if self.eval_session_creation(&session.session_id).await?
             != Some(session.session_created_at_ms)
         {
@@ -188,8 +212,15 @@ impl Store {
         let (Some(first), Some(last)) = (ends.first(), ends.last()) else {
             return Ok(Vec::new());
         };
-        let facts: Vec<TurnRow> = read_source!(self, |pool| {
-            sql::query_as(
+        let places = match self.turn_facts().await {
+            Ok(ledger) => vec![ledger.readers()],
+            // Nobody can wait for the copy, so read both places. The later wins.
+            Err(_) if leaving => vec![&self.sqlite().pool, self.eval_ledger()?.readers()],
+            Err(error) => return Err(error),
+        };
+        let mut facts = BTreeMap::new();
+        for place in places {
+            let rows: Vec<TurnRow> = sql::query_as(
                 "SELECT f.turn_end_seq AS seq, f.provider, f.provider_version,
                         f.provider_account_id, f.model,
                         f.prompt_origin, f.idle_gap_ms, f.renewed, f.compacted, f.resume_cause,
@@ -204,10 +235,10 @@ impl Store {
             .bind(session.session_created_at_ms)
             .bind(first)
             .bind(last)
-            .fetch_all(pool)
-            .await
-        })?;
-        let mut facts: BTreeMap<_, _> = facts.into_iter().map(|fact| (fact.seq, fact)).collect();
+            .fetch_all(place)
+            .await?;
+            facts.extend(rows.into_iter().map(|fact| (fact.seq, fact)));
+        }
         let turn = |seq| {
             facts.remove(&seq).unwrap_or(TurnRow {
                 seq,

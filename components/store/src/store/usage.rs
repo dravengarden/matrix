@@ -8,6 +8,7 @@
 mod event;
 mod execution;
 pub mod history;
+pub(super) mod home;
 mod ingest;
 
 pub(super) mod sqlite;

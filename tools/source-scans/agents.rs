@@ -67,10 +67,14 @@ fn only_these_files_name_the_catalog_tables() {
             "store/portolan.rs",
             "store/portolan/baseline.rs",
             "store/portolan/routes.rs",
+            "store/quota_admission/tests.rs",
             // The revision that a new session is bound to.
             "store/session_agents.rs",
+            "store/storage_contract_tests/binding_readers.rs",
             // The agent that a shortlist or a tool grant is for.
             "store/supply.rs",
+            // Checks that Main has each shortlisted agent revision before a Supply restore choice.
+            "store/supply/home/rows.rs",
             // Seeds the agent that its rows are for.
             "store/supply/home/tests.rs",
             "store/supply/tool_grants.rs",

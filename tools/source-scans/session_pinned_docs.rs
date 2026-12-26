@@ -41,6 +41,7 @@ fn only_these_files_name_the_tables_of_the_pinned_documents() {
             // This list.
             "store/src/store/session_pinned_docs/sequence.rs",
             "store/src/store/session_pinned_docs/tests.rs",
+            "store/src/store/storage_contract_tests/schema.rs",
         ]
     );
 }

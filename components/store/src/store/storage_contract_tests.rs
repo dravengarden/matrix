@@ -4,11 +4,13 @@ use crate::store::observed_sql as sql;
 
 pub(super) mod account_controls;
 mod account_reset_schedules;
+mod binding_readers;
 pub(super) mod claude_restore;
 mod clear_agent_session;
 mod draft_transfers;
 mod prompt_dispatches;
 mod rollover_observation;
+mod schema;
 mod session_reservations;
 mod test_support;
 mod trash_cascade;

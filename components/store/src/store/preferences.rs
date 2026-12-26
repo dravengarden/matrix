@@ -13,6 +13,7 @@ mod home_write;
 pub mod portable;
 pub mod rows;
 pub mod rules;
+pub mod screen_records;
 #[cfg(any(test, feature = "test-support"))]
 pub mod sequence;
 pub mod session_supervisor;
@@ -110,7 +111,7 @@ pub fn schema() -> Value {
         "semantics":"Retired read-only compatibility view. No new session opts in. Matching legacy owner operation receipts remain replayable; new writes are retired. Agents cannot write this scope (owner_only_preference)."},
         "trash":{"storage":"database","ownership":"current_user",
         "fields":{"retention_days":{"type":"integer","min":1,"max":365,"default":30}},
-        "semantics":"Days a session or folder stays in Trash before the Controller deletes it permanently. Applies to items already in Trash: each deadline is trashed_at + retention_days. Move items with sessions.trash, bring them back with sessions.restore."},
+        "semantics":"Days before permanent deletion for items a person moved to Trash. The deadline is trashed_at + retention_days. Automatic and unknown moves stay in Trash. Move items with sessions.trash, bring them back with sessions.restore."},
         "doc_translation":doc_translation::schema_entry(),
         "session_supervisor":session_supervisor::schema_entry(),
         "about":{"storage":"database","ownership":"current_user",

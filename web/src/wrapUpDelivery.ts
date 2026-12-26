@@ -235,9 +235,17 @@ export function wrapUpQueueAddOptions(
   };
 }
 
-/** Shown on a draft that Matrix or the browser kept because nobody knows
- * whether its prompt was sent. */
-export const MAY_BE_RUNNING = "This may already be running.";
+export function isHeldWidgetDraftId(id: string): boolean {
+  return id.startsWith("recovery-held-widget-");
+}
+
+/** A manual steer can reach the agent and leave both draft IDs unchanged
+ * when its outcome is unknown. Only automatic delivery can be ruled out. */
+export function recoveryDraftLabel(row: { readonly id: string; readonly cmid?: string }): string {
+  return isHeldWidgetDraftId(row.id) && row.cmid?.startsWith("recovery-widget-")
+    ? "Not sent automatically"
+    : "This may already be running.";
+}
 
 export function isRecoveryDraftId(id: string): boolean {
   return id.startsWith("recovery-");

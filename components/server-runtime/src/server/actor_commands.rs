@@ -180,11 +180,26 @@ pub struct HeldPrompts {
     pub account: bool,
 }
 
+/// A recorded decision from the widget ledger. Only the session actor can
+/// accept its prompt and settle the decision in one commit.
+pub struct RecoveredClick {
+    pub session: String,
+    pub movement: String,
+    pub admitted: i64,
+    pub cmid: String,
+    pub message: String,
+    pub item: String,
+}
+
 pub trait ActorCommands: Send + Sync {
     /// How everything that waits in a session goes to another one.
     fn changes(self: Arc<Self>) -> Arc<dyn Changes>;
 
     fn give(&self, command: ActorCommand) -> BoxFuture<'_, Answer>;
+
+    fn deliver_widget(&self, _click: RecoveredClick) -> BoxFuture<'_, Answer> {
+        Box::pin(async { Answer::NotStored })
+    }
 
     /// What the session answered to the transfer, now or before. After an error
     /// nobody knows whether it was stored; [`Ask::Answer`] makes it certain.

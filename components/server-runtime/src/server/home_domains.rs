@@ -54,6 +54,7 @@ pub enum Domain {
     /// Calls, commands, workflows, watches, approvals and all their notices. Only a
     /// start moves them.
     Work,
+    Usage,
 }
 
 impl Domain {
@@ -82,6 +83,7 @@ impl Domain {
             Self::Library => ledger_format::LIBRARY,
             Self::SignIns => ledger_format::AUTH,
             Self::Work => ledger_format::WORK,
+            Self::Usage => ledger_format::USAGE,
         }
     }
 }
@@ -166,6 +168,31 @@ pub async fn move_work(
     }
 }
 
+/// A reader must settle usage before any collector can acknowledge events.
+pub async fn start_usage(
+    store: Option<&Store>,
+    files: &Files,
+    home: Option<&Arc<HomeAdmissionHttpService>>,
+) {
+    if ledger_format::READER < ledger_format::USAGE {
+        return;
+    }
+    let Some(store) = store.filter(|store| store.backend_name() == "sqlite") else {
+        return;
+    };
+    let ledger = match home {
+        Some(service) => service.ledger().await,
+        None => None,
+    };
+    store
+        .start_usage(
+            files.places.home.as_deref(),
+            ledger.as_ref(),
+            files.floor.as_deref(),
+        )
+        .await;
+}
+
 struct Parts {
     store: Store,
     placement: project_placement::Store,
@@ -203,6 +230,7 @@ pub async fn connect(
         deliveries: Arc::clone(deliveries),
         home: Arc::downgrade(home),
     });
+    parts.store.connect_moved_agents(&parts.ledger);
     for domain in Domain::ALL {
         if domain == Domain::Notifications {
             // Delivery starts with it, so `notifications::connect` does it later.
@@ -249,6 +277,7 @@ impl Parts {
 
     async fn connect(self: &Arc<Self>, domain: Domain) -> anyhow::Result<()> {
         match domain {
+            Domain::Usage => Ok(()),
             Domain::Placement => {
                 self.placement(|own| own.placement.connect(&own.files.places, &own.ledger))
                     .await
@@ -290,6 +319,7 @@ impl Parts {
             Domain::Library => self.store.library_place().await,
             Domain::SignIns => self.store.sign_ins_place(),
             Domain::Work => self.store.work_place().await,
+            Domain::Usage => self.store.usage_place().await,
         })
     }
 
@@ -301,12 +331,16 @@ impl Parts {
     ) -> anyhow::Result<()> {
         if let Some(accept) = accept {
             return match domain {
-                Domain::Catalog => {
+                Domain::Catalog | Domain::Usage => {
                     let keep = match target {
                         Target::Main => Keep::Main,
                         Target::Home => Keep::Home,
                     };
-                    self.store.settle_catalog(keep, &accept).await
+                    if domain == Domain::Usage {
+                        self.store.settle_usage(keep, &accept).await
+                    } else {
+                        self.store.settle_catalog(keep, &accept).await
+                    }
                 }
                 Domain::PinnedDocuments if target == Target::Home => {
                     self.store.settle_pins(&accept).await
@@ -329,6 +363,12 @@ impl Parts {
             let floor = self.files.floor.as_deref();
             return self.store.ask_work(target.place(), floor).await;
         }
+        if domain == Domain::Usage {
+            return self
+                .store
+                .ask_usage(target.place(), self.files.floor.as_deref())
+                .await;
+        }
         let mut place = self.place(domain).await?;
         if place == DomainPlace::Unreadable {
             // The last move may have ended with this, and with its commit.
@@ -341,6 +381,7 @@ impl Parts {
         let ledger = &self.ledger;
         if target == Target::Main {
             return match domain {
+                Domain::Usage => unreachable!("only at start"),
                 Domain::Placement => {
                     self.placement(|own| own.placement.move_to_file(&own.files.places, &own.ledger))
                         .await
@@ -365,6 +406,7 @@ impl Parts {
             anyhow::bail!("rollback_release_unverified: the host records no floor");
         };
         match domain {
+            Domain::Usage => unreachable!("only at start"),
             Domain::Placement => {
                 let floor = floor.clone();
                 self.placement(move |own| {
@@ -411,7 +453,8 @@ impl HomeDomains {
         let floor = self.parts.files.floor.as_deref();
         let floor = floor.map_or(0, ledger_format::reader_floor);
         let mut domains = serde_json::Map::new();
-        for domain in Domain::ALL {
+        let usage = (ledger_format::READER >= ledger_format::USAGE).then_some(Domain::Usage);
+        for domain in Domain::ALL.into_iter().chain(usage) {
             let format = domain.format();
             let mut shown = json!({
                 "place": self.parts.place(domain).await?,
@@ -420,6 +463,7 @@ impl HomeDomains {
             });
             let difference = match domain {
                 Domain::Catalog => self.parts.store.catalog_difference().await?,
+                Domain::Usage => self.parts.store.usage_doubt().await?,
                 Domain::PinnedDocuments => self.parts.store.pins_difference().await?,
                 _ => None,
             };
@@ -440,6 +484,11 @@ impl HomeDomains {
             }
             if domain == Domain::Work
                 && let Some(asked) = self.parts.store.work_asked().await?
+            {
+                shown["asked"] = serde_json::to_value(asked)?;
+            }
+            if domain == Domain::Usage
+                && let Some(asked) = self.parts.store.usage_asked().await?
             {
                 shown["asked"] = serde_json::to_value(asked)?;
             }
@@ -505,7 +554,7 @@ impl HomeDomains {
             let moved = parts.move_to(domain, target, accept).await;
             let took_ms = started.elapsed().as_millis();
             match &moved {
-                Ok(()) if matches!(domain, Domain::Library | Domain::Work) => {}
+                Ok(()) if matches!(domain, Domain::Library | Domain::Work | Domain::Usage) => {}
                 Ok(()) => tracing::info!(?domain, ?target, took_ms, "a domain was moved"),
                 Err(error) => tracing::error!(
                     ?domain,

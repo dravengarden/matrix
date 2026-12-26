@@ -9,14 +9,14 @@ use crate::telemetry_binding::{
 use anyhow::{Result, ensure};
 use sha2::Digest as _;
 
-#[derive(sqlx::FromRow)]
-struct Record {
+#[derive(sqlx::FromRow, serde::Deserialize)]
+pub(super) struct Record {
     document: String,
     document_sha256: String,
 }
 
 impl Record {
-    fn decode(self, service: &str) -> Result<Ledger> {
+    pub(super) fn decode(self, service: &str) -> Result<Ledger> {
         ensure!(
             self.document.len() <= MAX_BYTES && self.document_sha256 == checksum(&self.document),
             "invalid Service binding checksum or capacity"

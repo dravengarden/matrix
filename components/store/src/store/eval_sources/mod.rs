@@ -9,6 +9,10 @@ use crate::store::{Store, observed_sql as sql};
 use super::super::read_ledger;
 
 macro_rules! read_source {
+    ($store:expr, $source:ident, |$pool:ident| $body:expr) => {{
+        let $pool = &$store.sqlite().$source()?;
+        $body
+    }};
     ($store:expr, |$pool:ident| $body:expr) => {{
         let backend = $store.sqlite();
         let $pool = &backend.pool;
@@ -33,5 +37,5 @@ pub use requests::{EvalProducer, EvalTimeKey};
 mod boundary_tests;
 
 pub(in crate::store) fn millis(column: &str) -> String {
-    { format!("{column}_ms") }
+    format!("{column}_ms")
 }

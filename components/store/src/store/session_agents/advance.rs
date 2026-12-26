@@ -46,6 +46,20 @@ impl ExitProof {
 const MOVED_AWAY: &str =
     "SELECT EXISTS(SELECT 1 FROM settings WHERE key='transcript_ledger:session:'||$1)";
 
+/// The receipt, if it can be of one of these accounts. One of another account can come from
+/// a newer release, and says nothing here.
+fn receipt_of(
+    json: &str,
+    accounts: &[&str],
+) -> Result<Option<crate::store::provider_accounts::Receipt>> {
+    let receipt: Value = serde_json::from_str(json)?;
+    let other = |account: &str| !accounts.contains(&account);
+    if receipt["account_id"].as_str().is_some_and(other) {
+        return Ok(None);
+    }
+    Ok(Some(serde_json::from_value(receipt)?))
+}
+
 async fn ensure_native_is_free(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     key: &SessionAgentKey,
@@ -132,7 +146,9 @@ async fn plan_sqlite(
         .fetch_all(&mut **tx)
         .await?;
         for receipt in receipts {
-            let receipt: crate::store::provider_accounts::Receipt = serde_json::from_str(&receipt)?;
+            let Some(receipt) = receipt_of(&receipt, &[&to.provider_account_id])? else {
+                continue;
+            };
             ensure!(
                 receipt.revocation_completed
                     || receipt.account_id.as_str() != to.provider_account_id
@@ -200,6 +216,28 @@ async fn phase_sqlite(
             | ("abort_requested", "machine_advanced" | "aborted")
     );
     ensure!(allowed, "invalid advance transition");
+    if to == "stop_requested" {
+        // Nothing was asked of the Machine yet. It would start an agent of an account that
+        // is off, so this advance can only be aborted.
+        let (owner,target): (Option<String>,Value)=sql::query_as("SELECT COALESCE(s.owner_user_id,CASE WHEN s.required_policy_schema=1 THEN 'local' END),a.to_agent FROM session_agent_advances a JOIN sessions s ON s.id=a.session_id WHERE a.session_id=$1 AND a.operation_id=$2").bind(key.session_id()).bind(op).fetch_one(&mut **tx).await?;
+        let registry: Option<String> = sql::query_scalar(
+            "SELECT value FROM provider_account_registries WHERE owner_user_id=$1",
+        )
+        .bind(owner)
+        .fetch_optional(&mut **tx)
+        .await?;
+        let registry: Option<crate::store::provider_accounts::Registry> =
+            registry.as_deref().map(serde_json::from_str).transpose()?;
+        let registry = registry.unwrap_or_default();
+        ensure!(
+            !registry
+                .accounts
+                .iter()
+                .any(|account| account.revoking
+                    && target["provider_account_id"] == account.id.as_str()),
+            "target account revocation pending"
+        );
+    }
     ensure!(
         to != "machine_advanced" || receipt.is_some_and(ExitProof::complete),
         "incomplete exit proof"
@@ -211,6 +249,65 @@ async fn phase_sqlite(
     let result=sql::query("UPDATE session_agent_advances SET phase=$4,receipt=$5,updated_at_ms=$6 WHERE session_id=$1 AND operation_id=$2 AND phase=$3")
                 .bind(key.session_id()).bind(op).bind(from).bind(to).bind(receipt).bind(chrono::Utc::now().timestamp_millis()).execute(&mut **tx).await?;
     ensure!(result.rows_affected() == 1, "advance phase changed");
+    Ok(())
+}
+
+/// The revocations of both accounts learn that `from` has ended. A finished change must not
+/// give the session an agent of an account that is being revoked.
+async fn note_in_revocations(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    key: &SessionAgentKey,
+    owner: &str,
+    from: &AgentRef,
+    to: &AgentRef,
+) -> Result<()> {
+    let operations: Vec<(String, String)> = sql::query_as(
+        "SELECT operation_id,result FROM provider_account_operations WHERE owner_user_id=$1",
+    )
+    .bind(owner)
+    .fetch_all(&mut **tx)
+    .await?;
+    for (operation, receipt) in operations {
+        let Some(mut receipt) = receipt_of(
+            &receipt,
+            &[&from.provider_account_id, &to.provider_account_id],
+        )?
+        else {
+            continue;
+        };
+        // The revocation came later and waits for the end of this advance.
+        let waits = receipt
+            .revocation
+            .as_ref()
+            .is_some_and(|plan| plan.agents_unknown().any(|id| id == key.session_id()));
+        ensure!(
+            waits
+                || receipt.revocation_completed
+                || receipt.account_id.as_str() != to.provider_account_id
+                || receipt.revocation.is_none(),
+            "target account revocation pending"
+        );
+        if !receipt.revocation_completed
+            && receipt.account_id.as_str() == from.provider_account_id
+            && receipt.revocation.as_ref().is_some_and(|plan| {
+                plan.sessions.iter().any(|target| {
+                    target.session_id == key.session_id()
+                        && target.agent_nos.contains(&from.agent_no)
+                })
+            })
+        {
+            // The agents of the other ones can be in the ledger.
+            if let Some(plan) = &mut receipt.revocation {
+                plan.sessions
+                    .retain(|target| target.session_id == key.session_id());
+            }
+            let here = crate::store::session_marks::agents::Moved::default();
+            crate::store::provider_accounts::revocation::agent_stops::capture_retired_sqlite(
+                tx, owner, &operation, &receipt, &here,
+            )
+            .await?;
+        }
+    }
     Ok(())
 }
 
@@ -301,35 +398,7 @@ async fn commit_sqlite(
         .fetch_one(&mut **tx)
         .await?;
     if let Some(owner) = owner {
-        let operations: Vec<(String, String)> = sql::query_as(
-            "SELECT operation_id,result FROM provider_account_operations WHERE owner_user_id=$1",
-        )
-        .bind(&owner)
-        .fetch_all(&mut **tx)
-        .await?;
-        for (operation, receipt) in operations {
-            let receipt: crate::store::provider_accounts::Receipt = serde_json::from_str(&receipt)?;
-            ensure!(
-                receipt.revocation_completed
-                    || receipt.account_id.as_str() != to.provider_account_id
-                    || receipt.revocation.is_none(),
-                "target account revocation pending"
-            );
-            if !receipt.revocation_completed
-                && receipt.account_id.as_str() == from.provider_account_id
-                && receipt.revocation.as_ref().is_some_and(|plan| {
-                    plan.sessions.iter().any(|target| {
-                        target.session_id == key.session_id()
-                            && target.agent_nos.contains(&from.agent_no)
-                    })
-                })
-            {
-                crate::store::provider_accounts::revocation::agent_stops::capture_retired_sqlite(
-                    tx, &owner, &operation, &receipt,
-                )
-                .await?;
-            }
-        }
+        note_in_revocations(tx, key, &owner, &from, &to).await?;
     }
 
     let inserted=sql::query("INSERT INTO session_agents(session_id,agent_no,state,provider,provider_account_id,provider_version,provider_generation_digest,provider_auth_generation,provider_behavior,config_preferences,execution_binding,agent_session_id,created_at_ms) VALUES ($1,$2,'active',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) ON CONFLICT(session_id,agent_no) DO UPDATE SET state='active',retired_at_ms=NULL,exit_evidence=NULL,provider_version=excluded.provider_version,provider_generation_digest=excluded.provider_generation_digest,provider_auth_generation=excluded.provider_auth_generation,provider_behavior=excluded.provider_behavior,config_preferences=excluded.config_preferences,execution_binding=excluded.execution_binding,agent_session_id=excluded.agent_session_id WHERE session_agents.state='retired' AND session_agents.uninstalled_at_ms IS NULL AND session_agents.provider=excluded.provider AND session_agents.provider_account_id=excluded.provider_account_id")

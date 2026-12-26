@@ -2,7 +2,7 @@
 //! across Stage 2 durable Tier B subagents (`subagent_sessions`) and Stage 3
 //! Cowboy-hosted Swarm workers (`swarm_members`).
 //!
-//! SQLite serializes these admissions with BEGIN IMMEDIATE.
+//! SQLite serializes admissions with BEGIN IMMEDIATE.
 //! Once the workflows are in the Home ledger, no transaction covers all children.
 //! Then `Admission` comes first, for the admissions in both places, and is held
 //! until the commit.
@@ -20,7 +20,7 @@ use anyhow::Result;
 use tokio::sync::MutexGuard;
 
 use crate::store::account_controls::ReadHold as _;
-use crate::store::provider_accounts::Registry;
+use crate::store::provider_accounts::registry_rows::{RegistryRow, RegistryRows as _};
 
 /// Maximum active durable children (`subagent_sessions` starting/running +
 /// `swarm_members` starting/working) per runtime Machine.
@@ -54,22 +54,10 @@ pub async fn check_account_active_sqlite(
     if provider_account_id.is_empty() {
         return Ok(true);
     }
-    let locked = sql::query(
-        "UPDATE provider_account_registries SET revision = revision \
-         WHERE owner_user_id = $1",
-    )
-    .bind(owner_user_id)
-    .execute(&mut **tx)
-    .await?;
-    if locked.rows_affected() != 1 {
+    if !tx.lock_registry(owner_user_id).await? {
         return Ok(false);
     }
-    let raw_registry: String =
-        sql::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id = $1")
-            .bind(owner_user_id)
-            .fetch_one(&mut **tx)
-            .await?;
-    let registry: Registry = serde_json::from_str(&raw_registry)?;
+    let registry = RegistryRow::found(tx.registry_row(owner_user_id).await?)?.registry()?;
     let active = registry
         .accounts
         .iter()

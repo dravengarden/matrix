@@ -10,13 +10,12 @@
 //! serialized `SessionUpdate` JSON ([`Event::Update`]); only the cowboy-specific
 //! events (permission lifecycle, process lifecycle) get their own variants.
 
+use base64::Engine as _;
 use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-
-use base64::Engine as _;
-use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, mpsc};
 
 use crate::persistence::EventReducer;
@@ -62,6 +61,7 @@ pub use hub_actor_sessions::{
     SessionMark, WorkOwner,
 };
 pub use hub_wakeup::WORKERS_BACK_MS;
+use settings::{RetainedKey, Settings};
 mod hub_dispatch_origin;
 pub use hub_dispatch_origin::RetainedOwnerPrompts;
 mod hub_in_flight;
@@ -118,7 +118,8 @@ pub(crate) use output_pause::{Offer, Worker as OutputWorker};
 pub use stored_queue::{NOT_STORED, SaveTicket};
 mod session_attention;
 mod session_residency;
-pub use {session_attention::SessionAttention, session_residency::ColdRestoreProjection};
+pub use session_attention::SessionAttention;
+pub use session_residency::{ColdRestoreProjection, TranscriptView};
 mod clear_conversation;
 mod lost_execution;
 mod lost_handoffs;
@@ -137,7 +138,7 @@ mod startup_failure;
 mod unread_history;
 pub use startup_failure::StartupFailureCleanup;
 pub use unread_history::HISTORY_UNAVAILABLE;
-mod session_triggers;
+pub mod session_triggers;
 mod worker_background;
 pub use code_scope::{CodeReadScope, SessionCodeScope};
 pub use session_trash::{TRASHED_SESSION_REFUSAL, Trashed};
@@ -245,8 +246,7 @@ fn question_chunk_text(envelope: &Envelope) -> &str {
 mod question_summary_title_tests;
 
 pub use crate::agent_model::{Event, Status};
-// Plain session model items live in crate::model; these paths stay for
-// existing callers.
+// Keep the old paths for the session model now in crate::model.
 use crate::agent_model::SCHED_PREFIX;
 pub use crate::model::{
     Delivery, DraftSchedule, Envelope, ExplicitSend, HISTORY_MAX_BYTES, HOT_TAIL,
@@ -1779,7 +1779,7 @@ struct HubInner {
     purged_sidebar_continuations:
         Mutex<HashMap<String, crate::matrix_session_rules::parent::Purged>>,
     /// Internal service and session settings restored from the durable table.
-    settings: settings::Settings,
+    settings: Settings,
     rollover_policy_epoch: std::sync::atomic::AtomicU64,
     admin_cardea_issuer: std::sync::OnceLock<Option<String>>,
     product_permissions: Mutex<product_permissions::Observations>,
@@ -1970,7 +1970,7 @@ impl Hub {
                 residency_store: Mutex::new(None),
                 residency_metrics: session_residency::Metrics::default(),
                 reserved_session_ids: Mutex::new(HashSet::new()),
-                settings: settings::Settings::default(),
+                settings: Settings::default(),
                 rollover_policy_epoch: std::sync::atomic::AtomicU64::new(0),
                 context_edits: Mutex::new(HashSet::new()),
                 memory_ceilings: Mutex::default(),
@@ -4272,7 +4272,7 @@ mod compaction_usage_tests;
 mod session_meta_wire_tests;
 
 pub(crate) use runtime_reconciliation::normal_turn_completion;
-pub use runtime_reconciliation::{REPEAT_LIMIT, RESTART_DETAIL};
+pub use runtime_reconciliation::{ABSENT_WORKER_DETAIL, BusySession, REPEAT_LIMIT, RESTART_DETAIL};
 #[cfg(test)]
 pub(crate) use {dispatch_wait::*, runtime_reconciliation::BEFORE_THE_ROW};
 

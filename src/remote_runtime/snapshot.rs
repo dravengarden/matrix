@@ -212,7 +212,7 @@ pub(super) fn apply_snapshot(shared: &Shared, worker: &WorkerSnapshot) -> bool {
                 None,
             );
         }
-        project_status(shared, &worker.session_id, status, detail);
+        super::absent_worker::project_reported(shared, &worker.session_id, status, detail);
     }
     shared
         .hub

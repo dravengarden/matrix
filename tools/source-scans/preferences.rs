@@ -33,6 +33,7 @@ fn only_these_files_name_the_preference_tables() {
             "preferences/skills.rs",
             "preferences/source.rs",
             "preferences/superagent_tests.rs",
+            "storage_contract_tests/schema.rs",
         ]
     );
 }

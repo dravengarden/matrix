@@ -77,6 +77,18 @@ fn session_usage(reading: Reading) -> SessionUsage {
     }
 }
 
+pub(super) fn renewal_marker(at: i64, before: u64, idle_ms: u64, context_used: u64) -> Event {
+    Event::Update {
+        update: serde_json::json!({
+            "sessionUpdate": MARKER,
+            "at": at,
+            "before": before,
+            "idleMs": idle_ms,
+            "contextUsed": context_used,
+        }),
+    }
+}
+
 impl Hub {
     /// Decide and install one context-usage step, then publish a changed
     /// reading: persisted, so a dormant session or a restart shows the same.
@@ -240,15 +252,7 @@ impl Hub {
         let at = chrono::Utc::now().timestamp_millis();
         self.push(
             session_id,
-            Event::Update {
-                update: serde_json::json!({
-                    "sessionUpdate": MARKER,
-                    "at": at,
-                    "before": before,
-                    "idleMs": idle_ms,
-                    "contextUsed": context_used,
-                }),
-            },
+            renewal_marker(at, before, idle_ms, context_used),
         );
         self.last_event_seq(session_id)
     }
