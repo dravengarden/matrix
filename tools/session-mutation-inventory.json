@@ -3061,12 +3061,12 @@
     "main:update:session_lineage_edges:seal_session_prefix_sqlite:5bbea5d917cdcbb9": 1,
     "main:delete from:archived_lineage_segments:gc_unreferenced_segments_sqlite:e40d91c49578e224": 1,
     "main:delete from:sessions:purge_deleted_sqlite:a8d2c332cd013c5a": 1,
+    "main:delete from:route_receipts:purge_deleted_sqlite:13652d57f13cef3e": 1,
     "main:delete from:prompt_dispatches:purge_deleted_sqlite:1fbb0ee20a4a889d": 1,
     "main:update:session_duplicate_receipts:purge_deleted_sqlite:729310de83231192": 1,
     "main:update:session_lineage_edges:gc_lineage_edges_sqlite:996fbac3afe230cf": 1,
     "main:delete from:session_lineage_edges:gc_lineage_edges_sqlite:512b34909f979174": 1,
-    "main:delete from:session_lineage_edges:gc_lineage_edges_sqlite:3a07a93f48fd895a": 1,
-    "main:delete from:route_receipts:purge_deleted_sqlite:13652d57f13cef3e": 1
+    "main:delete from:session_lineage_edges:gc_lineage_edges_sqlite:3a07a93f48fd895a": 1
   },
   "components/store/src/store/session_lineage/taken_back.rs": {
     "setting:SESSION_CONTINUED_FROM_PREFIX": 1,
@@ -3479,9 +3479,10 @@
     "call:move_outbox_as": 1
   },
   "components/store/src/store/task_notifications/outbox/settle.rs": {
-    "main:delete from:{table}:Outbox::clear:d682d1eaf2d7e902": 1,
+    "call:insert_missing": 1,
+    "ordering:sessions": 1,
     "main:update:notification_intents:Outbox::change_main:aa3f935787d5988a": 1,
-    "ordering:sessions": 1
+    "main:delete from:{table}:Outbox::clear:d682d1eaf2d7e902": 1
   },
   "components/store/src/store/transcript_anchors.rs": {
     "sql:update:events": 1,

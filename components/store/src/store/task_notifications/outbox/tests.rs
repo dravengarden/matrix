@@ -651,3 +651,105 @@ async fn review_failed_ack_is_repaired_while_running() -> Result<()> {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn restore_union_keeps_main_evidence_after_return_and_older_home() -> Result<()> {
+    restore_union(crate::store::Keep::Home).await
+}
+
+#[tokio::test]
+async fn restore_union_keeps_home_evidence_after_older_main() -> Result<()> {
+    restore_union(crate::store::Keep::Main).await
+}
+
+async fn restore_union(keep: crate::store::Keep) -> Result<()> {
+    use crate::store::{Keep, ledger_place::choice_tests::put_back};
+
+    let dir = tempfile::tempdir()?;
+    let path = dir.path();
+    let h = Host::new(path).await?;
+    let old = path.join("old");
+    let ledger = path.join("home/home.sqlite3");
+    h.copy("old-main")?;
+    h.move_to(DomainPlace::Home).await?;
+    if keep == Keep::Home {
+        Connection::open(&ledger)?.execute("VACUUM INTO ?", [old.to_str().unwrap()])?;
+        h.move_to(DomainPlace::Main).await?;
+    }
+    let sent = occurrence(2);
+    let pending = occurrence(3);
+    assert!(h.store.record_occurrence_inserted(&sent, 20).await?);
+    if keep == Keep::Home {
+        let key = sent.dedupe_key.clone();
+        let intent = h
+            .store
+            .due_intents(i64::MAX, 10)
+            .await?
+            .into_iter()
+            .find(|row| row.dedupe_key == key)
+            .unwrap();
+        let take = Command::take(intent, vec!["device".into()], 30);
+        h.ledger
+            .core::<NotificationTables, _>(WriteClass::Control, move |tx| {
+                deliveries::take(tx, "owner", &take)?;
+                deliveries::claim(tx, "owner", "device", std::slice::from_ref(&key), "push")?;
+                deliveries::settle(tx, "owner", "push", &[(key, Outcome::Sent)])
+            })
+            .await?;
+        h.store.freeze_audience(&sent.dedupe_key, &[], 31).await?;
+    }
+    assert!(h.store.record_occurrence_inserted(&pending, 40).await?);
+    let receipt = json!({"choice":2});
+    h.store
+        .write_route_receipt("second", "parent", "delegation", &receipt)
+        .await?;
+    drop(h);
+
+    let place = match keep {
+        Keep::Home => {
+            put_back(&old, &ledger);
+            DomainPlace::Home
+        }
+        Keep::Main => {
+            put_back(&path.join("old-main"), &path.join("main.sqlite"));
+            DomainPlace::Main
+        }
+    };
+    let h = Host::open(path).await?;
+    assert!(h.locate().await.is_err());
+    let shown = h.store.outbox_difference().await?.unwrap();
+    h.store
+        .settle::<Outbox>(keep, shown["accept"].as_str().unwrap(), &None)
+        .await?;
+    drop(h);
+
+    let h = Host::open(path).await?;
+    assert_eq!(h.locate().await?, place);
+    for item in [&sent, &pending] {
+        assert!(
+            !h.store.record_occurrence_inserted(item, 50).await?,
+            "{keep:?} forgot {}",
+            item.dedupe_key
+        );
+    }
+    assert!(h.store.due_intents(i64::MAX, 10).await?.is_empty());
+    assert_eq!(
+        h.store.route_receipt("second", "parent").await?,
+        Some(receipt.clone())
+    );
+    if keep == Keep::Home {
+        h.move_to(DomainPlace::Main).await?;
+    }
+    let held: i64 = h.db.query_row(
+        "SELECT expanded_at_ms FROM notification_intents WHERE dedupe_key=?",
+        [&pending.dedupe_key],
+        |r| r.get(0),
+    )?;
+    assert_eq!(held, settle::UNCERTAIN);
+    assert_eq!(
+        h.store.route_receipt("second", "parent").await?,
+        Some(receipt)
+    );
+    assert!(h.store.due_intents(i64::MAX, 10).await?.is_empty());
+    Ok(())
+}

@@ -7,11 +7,23 @@ use serde_json::{Value, json};
 // Outside the range of real audience timestamps, including the epoch.
 pub(super) const UNCERTAIN: i64 = -1;
 
+// Both readers use SQLite key order. A stable sort keeps the chosen side
+// first for equal keys, including a receipt with a different payload.
+fn retain_missing(kept: &mut Vec<Value>, other: &[Value], key: &str) {
+    kept.extend_from_slice(other);
+    kept.sort_by(|a, b| a[key].as_str().cmp(&b[key].as_str()));
+    kept.dedup_by(|a, b| a[key] == b[key]);
+}
+
 impl Settle for Outbox {
     type With = Option<String>;
-    const AFTER: &'static str = "Unexpanded pending occurrences stay on hold for inspection. No push or route is dispatched by a choice.";
+    const AFTER: &'static str = "Keys and route receipts from both copies survive. Unexpanded pending occurrences stay on hold for inspection. No push or route is dispatched by a choice.";
 
-    fn join(mut kept: Rows, _: Option<&Rows>, returned: &Self::With) -> Result<Rows> {
+    fn join(mut kept: Rows, other: Option<&Rows>, returned: &Self::With) -> Result<Rows> {
+        if let Some(other) = other {
+            retain_missing(&mut kept.intents, &other.intents, "dedupe_key");
+            retain_missing(&mut kept.receipts, &other.receipts, "execution_id");
+        }
         kept.returned.clone_from(returned);
         for row in &mut kept.intents {
             if row["state"] == "pending" && row["expanded_at_ms"].is_null() {
@@ -46,6 +58,9 @@ impl Settle for Outbox {
     }
 
     async fn change_main(db: &mut sqlx::SqliteConnection, rows: &Rows) -> Result<()> {
+        for table in rows.evidence() {
+            table.insert_missing(db).await?;
+        }
         sql::query("UPDATE notification_intents SET expanded_at_ms=? WHERE state='pending' AND expanded_at_ms IS NULL")
             .bind(UNCERTAIN).execute(&mut *db).await?;
         sql::query(RETURN_TABLE).execute(&mut *db).await?;

@@ -195,25 +195,32 @@ impl Back for Outbox {
     }
 
     fn tables(rows: &Rows) -> Result<Vec<Table>> {
-        Ok(vec![
+        let mut tables = rows.evidence();
+        tables.push(Table {
+            name: "outbox_returned",
+            key: &["singleton"],
+            kept: &[],
+            rows: vec![json!({"singleton":1,"generation":rows.returned})],
+        });
+        Ok(tables)
+    }
+}
+
+impl Rows {
+    pub(super) fn evidence(&self) -> Vec<Table> {
+        vec![
             Table {
                 name: "notification_intents",
                 key: &["dedupe_key"],
                 kept: &[],
-                rows: rows.intents.clone(),
+                rows: self.intents.clone(),
             },
             Table {
                 name: "route_receipts",
                 key: &["execution_id"],
                 kept: &[],
-                rows: rows.receipts.clone(),
+                rows: self.receipts.clone(),
             },
-            Table {
-                name: "outbox_returned",
-                key: &["singleton"],
-                kept: &[],
-                rows: vec![json!({"singleton":1,"generation":rows.returned})],
-            },
-        ])
+        ]
     }
 }

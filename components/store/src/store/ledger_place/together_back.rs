@@ -29,6 +29,16 @@ pub(in crate::store) struct Table {
     pub rows: Vec<Value>,
 }
 
+impl Table {
+    /// During settlement keep the chosen Main rows and add missing evidence.
+    pub(in crate::store) async fn insert_missing(
+        &self,
+        db: &mut sqlx::SqliteConnection,
+    ) -> Result<()> {
+        put(db, self, true).await
+    }
+}
+
 /// A domain that goes back together with others.
 pub(in crate::store) trait Back: Domain {
     /// Everything that `clear` empties, the row of the move included.
