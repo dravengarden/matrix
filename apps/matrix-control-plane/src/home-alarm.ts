@@ -56,6 +56,8 @@ export type HomeAlarms = {
    * a `writer_stuck` of an earlier one is over.
    */
   readonly writer_works: boolean;
+  /** Time on the Home, unchanged by a retry or correction of the reporter clock. */
+  readonly written_at_ms?: number;
   /** How many the list leaves out. */
   readonly more: number;
   /** How many were left out because they have a wrong form. */
@@ -119,16 +121,20 @@ const LIST_KEYS = ["complete", "writer_works", "more", "broken", "entries"];
 /** What is wrong is counted in `broken`, and the rest still counts. */
 export function readHomeAlarms(value: unknown): HomeAlarms {
   if (value === null) return null;
-  if (!isFields(value) || !hasExactly(value, LIST_KEYS)) {
+  if (!isFields(value)) return UNREADABLE;
+  const stamped = Object.hasOwn(value, "written_at_ms");
+  if (!hasExactly(value, stamped ? [...LIST_KEYS, "written_at_ms"] : LIST_KEYS)) {
     return UNREADABLE;
   }
-  const { complete, writer_works, more, broken, entries } = value;
+  const { complete, writer_works, written_at_ms, more, broken, entries } = value;
+  if (stamped && !isCount(written_at_ms)) return UNREADABLE;
   if (typeof complete !== "boolean" || typeof writer_works !== "boolean") return UNREADABLE;
   if (!isCount(more) || !isCount(broken)) return UNREADABLE;
   if (!Array.isArray(entries)) return UNREADABLE;
   const good = entries.map(readEntry).filter((entry) => entry !== null);
   const wrong = broken + entries.length - good.length;
-  return { complete, writer_works, more, broken: wrong, entries: good };
+  const list = { complete, writer_works, more, broken: wrong, entries: good };
+  return isCount(written_at_ms) ? { ...list, written_at_ms } : list;
 }
 
 /** The meaning of the plain words. */

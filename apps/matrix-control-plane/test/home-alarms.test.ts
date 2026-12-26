@@ -87,7 +87,7 @@ test("a stuck writer ends when a later Matrix has written, not when it has only 
   expect(fleet.told).toHaveLength(2);
   // That of another Home is not touched.
   await fleet.runWith(1, "home-2", { ...listed(stuck), writer_works: false });
-  await fleet.runWith(10, "home-1", listed());
+  await fleet.runWith(10, "home-1", { ...listed(), written_at_ms: fleet.now });
   expect(fleet.summary.slice(3)).toEqual(["home-1 writer_stuck resolved"]);
   expect(fleet.told[3]).toMatchObject({ incident: stuck.incident, opened_at: stuck.opened_at });
   // An end that comes late from the Matrix of that time is known already.
@@ -288,7 +288,12 @@ test("alarm review: an end first still delivers the opening before the end after
   fleet.answer = "accepted";
   await fleet.runWith(5, "home-1", listed(entry, end));
   expect(fleet.told).toMatchObject([
-    { incident: entry.incident, state: "opened", at: entry.opened_at, counts: { pending: entry.pending } },
+    {
+      incident: entry.incident,
+      state: "opened",
+      at: entry.opened_at,
+      counts: { pending: entry.pending },
+    },
     { incident: entry.incident, state: "resolved", at: end.at },
   ]);
 });
@@ -297,10 +302,19 @@ test("alarm review: stale writer health cannot end a newer incident even with a 
   const fleet = new Simulation();
   const start = fleet.now;
   const stuck = newEntry(1, { kind: "writer_stuck", reason: "writer_stuck" });
+  const legacy = new Simulation();
+  await legacy.runWith(1, "home-1", { ...listed(stuck), writer_works: false });
+  // A retry can have a fresh envelope around an undated, older list.
+  await legacy.runWith(1, "home-1", listed());
+  expect(legacy.summary).toEqual(["home-1 writer_stuck opened"]);
   const sample = (written_at_ms: number, ...entries: ReturnType<typeof newEntry>[]) =>
-    parseReport(JSON.stringify(newReport("home-1", fleet.now, {
-      alarms: { ...listed(...entries), writer_works: entries.length === 0, written_at_ms },
-    })))?.alarms ?? null;
+    parseReport(
+      JSON.stringify(
+        newReport("home-1", fleet.now, {
+          alarms: { ...listed(...entries), writer_works: entries.length === 0, written_at_ms },
+        }),
+      ),
+    )?.alarms ?? null;
   await fleet.runWith(1, "home-1", sample(start, stuck));
   fleet.restart();
   // The stale sample was written after the stall began but before it was detected.

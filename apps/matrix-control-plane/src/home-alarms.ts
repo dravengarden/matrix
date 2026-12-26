@@ -37,8 +37,13 @@ export class HomeAlarmBook {
     const entries = alarms.entries.toSorted(
       (a, b) => ALARM_STATES.indexOf(a.state) - ALARM_STATES.indexOf(b.state),
     );
-    for (const entry of entries) this.#take(node, entry, now);
-    if (alarms.writer_works && this.#writerIsStuck(node)) this.#endOldWriter(node, now);
+    const { written_at_ms } = alarms;
+    for (const entry of entries) this.#take(node, entry, now, written_at_ms);
+    // A replay can give an old list a new sequence and sent_at_ms. Only
+    // compare times from Matrix itself, never infer recovery from arrival.
+    if (alarms.writer_works && written_at_ms !== undefined && this.#writerIsStuck(node)) {
+      this.#endOldWriter(node, now, written_at_ms);
+    }
     return entries.map(({ incident, state }) => ({ incident, state }));
   }
 
@@ -57,7 +62,7 @@ export class HomeAlarmBook {
     this.#sql.exec("DELETE FROM home_alarm WHERE node = ?", node);
   }
 
-  #take(node: string, entry: HomeAlarm, now: number): void {
+  #take(node: string, entry: HomeAlarm, now: number, written: number | undefined): void {
     const { incident, state } = entry;
     const [last] = rows(
       this.#sql,
@@ -67,6 +72,17 @@ export class HomeAlarmBook {
     );
     const before = last === undefined ? null : word(last, "state", ALARM_STATES);
     if (before === "resolved" || before === state) return;
+    // Matrix ends an alarm by changing only its state, id and time. Its
+    // original opening can therefore go first even if only the end arrives.
+    if (before === null && state === "resolved") {
+      this.#tell(node, { ...entry, state: "opened", at: entry.opened_at }, now);
+    }
+    // While a writer is open, remember the Home's observation time. Once
+    // resolved, changed_ms always uses the cloud clock for retention.
+    const changed =
+      entry.kind === "writer_stuck" && state === "opened"
+        ? Math.max(written ?? now, Date.parse(entry.opened_at))
+        : now;
     this.#sql.exec(
       `INSERT INTO home_alarm (node, incident, state, kind, opened_at, changed_ms)
        VALUES (?, ?, ?, ?, ?, ?)
@@ -77,21 +93,28 @@ export class HomeAlarmBook {
       state,
       entry.kind,
       entry.opened_at,
-      now,
+      changed,
     );
-    this.#sql.exec("DELETE FROM home_alarm WHERE changed_ms < ?", now - REMEMBERED_MS);
+    this.#sql.exec(
+      `DELETE FROM home_alarm WHERE state = 'resolved' AND changed_ms < ?
+       AND NOT EXISTS (SELECT 1 FROM outbox WHERE outbox.incident = home_alarm.incident
+         AND json_extract(outbox.alarm, '$.home') = home_alarm.node)`,
+      now - REMEMBERED_MS,
+    );
     this.#tell(node, entry, now);
   }
 
   /** A Matrix that was started again knows nothing of the alarm of the one before. */
-  #endOldWriter(node: string, now: number): void {
+  #endOldWriter(node: string, now: number, written: number): void {
     const open = rows(
       this.#sql,
       `UPDATE home_alarm SET state = 'resolved', changed_ms = ?
        WHERE node = ? AND kind = 'writer_stuck' AND state = 'opened'
+         AND changed_ms < ?
        RETURNING incident, opened_at`,
       now,
       node,
+      written,
     );
     for (const row of open) {
       const end: HomeAlarm = {
