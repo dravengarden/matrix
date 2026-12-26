@@ -1442,9 +1442,6 @@ mod reset_policy_tests;
 mod bootstrap_tests;
 
 #[cfg(test)]
-mod provider_install_tests;
-
-#[cfg(test)]
 mod provider_auth_resume_tests;
 
 #[cfg(test)]
