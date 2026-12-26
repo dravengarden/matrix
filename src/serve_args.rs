@@ -9,6 +9,12 @@ use std::path::PathBuf;
 
 use clap::Args;
 
+/// The variable that names the main Store, for every command that opens it.
+#[must_use]
+pub fn database_url_name() -> &'static str {
+    crate::config::compat::env_name("MATRIX_DATABASE_URL", "COWBOY_DATABASE_URL")
+}
+
 #[cfg(feature = "full")]
 #[derive(Args)]
 pub struct ServeAcpArgs {
@@ -174,7 +180,7 @@ pub struct ServeArgs {
     /// `PostgreSQL` or `SQLite` URL for durable Matrix state. When absent, reuse
     /// the selected data directory's matrix.sqlite3 or cowboy.sqlite3 if
     /// exactly one exists; otherwise a fresh directory has no persistence.
-    #[arg(long, env = crate::config::compat::env_name("MATRIX_DATABASE_URL", "COWBOY_DATABASE_URL"))]
+    #[arg(long, env = database_url_name())]
     pub database_url: Option<String>,
 
     /// Legacy PostgreSQL-only spelling retained for existing deployments.

@@ -312,7 +312,7 @@ enum OperatorCommand {
         #[arg(long, env = "MATRIX_HOME_ADMISSION_CONFIG")]
         home_admission_config: PathBuf,
         /// The URL of the main Store, if it is not the one in the data directory.
-        #[arg(long, env = crate::config::compat::env_name("MATRIX_DATABASE_URL", "COWBOY_DATABASE_URL"))]
+        #[arg(long, env = crate::serve_args::database_url_name())]
         database_url: Option<String>,
         /// Write their full texts to this new file, which only this account can read.
         #[arg(long)]
