@@ -1,10 +1,15 @@
 use std::collections::HashMap;
 
-use super::*;
 use crate::agent_model::Event;
 use crate::model::Envelope;
 use crate::persistence::EventReducer;
-use crate::store::fixtures::session;
+use crate::store::{
+    Store,
+    fixtures::session,
+    session_lineage::{
+        DuplicateReceipt, LineageEdge, LineageHistoryOutcome, ReserveOutcome, TurnCompletion,
+    },
+};
 
 async fn test_store() -> (Store, tempfile::TempDir) {
     let dir = tempfile::tempdir().expect("tempdir");

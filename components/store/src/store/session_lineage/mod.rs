@@ -12,8 +12,6 @@ mod pg;
 pub mod purge_list;
 mod sqlite;
 mod taken_back;
-#[cfg(test)]
-mod tests;
 mod turns_and_receipts;
 pub mod worktree_deletions;
 
