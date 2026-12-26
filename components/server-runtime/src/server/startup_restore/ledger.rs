@@ -67,6 +67,17 @@ pub(in crate::server) async fn locate_moved(args: &ServeArgs, store: &Store) -> 
         .locate_notices(home.as_deref(), args.ledger_reader_floor.as_deref())
         .await
         .context("locating the notices and what writes them")?;
+    match store.legacy_workflow_holds(None).await {
+        Ok(ids) => {
+            for workflow in ids {
+                tracing::error!(%workflow,
+                    "retired workflow needs verified cleanup before account removal or purge. See docs/configuration.md#retired-workflows");
+            }
+        }
+        Err(error) => {
+            tracing::error!(%error, "could not check for retired workflows awaiting cleanup")
+        }
+    }
     store
         .locate_library(home, args.ledger_reader_floor.clone())
         .await

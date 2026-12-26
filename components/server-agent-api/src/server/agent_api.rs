@@ -54,9 +54,7 @@ mod observations;
 mod overflow;
 pub(super) mod query;
 mod result_window;
-mod subagent_actions;
 mod swarm_actions;
-mod workflow_actions;
 use result_window::result_window;
 mod review_defaults;
 mod session_reads;
@@ -537,13 +535,9 @@ impl Host for SessionHost<'_> {
                 }
                 "commands.list" => command_actions::read_list(self.state, self.meta, &args).await,
                 "commands.read" => command_actions::read_one(self.state, self.meta, &args).await,
-                "subagents.list" => subagent_actions::read_list(self.state, self.meta, &args).await,
-                "subagents.read" => subagent_actions::read_one(self.state, self.meta, &args).await,
                 "swarm.status" => swarm_actions::read_status(self.state, self.meta, &args).await,
                 "swarm.models" => swarm_actions::read_models(self.state, self.meta, &args),
                 "swarm.read" => swarm_actions::read_board_peek(self.state, self.meta, &args).await,
-                "workflows.list" => workflow_actions::read_list(self.state, self.meta, &args).await,
-                "workflows.get" => workflow_actions::read_get(self.state, self.meta, &args).await,
                 "sessions.list" => {
                     session_reads::list(&self.state.hub, self.meta.owner_user_id.as_deref(), &args)
                 }

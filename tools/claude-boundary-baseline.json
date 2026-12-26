@@ -73,14 +73,14 @@
       }
     },
     "startup-instructions": {
-      "reason": "First recorded state, taken from main at debd10a42. Recorded, not endorsed: the Matrix MCP instructions and resident tool definitions a Claude session starts with.",
+      "reason": "MCP initialize no longer advertises the retired managed-subagent or workflow tools. Native subagents and Swarm stay available.",
       "entries": {
         "src/agent_mcp.rs#EXECUTE_DESCRIPTION": "e487b4284c4c225c8ba2bd5e4e2433c970d5f9a1da132c732c51c370fa306614",
         "src/agent_mcp.rs#INSTRUCTIONS": "01554ae06aa469c435e17df9f6c9db01e19fc93ba0d271e8c52b6ed763141dfc",
         "src/agent_mcp.rs#READ_DESCRIPTION": "0daa8bfac5b8bf53ba8e27136842686ec6428cff9e2aa818d67634fa52092e23",
         "src/agent_mcp.rs#RECEIPT_DESCRIPTION": "9cfdb13875012052c93d1229d370eb721a4411eb87520a9df02f3785adde2cb3",
         "src/agent_mcp.rs#STATUS_DESCRIPTION": "50697d32443bde650786d1477565b7eb904cefb8c98a1ec86b706ae2bf7da40a",
-        "src/agent_mcp/discovery.rs#initialize": "b6435960abe7a87dca32ae0477a6ee766f11328a3cb7645a33d9863b062eda57",
+        "src/agent_mcp/discovery.rs#initialize": "a5c59f28e960bf05eb91862ceacda4fc2f83db1bf128da67f1394a30f881a9f0",
         "src/agent_mcp/discovery.rs#list_tools": "5397f2920558ded12e24603b3ebb6628ea46d29e06f16a54f396ed2f27ab3f17",
         "src/agent_mcp/discovery.rs#tool_definitions": "97d97e220baba91e01f2f0087a8138bbcb436252741d07857e7ef52c891dcd19"
       }
@@ -129,7 +129,7 @@
       }
     },
     "prompt-sources": {
-      "reason": "The check now also counts every place that names a side question or passes one on, because the session sends a request for it. The lines are the state of today and no new source of prompts; the check only becomes stricter. Recorded before it: Supervisor::send_traced names the prompt command once more, to refuse it for a session whose pause only a person ends. It is a refusal and no new source of prompts. Recorded before it: Reviewed; background_commands/start_effect.rs starts a background command once and prompts nobody. Recorded before it: The handler of the session lane sends the prompts of session actors through the dispatcher's own dispatch_one: the same gates, the same places and the same pace of the account. It is registered nowhere, and the lane before it refuses every Anthropic provider, so it adds no way to prompt Claude. Recorded before it: The lane for the prompts of session actors wraps their handler. It refuses every Anthropic provider and has no registered handler, so it adds no way to prompt Claude. Recorded before it: A new read of the command kind, no new prompt: the next prompt that leaves the queue replaces a worker whose conversation a Clear discarded, under the usual admission, account hold and spacing. Recorded before it: A wakeup that fell due while its session was in the Trash becomes a plain draft (hub_queue/missed_timers.rs) and keeps its origin \"schedule\", so it never counts as the words of the owner. This is no new way to send: the draft has no time, and only a person sends or schedules it. It removes one: a restart after a restore used to send such a wakeup unasked. Recorded before it: The start of an automation run becomes the effect automation.start_run. It adds no new prompt path: the same engine code sends the same prompt after the same checks, which now run again just before the send. The effect is tried once, one prompt at a time with the scheduler spacing, and what it would send lives only in memory, so a restart or an unknown outcome never sends it again. The placement check that keeps claude-code and antigravity out of automations is unchanged. Recorded before it: the rule that marks an unknown worker prompt as unverified_worker moved unchanged from the Hub to the transcript projection. Also: new effect handler for Web Push (notifications/place.rs). It sends no prompt: sends_prompt is false, it only calls the push service, and the scheduler refuses its repeatable class for every handler that can prompt.",
+      "reason": "Retiring workflows removes the automatic runner prompt in workflows.rs and the child worker prompt in workflows/spawn.rs. Neither source can dispatch a turn.",
       "entries": {
         "components/server-agent-api/src/server/agent_api/widget_app_messages.rs#owner prompt": 1,
         "components/server-agent-api/src/server/agent_api/widget_interactions.rs#owner prompt": 2,
@@ -160,8 +160,6 @@
         "components/server-runtime/src/server/session_context.rs#owner prompt": 1,
         "components/server-runtime/src/server/subagents.rs#automatic prompt": 3,
         "components/server-runtime/src/server/swarms/effects.rs#effect handler": 1,
-        "components/server-runtime/src/server/workflows.rs#automatic prompt": 1,
-        "components/server-runtime/src/server/workflows/spawn.rs#worker prompt": 1,
         "components/store/src/delivery_origin.rs#origin \"legacy_queue\"": 1,
         "components/store/src/store/agent_api_operations/peer_watches.rs#origin \"session_notice\"": 1,
         "components/store/src/transcript/projection.rs#origin \"unverified_worker\"": 1,

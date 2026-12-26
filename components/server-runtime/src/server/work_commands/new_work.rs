@@ -13,7 +13,7 @@ use super::{
         managed_calls::moved_session::{Admitted, Desk, Recorded, admit, keep},
         task_actor::commands::{Begin, NotStarted, Seen},
     },
-    Actors, call_actor, notice_actor, task_actor, workflow_actor,
+    Actors, call_actor, notice_actor, task_actor,
 };
 use crate::{
     managed_calls::{Conversation, lifecycle::Record as Call},
@@ -33,7 +33,6 @@ use crate::{
             watches,
         },
         tasks::{TaskCommands as _, steps::Step as TaskStep},
-        workflows::{AdmitWorkflow, SettleWorkflowTerminal, WorkflowState, steps::Step},
     },
 };
 
@@ -173,65 +172,6 @@ impl<D: Desk + Sync> Admissions<D> {
         self.actors.step_command(&record.command_id, end).await
     }
 
-    async fn begin_workflow(&self, new: AdmitWorkflow) -> Result<Option<workflow_actor::Reply>> {
-        let (id, at_ms) = (new.workflow_id.clone(), new.now_ms);
-        let parent = new.parent_session_id.clone();
-        let boot = new.sync_wait_owner.clone();
-        let say = async |step| {
-            let command = workflow_actor::Command { at_ms, step };
-            let reply = self
-                .actors
-                .give::<workflow_actor::WorkflowActor>(&id, command);
-            reply.await
-        };
-        let holders = [(parent.as_str(), Role::Owner)];
-        let deadline = now_ms().saturating_add(LEASE_MS);
-        let work = work(WorkKind::Workflow, id.clone());
-        let admitted = admit(&self.desk, &work, &holders, deadline, async |grants| {
-            let begin = Step::Begin {
-                new: Box::new(new),
-                clear_generation: grants[0].clear_generation,
-            };
-            let reply = say(begin).await?;
-            let first = matches!(&reply, workflow_actor::Reply::Workflow { first: true, .. });
-            Ok(if first {
-                Recorded::Yes(reply)
-            } else {
-                Recorded::No(reply)
-            })
-        });
-        Ok(match admitted.await? {
-            Admitted::Ready(reply) => match say(Step::Ask).await? {
-                workflow_actor::Reply::Yes => Some(reply),
-                // Somebody has ended it since it was recorded.
-                _ => None,
-            },
-            Admitted::NotRecorded(reply) => Some(reply),
-            Admitted::Refused { .. } => None,
-            Admitted::TooLate(_) => {
-                let end = SettleWorkflowTerminal {
-                    workflow_id: id.clone(),
-                    terminal_state: WorkflowState::Failed,
-                    exit_code: None,
-                    error_line: None,
-                    error_message: Some(
-                        "the session gave the workflow up before it started".into(),
-                    ),
-                    output_tail: String::new(),
-                    output_total_bytes: 0,
-                    output_truncated: false,
-                    target_cleanup_confirmed: true,
-                    notice_text: String::new(),
-                    current_boot_id: boot.unwrap_or_default(),
-                    suppress_notice: true,
-                    now_ms: at_ms,
-                };
-                say(Step::End { end: Box::new(end) }).await?;
-                None
-            }
-        })
-    }
-
     async fn begin_call(&self, new: NewCall<'_>) -> Result<String> {
         let call = &new.record.call_id;
         let mut holders = vec![(new.record.placement.parent_session_id.as_str(), Role::Owner)];
@@ -344,10 +284,6 @@ impl<D: Desk + Send + Sync> NewWork for Admissions<D> {
         refused: Option<(&'static str, String)>,
     ) -> Said<'_, Outcome> {
         Box::pin(self.begin_command(new, refused))
-    }
-
-    fn workflow(&self, new: AdmitWorkflow) -> Said<'_, Option<workflow_actor::Reply>> {
-        Box::pin(self.begin_workflow(new))
     }
 
     fn call<'a>(&'a self, new: NewCall<'a>) -> Said<'a, String> {

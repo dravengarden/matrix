@@ -1,7 +1,4 @@
-//! Controller-owned durable Tier B Antigravity subagents coordinator
-//! (`docs/antigravity-m3-complete-subagents.md` §5).
-//!
-//! Tier B subagents are first-class Cowboy sessions (`system: false`, tagged
+//! Internal Swarm workers are sessions (`system: false`, tagged
 //! with `subagent_parent_id` + trusted `subagent_policy`) that run in isolated
 //! Git worktrees prepared solely by `execution::sessions::schedule`.
 
@@ -15,7 +12,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::json;
 
 use crate::acp::AgentCommand;
@@ -26,12 +23,11 @@ use crate::machine_protocol::execution::{Action, Request, Response};
 use crate::machine_protocol::{
     FORK_WORKSPACE_MODE_PROTOCOL_VERSION, MachineWorkspace, SUBAGENT_LAUNCH_POLICY_PROTOCOL_VERSION,
 };
-use crate::runtime_wire::{SubagentLaunchPolicy, SwarmLaunchPolicy};
+use crate::runtime_wire::SwarmLaunchPolicy;
 use crate::store::subagents::{
     AdmitSubagentStart, AdmitSubagentStartOutcome, AdmitSubagentTurn, AdmitSubagentTurnOutcome,
-    SubagentDefinitionRecord, SubagentSessionRecord, SubagentState, SubagentStopTarget,
-    SubagentTurnState, SubagentWorkspaceMode, UpsertSubagentDefinition,
-    UpsertSubagentDefinitionOutcome, completion_id_for_subagent_turn,
+    SubagentSessionRecord, SubagentState, SubagentStopTarget, SubagentTurnState,
+    SubagentWorkspaceMode,
 };
 use crate::store::{NoticeDeliveryState, session_fence as fence};
 use crate::supervisor::SessionOwner;
@@ -39,19 +35,13 @@ pub const SUBAGENT_UPDATE: &str = "cowboy_subagent";
 
 use super::AppState;
 
-/// Wire incarnation marking Controller-projected durable Tier B rows.
+/// Wire incarnation marking Controller-projected Swarm worker rows.
 pub const DURABLE_SUBAGENT_INCARNATION: &str = "durable-subagent-v1";
-/// Maximum Controller-side long-poll duration for `subagents.start`/`send`/`read`.
-pub const MAX_SUBAGENT_READ_WAIT_SECS: u64 = 30;
 /// Maximum wait for `execution::sessions` to finish `Action::Prepare`.
 const PREPARE_OBSERVE_TIMEOUT: Duration = Duration::from_secs(60);
 const POLL_INTERVAL: Duration = Duration::from_millis(200);
 const MAX_SUBAGENT_PROMPT_BYTES: usize = 65_536;
-const MAX_SYSTEM_PROMPT_BYTES: usize = 32_768;
-const MAX_DESCRIPTION_BYTES: usize = 512;
 const MAX_ROLE_BYTES: usize = 80;
-
-const RESERVED_TYPE_NAMES: &[&str] = &["self", "research"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SubagentError {
@@ -68,47 +58,19 @@ impl SubagentError {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
-pub struct DefineSubagentRequest {
-    pub name: String,
-    pub description: String,
-    pub system_prompt: String,
-    #[serde(default)]
-    pub enable_write_tools: bool,
-    #[serde(default)]
-    pub enable_mcp_tools: bool,
-}
-
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct StartSubagentRequest {
     pub prompt: String,
-    #[serde(default)]
-    pub type_name: Option<String>,
-    #[serde(default)]
     pub role: Option<String>,
     pub workspace: String,
-    #[serde(default)]
     pub model: Option<String>,
-    #[serde(default)]
-    pub background: bool,
-    #[serde(default)]
-    pub wait_seconds: Option<u64>,
-    /// Set by the host only: the child is this swarm member's worker.
-    #[serde(skip)]
-    pub swarm: Option<SwarmLaunchPolicy>,
+    pub swarm: SwarmLaunchPolicy,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct SendSubagentRequest {
     pub subagent_id: String,
     pub message: String,
-    #[serde(default)]
-    pub background: bool,
-    #[serde(default)]
-    pub wait_seconds: Option<u64>,
-    /// Set by the host only: the swarm counted this prompt.
-    #[serde(skip)]
-    pub for_swarm: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -192,16 +154,6 @@ pub(crate) fn now_ms() -> i64 {
     Utc::now().timestamp_millis()
 }
 
-fn valid_type_name(name: &str) -> bool {
-    let bytes = name.as_bytes();
-    !bytes.is_empty()
-        && bytes.len() <= 48
-        && bytes[0].is_ascii_lowercase()
-        && bytes
-            .iter()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
-}
-
 pub(crate) fn confirmed_session_mode(hub: &Hub, session_id: &str) -> Option<String> {
     if hub.config_option_change_pending(session_id, "mode") {
         return None;
@@ -232,7 +184,7 @@ fn is_unrestricted_mode(provider: &str, mode: Option<&str>) -> bool {
 }
 
 /// Returns `true` iff `parent_session_id` satisfies all prerequisites for
-/// Tier B isolated-worktree subagents (`agent_api::status` advertisement).
+/// isolated Swarm workers.
 #[must_use]
 pub fn parent_supports_subagent_worktrees(state: &AppState, parent_session_id: &str) -> bool {
     let Some(info) = state.hub.session_info(parent_session_id) else {
@@ -265,123 +217,8 @@ pub fn parent_supports_subagent_worktrees(state: &AppState, parent_session_id: &
     )
 }
 
-/// Persist or update a custom subagent type definition for `parent_session_id`.
-pub async fn define_subagent(
-    state: &Arc<AppState>,
-    parent_session_id: &str,
-    req: DefineSubagentRequest,
-) -> Result<SubagentDefinitionRecord, SubagentError> {
-    if state.hub.is_orchestrated_child(parent_session_id)
-        || state.hub.is_managed_child(parent_session_id)
-    {
-        return Err(SubagentError::new(
-            "nested_subagent_forbidden",
-            "subagent and managed child sessions cannot define subagents",
-        ));
-    }
-    if !valid_type_name(&req.name) {
-        return Err(SubagentError::new(
-            "invalid_argument",
-            "name must match ^[a-z][a-z0-9_-]{0,47}$",
-        ));
-    }
-    if RESERVED_TYPE_NAMES.contains(&req.name.as_str()) {
-        return Err(SubagentError::new(
-            "reserved_type_name",
-            format!("subagent type {:?} is built-in and immutable", req.name),
-        ));
-    }
-    if req.description.trim().is_empty() || req.description.len() > MAX_DESCRIPTION_BYTES {
-        return Err(SubagentError::new(
-            "invalid_argument",
-            "description must be 1..512 bytes",
-        ));
-    }
-    if req.system_prompt.trim().is_empty() || req.system_prompt.len() > MAX_SYSTEM_PROMPT_BYTES {
-        return Err(SubagentError::new(
-            "invalid_argument",
-            "system_prompt must be 1..32768 bytes",
-        ));
-    }
-    let Some(store) = state.store.as_ref() else {
-        return Err(SubagentError::new(
-            "storage_unavailable",
-            "durable storage unavailable",
-        ));
-    };
-    match store
-        .upsert_subagent_definition(UpsertSubagentDefinition {
-            parent_session_id: parent_session_id.to_owned(),
-            name: req.name,
-            description: req.description,
-            system_prompt: req.system_prompt,
-            enable_write_tools: req.enable_write_tools,
-            enable_mcp_tools: req.enable_mcp_tools,
-            now_ms: now_ms(),
-        })
-        .await
-    {
-        Ok(UpsertSubagentDefinitionOutcome::Saved(rec)) => Ok(rec),
-        Ok(UpsertSubagentDefinitionOutcome::CapacityExceeded) => Err(SubagentError::new(
-            "definition_capacity",
-            "maximum of 32 custom subagent definitions per session reached",
-        )),
-        Err(error) => Err(SubagentError::new("storage_error", error.to_string())),
-    }
-}
-
-struct ResolvedType {
-    name: String,
-    system_prompt: String,
-    enable_write_tools: bool,
-    enable_mcp_tools: bool,
-}
-
-async fn resolve_type(
-    state: &AppState,
-    parent_session_id: &str,
-    type_name: Option<&str>,
-) -> Result<ResolvedType, SubagentError> {
-    let name = type_name.unwrap_or("self");
-    match name {
-        "self" => Ok(ResolvedType {
-            name: "self".to_owned(),
-            system_prompt: String::new(),
-            enable_write_tools: true,
-            enable_mcp_tools: true,
-        }),
-        "research" => Ok(ResolvedType {
-            name: "research".to_owned(),
-            system_prompt: "You are a read-only codebase research subagent. Inspect files and report findings concisely with exact paths and line references.".to_owned(),
-            enable_write_tools: false,
-            enable_mcp_tools: false,
-        }),
-        custom => {
-            let Some(store) = state.store.as_ref() else {
-                return Err(SubagentError::new("storage_unavailable", "durable storage unavailable"));
-            };
-            let Some(def) = store
-                .get_subagent_definition(parent_session_id, custom)
-                .await
-                .map_err(|e| SubagentError::new("storage_error", e.to_string()))?
-            else {
-                return Err(SubagentError::new(
-                    "unknown_subagent_type",
-                    format!("unknown subagent type {custom:?}"),
-                ));
-            };
-            Ok(ResolvedType {
-                name: def.name,
-                system_prompt: def.system_prompt,
-                enable_write_tools: def.enable_write_tools,
-                enable_mcp_tools: def.enable_mcp_tools,
-            })
-        }
-    }
-}
-
 /// Emit a Controller-projected `SUBAGENT_UPDATE` (`cowboy_subagent`) onto the
-/// parent session so Web/iOS render Tier B children natively in `SubagentCard`.
+/// parent session so Web/iOS render Swarm workers natively in `SubagentCard`.
 pub async fn emit_parent_subagent_update(
     state: &AppState,
     rec: &SubagentSessionRecord,
@@ -442,7 +279,7 @@ pub async fn emit_parent_subagent_update(
 }
 
 fn build_turn_1_prompt(
-    resolved: &ResolvedType,
+    swarm: &SwarmLaunchPolicy,
     role: &str,
     workspace_mode: SubagentWorkspaceMode,
     workspace_path: &str,
@@ -450,7 +287,7 @@ fn build_turn_1_prompt(
     prompt: &str,
 ) -> String {
     let mut out = String::from("<cowboy_subagent_role>\n");
-    out.push_str(&format!("Role: {role}\nType: {}\n", resolved.name));
+    out.push_str(&format!("Role: {role}\nType: swarm\n"));
     out.push_str(&format!(
         "Workspace mode: {} (isolated worktree at {workspace_path})\n",
         workspace_mode.as_str()
@@ -458,13 +295,8 @@ fn build_turn_1_prompt(
     if let Some(branch) = branch_name {
         out.push_str(&format!("Git branch: {branch}\n"));
     }
-    if !resolved.enable_write_tools {
+    if !swarm.enable_write_tools {
         out.push_str("Permissions: STRICT READ-ONLY (no file edits or shell mutations).\n");
-    }
-    if !resolved.system_prompt.is_empty() {
-        out.push_str("\nRole instructions:\n");
-        out.push_str(&resolved.system_prompt);
-        out.push('\n');
     }
     out.push_str("</cowboy_subagent_role>\n\n");
     out.push_str(prompt);
@@ -531,12 +363,6 @@ fn validate_start_request(
             "durable subagents require workspace \"share\" or \"branch\"",
         )
     })?;
-    if req.background && req.wait_seconds.unwrap_or(0) > 0 {
-        return Err(SubagentError::new(
-            "invalid_argument",
-            "background: true cannot be combined with wait_seconds > 0",
-        ));
-    }
     if !parent_supports_subagent_worktrees(state, parent_session_id) {
         return Err(SubagentError::new(
             "subagent_worktrees_unavailable",
@@ -648,7 +474,7 @@ async fn refuse_new_child(
         .map_err(|refusal| SubagentError::new(refusal.code, refusal.message()))
 }
 
-/// Start a durable Tier B subagent (`workspace: "share" | "branch"`).
+/// Start a Swarm worker (`workspace: "share" | "branch"`).
 pub async fn start_subagent(
     state: &Arc<AppState>,
     parent_session_id: &str,
@@ -661,21 +487,12 @@ pub async fn start_subagent(
     refuse_serialized_subagent(state, &parent_meta)?;
     let validated_model =
         validate_requested_model(&state.hub, parent_session_id, req.model.as_deref())?;
-    let resolved = match &req.swarm {
-        Some(policy) => ResolvedType {
-            name: "swarm".to_owned(),
-            system_prompt: String::new(),
-            enable_write_tools: policy.enable_write_tools,
-            enable_mcp_tools: policy.enable_mcp_tools,
-        },
-        None => resolve_type(state, parent_session_id, req.type_name.as_deref()).await?,
-    };
     let role: String = req
         .role
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or(&resolved.name)
+        .unwrap_or("swarm")
         .chars()
         .take(MAX_ROLE_BYTES)
         .collect();
@@ -688,8 +505,8 @@ pub async fn start_subagent(
         .await
         .unwrap_or(0);
     let args_hash = crate::managed_calls::canonical_digest(&json!({
-        "prompt": req.prompt, "type_name": resolved.name, "role": role,
-        "workspace": workspace_mode.as_str(), "model": validated_model, "background": req.background,
+        "prompt": req.prompt, "type_name": "swarm", "role": role,
+        "workspace": workspace_mode.as_str(), "model": validated_model, "background": true,
     }));
     let outcome = store
         .admit_subagent_start(AdmitSubagentStart {
@@ -705,12 +522,12 @@ pub async fn start_subagent(
             provider_account_id: parent_meta.provider_account_id.as_str().to_owned(),
             runtime_machine_id: parent_meta.machine_id.clone(),
             target_machine_id: parent_binding.environment.machine_id.clone(),
-            type_name: resolved.name.clone(),
+            type_name: "swarm".to_owned(),
             role,
             workspace_mode,
             model: validated_model,
-            enable_write_tools: resolved.enable_write_tools,
-            enable_mcp_tools: resolved.enable_mcp_tools,
+            enable_write_tools: req.swarm.enable_write_tools,
+            enable_mcp_tools: req.swarm.enable_mcp_tools,
             prompt_preview: req.prompt.clone(),
             clear_generation: clear_gen,
             now_ms: now_ms(),
@@ -730,28 +547,23 @@ pub async fn start_subagent(
         .acquire_subagent_start_lease(&admitted.child_session_id);
 
     // Prepare child runtime & PreparationV1, letting execution::sessions be the sole Action::Prepare driver.
-    let prepared_binding = match prepare_child_session(
-        state,
-        &parent_meta,
-        &parent_binding,
-        &admitted,
-        req.swarm.as_ref(),
-    )
-    .await
-    {
-        Ok(binding) => binding,
-        Err(err) => {
-            reconcile::cleanup_aborted_start(
-                state,
-                &admitted.subagent_id,
-                &admitted.child_session_id,
-                &err.message,
-            )
-            .await;
-            drop(start_lease);
-            return Err(err);
-        }
-    };
+    let prepared_binding =
+        match prepare_child_session(state, &parent_meta, &parent_binding, &admitted, &req.swarm)
+            .await
+        {
+            Ok(binding) => binding,
+            Err(err) => {
+                reconcile::cleanup_aborted_start(
+                    state,
+                    &admitted.subagent_id,
+                    &admitted.child_session_id,
+                    &err.message,
+                )
+                .await;
+                drop(start_lease);
+                return Err(err);
+            }
+        };
 
     let Some(running) = store
         .mark_subagent_running(
@@ -781,7 +593,7 @@ pub async fn start_subagent(
     emit_parent_subagent_update(state, &running, None).await;
 
     let full_prompt = build_turn_1_prompt(
-        &resolved,
+        &req.swarm,
         &running.role,
         workspace_mode,
         &running.workspace_path,
@@ -796,8 +608,7 @@ pub async fn start_subagent(
     );
     drop(start_lease);
 
-    let wait = req.wait_seconds.filter(|_| !req.background);
-    Ok((view_after_wait(state, running, 1, wait).await?, false))
+    Ok((SubagentView::from_record(&running), false))
 }
 
 fn persist_child_context(
@@ -828,7 +639,7 @@ async fn prepare_child_session(
     parent_meta: &SessionMeta,
     parent_binding: &crate::execution_environment::BindingV1,
     admitted: &SubagentSessionRecord,
-    swarm: Option<&SwarmLaunchPolicy>,
+    swarm: &SwarmLaunchPolicy,
 ) -> Result<crate::execution_environment::BindingV1, SubagentError> {
     let Response::RuntimePrepared { runtime: location } = state
         .machine_control
@@ -877,12 +688,10 @@ async fn prepare_child_session(
         admitted.workspace_mode,
     );
 
-    if let Some(policy) = swarm {
-        // Before registration, so that no viewer sees it as a root session.
-        state
-            .hub
-            .set_swarm_identity(&admitted.child_session_id, policy.clone());
-    }
+    // Before registration, so that no viewer sees it as a root session.
+    state
+        .hub
+        .set_swarm_identity(&admitted.child_session_id, swarm.clone());
 
     let ws_ref = MachineWorkspace {
         id: parent_binding.workspace.id.clone(),
@@ -930,17 +739,6 @@ async fn prepare_child_session(
     ))
     .await
     .map_err(|e| SubagentError::new("child_registration_failed", e))?;
-
-    let policy = SubagentLaunchPolicy {
-        parent_session_id: parent_meta.id.clone(),
-        enable_write_tools: admitted.enable_write_tools,
-        enable_mcp_tools: admitted.enable_mcp_tools,
-    };
-    if swarm.is_none() {
-        state
-            .hub
-            .set_subagent_identity(&admitted.child_session_id, parent_meta.id.clone(), policy);
-    }
 
     if let Some(model) = admitted.model.as_deref().filter(|m| !m.trim().is_empty()) {
         state
@@ -1012,7 +810,7 @@ async fn observe_child_preparation(
     }
 }
 
-/// Send a follow-up prompt to an `idle` Tier B durable subagent.
+/// Send a follow-up prompt to an idle Swarm worker.
 pub async fn send_subagent_message(
     state: &Arc<AppState>,
     parent_session_id: &str,
@@ -1023,12 +821,6 @@ pub async fn send_subagent_message(
         return Err(SubagentError::new(
             "invalid_argument",
             "message must be 1..65536 bytes",
-        ));
-    }
-    if req.background && req.wait_seconds.unwrap_or(0) > 0 {
-        return Err(SubagentError::new(
-            "invalid_argument",
-            "background: true cannot be combined with wait_seconds > 0",
         ));
     }
     let parent_info = state
@@ -1050,7 +842,7 @@ pub async fn send_subagent_message(
     let args_hash = crate::managed_calls::canonical_digest(&json!({
         "subagent_id": req.subagent_id,
         "message": req.message,
-        "background": req.background,
+        "background": true,
     }));
     let existing_child_id = store
         .subagent_session(parent_session_id, &req.subagent_id)
@@ -1058,17 +850,6 @@ pub async fn send_subagent_message(
         .ok()
         .flatten()
         .map(|rec| rec.child_session_id);
-    // Its swarm limits how often a worker is prompted.
-    if !req.for_swarm
-        && existing_child_id
-            .as_deref()
-            .is_some_and(|child| state.hub.is_swarm_worker(child))
-    {
-        return Err(SubagentError::new(
-            "swarm_worker",
-            "this is a swarm worker; post to the swarm board and name it",
-        ));
-    }
     let turn_lease = existing_child_id
         .as_deref()
         .map(|cid| state.hub.acquire_subagent_start_lease(cid));
@@ -1146,116 +927,7 @@ pub async fn send_subagent_message(
         "subagent_turn",
     );
     drop(turn_lease);
-
-    let wait = req.wait_seconds.filter(|_| !req.background);
-    Ok((
-        view_after_wait(state, session, turn.turn_seq, wait).await?,
-        false,
-    ))
-}
-
-/// The subagent as it is now, or once the turn settles within the wait asked for.
-async fn view_after_wait(
-    state: &Arc<AppState>,
-    session: SubagentSessionRecord,
-    turn_seq: i64,
-    wait_seconds: Option<u64>,
-) -> Result<SubagentView, SubagentError> {
-    let Some(wait_secs) = wait_seconds.filter(|secs| *secs > 0) else {
-        return Ok(SubagentView::from_record(&session));
-    };
-    let latest = wait_for_turn_settle(
-        state,
-        &session.parent_session_id,
-        &session.subagent_id,
-        turn_seq,
-        wait_secs,
-    )
-    .await?;
-    Ok(SubagentView::from_record(&latest))
-}
-
-async fn wait_for_turn_settle(
-    state: &Arc<AppState>,
-    parent_session_id: &str,
-    subagent_id: &str,
-    expected_turn_seq: i64,
-    wait_seconds: u64,
-) -> Result<SubagentSessionRecord, SubagentError> {
-    let store = state
-        .store
-        .as_ref()
-        .ok_or_else(|| SubagentError::new("storage_unavailable", "durable storage unavailable"))?;
-    let deadline =
-        Instant::now() + Duration::from_secs(wait_seconds.min(MAX_SUBAGENT_READ_WAIT_SECS));
-    loop {
-        let Some(rec) = store
-            .subagent_session(parent_session_id, subagent_id)
-            .await
-            .map_err(|e| SubagentError::new("storage_error", e.to_string()))?
-        else {
-            return Err(SubagentError::new(
-                "subagent_not_found",
-                "durable subagent not found",
-            ));
-        };
-        if !rec.state.is_active() || rec.active_turn_seq > expected_turn_seq {
-            withdraw_notices_for_result_read(
-                state,
-                parent_session_id,
-                subagent_id,
-                rec.active_turn_seq,
-            )
-            .await;
-            return Ok(rec);
-        }
-        if Instant::now() >= deadline {
-            return Ok(rec);
-        }
-        tokio::time::sleep(POLL_INTERVAL).await;
-    }
-}
-
-/// Long-poll `wait_seconds <= 30` and withdraw pending `subagent-notice:` rows
-/// (`turn_seq <= read_turn_seq`) under the settlement fence once settled.
-pub async fn read_subagent(
-    state: &Arc<AppState>,
-    parent_session_id: &str,
-    subagent_id: &str,
-    wait_seconds: u64,
-) -> Result<SubagentView, SubagentError> {
-    let store = state
-        .store
-        .as_ref()
-        .ok_or_else(|| SubagentError::new("storage_unavailable", "durable storage unavailable"))?;
-    let clamped = wait_seconds.min(MAX_SUBAGENT_READ_WAIT_SECS);
-    let deadline = Instant::now() + Duration::from_secs(clamped);
-    loop {
-        let Some(rec) = store
-            .subagent_session(parent_session_id, subagent_id)
-            .await
-            .map_err(|e| SubagentError::new("storage_error", e.to_string()))?
-        else {
-            return Err(SubagentError::new(
-                "subagent_not_found",
-                "durable subagent not found",
-            ));
-        };
-        if !rec.state.is_active() {
-            withdraw_notices_for_result_read(
-                state,
-                parent_session_id,
-                subagent_id,
-                rec.active_turn_seq,
-            )
-            .await;
-            return Ok(SubagentView::from_record(&rec));
-        }
-        if Instant::now() >= deadline {
-            return Ok(SubagentView::from_record(&rec));
-        }
-        tokio::time::sleep(POLL_INTERVAL).await;
-    }
+    Ok((SubagentView::from_record(&session), false))
 }
 
 /// Kill one or all durable subagents owned by `parent_session_id`, transitioning
@@ -1308,33 +980,6 @@ pub async fn kill_subagents(
         });
     }
     Ok(views)
-}
-
-/// Withdraw all pending `enqueued` notices for `(parent, subagent_id)` with
-/// `turn_seq <= max_turn_seq` under the Hub settlement fence (`pending_commit_lock`).
-pub async fn withdraw_notices_for_result_read(
-    state: &Arc<AppState>,
-    parent_session_id: &str,
-    subagent_id: &str,
-    max_turn_seq: i64,
-) {
-    let _commit_guard = state.hub.pending_commit_lock(parent_session_id).await;
-    if let Some(store) = state.store.as_ref() {
-        let _ = store
-            .withdraw_subagent_notices_up_to(
-                parent_session_id,
-                subagent_id,
-                max_turn_seq,
-                "result_read",
-                now_ms(),
-            )
-            .await;
-    }
-    for seq in 1..=max_turn_seq.max(0) {
-        let cid = completion_id_for_subagent_turn(subagent_id, seq);
-        state.hub.clear_all_notice_claims(parent_session_id, &cid);
-        let _ = state.hub.withdraw_queued_by_cmid(parent_session_id, &cid);
-    }
 }
 
 /// Submit `subagent-notice:<subagent_id>:<turn_seq>` to Hub if its durable notice
@@ -1464,14 +1109,10 @@ pub fn format_subagent_notice(
         text.push_str("\nResult:\n");
         text.push_str(&body.chars().take(4000).collect::<String>());
     }
-    text.push_str(&format!(
-        "\nInspect with ManageSubagents(action=\"status\", subagent_id=\"{}\"), continue with SendSubagentMessage, or clean up with ManageSubagents(action=\"kill\", subagent_ids=[\"{}\"]).",
-        rec.subagent_id, rec.subagent_id
-    ));
     text
 }
 
-/// Tier B inherits the parent's credential scope and requires another
+/// A Swarm worker inherits the parent's credential scope and requires another
 /// worker. A serialized parent cannot wait for that second account owner.
 fn refuse_serialized_subagent(state: &AppState, parent: &SessionMeta) -> Result<(), SubagentError> {
     state
