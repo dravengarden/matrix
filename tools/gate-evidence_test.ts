@@ -148,9 +148,7 @@ function sample() {
       .split(" ")
       .map((n) => "==> " + n + " (serial)"),
     ...["gate-audits", "test-rust-clock"].map((n) => "==> " + n + " (background, exit 0)"),
-    ...["code-adapter", "test-postgres", "logs-conformance"].map(
-      (n) => "==> " + n + " (post, exit 0)",
-    ),
+    ...["code-adapter", "logs-conformance"].map((n) => "==> " + n + " (post, exit 0)"),
     "(pass) button [0.12ms]",
     " 1 pass",
     "✔ session (0.25ms)",
@@ -257,4 +255,19 @@ test("matching records cannot authorize caller overrides or weakened Rust lints"
   const missing = JSON.parse(identity);
   delete missing.environment.PATH;
   assertThrows(() => binding(files(log, native, 0, JSON.stringify(missing))));
+});
+
+test("the full gate requires exactly the three remaining post lanes", () => {
+  const text = sample();
+  const post = inventory(text, read).lanes.filter((line) => line.includes("(post,"));
+  assertEquals(post, [
+    "code-adapter (post, exit 0)",
+    "idle-sessions (post, exit 0)",
+    "logs-conformance (post, exit 0)",
+  ]);
+  for (const lane of post) {
+    assertThrows(() => inventory(text.replace("==> " + lane, ""), read));
+    assertThrows(() => inventory(text + "\n==> " + lane, read));
+  }
+  assertThrows(() => inventory(text + "\n==> test-postgres (post, exit 0)", read));
 });
