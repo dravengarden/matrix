@@ -1,0 +1,58 @@
+{
+  "plugins": [
+    "typescript"
+  ],
+  "categories": {
+    "correctness": "error"
+  },
+  "rules": {
+    "typescript/no-explicit-any": "error",
+    "typescript/consistent-type-assertions": [
+      "error",
+      {
+        "assertionStyle": "never"
+      }
+    ],
+    "typescript/no-non-null-assertion": "error",
+    "typescript/no-unsafe-assignment": "error",
+    "typescript/no-unsafe-argument": "error",
+    "typescript/no-unsafe-call": "error",
+    "typescript/no-unsafe-member-access": "error",
+    "typescript/no-unsafe-return": "error",
+    "typescript/switch-exhaustiveness-check": "error",
+    "typescript/no-floating-promises": [
+      "error",
+      {
+        "ignoreVoid": false
+      }
+    ],
+    "typescript/no-misused-promises": "error",
+    "typescript/strict-boolean-expressions": [
+      "error",
+      {
+        "allowString": false,
+        "allowNumber": false,
+        "allowNullableObject": false
+      }
+    ],
+    "typescript/prefer-readonly": "error",
+    "typescript/prefer-as-const": "off",
+    "actor/pure": "error",
+    "typescript/no-unsafe-type-assertion": "error",
+    "typescript/no-unsafe-function-type": "error",
+    "typescript/no-unsafe-class-instance-assignment": "error",
+    "typescript/no-unsafe-enum-comparison": "error",
+    "typescript/no-unsafe-enum-assignment": "error",
+    "max-lines-per-function": [
+      "error",
+      150
+    ],
+    "max-lines": [
+      "error",
+      800
+    ]
+  },
+  "jsPlugins": [
+    "./rules.mjs"
+  ]
+}
