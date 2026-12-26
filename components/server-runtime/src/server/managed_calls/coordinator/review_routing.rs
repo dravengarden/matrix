@@ -727,11 +727,17 @@ async fn ready_target(
             readiness.account,
         )
     };
-    let runnable = agent_tools::presets_on(
+    let mut runnable = agent_tools::presets_on(
         state,
         &target.agent,
         generation.as_ref().map(|(v, d)| (v.as_str(), d.as_str())),
     );
+    super::super::release::independent_presets(request, &target.agent, &mut runnable).map_err(
+        |cause| {
+            tracing::warn!(%cause,session=%meta.id,"release review routing refused");
+            "release_review_unavailable"
+        },
+    )?;
     let quota = if request.purpose.is_review() && continued.is_none() {
         account_quota(state, meta, &account).await
     } else {

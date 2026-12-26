@@ -13,6 +13,7 @@ pub(super) fn fixture() -> Claim {
         requester: "claude-code".into(),
         provider: "codex".into(),
         preset: "astra-6-3-medium".into(),
+        model: "gpt-6.3-astra".into(),
         document: "{}".into(),
         required: vec![],
     }
@@ -190,5 +191,49 @@ fn review_record_logs_reservation_and_admission_causes() -> Result<()> {
             json!({"commit":c.commit,"session":c.parent,"call":c.call,"reason":reason,"cause":format!("{cause:#}")})
         );
     }
+    Ok(())
+}
+
+#[test]
+fn signer_review_7_generic_label_is_not_a_release() {
+    let ordinary = Request::parse(&serde_json::to_vec(&json!({
+        "schema":1,"request_id":"ordinary","purpose":"analysis","instruction":"Read the files",
+        "context":{"scope":"current-worktree"},"conversation":{"mode":"fresh"},"access":"read-only",
+        "labels":{"release_commit":"a".repeat(40)}
+    })).unwrap()).unwrap();
+    let dedicated = fixed(&"a".repeat(40), "review").unwrap();
+    let persisted = Request::parse(&serde_json::to_vec(&dedicated).unwrap()).unwrap();
+    assert!(requested(&persisted));
+    let mut generic = persisted.clone();
+    generic.view_release = None;
+    assert!(!requested(&generic));
+    assert_ne!(generic.digest(), dedicated.digest());
+    let gateway = Action::Start {
+        provider: "auto".into(),
+        request: Box::new(persisted),
+        wait_ms: 0,
+        preset: None,
+    };
+    assert!(gateway.validate().is_err());
+    assert!(!requested(&ordinary));
+    assert!(independent_presets(&ordinary, "codex", &mut json!([])).is_ok());
+}
+
+#[test]
+fn signer_review_1_routing_and_binding_use_executed_model() -> Result<()> {
+    let mut presets = json!([{"values":{"model":"claude-opus-5-5"}},{"values":{"model":"unknown"}},{"values":{"model":"gemini-3-neon"}}]);
+    filter_vendor("antigravity", &mut presets, Some("anthropic"))?;
+    assert_eq!(presets, json!([{"values":{"model":"gemini-3-neon"}}]));
+    let mut c = fixture();
+    c.provider = "antigravity".into();
+    c.model = "gemini-3-neon".into();
+    let mut call = record(&c)?;
+    call.configuration
+        .as_mut()
+        .unwrap()
+        .insert("model".into(), "claude-opus-5-5".into());
+    assert!(c.binding(&call).is_err());
+    c.model = "claude-opus-5-5".into();
+    assert_eq!(c.binding(&call)?["vendor"], "anthropic");
     Ok(())
 }

@@ -13,6 +13,11 @@ fn begin(j: &mut Journal<'_>, n: usize, provider: &str) -> Result<String> {
         call: &call,
         provider,
         preset: "signed",
+        model: if provider == "claude-code" {
+            "opus"
+        } else {
+            "gpt-6.3-astra"
+        },
         revision: &crate::digest::hex_sha256(j.document("{}")?.as_bytes()),
     })?;
     Ok(call)
@@ -50,12 +55,14 @@ fn review_record_pair_requires_both_families_and_fresh_calls() -> Result<()> {
     accept(&mut j, 1, "claude-code")?;
     let review = j.review(&id(1))?;
     assert!(begin(&mut j, 1, "other").is_err());
-    for change in 0..5 {
+    for change in 0..7 {
         let mut altered = review.clone();
         match change {
             0 => altered.votes[1].provider = "codex-other".into(),
             1 => altered.votes[1].call = altered.votes[0].call.clone(),
             2 => altered.votes[1].revision.push('a'),
+            5 => altered.votes[1].model = "unknown".into(),
+            6 => altered.votes[1].vendor = "google".into(),
             3 => altered.votes[0].prompt.clear(),
             _ => altered.votes[0].text = "{}".into(),
         }
@@ -83,8 +90,9 @@ fn review_record_fourth_tree_refused_even_after_restart_or_comment_edit() -> Res
             tree: &id(91),
             base: &id(90),
             call: "another-session",
-            provider: "different",
+            provider: "antigravity",
             preset: "other",
+            model: "gemini-3-neon",
             revision: &crate::digest::hex_sha256(changed.as_bytes())
         })
         .is_err()
@@ -379,5 +387,37 @@ fn review_record_operator_reset_preserves_findings_and_controller_access() -> Re
     accept(&mut j, 7, "codex")?;
     accept(&mut j, 7, "claude-code")?;
     j.review(&id(7))?;
+    Ok(())
+}
+
+#[test]
+fn signer_review_1_claude_through_two_adapters_is_one_vendor() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut j = Journal::open(temp.path())?;
+    for (provider, preset) in [
+        ("claude-code", "opus-high"),
+        ("antigravity", "claude-opus-high"),
+    ] {
+        let slot = j.start(StartInput {
+            commit: &id(1),
+            tree: &id(2),
+            base: &id(0),
+            call: provider,
+            provider,
+            preset,
+            model: if provider == "antigravity" {
+                "claude-opus-5-5"
+            } else {
+                "opus"
+            },
+            revision: &"d".repeat(64),
+        });
+        if provider == "antigravity" && slot.is_err() {
+            return Ok(());
+        }
+        slot?;
+        j.finish(provider, "account", &yes(&j)?, true)?;
+    }
+    assert!(j.review(&id(1)).is_err(), "both Claude votes passed");
     Ok(())
 }

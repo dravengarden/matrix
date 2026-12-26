@@ -159,6 +159,8 @@ pub fn start(state: &Arc<AppState>) {
                         })
                         .await?;
                         if record.input_revision.as_ref() != Some(&vote.revision)
+                            || record.configuration.as_ref().and_then(|c| c.get("model")) != Some(&vote.model)
+                            || record.provider != vote.provider || record.preset.as_ref() != Some(&vote.preset)
                             || record.provider_account_id.as_ref().map(|a| a.as_str())
                                 != Some(vote.account.as_str())
                             || record.result.as_ref().and_then(|r| r["text"].as_str())

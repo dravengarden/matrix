@@ -507,6 +507,7 @@ mod tests {
                 call: provider,
                 provider,
                 preset: "signed",
+                model: if provider=="codex"{"gpt-6.3-astra"}else{"opus"},
                 revision: &"d".repeat(64),
             })?;
             let reply = json!({"review_complete":true,"summary":"checked","findings":[],"verdict":"approve"});
