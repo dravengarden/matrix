@@ -20,8 +20,9 @@ model Bin { bits: Bits; count: Time; }
 alias Histogram = List<Bin,65>;
 model Unit { key: Time; numerator: Signed; denominator: Signed; bins?: Histogram; }
 alias Units = List<Unit,4096>;
-model Cell { units: Units; events: Time; missing: Time; excluded: Time; seed?: Seed; }
-alias Total = Nullable<Cell>;
+model Cell { units: Units; events: Time; missing: Time; seed?: Seed; }
+alias MaybeCell = Nullable<Cell>;
+model Total { cell: MaybeCell; excluded: Time; }
 enum Statistic { ratio, proportion, mean_per_unit, quantile }
 model Metric { id: Label; statistic: Statistic; min_units: Time; quantile?: Time; scale?: Time; }
 model Summary {
@@ -42,7 +43,7 @@ model Comparison {
 model Compared { tag: CompareTag; value: Comparison; }
 
 alias MetricTag = "metric";
-model Bucket { at: Time; cell: Total; }
+model Bucket { at: Time; cell: MaybeCell; }
 alias Buckets = List<Bucket,4096>;
 model Group { value: Maybe; buckets: Buckets; }
 alias Groups = List<Group,4096>;

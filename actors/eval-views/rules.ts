@@ -5,7 +5,7 @@ import {
   type T_Command,
   type T_Fact,
   type T_Metric,
-  type T_Total,
+  type T_MaybeCell,
   type T_Health,
   type T_Drill,
   type T_SeriesQuery,
@@ -47,12 +47,12 @@ function valid(f: T_Fact): boolean {
     m.statistic === "quantile"
       ? level(m) > 0 && level(m) < 1
       : m.quantile === undefined && m.scale === undefined;
-  const cell = (c: T_Total) => c === null || unique(c.units);
+  const cell = (c: T_MaybeCell) => c === null || unique(c.units);
   const buckets = (rows: T_Buckets) =>
     rows.every((r) => cell(r.cell)) && new Set(rows.map((r) => r.at)).size === rows.length;
   switch (f.tag) {
     case "compare":
-      return metric(f.metric) && cell(f.a) && cell(f.b);
+      return metric(f.metric) && cell(f.a.cell) && cell(f.b.cell);
     case "drilldown":
       return (
         metric(f.metric) &&
@@ -67,8 +67,8 @@ function valid(f: T_Fact): boolean {
         f.scores.every(
           (s) =>
             metric(s.metric) &&
-            cell(s.current) &&
-            cell(s.previous) &&
+            cell(s.current.cell) &&
+            cell(s.previous.cell) &&
             (s.sparkline === undefined || buckets(s.sparkline)),
         )
       );
@@ -76,7 +76,7 @@ function valid(f: T_Fact): boolean {
       const groups = f.groups ?? [];
       return (
         metric(f.metric) &&
-        cell(f.total) &&
+        cell(f.total.cell) &&
         f.step > 0 &&
         f.window.to_ms > f.window.from_ms &&
         Math.ceil((f.window.to_ms - f.window.from_ms) / f.step) <= 4096 &&
@@ -336,7 +336,7 @@ function overview(f: T_Overview, b: Budget, now: number) {
             s.updated.length === 0 ? null : Math.max(0, now - Math.min(...s.updated)),
           capture_drop_rate: exposure === 0 ? null : f.dropped / exposure,
           capture_scope: "installation",
-          excluded_facts: s.current?.excluded ?? 0,
+          excluded_facts: s.current.excluded,
         },
         ...(sparkline === undefined ? {} : { sparkline }),
       },
@@ -366,17 +366,17 @@ function render(f: T_Fact, b: Budget, now: number): unknown {
         budget: b.body(),
       };
     case "metric": {
-      const summary = estimate(f.metric, f.total, b).summary;
+      const summary = estimate(f.metric, f.total.cell, b, f.total.excluded).summary;
       return {
         schema: "matrix.evals.metric/v1",
         summary,
         series: series(f, b, now),
         distribution:
           f.distribution !== undefined &&
-          f.total !== null &&
+          f.total.cell !== null &&
           summary.estimate !== null &&
           f.metric.statistic === "quantile"
-            ? distribution(f.total, f.distribution)
+            ? distribution(f.total.cell, f.distribution)
             : null,
         ...control(f, b),
         budget: b.body(),

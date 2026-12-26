@@ -16,10 +16,9 @@ export type Cell = {
   readonly units: readonly Unit[];
   readonly events: number;
   readonly missing: number;
-  readonly excluded: number;
   readonly seed?: T_Seed;
 };
-export const empty: Cell = { units: [], events: 0, missing: 0, excluded: 0 };
+export const empty: Cell = { units: [], events: 0, missing: 0 };
 
 export function merge(cells: readonly Cell[]): Cell {
   // The same incarnation may contribute to several collapsed strata.
@@ -38,7 +37,6 @@ export function merge(cells: readonly Cell[]): Cell {
     units,
     events: sum(cells.map((c) => c.events)),
     missing: sum(cells.map((c) => c.missing)),
-    excluded: sum(cells.map((c) => c.excluded)),
     ...(seed === undefined ? {} : { seed }),
   };
 }
@@ -109,6 +107,7 @@ function estimate(
   m: T_Metric,
   cell: Cell | null,
   b: Budget,
+  excluded = 0,
 ): { readonly summary: Summary; readonly fitted: Ratio | null } {
   const units = cell?.units ?? [],
     n = units.filter((u) => eligible(m, u)).length;
@@ -145,14 +144,14 @@ function estimate(
     ci_method: result.ci === null ? null : method,
     n_units: n,
     n_events: cell?.events ?? 0,
-    excluded: { no_session_identity: cell?.excluded ?? 0, measure_absent: cell?.missing ?? 0 },
+    excluded: { no_session_identity: excluded, measure_absent: cell?.missing ?? 0 },
   };
   return { summary, fitted };
 }
 function compare(
   m: T_Metric,
-  a: T_Total,
-  c: T_Total,
+  aTotal: T_Total,
+  bTotal: T_Total,
   seed: T_Seed | undefined,
   b: Budget,
   currentFirst = false,
@@ -164,8 +163,11 @@ function compare(
   readonly difference: ReturnType<typeof change>;
   readonly relative: ReturnType<typeof change>;
 } {
-  const first = currentFirst ? estimate(m, c, b) : estimate(m, a, b);
-  const second = currentFirst ? estimate(m, a, b) : estimate(m, c, b);
+  const side = (total: T_Total) => estimate(m, total.cell, b, total.excluded);
+  const first = side(currentFirst ? bTotal : aTotal);
+  const second = side(currentFirst ? aTotal : bTotal);
+  const a = aTotal.cell,
+    c = bTotal.cell;
   const left = currentFirst ? second : first,
     right = currentFirst ? first : second;
   const keys = new Set(a?.units.filter((u) => eligible(m, u)).map((u) => u.key));

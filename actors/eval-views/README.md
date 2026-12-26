@@ -25,7 +25,9 @@ incarnation. Assign increasing numeric ordinals in Rust cluster-key order,
 shared by **all** sides of the request. Each cell has at most one entry per
 ordinal. Mean denominators count matched numerator contributions. The mean
 itself uses the number of exposed incarnations. A null cell means exhausted
-work. An empty cell means no exposure.
+work. An empty cell means no exposure. Each window total pairs its nullable
+cell with the independent count of facts without session identity, even when
+the fold exhausted its budget.
 
 Pass the quantile as an integer numerator and scale. Each bootstrap seed
 is the first eight SHA-256 bytes of the existing Rust seed string as two
@@ -60,7 +62,11 @@ renderer until the host can serve the entire supported range. Never
 truncate units to fit a view.
 
 The tests use the same synthetic vectors as `components/evals-stats`.
-Every number is checked within `1e-9 * max(1, abs(expected))`. Field sets,
+View numbers are checked within `1e-9 * max(1, abs(expected))`. The
+beta-binomial fit stops at Rust’s `1e-7` for both gradient and step. Tests
+check its posterior means at the same fixed view tolerance and its internal
+prior at the vector’s declared tolerance. A separate `1e-10` solve retains
+the full precision check against the polished SciPy reference. Field sets,
 array lengths, ordering, missing values and reason codes must agree exactly.
 
 [Recorded projections](tests/recorded.json) come from the Rust

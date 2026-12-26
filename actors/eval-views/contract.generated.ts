@@ -1,7 +1,34 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part2.generated.ts";
-import { Refusal, record, refusal, type T_Compare, decodeCompare, type T_SeriesQuery, decodeSeriesQuery, type T_Drill, decodeDrill, type T_Overview, decodeOverview, type T_Health, decodeHealth, array, type T_Time, decodeTime } from "./contract.part2.generated.ts";
+import { Refusal, record, refusal, type T_HealthTag, decodeHealthTag, type T_Lanes, decodeLanes, type T_Projectors, decodeProjectors, type T_Time, decodeTime, type T_At, decodeAt, type T_Compare, decodeCompare, type T_SeriesQuery, decodeSeriesQuery, type T_Drill, decodeDrill, type T_Overview, decodeOverview, array } from "./contract.part2.generated.ts";
 
+
+export type T_Health = { readonly tag: T_HealthTag; readonly lanes: T_Lanes; readonly projectors: T_Projectors; readonly emitted: T_Time; readonly dropped: T_Time; readonly oldest: T_At };
+
+export function decodeHealth(raw: unknown): T_Health | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["tag", "lanes", "projectors", "emitted", "dropped", "oldest"];
+  if (Object.keys(raw).some(k => !keys.includes(k))) return refusal;
+  if (!Object.hasOwn(raw, "tag")) return refusal;
+  const v_tag = decodeHealthTag(raw["tag"]);
+  if (v_tag instanceof Refusal) return refusal;
+  if (!Object.hasOwn(raw, "lanes")) return refusal;
+  const v_lanes = decodeLanes(raw["lanes"]);
+  if (v_lanes instanceof Refusal) return refusal;
+  if (!Object.hasOwn(raw, "projectors")) return refusal;
+  const v_projectors = decodeProjectors(raw["projectors"]);
+  if (v_projectors instanceof Refusal) return refusal;
+  if (!Object.hasOwn(raw, "emitted")) return refusal;
+  const v_emitted = decodeTime(raw["emitted"]);
+  if (v_emitted instanceof Refusal) return refusal;
+  if (!Object.hasOwn(raw, "dropped")) return refusal;
+  const v_dropped = decodeTime(raw["dropped"]);
+  if (v_dropped instanceof Refusal) return refusal;
+  if (!Object.hasOwn(raw, "oldest")) return refusal;
+  const v_oldest = decodeAt(raw["oldest"]);
+  if (v_oldest instanceof Refusal) return refusal;
+  return { tag: v_tag, lanes: v_lanes, projectors: v_projectors, emitted: v_emitted, dropped: v_dropped, oldest: v_oldest };
+}
 
 export type T_Fact = T_Compare | T_SeriesQuery | T_Drill | T_Overview | T_Health;
 
