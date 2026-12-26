@@ -298,7 +298,14 @@ def stage():
     # Match all edit anchors and check the complete result before touching
     # the worktree. Do not copy build output, ignored files or other work.
     paths = ["Cargo.toml", "Cargo.lock", "justfile", "flake.nix", "tools/check-module-layers.ts",
-             "tools/*.json", str(STORE / "Cargo.toml"), str(SRC / OLD), str(SRC / "ledger")]
+             str(STORE / "Cargo.toml"), str(SRC / OLD), str(SRC / "ledger")]
+    # Only stage inventories containing paths we actually relocate. TS
+    # config symlinks belong to the shared compiler and must stay untouched.
+    for path in Path("tools").glob("*.json"):
+        if not path.is_symlink() and path.is_file():
+            data = path.read_text()
+            if any(f"{SRC}/{part}/" in data for part in (OLD, "ledger")):
+                paths.append(str(path))
     paths.extend(str(SRC / path) for path in (
         "digest.rs", "lib.rs", "ledger_format.rs", "ledger_registration.rs", "file_origin.rs",
         "store/ledger_place.rs", "store/ledger_place/together_back.rs", "store/transcripts.rs",
