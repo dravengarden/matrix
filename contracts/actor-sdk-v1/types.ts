@@ -10,7 +10,7 @@ export interface ObjectRef {
   /** SHA-256 of the published bytes, encoded as 64 lowercase hexadecimal digits. */
   readonly sha256: string;
   readonly sizeBytes: number;
-  readonly contentType?: string;
+  readonly contentType?: string | undefined;
 }
 
 /** Initial state belongs to one actor in one Home. Version starts at zero. */
@@ -106,7 +106,7 @@ export interface TransitionEnvelope<TState> {
   readonly actorId: string;
   readonly expectedVersion: number;
   readonly opId: string;
-  readonly state?: TState;
+  readonly state?: TState | undefined;
   readonly events: readonly Json[];
   readonly messages: readonly ActorMessage[];
   readonly wakes: readonly WakeTimer[];
@@ -156,4 +156,12 @@ export function isRollbackExempt(
   return (
     readerFloorSatisfied === true && isSha256(targetDigest) && targetDigest === lastAcceptedDigest
   );
+}
+
+/** The Pack entry point is called by the v1 host. This describes the caller's
+ * obligation, not a decoder for arbitrary HTTP requests. */
+export interface HostRequest<Body> {
+  readonly method: string;
+  readonly url: string;
+  json(): Promise<Body>;
 }

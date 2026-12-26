@@ -229,7 +229,7 @@ fn serve_keeps_legacy_postgres_url_compatible() {
 
 #[test]
 #[cfg(feature = "full")]
-fn store_copy_requires_explicit_source_and_destination() {
+fn store_copy_is_refused_and_names_the_last_source_that_has_it() {
     let cli = Cli::try_parse_from([
         "cowboy",
         "store-copy",
@@ -239,11 +239,9 @@ fn store_copy_requires_explicit_source_and_destination() {
         "sqlite:///tmp/cowboy.sqlite3",
     ])
     .unwrap();
-    let Command::StoreCopy(args) = cli.command else {
-        panic!("expected store-copy command");
-    };
-    assert_eq!(args.source, "postgresql:///cowboy");
-    assert_eq!(args.destination, "sqlite:///tmp/cowboy.sqlite3");
+    assert!(matches!(cli.command, Command::StoreCopy(_)));
+    let refusal = matrix_cli::cli::store_copy_refused().to_string();
+    assert!(refusal.contains("nothing was copied") && refusal.contains("0c4f3f375"));
 }
 
 #[test]

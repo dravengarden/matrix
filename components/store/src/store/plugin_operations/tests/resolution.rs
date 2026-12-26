@@ -466,17 +466,6 @@ async fn sqlite_no_effect_resolution_contract() {
 }
 
 #[tokio::test]
-#[ignore = "requires isolated PostgreSQL fixture: just test-postgres"]
-async fn postgres_no_effect_resolution_contract() {
-    let root = tempfile::tempdir().unwrap();
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated PostgreSQL fixture");
-    let store = Store::connect_without_template(&url, root.path().join("artifacts"))
-        .await
-        .unwrap();
-    contract(&store).await;
-}
-
-#[tokio::test]
 async fn sqlite_resolution_rechecks_budget_after_waiting_for_the_write_lock() {
     let root = tempfile::tempdir().unwrap();
     let store = Store::connect_without_template("sqlite::memory:", root.path().join("artifacts"))
