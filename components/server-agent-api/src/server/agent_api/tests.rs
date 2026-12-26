@@ -1322,3 +1322,5 @@ async fn blitz_sandbox_preserves_cowboy_sdk_proxies_aliases_and_budgets() {
     drop(sandbox);
     drop(run_root_dir);
 }
+
+mod message_views;

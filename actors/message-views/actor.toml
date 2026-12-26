@@ -1,0 +1,7 @@
+name = "message-views"
+language = "typescript"
+prefix = "message-views:"
+spec = "chg-swqe90"
+capabilities = ["read"]
+receives = []
+hot_update = false
