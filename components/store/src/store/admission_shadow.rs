@@ -6,9 +6,9 @@
 //! `NULL` through an outer join on `session_agents`.
 
 use super::policy_profiles::{EffectivePolicy, Floor, Input, registry::Resource, snapshot::Scope};
-use crate::store::provider_accounts::registry_rows::{RegistryRow, RegistryRows as _};
 use super::supply::{Card, Evidence, Lineage, Pin, Protocol, Task};
 use super::{StorageBackend, Store, observed_sql as sql};
+use crate::store::provider_accounts::registry_rows::{RegistryRow, RegistryRows as _};
 use anyhow::{Context as _, Result, ensure};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -600,7 +600,9 @@ fn decode_account_row(
         return Ok(None);
     };
     let row_revision = row.revision;
-    let registry = row.registry().context("decoding provider_account_registries.value")?;
+    let registry = row
+        .registry()
+        .context("decoding provider_account_registries.value")?;
     ensure!(
         registry.revision == row_revision,
         "provider_account_registries revision column disagrees with payload"

@@ -545,8 +545,7 @@ impl Store {
             if let Change::SetAgentInitiatedUse { id, value } = &input.change {
                 // The metadata row is projected from the signed manifest; the
                 // caller ensures it exists before this write.
-                let updated = sql::query("UPDATE account_metadata SET agent_initiated_use=$1 WHERE owner_user_id=$2 AND account_id=$3")
-                    .bind(value.as_str()).bind(owner).bind(id.as_str()).execute(&mut *tx).await?.rows_affected();
+                let updated = identities::rows::set_agent_use!(&mut *tx, value.as_str(), owner, id.as_str()).rows_affected();
                 if updated != 1 { return Ok(MutationResult::Invalid("account_metadata_unavailable")); }
             }
             let revocation = if matches!(input.change, Change::BeginRevocation { .. }) {

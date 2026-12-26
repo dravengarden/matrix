@@ -176,10 +176,17 @@ impl Store {
         ensure!(valid_id(owner_user_id), "invalid_owner");
 
         let machines = self.stable_machine_rows().await?;
-        let reg_rev = self.account_registry(owner_user_id).await?.map(|row| row.revision);
+        let reg_rev = self
+            .account_registry(owner_user_id)
+            .await?
+            .map(|row| row.revision);
         let raw = match &self.backend {
-            StorageBackend::Postgres(db) => fetch_ceilings_backend!(db, owner_user_id, machines, reg_rev),
-            StorageBackend::Sqlite(db) => fetch_ceilings_backend!(db, owner_user_id, machines, reg_rev),
+            StorageBackend::Postgres(db) => {
+                fetch_ceilings_backend!(db, owner_user_id, machines, reg_rev)
+            }
+            StorageBackend::Sqlite(db) => {
+                fetch_ceilings_backend!(db, owner_user_id, machines, reg_rev)
+            }
         };
 
         let limits = self

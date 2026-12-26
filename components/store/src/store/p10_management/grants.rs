@@ -1,10 +1,11 @@
 //! Scoped Account Grant persistence (`p10_account_grants`, `req-v2a106`).
 
-use crate::store::provider_accounts::registry_rows::RegistryRows as _;
 use super::types::{
     NewP10AccountGrant, P10AccountGrantLimits, P10AccountGrantRecord, P10AccountGrantScope,
     P10GranteeGrantView, valid_id, validate_grant_input, validate_stored_grant_authority,
 };
+use crate::store::provider_accounts::identities::rows;
+use crate::store::provider_accounts::registry_rows::RegistryRows as _;
 use crate::store::{StorageBackend, Store, observed_sql as sql};
 use anyhow::{Context as _, Result, ensure};
 
@@ -32,13 +33,6 @@ struct GrantRow {
     revision: i64,
     created_at_ms: i64,
     updated_at_ms: i64,
-}
-
-#[derive(sqlx::FromRow)]
-struct GrantWithVendorRow {
-    #[sqlx(flatten)]
-    grant: GrantRow,
-    account_vendor: String,
 }
 
 impl GrantRow {
@@ -163,38 +157,25 @@ fn derive_stored_realm(vendor: &str, schema: &str) -> &'static str {
 
 macro_rules! resolve_stored_grant_tx {
     ($tx:expr, $req:expr) => {{
-        let registry_json = $tx.registry_row(&$req.owner_user_id).await?
-            .context("owner_account_registry_not_found")?.value;
+        let registry_json = $tx
+            .registry_row(&$req.owner_user_id)
+            .await?
+            .context("owner_account_registry_not_found")?
+            .value;
         let registry_provider_id = verify_registry_account(&registry_json, &$req.account_id)?;
 
-        let meta: AuthoritativeAccountMeta = sql::query_as(
-            "SELECT vendor, kind, credential_schema, custody, credential_lifecycle, identity_scope \
-             FROM account_metadata WHERE owner_user_id=$1 AND account_id=$2",
-        )
-        .bind(&$req.owner_user_id)
-        .bind(&$req.account_id)
-        .fetch_optional(&mut *$tx)
-        .await?
-        .context("account_metadata_not_found")?;
+        let meta: AuthoritativeAccountMeta =
+            rows::grant_metadata!(&mut *$tx, &$req.owner_user_id, &$req.account_id)
+                .context("account_metadata_not_found")?;
         ensure!(meta.credential_lifecycle == "ready", "account_not_ready");
         ensure!(
             meta.kind == "api_key" && meta.custody == "portable",
             "account_not_shareable"
         );
 
-        let ent: AuthoritativeEntitlement = sql::query_as(
-            "SELECT e.entitlement_id, e.vendor, e.kind, e.source_account_id \
-             FROM provider_accounts pa \
-             JOIN entitlements e \
-               ON e.owner_user_id = pa.owner_user_id \
-              AND e.entitlement_id = pa.entitlement_id \
-             WHERE pa.owner_user_id=$1 AND pa.account_id=$2",
-        )
-        .bind(&$req.owner_user_id)
-        .bind(&$req.account_id)
-        .fetch_optional(&mut *$tx)
-        .await?
-        .context("account_entitlement_not_found")?;
+        let ent: AuthoritativeEntitlement =
+            rows::grant_entitlement!(&mut *$tx, &$req.owner_user_id, &$req.account_id)
+                .context("account_entitlement_not_found")?;
         ensure!(
             ent.entitlement_id == $req.entitlement_id
                 && ent.source_account_id == $req.account_id
@@ -377,36 +358,36 @@ impl Store {
             valid_id(grantee_principal) && now_ms > 0,
             "invalid_grantee_lookup"
         );
-        let q = "SELECT g.owner_user_id,g.grant_id,g.grantee_principal,g.account_id,\
-                 g.credential_id,g.entitlement_id,g.credential_schema,g.allowed_tasks_json,\
-                 g.allowed_agents_json,g.allowed_offerings_json,g.scope_json,g.limits_json,\
-                 g.expires_at_ms,g.revoked_at_ms,g.revision,g.created_at_ms,g.updated_at_ms,\
-                 am.vendor AS account_vendor \
-                 FROM p10_account_grants g \
-                 JOIN account_metadata am \
-                   ON am.owner_user_id = g.owner_user_id \
-                  AND am.account_id = g.account_id \
-                 WHERE g.grantee_principal=$1 \
-                   AND g.revoked_at_ms IS NULL \
-                   AND g.expires_at_ms > $2 \
-                   AND am.credential_lifecycle = 'ready' \
-                   AND am.kind = 'api_key' \
-                   AND am.custody = 'portable' \
-                 ORDER BY g.created_at_ms ASC, g.grant_id ASC";
-        let rows: Vec<GrantWithVendorRow> = read_backend!(
-            self,
-            db,
-            sql::query_as(q)
+        let q = format!(
+            "SELECT {GRANT_COLS} FROM p10_account_grants
+            WHERE grantee_principal=$1 AND revoked_at_ms IS NULL AND expires_at_ms > $2
+            ORDER BY created_at_ms ASC, grant_id ASC"
+        );
+        let (grants, vendors) = read_backend!(self, db, {
+            let mut tx = sql::begin(&db.pool).await?;
+            let grants: Vec<GrantRow> = sql::query_as(&q)
                 .bind(grantee_principal)
                 .bind(now_ms)
-                .fetch_all(&db.pool)
-                .await?
-        );
-        let mut out = Vec::with_capacity(rows.len());
-        for row in rows {
-            let rec = row.grant.into_record()?;
+                .fetch_all(&mut *tx)
+                .await?;
+            let keys: Vec<_> = grants
+                .iter()
+                .map(|g| (&g.owner_user_id, &g.account_id))
+                .collect();
+            let vendors = rows::ready_vendors!(tx, keys);
+            sql::commit(tx).await?;
+            (grants, vendors)
+        });
+        let mut out = Vec::with_capacity(grants.len());
+        for grant in grants {
+            let Some(vendor) =
+                vendors.get(&(grant.owner_user_id.clone(), grant.account_id.clone()))
+            else {
+                continue;
+            };
+            let rec = grant.into_record()?;
             let view = P10GranteeGrantView::from(&rec);
-            out.push((rec.owner_user_id, row.account_vendor, view));
+            out.push((rec.owner_user_id, vendor.clone(), view));
         }
         Ok(out)
     }

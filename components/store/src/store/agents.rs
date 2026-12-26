@@ -8,6 +8,7 @@ use super::{
     provider_accounts::Account,
     reader_floor::{Agent, AgentRevision},
 };
+use crate::store::provider_accounts::identities::rows;
 use anyhow::{Context as _, Result, ensure};
 use home::copy::noting;
 
@@ -351,20 +352,19 @@ impl Store {
                 .iter()
                 .find(|a| &a.id == id && a.provider_id == provider)
                 .context("account_unavailable")?;
-            sql::query("INSERT INTO account_metadata(owner_user_id,account_id,vendor,kind,credential_schema,custody,credential_lifecycle,identity_version,identity_scope,fingerprint)
-                VALUES ($1,$2,$3,$4,$5,$6,$7,1,$8,$9)
-                ON CONFLICT(owner_user_id,account_id) DO UPDATE SET
-                  custody=CASE WHEN $10 AND excluded.kind='subscription' AND excluded.custody='machine_native'
-                    AND account_metadata.kind='subscription' AND account_metadata.custody='portable'
-                    THEN 'machine_native' ELSE account_metadata.custody END,
-                  credential_lifecycle=CASE WHEN account_metadata.identity_version=1
-                    AND account_metadata.credential_lifecycle IN ('unset','ready')
-                    THEN excluded.credential_lifecycle ELSE account_metadata.credential_lifecycle END,
-                  fingerprint=CASE WHEN account_metadata.identity_version=1
-                    THEN COALESCE(account_metadata.fingerprint,excluded.fingerprint) ELSE account_metadata.fingerprint END")
-                .bind(owner).bind(current.id.as_str()).bind(vendor).bind(kind.as_str()).bind(&method.credential_schema)
-                .bind(custody.as_str()).bind(current.metadata_lifecycle()).bind(&current.provider_id).bind(&current.identity_fingerprint)
-                .bind(method.requires_host_placement_pin).execute(&mut *tx).await?;
+            rows::project_metadata!(
+                &mut *tx,
+                owner,
+                current.id.as_str(),
+                vendor,
+                kind.as_str(),
+                &method.credential_schema,
+                custody.as_str(),
+                current.metadata_lifecycle(),
+                &current.provider_id,
+                &current.identity_fingerprint,
+                method.requires_host_placement_pin
+            );
             sql::commit(tx).await?;
         });
         Ok(())
