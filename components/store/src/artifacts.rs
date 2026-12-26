@@ -88,7 +88,7 @@ pub use echo::{ECHO_ARTIFACT_FIELD, large_image_digest, reference_echoed_image};
 
 #[derive(Clone)]
 pub struct ArtifactStore {
-    root: PathBuf,
+    pub(crate) root: PathBuf,
     timings: Option<Arc<ArtifactTimings>>,
 }
 
@@ -207,47 +207,6 @@ impl ArtifactStore {
         )
     }
 
-    fn externalize(
-        &self,
-        value: &mut serde_json::Value,
-        force: bool,
-        failure: Failure,
-        caller: ArtifactCaller,
-    ) -> Result<()> {
-        let force = force || crate::managed_calls::media::generated_update(value);
-        match value {
-            serde_json::Value::Array(values) => {
-                for value in values {
-                    self.externalize(value, force, failure, caller)?;
-                }
-            }
-            serde_json::Value::Object(object) => {
-                if object.get("type").and_then(serde_json::Value::as_str) == Some("image") {
-                    let mime = object
-                        .get("mimeType")
-                        .or_else(|| object.get("media_type"))
-                        .and_then(serde_json::Value::as_str)
-                        .unwrap_or("image/png")
-                        .to_owned();
-                    externalize_object(self, object, &mime, force, failure, caller)?;
-                    if let Some(serde_json::Value::Object(source)) = object.get_mut("source") {
-                        let source_mime = source
-                            .get("media_type")
-                            .and_then(serde_json::Value::as_str)
-                            .unwrap_or(&mime)
-                            .to_owned();
-                        externalize_object(self, source, &source_mime, force, failure, caller)?;
-                    }
-                }
-                for child in object.values_mut() {
-                    self.externalize(child, force, failure, caller)?;
-                }
-            }
-            _ => {}
-        }
-        Ok(())
-    }
-
     /// Store a prompt's large inline images before it is dispatched to a
     /// worker, so the worker may echo them by digest instead of returning the
     /// bytes over the Machine link. Returns whether any image was stored.
@@ -267,22 +226,6 @@ impl ArtifactStore {
             stored |= self.put(data, mime, ArtifactCaller::Prompt)?.is_some();
         }
         Ok(stored)
-    }
-
-    fn put(&self, encoded: &str, mime: &str, caller: ArtifactCaller) -> Result<Option<String>> {
-        // Small icons cost more as separate HTTP requests; externalize only
-        // payloads large enough to materially affect JSONB/WS history.
-        if encoded.len() < INLINE_IMAGE_LIMIT_BYTES {
-            return Ok(None);
-        }
-        let bytes = match base64::engine::general_purpose::STANDARD.decode(encoded) {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                tracing::warn!(%error, "leaving malformed image data inline");
-                return Ok(None);
-            }
-        };
-        self.put_bytes_for(&bytes, mime, caller).map(Some)
     }
 
     /// The URL [`Self::put_bytes`] stores `bytes` under, computed without
@@ -319,7 +262,12 @@ impl ArtifactStore {
     /// an object a crash could lose. A failure removes what this call staged
     /// and, when the directory fsync after the rename fails, the object it
     /// published, so a failed call leaves nothing a later reuse could adopt.
-    fn write_object(&self, name: &str, bytes: &[u8], caller: ArtifactCaller) -> Result<bool> {
+    pub(crate) fn write_object(
+        &self,
+        name: &str,
+        bytes: &[u8],
+        caller: ArtifactCaller,
+    ) -> Result<bool> {
         let _guard = self.write_guard(caller);
         self.write_object_locked(name, bytes, caller)
     }
@@ -807,14 +755,91 @@ pub fn valid_artifact_name(name: &str) -> bool {
 
 /// What happens when a generated image cannot be stored.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Failure {
+pub(crate) enum Failure {
     /// The event says so in place of the image, and is lost for good.
     Noted,
     Reported,
 }
 
+// Both destinations use the same ACP walk, thresholds and rejection rules.
+pub(crate) trait ImageSink: Sized {
+    fn put_bytes_for(&self, bytes: &[u8], mime: &str, caller: ArtifactCaller) -> Result<String>;
+    fn echo(&self, name: &str) -> Result<bool>;
+
+    fn externalize(
+        &self,
+        value: &mut serde_json::Value,
+        force: bool,
+        failure: Failure,
+        caller: ArtifactCaller,
+    ) -> Result<()> {
+        let force = force || crate::managed_calls::media::generated_update(value);
+        match value {
+            serde_json::Value::Array(values) => {
+                for value in values {
+                    self.externalize(value, force, failure, caller)?;
+                }
+            }
+            serde_json::Value::Object(object) => {
+                if object.get("type").and_then(serde_json::Value::as_str) == Some("image") {
+                    let mime = object
+                        .get("mimeType")
+                        .or_else(|| object.get("media_type"))
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("image/png")
+                        .to_owned();
+                    externalize_object(self, object, &mime, force, failure, caller)?;
+                    if let Some(serde_json::Value::Object(source)) = object.get_mut("source") {
+                        let source_mime = source
+                            .get("media_type")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or(&mime)
+                            .to_owned();
+                        externalize_object(self, source, &source_mime, force, failure, caller)?;
+                    }
+                }
+                for child in object.values_mut() {
+                    self.externalize(child, force, failure, caller)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn put(&self, encoded: &str, mime: &str, caller: ArtifactCaller) -> Result<Option<String>> {
+        // Small icons cost more as separate HTTP requests; externalize only
+        // payloads large enough to materially affect JSONB/WS history.
+        if encoded.len() < INLINE_IMAGE_LIMIT_BYTES {
+            return Ok(None);
+        }
+        let bytes = match base64::engine::general_purpose::STANDARD.decode(encoded) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                tracing::warn!(%error, "leaving malformed image data inline");
+                return Ok(None);
+            }
+        };
+        self.put_bytes_for(&bytes, mime, caller).map(Some)
+    }
+}
+
+impl ImageSink for ArtifactStore {
+    fn put_bytes_for(&self, bytes: &[u8], mime: &str, caller: ArtifactCaller) -> Result<String> {
+        ArtifactStore::put_bytes_for(self, bytes, mime, caller)
+    }
+
+    fn echo(&self, name: &str) -> Result<bool> {
+        let Some(path) = self.path(name) else {
+            return Ok(false);
+        };
+        refresh_age(&path)?;
+        Ok(true)
+    }
+}
+
 fn externalize_object(
-    store: &ArtifactStore,
+    store: &impl ImageSink,
     object: &mut serde_json::Map<String, serde_json::Value>,
     mime: &str,
     force: bool,
@@ -858,7 +883,7 @@ fn externalize_object(
 }
 
 fn store_generated_image(
-    store: &ArtifactStore,
+    store: &impl ImageSink,
     data: &str,
     mime: &str,
     caller: ArtifactCaller,
@@ -879,7 +904,7 @@ fn store_generated_image(
 }
 
 fn resolve_echo_reference(
-    store: &ArtifactStore,
+    store: &impl ImageSink,
     object: &mut serde_json::Map<String, serde_json::Value>,
     mime: &str,
 ) -> Result<()> {
@@ -890,11 +915,10 @@ fn resolve_echo_reference(
         return Ok(());
     };
     let name = format!("{digest}.{}", extension_for_mime(mime));
-    let Some(path) = store.path(&name) else {
+    if !store.echo(&name)? {
         tracing::warn!(artifact = %name, "echoed image reference has no stored artifact");
         return Ok(());
-    };
-    refresh_age(&path)?;
+    }
     object.remove(ECHO_ARTIFACT_FIELD);
     object.insert(
         "url".to_owned(),

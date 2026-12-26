@@ -34,6 +34,10 @@ pub const SESSION_DORMANT_SINCE: &str = "session_dormant_since";
 /// release last crashed a session. Survives a Controller restart; one short
 /// row per failed release, so it needs no pruning.
 pub const PROVIDER_UPDATE_FAILURE_PREFIX: &str = "provider_update_failure:";
+/// One timestamp for the current deliberate Trash entry, or null.
+pub const PERSON_TRASH_PREFIX: &str = "person_trash:";
+/// The same mark for a session; its id follows.
+pub const PERSON_TRASH_SESSION_PREFIX: &str = "person_trash:session:";
 /// UI-owned per-Machine maintenance policy; TOML supplies inherited defaults.
 pub const MACHINE_MAINTENANCE_PREFIX: &str = "machine_maintenance:";
 /// A never-dispatched prompt waiting for resources, resumable after restart.
@@ -280,6 +284,7 @@ pub fn is_persisted_setting_key(key: &str) -> bool {
             PROVIDER_UPDATE_FAILURE_PREFIX,
             PROVIDER_ACCOUNT_LOGOUT_PREFIX,
             MACHINE_MAINTENANCE_PREFIX,
+            PERSON_TRASH_PREFIX,
             SESSION_RESOURCE_WAIT_PREFIX,
             SESSION_HELD_SENDS_PREFIX,
             SESSION_QUEUE_PAUSED_PREFIX,
@@ -361,6 +366,7 @@ pub fn examples() -> Vec<String> {
         SESSION_DORMANT_SINCE.to_owned(),
         TRANSCRIPT_ANCHORS_CALLS_SINCE.to_owned(),
         format!("{UNAVAILABLE_DOMAIN_PREFIX}holds"),
+        format!("{PERSON_TRASH_SESSION_PREFIX}sess-1"),
         format!("{MACHINE_MAINTENANCE_PREFIX}ovh"),
         format!("{PROVIDER_ACCOUNT_LOGOUT_PREFIX}11111111-1111-4111-8111-111111111111"),
         format!("{SESSION_RESOURCE_WAIT_PREFIX}sess-1"),
