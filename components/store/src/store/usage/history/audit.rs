@@ -7,8 +7,8 @@ use serde_json::{Value, json};
 use std::path::Path;
 
 fn measurement(
-    agent: String,
-    family: String,
+    agent: &str,
+    family: &str,
     input: Option<i64>,
     output: Option<i64>,
     hits: Option<i64>,
@@ -86,8 +86,8 @@ fn in_home(
     )?;
     let rows = query.query_map(rusqlite::params![provider, since], |r| {
         Ok(measurement(
-            r.get(0)?,
-            r.get(1)?,
+            &r.get::<_, String>(0)?,
+            &r.get::<_, String>(1)?,
             r.get(2)?,
             r.get(3)?,
             r.get(4)?,
@@ -136,8 +136,8 @@ impl Store {
             .filter(|row| row.provider == provider)
             .map(|row| {
                 measurement(
-                    row.agent,
-                    row.model_family,
+                    &row.agent,
+                    &row.model_family,
                     row.input_tokens,
                     row.output_tokens,
                     row.cache_hit_tokens,

@@ -280,11 +280,11 @@ fn breakdown(
                 filter_hash(&(query.window.bounds(), value))
             );
             #[cfg(target_os = "linux")]
-            if let Some((obs, _pause)) = ctx.budget.snapshot(&mut ctx.observation) {
-                if obs.reserve(32 + value.as_ref().map_or(0, String::len)) {
-                    let item = json!({"value":value,"cell":obs.cell(cell,Some(&seed))});
-                    obs.input["strata"].as_array_mut().unwrap().push(item);
-                }
+            if let Some((obs, _pause)) = ctx.budget.snapshot(&mut ctx.observation)
+                && obs.reserve(32 + value.as_ref().map_or(0, String::len))
+            {
+                let item = json!({"value":value,"cell":obs.cell(cell,Some(&seed))});
+                obs.input["strata"].as_array_mut().unwrap().push(item);
             }
             estimate(metric, Some(cell), 0, &mut ctx.budget, &seed)
         })
