@@ -3,6 +3,7 @@ use crate::{
     actor_ledger::{HomeWriter, RecoveryEvidence, Startup, WriteClass},
     store::{fixtures::session, preferences::faults::KILL_AT},
 };
+use serde_json::json;
 use std::{os::unix::process::ExitStatusExt as _, path::PathBuf};
 
 struct Host {
@@ -43,6 +44,7 @@ impl Host {
             },
         )?;
         let ledger = Ledger::start(writer);
+        ledger.install_core::<crate::session_rows::SessionTables>()?;
         Ok(Self {
             home,
             floor,
@@ -219,9 +221,6 @@ async fn widget_crashes_on_both_paths() -> Result<()> {
             vec!["before the main commit", "after the main commit"]
         } else {
             vec![
-                "after widget ledger preparation",
-                "after widget witness",
-                "after widget deletion fences",
                 "before the mark",
                 "between the first marks",
                 "after the mark",
@@ -285,6 +284,8 @@ async fn purge_after_widget_move_removes_both_copies() -> Result<()> {
     h.take().await?;
     h.store.delete_session("a").await?;
     assert_eq!(h.store.purge_deleted(-1).await?, 1);
+    assert_eq!(h.store.forget_purged_session_rows().await?, 1);
+    assert_eq!(h.store.forget_purged_session_rows().await?, 0);
     for table in SESSION_TABLES {
         let sql = format!("SELECT count(*) FROM {table} WHERE session_id='a'");
         assert_eq!(
@@ -397,14 +398,9 @@ async fn old_restore_does_not_block_widget_moves() -> Result<()> {
 fn probe_widget_writes(db: &Connection, tables: &[&str], moving: bool) -> Result<()> {
     for table in tables {
         let tx = db.unchecked_transaction()?;
-        let key = if *table == "widget_return_witness" {
-            "generation"
-        } else {
-            "session_id"
-        };
         for stmt in [
             format!("INSERT INTO {table} SELECT * FROM {table} LIMIT 1"),
-            format!("UPDATE {table} SET {key}={key}"),
+            format!("UPDATE {table} SET session_id=session_id"),
         ] {
             let error = tx.execute(&stmt, []).unwrap_err();
             assert!(
@@ -413,14 +409,12 @@ fn probe_widget_writes(db: &Connection, tables: &[&str], moving: bool) -> Result
             );
         }
         let stmt = format!("DELETE FROM {table}");
-        if moving || *table == "widget_return_witness" {
+        if moving {
             let error = tx.execute(&stmt, []).unwrap_err();
-            let reason = if *table == "widget_return_witness" {
-                "widgets have moved"
-            } else {
-                "widgets are moving"
-            };
-            assert!(error.to_string().contains(reason), "{stmt}: {error}");
+            assert!(
+                error.to_string().contains("widgets are moving"),
+                "{stmt}: {error}"
+            );
         } else {
             assert!(tx.execute(&stmt, [])? > 0, "{stmt}");
         }
@@ -434,16 +428,12 @@ async fn every_widget_table_is_fenced_in_both_directions() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let h = Host::open(dir.path()).await?;
     h.seed().await?;
-    let expected: Vec<_> = SESSION_TABLES
-        .into_iter()
-        .chain(WidgetTables::GUARDED.iter().copied())
-        .collect();
+    let expected = WidgetTables::GUARDED;
     let probe = || {
         let path = dir.path().join("main.sqlite");
-        let expected = expected.clone();
         move || {
             let db = Connection::open(&path).unwrap();
-            probe_widget_writes(&db, &expected, true).unwrap();
+            probe_widget_writes(&db, expected, true).unwrap();
         }
     };
     meanwhile_at("after the mark", probe(), h.take()).await?;
@@ -457,8 +447,7 @@ async fn every_widget_table_is_fenced_in_both_directions() -> Result<()> {
     // The retired HTML tables belong to a separate domain.
     let mut schema = h.db.prepare(
         "SELECT name FROM sqlite_schema WHERE type='table'
-        AND ((name GLOB 'session_widget*' AND name NOT GLOB 'session_widget_html_*')
-        OR name='widget_return_witness') ORDER BY name",
+        AND name GLOB 'session_widget*' AND name NOT GLOB 'session_widget_html_*' ORDER BY name",
     )?;
     let actual = schema
         .query_map([], |r| r.get(0))?
@@ -479,5 +468,70 @@ async fn every_widget_table_is_fenced_in_both_directions() -> Result<()> {
         }
     }
     meanwhile_at("after the main commit", probe(), h.back()).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_person_can_always_choose_widgets() {
+    use crate::store::ledger_place::choice_tests::{Restored, a_choice_always_works};
+
+    a_choice_always_works(&Restored::<WidgetTables> {
+        main: |store| {
+            Box::pin(async move {
+                store.insert_session(&session("a")).await?;
+                store
+                    .execute_for_test("INSERT INTO session_widget_clears VALUES('a',3)")
+                    .await?;
+                store
+                    .execute_for_test(
+                        "INSERT INTO session_widgets VALUES
+                ('a','one','w1',1,2,0,0,'{}',0,1)",
+                    )
+                    .await?;
+                store
+                    .execute_for_test(
+                        r#"INSERT INTO session_widget_interactions VALUES
+                ('a','one','c',1,'n','g','s','["yes"]','yes',0,1,3,0)"#,
+                    )
+                    .await?;
+                Ok(())
+            })
+        },
+        later: |tx| {
+            ensure!(home::settle(tx, "a", "c")?, "click disappeared");
+            Ok(())
+        },
+        also_reads: &[],
+        with: || (),
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn choosing_home_preserves_large_documents_without_replaying_clicks() -> Result<()> {
+    use crate::store::Keep;
+    let dir = tempfile::tempdir()?;
+    let h = Host::open(dir.path()).await?;
+    h.seed().await?;
+    let copy = dir.path().join("older.sqlite");
+    h.db.execute("VACUUM INTO ?", [copy.to_str().unwrap()])?;
+    let old = store(&copy).await?;
+    h.take().await?;
+    assert!(old.locate_widgets(&h.home, &h.ledger).await.is_err());
+    let form = old.widgets_doubt().await?.context("no restore choice")?;
+    let accept = form["accept"].as_str().context("no acceptance token")?;
+    assert_eq!(form["home"]["loses"]["clicks"][0]["cmid"], "c");
+    old.settle_widgets(Keep::Home, accept).await?;
+    h.ledger.read(|db| {
+        assert!(home::undelivered(db, 0)?.is_empty());
+        let widget = home::widget(db, h.ledger.cas(), "a", "one")?.context("lost widget")?;
+        assert_eq!(widget.document, json!("a".repeat(5000)));
+        Ok(())
+    })?;
+    old.return_widgets(&h.ledger).await?;
+    assert_eq!(
+        old.widget_interaction("a", "c").await?.unwrap().message,
+        "yes"
+    );
     Ok(())
 }

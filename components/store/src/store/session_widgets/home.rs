@@ -65,17 +65,9 @@ impl CoreTables for WidgetTables {
         CREATE TABLE core_widgets_moved(
             singleton INTEGER PRIMARY KEY CHECK(singleton=1),
             generation TEXT NOT NULL DEFAULT '',
-            at_ms INTEGER NOT NULL
+            at_ms INTEGER NOT NULL,
+            restored INTEGER
         ) STRICT;
-        CREATE TABLE core_widgets_returned(
-            singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-            generation TEXT NOT NULL
-        ) STRICT;
-        INSERT INTO core_widgets_returned VALUES(1,'initial:' || lower(hex(randomblob(16))));
-        CREATE TRIGGER core_widgets_return AFTER DELETE ON core_widgets_moved
-        BEGIN
-            INSERT OR REPLACE INTO core_widgets_returned VALUES(1,OLD.generation);
-        END;
     ",
     ];
 }

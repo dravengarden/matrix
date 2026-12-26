@@ -43,7 +43,6 @@ pub enum Action {
         context: Context,
     },
     Clear,
-    Purge,
 }
 
 impl Write {
@@ -152,7 +151,6 @@ impl Write {
                 ensure!(home::settle(tx, id, cmid)?, "missing widget click");
             }
             Action::Clear => home::cleared(tx, id, self.admitted)?,
-            Action::Purge => home::forget(tx, id)?,
         }
         Ok(())
     }

@@ -4,9 +4,9 @@
 use std::{path::Path, sync::Arc};
 
 use anyhow::{Context as _, Result, bail, ensure};
-use rusqlite::{OptionalExtension as _, params};
+use rusqlite::params;
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::{
     home::{self, WidgetTables},
@@ -18,10 +18,13 @@ use crate::{
     session_rows::Body,
     store::{
         StorageBackend, Store,
-        ledger_place::{Back, Domain, DomainPlace, Place, Table, says},
+        ledger_place::{Back, Domain, DomainPlace, Place, Table, may_move},
         observed_sql as sql,
+        session_lineage::purge_list::SessionRows,
     },
 };
+
+mod settle;
 
 const SESSION_TABLES: [&str; 3] = [
     "session_widget_clears",
@@ -81,25 +84,31 @@ impl Interaction {
     }
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Default, PartialEq, Serialize)]
 struct Data {
     clears: Vec<Clear>,
     documents: Vec<Document>,
     clicks: Vec<Interaction>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize)]
 pub(in crate::store) struct Rows {
     data: Data,
-    // The return includes a witness even if every session was purged.
-    returned: Option<String>,
-    // Staged before taking the ledger writer. The read-back compares the bytes.
-    staged: Vec<Option<Arc<ObjectRef>>>,
+    // The bytes are in data. During import the pins protect newly staged Objects.
+    // During settlement the original ledger rows already hold their Objects.
+    #[serde(skip)]
+    objects: Vec<Option<DocumentObject>>,
+}
+
+#[derive(Clone)]
+enum DocumentObject {
+    Staged(Arc<ObjectRef>),
+    Held(String),
 }
 
 impl PartialEq for Rows {
     fn eq(&self, other: &Self) -> bool {
-        self.data == other.data && self.returned == other.returned
+        self.data == other.data
     }
 }
 
@@ -114,8 +123,10 @@ fn cas(db: &Connection) -> Result<LocalCas> {
 impl Domain for WidgetTables {
     const FORMAT: u32 = ledger_format::WIDGETS;
     const REPEATS: bool = true;
-    // Unlike session rows, the return witness must never cascade away.
-    const GUARDED: &'static [&'static str] = &["widget_return_witness"];
+    const GUARDED: &'static [&'static str] = &SESSION_TABLES;
+    const WITH_SESSION: bool = true;
+    const COPY_IN_DOUBT: bool = true;
+    const COMMAND: &'static str = "matrix operator home-domains";
     type Rows = Rows;
 
     fn place(store: &Store) -> &Place<Self> {
@@ -138,19 +149,20 @@ impl Domain for WidgetTables {
             sql::query_as("SELECT * FROM session_widget_interactions ORDER BY session_id,cmid")
                 .fetch_all(&db.pool)
                 .await?;
-        let returned =
-            sql::query_scalar("SELECT generation FROM widget_return_witness WHERE singleton=1")
-                .fetch_optional(&db.pool)
-                .await?;
-        let ledger = Self::place(store).opened().context("no open Home")?;
+        // A person may inspect Main without an open ledger.
+        let ledger = Self::place(store).opened();
         tokio::task::spawn_blocking(move || {
-            let mut staged = Vec::new();
+            let mut objects = Vec::new();
             for doc in &documents {
                 serde_json::from_str::<Value>(&doc.document)?;
-                staged.push(match Body::stage(ledger.cas(), doc.document.clone())? {
-                    Body::Inline(_) => None,
-                    Body::Object(object) => Some(Arc::new(object)),
-                });
+                let object = match &ledger {
+                    Some(ledger) => match Body::stage(ledger.cas(), doc.document.clone())? {
+                        Body::Inline(_) => None,
+                        Body::Object(object) => Some(DocumentObject::Staged(Arc::new(object))),
+                    },
+                    None => None,
+                };
+                objects.push(object);
             }
             Ok(Rows {
                 data: Data {
@@ -158,8 +170,7 @@ impl Domain for WidgetTables {
                     documents,
                     clicks,
                 },
-                staged,
-                returned,
+                objects,
             })
         })
         .await?
@@ -186,11 +197,14 @@ impl Domain for WidgetTables {
         )?;
         let mut rows = query.query([])?;
         let mut documents = Vec::new();
+        let mut objects = Vec::new();
         while let Some(r) = rows.next()? {
-            let document = match r.get::<_, Option<String>>(7)? {
-                Some(text) => text,
-                None => String::from_utf8(cas.read(&r.get::<_, String>(8)?)?)?,
+            let object = r.get::<_, Option<String>>(8)?;
+            let document = match &object {
+                Some(digest) => String::from_utf8(cas.read(digest)?)?,
+                None => r.get(7)?,
             };
+            objects.push(object.map(DocumentObject::Held));
             documents.push(Document {
                 session_id: r.get(0)?,
                 widget_id: r.get(1)?,
@@ -244,19 +258,13 @@ impl Domain for WidgetTables {
                 delivery_settled: r.get(5)?,
             });
         }
-        let returned = db
-            .query_row("SELECT generation FROM core_widgets_returned", [], |r| {
-                r.get(0)
-            })
-            .optional()?;
         Ok(Rows {
             data: Data {
                 clears,
                 documents,
                 clicks,
             },
-            returned,
-            staged: vec![],
+            objects,
         })
     }
 
@@ -268,7 +276,11 @@ impl Domain for WidgetTables {
                 params![clear.session_id, clear.generation],
             )?;
         }
-        for (doc, object) in rows.data.documents.iter().zip(&rows.staged) {
+        ensure!(
+            rows.data.documents.len() == rows.objects.len(),
+            "missing widget object references"
+        );
+        for (doc, object) in rows.data.documents.iter().zip(&rows.objects) {
             let number = doc
                 .handle
                 .strip_prefix('w')
@@ -277,7 +289,10 @@ impl Domain for WidgetTables {
             ensure!(number > 0, "invalid widget number");
             // A tombstone may predate the first generation counter.
             let generation = home::generation(tx, &doc.session_id)? - i64::from(doc.cleared);
-            let digest = object.as_ref().map(|o| o.digest());
+            let digest = object.as_ref().map(|o| match o {
+                DocumentObject::Staged(object) => object.digest(),
+                DocumentObject::Held(digest) => digest.as_str(),
+            });
             if let Some(digest) = digest {
                 tx.hold_staged(&home::holder(&doc.session_id, &doc.widget_id), digest)?;
             }
@@ -333,9 +348,7 @@ impl Back for WidgetTables {
     ];
 
     fn for_main(db: &Connection) -> Result<Rows> {
-        let mut rows = Self::read(db)?;
-        rows.returned = Some(current(db)?);
-        Ok(rows)
+        Self::read(db)
     }
 
     fn release(tx: &CoreTx<'_, Self>) -> Result<()> {
@@ -382,140 +395,36 @@ impl Back for WidgetTables {
                 &["session_id", "cmid"],
                 &rows.data.clicks,
             )?,
-            table(
-                Self::GUARDED[0],
-                &["singleton"],
-                &[json!({"singleton":1,"generation":rows.returned})],
-            )?,
         ])
     }
 }
 
-fn current(db: &Connection) -> Result<String> {
-    Ok(
-        db.query_row("SELECT generation FROM core_widgets_moved", [], |r| {
-            r.get(0)
-        })?,
-    )
-}
+impl SessionRows for WidgetTables {
+    fn sessions(db: &Connection) -> Result<Vec<String>> {
+        let mut query = db.prepare(
+            "SELECT session_id FROM core_widgets_sessions
+             UNION SELECT session_id FROM core_widgets_documents
+             UNION SELECT session_id FROM core_widgets_clicks",
+        )?;
+        let rows = query.query_map([], |row| row.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
 
-fn witness(db: &Connection) -> Result<String> {
-    Ok(
-        db.query_row("SELECT generation FROM core_widgets_returned", [], |r| {
-            r.get(0)
-        })?,
-    )
+    fn forget(tx: &CoreTx<'_, Self>, session: &str) -> Result<()> {
+        home::forget(tx, session)
+    }
 }
 
 impl Store {
-    async fn widget_witness(&self) -> Result<Option<String>> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            bail!("only SQLite widgets move")
-        };
-        let query = "SELECT EXISTS(SELECT 1 FROM sqlite_schema
-            WHERE type='table' AND name='widget_return_witness')";
-        let installed: bool = sql::query_scalar(query).fetch_one(&db.pool).await?;
-        if !installed {
-            return Ok(None);
-        }
-        Ok(
-            sql::query_scalar("SELECT generation FROM widget_return_witness WHERE singleton=1")
-                .fetch_optional(&db.pool)
-                .await?,
-        )
-    }
-
-    /// Check both copies before allowing the common reader to finish a pending mark.
-    /// In particular an empty ledger from a different move cannot finish a return.
-    async fn check_widgets(&self, ledger: &Ledger) -> Result<()> {
-        let mark = self.moved_mark::<WidgetTables>().await?;
-        let previous = self.widget_witness().await?;
-        let look = ledger.clone();
-        tokio::task::spawn_blocking(move || {
-            look.read(|db| {
-                let Some(here) = says(db, "core_widgets_moved")? else {
-                    ensure!(
-                        mark.is_none() && previous.is_none(),
-                        "missing widget ledger"
-                    );
-                    return Ok(());
-                };
-                if here {
-                    let generation = current(db)?;
-                    ensure!(
-                        !generation.is_empty()
-                            && mark
-                                .as_ref()
-                                .is_some_and(|m| m == &format!("moved:{generation}")
-                                    || m == &format!("moving:{generation}")),
-                        "another widget move"
-                    );
-                    let last = witness(db)?;
-                    ensure!(
-                        previous.as_ref() == Some(&last) || previous.as_ref() == Some(&generation),
-                        "missing or stale widget witness"
-                    );
-                } else {
-                    let last = witness(db)?;
-                    let first =
-                        last.starts_with("initial:") && previous.is_none() && mark.is_none();
-                    ensure!(
-                        first || previous.as_ref() == Some(&last),
-                        "another widget return"
-                    );
-                    ensure!(
-                        mark.is_none_or(|m| m.starts_with("moving:") && m.len() > 7),
-                        "widgets missing from the ledger"
-                    );
-                    for table in [
-                        "core_widgets_documents",
-                        "core_widgets_sessions",
-                        "core_widgets_clicks",
-                    ] {
-                        ensure!(
-                            says(db, table)? == Some(false),
-                            "unmarked or missing widget rows"
-                        );
-                    }
-                }
-                Ok(())
-            })
-        })
-        .await?
-    }
-
-    /// Both transfers install all guards before publishing a mark. A purge can
-    /// cascade through the old session rows only once the transfer has ended.
-    async fn fence_widgets(&self) -> Result<()> {
-        self.fence_deletions::<WidgetTables>(&SESSION_TABLES)
-            .await?;
-        #[cfg(test)]
-        crate::store::preferences::faults::hit("after widget deletion fences")?;
-        self.fence_moved::<WidgetTables>(&SESSION_TABLES, &["INSERT", "UPDATE"])
-            .await?;
-        self.fence_moved::<WidgetTables>(WidgetTables::GUARDED, &["INSERT", "UPDATE", "DELETE"])
-            .await
-    }
-
     /// Find the owner before serving any widgets. An uncertain answer closes the domain.
     ///
     /// # Errors
     /// If the Store and Home cannot prove which copy is current.
     pub async fn locate_widgets(&self, home: &Path, ledger: &Ledger) -> Result<DomainPlace> {
-        // Shared restore settlement belongs at this boundary. Until a choice
-        // has been recorded, a mismatch must keep both copies untouched.
-        if let Err(error) = self.check_widgets(ledger).await {
-            self.close_domain::<WidgetTables>("cannot establish the widget generation")
-                .await;
-            return Err(error);
-        }
-        if self.moved_mark::<WidgetTables>().await?.is_some() {
-            self.fence_widgets().await?;
-        }
         self.locate_domain::<WidgetTables>(Some(home.to_owned()))
             .await?;
         self.connect_domain::<WidgetTables>(ledger).await?;
-        self.forget_purged_widgets().await?;
+        self.forget_purged_session_rows().await?;
         Ok(self.place_of::<WidgetTables>().await)
     }
 
@@ -535,69 +444,9 @@ impl Store {
         floor: &Path,
         writes: &'static [u32],
     ) -> Result<()> {
-        ensure!(
-            writes.contains(&ledger_format::WIDGETS)
-                && ledger_format::reader_floor(floor) >= ledger_format::WIDGETS,
-            "rollback_release_unverified"
-        );
-        if self.locate_widgets(home, ledger).await? == DomainPlace::Home {
-            return Ok(());
-        }
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            bail!("only SQLite widgets move")
-        };
-        let look = ledger.clone();
-        let last = tokio::task::spawn_blocking(move || {
-            look.install_core::<WidgetTables>()?;
-            look.read(witness)
-        })
-        .await??;
-        #[cfg(test)]
-        crate::store::preferences::faults::hit("after widget ledger preparation")?;
-        let prepare = "CREATE TABLE IF NOT EXISTS widget_return_witness(
-            singleton INTEGER PRIMARY KEY CHECK(singleton=1), generation TEXT NOT NULL
-        ) STRICT";
-        sql::query(prepare).execute(&db.pool).await?;
-        sql::query("INSERT OR IGNORE INTO widget_return_witness VALUES(1,?)")
-            .bind(last)
-            .execute(&db.pool)
-            .await?;
-        #[cfg(test)]
-        crate::store::preferences::faults::hit("after widget witness")?;
-        self.fence_widgets().await?;
+        may_move::<WidgetTables>(floor, writes)?;
+        self.locate_widgets(home, ledger).await?;
         self.move_domain::<WidgetTables>(home, ledger, floor, writes)
-            .await
-    }
-
-    /// Retry the Home half of a committed SQLite purge, including on restart.
-    /// An older Store may lack the session. Only a purge receipt lets us forget it.
-    pub(in crate::store) async fn forget_purged_widgets(&self) -> Result<()> {
-        let stay = self.stay::<WidgetTables>().await?;
-        let Some(ledger) = stay.home() else {
-            return Ok(());
-        };
-        let sessions = ledger
-            .read::<WidgetTables, _>(|db| {
-                let mut query = db.prepare(
-                    "SELECT session_id FROM core_widgets_sessions
-                 UNION SELECT session_id FROM core_widgets_documents
-                 UNION SELECT session_id FROM core_widgets_clicks",
-                )?;
-                let rows = query.query_map([], |row| row.get(0))?;
-                Ok(rows.collect::<Result<Vec<String>, _>>()?)
-            })
-            .await?;
-        let purged = self.missing_sessions(sessions).await?.purged;
-        if purged.is_empty() {
-            return Ok(());
-        }
-        ledger
-            .write::<WidgetTables, _>(move |tx| {
-                for session in purged {
-                    home::forget(tx, &session)?;
-                }
-                Ok(())
-            })
             .await
     }
 
@@ -606,10 +455,9 @@ impl Store {
     /// # Errors
     /// If the generation differs or any data cannot be returned.
     pub async fn return_widgets(&self, ledger: &Ledger) -> Result<()> {
-        self.check_widgets(ledger).await?;
-        self.forget_purged_widgets().await?;
+        self.connect_domain::<WidgetTables>(ledger).await?;
+        self.forget_purged_session_rows().await?;
         let back = self.go_back::<WidgetTables>().await?;
-        self.fence_widgets().await?;
         self.return_together(vec![back], ledger, Box::new(|_| Ok(())))
             .await
     }

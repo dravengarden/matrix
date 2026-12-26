@@ -28,7 +28,10 @@ async fn widget_delivery_settles_only_with_the_prompt() -> Result<()> {
     assert!(give(&host, "unmoved", &publish).await.is_err());
     host.ledger()
         .core::<WidgetTables, _>(WriteClass::Control, |tx| {
-            tx.execute("INSERT INTO core_widgets_moved VALUES(1,'first',1)", [])?;
+            tx.execute(
+                "INSERT INTO core_widgets_moved(singleton,generation,at_ms) VALUES(1,'first',1)",
+                [],
+            )?;
             Ok(())
         })
         .await?;
