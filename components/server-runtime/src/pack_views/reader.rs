@@ -123,7 +123,7 @@ fn same(actual: &Value, expected: &Value) -> bool {
         (Value::Array(a), Value::Array(b)) => {
             a.len() == b.len() && a.iter().zip(b).all(|(x, y)| same(x, y))
         }
-        (Value::Number(a), Value::Number(b)) if a.is_f64() || b.is_f64() => a
+        (Value::Number(a), Value::Number(b)) if b.is_f64() => a
             .as_f64()
             .zip(b.as_f64())
             .is_some_and(|(x, y)| (x - y).abs() <= 1e-9 * y.abs().max(1.0)),
