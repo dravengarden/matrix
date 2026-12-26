@@ -22,6 +22,7 @@ use crate::actor_ledger::{
 use crate::store::{RuntimeIncidentWrite, Store};
 
 mod alarm;
+mod doubts;
 mod list;
 #[cfg(test)]
 pub(super) mod tests;
@@ -50,26 +51,40 @@ const REMEMBERED: usize = 20 * OWED;
 /// What a receiver is told instead of the name of the machine.
 const HOME: &str = "home-1";
 
-/// Start handing over alarms. The receiver is a program of the host that reads a file in
-/// `directory` and answers there. Without one, nobody outside Matrix is told.
-pub fn start(
-    store: Option<Store>,
-    ledger: Ledger,
-    directory: Option<PathBuf>,
-) -> Option<AlarmThread> {
-    let receiver = directory.map(|at| Arc::new(list::List::new(&at)) as Arc<dyn Receiver>);
-    AlarmThread::start(ledger, store, receiver, HOME)
-        .inspect_err(|error| {
-            let error = format!("{error:#}");
-            tracing::error!(error, "nobody is told of work that the guard stops");
-        })
-        .ok()
+/// Everything here that hands over alarms.
+pub struct Alarms {
+    thread: Option<AlarmThread>,
+    doubts: Option<JoinHandle<()>>,
 }
 
-/// Before the ledger closes.
-pub async fn stop(alarms: Option<AlarmThread>) {
-    if let Some(alarms) = alarms {
-        alarms.stop().await;
+/// Start handing over alarms. The receiver is a program of the host that reads a file in
+/// `directory` and answers there. Without one, nobody outside Matrix is told. Without a
+/// ledger there is no work to stop, and only the domains without a store are told.
+pub fn start(store: Option<Store>, ledger: Option<Ledger>, directory: Option<PathBuf>) -> Alarms {
+    // All share it: it is the only writer of its file.
+    let receiver = directory.map(|at| Arc::new(list::List::new(&at)) as Arc<dyn Receiver>);
+    let doubts = store.clone().zip(receiver.clone());
+    let doubts = doubts.map(|(store, receiver)| doubts::start(store, receiver, HOME));
+    let thread = ledger.and_then(|ledger| {
+        AlarmThread::start(ledger, store, receiver, HOME)
+            .inspect_err(|error| {
+                let error = format!("{error:#}");
+                tracing::error!(error, "nobody is told of work that the guard stops");
+            })
+            .ok()
+    });
+    Alarms { thread, doubts }
+}
+
+impl Alarms {
+    /// Before the ledger closes.
+    pub async fn stop(self) {
+        if let Some(doubts) = self.doubts {
+            doubts.abort();
+        }
+        if let Some(thread) = self.thread {
+            thread.stop().await;
+        }
     }
 }
 

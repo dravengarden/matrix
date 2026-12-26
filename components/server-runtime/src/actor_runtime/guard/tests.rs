@@ -707,3 +707,91 @@ async fn a_new_process_says_that_the_writer_works_only_after_a_write() {
     };
     tokio::time::timeout(LIMIT, written).await.unwrap();
 }
+
+/// Holds that a move took into a ledger that is not here. Nobody opens a Home.
+async fn without_its_ledger(dir: &std::path::Path) -> Store {
+    let store = start_of_store(dir).await;
+    let mark = "INSERT OR REPLACE INTO agent_api_operations \
+        (owner_user_id,parent_session_id,operation_id,request_hash,created_at_ms) \
+        VALUES('matrix.moved','','holds','moved:gone',0)";
+    store.execute_for_test(mark).await.unwrap();
+    store.locate_holds(Some(dir.join("none"))).await.unwrap();
+    store
+}
+
+async fn start_of_store(dir: &std::path::Path) -> Store {
+    let url = format!("sqlite://{}?mode=rwc", dir.join("main.sqlite3").display());
+    let store = Store::connect(&url, dir.join("artifacts")).await.unwrap();
+    store.migrate().await.unwrap();
+    store
+}
+
+#[tokio::test]
+async fn the_owner_is_told_of_unavailable_holds_without_a_home_and_once() {
+    let (dir, files) = (tempfile::tempdir().unwrap(), Files::new());
+    let doubts = |store: &Store| {
+        let receiver: Arc<dyn Receiver> = Arc::new(list::List::new(files.directory.path()));
+        doubts::Doubts::new(store.clone(), receiver, "home-1")
+    };
+    let store = without_its_ledger(dir.path()).await;
+    let mut before = doubts(&store);
+    let now = Instant::now();
+    before.pass(now).await;
+    let none_yet = !files.directory.path().join("owed/list.json").exists();
+    assert!(none_yet, "a ledger may be back at the next look");
+    before.pass(now + STUCK).await;
+    let told = files.incidents();
+    let owed = files.owed();
+    assert_eq!(told.len(), 1);
+    assert_eq!(
+        owed["read_at_ms"],
+        Value::Null,
+        "nothing is said of a ledger"
+    );
+    let mut alarm = owed["alarms"][0].clone();
+    for word in ["id", "incident", "opened_at", "at"] {
+        alarm.as_object_mut().unwrap().remove(word).unwrap();
+    }
+    assert_eq!(
+        alarm,
+        json!({
+            "v": 1, "home": "home-1", "priority": "P1", "kind": "domain_unavailable",
+            "state": "opened", "target": {"type": "home", "alias": "1"},
+            "reason": "holds_unavailable", "work": "waits", "counts": {"pending": 0},
+        })
+    );
+
+    // Another start goes on with the incident, also once the host has stored it.
+    drop((before, store));
+    let store = without_its_ledger(dir.path()).await;
+    let mut after = doubts(&store);
+    after.pass(now).await;
+    assert_eq!(files.incidents(), told);
+    files.store(&told);
+    for step in 1..4 {
+        after.pass(now + STUCK * step).await;
+    }
+    assert!(files.incidents().is_empty());
+
+    // A person has chosen. The end is told once, also after a start.
+    let shown = store.holds_doubt().await.unwrap().unwrap();
+    let accept = shown["accept"].as_str().unwrap();
+    let settled = store.settle_holds(crate::store::Keep::Main, accept, &[], 1);
+    settled.await.unwrap();
+    after.pass(now).await;
+    let ended = vec![(told[0].0.clone(), "resolved".to_owned())];
+    assert_eq!(files.incidents(), ended);
+    drop((after, store));
+    let store = start_of_store(dir.path()).await;
+    let mut last = doubts(&store);
+    last.pass(now).await;
+    assert_eq!(files.incidents(), ended);
+    files.store(&ended);
+    for step in 1..4 {
+        last.pass(now + STUCK * step).await;
+    }
+    assert!(files.incidents().is_empty());
+    let key = "unavailable_domain:holds";
+    let kept = store.get_setting(key).await.unwrap();
+    assert!(kept.is_none_or(|kept| kept.is_null()));
+}
