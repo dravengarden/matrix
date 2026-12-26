@@ -280,6 +280,17 @@ pub(super) async fn write_main<D: Set + super::Settle<Rows = Rows>>(
         bail!("a Home requires SQLite")
     };
     let mut tx = sql::immediate(&db.pool, "supply::home::write_main").await?;
+    // A choice archive may have been removed since the decision. Save the
+    // exact pair under the write lock before replacing the frozen rows.
+    let path = D::slot(store).looked().context("missing collection Home")?;
+    let old = collect::<D>(&mut tx).await?;
+    let copy = serde_json::json!({"domain":D::NAME, "generation": generation,
+        "at_ms":chrono::Utc::now().timestamp_millis(),
+        "main":D::copy(&old)?, "home":D::copy(rows)?});
+    tokio::task::spawn_blocking(move || {
+        crate::store::ledger_place::write_copy(&path, D::NAME, copy)
+    })
+    .await??;
     let drop_mark = format!("{DROP_MARK} AND request_hash=$3");
     let changed = sql::query(&drop_mark)
         .bind(MARKS)
