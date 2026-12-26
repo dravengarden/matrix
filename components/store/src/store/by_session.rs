@@ -343,7 +343,6 @@ impl<D: SessionDomain> Here<D> {
     ///
     /// # Errors
     /// When this ledger does not have the session any more. The whole commit has to fail.
-    #[cfg_attr(not(test), expect(dead_code, reason = "comes with the first part"))]
     pub(in crate::store) fn within<'a, T: CoreTables>(
         &self,
         tx: &CoreTx<'a, T>,
@@ -565,9 +564,13 @@ impl Store {
             put_mark(&mut tx, &format!("choice:{domain}:{session}"), None).await?;
             // Settings have no session foreign key. Remove the stale copies
             // only with the marks, after the ledger purge has committed.
-            if domain == session_context_home::Tables::NAME {
-                session_context_home::Tables::write_main(&mut tx, session, &Default::default())
-                    .await?;
+            if domain == session_context_home::ContextTables::NAME {
+                session_context_home::ContextTables::write_main(
+                    &mut tx,
+                    session,
+                    &Default::default(),
+                )
+                .await?;
                 #[cfg(test)]
                 faults::hit("inside context cleanup")?;
             }

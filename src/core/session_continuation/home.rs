@@ -3,7 +3,6 @@
 //! The two settings are classified as Settled by the queue import. The other
 //! settings (carrier, override, consent) belong to session details.
 use anyhow::{Context as _, Result, ensure};
-use rusqlite::{Connection, params};
 use serde_json::Value;
 
 use crate::{
@@ -51,13 +50,13 @@ impl Rows {
 /// The actor owner and the context generation are checked independently.
 #[derive(Clone, Copy)]
 pub struct At<'a> {
-    pub here: &'a Here<'a>,
+    pub here: &'a Here,
     pub owner: u64,
 }
 
 impl At<'_> {
-    pub fn read(self, db: &Connection) -> Result<Rows> {
-        let rows = Rows(self.here.read(db)?);
+    pub fn read(self, db: &Tx<'_>) -> Result<Rows> {
+        let rows = Rows(self.here.within(db)?);
         ensure!(
             session_rows::generation(db, self.here.session())? == Some(self.owner),
             "the session changed hands"
@@ -82,11 +81,7 @@ impl At<'_> {
                 }
             }
         }
-        tx.execute(
-            "UPDATE core_session_context_rows SET context=? WHERE session=?",
-            params![value.to_string(), self.here.session()],
-        )?;
-        Ok(())
+        self.here.replace_context(tx, &before.0, &value.to_string())
     }
 }
 
@@ -116,7 +111,7 @@ impl At<'_> {
         renewal: &Renewal<'_>,
         reset: impl FnOnce(&Tx<'_>, &Renewal<'_>, Envelope) -> Result<()>,
     ) -> Result<()> {
-        self.here.check(tx)?;
+        ensure!(self.read(tx)? == *before, "the context changed");
         let mut context = before.context()?;
         ensure!(
             !context.pending() && before.fork()?.is_none(),
@@ -157,12 +152,7 @@ impl At<'_> {
     }
 
     /// Use the same history rules for restored and newly committed receipts.
-    pub fn preamble(
-        self,
-        db: &Connection,
-        log: &[Envelope],
-        complete: bool,
-    ) -> Result<Option<String>> {
+    pub fn preamble(self, db: &Tx<'_>, log: &[Envelope], complete: bool) -> Result<Option<String>> {
         let Some(rollover) = self.read(db)?.context()?.rollover else {
             return Ok(None);
         };
@@ -234,7 +224,7 @@ impl At<'_> {
     /// only before the ledger has a possibly delivered prompt of that ID.
     pub fn dispatch_context(
         self,
-        db: &Connection,
+        db: &Tx<'_>,
         editing_or_advancing: bool,
         taken_over: bool,
     ) -> Result<crate::matrix_session_rules::session::Context> {

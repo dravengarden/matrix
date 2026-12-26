@@ -15,14 +15,14 @@ fn context(id: &str, state: &str) -> String {
     .to_string()
 }
 
-const CASE: Case<Tables> = Case {
+const CASE: Case<ContextTables> = Case {
     main: |store, id| {
         Box::pin(async move {
             let fork = json!({"source_session_id":"source","source_agent_session_id":"thread",
             "operation":id,"state":"forked","extra":2});
-            let (_, pool) = store.by_session::<Tables>()?;
+            let (_, pool) = store.by_session::<ContextTables>()?;
             let mut db = sql::acquire(pool).await?;
-            Tables::write_main(
+            ContextTables::write_main(
                 &mut db,
                 id,
                 &Stored {
@@ -35,7 +35,7 @@ const CASE: Case<Tables> = Case {
     },
     ends: |store, id| {
         Box::pin(async move {
-            let (_, pool) = store.by_session::<Tables>()?;
+            let (_, pool) = store.by_session::<ContextTables>()?;
             sql::query("UPDATE settings SET value=$2 WHERE key='session_context:'||$1")
                 .bind(id)
                 .bind(context(id, "accepted"))
@@ -68,29 +68,40 @@ async fn either_choice_keeps_a_lost_reply_held() -> Result<()> {
             let dir = tmp.path();
             let (store, ledger) = start(dir).await;
             fill(&CASE, &store, "s").await;
-            assert!(move_there::<Tables>(&store, dir, "s", true).await.is_err());
+            assert!(
+                move_there::<ContextTables>(&store, dir, "s", true)
+                    .await
+                    .is_err()
+            );
             let before = dir.join("before.sqlite");
             if restore_main {
                 back_up(&store, &before).await;
             }
             (CASE.ends)(&store, "s").await?;
-            move_there::<Tables>(&store, dir, "s", true).await?;
+            move_there::<ContextTables>(&store, dir, "s", true).await?;
             if !restore_main {
-                ledger
-                    .core::<Tables, _>(WriteClass::Control, |tx| (CASE.later)(tx, "s"))
-                    .await?;
-                assert!(move_there::<Tables>(&store, dir, "s", false).await.is_err());
+                {
+                    let stay = store.sessions_stay().await;
+                    let here = stay.side_of::<ContextTables>("s").await?.unwrap();
+                    here.change(CASE.later).await?;
+                }
+                assert!(
+                    move_there::<ContextTables>(&store, dir, "s", false)
+                        .await
+                        .is_err()
+                );
                 Connection::open(dir.join("home/home.sqlite3"))?
                     .execute("VACUUM INTO ?", [before.to_str().unwrap()])?;
-                ledger
-                    .core::<Tables, _>(WriteClass::Control, |tx| {
-                        tx.execute(
-                            "UPDATE core_session_context_rows SET context=? WHERE session='s'",
-                            [context("s", "accepted")],
-                        )?;
-                        Ok(())
-                    })
-                    .await?;
+                let stay = store.sessions_stay().await;
+                let here = stay.side_of::<ContextTables>("s").await?.unwrap();
+                here.change(|tx, id| {
+                    tx.execute(
+                        "UPDATE core_session_context_rows SET context=? WHERE session=?",
+                        params![context(id, "accepted"), id],
+                    )?;
+                    Ok(())
+                })
+                .await?;
             }
             drop((store, ledger));
             let file = if restore_main {
@@ -103,19 +114,22 @@ async fn either_choice_keeps_a_lost_reply_held() -> Result<()> {
             if !restore_main {
                 record_restore(&ledger).await?;
             }
-            assert_eq!(store.recover_sessions::<Tables>().await?.len(), 1);
-            let shown = store.session_doubt::<Tables>("s", &()).await?.unwrap();
+            assert_eq!(store.recover_sessions::<ContextTables>().await?.len(), 1);
+            let shown = store
+                .session_doubt::<ContextTables>("s", &())
+                .await?
+                .unwrap();
             store
-                .choose_session::<Tables>("s", keep, shown["accept"].as_str().unwrap(), &())
+                .choose_session::<ContextTables>("s", keep, shown["accept"].as_str().unwrap(), &())
                 .await?;
-            let rows = kept::<Tables>(&store, "s").await;
+            let rows = kept::<ContextTables>(&store, "s").await;
             let held = value(&rows.context)?;
             assert_eq!(held["delivery"]["state"], "unknown");
             assert_eq!(held["delivery"]["operation"], "x");
             assert_eq!(held["future_field"], true);
             assert!(held["injection"].is_null());
             assert_eq!(held["held_injection"]["cmid"], "context-x");
-            assert!(Tables::is_over(&rows).is_err());
+            assert!(ContextTables::is_over(&rows).is_err());
         }
     }
     Ok(())
@@ -143,31 +157,37 @@ async fn a_new_session_after_a_restore_can_move_restart_and_return() -> Result<(
     record_restore(&ledger).await?;
     fill(&CASE, &store, "s").await;
     (CASE.ends)(&store, "s").await?;
-    let before = kept::<Tables>(&store, "s").await;
+    let before = kept::<ContextTables>(&store, "s").await;
     assert!(
         store
-            .move_one_session::<Tables>("s", true, &dir.join("floor"), ledger_format::WRITES)
+            .move_one_session::<ContextTables>("s", true, &dir.join("floor"), ledger_format::WRITES)
             .await
             .is_err()
     );
-    move_there::<Tables>(&store, dir, "s", true).await?;
+    move_there::<ContextTables>(&store, dir, "s", true).await?;
     drop((store, ledger));
     let (store, ledger) = start(dir).await;
-    assert!(store.recover_sessions::<Tables>().await?.is_empty());
+    assert!(store.recover_sessions::<ContextTables>().await?.is_empty());
     {
         let stay = store.sessions_stay().await;
         let here = stay.session_context("s").await?.unwrap();
-        assert_eq!(ledger.read(|db| here.read(db))?, before);
+        assert_eq!(here.rows().await?, before);
         assert_eq!(stay.moved_fork("source", "s").await?.unwrap().1, before);
         assert!(stay.session_context("elsewhere").await?.is_none());
-        // A different reader can open an older copy after side_of succeeded.
-        let copy = dir.join("older.sqlite");
+        // The copy can change after side_of returned. The handle checks
+        // the connection used by each read and by a binding commit.
         let file = Connection::open(dir.join("home/home.sqlite3"))?;
-        file.execute("VACUUM INTO ?", [copy.to_str().unwrap()])?;
-        let older = Connection::open(copy)?;
-        older.pragma_update(None, "application_id", crate::file_origin::SNAPSHOT_ID)?;
-        assert!(here.read(&older).is_err());
-        assert_eq!(ledger.read(|db| here.read(db))?, before);
+        let live: i64 = file.query_row("PRAGMA application_id", [], |r| r.get(0))?;
+        file.pragma_update(None, "application_id", crate::file_origin::SNAPSHOT_ID)?;
+        assert!(here.rows().await.is_err());
+        assert!(here.0.change(|_, _| Ok(())).await.is_err());
+        let joined = ledger
+            .core::<SessionTables, _>(WriteClass::Control, move |tx| here.within(tx))
+            .await;
+        assert!(joined.is_err());
+        file.pragma_update(None, "application_id", live)?;
+        let here = stay.session_context("s").await?.unwrap();
+        assert_eq!(here.rows().await?, before);
     }
     assert!(
         store
@@ -184,8 +204,8 @@ async fn a_new_session_after_a_restore_can_move_restart_and_return() -> Result<(
             .await
             .is_err()
     );
-    move_there::<Tables>(&store, dir, "s", false).await?;
-    assert_eq!(kept::<Tables>(&store, "s").await, before);
+    move_there::<ContextTables>(&store, dir, "s", false).await?;
+    assert_eq!(kept::<ContextTables>(&store, "s").await, before);
     assert!(
         store
             .sessions_stay()
@@ -201,15 +221,15 @@ async fn a_new_session_after_a_restore_can_move_restart_and_return() -> Result<(
 fn an_open_fork_or_revision_cannot_move() -> Result<()> {
     for state in ["staging", "pending"] {
         let rows=Stored{fork:Some(json!({"operation":"fork","source_session_id":"s","source_agent_session_id":"t","state":state}).to_string()),context:None};
-        assert!(Tables::is_over(&rows).is_err());
-        let joined = Tables::join(rows, None, &())?;
+        assert!(ContextTables::is_over(&rows).is_err());
+        let joined = ContextTables::join(rows, None, &())?;
         assert_eq!(value(&joined.fork)?["state"], "refused");
     }
     let rows = Stored {
         fork: Some("null".into()),
         context: Some(json!({"revision":2,"applied_revision":1}).to_string()),
     };
-    assert!(Tables::is_over(&rows).is_err());
+    assert!(ContextTables::is_over(&rows).is_err());
     Ok(())
 }
 
@@ -222,8 +242,8 @@ async fn context_kill_child() -> Result<()> {
     let (store, ledger) = start(dir).await;
     ledger.install_core::<SessionTables>()?;
     match std::env::var("CONTEXT_KILL_ACTION")?.as_str() {
-        "move" => move_there::<Tables>(&store, dir, "s", true).await?,
-        "return" => move_there::<Tables>(&store, dir, "s", false).await?,
+        "move" => move_there::<ContextTables>(&store, dir, "s", true).await?,
+        "return" => move_there::<ContextTables>(&store, dir, "s", false).await?,
         "purge" => {
             store.delete_session("s").await?;
             assert_eq!(store.purge_deleted(-1).await?, 1);
@@ -274,9 +294,9 @@ async fn move_return_and_purge_recover_from_each_kill() -> Result<()> {
             let (store, ledger) = start(dir).await;
             fill(&CASE, &store, "s").await;
             (CASE.ends)(&store, "s").await?;
-            let before = kept::<Tables>(&store, "s").await;
+            let before = kept::<ContextTables>(&store, "s").await;
             if action != "move" {
-                move_there::<Tables>(&store, dir, "s", true).await?;
+                move_there::<ContextTables>(&store, dir, "s", true).await?;
             }
             drop((store, ledger));
             let module = module_path!().split_once("::").unwrap().1;
@@ -289,18 +309,22 @@ async fn move_return_and_purge_recover_from_each_kill() -> Result<()> {
             assert_eq!(status.signal(), Some(libc::SIGKILL), "{action} {point}");
             let (store, ledger) = start(dir).await;
             ledger.install_core::<SessionTables>()?;
-            assert!(store.recover_sessions::<Tables>().await?.is_empty());
+            assert!(store.recover_sessions::<ContextTables>().await?.is_empty());
             if action == "purge" {
                 store.forget_purged_session_rows().await?;
                 assert_eq!(store.forget_purged_session_rows().await?, 0);
-                assert!(store.marked_sessions(Tables::NAME).await?.is_empty());
-                assert!(ledger.read(|db| sessions(db, Tables::NAME))?.is_empty());
-                assert!(ledger.read(|db| Tables::read(db, "s")).is_err());
-                assert_eq!(kept::<Tables>(&store, "s").await, Stored::default());
+                assert!(store.marked_sessions(ContextTables::NAME).await?.is_empty());
+                assert!(
+                    ledger
+                        .read(|db| sessions(db, ContextTables::NAME))?
+                        .is_empty()
+                );
+                assert!(ledger.read(|db| ContextTables::read(db, "s")).is_err());
+                assert_eq!(kept::<ContextTables>(&store, "s").await, Stored::default());
             } else {
-                assert_eq!(kept::<Tables>(&store, "s").await, before);
-                move_there::<Tables>(&store, dir, "s", action == "move").await?;
-                assert_eq!(kept::<Tables>(&store, "s").await, before);
+                assert_eq!(kept::<ContextTables>(&store, "s").await, before);
+                move_there::<ContextTables>(&store, dir, "s", action == "move").await?;
+                assert_eq!(kept::<ContextTables>(&store, "s").await, before);
             }
         }
     }

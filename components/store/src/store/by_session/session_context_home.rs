@@ -7,9 +7,9 @@ use serde_json::json;
 #[cfg(test)]
 mod tests;
 
-pub struct Tables;
+pub struct ContextTables;
 
-impl CoreTables for Tables {
+impl CoreTables for ContextTables {
     const NAME: &'static str = "session_context";
     const STEPS: &'static [&'static str] = &["
         CREATE TABLE core_session_context_rows(
@@ -40,7 +40,7 @@ fn uncertain(delivery: &Value) -> bool {
     matches!(delivery["state"].as_str(), Some("unknown" | "preparing"))
 }
 
-impl SessionDomain for Tables {
+impl SessionDomain for ContextTables {
     const FORMAT: u32 = ledger_format::SESSION_CONTEXT;
     const COMMAND: &'static str = "matrix operator home-domains";
     const AFTER: &'static str = "An unfinished delivery on either side stays held. An unfinished native fork is refused. Nothing starts or sends automatically.";
@@ -214,84 +214,78 @@ impl SessionDomain for Tables {
     }
 }
 
-/// Borrow the operation's single session guard for the entire read or turn.
-pub struct Here<'a> {
-    session: &'a str,
-    location: super::Here,
-}
+/// Created only by asking the operation's single Stay guard for this part.
+/// Keep the guard until the session turn finishes.
+pub struct Here(super::Here<ContextTables>);
 
 impl Stay<'_> {
     /// None means the main Store owns these two settings.
-    pub async fn session_context<'a>(&'a self, session: &'a str) -> Result<Option<Here<'a>>> {
-        Ok(self
-            .side_of::<Tables>(session)
-            .await?
-            .map(|location| Here { session, location }))
+    pub async fn session_context(&self, session: &str) -> Result<Option<Here>> {
+        Ok(self.side_of::<ContextTables>(session).await?.map(Here))
     }
 
-    /// Locate only the destination by index. Before using its receipt,
-    /// check that the destination still belongs to this ledger generation.
+    /// A fork receipt belongs to its destination. Enumerate just placement
+    /// metadata, then ask each destination's handle for its own receipt.
+    /// A doubtful destination must never look like permission to retry.
     pub async fn moved_fork(
         &self,
         source: &str,
         operation: &str,
     ) -> Result<Option<(String, Stored)>> {
-        let (ledger, _) = self.store.by_session::<Tables>()?;
-        let id = ledger.read(|db| {
-            if !has_table(db, "core_session_context_rows")? {
-                return Ok(None);
+        for id in self.store.known_sessions::<ContextTables>().await? {
+            let Some(here) = self.session_context(&id).await? else {
+                continue;
+            };
+            let (from, op) = (source.to_owned(), operation.to_owned());
+            let found = here
+                .0
+                .rows(move |db, session| {
+                    let query = "SELECT EXISTS(SELECT 1 FROM core_session_context_rows
+                    WHERE session=? AND fork IS NOT NULL
+                    AND json_extract(fork,'$.source_session_id')=?
+                    AND json_extract(fork,'$.operation')=?)";
+                    let same: bool =
+                        db.query_row(query, params![session, from, op], |row| row.get(0))?;
+                    same.then(|| ContextTables::read(db, session)).transpose()
+                })
+                .await?;
+            if let Some(rows) = found {
+                return Ok(Some((id, rows)));
             }
-            let query = "SELECT session FROM core_session_context_rows WHERE fork IS NOT NULL
-                AND json_extract(fork,'$.source_session_id')=?
-                AND json_extract(fork,'$.operation')=?";
-            Ok(db
-                .query_row(query, [source, operation], |row| row.get::<_, String>(0))
-                .optional()?)
-        })?;
-        let Some(id) = id else { return Ok(None) };
-        let here = self
-            .session_context(&id)
-            .await?
-            .context("fork destination changed hands")?;
-        let rows = ledger.read(|db| {
-            let tx = db.unchecked_transaction()?;
-            here.read(&tx)
-        })?;
-        Ok(Some((id, rows)))
+        }
+        Ok(None)
     }
 }
 
-impl Here<'_> {
+impl Here {
     pub fn session(&self) -> &str {
-        self.session
+        &self.0.at.session
     }
-    pub fn check(&self, db: &Connection) -> Result<()> {
-        self.location.check::<Tables>(db)
+
+    pub async fn rows(&self) -> Result<Stored> {
+        self.0.rows(ContextTables::read).await
     }
-    pub fn read(&self, db: &Connection) -> Result<Stored> {
-        self.check(db)?;
-        Tables::read(db, self.session)
+
+    /// Read or replace context only in the binding's own transaction.
+    pub fn within(&self, tx: &crate::session_rows::Tx<'_>) -> Result<Stored> {
+        ContextTables::read(&self.0.within(tx)?, self.session())
+    }
+
+    pub fn replace_context(
+        &self,
+        tx: &crate::session_rows::Tx<'_>,
+        before: &Stored,
+        context: &str,
+    ) -> Result<()> {
+        let own = self.0.within(tx)?;
+        let changed=own.execute(
+            "UPDATE core_session_context_rows SET context=? WHERE session=? AND fork IS ? AND context IS ?",
+            params![context, self.session(), before.fork, before.context],
+        )?;
+        ensure!(changed == 1, "the context changed");
+        Ok(())
     }
 }
 
 #[cfg(feature = "test-support")]
-pub fn fixture<'a>(
-    writer: &mut crate::actor_ledger::HomeWriter,
-    home: &Path,
-    session: &'a str,
-) -> Result<Here<'a>> {
-    writer.install_core::<Places>()?;
-    writer.install_core::<Tables>()?;
-    writer.core::<Tables, _>(|tx| {
-        put(tx, session, HOME, "test")?;
-        Tables::write(tx, session, &Stored::default())
-    })?;
-    Ok(Here {
-        session,
-        location: super::Here {
-            session: session.to_owned(),
-            generation: "test".into(),
-            home: home.to_owned(),
-        },
-    })
-}
+pub mod test_support;
