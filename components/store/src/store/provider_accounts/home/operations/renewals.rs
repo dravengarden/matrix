@@ -27,7 +27,16 @@ impl Login<'_> {
             "SELECT generation,request_id,reason,observed_at_ms,active,cleared_at_ms,superseded_by_generation
              FROM core_account_registry_provider_native_login_renewals
              WHERE owner_user_id=? AND account_id=? AND machine_id=? AND active<>0",
-            self.scope()?, |r| Ok((NativeLoginRenewal{generation:r.get(0)?,request_id:r.get(1)?,reason:r.get(2)?,observed_at_ms:r.get(3)?},r.get::<_,i64>(4)?,r.get::<_,u64>(5)?,r.get::<_,u64>(6)?))
+            self.scope()?,
+            |r| {
+                let value = NativeLoginRenewal {
+                    generation: r.get(0)?,
+                    request_id: r.get(1)?,
+                    reason: r.get(2)?,
+                    observed_at_ms: r.get(3)?,
+                };
+                Ok((value, r.get::<_, i64>(4)?, r.get::<_, u64>(5)?, r.get::<_, u64>(6)?))
+            },
         ).optional()?;
         let Some((value, active, cleared, superseded)) = row else {
             return Ok(None);
@@ -49,7 +58,10 @@ impl Login<'_> {
         if i64::try_from(value.generation)? > latest {
             return Ok(false);
         }
-        let mut query=db.prepare("SELECT request_id,value FROM core_account_registry_provider_login_operations WHERE owner_user_id=?")?;
+        let mut query = db.prepare(
+            "SELECT request_id,value FROM core_account_registry_provider_login_operations
+             WHERE owner_user_id=?",
+        )?;
         let mut rows = query.query([self.owner])?;
         let mut found = false;
         while let Some(row) = rows.next()? {
@@ -77,7 +89,15 @@ impl Login<'_> {
                     && profile.account_id == *self.account
                     && profile.request_id == receipt.request_id
                     && Some(profile.generation) == receipt.native_generation
-                    && profile.provider_id == receipt.provider_id,
+                    && profile.provider_id == receipt.provider_id
+                    && !done.recipient_fingerprint.is_empty()
+                    && receipt
+                        .dispatch_recipient_fingerprint
+                        .as_ref()
+                        .is_none_or(|r| r == &done.recipient_fingerprint)
+                    && profile.method == receipt.input.method
+                    && profile.provider_version == receipt.input.provider_version
+                    && profile.generation_digest == receipt.input.generation_digest,
                 "inconsistent login completion"
             );
             if profile.generation > value.generation {
@@ -167,8 +187,12 @@ impl Login<'_> {
         generation: u64,
     ) -> Result<NativeLoginFinalizationState> {
         ensure!(generation > 0, "invalid login generation");
-        let (old,done)=db.query_row("SELECT generation,finalized_generation FROM core_account_registry_provider_native_login_renewals
-            WHERE owner_user_id=? AND account_id=? AND machine_id=?",self.scope()?,|r|Ok((r.get::<_,u64>(0)?,r.get::<_,u64>(1)?))).optional()?.unwrap_or_default();
+        let (old, done) = db.query_row(
+            "SELECT generation,finalized_generation FROM core_account_registry_provider_native_login_renewals
+             WHERE owner_user_id=? AND account_id=? AND machine_id=?",
+            self.scope()?,
+            |r| Ok((r.get::<_,u64>(0)?, r.get::<_,u64>(1)?)),
+        ).optional()?.unwrap_or_default();
         Ok(NativeLoginFinalizationState {
             needs_finalization: done < generation,
             had_superseded_renewal: old > 0 && old < generation,

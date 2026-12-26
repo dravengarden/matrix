@@ -76,6 +76,10 @@ fn check_renewal(tx: &Tx<'_>) -> Result<()> {
     put(&raw)?;
     assert!(!login.record(tx, &observation)?);
     raw["native_binding_revision"] = json!(1);
+    raw["dispatch_recipient_fingerprint"] = json!("other");
+    put(&raw)?;
+    assert!(login.record(tx, &observation).is_err());
+    raw["dispatch_recipient_fingerprint"] = json!("fixture");
     put(&raw)?;
     assert!(login.record(tx, &observation)?);
     assert!(!login.record(tx, &observation)?);
