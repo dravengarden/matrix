@@ -433,7 +433,7 @@ export function UsageLogsView({
         </Button>
       )}
       <Typography variant="caption" color="text.disabled">
-        Lists and details load on demand. PostgreSQL keeps the durable index; raw service evidence
+        Lists and details load on demand. SQLite keeps the durable index; raw service evidence
         remains in local logs.
       </Typography>
     </Stack>

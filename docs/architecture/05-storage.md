@@ -2,11 +2,8 @@
 
 cowboy is an **event-sourced stateful daemon**: growing event logs, mobile
 pagination, restart recovery. Persistence is optional and selected by
-`--database-url`: PostgreSQL (`postgresql://...`) and SQLite (`sqlite://...`)
-implement the same stable `Store` API. With no URL the daemon runs fully
-in-memory and forgets on restart. The deployed Workshop service continues to use
-its service-private PostgreSQL database. The legacy `--postgres-url` and
-`MATRIX_POSTGRES_URL` spellings remain accepted for deployment compatibility.
+`--database-url`: a SQLite file (`sqlite://...`), the only supported database.
+With no URL the daemon runs fully in-memory and forgets on restart.
 
 Regenerable Code review data is intentionally separate from durable product
 state. Saved files and lazy directory pages use the bounded Workshop-local
@@ -51,14 +48,11 @@ flowchart TB
     HUB["Hub.push(Event)"] --> CH["StoreWrite FIFO<br/>(count + byte reservations)"]
     CH --> WR["batch + reduce + retry"]
     WR --> STORE{"Store facade"}
-    STORE --> PG[("PostgreSQL")]
     STORE --> SQ[("SQLite")]
-    PG --> RST["load_all() on boot"]
-    SQ --> RST
+    SQ --> RST["load_all() on boot"]
     RST --> HUB
 
     style HUB fill:#eef2ff,stroke:#6366f1
-    style PG fill:#fef9c3,stroke:#ca8a04
     style SQ fill:#fef9c3,stroke:#ca8a04
     style RST fill:#dcfce7,stroke:#16a34a
 ```
@@ -73,19 +67,16 @@ rejected intents. See the [admission repair](../persistence-admission.md).
 
 ## Schema
 
-Each backend starts from one immutable SQLx baseline: PostgreSQL uses
-`migrations/0034_baseline.sql`, while SQLite uses
-`migrations/sqlite/0008_baseline.sql`. Each baseline preserves the former
-incremental statements in their original order, so fresh-database defaults,
-data normalization, constraints, and indexes remain identical.
+The schema starts from one immutable SQLx baseline,
+`migrations/sqlite/0008_baseline.sql`. It preserves the former incremental
+statements in their original order, so fresh-database defaults, data
+normalization, constraints, and indexes remain identical.
 
-Later schema changes append backend-specific immutable migrations after those
-baselines. They never rewrite the consolidated files, and both backend
-histories advance together through the shared storage contract.
+Later schema changes append immutable migrations after the baseline. They never
+rewrite the consolidated file.
 
 Before applying the consolidated baseline, Matrix recognizes only the complete,
-checksum-verified predecessor histories (PostgreSQL 1–33 and SQLite 1–7).
-Those databases receive the new baseline marker without replaying schema or
+checksum-verified predecessor history (1–7). Such a database receives the new baseline marker without replaying schema or
 data statements. A partial or modified predecessor ledger fails closed.
 Fresh databases also receive compatibility ledger rows for the predecessor,
 allowing the immediately previous controller binary to roll back safely.
@@ -96,21 +87,18 @@ watermark for usage/session-info telemetry. Live WS clients still see every
 frame. On restore, only the latest 1,000 rows within the serialized-byte cap per
 session enter the Hub; older rows stay in the durable Store and are loaded
 through cursor-addressed pages of at most 64 events.
-Native Postgres fits this better than a Timescale hypertable: reads and
-uniqueness are keyed by `(session_id, seq)`, while the actual cost was redundant
+Reads and uniqueness are keyed by `(session_id, seq)`, while the actual cost was redundant
 large JSON payloads rather than time-range scans.
 
-SQLite starts from the equivalent current schema in
-`migrations/sqlite/0008_baseline.sql`. Its timestamps are Unix milliseconds and
+Timestamps are Unix milliseconds and
 JSON is validated TEXT. WAL, foreign keys, a five-second busy timeout, and a
 small connection pool make it suitable for one Matrix controller. A SQLite file
 must never be shared by multiple controllers or placed on a network filesystem.
 
 ## Store API surface
 
-The rest of Matrix calls only the backend-neutral `Store`; its private enum
-dispatches to `PostgresStorage` or `SqliteStorage`. `StoreWrite`, the reducer,
-retry behavior, DTOs, pagination, and error contracts do not expose the backend.
+The rest of Matrix calls only `Store`. `StoreWrite`, the reducer, retry
+behavior, DTOs, pagination, and error contracts do not expose the database.
 
 `load_all()` returns every session's metadata + hot event tail + total event
 count + queue/drafts for compatibility callers. Controller startup uses the
@@ -127,19 +115,17 @@ consolidated schema.
 
 The `settings` table stores only the Hub settings registered in
 `src/core/settings_keys.rs` (admin/auth policy, the dormancy clock, and
-per-session Provider auto-update opt-ins); both backends refuse other keys on
-write and skip them on load, so retired product settings stay ignored. The Hub
+per-session Provider auto-update opt-ins); the Store refuses other keys on
+write and skips them on load, so retired product settings stay ignored. The Hub
 never enqueues an unregistered key, because the deterministic rejection would
 exhaust the writer's retries and mark persistence degraded. A new key must be
-added to the registry and its `examples()`, which the backend round-trip tests
+added to the registry and its `examples()`, which the round-trip tests
 exercise.
 
 ## NUL-byte stripping
 
-Postgres `jsonb`/`text` reject `U+0000`, but agent stdout occasionally carries
-stray NUL bytes. `strip_nul()` / `strip_nul_str()` drop them before write so one
-bad byte can never poison a row's durability — a row that would otherwise fail to
-insert is kept (minus the NULs) instead of lost.
+Agent stdout occasionally carries stray NUL bytes. `strip_nul()` /
+`strip_nul_str()` drop them before write.
 
 ## Retention
 
@@ -155,9 +141,8 @@ omega is a near-stateless config panel, so file-only fits it. cowboy's
 access pattern — high-rate streaming appends, paginated reads, search, restart
 recovery — is exactly a database's job. A pure-file fallback (`events.jsonl` +
 `meta.json` per session) is possible, but pagination and search would then be
-hand-rolled. A relational backend earns its place here; PostgreSQL remains the
-production default, while SQLite removes that operational dependency for a
-single-controller deployment.
+hand-rolled. A relational database earns its place here, and SQLite
+needs no database server.
 
 Provider usage rows are the durable, queryable product ledger for both
 interactive DeepSeek requests and cache-protection attempts. The

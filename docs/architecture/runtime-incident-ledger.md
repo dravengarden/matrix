@@ -4,7 +4,7 @@ Matrix separates durable incident identity from high-volume evidence.
 
 ## Ownership
 
-- PostgreSQL `runtime_incidents` is the incident ledger: classification,
+- The table `runtime_incidents` is the incident ledger: classification,
   fingerprint, affected runtime, evidence window, and recovery outcome.
 - VictoriaLogs owns structured log evidence and its retention policy.
 - VictoriaMetrics owns client and service time series and its retention policy.
@@ -23,7 +23,7 @@ database:
 
 List endpoints return only compact summaries and an opaque, stable log id.
 Details and structured evidence load only when a user expands one row. Raw
-Victoria evidence is not copied into PostgreSQL or eagerly shipped to clients.
+Victoria evidence is not copied into SQLite or eagerly shipped to clients.
 The Logs UI defaults to `critical` and `error`; `warning` and `info` remain
 available as explicit multi-select chips. Type, severity, lifecycle state, and
 runtime are independent multi-select dimensions. Relative `Last N` and exact

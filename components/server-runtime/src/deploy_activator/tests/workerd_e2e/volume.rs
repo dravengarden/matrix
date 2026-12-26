@@ -47,12 +47,13 @@ async fn append(ledger: &Ledger, n: u64, ends_turn: bool) -> Result<()> {
             tx.prepare_cached("INSERT INTO core_bench_events VALUES(?,?,?,?)")?
                 .execute((format!("s{}", n % 9), n.cast_signed(), 0, bytes))?;
             if ends_turn {
-                tx.send(&CoreMessage {
+                let sent = tx.send(&CoreMessage {
                     owner_scope: "owner/session",
                     component: "default",
                     recipient: &format!("reader-{}", n % 9),
                     payload: b"{}",
                 })?;
+                assert_eq!(sent, crate::actor_ledger::CoreSent::Queued);
             }
             Ok(())
         })

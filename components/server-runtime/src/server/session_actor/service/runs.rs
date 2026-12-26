@@ -96,7 +96,7 @@ impl SessionMoves {
         let refused = shared.gate.check().err();
         let run = shared.run.lock().clone();
         json!({
-            "format": ledger_format::SESSIONS,
+            "format": ledger_format::GUARD,
             "reader": ledger_format::READER,
             "writes": ledger_format::WRITES,
             "may_move": refused.is_none(),

@@ -994,14 +994,14 @@ one after it would move. Take the wish back first if that is not wanted.
 
 ## Switching the catalog
 
-Later than the three, and not possible yet: no release has `CATALOG` in `WRITES`. Its
-number is 11. How the catalog
+Later than the three, and not possible yet: no release has `CATALOG_MOVE` in
+`WRITES`. Its number is still provisional, `N` below. How the catalog
 is served is in `spec.md`, "Moving the catalog".
 
 ### Before `WRITES` may have the format
 
 1. **A reader release.** It serves the catalog completely, and only then gives
-   `CATALOG` the number after `READER` and raises `READER` to it
+   `CATALOG_MOVE` the number after `READER` and raises `READER` to it
    (see "Rollback floor" in `spec.md`). The other provisional formats do not have to
    be ready for that. The release must have the repair that waits for the owner's
    actor (`a_change_whose_caller_has_gone_reaches_the_copy`), because it is also the
@@ -1018,27 +1018,27 @@ is served is in `spec.md`, "Moving the catalog".
    (`real_rows_move_unchanged`). The number of rows changes with each release that
    brings Skills.
 
-7. **A move that nothing can disturb.** Not built yet. The move and the way back need
-   what the five kinds of work have: a number for each move, a fence against deletions
-   while one runs, and an end in one commit. **Until a release with this serves, nobody
-   uses `--domain catalog --to home` on a live host**, also if the status says that the
-   catalog may move.
+7. **A move that nothing can disturb.** Built: a generation for each move, a fence
+   against deletions while one runs, and an end in one commit, both ways. Older releases
+   lack this and read only `CATALOG`, 11. So the format of the move is `CATALOG_MOVE`:
+   until a release reads and writes it, `--domain catalog --to home` is refused on every
+   host.
 
 Then, as for the placement: the reader release is activated and accepted, and only a
-later one adds 11 to `WRITES`.
+later one adds `N` to `WRITES`.
 
 ### Raising the floor
 
 The steps and commands are those of the placement. The reader release must show
-`readerSchema` 11 or more. The release to activate must show the same and `writerSchema`
-11, and the floor is 11 afterwards. From then on no release that reads less than 11 can
+`readerSchema` `N` or more. The release to activate must show the same and `writerSchema`
+`N`, and the floor is `N` afterwards. From then on no release that reads less than `N` can
 run on this host, also if nothing ever moves.
 
 ### The move
 
 **Preconditions**
 
-1. The floor is 11, and the release with 11 in `WRITES` serves. It has
+1. The floor is `N`, and the release with `N` in `WRITES` serves. It has
    everything under [Before `WRITES` may have the format](#before-writes-may-have-the-format),
    also item 7.
 2. The newest backup set is complete and younger than a day, with the main Store and
@@ -1051,7 +1051,7 @@ run on this host, also if nothing ever moves.
 
 | Read | Expected |
 | --- | --- |
-| `$M home-domains` | `floor` 11, 11 in `writes`, catalog `main` with `may_move` true |
+| `$M home-domains` | `floor` `N`, `N` in `writes`, catalog `main` with `may_move` true |
 | The Agents in the app, one of each Provider | Keep name, model, tools and Skills |
 | Journal of `matrix.service` since its start | No error that names the catalog |
 
@@ -1070,7 +1070,7 @@ starts. No restart is needed.
 | `$M home-domains` | catalog `home`, the others unchanged |
 | `SELECT rows FROM core_catalog_moved` in the ledger, read-only | The number of all rows at the move |
 | `SELECT count(*) FROM core_catalog_owed` | 0. During a change it can be 1 for a moment |
-| `SELECT reader FROM ledger_use` | At least 11 |
+| `SELECT reader FROM ledger_use` | At least `N` |
 | The comparison below | For each table two equal numbers, then `0` and `0` |
 | The Agents in the app | As before |
 | Journal of `matrix.service` | `a domain was moved`, with `took_ms`; no `the copy of the catalog is not up to date` |
@@ -1112,7 +1112,7 @@ compare again. Look once more after the next ordinary restart. No restart only f
 It took 8 ms. It first settles what the ledger owes, then makes the tables equal to the
 ledger, clears the ledger's rows and removes the mark. Expected: catalog `main`, no row
 in `core_catalog_moved` and in the other `core_catalog_*` tables, and the Agents as they
-were last. `ledger_use` and the floor stay at 11.
+were last. `ledger_use` and the floor stay at `N`.
 
 **If it stops halfway.** Never edit a row, the mark or the copy by hand, and do not
 restart in order to repair. The table of the placement holds for the answers of the

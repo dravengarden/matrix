@@ -43,7 +43,11 @@ mod context_fence_tests;
 mod declarations;
 mod deferred_notice_receipts;
 #[cfg(test)]
+mod late_echo_tests;
+#[cfg(test)]
 mod moved_output_tests;
+#[cfg(test)]
+mod restart_replay_tests;
 pub use deferred_notice_receipts::reconcile_deferred_undelivered_notices_for_machine;
 mod cache_events;
 mod departing_cleanup;
@@ -66,6 +70,7 @@ mod prompt_tracking;
 mod protocol_gate;
 pub mod pump_observation;
 mod refused_start;
+mod repeats;
 mod reset_admission;
 #[cfg(test)]
 pub(crate) use reset_admission::tests::named_reload_fixture;
@@ -73,6 +78,7 @@ mod reset_lifecycle;
 pub mod session_agent_advance;
 mod startup_watch;
 pub mod turn_end;
+mod wakeups;
 mod worker_authority;
 mod wrap_up;
 use crate::runtime_wire::{
@@ -1150,15 +1156,15 @@ impl RemoteRuntime {
     pub async fn snapshot_native_test(&self, worker: WorkerSnapshot) -> bool {
         self.shared.workers.lock().clear();
         let id = worker.session_id.clone();
-        handle_frame(
+        let mut out = Vec::new();
+        let handled = handle_frame(
             &self.shared,
             Frame::Snapshot {
                 worker: Box::new(worker),
             },
-            &mut Vec::new(),
-        )
-        .await
-        .unwrap();
+            &mut out,
+        );
+        Box::pin(handled).await.unwrap();
         self.shared.workers.lock().contains_key(&id)
     }
 
@@ -1714,7 +1720,7 @@ impl RemoteRuntime {
     /// Stop accepting a deployment boundary only after every command already
     /// handed off by the Hub has been acknowledged by its worker. If the
     /// runtime stays unavailable through the deadline, return prompts to the
-    /// durable Hub queue before the Postgres writer is closed.
+    /// durable Hub queue before the Store writer is closed.
     #[cfg(any(test, feature = "test-support"))]
     pub async fn graceful_shutdown(&self, timeout: Duration) {
         let deadline = tokio::time::Instant::now() + timeout;
@@ -3021,13 +3027,7 @@ fn apply_event(hub: &Hub, session_id: &str, event: RuntimeEvent) {
         } => {
             hub.set_agent_session_id(session_id, agent_session_id);
         }
-        RuntimeEvent::ScheduleWakeup {
-            delay_seconds,
-            prompt,
-        } if hub.session_info(session_id).is_some() => {
-            hub.schedule_wakeup(session_id, delay_seconds, prompt);
-        }
-        // A session ID nobody owns yet must not hold a future turn for its owner.
+        // `wakeups::apply` takes it, which also knows where it was asked.
         RuntimeEvent::ScheduleWakeup { .. } => {}
         RuntimeEvent::UndeliveredPrompt {
             command_id,
@@ -5253,7 +5253,9 @@ pub(crate) mod tests {
 
     async fn pending_wire_commands(runtime: &RemoteRuntime) -> Vec<CoreCommand> {
         let mut bytes = Vec::new();
-        send_pending(&runtime.shared, &mut bytes).await.unwrap();
+        Box::pin(send_pending(&runtime.shared, &mut bytes))
+            .await
+            .unwrap();
         let mut input = bytes.as_slice();
         let mut commands = Vec::new();
         while let Some(frame) = read_frame(&mut input).await.unwrap() {
