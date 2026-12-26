@@ -113,6 +113,7 @@ refusal or move to another Home.
 
 Only a person may end an accepted item without keeping its text by explicitly
 removing it, using Clear or purging the session. Matrix never does so on its own.
+Clear keeps notices that nobody has seen yet.
 Every other change that ends an item names where its text stays and tests that
 it can be read there in full.
 
