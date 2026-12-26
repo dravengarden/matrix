@@ -1,7 +1,8 @@
 //! Historical temporary-login cleanup evidence, never process-tree authority.
 use crate::store::Store;
 use crate::store::observed_sql as sql;
-use crate::store::provider_accounts::{Receipt, Registry, logins};
+use crate::store::provider_accounts::registry_rows::{RegistryRow, RegistryRows as _};
+use crate::store::provider_accounts::{Receipt, logins};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
@@ -49,9 +50,12 @@ impl Store {
         );
         Ok({
             let mut tx = sql::begin(&self.sqlite().pool).await?;
-            let locked = sqlite_observe::query_origin("provider_accounts::login_stops", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
-            .bind(owner).execute(&mut *tx)).await?;
-            ensure!(locked.rows_affected() == 1, "account_unavailable");
+            let locked = sqlite_observe::query_origin(
+                "provider_accounts::login_stops",
+                tx.lock_registry(owner),
+            )
+            .await?;
+            ensure!(locked, "account_unavailable");
             let value: String = sql::query_scalar("SELECT result FROM provider_account_operations WHERE owner_user_id=$1 AND operation_id=$2")
             .bind(owner).bind(operation).fetch_one(&mut *tx).await?;
             let mut receipt: Receipt = serde_json::from_str(&value)?;
@@ -89,13 +93,7 @@ impl Store {
                     && login.native_completion.is_none(),
                 "login_stop_not_admitted"
             );
-            let value: String = sql::query_scalar(
-                "SELECT value FROM provider_account_registries WHERE owner_user_id=$1",
-            )
-            .bind(owner)
-            .fetch_one(&mut *tx)
-            .await?;
-            let registry: Registry = serde_json::from_str(&value)?;
+            let registry = RegistryRow::found(tx.registry_row(owner).await?)?.registry()?;
             ensure!(
                 registry
                     .accounts
