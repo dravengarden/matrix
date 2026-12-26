@@ -26,10 +26,13 @@ pub struct ChangedNotice {
 /// no session yet, so no queue exists that could leave.
 ///
 /// # Errors
-/// When there is restored work and the store does not hold every session because of it.
+/// When there is restored work, and neither each of its sessions nor every session at
+/// once is held because of it.
 pub(super) async fn before_queues(store: &Store, _hub: &Hub) -> anyhow::Result<()> {
     match store.delivery_hold().await? {
         None => Ok(()),
+        // Each session has its own hold in the Store, and a person can release it.
+        Some(held) if held.hold.is_some() => Ok(()),
         // The restore then brings back no queue, and nothing acts for a session.
         Some(_) if store.every_session_held().is_some() => Ok(()),
         Some(held) => anyhow::bail!("restored work is not held: {}", held.reason),
