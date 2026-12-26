@@ -270,6 +270,9 @@ impl Store {
             .await?;
         // Also when nothing was purged now: an earlier release can have failed.
         self.release_fork_rows(None).await;
+        if self.widgets.opened().is_some() {
+            self.forget_purged_widgets().await?;
+        }
         Ok(purged)
     }
 

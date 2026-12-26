@@ -118,7 +118,6 @@ async fn widget_round_trip() -> Result<()> {
     for table in TABLES {
         for stmt in [
             format!("UPDATE {table} SET session_id=session_id"),
-            format!("DELETE FROM {table}"),
             format!("INSERT INTO {table} SELECT * FROM {table}"),
         ] {
             let error = h.db.execute(&stmt, []).unwrap_err();
@@ -220,6 +219,9 @@ async fn widget_crashes_on_both_paths() -> Result<()> {
             vec!["before the main commit", "after the main commit"]
         } else {
             vec![
+                "after widget ledger preparation",
+                "after widget witness",
+                "after widget deletion fences",
                 "before the mark",
                 "between the first marks",
                 "after the mark",
@@ -261,9 +263,10 @@ async fn widget_crashes_on_both_paths() -> Result<()> {
                 there,
                 "{back} {point}"
             );
-            if there {
-                h.back().await?;
+            if !there {
+                h.take().await?;
             }
+            h.back().await?;
             let generation: i64 =
                 h.db.query_row("SELECT generation FROM session_widget_clears", [], |r| {
                     r.get(0)
@@ -284,12 +287,20 @@ async fn purge_after_widget_move_removes_both_copies() -> Result<()> {
     assert_eq!(h.store.purge_deleted(-1).await?, 1);
     for table in TABLES {
         let sql = format!("SELECT count(*) FROM {table} WHERE session_id='a'");
-        assert_eq!(h.db.query_row(&sql, [], |r| r.get::<_, i64>(0))?, 0, "{table}");
+        assert_eq!(
+            h.db.query_row(&sql, [], |r| r.get::<_, i64>(0))?,
+            0,
+            "{table}"
+        );
     }
     h.ledger.read(|db| {
         for table in ["sessions", "documents", "clicks"] {
             let sql = format!("SELECT count(*) FROM core_widgets_{table} WHERE session_id='a'");
-            assert_eq!(db.query_row(&sql, [], |r| r.get::<_, i64>(0))?, 0, "{table}");
+            assert_eq!(
+                db.query_row(&sql, [], |r| r.get::<_, i64>(0))?,
+                0,
+                "{table}"
+            );
         }
         let held = "SELECT count(*) FROM core_objects WHERE domain='widgets'";
         assert_eq!(db.query_row(held, [], |r| r.get::<_, i64>(0))?, 0);
@@ -298,5 +309,85 @@ async fn purge_after_widget_move_removes_both_copies() -> Result<()> {
     h.back().await?;
     let left = "SELECT session_id FROM session_widgets";
     assert_eq!(h.db.query_row(left, [], |r| r.get::<_, String>(0))?, "b");
+    Ok(())
+}
+
+#[tokio::test]
+async fn widget_deletes_are_fenced_during_each_move() -> Result<()> {
+    use crate::store::preferences::faults::meanwhile_at;
+    let dir = tempfile::tempdir()?;
+    let h = Host::open(dir.path()).await?;
+    h.seed().await?;
+    let probe = || {
+        let path = dir.path().join("main.sqlite");
+        move || {
+            let db = Connection::open(&path).unwrap();
+            db.execute_batch("PRAGMA foreign_keys=ON").unwrap();
+            for table in TABLES {
+                let stmt = format!("DELETE FROM {table} WHERE session_id='a'");
+                let error = db.execute(&stmt, []).unwrap_err();
+                assert!(
+                    error.to_string().contains("widgets are moving"),
+                    "{stmt}: {error}"
+                );
+            }
+            let error = db
+                .execute("DELETE FROM sessions WHERE id='a'", [])
+                .unwrap_err();
+            assert!(error.to_string().contains("widgets are moving"), "{error}");
+        }
+    };
+    meanwhile_at("after the mark", probe(), h.take()).await?;
+    meanwhile_at("after the main commit", probe(), h.back()).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn widget_start_finishes_a_purge_only_with_a_receipt() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let h = Host::open(dir.path()).await?;
+    h.seed().await?;
+    h.take().await?;
+    // The main commit survived, the ledger cleanup did not. For b simulate
+    // the missing session of a restored copy, without evidence of a purge.
+    h.db.execute_batch(
+        "PRAGMA foreign_keys=ON;
+        DELETE FROM sessions WHERE id IN ('a','b');
+        DELETE FROM session_purges WHERE session_id='b';",
+    )?;
+    drop(h);
+    let h = Host::open(dir.path()).await?;
+    assert_eq!(h.start().await?, DomainPlace::Home);
+    h.ledger.read(|db| {
+        let sql = "SELECT group_concat(session_id) FROM core_widgets_documents";
+        assert_eq!(db.query_row(sql, [], |r| r.get::<_, String>(0))?, "b");
+        assert_eq!(home::generation(db, "a")?, 0);
+        assert!(home::interaction(db, "a", "c")?.is_none());
+        Ok(())
+    })
+}
+
+#[tokio::test]
+async fn old_restore_does_not_block_widget_moves() -> Result<()> {
+    use crate::file_origin::{DataFile, SNAPSHOT_ID};
+    let dir = tempfile::tempdir()?;
+    let h = Host::open(dir.path()).await?;
+    h.seed().await?;
+    h.db.pragma_update(None, "application_id", SNAPSHOT_ID)?;
+    h.store.observe_origin(h.home.clone()).await?;
+    let epoch: i64 =
+        h.db.query_row("SELECT max(epoch) FROM file_restores", [], |r| r.get(0))?;
+    drop(h);
+    let h = Host::open(dir.path()).await?;
+    h.store.observe_origin(h.home.clone()).await?;
+    assert!(
+        !h.store
+            .origins()
+            .restored_since(DataFile::Main, Some(epoch))
+    );
+    h.take().await?;
+    assert_eq!(h.start().await?, DomainPlace::Home);
+    h.back().await?;
+    assert_eq!(h.start().await?, DomainPlace::Main);
     Ok(())
 }

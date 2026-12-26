@@ -491,6 +491,7 @@ impl Store {
         self.locate_domain::<WidgetTables>(Some(home.to_owned()))
             .await?;
         self.connect_domain::<WidgetTables>(ledger).await?;
+        self.forget_purged_widgets().await?;
         Ok(self.place_of::<WidgetTables>().await)
     }
 
@@ -527,6 +528,8 @@ impl Store {
             look.read(witness)
         })
         .await??;
+        #[cfg(test)]
+        crate::store::preferences::faults::hit("after widget ledger preparation")?;
         let prepare = "CREATE TABLE IF NOT EXISTS widget_return_witness(
             singleton INTEGER PRIMARY KEY CHECK(singleton=1), generation TEXT NOT NULL
         ) STRICT";
@@ -535,9 +538,47 @@ impl Store {
             .bind(last)
             .execute(&db.pool)
             .await?;
-        self.fence_moved::<WidgetTables>(&TABLES, &["INSERT", "UPDATE", "DELETE"])
+        #[cfg(test)]
+        crate::store::preferences::faults::hit("after widget witness")?;
+        // Once moved, a session purge still cascades to its old rows in main.
+        self.fence_deletions::<WidgetTables>(&TABLES).await?;
+        #[cfg(test)]
+        crate::store::preferences::faults::hit("after widget deletion fences")?;
+        self.fence_moved::<WidgetTables>(&TABLES, &["INSERT", "UPDATE"])
             .await?;
         self.move_domain::<WidgetTables>(home, ledger, floor, writes)
+            .await
+    }
+
+    /// Retry the Home half of a committed SQLite purge, including on restart.
+    /// An older Store may lack the session. Only a purge receipt lets us forget it.
+    pub(in crate::store) async fn forget_purged_widgets(&self) -> Result<()> {
+        let stay = self.stay::<WidgetTables>().await?;
+        let Some(ledger) = stay.home() else {
+            return Ok(());
+        };
+        let sessions = ledger
+            .read::<WidgetTables, _>(|db| {
+                let mut query = db.prepare(
+                    "SELECT session_id FROM core_widgets_sessions
+                 UNION SELECT session_id FROM core_widgets_documents
+                 UNION SELECT session_id FROM core_widgets_clicks",
+                )?;
+                let rows = query.query_map([], |row| row.get(0))?;
+                Ok(rows.collect::<Result<Vec<String>, _>>()?)
+            })
+            .await?;
+        let purged = self.missing_sessions(sessions).await?.purged;
+        if purged.is_empty() {
+            return Ok(());
+        }
+        ledger
+            .write::<WidgetTables, _>(move |tx| {
+                for session in purged {
+                    home::forget(tx, &session)?;
+                }
+                Ok(())
+            })
             .await
     }
 
@@ -547,7 +588,9 @@ impl Store {
     /// If the generation differs or any data cannot be returned.
     pub async fn return_widgets(&self, ledger: &Ledger) -> Result<()> {
         self.check_widgets(ledger).await?;
+        self.forget_purged_widgets().await?;
         let back = self.go_back::<WidgetTables>().await?;
+        self.fence_deletions::<WidgetTables>(&TABLES).await?;
         self.return_together(vec![back], ledger, Box::new(|_| Ok(())))
             .await
     }
