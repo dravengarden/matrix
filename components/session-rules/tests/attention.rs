@@ -308,3 +308,68 @@ fn a_snapshot_names_its_family_version_and_limit() {
         Err(snapshot::SnapshotError::TooLarge { .. })
     ));
 }
+
+mod display_replay {
+    use matrix_session_rules::attention::{State, describe};
+    use serde::Deserialize;
+    use serde_json::{Value, json};
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Input {
+        facts: [Value; 1],
+    }
+
+    fn answer(fact: &Value) -> Value {
+        match fact["tag"].as_str().unwrap() {
+            "counts" => {
+                let mut requests = json!({});
+                for row in fact["requests"].as_array().unwrap() {
+                    requests[row["id"].as_str().unwrap()] = json!({
+                        "question": row["question"],
+                        "child": false,
+                        "subagent_id": null,
+                        "tool": null,
+                    });
+                }
+                let state: State = serde_json::from_value(json!({
+                    "requests": requests, "inputs": []
+                }))
+                .unwrap();
+                json!({"tag": "counts", "summary": state.summary()})
+            }
+            "describe" => {
+                let mut call = json!({"title": fact["title"]});
+                if let Some(field) = fact.get("first") {
+                    call["rawInput"][field["name"].as_str().unwrap()] = field["value"].clone();
+                }
+                let input = describe(&call, &fact["options"], fact["question"].as_bool().unwrap());
+                json!({"tag": "describe", "input": input})
+            }
+            tag => panic!("unknown display case {tag}"),
+        }
+    }
+
+    #[test]
+    fn attention_display_matches_recorded_turns() {
+        let replay: Value = serde_json::from_str(include_str!(
+            "../../../actors/attention-display/tests/replay.json"
+        ))
+        .unwrap();
+        let turns = replay["turns"].as_array().unwrap();
+        assert!(!turns.is_empty());
+        for turn in turns {
+            let input = serde_json::from_value::<Input>(turn["input"].clone());
+            let actual = match input {
+                Ok(input) => json!({"state": null, "events": [answer(&input.facts[0])]}),
+                Err(_) => json!("refuse"),
+            };
+            assert_eq!(
+                actual.to_string(),
+                turn["expect"].to_string(),
+                "{}",
+                turn["opId"]
+            );
+        }
+    }
+}
