@@ -533,3 +533,5 @@ async fn recorded_restores_allow_only_the_reviewed_epochs() -> Result<()> {
     }
     Ok(())
 }
+
+mod restored;
