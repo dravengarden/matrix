@@ -34,6 +34,8 @@ use crate::{
 /// would count as uncertain.
 const PATIENCE: Duration = Duration::from_secs(240);
 
+pub mod direct;
+
 pub(crate) const KIND: &str = "session.prompt";
 /// In the result of a prompt that was not sent.
 pub(crate) const DROPPED: &str = "dropped";
@@ -119,10 +121,14 @@ impl Prompts {
         let (ledger, cas) = (self.ledger.clone(), self.cas.clone());
         let (session, item) = (prompt.session.clone(), prompt.item.clone());
         let (generation, epoch) = (prompt.generation, prompt.epoch);
-        let notice = prompt.cmid.clone();
+        let cmid = prompt.cmid.clone();
+        let notice = cmid.clone();
         let notice = notice.filter(|cmid| crate::agent_model::is_reserved_call_notice_cmid(cmid));
         let json = tokio::task::spawn_blocking(move || {
             ledger.read(|db| {
+                if !direct::bridge_allowed(db, &session, &item, cmid.as_deref())? {
+                    return Ok(None);
+                }
                 ensure!(
                     rows::generation(db, &session)? == Some(generation),
                     "the session has moved"

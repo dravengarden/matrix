@@ -454,6 +454,21 @@ impl Ledger {
         self.write(WriteClass::Control, |home| home.install_core::<D>())
     }
 
+    /// Check committed state and perform one nonblocking handoff before the next
+    /// write. Never wait for I/O, a lock or another ledger job in this callback.
+    pub async fn between_commits<T: Send + 'static>(
+        &self,
+        action: impl FnOnce(&Connection) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let (reply, result) = oneshot::channel();
+        self.0.queue.push_outside(Box::new(move |writer| {
+            if !reply.is_closed() {
+                let _ = reply.send(writer.checkpoints().with_reader(action));
+            }
+        }))?;
+        result.await.context("ledger closed")?
+    }
+
     /// Copy the WAL into the ledger file. Most copying happens beside the
     /// writer, which only does the rest. Blocking.
     pub fn checkpoint(&self) -> Result<Checkpoint> {
