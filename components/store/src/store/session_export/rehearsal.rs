@@ -11,6 +11,8 @@ pub enum Candidate {
     Antigravity,
     // Pi loads its own saved session by ACP ID. A Codex rollout is not evidence.
     PiOpenAi,
+    // The same Pi loader checks the saved model against this plug-in.
+    PiGemini,
 }
 
 impl Candidate {
@@ -18,6 +20,7 @@ impl Candidate {
         match self {
             Self::Antigravity => &["antigravity"],
             Self::PiOpenAi => &["matrix-pi-openai"],
+            Self::PiGemini => &["matrix-pi-gemini"],
         }
     }
 

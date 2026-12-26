@@ -9,6 +9,7 @@ const PROVIDER: &str = "MATRIX_TEST_PROVIDER_MOVE_NAME";
 const CASES: &[Candidate] = &[
     Candidate::Antigravity,
     Candidate::PiOpenAi,
+    Candidate::PiGemini,
 ];
 
 #[tokio::test]

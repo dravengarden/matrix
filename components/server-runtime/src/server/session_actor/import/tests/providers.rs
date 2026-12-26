@@ -163,3 +163,8 @@ async fn antigravity() {
 async fn matrix_pi_openai() {
     round_trip(Candidate::PiOpenAi).await;
 }
+
+#[tokio::test]
+async fn matrix_pi_gemini() {
+    round_trip(Candidate::PiGemini).await;
+}
