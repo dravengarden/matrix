@@ -8,7 +8,7 @@ HTTP readiness endpoint until migrations finish, so such work turns a deploy
 into an outage.
 
 Controller component rollback restores an older binary without rolling back
-PostgreSQL. Every controller therefore ignores already-applied migration
+the database. Every controller therefore ignores already-applied migration
 versions newer than its embedded migration set while still verifying every
 known checksum. Before the first release that introduces a new migration, the
 current rollback target must already contain this compatibility behavior. This
@@ -25,42 +25,25 @@ Large transformations use expand/contract:
 The legacy event-log compaction predates this rule and demonstrated the failure
 mode by blocking one startup for more than ten minutes. Do not repeat it.
 
-PostgreSQL and SQLite each start from one byte-for-byte immutable consolidated
-baseline. New changes append immutable backend-specific migrations; never copy
-SQL from one history to the other and assume it is portable. Every new storage
-change must update both histories and pass the shared storage contract against
-both backends.
+The database starts from one byte-for-byte immutable consolidated baseline. New
+changes append immutable migrations below `migrations/sqlite`.
 
 ## Backups
 
-The NixOS service owns a daily custom-format `pg_dump` timer. Each dump is
-checked with `pg_restore --list` before publication and retained for 14 days in
-`/var/backup/cowboy`. A quarterly restore into a temporary database is the
-operator-level recovery drill; listing a dump only proves archive readability,
-not full restore semantics.
-
-SQLite deployments must create backups through SQLite's online backup API or
+Create backups through SQLite's online backup API or
 `VACUUM INTO` while the controller is running. Copying only the main database
-file can omit committed WAL contents. A backend backup and the artifacts tree
+file can omit committed WAL contents. A database backup and the artifacts tree
 form one recovery set.
 
 ## PostgreSQL to SQLite cutover
 
-`cowboy store-copy` performs the supported one-time production cutover. It
-accepts a PostgreSQL source and a new, non-existent SQLite destination. The
-source stays inside one read-only, repeatable-read transaction while every
-business table is streamed into one SQLite transaction. The command fails
-closed on an unexpected table or column, a row-count mismatch, a foreign-key
-violation, or a failed SQLite integrity check. It never copies only the hot
-session tail and never overwrites an existing destination.
-
-An online copy is suitable for a rehearsal only: writes accepted after its
-source snapshot are intentionally absent. For the final copy, stop the
-controller, leave Machine-owned workers running, copy and validate the store,
-then start the controller with the SQLite URL. Keep the PostgreSQL cluster and
-its last verified dump until the SQLite deployment has passed runtime and
-backup acceptance. The artifacts directory is backend-neutral and remains in
-place across the cutover.
+Matrix no longer runs on PostgreSQL, and `matrix store-copy` refuses: its tests
+went with the PostgreSQL gate, so the copy is not proven any more. The last
+source that has the copy and its tests is commit `0c4f3f375`. Move an old
+store with a build of that commit, with the controller stopped, then start the
+current version with the SQLite URL. Keep the PostgreSQL cluster and its last
+verified dump until the SQLite deployment has passed runtime and backup
+acceptance. The artifacts directory remains in place across the move.
 
 ## Artifacts
 

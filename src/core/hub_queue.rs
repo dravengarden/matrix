@@ -32,7 +32,7 @@ pub use submit::{AutomationDispatchToken, PromptAdmission};
 mod turn_lifecycle;
 
 pub(super) use explicit_intent::ExplicitIntent;
-pub(in crate::core) use explicit_intent::strip_displaced_intents;
+pub(in crate::core) use explicit_intent::{strip_displaced_intents, wait_serial};
 
 /// The wait of a prompt the full dispatch channel returned.
 const DISPATCH_FULL_WAIT: &str = super::wait_reason::DISPATCH_FULL;
@@ -451,7 +451,8 @@ impl Hub {
                 None => false,
             };
             let decided = self.drain_decision(session_id, s, by, revive, by_owner);
-            if decided != queue::Decision::Dispatch {
+            let unasked = !by.requested() && !by_owner;
+            if decided != queue::Decision::Dispatch || unasked && self.waits_for_a_person(s) {
                 refused_notices::undo_pass(s, passed);
                 return;
             }

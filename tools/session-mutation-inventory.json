@@ -468,8 +468,9 @@
   },
   "components/server-runtime/src/server/background_jobs/dispatch.rs": {
     "call:clear_in_flight": 2,
-    "call:clear_resource_wait_unless_held": 2,
+    "call:clear_resource_wait_unless_held": 1,
     "call:drop_dispatch": 1,
+    "call:finish_sent_dispatch": 1,
     "call:record_prompt_dispatch": 2,
     "call:record_prompt_dispatch_if_compatible": 1,
     "call:reserve_in_flight_dispatch_cmid": 1,
@@ -1028,7 +1029,8 @@
   "components/server-runtime/src/server/session_actor/evidence.rs": {
     "call:park_actor_handoff": 1,
     "call:retire_lost_handoff": 2,
-    "call:settle_actor_prompt": 1
+    "call:settle_actor_prompt": 1,
+    "call:withdraw_echoed_drafts": 1
   },
   "components/server-runtime/src/server/session_actor/import.rs": {
     "call:trash_facts": 1
@@ -1284,7 +1286,7 @@
     "call:take_held_notes": 1
   },
   "components/server-runtime/src/server/startup_restore/residency.rs": {
-    "call:note_runtime_incident": 1,
+    "call:note_runtime_incident": 2,
     "setting:SESSION_CANCELLED_PROMPTS_PREFIX": 1,
     "setting:SESSION_CONTEXT_PREFIX": 1,
     "setting:SESSION_DELIVERY_HOLD_PREFIX": 1,
@@ -1529,6 +1531,13 @@
   },
   "components/store/src/provider_service/supply.rs": {
     "call:reserve_pi_dispatch": 1
+  },
+  "components/store/src/session_binding.rs": {
+    "setting:SESSION_CLEARED_NATIVE_PREFIX": 1,
+    "setting:SESSION_MCP_BINDINGS_PREFIX": 1,
+    "setting:SESSION_PROVIDER_AUTH_RECOVERY_PREFIX": 1,
+    "setting:SESSION_PROVIDER_RELOAD_ROLLBACK_PREFIX": 1,
+    "setting:SESSION_PROVIDER_UPDATE_WHEN_IDLE_PREFIX": 1
   },
   "components/store/src/session_folders.rs": {
     "ordering:folders": 1
@@ -2324,6 +2333,13 @@
     "sql:update:sessions": 4,
     "sql:update:settings": 2
   },
+  "components/store/src/store/provider_reload/binding.rs": {
+    "setting:SESSION_CLEARED_NATIVE_PREFIX": 1,
+    "setting:SESSION_MCP_BINDINGS_PREFIX": 1,
+    "setting:SESSION_PROVIDER_AUTH_RECOVERY_PREFIX": 1,
+    "setting:SESSION_PROVIDER_RELOAD_ROLLBACK_PREFIX": 1,
+    "setting:SESSION_PROVIDER_UPDATE_WHEN_IDLE_PREFIX": 1
+  },
   "components/store/src/store/push_subscriptions.rs": {
     "call:apply_push": 1,
     "call:apply_push_settings": 1
@@ -2864,8 +2880,9 @@
     "store_write:UpdateSessionUsage": 1
   },
   "src/core/dispatch_wait.rs": {
-    "call:edit_resource_wait": 1,
+    "call:edit_resource_wait_locked": 1,
     "call:set_resource_wait": 1,
+    "ordering:sessions": 4,
     "setting:SESSION_RESOURCE_WAIT_PREFIX": 1
   },
   "src/core/experiments.rs": {
@@ -2978,6 +2995,7 @@
     "call:finish_in_flight_pending_commit": 4,
     "call:note_dispatched": 1,
     "call:note_gone": 2,
+    "call:note_lost_draft": 1,
     "call:park_ordinary_recovery_draft": 3,
     "call:publish_pending_snapshot": 2,
     "call:record_parked_recovery_cmid": 1,
@@ -3020,6 +3038,7 @@
     "call:record_commit_ack_outcome": 2,
     "call:record_local_stop_attempt_without_store": 1,
     "call:record_stop_attempt_ack_outcome": 2,
+    "call:reload_stands": 2,
     "call:set_setting": 1,
     "ordering:sessions": 11,
     "ordering:settings": 3,
@@ -3098,6 +3117,7 @@
     "ordering:sessions": 19
   },
   "src/core/hub_queue/explicit_intent.rs": {
+    "call:clear_wait_unless": 2,
     "call:edit_resource_wait_locked": 7,
     "call:emit_pending": 2,
     "call:set_resource_wait": 7,
@@ -3234,7 +3254,9 @@
     "call:park_recovery_draft": 1,
     "call:park_with_actor": 1,
     "call:remove_draft_if_unchanged": 1,
-    "call:retire_lost_handoff": 1
+    "call:retire_lost_handoff": 1,
+    "call:withdraw_echoed_draft": 1,
+    "call:withdraw_shown_draft": 1
   },
   "src/core/moved_output.rs": {
     "call:begin_output": 1,
@@ -3330,12 +3352,14 @@
     "setting:SESSION_CLEARED_NATIVE_PREFIX": 1
   },
   "src/core/runtime_reconciliation.rs": {
-    "call:record_restart_interruption_at": 1,
+    "call:record_restart_interruption_at": 2,
     "call:set_setting": 2,
     "call:set_status_if_revision": 1,
     "call:settle_restart": 4,
-    "ordering:sessions": 5,
-    "setting:SESSION_STOP_ASKED_PREFIX": 1
+    "call:settle_restart_interruption": 1,
+    "ordering:sessions": 7,
+    "setting:SESSION_STOP_ASKED_PREFIX": 1,
+    "store_write:UpdateStatus": 1
   },
   "src/core/session_agent_advance.rs": {
     "call:apply_canonical_hot_log": 1,

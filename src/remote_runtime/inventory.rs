@@ -285,6 +285,10 @@ pub(super) async fn merge_worker_snapshots_with_protocol(
     workers: Vec<WorkerSnapshot>,
     runtime_protocol: u16,
 ) {
+    let running: HashSet<_> = (workers.iter())
+        .filter(|worker| !matches!(worker.state, WorkerState::Exited | WorkerState::Crashed))
+        .map(|worker| worker.session_id.clone())
+        .collect();
     shared.inventory_seen.store(false, Ordering::Release);
     for worker in workers {
         if shared.shutdown.load(Ordering::Acquire) {
@@ -299,6 +303,11 @@ pub(super) async fn merge_worker_snapshots_with_protocol(
         }
         project_welcome_snapshot(shared, &worker, runtime_protocol).await;
         shared.pending_inventory.lock().remove(&worker.session_id);
+    }
+    for session in shared.hub.session_list() {
+        if !running.contains(&session.id) && !foreign_session(shared, &session.id) {
+            super::prompt_tracking::worker_left(shared, &session.id);
+        }
     }
     shared.inventory_seen.store(true, Ordering::Release);
 }

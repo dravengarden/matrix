@@ -14,11 +14,6 @@ use serde_json::json;
 async fn sqlite_local_named_registration() -> Result<()> {
     contract("sqlite::memory:").await
 }
-#[tokio::test]
-#[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
-async fn postgres_local_named_registration() -> Result<()> {
-    contract(&std::env::var("COWBOY_TEST_POSTGRES_URL")?).await
-}
 
 async fn contract(url: &str) -> Result<()> {
     let dir = tempfile::tempdir()?;

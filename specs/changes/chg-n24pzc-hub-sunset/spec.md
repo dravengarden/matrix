@@ -522,6 +522,7 @@ another release writes it. The numbers are in `components/store/src/ledger_forma
 | 11 | `CATALOG` | Catalog, read only. No release writes it, see `CATALOG_MOVE` | 10 |
 | 12 | `INCIDENTS` | Incidents | 10 |
 | 13 | `SESSIONS` | Sessions are actors | 7 |
+| 14 | `GUARD` | The storm guard holds and slows lanes; in use from the first attempt to move a session | 7 |
 | Provisional | `ACKNOWLEDGEMENTS` | Task acknowledgements | 9 |
 | Provisional | `WORK` | Notices, watches, background commands, browsers, calls, approvals and workflows, in one move | 9 |
 | Provisional | `WIDGETS` | Widgets | 10 |
@@ -529,7 +530,7 @@ another release writes it. The numbers are in `components/store/src/ledger_forma
 
 13 had a reader first, which runs the actors of sessions and moves none. The release
 that writes it moves none by itself either: only `matrix operator session-moves` does,
-and it answers `rollback_release_unverified` until the floor of the host is 13. That
+and it answers `rollback_release_unverified` until the floor of the host is 14. That
 floor also means that an unreadable ledger holds every session.
 
 Reader N reads every format up to N, so a kind gets its number only when its reader
@@ -2074,13 +2075,21 @@ Where the actor checks it:
 | H42 | The configuration of the worker is not applied yet | `reserve_for_write` | Handler | The same function | `a_hold_that_comes_during_the_preflight_stops_the_prompt` |
 | H43 | The account closes, or its turn is not there, when the frame is written; or the frame starts a worker in a crash loop | `account_gate::admits`, `account_gate::brakes` | Handler | The same function. The command waits in the transport as today | `a_command_that_waits_while_the_account_closes_is_never_written` |
 | H44 | The prompt cannot be stored before it is sent | `admit_and_track_prompt` | Handler | The effect is stored in the turn, before the handler runs | `a_prompt_its_text_and_its_effect_are_one_commit` |
-| H45 | The session was interrupted by more than a restart, and an automatic prompt came back | `retry_waiting_sessions`, `returned_dispatch_head`, `cut_off_by_restart` | Rules | `State::waits_for_a_person`; maintenance shows the reason. See "After an interruption" | `a_session_that_was_stopped_waits_for_a_person`, `a_stop_is_over_when_its_turn_ends_or_the_session_starts_anew`, `an_interrupted_actor_goes_on_only_after_a_restart`, `an_interrupted_session_retries_as_in_the_hub`, `random_commands_decide_the_same_as_in_the_hub` |
+| H45 | The session was interrupted by more than a restart, and an automatic prompt came back | `retry_waiting_sessions`, `returned_dispatch_head`, `cut_off_by_restart`, `Hub::waits_for_a_person` in `drain_head_inner` | Rules | `State::waits_for_a_person`; maintenance shows the reason. See "After an interruption" | `a_session_that_was_stopped_waits_for_a_person`, `a_stop_is_over_when_its_turn_ends_or_the_session_starts_anew`, `an_interrupted_actor_goes_on_only_after_a_restart`, `an_interrupted_session_retries_as_in_the_hub`, `a_round_that_began_before_the_interruption_sends_no_returned_prompt`, `random_commands_decide_the_same_as_in_the_hub` |
 | H46 | The start left the session out: its actor is not there, or no ledger says who has any session | `context_allows_dispatch`, `refuse_trashed`, `check_launch_gate` | Handler | The same functions. The actor takes no command either | `nothing_leaves_while_nobody_knows_which_sessions_moved`, `a_refused_launch_is_not_a_failed_worker` |
 | H48 | The Machine or its worker refused a notice, so it certainly did not leave. The next try comes after 2 s, then after twice as long, up to 60 s. After 10 refusals it waits for a person or for its Machine to connect again; without them a changed session gives it one try an hour at most. Only this notice waits, and queued prompts of a person go before it. A prompt that the store could not record stays until a person sends it, for every Provider, and so does what is queued behind it | `note_notice_refused`, `refused_notice_stays`, `pass_refused_notices`, `head_decision`, `keep_for_person` | Rules | A refused notice stays in the queue. Maintenance tries it once an hour, ten times at most, with all its gates; a new Controller begins again with a whole hour. So does any prompt that the store could not record, and until it leaves the session shows that reason. Not for a session of Claude or of another protected Provider, where it shows the reason and waits for a person, as at the Hub. A session with such a prompt behind another one does not move | `a_prompt_that_was_not_recorded_gets_a_slow_try`, `no_protected_provider_is_tried_again_by_itself`, `a_prompt_that_was_not_recorded_says_so_and_waits_for_a_person`, `running_again_and_again_does_not_send_it`, `a_sleeping_worker_is_not_woken_for_it`, `a_restart_with_a_live_worker_does_not_send_it`, `a_prompt_that_was_not_recorded_leaves_only_for_a_person`, `a_prompt_that_was_not_recorded_stays_while_another_one_goes`, `a_notice_to_claude_that_the_lane_refused_gets_no_slow_try`, `a_notice_to_claude_that_the_dispatcher_refused_gets_no_slow_try`, `a_refused_notice_gets_ten_slow_tries_and_leaves_once`, `an_unclear_refusal_gets_no_slow_try`, `the_gates_of_maintenance_hold_a_slow_retry`, `a_lasting_refusal_is_not_offered_again_by_itself`, `a_worker_that_refuses_for_ever_gets_ten_offers_a_day`, `all_queued_prompts_of_a_person_go_before_a_refused_notice` |
 
 **After an interruption** (H45). An automatic prompt that certainly did not
 leave starts an interrupted session again only when nothing but a restart ended
 the turn.
+
+The Hub's drain and the actor's drain both decide this from the state they hold
+when they take the head. Maintenance may have read the session before it was
+interrupted, so its own answer is not the last one. In the Hub a prompt counts
+as returned before its row is back, and the end of an earlier send does not clear
+the wait of a prompt that came back since
+(`a_retry_that_meets_a_returning_prompt_knows_that_it_came_back`,
+`the_late_end_of_a_send_keeps_the_wait_of_its_returned_prompt`).
 
 This rule is for a prompt that came back. A new wakeup, completion notice or
 other automatic prompt still starts an interrupted session, also one that a
@@ -2099,7 +2108,9 @@ The actor copies these parts:
 3. The stop that somebody asked for (`session_stop_asked:` in the Hub). It is
    noted before the worker is told, and the stop never waits for the Store. It
    ends when that turn ends, a prompt of a person leaves, a person retries or
-   resumes, or the session starts again. A stop command of the actor sets it in
+   resumes, or the session starts again. A cancelled end that arrives after the
+   interruption is only the answer to the stop and does not end it
+   (`restart::ends_stop`). A stop command of the actor sets it in
    its own turn; if that commit fails, the stop still goes to the worker. Import
    carries it.
 4. The reason `wait_reason::STOPPED`, of the kind `stopped`.
