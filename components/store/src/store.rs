@@ -1042,6 +1042,7 @@ pub use auth::place::AuthUnavailable;
 pub use auth::{file as auth_file, switch as auth_switch};
 pub mod cardea_v4;
 pub mod library;
+pub mod machine_commands;
 pub mod machines;
 pub mod push_subscriptions;
 #[cfg(test)]

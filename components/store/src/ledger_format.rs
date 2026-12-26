@@ -63,6 +63,8 @@ pub const GUARD: u32 = 14;
 /// these kinds completely gives it the number `READER + 1`, and raises `READER`
 /// to it. No number is kept for a kind before that.
 pub const PROVISIONAL: u32 = 1001;
+/// Usage events, producer watermarks and execution Machines.
+pub const USAGE: u32 = 1026;
 /// What users have seen of their sessions' tasks is in the ledger.
 pub const ACKNOWLEDGEMENTS: u32 = 1001;
 /// Indexed records and recovery snapshots for a single actor and owner.
@@ -129,6 +131,7 @@ const KINDS: &[u32] = &[
     INCIDENTS,
     SESSIONS,
     GUARD,
+    USAGE,
     ACKNOWLEDGEMENTS,
     RECORDS,
     WORK,

@@ -58,6 +58,7 @@ impl Store {
             #[cfg(any(test, feature = "test-support"))]
             seeded: false,
             database_path: None,
+            usage: std::sync::Arc::default(),
             auth: std::sync::Arc::default(),
         });
         Ok(Self {
