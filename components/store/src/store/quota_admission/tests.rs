@@ -241,7 +241,7 @@ async fn an_older_main_or_empty_ledger_never_authorizes_a_reset() -> Result<()> 
 }
 
 #[tokio::test]
-async fn a_mark_in_transit_needs_its_own_prepared_generation() -> Result<()> {
+async fn a_mark_in_transit_needs_its_own_shared_generation() -> Result<()> {
     let start = Start::new().await?;
     let other = Start::new().await?;
     for db in [&start, &other] {
@@ -431,7 +431,6 @@ async fn killed_transfers_can_move_again() -> Result<()> {
             } else {
                 vec![
                     "after fences",
-                    "before pairing",
                     "before the mark",
                     "between the first marks",
                     "after the mark",

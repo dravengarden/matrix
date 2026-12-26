@@ -258,7 +258,10 @@ async fn either_copy_changing_invalidates_the_choice() -> Result<()> {
         "DROP TRIGGER scheduled_provider_actions_moved_update;
         UPDATE scheduled_provider_actions SET fire_at_ms=124",
     )?;
-    fence::<Resets>(&start.store).await?;
+    start
+        .store
+        .fence_moved::<Resets>(Resets::GUARDED, &["UPDATE"])
+        .await?;
     assert!(
         settle(&start, group, Keep::Home, first["accept"].as_str().unwrap())
             .await

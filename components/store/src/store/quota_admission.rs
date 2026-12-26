@@ -19,7 +19,7 @@ use super::{
     observed_sql as sql,
 };
 use crate::{
-    actor_ledger::{CoreTables, CoreTx, Ledger, WriteClass},
+    actor_ledger::{CoreTables, CoreTx, Ledger},
     file_origin::DataFile,
     ledger_format::{self, QUOTA_ADMISSION},
 };
@@ -78,14 +78,9 @@ macro_rules! domain {
                     generation TEXT NOT NULL
                 ) STRICT;"
                 ),
-                concat!(
-                    "CREATE TABLE core_",
-                    $name,
-                    "_prepared(
-                    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-                    generation TEXT NOT NULL
-                ) STRICT;"
-                ),
+                // Preserve the step number of the retired preparation.
+                // ledger_place now records the exact generation in core_begun_moves.
+                "",
                 concat!(
                     "ALTER TABLE core_",
                     $name,
@@ -97,6 +92,7 @@ macro_rules! domain {
         impl Domain for $kind {
             const FORMAT: u32 = QUOTA_ADMISSION;
             const REPEATS: bool = true;
+            const WITH_SESSION: bool = false;
             const COPY_IN_DOUBT: bool = true;
             const GUARDED: &'static [&'static str] =
                 &Group::$kind.table_names::<{ Group::$kind.definitions().len() }>();
@@ -141,7 +137,6 @@ macro_rules! domain {
                     ),
                     [text, digest],
                 )?;
-                tx.execute(concat!("DELETE FROM core_", $name, "_prepared"), [])?;
                 checkpoint("inside the ledger commit")
             }
         }
@@ -189,7 +184,6 @@ macro_rules! domain {
 
             fn clear(tx: &CoreTx<'_, Self>) -> Result<()> {
                 tx.execute(concat!("DELETE FROM core_", $name, "_moved"), [])?;
-                tx.execute(concat!("DELETE FROM core_", $name, "_prepared"), [])?;
                 Ok(())
             }
         }
@@ -227,41 +221,6 @@ fn checkpoint(_point: &str) -> Result<()> {
     #[cfg(test)]
     super::preferences::faults::hit(_point)?;
     Ok(())
-}
-
-fn preparation<D: Domain>() -> String {
-    format!("{}_prepared", D::NAME)
-}
-
-// The shared mover chooses its own generation. Pair these files first so that
-// a moving mark can be released even if that generation never committed.
-// The import consumes the evidence in the same commit as the rows.
-async fn prepare<D: Domain>(
-    store: &Store,
-    ledger: &Ledger,
-    floor: &Path,
-    writes: &'static [u32],
-) -> Result<()> {
-    let install = ledger.clone();
-    tokio::task::spawn_blocking(move || install.install_core::<D>()).await??;
-    let token = uuid::Uuid::new_v4().simple().to_string();
-    let prepared = token.clone();
-    let floor = floor.to_owned();
-    ledger
-        .core::<D, _>(WriteClass::Control, move |tx| {
-            ledger_format::mark_as(tx, &floor, D::FORMAT, writes)?;
-            tx.execute(
-                &format!(
-                    "INSERT OR REPLACE INTO core_{}_prepared VALUES(1,?)",
-                    D::NAME
-                ),
-                [prepared],
-            )?;
-            Ok(())
-        })
-        .await?;
-    checkpoint("before pairing")?;
-    store.set_mark(&preparation::<D>(), Some(&token)).await
 }
 
 fn observed(store: &Store) -> Result<(Option<i64>, Option<i64>)> {
@@ -303,113 +262,73 @@ async fn reviewed<D: Domain>(store: &Store) -> Result<Epochs> {
     Ok(current)
 }
 
-struct Generations {
-    moved: Option<String>,
-    returned: Option<String>,
-    prepared: Option<String>,
-}
-
-impl Generations {
-    fn home<D: Back>(db: &Connection) -> Result<Self> {
-        let moved = generation(db, D::TABLES[0])?;
-        let returned = generation(db, &format!("core_{}_returned", D::NAME))?;
-        let prepared = generation(db, &format!("core_{}_prepared", D::NAME))?;
-        if moved.is_some() || returned.is_some() || prepared.is_some() {
-            ensure!(
-                ledger_format::required_reader(db)?.is_some_and(|n| n >= D::FORMAT),
-                "missing ledger format"
-            );
-        }
-        Ok(Self {
-            moved,
-            returned,
-            prepared,
-        })
-    }
-
-    fn verify(&self, main: &Self) -> Result<()> {
-        if let Some(generation) = &self.moved {
-            ensure!(
-                main.moved
-                    .as_ref()
-                    .is_some_and(|m| m == &format!("moved:{generation}")
-                        || m == &format!("moving:{generation}")),
-                "another move owns the rows"
-            );
-        } else {
-            ensure!(main.returned == self.returned, "another return");
-            if let Some(mark) = &main.moved {
-                let moving = mark.strip_prefix("moving:").context("not a pending move")?;
-                uuid::Uuid::parse_str(moving)?;
-                if self.returned.as_deref() != Some(moving) {
-                    ensure!(
-                        self.prepared.is_some() && self.prepared == main.prepared,
-                        "unproven generation"
-                    );
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
 async fn locate<D: Back<Rows = Rows>>(store: &Store, ledger: &Ledger) -> Result<Location> {
     let epochs = reviewed::<D>(store).await?;
     let look = ledger.clone();
-    let (path, home) = tokio::task::spawn_blocking(move || {
+    let opened = D::place(store).opened();
+    let (path, moved, returned) = tokio::task::spawn_blocking(move || {
+        let attached = opened
+            .map(|ledger| {
+                ledger.read(|db| Ok(db.path().context("missing ledger path")?.to_owned()))
+            })
+            .transpose()?;
         look.read(|db| {
-            let path = Path::new(db.path().context("missing ledger path")?)
-                .parent()
-                .context("missing Home")?
-                .to_owned();
+            let file = db.path().context("missing ledger path")?;
+            ensure!(
+                attached.as_deref().is_none_or(|known| known == file),
+                "different ledger"
+            );
+            let path = Path::new(file).parent().context("missing Home")?.to_owned();
             let tx = db.unchecked_transaction()?;
-            anyhow::Ok((path, Generations::home::<D>(&tx)?))
+            let moved = generation(&tx, D::TABLES[0])?;
+            let returned = generation(&tx, &format!("core_{}_returned", D::NAME))?;
+            if moved.is_some() || returned.is_some() {
+                ensure!(
+                    ledger_format::required_reader(&tx)?.is_some_and(|n| n >= D::FORMAT),
+                    "missing ledger format"
+                );
+            }
+            anyhow::Ok((path, moved, returned))
         })
     })
     .await??;
-    let main = Generations {
-        moved: store.moved_mark::<D>().await?,
-        returned: store.mark(&witness::<D>()).await?,
-        prepared: store.mark(&preparation::<D>()).await?,
-    };
-    // Only attach a conflicting ledger for an explicitly reviewed restore.
-    // Otherwise a probe of a foreign file could bind this Store to it.
-    if let Err(error) = home.verify(&main) {
-        if epochs == (None, None) {
-            if main.moved.is_none() {
-                store.locate_domain::<D>(Some(path)).await?;
-            }
-            return Err(error);
-        }
-        // Even an empty ledger can disagree about a previous return. Keep
-        // that doubt durable before the shared reader could release a mark.
-        if home.moved.is_none() && main.moved.as_deref() != Some(ledger_place::UNREADABLE) {
-            fence::<D>(store).await?;
-            store
-                .set_moved_mark::<D>(Some(ledger_place::UNREADABLE))
-                .await?;
-        }
+    // After a completed return the shared move mark is gone. A pre-move
+    // Main copy cannot prove that return, even when the ledger is empty.
+    if moved.is_none() && store.mark(&witness::<D>()).await? != returned {
+        ensure!(epochs != (None, None), "another return");
+        store
+            .fence_moved::<D>(D::GUARDED, &["INSERT", "UPDATE", "DELETE"])
+            .await?;
+        store
+            .set_moved_mark::<D>(Some(ledger_place::UNREADABLE))
+            .await?;
     }
     store.locate_domain::<D>(Some(path)).await?;
-    let there = home.moved;
+    // Do not attach a foreign ledger after a failed probe. A reviewed
+    // restore needs both sides attached for the shared settlement form.
+    if epochs == (None, None) {
+        store.stay::<D>().await?;
+    }
     store.connect_domain::<D>(ledger).await?;
     let stay = store.stay::<D>().await?;
     match stay.home() {
         Some(home) => {
-            ensure!(there.is_some(), "ledger disagreement");
-            Ok(Location::Home(home.read::<D, _>(D::read).await?))
+            let rows = home
+                .read::<D, _>(move |db| {
+                    ensure!(
+                        moved.is_some() && generation(db, D::TABLES[0])? == moved,
+                        "ledger disagreement"
+                    );
+                    D::read(db)
+                })
+                .await?;
+            Ok(Location::Home(rows))
         }
         None => {
-            ensure!(there.is_none(), "missing domain");
+            ensure!(moved.is_none(), "missing domain");
             Ok(Location::Main)
         }
     }
-}
-
-async fn fence<D: Domain>(store: &Store) -> Result<()> {
-    store
-        .fence_moved::<D>(D::GUARDED, &["INSERT", "UPDATE", "DELETE"])
-        .await
 }
 
 async fn move_rows<D: Back<Rows = Rows>>(
@@ -424,10 +343,11 @@ async fn move_rows<D: Back<Rows = Rows>>(
         locate::<D>(store, ledger).await? == Location::Main,
         "already moved"
     );
-    fence::<D>(store).await?;
+    let leaving = store.leave::<D>(ledger).await?.context("already moved")?;
     checkpoint("after fences")?;
-    prepare::<D>(store, ledger, floor, writes).await?;
-    store.move_domain::<D>(home, ledger, floor, writes).await
+    store
+        .move_together(vec![leaving], home, ledger, floor, writes, None)
+        .await
 }
 
 async fn give_back<D: Back<Rows = Rows>>(store: &Store, ledger: &Ledger) -> Result<()> {
@@ -437,7 +357,7 @@ async fn give_back<D: Back<Rows = Rows>>(store: &Store, ledger: &Ledger) -> Resu
     );
     // Older copies may lack some triggers. Reinstate all three before
     // publishing even the first witness of the return.
-    fence::<D>(store).await?;
+    let returning = store.go_back::<D>().await?;
     checkpoint("after return fences")?;
     let mark = store
         .moved_mark::<D>()
@@ -462,7 +382,6 @@ async fn give_back<D: Back<Rows = Rows>>(store: &Store, ledger: &Ledger) -> Resu
         )?;
         checkpoint("inside the ledger commit")
     });
-    let returning = store.go_back::<D>().await?;
     store.return_together(vec![returning], ledger, last).await
 }
 
