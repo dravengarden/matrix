@@ -7,6 +7,7 @@
 
 import { Database } from "bun:sqlite";
 import { spawnSync } from "node:child_process";
+import { useReportEvents } from "../../../../tools/report-events.ts";
 import { normalizeTurnCacheUsage } from "../../../../tools/context-rollover-report.ts";
 
 export const SHADOW_IDLE_GAP_BUCKETS: ReadonlyArray<readonly [string, number]> = [
@@ -664,15 +665,17 @@ export function readCacheTelemetryAudit(
   days: number,
   nowMs: number,
   askStore: AskStore = () => null,
+  moved?: unknown,
 ): CacheTelemetryAudit {
   const since = nowMs - days * 86_400_000;
   const movedTurnsWithoutFacts = askStore(since);
   const db = new Database(database, { readonly: true });
   let inTx = false;
   try {
-    db.exec("PRAGMA query_only = 1");
     db.exec("BEGIN DEFERRED");
     inTx = true;
+    const reported = moved === undefined ? undefined : useReportEvents(db, moved);
+    db.exec("PRAGMA query_only = 1");
     const hasFacts = db
       .query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'turn_cache_facts'")
       .get();
@@ -686,13 +689,13 @@ export function readCacheTelemetryAudit(
       .query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'settings'")
       .get();
     // The Store marks a session before it moves the transcript.
-    const movedSessions = hasSettings
+    const movedSessions = reported ?? (hasSettings
       ? (
           db
             .query("SELECT count(*) AS n FROM settings WHERE key GLOB 'transcript_ledger:session:*'")
             .get() as { n: number }
         ).n
-      : 0;
+      : 0);
     let projectionComplete = false;
     if (hasFacts) {
       // The service keeps its own progress in memory. Here only a turn without
@@ -729,7 +732,7 @@ export function readCacheTelemetryAudit(
       }
     }
 
-    if (hasFacts && projectionComplete) {
+    if (hasFacts && (projectionComplete || reported !== undefined)) {
       const firstSeenRows = db
         .query(
           `SELECT provider, provider_version, MIN(occurred_at_ms) AS first_seen_ms
@@ -788,7 +791,7 @@ export function readCacheTelemetryAudit(
         uncached_input_tokens: r.uncached_input_tokens,
       }));
       return summarizeCacheTelemetryRows(rows, nowMs, days, "turn_cache_facts", {
-        projectionComplete: true,
+        projectionComplete,
         movedSessions,
         movedTurnsWithoutFacts,
         versionFirstSeenMs,

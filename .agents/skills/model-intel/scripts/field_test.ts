@@ -694,3 +694,26 @@ test("completed calls come from the Controller by page, or not at all", () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("Controller measurements replace stale gateway and transcript rows", () => {
+  const dir = mkdtempSync(join(tmpdir(), "audit-moved-"));
+  try {
+    const path = join(dir, "main.sqlite3");
+    const db = new Database(path);
+    db.exec(`CREATE TABLE settings(key TEXT);
+      CREATE TABLE sessions(id TEXT,provider TEXT);
+      CREATE TABLE events(session_id TEXT,seq INTEGER,ts_ms INTEGER,payload TEXT);
+      INSERT INTO sessions VALUES ('s','fixture');
+      INSERT INTO events VALUES ('s',1,1,'{"kind":"turn_end"}');`);
+    db.close();
+    const moved = {schema:1,sessions:[{id:"s",rows:[
+      [0,1,{kind:"turn_end",usage:{input_tokens:4}}],
+      [1,2,{kind:"turn_end",usage:{input_tokens:7}}],
+    ]}]};
+    const cache = readCacheTelemetryAudit(path,1,86400000,()=>2,moved);
+    assertEquals([cache.moved_sessions,cache.providers[0]?.turns,cache.projection],[1,2,"incomplete"]);
+    const stats = readDeepSeekGatewayStats(path,0,{provider:"deepseek",since_ms:0,
+      rows:[{agent:"fixture",model_family:"sample",total_tokens:20,cache_hit:4,cache_miss:1}]});
+    assertEquals([stats[0]?.median_total_tokens,stats[0]?.cache_hit_ratio],[20,0.8]);
+  } finally { rmSync(dir,{recursive:true,force:true}); }
+});

@@ -4,6 +4,7 @@
 // renewed first turn can be compared with ordinary cold resumes.
 //
 //   bun tools/context-rollover-report.ts /var/lib/cowboy/cowboy.sqlite3 [--days 30] [--json]
+import { auditInput, useReportEvents } from "./report-events.ts";
 import { Database } from "bun:sqlite";
 
 export interface RawTurnRow {
@@ -248,8 +249,9 @@ function refuseMovedTranscripts(db: Database): void {
   }
 }
 
-export function readRolloverTurns(db: Database, since: number): RawTurnRow[] {
-  refuseMovedTranscripts(db);
+export function readRolloverTurns(db: Database, since: number, moved?: unknown): RawTurnRow[] {
+  if (moved === undefined) refuseMovedTranscripts(db);
+  else useReportEvents(db, moved);
   // One row per completed turn whose FIRST non-steering prompt opener is a
   // human prompt (never matching a later human steer on an automated turn).
   return db
@@ -310,17 +312,35 @@ if (import.meta.main) {
   const args = process.argv.slice(2);
   const path = args.find((arg) => !arg.startsWith("--"));
   if (!path) {
-    console.error("usage: context-rollover-report.ts <cowboy.sqlite3> [--days N] [--json]");
+    console.error(
+      "usage: context-rollover-report.ts <cowboy.sqlite3> [--controller PATH --home DIR] [--days N] [--json]",
+    );
     process.exit(2);
   }
   const daysIndex = args.indexOf("--days");
   const days = daysIndex >= 0 ? Number(args[daysIndex + 1]) : 30;
   const since = Date.now() - days * 86_400_000;
 
+  const option = (name: string) => {
+    const index = args.indexOf(name);
+    if (index < 0) return undefined;
+    const value = args[index + 1];
+    if (!value || value.startsWith("--")) throw new Error(`missing value for ${name}`);
+    return value;
+  };
+  const controller = option("--controller");
+  const home = option("--home");
+  if (Boolean(controller) !== Boolean(home))
+    throw new Error("--controller and --home belong together");
+  const moved =
+    controller && home ? await auditInput(controller, home, path, "moved-events") : undefined;
   const db = new Database(path, { readonly: true });
-  db.exec("PRAGMA query_only = 1");
-
-  const rows = readRolloverTurns(db, since);
+  let rows: RawTurnRow[];
+  try {
+    rows = db.transaction(() => readRolloverTurns(db, since, moved))();
+  } finally {
+    db.close();
+  }
 
   const report = aggregateRolloverReport(rows);
 
