@@ -7,7 +7,7 @@ use std::{
 
 use super::*;
 use crate::{
-    actor_ledger::{HomeWriter, RecoveryEvidence, Startup},
+    actor_ledger::{HomeWriter, LedgerBusy, RecoveryEvidence, Startup},
     store::{preferences::faults::KILL_AT, session_lineage::worktree_deletions::Evidence},
 };
 
@@ -34,6 +34,8 @@ const MAIN: &str = "SELECT 'session', id FROM sessions \
 const LEDGER: &str = "SELECT 'item', session_id FROM core_session_items \
      UNION ALL SELECT 'owner', session_id FROM core_session_owners \
      UNION ALL SELECT 'command', session_id FROM core_session_commands \
+     UNION ALL SELECT 'actor', actor FROM actors \
+        WHERE actor NOT IN (SELECT actor FROM deleted) \
      UNION ALL SELECT 'purge', session_id || ' ' || (rest IS NOT NULL) \
         FROM core_purge_sessions ORDER BY 1, 2";
 
@@ -161,6 +163,8 @@ async fn seed(dir: &Path) {
             ledger
                 .core::<SessionTables, _>(WriteClass::Control, move |tx| {
                     session_rows::take(tx, id)?;
+                    let actor = format!("session:{id}");
+                    tx.execute("INSERT INTO actors VALUES(?,'scope',7,x'')", [actor])?;
                     let body = session_rows::Body::Inline("{}".into());
                     session_rows::put_item(tx, id, "draft", body)?;
                     tx.execute(
@@ -183,8 +187,19 @@ async fn seed(dir: &Path) {
     stop(store).await;
 }
 
+const fn at_rest(rest: Rest) -> AtRest {
+    AtRest { rest, revision: 7 }
+}
+
+/// The next sweep tries again when the writer is still busy with something else.
 async fn purge(store: &Store, ledger: &Ledger) -> Result<bool> {
-    store.purge_moved(ledger, S, 3, |_, _| Ok(rest())).await
+    loop {
+        let purge = store.purge_moved(ledger, S, 3, |_, _| Ok(at_rest(rest())));
+        match purge.await {
+            Err(error) if error.is::<LedgerBusy>() => tokio::task::yield_now().await,
+            result => return result,
+        }
+    }
 }
 
 /// What there is once the purge is over.
@@ -204,6 +219,7 @@ fn is_purged(dir: &Path, ledger: &Ledger, case: &str) {
     assert_eq!(
         ledger_rows(ledger),
         [
+            format!("actor session:{OTHER}"),
             format!("command {OTHER}"),
             format!("item {OTHER}"),
             format!("owner {OTHER}"),
@@ -223,9 +239,30 @@ async fn a_purge_records_what_the_ledger_says_and_not_the_old_rows() {
     let before = (main_rows(dir), ledger_rows(&ledger));
     assert!(store.purge_moved(&ledger, S, 3, refuses).await.is_err());
     assert_eq!((main_rows(dir), ledger_rows(&ledger)), before);
+    // The actor has had a turn since, or a draft of it is on its way.
+    let core = |query: &'static str| {
+        let write = move |tx: &Tx<'_>| Ok(tx.execute(query, [S])?);
+        ledger.core::<PurgeTables, _>(WriteClass::Control, write)
+    };
+    for (open, over) in [
+        (
+            "UPDATE actors SET revision=8 WHERE actor='session:' || ?",
+            "UPDATE actors SET revision=7 WHERE actor='session:' || ?",
+        ),
+        (
+            "INSERT INTO core_session_transfers VALUES(?,'t','{}',0)",
+            "DELETE FROM core_session_transfers WHERE session_id=?",
+        ),
+    ] {
+        core(open).await.unwrap();
+        let before = (main_rows(dir), ledger_rows(&ledger));
+        assert!(purge(&store, &ledger).await.is_err(), "{open}");
+        assert_eq!((main_rows(dir), ledger_rows(&ledger)), before);
+        core(over).await.unwrap();
+    }
     // Its time is not over, and the other one was never deleted.
     let long = i64::from(i32::MAX);
-    let rest_of = |_: &Tx<'_>, _| -> Result<Rest> { panic!("nobody asks for it") };
+    let rest_of = |_: &Tx<'_>, _| -> Result<AtRest> { panic!("nobody asks for it") };
     assert!(!store.purge_moved(&ledger, S, long, rest_of).await.unwrap());
     assert!(!store.purge_moved(&ledger, OTHER, 3, rest_of).await.unwrap());
     // The purge of the main Store leaves it alone, and so does the clean-up.

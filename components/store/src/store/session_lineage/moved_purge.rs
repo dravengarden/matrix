@@ -30,6 +30,9 @@ use crate::{
     },
 };
 
+/// The name of the actor of a session starts with it.
+const ACTOR: &str = "session:";
+
 pub struct PurgeTables;
 
 impl CoreTables for PurgeTables {
@@ -60,6 +63,14 @@ pub struct Rest {
     /// Store then notes that nothing may be removed for it.
     pub worktree: Option<Worktree>,
     pub natives: Vec<PurgedSessionNativeScope>,
+}
+
+/// A session at rest, as the caller found it in the commit that decides.
+#[derive(Clone, Debug)]
+pub struct AtRest {
+    pub rest: Rest,
+    /// The revision of the actor whose state said so. A turn since then refuses the purge.
+    pub revision: i64,
 }
 
 /// A purge that the ledger has decided, and the main Store has not finished.
@@ -115,12 +126,19 @@ fn decided(db: &Connection) -> Result<Vec<Decided>> {
 
 /// The owner entry stays, so the rows of the main Store cannot pass for a session of the
 /// Hub before they are gone.
-fn decide(tx: &Tx<'_>, purge: &Decided, at_ms: i64) -> Result<()> {
+fn decide(tx: &Tx<'_>, purge: &Decided, revision: i64, at_ms: i64) -> Result<()> {
     let id = &purge.session;
     ensure!(
         session_rows::generation(tx, id)? == Some(purge.generation),
         "another move of this session has happened"
     );
+    let transfer: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM core_session_transfers WHERE session_id=? AND ended=0)",
+        [id],
+        |row| row.get(0),
+    )?;
+    ensure!(!transfer, "a draft is on its way to or from this session");
+    tx.end_actor(&format!("{ACTOR}{id}"), revision)?;
     tx.execute(
         "INSERT INTO core_purge_sessions VALUES(?,?,?,?,?)",
         params![
@@ -184,18 +202,19 @@ async fn read<T: Send + 'static>(
 
 impl Store {
     /// Purge a deleted session that its actor has. `rest` is called in the commit that
-    /// decides. It refuses when the session is not at rest or something about it is not
-    /// certain, and it may not wait for the main Store, which is locked meanwhile.
-    /// `false`: its time is not over, or work keeps it.
+    /// decides, which also ends the actor. It refuses when the session is not at rest or
+    /// something about it is not certain, and it may not wait for the main Store, which is
+    /// locked meanwhile. `false`: its time is not over, or work keeps it.
     ///
     /// # Errors
-    /// Before the decision nothing has changed. After it, [`Store::finish_purges`] goes on.
+    /// Before the decision nothing has changed, and `LedgerBusy` asks for another try
+    /// later. After it, [`Store::finish_purges`] goes on.
     pub async fn purge_moved(
         &self,
         ledger: &Ledger,
         session: &str,
         retention_days: i64,
-        rest: impl FnOnce(&Tx<'_>, u64) -> Result<Rest> + Send + 'static,
+        rest: impl FnOnce(&Tx<'_>, u64) -> Result<AtRest> + Send + 'static,
     ) -> Result<bool> {
         let StorageBackend::Sqlite(db) = &self.backend else {
             bail!("only a SQLite Store has a ledger")
@@ -238,9 +257,11 @@ impl Store {
         };
         let done = {
             let mut purge = purge.clone();
-            ledger.core::<PurgeTables, _>(WriteClass::Control, move |tx| {
-                purge.rest = rest(tx, generation)?;
-                decide(tx, &purge, now_ms)?;
+            // The main Store is locked, so this may not stand in line.
+            ledger.core_now::<PurgeTables, _>(move |tx| {
+                let at_rest = rest(tx, generation)?;
+                purge.rest = at_rest.rest;
+                decide(tx, &purge, at_rest.revision, now_ms)?;
                 #[cfg(any(test, feature = "test-support"))]
                 faults::hit("inside the purge commit")?;
                 Ok(())

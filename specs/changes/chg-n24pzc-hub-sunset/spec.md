@@ -1903,10 +1903,20 @@ Hub first. That stays until a session can have its details and its binding in th
 - **`session_experiment_assignments`** is written by the registration of a session and goes
   with its row. It moves completely after the last session, like the worktrees.
 
-Still open: the end of the actor itself, whose state stays; the purge has to call it in
-commit 1. And `library` as the owner of the operation.
+- **The end of the actor** is in commit 1 too, without a last turn. The caller reads the
+  state and its revision first. Commit 1 refuses if the revision is another one, or if
+  something of the actor is open: a delivery to it, also one that is set aside, a message
+  that nobody has taken, an effect without a result, or a draft on its way. Its wakes and
+  its history go. It cannot be created again. Commit 1 never waits for the ledger, because
+  the main Store is locked: a busy ledger refuses, and a later sweep tries again.
+
+Still open: what the caller has to find in the state, and `library` as the owner of the
+operation.
 
 - Verified-by: `test:components/store/src/store/session_lineage/moved_purge_tests.rs::a_purge_records_what_the_ledger_says_and_not_the_old_rows`
+- Verified-by: `test:components/store/src/actor_ledger/tests/end_actor.rs::an_actor_ends_only_as_it_was_looked_at_and_never_comes_back`
+- Verified-by: `test:components/store/src/actor_ledger/tests/end_actor.rs::an_actor_with_open_work_does_not_end`
+- Verified-by: `test:components/store/src/actor_ledger/tests/end_actor.rs::an_effect_without_a_result_keeps_its_actor`
 - Verified-by: `test:components/store/src/store/session_lineage/moved_purge_tests.rs::a_kill_at_any_step_purges_all_of_it_or_nothing`
 - Verified-by: `test:components/store/src/store/session_lineage/moved_purge_tests.rs::an_older_main_store_gives_nothing_away`
 - Verified-by: `test:components/server-runtime/src/server/session_trash/worktree_cleanup.rs::a_purge_in_the_ledger_gives_only_the_worktree_that_it_names`

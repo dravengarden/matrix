@@ -5,6 +5,7 @@ mod checkpoint;
 mod core_rows;
 mod delivery;
 mod effects;
+mod end_actor;
 mod history;
 mod ledger;
 mod local_cas;
