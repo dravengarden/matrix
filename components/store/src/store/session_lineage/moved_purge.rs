@@ -17,7 +17,7 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, bail, ensure};
-use rusqlite::{OptionalExtension as _, params};
+use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::task::spawn_blocking;
@@ -42,6 +42,7 @@ pub(super) mod birth;
 #[cfg(any(test, feature = "test-support"))]
 pub mod fixtures;
 mod found;
+mod kept;
 mod older;
 
 /// The format of the rest of a session's state, with the notes of purges: an older release
@@ -567,7 +568,8 @@ impl Store {
             };
             note(tx, &purge, None, now_ms)?;
             let keep = "UPDATE core_purge_sessions SET unread=? WHERE session_id=?";
-            tx.execute(keep, params![unread.to_string(), purge.session])?;
+            let unread = (!unread.is_null()).then(|| unread.to_string());
+            tx.execute(keep, params![unread, purge.session])?;
             if let Some(generation) = owned {
                 session_rows::disown(&tx.of::<SessionTables>(), &purge.session, generation)?;
             }
@@ -575,24 +577,6 @@ impl Store {
         };
         let done = ledger.core::<PurgeTables, _>(WriteClass::Control, commit);
         done.await.context("note a purge in an older ledger")
-    }
-
-    /// What nobody had read when [`Self::purge_again`] ended the session.
-    pub(in crate::store) async fn unread_at_purge(
-        &self,
-        ledger: &Ledger,
-        session: &str,
-    ) -> Result<Value> {
-        let session = session.to_owned();
-        let unread = read(ledger, move |db| {
-            let query = "SELECT unread FROM core_purge_sessions WHERE session_id=?";
-            let unread = db
-                .query_row(query, [session], |row| row.get(0))
-                .optional()?;
-            Ok(unread.flatten())
-        });
-        let unread: Option<String> = unread.await?;
-        unread.map_or(Ok(Value::Null), |unread| Ok(serde_json::from_str(&unread)?))
     }
 
     /// A person says that a session stays deleted, although this main Store is another

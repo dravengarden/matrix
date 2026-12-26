@@ -40,6 +40,7 @@ use hold::Look;
 pub mod births;
 mod hold;
 mod settle;
+pub(in crate::store) use settle::DECISION;
 pub use settle::Side;
 
 /// A purge keeps a session with a mark: its actor has to go first.

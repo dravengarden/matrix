@@ -5,7 +5,7 @@ use rusqlite::params;
 use serde::Serialize;
 use serde_json::Value;
 
-use super::{CoreTables, CoreTx, effects, ledger::now_ms};
+use super::{Connection, CoreTables, CoreTx, effects, ledger::now_ms};
 
 /// What an actor may not leave behind, and how it is called.
 const OPEN: [(&str, &str); 3] = [
@@ -30,69 +30,82 @@ const OPEN: [(&str, &str); 3] = [
     ),
 ];
 
-/// Something that waited for an actor when it ended.
+/// A message that nobody has taken.
 #[derive(Debug, PartialEq, Eq, Serialize)]
-pub(crate) struct Waited {
-    /// The other actor of a message, or the ID of the effect.
-    of: String,
+pub(crate) struct Waiting {
+    from: String,
+    to: String,
     payload: Value,
 }
 
-fn waited(row: &rusqlite::Row<'_>) -> rusqlite::Result<Waited> {
-    let payload: Vec<u8> = row.get(1)?;
-    let payload = serde_json::from_slice(&payload)
-        .unwrap_or_else(|_| String::from_utf8_lossy(&payload).into());
-    let of = row.get(0)?;
-    Ok(Waited { of, payload })
+/// An effect without a result.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct Unsettled {
+    id: String,
+    payload: Value,
 }
 
 /// What an actor of an older ledger had not done.
 #[derive(Debug, Default, PartialEq, Eq, Serialize)]
 pub(crate) struct Unfinished {
-    pub messages: Vec<Waited>,
-    /// Its own messages that nobody has taken. The clean-up drops them.
-    pub sent: Vec<Waited>,
+    /// To it and from it.
+    pub messages: Vec<Waiting>,
     /// Each may have been sent since, and nobody will know.
-    pub effects: Vec<Waited>,
+    pub effects: Vec<Unsettled>,
+}
+
+fn readable(payload: &[u8]) -> Value {
+    serde_json::from_slice(payload).unwrap_or_else(|_| String::from_utf8_lossy(payload).into())
+}
+
+/// Everything of `actor` that [`CoreTx::end_stale_actor`] would end.
+///
+/// # Errors
+/// When the ledger cannot be read.
+pub(crate) fn unfinished(db: &Connection, actor: &str) -> Result<Unfinished> {
+    // What came back to it are its own words.
+    let mut messages = db.prepare(
+        "SELECT l.actor, d.recipient, d.payload FROM deliveries d JOIN log l USING(receipt)
+         WHERE d.kind='message' AND ((d.recipient=?1 AND l.actor<>?1 AND d.undelivered=0)
+            OR (l.actor=?1 AND d.recipient<>?1)) ORDER BY d.id",
+    )?;
+    let messages = messages.query_map([actor], |row| {
+        Ok(Waiting {
+            from: row.get(0)?,
+            to: row.get(1)?,
+            payload: readable(&row.get::<_, Vec<u8>>(2)?),
+        })
+    })?;
+    let mut effects = db.prepare(
+        "SELECT effect_id, payload FROM effects JOIN log USING(receipt)
+         WHERE actor=? AND charged IS NULL ORDER BY receipt, effect_id",
+    )?;
+    let effects = effects.query_map([actor], |row| {
+        Ok(Unsettled {
+            id: row.get(0)?,
+            payload: readable(&row.get::<_, Vec<u8>>(1)?),
+        })
+    })?;
+    Ok(Unfinished {
+        messages: messages.collect::<rusqlite::Result<_>>()?,
+        effects: effects.collect::<rusqlite::Result<_>>()?,
+    })
 }
 
 impl<D: CoreTables> CoreTx<'_, D> {
     /// End `actor` in a ledger that is older than its end. What is open here says nothing
     /// of what became of it, so none of it is sent, and every effect closes as unknown.
-    /// The caller keeps what is returned for a person. An actor that has sent a message
+    /// The caller has kept what is [`unfinished`] for a person. An actor that has sent a message
     /// hears that nobody took it, as from every deleted actor.
     ///
     /// # Errors
     /// When there is no such actor, or it has ended.
-    pub(crate) fn end_stale_actor(&self, actor: &str) -> Result<Unfinished> {
-        let list = |query: &str| -> Result<Vec<Waited>> {
-            let mut query = self.prepare(query)?;
-            let rows = query.query_map([actor], waited)?;
-            Ok(rows.collect::<rusqlite::Result<_>>()?)
-        };
-        // What came back to it are its own words.
-        let messages = list(
-            "SELECT l.actor, d.payload FROM deliveries d JOIN log l USING(receipt)
-             WHERE d.recipient=?1 AND l.actor<>?1 AND d.kind='message' AND d.undelivered=0
-             ORDER BY d.id",
-        )?;
-        let sent = list(
-            "SELECT d.recipient, d.payload FROM deliveries d JOIN log l USING(receipt)
-             WHERE l.actor=?1 AND d.recipient<>?1 AND d.kind='message' ORDER BY d.id",
-        )?;
-        let effects = list(
-            "SELECT effect_id, payload FROM effects JOIN log USING(receipt)
-             WHERE actor=? AND charged IS NULL ORDER BY receipt, effect_id",
-        )?;
+    pub(crate) fn end_stale_actor(&self, actor: &str) -> Result<()> {
         effects::give_up(self, actor)?;
         let query = "SELECT revision FROM actors WHERE actor=?";
         let revision = self.query_row(query, [actor], |row| row.get(0))?;
         self.close_actor(actor, revision)?;
-        Ok(Unfinished {
-            messages,
-            sent,
-            effects,
-        })
+        Ok(())
     }
 
     /// End `actor` for good, without a last turn. The caller has read its state at

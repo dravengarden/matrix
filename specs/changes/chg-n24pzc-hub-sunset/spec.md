@@ -1893,7 +1893,30 @@ Hub first. That stays until a session can have its details and its binding in th
   `hub` and `actor` are refused for a purged session. One commit removes the rows here,
   writes the receipt and records that no worktree may go. Neither a worktree nor a
   conversation at the Provider follows, because it is not certain which are meant. Open
-  work of the session refuses it. Later starts do not ask again.
+  work of the session in the main Store refuses it. Later starts do not ask again.
+- **Open work in an older ledger** does not refuse it if the main Store has the receipt:
+  the session was at rest when it was purged. Its actor ends, nothing is sent, every open
+  effect closes as unknown, and a draft on its way shows in the Trash.
+- **Texts that nobody had read.** The messages to and from the session, the payloads of its
+  open effects, its queue and its drafts in that ledger are kept, in the note of the purge
+  and in that of the decision. A purge is a wish for permanent deletion, so they are never
+  hidden and can really go:
+  - `held-session` shows them before the decision, with sender and recipient, and they can
+    be read and copied before and after it.
+  - No timer and no clean-up removes them. They stay until a person removes them with one
+    explicit action, separate from the decision, which names how many texts were shown.
+  - That action removes them from both notes and overwrites them there, and removes the
+    session from the files in `before-choices`. The rest of the notes stays. Copies in
+    backups of the databases go with those backups. A sender keeps the message that came
+    back to it.
+  - Nothing calls the action until the owner has decided what a person may erase. It has
+    to be reachable, together with the list of these sessions, before anything calls
+    `purge_moved`.
+- **Subagents.** Their conversations stay at the Provider, because the ledger does not name
+  them. Before anything calls `purge_moved`, the person is told so at the purge.
+- Verified-by: `test:components/store/src/store/session_lineage/moved_purge_tests.rs::open_work_in_an_older_ledger_does_not_keep_a_purged_session`
+- Verified-by: `test:components/store/src/store/session_lineage/moved_purge_tests.rs::a_draft_on_its_way_in_an_older_ledger_shows_in_the_trash`
+- Verified-by: `test:components/store/src/store/session_lineage/moved_purge_tests.rs::kept_texts_of_a_purged_session_go_only_by_the_word_of_a_person`
 - **Clean-up of worktrees.** While a session has a mark of any kind, its worktree stays.
   This is no longer only a matter of the ledger's purge: before, a session that the start had
   put aside could lose the worktree that its old row names.
