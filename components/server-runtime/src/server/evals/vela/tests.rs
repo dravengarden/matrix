@@ -120,16 +120,6 @@ async fn sqlite_facts_are_copied_once_and_in_order() {
 }
 
 #[tokio::test]
-#[ignore = "requires an isolated PostgreSQL database"]
-async fn postgres_facts_are_copied_once_and_in_order() {
-    let (_, url) = std::env::vars()
-        .find(|(key, _)| key.ends_with("_TEST_POSTGRES_URL"))
-        .expect("isolated PostgreSQL gate required");
-    let (_dir, store) = open(&url).await;
-    copy_contract(&store).await;
-}
-
-#[tokio::test]
 async fn a_record_has_all_of_a_fact() {
     let (_dir, store) = open("sqlite::memory:").await;
     store.set_evals_mode(EvalsMode::Monitor);

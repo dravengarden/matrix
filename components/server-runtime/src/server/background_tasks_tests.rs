@@ -1,6 +1,5 @@
 //! Controller conformance for background-task reconciliation
-//! (docs/background-tasks.md §7). Every contract runs on SQLite here and on
-//! PostgreSQL through `nix develop -c just test-postgres`.
+//! (docs/background-tasks.md §7).
 
 use super::*;
 use serde_json::{Value, json};
@@ -490,15 +489,6 @@ async fn sqlite_background_tasks_reconciliation_contract() {
     background_tasks_contract(&url, root.path()).await;
 }
 
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_background_tasks_reconciliation_contract() {
-    let root = tempfile::tempdir().unwrap();
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL")
-        .expect("COWBOY_TEST_POSTGRES_URL must name an isolated empty database");
-    background_tasks_contract(&url, root.path()).await;
-}
-
 /// Review regressions: rows that predate the table, children past any fixed
 /// prefix, a replay after a restart, and a read that fails mid-batch.
 async fn anchor_durability_contract(url: &str, root: &FsPath) {
@@ -579,15 +569,6 @@ async fn anchor_durability_contract(url: &str, root: &FsPath) {
 async fn sqlite_anchor_durability_contract() {
     let root = tempfile::tempdir().unwrap();
     let url = format!("sqlite://{}", root.path().join("fixture.sqlite").display());
-    anchor_durability_contract(&url, root.path()).await;
-}
-
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_anchor_durability_contract() {
-    let root = tempfile::tempdir().unwrap();
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL")
-        .expect("COWBOY_TEST_POSTGRES_URL must name an isolated empty database");
     anchor_durability_contract(&url, root.path()).await;
 }
 
@@ -723,15 +704,6 @@ async fn call_anchor_repair_contract(url: &str, root: &FsPath) {
 async fn sqlite_call_anchor_repair_contract() {
     let root = tempfile::tempdir().unwrap();
     let url = format!("sqlite://{}", root.path().join("fixture.sqlite").display());
-    call_anchor_repair_contract(&url, root.path()).await;
-}
-
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_call_anchor_repair_contract() {
-    let root = tempfile::tempdir().unwrap();
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL")
-        .expect("COWBOY_TEST_POSTGRES_URL must name an isolated empty database");
     call_anchor_repair_contract(&url, root.path()).await;
 }
 

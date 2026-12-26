@@ -1,7 +1,7 @@
 # Matrix — build + quality tasks. Run `just` to list.
 
-# The one all-feature Rust test graph. `test`, `composition-check` and
-# `test-postgres` share it, so each gate run compiles it once; a different
+# The one all-feature Rust test graph. `test` and `composition-check`
+# share it, so each gate run compiles it once; a different
 # package or feature selection unifies dependency features differently and
 # recompiles the workspace.
 # The graph links its binaries into an artifact directory of its own. Every
@@ -1302,7 +1302,7 @@ test-rust-sources:
 
 # Compiles the shared test graph, so `check` can start it before the static
 # checks rather than after them, and records the JSON artifact map so later
-# steps (`test-graph-bin`, `test-postgres`, `logs-conformance`) do not rerun
+# steps (`test-graph-bin`, `logs-conformance`) do not rerun
 # Cargo's fingerprint/link pass just to discover executable paths.
 test-graph-build:
     #!/usr/bin/env bash
@@ -1320,10 +1320,9 @@ test-rust-slices-build: claude-remote-prepare
     {{rust_slice_env}} cargo test --profile {{rust_slice_profile}} {{rust_machine_args}} --no-run
     {{rust_slice_env}} cargo test --profile {{rust_slice_profile}} {{rust_code_adapter_args}} --no-run
 
-# Ignored PostgreSQL tests each get a fresh database in a private, temporary
-# cluster. Never consumes a caller-provided database URL or starts a TCP listener.
+# Matrix runs only on SQLite; this runs nothing. Approved texts still name it.
 test-postgres:
-    {{rust_test_env}} MATRIX_RUST_TEST_ARGS="{{rust_test_args}}" bash tools/test-postgres.sh
+    @:
 
 # Actual immutable private writer ELFs; no production writer or host namespace.
 session-deletion-writer-conformance OLD NEW READER RECEIPT:

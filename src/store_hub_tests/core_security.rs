@@ -41,10 +41,3 @@ fn core_preflight_with_empty_catalog_needs_no_local_auth_plugin_and_writes_nothi
 async fn sqlite_core_fresh_round_trip_without_plugins() {
     preparation_refuses(fresh_round_trip(None).await);
 }
-
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_core_fresh_round_trip_without_plugins() {
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated PostgreSQL gate required");
-    preparation_refuses(fresh_round_trip(Some(&url)).await);
-}

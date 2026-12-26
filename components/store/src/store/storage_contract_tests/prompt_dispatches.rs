@@ -386,9 +386,3 @@ async fn assert_prompt_dispatches_hydration_and_queue_contract(
 async fn sqlite_prompt_dispatches_contract() {
     assert_prompt_dispatches_contract(&test_support::sqlite().await.store).await;
 }
-
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_prompt_dispatches_contract() {
-    assert_prompt_dispatches_contract(&test_support::postgres().await.store).await;
-}

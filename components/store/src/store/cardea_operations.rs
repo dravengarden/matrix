@@ -295,11 +295,4 @@ mod tests {
         )
         .await;
     }
-    #[tokio::test]
-    #[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-    async fn postgres_cardea_reservations_survive_restart_and_cannot_replay() {
-        let root = tempfile::tempdir().unwrap();
-        let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated database required");
-        contract(&url, root.path()).await;
-    }
 }

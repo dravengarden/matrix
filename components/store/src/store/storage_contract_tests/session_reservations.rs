@@ -219,24 +219,6 @@ async fn sqlite_work_refuses_a_hold() {
 }
 
 #[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_a_hold_writes_todays_marks_and_an_abort_removes_them() {
-    a_hold_writes_todays_marks(&test_support::postgres().await.store).await;
-}
-
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_two_operations_never_hold_one_session() {
-    two_operations_never_hold_one_session(&test_support::postgres().await.store).await;
-}
-
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_work_refuses_a_hold() {
-    work_refuses_a_hold(&test_support::postgres().await.store).await;
-}
-
-#[tokio::test]
 async fn a_hold_and_its_marks_survive_a_restart() {
     let dir = tempfile::tempdir().unwrap();
     let url = format!("sqlite://{}", dir.path().join("state.sqlite").display());

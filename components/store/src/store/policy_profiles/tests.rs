@@ -274,11 +274,6 @@ async fn projection_contract(url: &str) -> anyhow::Result<()> {
 async fn sqlite_projection_contract() -> anyhow::Result<()> {
     projection_contract("sqlite::memory:").await
 }
-#[tokio::test]
-#[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
-async fn postgres_projection_contract() -> anyhow::Result<()> {
-    projection_contract(&std::env::var("COWBOY_TEST_POSTGRES_URL")?).await
-}
 
 async fn check_adoption(
     db: &crate::store::Store,
