@@ -16,6 +16,7 @@ use super::{
 use crate::delivery_origin::DeliveryOrigin;
 use crate::model::QueuedMessage;
 
+mod details;
 #[cfg(any(test, feature = "test-support"))]
 mod fixtures;
 pub mod give_back;
