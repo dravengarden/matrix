@@ -2,12 +2,13 @@
 //! workers belong to it, as detached workers do, so they outlive a Controller.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 use serde_json::json;
-use tokio::net::UnixStream;
+use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::mpsc;
 
 use crate::runtime_wire::{
@@ -149,6 +150,8 @@ struct State {
     /// The kind of each command and its session.
     commands: Vec<String>,
     connection: Option<mpsc::UnboundedSender<Frame>>,
+    /// Where it takes further connections.
+    socket: Option<PathBuf>,
     /// Frames of an earlier one are lost with it.
     connections: usize,
 }
@@ -342,12 +345,16 @@ impl Machine {
 
     /// The Machine refuses this command only now.
     pub(super) fn refuse_late(&self, session: &str, command: &str) {
+        self.refuse_late_for(session, command, "the worker takes no prompt");
+    }
+
+    pub(super) fn refuse_late_for(&self, session: &str, command: &str, reason: &str) {
         self.0.lock().send(Frame::CommandAck {
             busy: None,
             session_id: session.into(),
             command_id: command.into(),
             accepted: false,
-            reason: Some("the worker takes no prompt".into()),
+            reason: Some(reason.into()),
         });
     }
 
@@ -811,9 +818,32 @@ impl Machine {
         self.0.lock().connection = None;
     }
 
+    /// From now on a Controller can connect again by itself, as to a broker.
+    pub(super) fn listen(&self, socket: PathBuf) {
+        let listener = UnixListener::bind(&socket).unwrap();
+        self.0.lock().socket = Some(socket);
+        let machine = self.clone();
+        tokio::spawn(async move {
+            while let Ok((broker, _)) = listener.accept().await {
+                machine.serve(broker);
+            }
+        });
+    }
+
+    /// Where a runtime connects again when its connection ends.
+    pub(super) fn socket(&self) -> PathBuf {
+        let socket = self.0.lock().socket.clone();
+        socket.unwrap_or_else(|| "/nonexistent/broker.sock".into())
+    }
+
     /// The Controller's end of a new connection.
     pub(super) fn connect(&self) -> UnixStream {
         let (controller, broker) = UnixStream::pair().unwrap();
+        self.serve(broker);
+        controller
+    }
+
+    fn serve(&self, broker: UnixStream) {
         let (sender, mut outgoing) = mpsc::unbounded_channel();
         let current = {
             let mut state = self.0.lock();
@@ -846,7 +876,6 @@ impl Machine {
                 () = read => {}
             }
         });
-        controller
     }
 
     fn receive(&self, frame: Frame) {

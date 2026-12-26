@@ -206,6 +206,7 @@ pub(super) fn handle_rejected_ack(
     reset_stop: bool,
     reason: Option<String>,
 ) {
+    let known = command.is_some();
     if matches!(&command, Some(CoreCommand::Steer { .. })) {
         // The addressed delivery receipt owns this outcome. A turn boundary
         // is a normal refusal, not a session failure or a prompt requeue.
@@ -266,7 +267,10 @@ pub(super) fn handle_rejected_ack(
     } else {
         requeue_rejected_command(shared, session_id, command, reason);
     }
-    super::prompt_tracking::retire_command(shared, session_id, command_id);
+    // What an earlier process wrote keeps its record: the text is only there.
+    if known {
+        super::prompt_tracking::retire_command(shared, session_id, command_id);
+    }
 }
 
 /// Settle a `call-notice:` `UndeliveredPrompt` returned either from an admitted

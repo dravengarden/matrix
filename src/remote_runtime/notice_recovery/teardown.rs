@@ -555,9 +555,12 @@ pub(in crate::remote_runtime) fn revive_and_try_prompt(
 
 /// Classify whether a negative `CommandAck` for `command` represents an
 /// ambiguous prompt delivery (must park as draft rather than auto-requeue).
+/// `written_before`: this is not the answer to its first and only write on this
+/// connection. The Machine may have begun anew since, so whatever it says is only
+/// about the last write.
 pub(in crate::remote_runtime) fn is_ambiguous_prompt_rejection(
     command: Option<&CoreCommand>,
-    was_retransmitted: bool,
+    written_before: bool,
     reason: Option<&str>,
 ) -> bool {
     if !matches!(command, Some(CoreCommand::Prompt { .. })) {
@@ -567,9 +570,7 @@ pub(in crate::remote_runtime) fn is_ambiguous_prompt_rejection(
         message.starts_with("delivery_ambiguous:")
             || message.starts_with("worker epoch changed before prompt admission")
     });
-    let unproven_retry_refusal =
-        was_retransmitted && !reason.is_some_and(|message| message.starts_with("unhanded:"));
-    explicit_ambiguous || unproven_retry_refusal
+    explicit_ambiguous || written_before
 }
 
 /// True ONLY when a connected, non-terminal replacement worker epoch has

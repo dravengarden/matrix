@@ -271,6 +271,10 @@ that was cut off by a lost Machine connection also gives its draft up when the
 agent shows it later. Until a person decides, the draft says that the prompt may
 already be running.
 
+A prompt that was written to its Machine again after a lost connection, and is then
+refused, becomes such a recovery draft whatever the reason of the refusal. Only the
+refusal of its first and only write gives it back to the queue.
+
 A fired wakeup is deleted in the transaction that stores its prompt. The
 prompt's id names the scheduled time, so a replay finds the first prompt.
 A superseded generation neither fires nor deletes the newer wakeup.
@@ -386,6 +390,8 @@ Source: `src/core/hub_in_flight.rs`, `src/core/dispatch_wait.rs`,
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::a_crash_without_a_worker_leaves_one_draft_of_another_provider`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::a_crash_and_an_absent_machine_leave_one_draft`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::a_late_echo_takes_an_unchanged_draft_away`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/rewritten.rs::a_prompt_that_is_refused_after_a_repeat_waits_for_a_person`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/rewritten.rs::a_prompt_that_is_refused_at_once_goes_back_and_leaves_once`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/lost_workers.rs::a_prompt_whose_worker_is_gone_is_a_draft_or_in_the_transcript`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/lost_workers.rs::a_late_echo_takes_back_the_draft_that_nobody_changed`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/actor/lost_workers.rs::a_prompt_whose_worker_is_gone_becomes_one_draft_unless_the_agent_showed_it`

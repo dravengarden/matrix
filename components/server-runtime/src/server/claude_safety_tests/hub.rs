@@ -464,8 +464,8 @@ impl HubController {
     }
 
     async fn attach(&self) {
-        let stream = self.machine.connect();
-        let bootstrap = RemoteBootstrap::from_stream("/nonexistent/broker.sock".into(), stream)
+        let (stream, socket) = (self.machine.connect(), self.machine.socket());
+        let bootstrap = RemoteBootstrap::from_stream(socket.clone(), stream)
             .await
             .unwrap();
         let state = &self.fixture.state;
@@ -475,7 +475,7 @@ impl HubController {
         let runtime = RemoteRuntime::connecting(
             state.hub.clone(),
             MACHINE.into(),
-            "/nonexistent/broker.sock".into(),
+            socket,
             "test-generation".into(),
             state.provider_auth.clone(),
             MACHINE_PROTOCOL_VERSION,
