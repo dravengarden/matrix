@@ -5674,5 +5674,9 @@
   },
   "migrations/sqlite/0133_session_births.sql": {
     "main:create table:session_births:<migration>:445b71a76af7e5cd": 1
+  },
+  "components/store/src/store/machines/ledger.rs": {
+    "main:delete from:machine_enrollment_tokens:MachineTables::replace:e931ad9d93360d31": 1,
+    "main:insert into:machine_enrollment_tokens:MachineTables::replace:03263d15135b9fc5": 1
   }
 }

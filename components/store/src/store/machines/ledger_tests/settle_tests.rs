@@ -245,6 +245,7 @@ async fn an_older_ledger_of_the_same_move_brings_no_machine_back() {
     assert!(store.machine_public_key("alpha").await.is_err());
     assert!(connect(&store, "alpha", "two").await.is_err());
     assert!(store.machines_doubt().await.unwrap().is_some());
+    assert!(store.return_machines().await.is_err());
 }
 
 /// A Machine is revoked and a token used in the ledger only.
@@ -270,4 +271,148 @@ const RESTORED: Restored<MachineTables> = Restored {
 #[tokio::test]
 async fn a_person_can_always_choose_one_side_of_the_machines() {
     a_choice_always_works(&RESTORED).await;
+}
+
+async fn ready_to_return(dir: &Path) -> (Store, Ledger, Rows) {
+    let (store, ledger) = (main_store(dir).await, ledger(dir));
+    let open = machines(&store).await;
+    move_out(&store, &ledger, dir).await.unwrap();
+    store
+        .consume_machine_enrollment(&open, KEY, ENCRYPTION)
+        .await
+        .unwrap();
+    store.revoke_machine("alpha").await.unwrap();
+    store
+        .create_machine_enrollment("new", "Name", 600)
+        .await
+        .unwrap();
+    connect(&store, "gamma", "returned-epoch").await.unwrap();
+    let expected = rows_of_ledger(dir);
+    assert!(rows(&store).await != expected);
+    (store, ledger, expected)
+}
+
+#[tokio::test]
+async fn machines_return_all_rows_and_only_from_connected_home() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let (store, writer, expected) = ready_to_return(dir).await;
+    drop((store, writer));
+    let store = main_store(dir).await;
+    store
+        .locate_machines(Some(dir.join("home")), None)
+        .await
+        .unwrap();
+    assert!(store.return_machines().await.is_err());
+    let writer = ledger(dir);
+    store.connect_machines(&writer).await.unwrap();
+    store.return_machines().await.unwrap();
+    assert!(rows(&store).await == expected);
+    assert!(store.machine_public_key("alpha").await.unwrap().is_none());
+    assert!(
+        store
+            .machine_connection_is_current("gamma", "returned-epoch")
+            .await
+            .unwrap()
+    );
+    let file = std::fs::read_dir(dir.join("home/before-choices"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    let copy: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    assert!(copy["main"].is_object() && copy["home"].is_object());
+    assert_ne!(copy["main"], copy["home"]);
+    assert!(!copy.to_string().contains(KEY));
+    drop((store, writer));
+    let (store, writer) = start(dir).await;
+    assert_eq!(store.machines_place().await, DomainPlace::Main);
+    move_out(&store, &writer, dir).await.unwrap();
+    assert!(rows_of_ledger(dir) == expected);
+}
+
+#[tokio::test]
+async fn machines_return_refuses_usage_and_an_older_open_copy() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let (store, _writer, _) = ready_to_return(dir).await;
+    let main = rows(&store).await;
+    let db = rusqlite::Connection::open(dir.join("home/home.sqlite3")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE core_usage_moved(singleton INTEGER); INSERT INTO core_usage_moved VALUES(1)",
+    )
+    .unwrap();
+    assert!(store.return_machines().await.is_err());
+    assert!(rows(&store).await == main);
+    db.execute_batch("DROP TABLE core_usage_moved;CREATE TABLE snapshot_origin(id TEXT NOT NULL,taken_at_ms INTEGER NOT NULL)").unwrap();
+    assert!(store.return_machines().await.is_err());
+    assert!(rows(&store).await == main);
+}
+
+#[tokio::test]
+async fn machines_return_after_choice_over_older_main() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let token = restored(dir).await;
+    let (store, _writer) = start(dir).await;
+    assert!(store.return_machines().await.is_err());
+    settle(&store, Keep::Home).await.unwrap();
+    let expected = rows_of_ledger(dir);
+    store.return_machines().await.unwrap();
+    assert!(rows(&store).await == expected);
+    none_is_back(&store, &token).await;
+}
+
+#[tokio::test]
+#[ignore = "child for the interrupted Machine return"]
+async fn return_child() {
+    let dir = PathBuf::from(std::env::var_os(DIR).unwrap());
+    let (store, _writer) = start(&dir).await;
+    store.return_machines().await.unwrap();
+}
+
+fn kill_return(dir: &Path, point: &str) {
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([&format!("{module}::return_child"), "--exact", "--ignored"])
+        .env(DIR, dir)
+        .env(KILL_AT, point)
+        .stdout(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert_eq!(status.signal(), Some(9), "{point}: {status}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn machines_return_reopens_after_each_kill() {
+    for point in [
+        "return copy saved",
+        "return mark removed",
+        "return rows fenced",
+        "after the main commit",
+        "return ledger cleared",
+        "after the ledger commit",
+        "before the end is noted",
+        "between the last marks",
+        "after the end is noted",
+        "returned machine rows",
+        "return tokens cleared",
+        "return token written",
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let (store, writer, expected) = ready_to_return(dir).await;
+        drop((store, writer));
+        kill_return(dir, point);
+        let (store, _writer) = start(dir).await;
+        if store.machines_place().await == DomainPlace::Home {
+            assert!(rows_of_ledger(dir) == expected, "{point}");
+            store.return_machines().await.unwrap();
+        }
+        assert_eq!(store.machines_place().await, DomainPlace::Main, "{point}");
+        assert!(rows(&store).await == expected, "{point}");
+    }
 }

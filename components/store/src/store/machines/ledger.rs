@@ -16,7 +16,7 @@ use crate::{
     ledger_format,
     store::{
         StorageBackend, Store,
-        ledger_place::{Domain, Home, Place},
+        ledger_place::{ConnectedReturn, Domain, Home, Place, Table},
         observed_sql as sql,
         sqlite::now_ms,
     },
@@ -155,10 +155,105 @@ fn machine(row: &Found<'_>) -> rusqlite::Result<Machine> {
     })
 }
 
+impl ConnectedReturn for MachineTables {
+    fn allowed(db: &Connection) -> Result<()> {
+        ensure!(
+            crate::store::ledger_place::says(db, "core_usage_moved")? != Some(true),
+            "return Usage before Machines"
+        );
+        Ok(())
+    }
+
+    fn returning(main: &Rows, home: Rows) -> Result<Rows> {
+        // A new enrolment can replace a revoked key. The old key cannot
+        // become active again, and a spent token cannot become available.
+        for old in main.machines.iter().filter(|m| m.revoked_at_ms.is_some()) {
+            ensure!(
+                home.machines.iter().any(|m| m.id == old.id
+                    && (m.revoked_at_ms.is_some() || m.public_key != old.public_key)),
+                "inconsistent Machine revocation"
+            );
+        }
+        for used in main.tokens.iter().filter(|t| t.used_at_ms.is_some()) {
+            ensure!(
+                !home
+                    .tokens
+                    .iter()
+                    .any(|t| t.hash == used.hash && t.used_at_ms.is_none()),
+                "inconsistent enrolment receipt"
+            );
+        }
+        Ok(home)
+    }
+
+    async fn collect(db: &mut sqlx::SqliteConnection) -> Result<Rows> {
+        let machines = format!("SELECT {COLUMNS} FROM machines ORDER BY rowid");
+        let tokens =
+            format!("SELECT {TOKEN_COLUMNS} FROM machine_enrollment_tokens ORDER BY rowid");
+        let rows = Rows {
+            machines: sql::query_as(&machines).fetch_all(&mut *db).await?,
+            tokens: sql::query_as(&tokens).fetch_all(&mut *db).await?,
+        };
+        Ok(rows)
+    }
+
+    async fn replace(db: &mut sqlx::SqliteConnection, rows: &Rows) -> Result<()> {
+        // Preserve references to existing Machines and update every column.
+        Table {
+            name: "machines",
+            key: &["id"],
+            kept: &[],
+            rows: rows
+                .machines
+                .iter()
+                .map(serde_json::to_value)
+                .collect::<Result<_, _>>()?,
+        }
+        .upsert(db)
+        .await?;
+        #[cfg(test)]
+        crate::store::preferences::faults::hit("returned machine rows")?;
+        sql::query("DELETE FROM machine_enrollment_tokens")
+            .execute(&mut *db)
+            .await?;
+        #[cfg(test)]
+        crate::store::preferences::faults::hit("return tokens cleared")?;
+        let insert = format!(
+            "INSERT INTO machine_enrollment_tokens({TOKEN_COLUMNS}) VALUES($1,$2,$3,$4,$5,$6)"
+        );
+        for t in &rows.tokens {
+            sql::query(&insert)
+                .bind(&t.hash)
+                .bind(&t.machine_id)
+                .bind(&t.display_name)
+                .bind(t.expires_at_ms)
+                .bind(t.used_at_ms)
+                .bind(t.created_at_ms)
+                .execute(&mut *db)
+                .await?;
+            #[cfg(test)]
+            crate::store::preferences::faults::hit("return token written")?;
+        }
+        Ok(())
+    }
+}
+
+impl Store {
+    /// Return enrolled Machines and enrolments from their connected Home.
+    ///
+    /// # Errors
+    /// Refuse a dependent Usage collection or an unproven owner.
+    pub async fn return_machines(&self) -> Result<()> {
+        ensure!(
+            self.mark("usage").await?.is_none(),
+            "return Usage before Machines"
+        );
+        self.return_connected::<MachineTables>().await
+    }
+}
+
 impl Domain for MachineTables {
     const FORMAT: u32 = ledger_format::MACHINES;
-    /// They do not move back. But a person can say that no move took place, and then the
-    /// ledger of that move can turn up again.
     const REPEATS: bool = true;
     const GUARDED: &'static [&'static str] = &FENCED;
     const COMMAND: &'static str = "matrix operator home-domains";
@@ -175,13 +270,7 @@ impl Domain for MachineTables {
         };
         // One transaction, so that a token and its Machine are of the same commit.
         let mut tx = sql::begin(&db.pool).await?;
-        let machines = format!("SELECT {COLUMNS} FROM machines ORDER BY rowid");
-        let tokens =
-            format!("SELECT {TOKEN_COLUMNS} FROM machine_enrollment_tokens ORDER BY rowid");
-        let rows = Rows {
-            machines: sql::query_as(&machines).fetch_all(&mut *tx).await?,
-            tokens: sql::query_as(&tokens).fetch_all(&mut *tx).await?,
-        };
+        let rows = Self::collect(&mut tx).await?;
         sql::rollback(tx).await?;
         Ok(rows)
     }

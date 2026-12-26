@@ -27,8 +27,8 @@ use crate::{
     file_origin, ledger_format,
 };
 
-pub(in crate::store) mod copies;
 mod connected_return;
+pub(in crate::store) mod copies;
 pub(in crate::store) use connected_return::ConnectedReturn;
 mod fences;
 mod fits;
