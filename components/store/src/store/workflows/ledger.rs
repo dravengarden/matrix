@@ -162,7 +162,7 @@ impl Domain for WorkflowTables {
         Ok(())
     }
 
-    fn write(tx: &Tx<'_>, _: &(), at_ms: i64) -> Result<()> {
+    fn write(tx: &Tx<'_>, (): &(), at_ms: i64) -> Result<()> {
         tx.execute(
             "INSERT INTO core_workflows_moved(singleton,at_ms) VALUES(1,?)",
             params![at_ms],
@@ -184,7 +184,7 @@ impl Back for WorkflowTables {
         Self::read(db)
     }
 
-    fn tables(_: &()) -> Result<Vec<Table>> {
+    fn tables((): &()) -> Result<Vec<Table>> {
         Ok(Vec::new())
     }
 }

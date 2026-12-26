@@ -425,6 +425,8 @@ async fn a_killed_way_back_leaves_the_work_on_one_side() {
 
 #[tokio::test]
 async fn retired_orchestration_reopens_the_original_work_schema() {
+    use crate::store::{ledger_place::Back, workflows::ledger::WorkflowTables};
+
     let dir = tempfile::tempdir().unwrap();
     let (host, _) = Host::moved(dir.path()).await;
     drop(host);
@@ -436,7 +438,6 @@ async fn retired_orchestration_reopens_the_original_work_schema() {
         .query_row(sql, [], |row| row.get(0))
         .unwrap();
     assert!(size > 0);
-    use crate::store::{ledger_place::Back, workflows::ledger::WorkflowTables};
     let db = host.ledger_file();
     db.execute("INSERT INTO core_workflows_agents VALUES('agent','w',1,'child','rpc','owner','m',1,1,1,'{}')", []).unwrap();
     assert_eq!(
