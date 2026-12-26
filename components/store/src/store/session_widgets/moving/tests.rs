@@ -953,3 +953,69 @@ async fn widget_choice_streams_full_rows_and_purges_each_session() -> Result<()>
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn damaged_main_document_keeps_its_text_through_move_and_either_choice() -> Result<()> {
+    use crate::store::Keep;
+    for keep in [Keep::Main, Keep::Home] {
+        let dir = tempfile::tempdir()?;
+        let h = Host::open(dir.path()).await?;
+        h.seed().await?;
+        let raw = format!("{{broken\n{}", "x".repeat(5000));
+        h.db.execute(
+            "UPDATE session_widgets SET document=? WHERE widget_id='one'",
+            [&raw],
+        )?;
+        h.db.execute("UPDATE session_widgets SET cleared=0,closed=0,document='{\"ok\":true}' WHERE session_id='b'", [])?;
+        let copy = dir.path().join("older.sqlite");
+        h.db.execute("VACUUM INTO ?", [copy.to_str().unwrap()])?;
+        let old = store(&copy).await?;
+        h.take().await?;
+        h.ledger.read(|db| {
+            let lost = home::widget(db, h.ledger.cas(), "a", "one")?.unwrap();
+            assert!(lost.closed);
+            assert_eq!(lost.document["original_text"], raw);
+            let good = home::widget(db, h.ledger.cas(), "b", "old")?.unwrap();
+            assert_eq!(good.document, json!({"ok":true}));
+            assert!(!good.closed);
+            Ok(())
+        })?;
+        assert!(old.locate_widgets(&h.home, &h.ledger).await.is_err());
+        let form = old.widgets_doubt().await?.unwrap();
+        assert!(
+            form["main"]["rows"]["documents"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["widget"] == "one" && row["lost"] == true)
+        );
+        old.settle_widgets(keep, form["accept"].as_str().unwrap())
+            .await?;
+        let receipt = old.last_choice::<WidgetTables>().await?.unwrap();
+        let folder = Path::new(receipt["both_sides"].as_str().unwrap())
+            .parent()
+            .unwrap();
+        let lines = std::fs::read_to_string(folder.join("main.jsonl"))?;
+        assert!(lines.lines().any(
+            |line| serde_json::from_str::<Value>(line).unwrap()["document"]["document"] == raw
+        ));
+        if keep == Keep::Home {
+            old.return_widgets(&h.ledger).await?;
+            let lost = old.session_widget("a", "one").await?.unwrap();
+            assert!(lost.closed);
+            assert_eq!(lost.document["original_text"], raw);
+        } else {
+            let text: String = Connection::open(&copy)?.query_row(
+                "SELECT document FROM session_widgets WHERE widget_id='one'",
+                [],
+                |row| row.get(0),
+            )?;
+            assert_eq!(text, raw);
+        }
+        assert_eq!(
+            old.session_widget("b", "old").await?.unwrap().document,
+            json!({"ok":true})
+        );
+    }
+    Ok(())
+}

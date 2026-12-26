@@ -75,6 +75,25 @@ struct Interaction {
     delivery_settled: bool,
 }
 
+impl WidgetRow {
+    fn lost_notice(&mut self, preserve_text: bool) {
+        self.closed = true;
+        let mut notice = serde_json::json!({
+            "schema": super::interactions::DOCUMENT_SCHEMA,
+            "title": "Widget document lost",
+            "root": {"type": "text", "text": "The stored document is missing or damaged."}
+        });
+        if preserve_text {
+            notice["original_text"] = Value::String(std::mem::take(&mut self.document));
+        }
+        self.document = notice.to_string();
+    }
+
+    fn damaged_main(&self) -> bool {
+        self.lost_object.is_none() && serde_json::from_str::<Value>(&self.document).is_err()
+    }
+}
+
 impl Interaction {
     fn record(&self) -> Result<StoredInteraction> {
         Ok(StoredInteraction {
@@ -137,10 +156,16 @@ impl Domain for WidgetTables {
             "SELECT * FROM session_widgets ORDER BY session_id,widget_id",
         )
         .fetch(&db.pool);
-        while let Some(doc) = docs.try_next().await? {
-            serde_json::from_str::<serde::de::IgnoredAny>(&doc.document)?;
+        while let Some(mut doc) = docs.try_next().await? {
+            // Preserve Main verbatim for review and Keep Main. Only import
+            // replaces an unreadable document with a closed, recoverable notice.
+            if ledger.is_some() && doc.damaged_main() {
+                doc.lost_notice(true);
+            }
             let object = if let Some(ledger) = &ledger {
-                match Body::stage(ledger.cas(), doc.document.clone())? {
+                let cas = ledger.cas().clone();
+                let text = doc.document.clone();
+                match tokio::task::spawn_blocking(move || Body::stage(&cas, text)).await?? {
                     Body::Inline(_) => None,
                     Body::Object(pin) => Some(builder.pin(pin)),
                 }

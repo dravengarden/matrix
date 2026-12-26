@@ -26,7 +26,7 @@ fn describe(sides: &[&Rows], kept: Option<&Rows>) -> Result<Value> {
                 Row::Clear(clear) if clears.len() < 64 => clears.push(clear),
                 Row::Document(row) if documents.len() < 64 => documents.push(json!({
                     "session": row.session_id, "widget": row.widget_id, "revision": row.revision,
-                    "lost": row.lost_object.is_some(), "state_version": row.state_version,
+                    "lost": row.lost_object.is_some() || row.damaged_main(), "state_version": row.state_version,
                     "cleared": row.cleared, "closed": row.closed})),
                 Row::Click(row) if clicks.len() < 64 => clicks.push(json!({
                     "session": row.session_id, "widget": row.widget_id, "cmid": row.cmid,
@@ -46,7 +46,7 @@ impl Settle for WidgetTables {
     type With = ();
 
     const AFTER: &'static str = concat!(
-        "The chosen widgets and decisions remain. Lost documents become closed notices. ",
+        "The chosen widgets and decisions remain. Lost Objects become closed notices. Damaged Main text stays intact until import. ",
         "The preview shows up to 64 rows per table. Full rows are kept beside the choice. ",
         "Delivery of pending clicks is uncertain. ",
         "Matrix will not send them automatically. Check the conversation before sending a new prompt."
