@@ -5,11 +5,48 @@ use super::types::{DeferredPendingFlush, affected_row_ids, apply_withdrawal_to_l
 use super::*;
 use crate::core::hub_queue::LateCancel;
 
-/// Whether the transcript has the prompt `cmid`.
+/// Whether the transcript has the prompt `cmid`. Where nobody can ask again, one that is
+/// not clear counts as not shown: a draft too many says so, and a text that is gone does not.
 fn is_shown(s: &Session, cmid: &str) -> bool {
-    (s.dispatched_cmids.iter()).any(|seen| seen.cmid == cmid && seen.echoed)
-        || (s.log.iter())
-            .any(|entry| entry.cmid.as_deref() == Some(cmid) && is_user_message_chunk(entry))
+    shows(s, cmid) == Some(true)
+}
+
+/// The rule of `Store::shows_notice` for what this process has in memory: a message that
+/// names a notice but came from somebody else says nothing about it. None: not clear.
+fn shows(s: &Session, cmid: &str) -> Option<bool> {
+    let named =
+        |entry: &&Envelope| entry.cmid.as_deref() == Some(cmid) && is_user_message_chunk(entry);
+    let was_shown = (s.dispatched_cmids.iter()).any(|seen| seen.cmid == cmid && seen.echoed);
+    let kind = crate::agent_model::NoticeKind::from_cmid(cmid).filter(|kind| kind.rebindable());
+    let Some(kind) = kind else {
+        return Some(was_shown || s.log.iter().any(|entry| named(&entry)));
+    };
+    let mut others = false;
+    for entry in s.log.iter().filter(named) {
+        let Event::Update { update } = &entry.event else {
+            continue;
+        };
+        if crate::store::Store::is_echo_of_notice(kind, update) {
+            let origin = s.dispatched_origins.get(cmid).map(|sent| &sent.origin);
+            let ours =
+                origin.is_none_or(|origin| crate::store::Store::is_origin_of_notice(kind, origin));
+            return ours.then_some(true);
+        }
+        others = true;
+    }
+    // The message itself may be gone from memory. Then nobody knows whose it was.
+    if was_shown && !others {
+        None
+    } else {
+        Some(false)
+    }
+}
+
+/// The ID of the draft of a notice, the same for one command however it is made, also after
+/// a restart. The prefix says that the agent may have it: every client shows that with the
+/// draft, and only a person who asks for this draft sends it.
+fn notice_draft_id(command: &str) -> String {
+    format!("recovery-notice-{command}")
 }
 
 /// Whether this notice no longer depends on `command`: it is queued, or claimed by another
@@ -31,6 +68,17 @@ impl Hub {
         session_id: &str,
         prompts: &[(String, String, Vec<serde_json::Value>, String)],
     ) -> Option<(PendingRecoveryPark, StoreAckRx)> {
+        self.preview_park(session_id, prompts, false)
+    }
+
+    /// `asks_again`: nothing is stored while the transcript of one is not clear. That is
+    /// decided under the same lock as the draft.
+    fn preview_park(
+        &self,
+        session_id: &str,
+        prompts: &[(String, String, Vec<serde_json::Value>, String)],
+        asks_again: bool,
+    ) -> Option<(PendingRecoveryPark, StoreAckRx)> {
         if prompts.is_empty() {
             return None;
         }
@@ -49,7 +97,7 @@ impl Hub {
             // Its wait for an answer may have ended while this waited for its turn.
             // The text says nothing: two notices can have the same one. A draft without
             // a name was stored together with the end of its notice.
-            let id = format!("notice-{command}");
+            let id = notice_draft_id(command);
             let made = self
                 .inner
                 .lost_drafts
@@ -63,6 +111,9 @@ impl Hub {
                 || is_elsewhere(s, &self.inner.notice_claims.lock(), &key, command)
             {
                 continue;
+            }
+            if asks_again && shows(s, cid).is_none() {
+                return None;
             }
             let draft = QueuedMessage {
                 // The same after a restart, so that nothing makes it twice.
@@ -577,7 +628,8 @@ impl Hub {
     }
 
     /// The same for the prompt of `command`. False when no draft is needed: the
-    /// transcript shows this notice, or it is back in the queue or has left again since.
+    /// transcript shows this notice, it has its draft, or it is back in the queue or has
+    /// left again since.
     pub(crate) fn park_dispatched_draft(
         &self,
         session_id: &str,
@@ -623,7 +675,9 @@ impl Hub {
             };
             let mut claims = self.inner.notice_claims.lock();
             let key = (session_id.to_owned(), notice_cid.clone());
+            let id = notice_draft_id(command.unwrap_or(&self.next_qid()));
             if is_shown(s, &notice_cid)
+                || s.drafts.iter().any(|draft| draft.id == id)
                 || command.is_some_and(|command| {
                     // On its way into the queue or to the owner.
                     claims.withdrawing.contains(&key) || is_elsewhere(s, &claims, &key, command)
@@ -632,7 +686,7 @@ impl Hub {
                 return false;
             }
             let draft = QueuedMessage {
-                id: self.next_qid(),
+                id,
                 text,
                 content,
                 cmid: None,
@@ -654,11 +708,34 @@ impl Hub {
         true
     }
 
+    /// The echo of this prompt was seen, and its row is no longer in memory.
+    #[cfg(test)]
+    pub(crate) fn forget_echo_row(&self, session_id: &str, cmid: &str) {
+        let mut sessions = self.inner.sessions.lock();
+        let s = sessions.get_mut(session_id).unwrap();
+        flight::remember(&mut s.dispatched_cmids, cmid, 1);
+        for sent in &mut s.dispatched_cmids {
+            sent.echoed |= sent.cmid == cmid;
+        }
+    }
+
+    /// As after a restart, which knows a draft only by its ID.
+    #[cfg(test)]
+    pub(crate) fn forget_lost_drafts(&self) {
+        self.inner.lost_drafts.lock().clear();
+    }
+
+    /// Whether the transcript of this process shows a notice. None: not clear.
+    pub(crate) fn shows_notice(&self, session_id: &str, cmid: &str) -> Option<bool> {
+        self.inspect_session(session_id, |s| shows(s, cmid))
+            .unwrap_or(Some(false))
+    }
+
     /// Keep the notice of `command` as a draft, in one write with the end of its delivery.
     /// Until that write is stored the claim stays, so the notice is not lost with this
     /// process, and nothing shows a draft that the Store does not have. True: a draft was
-    /// made. False: it is shown, queued or claimed again. None: nothing was stored, or this
-    /// is no longer `decided` when its turn comes.
+    /// made. False: it is shown, queued or claimed again. None: nothing was stored, because the
+    /// transcript is not clear or this is no longer `decided` when its turn comes.
     pub(crate) async fn park_notice_durably(
         &self,
         session_id: &str,
@@ -671,7 +748,7 @@ impl Hub {
             return None;
         }
         let (mut preview, stored) =
-            self.preview_park_recovery_notices(session_id, std::slice::from_ref(notice))?;
+            self.preview_park(session_id, std::slice::from_ref(notice), true)?;
         if !matches!(stored.await, Ok(Ok(true))) {
             self.abort_park_recovery_notices(&mut preview);
             return None;
@@ -679,7 +756,7 @@ impl Hub {
         let made = !preview.added_drafts.is_empty();
         self.commit_park_recovery_notices(&mut preview);
         // The echo came while the draft was being stored.
-        if made && self.is_cmid_already_echoed(session_id, &notice.3) {
+        if made && self.shows_notice(session_id, &notice.3) == Some(true) {
             self.withdraw_echoed_draft(session_id, &notice.3);
         }
         Some(made)

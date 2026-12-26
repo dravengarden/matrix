@@ -37,7 +37,7 @@ pub(super) use teardown::{
     retire_unbound_prompts_after_reset, revive_and_try_prompt, set_connected,
     set_connected_if_active,
 };
-pub use unanswered::{Left, recover_notices_of_connection, recover_unanswered_notices};
+pub use unanswered::{Left, Look, recover_notices_of_connection};
 
 /// Per-session execution-recovery send fence owned exclusively by
 /// [`recover_execution_durable`] (Finding 3 & Finding 8). Never cleared by

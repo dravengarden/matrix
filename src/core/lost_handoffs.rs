@@ -3,11 +3,14 @@
 //! Their in-flight record is the only place that has the
 //! text, and nobody sees it. Once the Machine has told what it knows, each is
 //! in the transcript or becomes a recovery draft. None is sent from here.
+use std::collections::HashMap;
+
 use super::{Hub, SessionMeta};
 use crate::agent_model::is_runtime_ledger_notice_cmid;
 use crate::runtime_wire::{WorkerSnapshot, WorkerState};
 use crate::store::{
-    InFlightPromptMutation, parse_persisted_in_flight_state, persisted_in_flight_key,
+    InFlightPromptMutation, PersistedInFlightRow, parse_persisted_in_flight_state,
+    persisted_in_flight_key,
 };
 
 /// What is known about the worker of a session.
@@ -57,18 +60,46 @@ pub(super) struct Draft {
 
 /// By session and the message ID under which the prompt left. An entry is made
 /// with its draft, under the lock of the sessions.
-pub(super) type Drafts = parking_lot::Mutex<std::collections::HashMap<(String, String), Draft>>;
+pub(super) type Drafts = parking_lot::Mutex<HashMap<(String, String), Draft>>;
 
-/// The commands of prompts that this process handed over, by session, and that
-/// no worker has any more.
+/// What this process knows about the handed over prompts of the sessions.
 #[derive(Default)]
 pub(super) struct Left {
-    commands: parking_lot::Mutex<std::collections::HashSet<(String, String)>>,
+    /// By session, then by command. The entries of a session are touched only for a change
+    /// of that session, however many others wait.
+    known: parking_lot::Mutex<HashMap<String, HashMap<String, Known>>>,
+    /// How many entries were looked at to forget them.
+    #[cfg(test)]
+    visited: std::sync::atomic::AtomicUsize,
     more: tokio::sync::Notify,
     /// The same for a notice.
     notices: tokio::sync::Notify,
-    /// Those of notices whose wait is in the log, and since when.
-    told: parking_lot::Mutex<std::collections::HashMap<(String, String), std::time::Instant>>,
+    /// The sessions that have in-flight records, so that nobody walks through all sessions
+    /// to find them. One that has none any more goes when somebody looks. Changed only
+    /// while the settings are locked.
+    open: parking_lot::Mutex<std::collections::BTreeSet<String>>,
+}
+
+#[derive(Default)]
+struct Known {
+    /// No worker has the prompt any more.
+    left: bool,
+    /// Since when a notice waits, once the log has a reason.
+    since: Option<std::time::Instant>,
+    /// The reasons that the log has.
+    told: Vec<&'static str>,
+}
+
+impl Left {
+    fn forget(&self, session_id: &str, command_id: &str) {
+        let mut known = self.known.lock();
+        if let Some(of_session) = known.get_mut(session_id) {
+            of_session.remove(command_id);
+            if of_session.is_empty() {
+                known.remove(session_id);
+            }
+        }
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -158,8 +189,10 @@ impl Hub {
             if let Some(handoff) = ours
                 && !waits(&row.command_id)
             {
-                let key = (session_id.to_owned(), row.command_id);
-                if self.inner.left_handoffs.commands.lock().insert(key) {
+                let mut known = self.inner.left_handoffs.known.lock();
+                let of_session = known.entry(session_id.to_owned()).or_default();
+                let one = of_session.entry(row.command_id).or_default();
+                if !std::mem::replace(&mut one.left, true) {
                     // The notice of an actor is both: its actor asks for it too.
                     found |= !handoff.has_keeper();
                     notices |= is_runtime_ledger_notice_cmid(&handoff.cmid);
@@ -184,30 +217,118 @@ impl Hub {
         self.inner.left_handoffs.notices.notified().await;
     }
 
-    /// How long the notice of this command has been known to wait. None: not before now.
+    /// This session has an in-flight record now. The settings are still locked.
+    pub(super) fn note_open_handoff(&self, session_id: &str) {
+        let mut open = self.inner.left_handoffs.open.lock();
+        if !open.contains(session_id) {
+            open.insert(session_id.to_owned());
+        }
+    }
+
+    /// Forget what is known about the commands of a session that have no record any more.
+    /// These are its records now. The settings are still locked.
+    pub(super) fn forget_ended_handoffs(&self, session_id: &str, rows: &[PersistedInFlightRow]) {
+        let left = &self.inner.left_handoffs;
+        let mut known = left.known.lock();
+        let Some(of_session) = known.get_mut(session_id) else {
+            return;
+        };
+        of_session.retain(|command, _| {
+            #[cfg(test)]
+            left.visited
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            rows.iter().any(|row| row.command_id == *command)
+        });
+        if of_session.is_empty() {
+            known.remove(session_id);
+        }
+    }
+
+    /// Load settings, with the in-flight records among them.
+    pub(super) fn extend_settings(
+        &self,
+        settings: &mut HashMap<String, serde_json::Value>,
+        entries: Vec<(String, serde_json::Value)>,
+    ) {
+        for (key, value) in &entries {
+            let session = key.strip_prefix(super::settings_keys::SESSION_IN_FLIGHT_PROMPTS_PREFIX);
+            if let Some(session) = session.filter(|_| !value.is_null()) {
+                self.note_open_handoff(session);
+            }
+        }
+        settings.extend(entries);
+    }
+
+    /// The first session with in-flight records behind `after`, by ID.
+    pub(crate) fn next_open_handoff(&self, after: Option<&str>) -> Option<String> {
+        use std::ops::Bound::{Excluded, Unbounded};
+        let open = self.inner.left_handoffs.open.lock();
+        let from = after.map_or(Unbounded, Excluded);
+        open.range::<str, _>((from, Unbounded)).next().cloned()
+    }
+
+    /// The in-flight records of a session, if it is one of this Machine.
+    pub(crate) fn handoffs_on(&self, session_id: &str, machine: &str) -> Vec<PersistedInFlightRow> {
+        let there = self.inspect_session(session_id, |s| s.meta.machine_id == machine);
+        let key = persisted_in_flight_key(session_id);
+        let rows = {
+            let settings = self.inner.settings.lock();
+            let rows = parse_persisted_in_flight_state(settings.get(&key)).prompts;
+            if rows.is_empty() {
+                self.inner.left_handoffs.open.lock().remove(session_id);
+            }
+            self.forget_ended_handoffs(session_id, &rows);
+            rows
+        };
+        if there == Some(true) {
+            rows
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// How long the notice of this command has been known to wait, None if not before now,
+    /// and whether the log has this reason already.
     pub(crate) fn has_waited(
         &self,
         session_id: &str,
         command_id: &str,
-    ) -> Option<std::time::Duration> {
-        let key = (session_id.to_owned(), command_id.to_owned());
-        let mut told = self.inner.left_handoffs.told.lock();
-        let since = told.get(&key).map(std::time::Instant::elapsed);
-        told.entry(key).or_insert_with(std::time::Instant::now);
-        since
+        why: &'static str,
+    ) -> (Option<std::time::Duration>, bool) {
+        let mut known = self.inner.left_handoffs.known.lock();
+        let of_session = known.entry(session_id.to_owned()).or_default();
+        let one = of_session.entry(command_id.to_owned()).or_default();
+        let waited = one.since.map(|since| since.elapsed());
+        one.since.get_or_insert_with(std::time::Instant::now);
+        let has_reason = one.told.contains(&why);
+        if !has_reason {
+            one.told.push(why);
+        }
+        (waited, has_reason)
+    }
+
+    /// How many commands something is noted about, and how many were looked at so far to
+    /// forget them.
+    #[cfg(test)]
+    pub(crate) fn known_handoffs(&self) -> (usize, usize) {
+        let left = &self.inner.left_handoffs;
+        let visited = left.visited.load(std::sync::atomic::Ordering::Relaxed);
+        let known = left.known.lock();
+        (known.values().map(HashMap::len).sum(), visited)
     }
 
     /// The notice of this command no longer waits.
     pub(crate) fn has_told(&self, session_id: &str, command_id: &str) {
-        let key = (session_id.to_owned(), command_id.to_owned());
-        self.inner.left_handoffs.told.lock().remove(&key);
-        self.inner.left_handoffs.commands.lock().remove(&key);
+        self.inner.left_handoffs.forget(session_id, command_id);
     }
 
     /// Whether this process saw the worker end that had accepted the command.
     pub(crate) fn is_left(&self, session_id: &str, command_id: &str) -> bool {
-        let key = (session_id.to_owned(), command_id.to_owned());
-        self.inner.left_handoffs.commands.lock().contains(&key)
+        let known = self.inner.left_handoffs.known.lock();
+        let one = known
+            .get(session_id)
+            .and_then(|commands| commands.get(command_id));
+        one.is_some_and(|one| one.left)
     }
 
     /// Every such prompt whose fate is still open here. A cold session does
@@ -300,8 +421,8 @@ impl Hub {
     pub fn retire_lost_handoff(&self, lost: &LostHandoff) {
         // The echo or the draft answers a cancel that came too late.
         self.forget_cancel(&lost.session.id, lost.cmid());
-        let key = (lost.session.id.clone(), lost.command_id.clone());
-        self.inner.left_handoffs.commands.lock().remove(&key);
+        let (session, command) = (&lost.session.id, &lost.command_id);
+        self.inner.left_handoffs.forget(session, command);
         self.mutate_in_flight_prompts(
             &lost.session.id,
             InFlightPromptMutation::RetireCommand {

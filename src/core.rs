@@ -3378,7 +3378,7 @@ impl Hub {
 
     /// Restore internal auth/admin state before the HTTP server starts.
     pub fn load_settings(&self, entries: Vec<(String, serde_json::Value)>) {
-        self.with_settings_mut(|settings| settings.extend(entries));
+        self.with_settings_mut(|settings| self.extend_settings(settings, entries));
     }
 
     /// Insert one setting while the caller holds the settings mutex.

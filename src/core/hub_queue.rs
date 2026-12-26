@@ -73,7 +73,7 @@ impl Hub {
         let mut max_qid = 0u64;
         for r in sessions {
             for m in r.queue.iter().chain(r.drafts.iter()) {
-                let raw = m.id.strip_prefix("recovery-").unwrap_or(&m.id);
+                let raw = m.id.rsplit('-').next().unwrap_or(&m.id);
                 if let Some(n) = raw.strip_prefix('q').and_then(|s| s.parse::<u64>().ok()) {
                     max_qid = max_qid.max(n);
                 }
@@ -87,11 +87,9 @@ impl Hub {
     }
 
     pub(super) fn repaired_qid(&self, existing: &str) -> String {
-        if existing.starts_with("recovery-") {
-            format!("recovery-{}", self.next_qid())
-        } else {
-            self.next_qid()
-        }
+        let mut kinds = ["recovery-notice-", "recovery-"].into_iter();
+        let kind = kinds.find(|kind| existing.starts_with(kind));
+        format!("{}{}", kind.unwrap_or_default(), self.next_qid())
     }
 
     /// Re-broadcast (and persist) a session's queue + drafts after any change.

@@ -30,6 +30,8 @@ pub(super) struct Interrupted {
     /// The worker the Machine last named for each session on this connection,
     /// whether it was admitted or not. None that has ended.
     live: Mutex<HashMap<String, WorkerSnapshot>>,
+    /// Workers that may still repeat something on this connection.
+    pub(super) quiet: super::repeats::Quiet,
 }
 
 impl Interrupted {
@@ -46,6 +48,7 @@ impl Interrupted {
     /// What the Machine said ends with its connection.
     pub(super) fn disconnected(&self) {
         self.live.lock().clear();
+        self.quiet.disconnected();
     }
 }
 

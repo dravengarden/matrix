@@ -277,11 +277,24 @@ start, after each new connection of its Machine, and when the worker that had
 accepted it ends while the connection stays. It is in the transcript, or it waits
 elsewhere under its own identity, or it becomes one draft with its whole text, which
 only a person sends. Nothing is decided before the Machine has reported its workers
-and the session's worker has repeated its events. No time limit replaces that: a
-notice that has to wait longer is in the log once, with the reason. What other
-sessions wait for does not delay it. No worker is started or woken for this. When the
-agent shows the notice after all, the same Controller process removes the unchanged
-draft.
+and the session's worker has repeated its events. After a start only the ledger tells
+which events are here. For a session whose transcript is not in it, an idle worker counts
+as having repeated everything once it has sent nothing for 60 seconds of an unbroken
+connection. An event of the worker and a new connection begin that time again. No time
+limit replaces anything else: a Machine that is away or has not reported its workers,
+output that is missing, and a worker that starts, works or has a prompt. While
+its Machine is connected, a notice that has to wait is in the log once for each reason.
+It does not hold up the start, and neither what other sessions wait for nor a notice
+that fails again and again delays the others. Each round looks at a fixed number of
+records, however many sessions there are. A message with the ID of a notice that came
+from somebody else does not show the notice, and what is not clear waits. The recovery
+of an execution cannot wait: there it becomes a draft. No worker is started or woken for
+this. When the agent shows the notice after all, the same Controller process removes the
+unchanged draft. After another restart the draft stays also then, until a person removes
+it. The draft says for as long as it exists, also after a restart, that the agent may
+already have it. Sending all drafts at once leaves it out.
+When the worker of a notice ends after a person has removed or sent its draft, the draft can
+come back once. It is labelled the same way, and nothing sends it by itself.
 
 The notice of an actor is not in question here. Its actor keeps the text and ends the
 wait the same way, with a draft in its own list. After a lost connection it first waits
@@ -415,6 +428,16 @@ Source: `src/core/hub_in_flight.rs`, `src/core/dispatch_wait.rs`,
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/refused_notice/reconnected.rs::a_busy_session_does_not_delay_the_notice_of_another`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/refused_notice/reconnected.rs::a_notice_waits_as_long_as_its_machine_is_away`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/refused_notice/reconnected.rs::a_notice_that_ended_with_its_worker_is_one_draft_without_a_new_connection`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/refused_notice/reconnected.rs::a_notice_of_the_process_before_waits_without_holding_up_the_start`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/refused_notice/reconnected.rs::a_start_waits_for_what_the_worker_did_meanwhile`
+- Verified-by: `test:src/remote_runtime/notice_recovery/unanswered_tests.rs::an_idle_worker_that_stays_quiet_has_repeated_everything`
+- Verified-by: `test:src/remote_runtime/notice_recovery/unanswered_tests.rs::a_worker_that_is_not_idle_is_waited_for_without_a_limit`
+- Verified-by: `test:src/remote_runtime/notice_recovery/unanswered_tests.rs::the_time_of_an_idle_worker_needs_an_unbroken_connection`
+- Verified-by: `test:src/remote_runtime/notice_recovery/unanswered_tests.rs::missing_output_of_an_idle_worker_is_waited_for_without_a_limit`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/refused_notice/reconnected.rs::the_draft_of_a_notice_belongs_to_a_person`
+- Verified-by: `test:src/remote_runtime/notice_recovery/unanswered_tests.rs::notices_that_keep_failing_leave_the_others_their_turn`
+- Verified-by: `test:src/remote_runtime/notice_recovery/unanswered_tests.rs::a_round_looks_at_a_fixed_number_of_records`
+- Verified-by: `test:src/remote_runtime/notice_recovery/unanswered_tests.rs::a_message_of_somebody_else_does_not_show_a_notice`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/actor/lost_workers.rs::a_notice_that_was_lost_with_its_connection_is_a_draft_of_the_actor`
 - Verified-by: `test:src/remote_runtime/notice_recovery/unanswered_tests.rs::delivery_a1_x1_a_notice_without_an_answer_becomes_one_draft_after_a_restart`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/actor/lost_workers.rs::a_prompt_whose_worker_is_gone_becomes_one_draft_unless_the_agent_showed_it`

@@ -572,16 +572,20 @@ impl Store {
         let Some(record) = self.prompt_dispatch(parent, cmid).await? else {
             return Ok(NoticeDispatchProvenance::Absent);
         };
-        Ok(match &record.origin {
-            DeliveryOrigin::Cowboy { source }
-                if kind.cowboy_sources().contains(&source.as_str()) =>
-            {
-                NoticeDispatchProvenance::Trusted {
-                    undelivered_retired: record.undelivered_retired,
-                }
+        Ok(if Self::is_origin_of_notice(kind, &record.origin) {
+            NoticeDispatchProvenance::Trusted {
+                undelivered_retired: record.undelivered_retired,
             }
-            _ => NoticeDispatchProvenance::Foreign,
+        } else {
+            NoticeDispatchProvenance::Foreign
         })
+    }
+
+    /// Whether a prompt that was sent with this origin can be the notice.
+    #[must_use]
+    pub fn is_origin_of_notice(kind: NoticeKind, origin: &DeliveryOrigin) -> bool {
+        matches!(origin, DeliveryOrigin::Cowboy { source }
+            if kind.cowboy_sources().contains(&source.as_str()))
     }
 
     pub async fn unsettled_peer_notices_page(

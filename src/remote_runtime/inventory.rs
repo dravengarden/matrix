@@ -183,6 +183,7 @@ pub(super) fn defer_worker_event(
     if !shared.hub.matches_runtime_agent(session_id, *agent_no) {
         return Ok(None);
     }
+    shared.interrupted_reloads.quiet.heard(session_id);
     // Neither kept nor acknowledged: the worker has them for the next start.
     if shared.hub.output_is_held(session_id) {
         return Ok(None);

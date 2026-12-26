@@ -4,13 +4,13 @@
 use std::sync::Arc;
 
 use super::*;
-use crate::core::HandoffOwner;
-use crate::remote_runtime::RemoteRuntime;
+use crate::remote_runtime::{RemoteRuntime, notice_recovery::Look};
 use crate::server::delivery_checks::{after_reconnect, something_left};
+use crate::server::startup_tasks::{keep_reconciling, reconcile_runtimes};
 
 const OTHER: &str = "other";
 
-/// One round for the connection of now.
+/// The first round of a sweep, for the connection of now.
 async fn round(controller: &HubController) -> Option<Duration> {
     let runtime = controller.state().runtime_router.runtime(MACHINE).unwrap();
     round_on(controller, &runtime).await
@@ -18,8 +18,7 @@ async fn round(controller: &HubController) -> Option<Duration> {
 
 async fn round_on(controller: &HubController, runtime: &Arc<RemoteRuntime>) -> Option<Duration> {
     let (hub, store) = (controller.hub(), controller.store());
-    let nobody_asks = |_: &crate::core::SessionMeta| HandoffOwner::Unknown;
-    after_reconnect(&hub, Some(&store), runtime, MACHINE, nobody_asks).await
+    after_reconnect(&hub, Some(&store), runtime, MACHINE, &mut Look::default()).await
 }
 
 /// Until nothing is left.
@@ -285,4 +284,204 @@ async fn a_notice_that_ended_with_its_worker_is_one_draft_without_a_new_connecti
     }
     assert_eq!(asked(&machine), before);
     assert_eq!(machine.connections(), connections);
+}
+
+/// The tasks of a real start, for a Machine that is connected as an enrolled one is.
+fn begin(controller: &HubController) -> tokio::sync::watch::Sender<bool> {
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let state = controller.state();
+    let (control, router) = (&state.machine_control, &state.runtime_router);
+    let store = controller.store();
+    let wait = Duration::ZERO;
+    keep_reconciling(&state.hub, Some(&store), control, router, &stopped, wait);
+    stop
+}
+
+/// It has been connected for longer than a worker needs to come back.
+fn connected_for_long(controller: &HubController) {
+    let control = &controller.state().machine_control;
+    let (sender, _) = tokio::sync::mpsc::unbounded_channel();
+    let version = crate::machine_protocol::MACHINE_PROTOCOL_VERSION;
+    control.install(MACHINE.into(), "epoch".into(), false, version, sender);
+    control.age_connection(MACHINE, Duration::from_secs(60));
+}
+
+/// The start does not go on for a notice whose Machine is away. The tasks that a real start
+/// leaves running find it when the Machine is back, and only after its worker has repeated
+/// what it did.
+#[tokio::test]
+async fn a_notice_of_the_process_before_waits_without_holding_up_the_start() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let controller = idle_of(CLAUDE, directory.path(), &machine).await;
+    machine.lose_prompts(true);
+    tell(&controller, S, "refused").await;
+    until("it is lost", &controller, || {
+        machine.lost_prompt().is_some()
+    })
+    .await;
+    machine.lose_prompts(false);
+    // The start also waits for the Machine of a session that is stored as running.
+    let hub = controller.hub();
+    hub.set_status(S, crate::agent_model::Status::Exited, None);
+    let stored = hub.session_store_barrier(S).unwrap();
+    assert!(stored.await.unwrap().unwrap());
+    controller.end(End::Crash).await;
+
+    let mut controller = HubController::start(directory.path(), &machine).await;
+    controller.start_without_gap();
+    controller.disconnect();
+    let state = controller.state();
+    let (_stop, stopped) = tokio::sync::watch::channel(false);
+    let started = reconcile_runtimes(
+        &state.hub,
+        Some(&controller.store()),
+        &state.machine_control,
+        &state.runtime_router,
+        &stopped,
+        Duration::ZERO,
+    );
+    let ended = tokio::time::timeout(Duration::from_secs(20), started).await;
+    ended.expect("the start ends").unwrap();
+    assert_eq!(kept(&controller, S), (0, Vec::new(), true));
+
+    let _running = begin(&controller);
+    controller.reconnect(&machine).await;
+    connected_for_long(&controller);
+    let before = asked(&machine);
+    // Nobody knows whether the idle worker still has events to repeat.
+    for _ in 0..40 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(kept(&controller, S), (0, Vec::new(), true));
+    }
+    // It has been quiet for long enough.
+    let runtime = controller.state().runtime_router.runtime(MACHINE).unwrap();
+    runtime.age_quiet_workers(Duration::from_secs(60));
+    until("the draft is shown", &controller, || {
+        kept(&controller, S).1.len() == 1
+    })
+    .await;
+    let (_, drafts, record) = kept(&controller, S);
+    assert!(!record);
+    assert_eq!(asked(&machine), before);
+    // It had the notice after all.
+    machine.echo(S, NOTICE, &drafts[0]);
+    until("the draft goes", &controller, || {
+        kept(&controller, S).1.is_empty()
+    })
+    .await;
+    assert_eq!(asked(&machine), before);
+    assert_eq!(
+        machine
+            .delivered()
+            .iter()
+            .filter(|sent| sent.id == NOTICE)
+            .count(),
+        0
+    );
+}
+
+/// What a person did with the draft of a notice before its echo came after all.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Then {
+    Edited,
+    Sent,
+    /// Nothing, but Matrix started again.
+    Restarted,
+}
+
+/// The draft says that the agent may have the notice, only a person sends it, and it goes
+/// only while nobody has touched it.
+#[tokio::test]
+async fn the_draft_of_a_notice_belongs_to_a_person() {
+    for then in [Then::Edited, Then::Sent, Then::Restarted] {
+        let directory = tempfile::tempdir().unwrap();
+        let machine = Machine::default();
+        let mut controller = idle_of(CLAUDE, directory.path(), &machine).await;
+        lost(&mut controller, &machine, Worker::Healthy).await;
+        drafted(&controller, S, 1).await;
+        let before = asked(&machine);
+        let text = kept(&controller, S).1.remove(0);
+        // Not even a person who sends all drafts at once.
+        let person = &crate::prompt_origin::RequestCaller::Person;
+        controller.hub().activate_all_drafts(S, person);
+        machine.settled().await;
+        assert_eq!(asked(&machine), before, "{then:?}");
+        let mut expected = vec![text.clone()];
+        match then {
+            Then::Edited => {
+                controller.edit_drafts(S, "in other words");
+                expected = vec!["in other words".to_owned()];
+            }
+            Then::Sent => {
+                let id = marked(&controller);
+                let own = Some("sent-by-a-person".to_owned());
+                controller.hub().activate_draft(S, &id, own, person);
+                until("it leaves", &controller, || {
+                    prompts(&machine) == before.2 + 1
+                })
+                .await;
+                machine.settled().await;
+                expected.clear();
+            }
+            Then::Restarted => {
+                controller.end(End::Crash).await;
+                controller = HubController::start(directory.path(), &machine).await;
+                controller.start_without_gap();
+                machine.settled().await;
+            }
+        }
+        let before = asked(&machine);
+        machine.echo(S, NOTICE, &text);
+        machine.settled().await;
+        rounds(&controller).await;
+        assert_eq!(kept(&controller, S).1, expected, "{then:?}");
+        assert_eq!(asked(&machine), before, "{then:?}");
+        if then != Then::Sent {
+            marked(&controller);
+        }
+    }
+}
+
+/// The ID of the only draft. Its prefix is what clients show as "may already have it".
+fn marked(controller: &HubController) -> String {
+    let (_, drafts) = controller.hub().queue_and_drafts(S, |_| true).unwrap();
+    assert_eq!(drafts.len(), 1);
+    assert!(
+        drafts[0].id.starts_with("recovery-notice-"),
+        "{}",
+        drafts[0].id
+    );
+    drafts[0].id.clone()
+}
+
+/// Its worker ran the notice while Matrix was away, and is idle again. The Machine says so
+/// before it repeats what the worker did, which here takes longer than the start waits.
+#[tokio::test]
+async fn a_start_waits_for_what_the_worker_did_meanwhile() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let controller = idle_of(CLAUDE, directory.path(), &machine).await;
+    machine.hold_events(true);
+    tell(&controller, S, "refused").await;
+    until("it arrives", &controller, || {
+        machine.delivered().iter().any(|sent| sent.id == NOTICE)
+    })
+    .await;
+    machine.finish(S);
+    controller.end(End::Crash).await;
+
+    let controller = HubController::start(directory.path(), &machine).await;
+    controller.start_without_gap();
+    connected_for_long(&controller);
+    let _running = begin(&controller);
+    for _ in 0..40 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(kept(&controller, S), (0, Vec::new(), true));
+    }
+    machine.hold_events(false);
+    machine.send_held(S);
+    until("its record goes", &controller, || !kept(&controller, S).2).await;
+    machine.settled().await;
+    assert_eq!(kept(&controller, S), (0, Vec::new(), false));
 }
