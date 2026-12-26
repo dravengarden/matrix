@@ -393,29 +393,10 @@ fn join(member: Member, share: &str) -> Change {
     }
 }
 
-async fn postgres_store(dir: &tempfile::TempDir) -> Store {
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated PostgreSQL gate required");
-    let store = Store::connect(&url, dir.path().join("artifacts"))
-        .await
-        .unwrap();
-    store.migrate().await.unwrap();
-    seed_cards(&store).await;
-    store
-}
-
 #[tokio::test]
 async fn share_changes_use_the_registry_writer_and_its_family_rule() {
     let dir = tempfile::tempdir().unwrap();
     registry_writer_and_family_rule(&sqlite_store(&dir).await).await;
-}
-
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_browser_shares_follow_the_registry_writer_and_revocation() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = postgres_store(&dir).await;
-    registry_writer_and_family_rule(&store).await;
-    share_deletion(&store).await;
 }
 
 async fn registry_writer_and_family_rule(store: &Store) {
@@ -993,13 +974,6 @@ async fn family_binding(store: &Store) {
     .browser_share_id
     .unwrap();
     applied(store, "bind-lynx-fresh", join(lynx, &fresh)).await;
-}
-
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_browser_share_families_stay_bound() {
-    let dir = tempfile::tempdir().unwrap();
-    family_binding(&postgres_store(&dir).await).await;
 }
 
 #[test]

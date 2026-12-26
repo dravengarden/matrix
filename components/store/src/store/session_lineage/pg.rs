@@ -927,12 +927,3 @@ async fn purge_waits_for_uninstall_of_any_agent_provider_contract(url: &str) {
 async fn purge_waits_for_uninstall_of_any_agent_provider() {
     purge_waits_for_uninstall_of_any_agent_provider_contract("sqlite::memory:").await;
 }
-#[cfg(test)]
-#[tokio::test]
-#[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
-async fn postgres_purge_waits_for_uninstall_of_any_agent_provider() {
-    purge_waits_for_uninstall_of_any_agent_provider_contract(
-        &std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap(),
-    )
-    .await;
-}

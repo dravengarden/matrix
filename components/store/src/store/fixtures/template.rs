@@ -1,6 +1,6 @@
 //! Only the two SQL migration histories are cached. Store startup, origin
 //! observation and all per-store initialization still run on each copy.
-use crate::store::{StorageBackend, Store};
+use crate::store::Store;
 use crate::store::{sql, sqlite::SQLITE_MIGRATIONS};
 use anyhow::{Context as _, Result, ensure};
 use sha2::{Digest as _, Sha256};
@@ -97,9 +97,7 @@ fn prepare() -> futures::future::BoxFuture<'static, Result<PathBuf>> {
                 temp.path().join("artifacts"),
             )
             .await?;
-            let StorageBackend::Sqlite(db) = &store.backend else {
-                unreachable!()
-            };
+            let db = store.sqlite();
             db.migrate().await?;
             store.migrate_eval_ledger().await?;
             store.close_for_test().await;
@@ -173,7 +171,6 @@ pub(in crate::store) async fn seed_memory(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::eval_facts::EvalLedger;
     use sqlx::SqlitePool;
 
     async fn rows(pool: &SqlitePool, table: &str) -> Result<Vec<String>> {
@@ -253,12 +250,8 @@ mod tests {
     }
 
     fn pools(store: &Store) -> Result<[&SqlitePool; 2]> {
-        let StorageBackend::Sqlite(db) = &store.backend else {
-            unreachable!()
-        };
-        let EvalLedger::Sqlite(ledger) = store.eval_ledger()? else {
-            unreachable!()
-        };
+        let db = store.sqlite();
+        let ledger = store.eval_ledger()?;
         Ok([&db.pool, ledger.writer()])
     }
 
