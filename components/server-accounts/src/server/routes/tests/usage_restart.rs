@@ -19,6 +19,8 @@ mod several;
 
 const MINUTE: i64 = 60_000;
 const MACHINE: &str = "ovh";
+/// Longer than anything here takes on a busy host.
+const BUSY: Duration = Duration::from_secs(60);
 const FILES: [&str; 2] = ["usage-rate-limits.json", "usage-named.json"];
 
 fn usage_service(state: &AccountsState, directory: &Path) -> UsageService {
@@ -108,7 +110,19 @@ impl Scene {
 
     async fn with_accounts(names: &[&str]) -> Self {
         let root = tempfile::tempdir().unwrap();
-        let (state, store) = restricted_state(root.path(), &["claude-code=ovh".into()]).await;
+        // A file, as in production. A Store in memory is gone when a killed task
+        // takes its one connection along.
+        let url = format!(
+            "sqlite://{}?mode=rwc",
+            root.path().join("m.sqlite3").display()
+        );
+        let pins = ["claude-code=ovh".into()];
+        let (state, store) = provider_accounts::browser::navigate_tests::restricted_state_on(
+            &url,
+            root.path(),
+            &pins,
+        )
+        .await;
         store
             .execute_for_test(
                 "INSERT INTO users(id, username, password_algo, password_hash) \
@@ -218,13 +232,41 @@ impl Scene {
 
     /// The periodic poller's first pass, with people pressing Refresh.
     async fn poll(&self) {
+        let before = self.requests.lock().starts.len();
         let poller = tokio::spawn(run(Arc::clone(&self.state)));
+        // Only a silent Machine keeps a refresh waiting.
+        let limit = match self.requests.lock().silent {
+            true => Duration::from_millis(500),
+            false => BUSY,
+        };
         for _ in 0..3 {
             let refresh = refresh_one(&self.state, "owner", &self.account);
-            let _ = tokio::time::timeout(Duration::from_millis(500), refresh).await;
+            let _ = tokio::time::timeout(limit, refresh).await;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
+        self.settled(before).await;
         poller.abort();
+    }
+
+    /// Whether a silent Machine got a request since `before`.
+    fn unanswered(&self, before: usize) -> bool {
+        let seen = self.requests.lock();
+        seen.silent && seen.starts.len() > before
+    }
+
+    /// Until no collection and no reset is under way, or a silent Machine has
+    /// the request. What is still under way when the Controller is killed would
+    /// otherwise go on in the next process, on a host that is slow enough.
+    async fn settled(&self, before: usize) {
+        let under_way = async {
+            for account in &self.accounts {
+                let slot = self.state.usage.native.entry("owner", account.as_str());
+                while slot.collection.try_lock().is_err() && !self.unanswered(before) {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }
+        };
+        tokio::time::timeout(BUSY, under_way).await.unwrap();
     }
 
     /// What a start does before the timer. Nothing was restored.
@@ -299,10 +341,21 @@ impl Scene {
             .unwrap();
     }
 
-    /// The reset timer's first look, long enough to claim and dispatch.
+    /// The reset timer's first look, until every due schedule was put off,
+    /// withdrawn, or claimed and dispatched.
     async fn look_for_resets(&self) {
+        let before = self.requests.lock().starts.len();
         let timer = tokio::spawn(schedule::run(Arc::clone(&self.state)));
         tokio::time::sleep(Duration::from_millis(1_500)).await;
+        let store = self.state.store.as_ref().unwrap();
+        let looked = async {
+            let due = async || store.due_account_reset_schedules(now_ms(), 100).await;
+            while !due().await.unwrap().is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(BUSY, looked).await.unwrap();
+        self.settled(before).await;
         timer.abort();
     }
 }

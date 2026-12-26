@@ -10,10 +10,15 @@ use std::{
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::{HomeWriter, LocalCas, ObjectRef, history};
+use super::{
+    HomeWriter, LocalCas, ObjectRef,
+    guard::{self, Came, GuardRefused, Lane, Source},
+    history,
+    ledger::now_ms,
+};
 
 /// Actors that stand for Core as a sender. No Pack ever runs as one.
-const SENDER: &str = "matrix.core/";
+pub(super) const SENDER: &str = "matrix.core/";
 /// The sender an actor sees for a message from Core.
 const FROM: &str = "matrix.core";
 
@@ -62,6 +67,18 @@ pub struct CoreMessage<'a> {
     pub recipient: &'a str,
     /// JSON.
     pub payload: &'a [u8],
+}
+
+/// What became of a message from Core. The rows can commit in every case.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum CoreSent {
+    Queued,
+    /// The recipient is deleted.
+    Deleted,
+    /// The recipient takes no more from Core now, and nothing was queued. The
+    /// caller still owes the message.
+    Held,
 }
 
 /// An open transaction for the tables of `D`. It derefs to the connection:
@@ -145,9 +162,8 @@ impl<'a, D: CoreTables> CoreTx<'a, D> {
     }
 
     /// Queue a message in this commit. The recipient gets it as an ordinary
-    /// `matrix.message` turn from `matrix.core`. False if the recipient is
-    /// deleted: the rows can still commit.
-    pub fn send(&self, message: &CoreMessage<'_>) -> Result<bool> {
+    /// `matrix.message` turn from `matrix.core`.
+    pub fn send(&self, message: &CoreMessage<'_>) -> Result<CoreSent> {
         let CoreMessage {
             owner_scope,
             component,
@@ -163,7 +179,7 @@ impl<'a, D: CoreTables> CoreTx<'a, D> {
             .prepare_cached("SELECT EXISTS(SELECT 1 FROM deleted WHERE actor=?)")?
             .query_row([recipient], |row| row.get(0))?;
         if deleted {
-            return Ok(false);
+            return Ok(CoreSent::Deleted);
         }
         let scope: Option<String> = self
             .db
@@ -174,6 +190,16 @@ impl<'a, D: CoreTables> CoreTx<'a, D> {
             scope.is_none_or(|scope| scope == owner_scope),
             "recipient belongs to another scope"
         );
+        let lane = Lane {
+            actor: recipient.into(),
+            source: Source::Core,
+        };
+        let now = now_ms();
+        match guard::admit(self.db, &lane, Came::Direct, now) {
+            Err(error) if error.is::<GuardRefused>() => return Ok(CoreSent::Held),
+            admitted => admitted?,
+        }
+        guard::pay(self.db, &lane, guard::cost(payload), now)?;
         // The queue takes scope and component from the sender's own actor,
         // which also lets an earlier release deliver this entry.
         let sender = sender_for(component, owner_scope);
@@ -208,7 +234,7 @@ impl<'a, D: CoreTables> CoreTx<'a, D> {
             .prepare_cached("INSERT INTO messages VALUES(?,?,?)")?
             .execute(params![receipt, recipient, payload])?;
         self.sent.set(true);
-        Ok(true)
+        Ok(CoreSent::Queued)
     }
 }
 
