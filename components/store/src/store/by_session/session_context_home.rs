@@ -225,6 +225,12 @@ impl Stay<'_> {
 
     /// A restored destination may have different fork keys in Main and
     /// Home. Only a match on either side can put this lookup in doubt.
+    ///
+    /// A move leaves a copy of the fork receipt in Main. A session born
+    /// directly in Home may have no such copy. Restoring an older Home
+    /// could then lose the receipt, return `None` here and let a retry fork
+    /// again. Before using 1027 with births in Home, ensure a restore
+    /// cannot turn a lost receipt into permission to retry.
     pub async fn moved_fork(
         &self,
         source: &str,
