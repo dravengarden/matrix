@@ -72,8 +72,8 @@ check() (
     mode=$1
     export EXPECTED="$2 branch"
     shift 2
-    git worktree add -q --detach "$tmp/$mode" HEAD
-    cd "$tmp/$mode"
+    git worktree add -q --detach "$tmp/branch-$mode" HEAD
+    cd "$tmp/branch-$mode"
     "$helper" run "$tmp/seed" "${build[@]}" "$@" "${args[@]}" >"$tmp/$mode.log" 2>&1 ||
         { cat "$tmp/$mode.log"; exit 1; }
     if [[ $mode == unchanged ]]; then
@@ -87,6 +87,15 @@ check unchanged "src0 dep0 false env0 original"
 sed -i 's/src0/src1/' components/evals-stats/src/lib.rs
 git commit -qam source
 check source "src1 dep0 false env0 original"
+# Reuse the very same branch copy after moving its tip.
+(
+    git -C "$tmp/branch-unchanged" checkout -q --detach "$(git rev-parse HEAD)"
+    cd "$tmp/branch-unchanged"
+    export EXPECTED="src1 dep0 false env0 original branch"
+    "$helper" run "$tmp/seed" "${build[@]}" "${args[@]}" >"$tmp/moved.log" 2>&1 ||
+        { cat "$tmp/moved.log"; exit 1; }
+    grep '^observed ' "$tmp/moved.log" | sed 's/^/moved /'
+)
 git switch --detach -q "$tip"
 sed -i 's/dep0/dep1/' components/signal-codes/src/lib.rs
 git commit -qam dependency
