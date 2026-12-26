@@ -391,3 +391,57 @@ async fn old_restore_does_not_block_widget_moves() -> Result<()> {
     assert_eq!(h.start().await?, DomainPlace::Main);
     Ok(())
 }
+
+/// Exercise the actual writes on a separate connection. Each probe rolls back,
+/// including a permitted deletion of a stale session row after the move.
+fn probe_widget_writes(db: &Connection, tables: &[&str], moving: bool) -> Result<()> {
+    for table in tables {
+        let tx = db.unchecked_transaction()?;
+        let key = if *table == "widget_return_witness" { "generation" } else { "session_id" };
+        for stmt in [
+            format!("INSERT INTO {table} SELECT * FROM {table} LIMIT 1"),
+            format!("UPDATE {table} SET {key}={key}"),
+        ] {
+            let error = tx.execute(&stmt, []).unwrap_err();
+            assert!(error.to_string().contains("widgets have moved"), "{stmt}: {error}");
+        }
+        let stmt = format!("DELETE FROM {table}");
+        if moving || *table == "widget_return_witness" {
+            let error = tx.execute(&stmt, []).unwrap_err();
+            let reason = if *table == "widget_return_witness" { "widgets have moved" } else { "widgets are moving" };
+            assert!(error.to_string().contains(reason), "{stmt}: {error}");
+        } else {
+            assert!(tx.execute(&stmt, [])? > 0, "{stmt}");
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn every_widget_table_is_fenced_in_both_directions() -> Result<()> {
+    use crate::store::preferences::faults::meanwhile_at;
+    let dir = tempfile::tempdir()?;
+    let h = Host::open(dir.path()).await?;
+    h.seed().await?;
+    let expected = ["session_widget_clears", "session_widgets", "session_widget_interactions", "widget_return_witness"];
+    let probe = || {
+        let path = dir.path().join("main.sqlite");
+        move || {
+            let db = Connection::open(&path).unwrap();
+            probe_widget_writes(&db, &expected, true).unwrap();
+        }
+    };
+    meanwhile_at("after the mark", probe(), h.take()).await?;
+    let rows = h.ledger.read(WidgetTables::for_main)?;
+    let tables: Vec<_> = WidgetTables::tables(&rows)?.into_iter().map(|table| table.name).collect();
+    assert_eq!(tables, expected);
+    probe_widget_writes(&h.db, &tables, false)?;
+    // A return must install its own guards, even on an older Store without them.
+    for table in tables {
+        for suffix in ["moved_insert", "moved_update", "moved_delete", "moving_delete"] {
+            h.db.execute_batch(&format!("DROP TRIGGER IF EXISTS {table}_{suffix}"))?;
+        }
+    }
+    meanwhile_at("after the main commit", probe(), h.back()).await?;
+    Ok(())
+}
