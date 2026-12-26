@@ -11,6 +11,7 @@ fn decide(state: &mut actor::State, command: Command) -> Result<(), actor::Refus
         unread: false,
         context: actor::Context::Open,
         known: Vec::new(),
+        prompts_held: false,
     };
     let input = actor::Input { facts, command };
     let out = actor::Session::decide(state, input, rule_now())?;

@@ -44,7 +44,7 @@ impl Desk {
     }
 
     async fn all_due(&self) {
-        while self.host.deliver_due().await.unwrap() > 0 {}
+        self.host.deliver_all().await.unwrap();
     }
 }
 

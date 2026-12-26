@@ -56,6 +56,7 @@ impl World {
 
     fn give(&mut self, command: Command) -> Decided {
         let facts = Facts {
+            prompts_held: false,
             open: self.open,
             unread: false,
             context: self.context.clone(),

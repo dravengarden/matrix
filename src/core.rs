@@ -60,6 +60,7 @@ pub use hub_actor_sessions::{
     ACTOR_REFUSAL, ActorFacts, ActorReport, ActorRow, ActorRows, ActorView, ActorWay, Late,
     SessionMark, WorkOwner,
 };
+pub use hub_wakeup::WORKERS_BACK_MS;
 mod hub_dispatch_origin;
 pub use hub_dispatch_origin::RetainedOwnerPrompts;
 mod hub_in_flight;
@@ -142,6 +143,7 @@ mod worker_background;
 pub use code_scope::{CodeReadScope, SessionCodeScope};
 pub use session_trash::{TRASHED_SESSION_REFUSAL, Trashed};
 mod product_permissions;
+mod prompts_held;
 pub use product_permissions::ProductPermissionObservation;
 mod persistence_queue;
 pub use persistence_queue::NORMAL_BYTES as STORE_BATCH_MAX_BYTES;
@@ -3094,6 +3096,7 @@ impl Hub {
             resource_wait: None,
             resource_wait_kind: None,
             resource_wait_action: None,
+            prompts_held_mark: None,
             next_schedule_ms: None,
             owner_user_id,
             owner_username,

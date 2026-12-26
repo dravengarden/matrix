@@ -401,6 +401,15 @@ impl Machine {
         self.0.lock().event(session, event);
     }
 
+    /// The agent of `session` asks to be woken in a minute.
+    pub(super) fn ask_wakeup(&self, session: &str, text: &str) {
+        let event = RuntimeEvent::ScheduleWakeup {
+            delay_seconds: 60,
+            prompt: text.into(),
+        };
+        self.0.lock().event(session, event);
+    }
+
     /// The worker of `session` repeats the prompt that it runs.
     pub(super) fn echo(&self, session: &str, id: &str, text: &str) {
         let update = json!({

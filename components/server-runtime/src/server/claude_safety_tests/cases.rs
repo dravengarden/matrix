@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use super::machine::{Delivered, Machine, Reported};
-use super::{Controller, End};
+use super::{Controller, End, moved_session::PROVIDER};
 
 const SESSIONS: usize = 40;
 
@@ -167,14 +167,15 @@ pub(super) async fn restarting_and_reconnecting_send_nothing_by_themselves<C: Co
     assert_eq!(machine.settled().await.len(), SESSIONS / 2, "reconnect");
 }
 
-/// A wakeup missed during downtime is sent once, not once per restart.
+/// A wakeup missed during downtime is sent once, not once per restart. That of
+/// Claude is not sent at all, see `wakeups`.
 pub(super) async fn an_overdue_wakeup_fires_once<C: Controller>() {
     let directory = tempfile::tempdir().unwrap();
     let machine = Machine::default();
     let controller = C::start(directory.path(), &machine).await;
-    controller.add_session("claude").await;
+    controller.add_session_of(PROVIDER, "other").await;
     controller
-        .store_overdue_wakeup("claude", "check the build")
+        .store_overdue_wakeup("other", "check the build")
         .await;
     controller.end(End::Crash).await;
     let controller = C::start(directory.path(), &machine).await;
@@ -246,31 +247,31 @@ pub(super) async fn prompts_queued_before_the_trash_are_not_sent_after_the_resto
     let directory = tempfile::tempdir().unwrap();
     let machine = Machine::default();
     let mut controller = C::start(directory.path(), &machine).await;
-    controller.add_session("claude").await;
+    controller.add_session_of(PROVIDER, "other").await;
     machine.drop_connection();
     let due = chrono::Utc::now().timestamp_millis() + 200;
-    controller.set_timers("claude", due).await;
+    controller.set_timers("other", due).await;
     for _ in 0..500 {
-        let [waits, _, _] = <[usize; 3]>::from(controller.seen("claude", "wakeup"));
-        if waits == 1 && controller.drafts("claude") == 0 {
+        let [waits, _, _] = <[usize; 3]>::from(controller.seen("other", "wakeup"));
+        if waits == 1 && controller.drafts("other") == 0 {
             break;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    let [waits, _, _] = <[usize; 3]>::from(controller.seen("claude", "wakeup"));
-    let both = (waits, controller.drafts("claude"));
+    let [waits, _, _] = <[usize; 3]>::from(controller.seen("other", "wakeup"));
+    let both = (waits, controller.drafts("other"));
     assert_eq!(both, (1, 0), "both have fired and wait in the queue");
     assert_eq!(machine.delivered().len(), 0);
-    controller.trash("claude", true).await;
-    controller.trash("claude", false).await;
-    assert_eq!(controller.drafts("claude"), 2, "both are kept");
+    controller.trash("other", true).await;
+    controller.trash("other", false).await;
+    assert_eq!(controller.drafts("other"), 2, "both are kept");
     for how in [End::Crash, End::Release] {
         controller.end(how).await;
         controller = C::start(directory.path(), &machine).await;
         tokio::time::sleep(RELEASES_OVER).await;
         assert_eq!(machine.settled().await, [], "{how:?}");
     }
-    controller.submit("claude", "person", "go on").await;
+    controller.submit("other", "person", "go on").await;
     reached(&controller, &machine, 1).await;
     assert_eq!(machine.settled().await[0].text, "go on");
     assert_eq!(machine.delivered().len(), 1);
@@ -579,8 +580,8 @@ pub(super) async fn released_sessions_start_in_turn_whatever_they_wait_for<C: Co
     released(&controller, &machine, 2).await;
 }
 
-/// All turns end while the Controller or the Machine is away, and a wakeup
-/// comes due. Queued messages and the wakeup leave one by one. `how` the
+/// All turns end while the Controller or the Machine is away, and a scheduled
+/// message comes due. Queued messages and that one leave one by one. `how` the
 /// Controller ended, or `None` when only the Machine's connection was lost.
 pub(super) async fn after_an_outage_the_sessions_of_an_account_start_in_turn<C: Controller>(
     how: Option<End>,
@@ -591,9 +592,9 @@ pub(super) async fn after_an_outage_the_sessions_of_an_account_start_in_turn<C: 
     let finish = || HELD.iter().for_each(|session| machine.finish(session));
     let (controller, waiting) = match how {
         Some(how) => {
-            controller.add_session("claude-woken").await;
+            controller.add_session("claude-timer").await;
             controller
-                .store_overdue_wakeup("claude-woken", "check the build")
+                .store_overdue_draft("claude-timer", "check the build")
                 .await;
             controller.end(how).await;
             finish();

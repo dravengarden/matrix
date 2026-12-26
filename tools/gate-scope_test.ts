@@ -438,7 +438,8 @@ test("a gate on a small slice keeps its form, shows its lanes and stops its moni
   const failed = await gate(r, { ...small, FAIL: "test-rust-main" });
   assert.equal(failed.status, 1);
   assert.match(failed.out, /^gate: serialized build lanes at /m);
-  assert.match(failed.out, /^\d+s test-rust-main \(exit 1\)$/m);
+  // The list of failures, not the five slowest lanes: a quick lane may miss those.
+  assert.match(failed.out, /^  lane test-rust-main \(exit 1\)$/m);
   assert.match(failed.end, /^GATE END: full gate failed \(1\), /);
 }, 60_000);
 
