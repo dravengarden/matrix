@@ -49,7 +49,11 @@ impl Named {
             panic!("create");
         };
         let account = created.account_id;
-        persist(&store, &meta("codex", &account, 1)).await.unwrap();
+        let machine = "INSERT INTO machines(id,display_name,connection_mode,platform,architecture,status) VALUES ('host-a','host-a','outbound_wss','linux','x86_64','offline')";
+        store.execute_for_test(machine).await.unwrap();
+        let mut session = meta("codex", &account, 1);
+        session.machine_id = "host-a".into();
+        persist(&store, &session).await.unwrap();
         let auth = Arc::new(ProviderAuthService::open(&root.path().join("auth")).unwrap());
         let package = package(include_str!("../../../../plugins/codex/provider.json"));
         let bundle = crate::machine_protocol::PortableCredentialBundle {

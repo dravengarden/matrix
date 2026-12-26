@@ -14,6 +14,7 @@ impl Moved {
     async fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
         let (store, _) = fixture(root.path()).await;
+        store.execute_for_test("INSERT INTO machines(id,display_name,connection_mode,platform,architecture,status) VALUES ('host-a','host-a','outbound_wss','linux','x86_64','offline')").await.unwrap();
         let owner = crate::store::ProductUser {
             id: OWNER.into(),
             username: "owner".into(),
