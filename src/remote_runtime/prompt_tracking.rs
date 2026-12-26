@@ -723,7 +723,7 @@ async fn settle_return_of_actor(
     };
     let give = || {
         if sent_by_hub {
-            hub.leave_to_actor(&session, command, &returned, epoch)
+            hub.leave_to_actor(&session, command, &returned, epoch, false)
         } else {
             hub.return_to_actor(&session, returned, epoch, &pending.error)
         }
