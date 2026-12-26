@@ -587,7 +587,7 @@ pub(super) fn project_worker_outcome(
                 },
             )),
             other => {
-                super::apply_event(&shared.hub, session_id, other);
+                super::wakeups::apply(&shared.hub, key, runtime_seq, other);
                 None
             }
         });

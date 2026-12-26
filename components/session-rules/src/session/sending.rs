@@ -1,5 +1,7 @@
 //! How prompts leave and what becomes of them.
 
+use std::borrow::Cow;
+
 use serde::{Deserialize, Serialize};
 
 use super::super::{Rules, Status, flight, queue, request, restart, settled, stop};
@@ -16,6 +18,27 @@ pub struct Untouched {
     pub id: String,
     /// Message IDs that were certainly its own when it left.
     pub left_as: Vec<String>,
+}
+
+/// What waits in the queue and a new prompt may pass.
+#[derive(Clone, Copy)]
+enum Passed {
+    Nothing,
+    /// What nobody asked for, while the session is restarted for it.
+    Unasked,
+    /// What is no person's, while the automatic prompts are held or wait behind a
+    /// refused notice.
+    Automatic,
+}
+
+impl Passed {
+    fn has(self, item: &Item) -> bool {
+        match self {
+            Self::Nothing => false,
+            Self::Unasked => item.kind.unasked() && item.cmid.is_some(),
+            Self::Automatic => !item.is_persons(),
+        }
+    }
 }
 
 impl State {
@@ -44,8 +67,13 @@ impl State {
     /// The head, if it left before and came back.
     #[must_use]
     pub fn returned_head(&self) -> Option<&CameBack> {
-        let head = self.queue.first()?;
-        self.came_back.as_ref().filter(|back| back.id == head.id)
+        self.returned(self.queue.first()?)
+    }
+
+    /// How this item came back, if it left before.
+    pub(super) fn returned(&self, item: &Item) -> Option<&CameBack> {
+        let mut known = self.came_back.iter().chain(&self.still_refused);
+        known.find(|back| back.id == item.id)
     }
 
     /// Whether only a restart ended the turn ([`restart::cut_off`]).
@@ -200,7 +228,7 @@ impl Turn<'_> {
         let queued = self.s.queue_for(by.is_owner());
         let gate = self.s.gate(self.facts.unread);
         let placed = queue::place(gate, queued, admission, || allowed);
-        if placed == queue::Placement::Direct {
+        if placed == queue::Placement::Direct && !self.facts.holds(&item, Some(&by)) {
             if !by.is_owner() {
                 self.starts_unasked(item.kind, item.cmid.as_deref(), true);
             }
@@ -306,10 +334,9 @@ impl Turn<'_> {
         }
     }
 
-    fn placement(&self, cmid: Option<&str>, front: bool, passes: bool) -> queue::Placement {
-        let unasked = |item: &Item| item.kind.unasked() && item.cmid.is_some();
+    fn placement(&self, cmid: Option<&str>, front: bool, passed: Passed) -> queue::Placement {
         let mut queued = self.s.queue_facts();
-        queued.empty |= passes && self.s.queue.iter().all(unasked);
+        queued.empty |= self.s.queue.iter().all(|item| passed.has(item));
         let admission = queue::Admission {
             wired: self.facts.open,
             front,
@@ -340,7 +367,9 @@ impl Turn<'_> {
         match self.s.stop.unasked(self.s.status, restart, own) {
             stop::Unasked::Free => false,
             stop::Unasked::Counted => {
-                recovery || self.placement(cmid, front, false) != queue::Placement::Direct
+                recovery
+                    || self.facts.prompts_held
+                    || self.placement(cmid, front, Passed::Nothing) != queue::Placement::Direct
             }
             stop::Unasked::Held => true,
         }
@@ -384,8 +413,16 @@ impl Turn<'_> {
         passes: bool,
         requested: bool,
     ) {
-        let unasked = |item: &Item| item.kind.unasked() && item.cmid.is_some();
-        let mut placed = self.placement(item.cmid.as_deref(), front, passes);
+        let waits = self.facts.prompts_held || self.s.refused_notice();
+        let passed = match (passes, waits && item.is_persons()) {
+            (_, true) => Passed::Automatic,
+            (true, false) => Passed::Unasked,
+            (false, false) => Passed::Nothing,
+        };
+        let mut placed = self.placement(item.cmid.as_deref(), front, passed);
+        if placed == queue::Placement::Direct && self.facts.holds(&item, Some(&by)) {
+            placed = queue::Placement::Back;
+        }
         let leaves = placed == queue::Placement::Direct;
         if !by.is_owner() && !self.starts_unasked(item.kind, item.cmid.as_deref(), leaves) {
             placed = queue::Placement::Back;
@@ -397,19 +434,25 @@ impl Turn<'_> {
                 let queue = &mut self.s.queue;
                 let at = if front {
                     0
-                } else if passes {
-                    let asked = queue.iter().rposition(|item| !unasked(item));
-                    asked.map_or(0, |last| last + 1)
                 } else {
-                    queue.len()
+                    let asked = queue
+                        .iter()
+                        .rposition(|item| !(passes && Passed::Unasked.has(item)));
+                    asked.map_or(0, |last| last + 1)
                 };
                 queue.insert(at, item);
             }
         }
     }
 
+    /// The next one comes back, or leaves. The refusal of another notice stays with it.
+    fn last_back(&mut self, next: Option<CameBack>) {
+        let before = std::mem::replace(&mut self.s.came_back, next);
+        (self.s.still_refused).extend(before.filter(|back| !back.passes));
+    }
+
     pub(super) fn send(&mut self, item: Item, by: Origin, requested: bool) {
-        self.s.came_back = None;
+        self.last_back(None);
         self.fly(flight::Command::Dispatch);
         let epoch = self.s.flight.epoch;
         self.effects.push(Effect::Send {
@@ -436,6 +479,7 @@ impl Turn<'_> {
         Some(decided.events.contains(&flight::Event::Freed))
     }
 
+    /// A turn ended, or something changed.
     pub(super) fn drain_automatic(&mut self) {
         self.drain(queue::Drain::Automatic, false, None, None, None);
     }
@@ -449,42 +493,52 @@ impl Turn<'_> {
         asked: Option<&Origin>,
         command: Option<String>,
     ) {
-        let Some(head) = self.s.queue.first() else {
+        let person = asked.is_some_and(Origin::is_owner);
+        let view = if person && by.requested() && !self.facts.prompts_held {
+            // Whoever asks for the first one gets that one.
+            Cow::Borrowed(&self.s)
+        } else {
+            self.s.leaving(self.facts.prompts_held)
+        };
+        let Some(head) = view.queue.first() else {
             return;
         };
         if !self.facts.open || only.is_some_and(|id| head.id != id) {
             return;
         }
-        if self.s.head_is_unwanted() {
+        if view.head_is_unwanted() {
             return;
         }
-        // Trying a lasting refusal again changes nothing.
-        let lasting = || self.s.returned_head().is_some_and(|back| !back.passes);
-        if by == queue::Drain::Retry && lasting() {
+        if view.stays(by, person) {
             return;
         }
         let revive = revive || (self.s.stop.may_revive() && self.s.status == Status::Exited);
         let context = || self.facts.context.lets_go(head);
         // An owner's withdrawal is one turn here, so only a steer holds a row.
-        let steered = || self.s.is_steered(&head.id);
-        let person = asked.is_some_and(Origin::is_owner);
+        let steered = || view.is_steered(&head.id);
         // A repeated request is still the one of whoever asked.
         let by_owner = match asked {
             Some(asked) => asked.is_owner(),
             None => by.requested() && head.by.as_ref().is_some_and(Origin::is_owner),
         };
-        let (gate, facts) = (self.s.gate(self.facts.unread), self.s.queue_for(by_owner));
+        let (gate, facts) = (view.gate(self.facts.unread), view.queue_for(by_owner));
         if queue::drain(gate, facts, by, revive, context, steered) != queue::Decision::Dispatch {
             return;
         }
-        let (kind, cmid) = (head.kind, head.cmid.clone());
-        if !by.requested() && !person && self.s.waits_for_a_person() {
+        if self.facts.holds(head, asked.or(head.by.as_ref())) {
+            return;
+        }
+        let (id, kind, cmid) = (head.id.clone(), head.kind, head.cmid.clone());
+        if !by.requested() && !person && view.waits_for_a_person() {
             return;
         }
         if !by_owner && !self.starts_unasked(kind, cmid.as_deref(), true) {
             return;
         }
-        let mut item = self.s.queue.remove(0);
+        let Some(at) = position(&self.s.queue, &id) else {
+            return;
+        };
+        let mut item = self.s.queue.remove(at);
         let request = item.request.take();
         let requested = by.requested() || request.is_some();
         let command = request.and_then(|request| request.command).or(command);
@@ -511,6 +565,11 @@ impl Turn<'_> {
         self.passes_pause(&by)?;
         self.refuse(queue::Edit::Promote, Some(id))?;
         let at = position(&self.s.queue, id).ok_or(Refusal::Missing)?;
+        let refused = self.s.is_refused_notice(&self.s.queue[at]);
+        // Only a person may ask for a refused notice.
+        if (self.facts.prompts_held || refused) && !by.is_owner() {
+            return Err(Refusal::PromptsHeld);
+        }
         let mut item = self.s.queue.remove(at);
         item.by = Some(by.clone());
         self.s.queue.insert(0, item);
@@ -552,6 +611,14 @@ impl Turn<'_> {
         {
             self.s.came_back = None;
         }
+        let queue = &self.s.queue;
+        self.s.still_refused.retain(|back| {
+            let same = |item: &&Item| item.id == back.id && item.kind == Kind::Notice;
+            queue
+                .iter()
+                .find(same)
+                .is_some_and(|it| it.request.is_none())
+        });
         let displaced = (self.s.queue.iter_mut().skip(1))
             .chain(&mut self.s.drafts)
             .filter_map(|item| item.request.take()?.command)
@@ -643,6 +710,7 @@ impl Turn<'_> {
         }
         let idle = pair
             && self.facts.open
+            && !self.facts.prompts_held
             && !self.s.is_paused()
             && self.s.queue.is_empty()
             && self.s.gate(self.facts.unread).ready(false)
@@ -735,11 +803,11 @@ impl Turn<'_> {
             request,
             ..sent.item
         };
-        self.s.came_back = Some(CameBack {
+        self.last_back(Some(CameBack {
             id: item.id.clone(),
             passes,
             reason: reason.filter(|reason| passes || reason == request::NOT_STORED),
-        });
+        }));
         self.s.queue.insert(at, item);
         Ok(())
     }
@@ -869,11 +937,11 @@ impl Turn<'_> {
             return Ok(());
         }
         let at = queue::return_position(self.s.queue_facts().head_requested);
-        self.s.came_back = Some(CameBack {
+        self.last_back(Some(CameBack {
             id: item.id.clone(),
             passes: false,
             reason: None,
-        });
+        }));
         self.s.queue.insert(at.min(self.s.queue.len()), item);
         Ok(())
     }
@@ -976,6 +1044,12 @@ impl Turn<'_> {
             restart::Interruption::Other
         });
         self.s.status = to;
-        self.drain(queue::Drain::Automatic, false, None, None, None);
+        let live = |status| matches!(status, Status::Running | Status::Busy);
+        let by = if !live(from) && live(to) {
+            queue::Drain::WorkerBack
+        } else {
+            queue::Drain::Automatic
+        };
+        self.drain(by, false, None, None, None);
     }
 }
