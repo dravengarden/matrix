@@ -776,7 +776,7 @@ pub struct VersionResponse {
 /// for the unbounded growers (events) + the deleted-session purge backlog.
 #[derive(Debug, Serialize)]
 pub struct Metrics {
-    /// postgres database size (bytes).
+    /// Database size (bytes).
     pub db_bytes: i64,
     /// total rows in the events log (the unbounded grower).
     pub events_rows: i64,

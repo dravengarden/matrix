@@ -316,18 +316,6 @@ mod tests {
         exercise(&store).await;
     }
 
-    #[tokio::test]
-    #[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-    async fn postgres_agent_operation_admission_and_receipts() {
-        let directory = tempfile::tempdir().unwrap();
-        let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated database URL");
-        let store = Store::connect(&url, directory.path().to_owned())
-            .await
-            .unwrap();
-        store.migrate().await.unwrap();
-        exercise(&store).await;
-    }
-
     async fn exercise(store: &Store) {
         // A lookup never admits: a new operation stays new.
         assert!(

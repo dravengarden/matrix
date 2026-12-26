@@ -12,6 +12,7 @@ use super::{
     fork_destination_id, fork_setting_references_native_id, fork_source_session_id,
     tuple_to_record, uuid_advisory_lock_key,
 };
+use crate::store::session_marks::STATE_MARK;
 use crate::store::transcripts::Within;
 use crate::store::{PostgresStorage, SqliteStorage, StorageBackend, Store};
 use crate::transcript_anchors::{BACKFILL_SENTINEL, SUBAGENT_PREFIX};
@@ -29,6 +30,9 @@ fn deferred_detail(state: NativeConversationReferenceState) -> &'static str {
         }
         NativeConversationReferenceState::KeptForSession => {
             "its session still exists and was not cleared"
+        }
+        NativeConversationReferenceState::BindingMoved => {
+            "the binding of a session in its scope has left the main Store"
         }
         NativeConversationReferenceState::Unreferenced => "",
     }
@@ -264,39 +268,77 @@ session_keeps!(
     "deleted_at_ms"
 );
 
+/// Whether the ledger has, or may have, the binding of a session that could use a
+/// conversation of this scope: a new native ID is then not in the main Store. A
+/// mark without a session counts, because its scope is unknown.
+///
+/// A move of a binding looks for claims of its scope behind its own mark. Both are
+/// rows of one database, so either the claim sees the mark or the move the claim.
+async fn binding_moved_sqlite(
+    tx: &mut Transaction<'_, Sqlite>,
+    target: &Target,
+    source_session_id: &str,
+) -> Result<bool> {
+    sql::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM settings mark \
+           LEFT JOIN sessions s ON s.id = substr(mark.key, length($1) + 1) \
+         WHERE mark.key >= $1 AND mark.key < $1 || char(1114111) \
+           AND (s.id IS NULL OR s.id = $2 OR (s.machine_id = $3 \
+             AND ((s.provider = $4 AND s.provider_account_id = $5) \
+               OR EXISTS (SELECT 1 FROM session_agents a WHERE a.session_id = s.id \
+                    AND a.provider = $4 AND a.provider_account_id = $5)))))",
+    )
+    .bind(STATE_MARK)
+    .bind(source_session_id)
+    .bind(&target.machine)
+    .bind(&target.provider)
+    .bind(&target.account)
+    .fetch_one(&mut **tx)
+    .await
+    .context("check the bindings that have left the main Store")
+}
+
+const HOLD_CLAIM: &str = "UPDATE native_conversation_purges \
+     SET next_attempt_at_ms = $2, last_detail = $3, updated_at_ms = $4 \
+     WHERE operation_id = $1 AND state = 'purging'";
+
 /// A claim from before the rule whose conversation a session still keeps. The
 /// Machine may know an earlier attempt, so the row stays `purging` and new
 /// references stay out, but the Machine is not asked again.
-macro_rules! hold_kept_claim {
-    ($name:ident, $keeps:ident, $db:ty) => {
-        async fn $name(
-            tx: &mut Transaction<'_, $db>,
-            record: &NativeConversationPurgeRecord,
-            now_ms: i64,
-        ) -> Result<bool> {
-            let source = &record.source_session_id;
-            if !$keeps(tx, source, &record.native_conversation_id).await? {
-                return Ok(false);
-            }
-            let state = NativeConversationReferenceState::KeptForSession;
-            sql::query(
-                "UPDATE native_conversation_purges \
-                 SET next_attempt_at_ms = $2, last_detail = $3, updated_at_ms = $4 \
-                 WHERE operation_id = $1 AND state = 'purging'",
-            )
-            .bind(&record.operation_id)
-            .bind(now_ms.saturating_add(DEFERRED_RECHECK_MS))
-            .bind(deferred_detail(state))
-            .bind(now_ms)
-            .execute(&mut **tx)
-            .await
-            .context("hold a native purge claim")?;
-            Ok(true)
-        }
-    };
+async fn hold_claim_pg(
+    tx: &mut Transaction<'_, Postgres>,
+    record: &NativeConversationPurgeRecord,
+    state: NativeConversationReferenceState,
+    now_ms: i64,
+) -> Result<()> {
+    sql::query(HOLD_CLAIM)
+        .bind(&record.operation_id)
+        .bind(now_ms.saturating_add(DEFERRED_RECHECK_MS))
+        .bind(deferred_detail(state))
+        .bind(now_ms)
+        .execute(&mut **tx)
+        .await
+        .context("hold a native purge claim")?;
+    Ok(())
 }
-hold_kept_claim!(hold_kept_claim_pg, session_keeps_pg, Postgres);
-hold_kept_claim!(hold_kept_claim_sqlite, session_keeps_sqlite, Sqlite);
+
+/// The same on SQLite.
+async fn hold_claim_sqlite(
+    tx: &mut Transaction<'_, Sqlite>,
+    record: &NativeConversationPurgeRecord,
+    state: NativeConversationReferenceState,
+    now_ms: i64,
+) -> Result<()> {
+    sql::query(HOLD_CLAIM)
+        .bind(&record.operation_id)
+        .bind(now_ms.saturating_add(DEFERRED_RECHECK_MS))
+        .bind(deferred_detail(state))
+        .bind(now_ms)
+        .execute(&mut **tx)
+        .await
+        .context("hold a native purge claim")?;
+    Ok(())
+}
 
 pub(in crate::store) async fn check_references_pg_tx(
     tx: &mut Transaction<'_, Postgres>,
@@ -378,6 +420,9 @@ pub(super) async fn check_references_sqlite_tx(
         account: account_id,
         conversation: native_conversation_id,
     } = target;
+    if binding_moved_sqlite(tx, target, source_session_id).await? {
+        return Ok(NativeConversationReferenceState::BindingMoved);
+    }
     if session_names_sqlite(tx, target, moved).await? {
         return Ok(NativeConversationReferenceState::RetainedByLiveSession);
     }
@@ -471,9 +516,11 @@ pub(super) async fn claim_pg(
         .checked_add(1)
         .context("PG native purge attempt counter overflow")?;
     if record.state == "purging" {
-        if hold_kept_claim_pg(&mut tx, &record, now_ms).await? {
-            sql::commit(tx).await?;
+        let conversation = &record.native_conversation_id;
+        if session_keeps_pg(&mut tx, &record.source_session_id, conversation).await? {
             let state = NativeConversationReferenceState::KeptForSession;
+            hold_claim_pg(&mut tx, &record, state, now_ms).await?;
+            sql::commit(tx).await?;
             return Ok(NativeConversationPurgeClaim::Deferred {
                 state,
                 detail: deferred_detail(state).to_owned(),
@@ -680,9 +727,17 @@ async fn claim_sqlite(
         .checked_add(1)
         .context("SQLite native purge attempt counter overflow")?;
     if record.state == "purging" {
-        if hold_kept_claim_sqlite(&mut tx, &record, now_ms).await? {
+        let source = &record.source_session_id;
+        let held = if binding_moved_sqlite(&mut tx, target, source).await? {
+            Some(NativeConversationReferenceState::BindingMoved)
+        } else if session_keeps_sqlite(&mut tx, source, &record.native_conversation_id).await? {
+            Some(NativeConversationReferenceState::KeptForSession)
+        } else {
+            None
+        };
+        if let Some(state) = held {
+            hold_claim_sqlite(&mut tx, &record, state, now_ms).await?;
             sql::commit(tx).await?;
-            let state = NativeConversationReferenceState::KeptForSession;
             return Ok(NativeConversationPurgeClaim::Deferred {
                 state,
                 detail: deferred_detail(state).to_owned(),

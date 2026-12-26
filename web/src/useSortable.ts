@@ -126,6 +126,8 @@ export function useSortable(opts: {
    *  Used verbatim only when it actually scrolls; otherwise the hook walks up
    *  from the dragged row to the real scroll parent (see `resolveScroller`). */
   scrollContainer?: (() => HTMLElement | null) | undefined;
+  /** Where rows are that the caller has not mounted, asked for at pickup. */
+  places?: (() => ReadonlyMap<string, { top: number; height: number }> | undefined) | undefined;
   /** Pointer distance (px) per unit of horizontal intent; off when absent. */
   horizontalStep?: number | undefined;
   /** Extra X offset for the dragged row (the caller's projected indent). */
@@ -142,6 +144,7 @@ export function useSortable(opts: {
     onDragStart,
     onDragEnd,
     scrollContainer,
+    places,
     horizontalStep,
     dragOffsetX = 0,
     optimisticReorder = true,
@@ -176,6 +179,8 @@ export function useSortable(opts: {
   // start/stop) always calls the latest one.
   const scRef = useRef(scrollContainer);
   scRef.current = scrollContainer;
+  const placesRef = useRef(places);
+  placesRef.current = places;
   // The element resolved to actually scroll, fixed for the duration of one drag
   // (resolved at pickup from the dragged row + the caller's hint). apply()/tick()
   // read this rather than re-resolving every frame.
@@ -452,8 +457,9 @@ export function useSortable(opts: {
     // a drag (they only translate), so this geometry stays valid.
     const tops: number[] = [];
     const heights: number[] = [];
+    const unmounted = placesRef.current?.();
     for (const rowId of idsRef.current) {
-      const rect = nodes.current.get(rowId)?.getBoundingClientRect();
+      const rect = nodes.current.get(rowId)?.getBoundingClientRect() ?? unmounted?.get(rowId);
       const previousTop = tops.at(-1);
       const previousHeight = heights.at(-1);
       const top =

@@ -48,7 +48,7 @@ Please preserve these boundaries when making changes:
   input-appropriate interaction models.
 - A Machine owns its worktrees and detached workers; client and Controller
   lifetimes must not become worker lifetimes.
-- Consolidated PostgreSQL and SQLite migration baselines are immutable after
+- Consolidated migration baselines are immutable after
   release. Add a new migration instead of editing a shipped file.
 - Public documentation and artwork must not contain private machine names, local
   paths, credentials, tokens, internal endpoints, or deployment details.

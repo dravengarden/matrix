@@ -7,6 +7,7 @@ const NOTICE: &str = "call-notice:n";
 fn refused(row: &str) -> Option<ActorHead> {
     Some(ActorHead {
         row: row.into(),
+        notices: Vec::new(),
         cmid: Some(row.into()),
         requested: false,
         came_back: false,
@@ -20,6 +21,7 @@ fn refused(row: &str) -> Option<ActorHead> {
         cut_off: false,
         stop_asked: false,
         failed_again: false,
+        prompts_held_mark: None,
     })
 }
 
@@ -29,7 +31,7 @@ fn round(slow: &SlowRetries, head: Option<ActorHead>, now: Instant, leaves: bool
     slow.begin_round(&mut heads, now, |_| true);
     let head = heads.remove("s").flatten().unwrap();
     if leaves && head.slow {
-        slow.offered(&head.drain("s", false), now);
+        slow.offered(&head.drain("s", false), true, now);
     }
     head.slow
 }
@@ -60,6 +62,25 @@ fn a_try_that_a_gate_holds_is_not_used_up() {
     assert!(!round(&slow, refused(NOTICE), now, true), "at once");
 }
 
+/// The rules let it leave, and then the actor kept it, such as while its lane is slowed.
+#[test]
+fn an_offer_that_sent_nothing_is_no_try() {
+    let (slow, begun) = (SlowRetries::default(), Instant::now());
+    round(&slow, refused(NOTICE), begun, false);
+    let due = begun + EVERY;
+    for minute in 0..50 {
+        let now = due + KEPT * minute;
+        assert!(round(&slow, refused(NOTICE), now, false));
+        slow.offered(&refused(NOTICE).unwrap().drain("s", false), false, now);
+        assert!(!round(&slow, refused(NOTICE), now, false), "at once");
+    }
+    let mut tries = 0;
+    for hour in 2..50 {
+        tries += u32::from(round(&slow, refused(NOTICE), begun + EVERY * hour, true));
+    }
+    assert_eq!(tries, TRIES);
+}
+
 /// While it is on its way, or behind another prompt, its count stays.
 #[test]
 fn the_count_outlasts_an_offer_and_another_head() {
@@ -71,10 +92,36 @@ fn the_count_outlasts_an_offer_and_another_head() {
         tries += u32::from(round(&slow, refused(NOTICE), now, true));
         slow.begin_round(&mut Heads::from([("s".to_owned(), None)]), now, |_| true);
         let mut other = refused("a").unwrap();
+        other.notices = vec![NOTICE.to_owned()];
         other.refused = false;
         round(&slow, Some(other), now, true);
     }
     assert_eq!(tries, TRIES);
+}
+
+/// Two of them take turns at the head, and each keeps its own tries and hour. One that has
+/// left the queue is forgotten.
+#[test]
+fn two_refused_notices_do_not_give_each_other_new_tries() {
+    let (slow, begun) = (SlowRetries::default(), Instant::now());
+    let other = "call-notice:m";
+    let head = |row: &str| {
+        let mut head = refused(row).unwrap();
+        head.notices = vec![NOTICE.to_owned(), other.to_owned()];
+        Some(head)
+    };
+    let mut tries = [0, 0];
+    for hour in 0..100 {
+        for (at, row) in [NOTICE, other].into_iter().enumerate() {
+            let now = begun + EVERY * hour;
+            tries[at] += u32::from(round(&slow, head(row), now, true));
+        }
+    }
+    assert_eq!(tries, [TRIES; 2]);
+    let later = begun + EVERY * 200;
+    assert!(!round(&slow, refused(other), later, true));
+    assert!(!round(&slow, head(NOTICE), later, true), "begins anew");
+    assert!(round(&slow, head(NOTICE), later + EVERY, true));
 }
 
 #[test]

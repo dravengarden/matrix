@@ -142,10 +142,4 @@ mod tests {
     async fn sqlite_memory_tools_migrate_without_widening_or_losing_settings() {
         contract("sqlite::memory:").await;
     }
-
-    #[tokio::test]
-    #[ignore = "run with just test-postgres in a disposable database"]
-    async fn postgres_memory_tools_migrate_without_widening_or_losing_settings() {
-        contract(&std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated database URL")).await;
-    }
 }

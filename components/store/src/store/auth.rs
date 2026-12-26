@@ -19,6 +19,7 @@ pub mod place;
 pub(super) mod postgres;
 pub(super) mod push;
 pub(super) mod sqlite;
+pub mod switch;
 
 impl Store {
     /// Persist a product user. The username is normalized before insert.

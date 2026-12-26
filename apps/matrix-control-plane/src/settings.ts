@@ -20,6 +20,8 @@ export interface Timing {
   readonly silent_ms: number;
   /** How long Matrix has to fail its health check before the alarm. */
   readonly matrix_ms: number;
+  /** How long the alarms of Matrix have to be unreadable before that is an alarm. */
+  readonly list_ms: number;
   /** How long all has to be good before an alarm ends. */
   readonly steady_ms: number;
   readonly max_skew_ms: number;
@@ -31,6 +33,7 @@ export const TIMING: Timing = {
   late_ms: 3 * MINUTE,
   silent_ms: 15 * MINUTE,
   matrix_ms: 3 * MINUTE,
+  list_ms: 10 * MINUTE,
   steady_ms: 5 * MINUTE,
   max_skew_ms: 5 * MINUTE,
   retry_ms: MINUTE / 2,
@@ -66,18 +69,19 @@ export function timing(source: SettingsSource): Timing {
   if (source.TIMING === undefined) return TIMING;
   const value = typeof source.TIMING === "string" ? parseJson(source.TIMING) : undefined;
   if (!isFields(value) || !hasExactly(value, Object.keys(TIMING))) throw new Error("bad TIMING");
-  const { late_ms, silent_ms, matrix_ms, steady_ms, max_skew_ms, retry_ms } = value;
+  const { late_ms, silent_ms, matrix_ms, list_ms, steady_ms, max_skew_ms, retry_ms } = value;
   if (
     !isCount(late_ms) ||
     !isCount(silent_ms) ||
     !isCount(matrix_ms) ||
+    !isCount(list_ms) ||
     !isCount(steady_ms) ||
     !isCount(max_skew_ms) ||
     !isCount(retry_ms)
   ) {
     throw new Error("bad TIMING");
   }
-  return { late_ms, silent_ms, matrix_ms, steady_ms, max_skew_ms, retry_ms };
+  return { late_ms, silent_ms, matrix_ms, list_ms, steady_ms, max_skew_ms, retry_ms };
 }
 
 /** A complete https URL without a user in it, or null. */

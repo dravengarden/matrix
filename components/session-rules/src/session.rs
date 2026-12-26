@@ -9,6 +9,8 @@ mod changing;
 mod clearing;
 mod configuring;
 mod delivery;
+mod facts;
+mod holding;
 mod items;
 mod leases;
 mod lists;
@@ -29,12 +31,14 @@ use super::{
 };
 pub use changing::{Back, CHANGE, Consumed, Load, Message};
 pub use configuring::{Correction, Settings, corrections};
+pub use facts::{Context, Facts};
 pub use items::{
     CameBack, Delivery, Editor, Item, Kind, Origin, Schedule, Steered, Text, Unresolved,
 };
 pub use leases::{Ask as LeaseAsk, Lease, Stage as LeaseStage};
 pub use notices::{Row as NoticeRow, Told};
 pub use pausing::PauseReason;
+pub use sending::Untouched;
 pub use transfers::{Ask, HeldDraft};
 pub use wakeups::{Asked, Wakeup};
 pub use wrapping::Refusal as WrapUpRefusal;
@@ -149,6 +153,13 @@ pub struct State {
     pub sent: Option<Sent>,
     #[serde(default)]
     pub came_back: Option<CameBack>,
+    /// Recovery drafts that nobody has changed. See [`Command::Shown`].
+    #[serde(default)]
+    pub untouched: Vec<Untouched>,
+    /// Notices in the queue with a lasting refusal, since another prompt left or came
+    /// back after them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub still_refused: Vec<CameBack>,
     /// How the session came to be interrupted, while it is.
     #[serde(default)]
     pub interrupted: Option<restart::Interruption>,
@@ -215,6 +226,8 @@ impl State {
             editing_epoch: 0,
             sent: None,
             came_back: None,
+            untouched: Vec::new(),
+            still_refused: Vec::new(),
             interrupted: None,
             stop_asked: false,
             leases: Vec::new(),
@@ -225,54 +238,6 @@ impl State {
             unattended: 0,
             supervisor: None,
         }
-    }
-}
-
-/// What the caller observed for this command.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Facts {
-    /// A prompt can leave now: the worker can be reached or started, the
-    /// account admits it and there is memory.
-    pub open: bool,
-    /// The stored conversation cannot be read now.
-    pub unread: bool,
-    /// Which prompts the conversation takes.
-    pub context: Context,
-    /// Those of the message IDs in question that were used before.
-    pub known: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum Context {
-    Open,
-    /// Only the prompt with this message ID, if any.
-    Held {
-        except: Option<String>,
-    },
-    /// Another session took over. Completion notices that wait here belong to
-    /// it, and everything else leaves as before.
-    TakenOver,
-}
-
-impl Facts {
-    fn knows(&self, cmid: &str) -> bool {
-        self.known.iter().any(|known| known == cmid)
-    }
-}
-
-impl Context {
-    fn allows(&self, cmid: Option<&str>) -> bool {
-        match self {
-            Self::Open | Self::TakenOver => true,
-            Self::Held { except } => cmid.is_some() && except.as_deref() == cmid,
-        }
-    }
-
-    /// The same for one that waits in the queue.
-    fn lets_go(&self, item: &Item) -> bool {
-        let elsewhere = *self == Self::TakenOver && item.kind == Kind::Notice;
-        !elsewhere && self.allows(item.cmid.as_deref())
     }
 }
 
@@ -544,6 +509,8 @@ pub enum Command {
         epoch: u64,
         /// The message IDs under which nothing was found.
         absent: Vec<String>,
+        /// Those that were certainly its own when it left.
+        own: Vec<String>,
     },
     /// The prompt of `epoch` never reached the agent, but its turn seemed over
     /// and the item is gone. The caller has its text and has checked that it
@@ -563,6 +530,12 @@ pub enum Command {
     /// came back or left no trace. It becomes a draft that only a person sends.
     Inherited {
         new: New,
+        origin: Option<Origin>,
+    },
+    /// The agent shows the prompt that left under this message ID, as one of
+    /// `origin` if that is still known. Its recovery draft goes, unless somebody changed it or holds it.
+    Shown {
+        cmid: String,
         origin: Option<Origin>,
     },
     TurnStarted {
@@ -835,6 +808,8 @@ pub enum Refusal {
     /// After a failure a program starts the session once, and only a person after
     /// that.
     StartsFail,
+    /// Automatic prompts wait until the owner of the session lets them go on.
+    PromptsHeld,
     /// Prompts may already have been sent, so only a person goes on.
     NeedsPerson,
     /// The prompt is still on its way.
@@ -905,6 +880,15 @@ impl Rules for Session {
 }
 
 impl Turn<'_> {
+    /// What became of a prompt that left before.
+    fn learns(&mut self, command: Command) {
+        match command {
+            Command::Inherited { new, origin } => self.inherited(new, origin),
+            Command::Shown { cmid, origin } => self.shown(&cmid, origin.as_ref()),
+            _ => {}
+        }
+    }
+
     fn stops(&mut self, command: Command) {
         match command {
             Command::AskStop { by } => self.ask_stop(&by),
@@ -1000,7 +984,7 @@ impl Turn<'_> {
             } => self.returned(epoch, keeps_request, passes, reason),
             Command::Dropped { epoch } => self.never_leaves(epoch),
             Command::Unconfirmed { epoch } => self.unconfirmed(epoch),
-            Command::NoTrace { epoch, absent } => self.no_trace(epoch, &absent),
+            Command::NoTrace { epoch, absent, own } => self.no_trace(epoch, &absent, own),
             Command::CameBack {
                 epoch,
                 new,
@@ -1014,8 +998,8 @@ impl Turn<'_> {
                 self.reopen(notice, stored);
                 Ok(())
             }
-            Command::Inherited { new, origin } => {
-                self.inherited(new, origin);
+            command @ (Command::Inherited { .. } | Command::Shown { .. }) => {
+                self.learns(command);
                 Ok(())
             }
             Command::TurnStarted { turn } => self.turn_started(turn),

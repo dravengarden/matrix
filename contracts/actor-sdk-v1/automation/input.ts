@@ -151,4 +151,4 @@ export type AutomationInput =
     }
   | { readonly type: "matrix.wake"; readonly atMs: number; readonly payload: Json };
 
-export type Of<T extends AutomationInput["type"]> = Extract<AutomationInput, { type: T }>;
+export type Of<T extends AutomationInput["type"]> = Extract<AutomationInput, { readonly type: T }>;
