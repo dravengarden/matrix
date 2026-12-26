@@ -1,17 +1,14 @@
 import { existsSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
-import { generate } from "./generate.ts";
+import { modules } from "./generate.ts";
 import { lower } from "./lower.ts";
 
 export async function build(dir: string, verify: boolean): Promise<string> {
   const d = lower(await readFile(dir + "/contract.tsp", "utf8"));
   const json = JSON.stringify(d);
   const digest = createHash("sha256").update(json).digest("hex");
-  for (const [name, content] of [
-    ["contract.generated.ts", generate(d)],
-    [digest + ".json", json],
-  ] as const) {
+  for (const [name, content] of [...modules(d), [digest + ".json", json]] as const) {
     const path = dir + "/" + name;
     const current = existsSync(path) ? await readFile(path, "utf8") : undefined;
     if (current === content) continue;

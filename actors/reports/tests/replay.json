@@ -1,0 +1,63 @@
+{
+  "actorId": "reports:sample",
+  "initialState": null,
+  "turns": [
+    {
+      "opId": "list",
+      "nowMs": 12,
+      "input": {
+        "facts": [
+          {
+            "tag": "index",
+            "page": [
+              {
+                "experiment_id": "a",
+                "assignments": [
+                  {
+                    "randomized": true,
+                    "exposure_state": "exposed"
+                  },
+                  {
+                    "randomized": false,
+                    "exposure_state": "exposed"
+                  }
+                ]
+              }
+            ],
+            "pending_experiment_ids": [
+              "b",
+              "a"
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "index",
+            "experiments": [
+              {
+                "experiment_id": "a",
+                "pending_proposals": 1,
+                "randomized_assigned": 1,
+                "randomized_exposed": 1
+              }
+            ],
+            "pending_proposals_total": 2
+          }
+        ]
+      }
+    },
+    {
+      "opId": "invalid",
+      "nowMs": 13,
+      "input": {
+        "facts": [
+          {}
+        ]
+      },
+      "expect": "refuse"
+    }
+  ]
+}
