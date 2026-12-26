@@ -61,6 +61,23 @@ pub(super) async fn select(
     }
     let body = if delegate { input } else { &mut input["body"] };
     let fields = body.as_object_mut().ok_or("invalid_argument")?;
+    // An ordinary spawn without placement (including CLI creation) stays
+    // on the caller's registered workspace. The usual scope checks follow.
+    if !delegate && !fields.contains_key("machine_id") {
+        let machine = execution_machine(parent).ok_or("machine_scope_denied")?;
+        fields.insert("machine_id".into(), json!(machine));
+        if !state.colocated_machines.contains(&machine) {
+            fields
+                .entry("runtime_machine_id")
+                .or_insert_with(|| json!(parent.machine_id));
+        }
+        if !fields.contains_key("folder_id")
+            && !fields.contains_key("cwd")
+            && let Some(workspace) = delegate::execution_workspace(parent)
+        {
+            fields.insert("cwd".into(), json!(workspace));
+        }
+    }
     let selector = fields.remove("agent").or_else(|| fields.remove("agent_id"));
     let overrides = fields.remove("overrides").unwrap_or_default();
     let legacy = selector.is_none();

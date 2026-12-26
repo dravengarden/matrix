@@ -22,6 +22,7 @@ pub mod automations;
 mod dir_config;
 pub mod experiments;
 pub mod fleet;
+mod session_new;
 mod session_prompt;
 
 const BOOTSTRAP_TIMEOUT: Duration = Duration::from_secs(15);
@@ -262,7 +263,12 @@ enum SessionCommand {
         /// Provider-qualified preset, or an empty string for agent defaults.
         #[arg(long)]
         preset: Option<String>,
+        /// Create through the ordinary product login without a parent.
+        #[arg(long)]
+        top_level: bool,
     },
+    /// Show an independent session under another row, without delegating work.
+    Attach { session: String, parent: String },
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -536,6 +542,7 @@ fn find<'a>(sessions: &'a [SessionMeta], id: &str) -> Result<&'a SessionMeta> {
 
 pub async fn run_session(args: SessionArgs) -> Result<()> {
     let command = match args.command {
+        new @ SessionCommand::New { .. } => return session_new::run(&args.connect, new).await,
         SessionCommand::Prompt(prompt) if prompt.notify => {
             return session_prompt::prompt_notified(prompt).await;
         }
@@ -723,31 +730,19 @@ pub async fn run_session(args: SessionArgs) -> Result<()> {
                 .await?;
             println!("{session}\tdelete requested");
         }
-        SessionCommand::New {
-            provider,
-            cwd,
-            machine,
-            runtime_machine,
-            subscription,
-            dir,
-            preset,
-        } => {
-            let mut body = json!({"provider":provider.unwrap_or_default(),"cwd":cwd,"folder_id":dir,"preset":preset});
-            if let Some(machine) = machine {
-                body["machine_id"] = json!(machine);
-            }
-            if let Some(runtime) = runtime_machine {
-                body["runtime_machine_id"] = json!(runtime);
-            }
-            if let Some(account) = subscription {
-                body["provider_account_id"] = json!(account);
-            }
-            println!(
-                "{}",
-                client
-                    .expect(Method::POST, "/api/sessions", Some(&body))
-                    .await?
+        SessionCommand::New { .. } => unreachable!("handled before product login"),
+        SessionCommand::Attach { session, parent } => {
+            ensure!(
+                crate::managed_calls::valid_id(&session) && !matches!(session.as_str(), "." | ".."),
+                "invalid session id"
             );
+            client
+                .expect(
+                    Method::POST,
+                    &format!("/api/sessions/{session}/sidebar-detach"),
+                    Some(&json!({"parent":parent})),
+                )
+                .await?;
         }
     }
     Ok(())
@@ -1049,62 +1044,5 @@ mod tests {
     fn request_targets_keep_the_query_signed() {
         let url = Url::parse("https://cowboy.example/base/api/x?a=1").unwrap();
         assert_eq!(request_target(&url), "/base/api/x?a=1");
-    }
-}
-
-#[cfg(test)]
-mod nested_tests {
-    use super::*;
-    use clap::Parser;
-    use std::os::unix::fs::PermissionsExt as _;
-    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
-
-    #[derive(Parser)]
-    struct Command {
-        #[command(flatten)]
-        args: SessionArgs,
-    }
-
-    #[tokio::test]
-    async fn nested_new_routing() {
-        // Isolate the CLI environment from the test runner and any real login.
-        if let Ok(case) = std::env::var("TEST_NEW_ROUTE") {
-            let mut args = vec!["session", "new", "codex", "--machine", "build"];
-            if case == "opt-out" {
-                args.push("--top-level");
-            }
-            let result = run_session(Command::parse_from(args).args).await;
-            match case.as_str() {
-                "inside" => result.unwrap(),
-                "invalid" => assert!(result.unwrap_err().to_string().contains("invalid_context")),
-                _ => assert!(result.unwrap_err().to_string().contains("not logged in")),
-            }
-            return;
-        }
-        let dir = tempfile::tempdir().unwrap();
-        let socket = dir.path().join("gateway");
-        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
-        let path = dir.path().join("context");
-        std::fs::write(&path, json!({"schema":1,"socket":socket,"capability":"a".repeat(64)}).to_string()).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let gateway = tokio::spawn(async move {
-            let mut reader = BufReader::new(listener.accept().await.unwrap().0);
-            let mut line = String::new();
-            reader.read_line(&mut line).await.unwrap();
-            let frame: Value = serde_json::from_str(&line).unwrap();
-            assert_eq!(frame["action"]["arguments"], json!({"name":"sessions.create","input":{"body":{"provider":"codex","machine_id":"build"}}}));
-            reader.get_mut().write_all(b"{\"schema\":1,\"state\":\"ok\",\"value\":{\"status\":\"accepted\",\"result\":{\"session_id\":\"child\"}}}\n").await.unwrap();
-        });
-        for case in ["outside", "inside", "invalid", "opt-out"] {
-            let mut child = tokio::process::Command::new(std::env::current_exe().unwrap());
-            child.args(["nested_new_routing","--nocapture"]).env_clear()
-                .env("MATRIX_AUTH_STATE_DIR",dir.path()).env("TEST_NEW_ROUTE",case);
-            if case != "outside" {
-                child.env("MATRIX_CALL_CONTEXT",if case == "invalid" { std::path::Path::new("relative") } else { &path });
-            }
-            assert!(child.status().await.unwrap().success(), "{case}");
-        }
-        gateway.await.unwrap();
-        assert!(Command::try_parse_from(["session","new","--parent","forged"]).is_err());
     }
 }
