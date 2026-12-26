@@ -19,6 +19,8 @@ use crate::model::QueuedMessage;
 #[cfg(any(test, feature = "test-support"))]
 mod fixtures;
 pub mod give_back;
+#[cfg(any(test, feature = "test-support"))]
+pub mod rehearsal;
 
 /// The Providers whose sessions may move to an actor. A session counts with every
 /// Provider that it ever used. This list is not that of the transcripts, which
