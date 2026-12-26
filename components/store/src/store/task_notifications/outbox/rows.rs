@@ -31,7 +31,9 @@ async fn validate_receipts(store: &Store) -> Result<()> {
         EXISTS(SELECT 1 FROM sessions WHERE id=r.execution_id),
         EXISTS(SELECT 1 FROM managed_agent_calls WHERE call_id=r.execution_id
                AND parent_session_id=r.parent_session_id)
-        FROM route_receipts r JOIN sessions s ON s.id=r.parent_session_id";
+        FROM route_receipts r JOIN sessions s ON s.id=r.parent_session_id
+        WHERE NOT (r.execution_kind='delegation' AND EXISTS(
+            SELECT 1 FROM session_purges WHERE session_id=r.execution_id))";
     let all: Vec<(String, String, String, bool, bool)> =
         sql::query_as(query).fetch_all(pool(store)?).await?;
     let calls = store.stay::<CallTables>().await?;
@@ -99,11 +101,16 @@ impl Domain for Outbox {
             .collect::<Result<_, _>>()?;
         let query = format!(
             "SELECT {RECEIPTS}, EXISTS(SELECT 1 FROM sessions WHERE id=r.parent_session_id)
+            AND NOT (r.execution_kind='delegation' AND EXISTS(
+                SELECT 1 FROM session_purges WHERE session_id=r.execution_id))
             FROM route_receipts r ORDER BY execution_id"
         );
         let all: Vec<(String, bool)> = sql::query_as(&query).fetch_all(pool).await?;
         let skipped = all.iter().filter(|(_, parent)| !parent).count();
-        tracing::info!(skipped, "route receipts without a parent kept in main");
+        tracing::info!(
+            skipped,
+            "route receipts with absent parent or purged child kept in main"
+        );
         let receipts = all
             .into_iter()
             .filter(|(_, parent)| *parent)
@@ -162,7 +169,7 @@ impl Domain for Outbox {
             .iter()
             .any(|row| row["state"] == "pending" && row["expanded_at_ms"].is_null())
         {
-            ready(tx)?;
+            delivery_present(tx)?;
         }
         tx.execute(
             "INSERT INTO core_outbox_moved(singleton,at_ms) VALUES(1,?)",
@@ -181,7 +188,7 @@ impl Back for Outbox {
     const IMMUTABLE: &'static [&'static str] = &["route_receipts"];
 
     fn for_main(db: &Connection) -> Result<Rows> {
-        ready(db)?;
+        delivery_ready(db)?;
         let mut rows = Self::read(db)?;
         rows.returned = Some(return_id(db)?);
         Ok(rows)

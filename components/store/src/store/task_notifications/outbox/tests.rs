@@ -244,12 +244,20 @@ async fn refuses_unowned_evidence_and_uncertain_delivery() -> Result<()> {
         .await?;
     drop(h);
     let h = Host::open(dir.path()).await?;
+    assert_eq!(h.locate().await?, DomainPlace::Home);
+    h.move_to(DomainPlace::Home).await?;
     let why = h.move_to(DomainPlace::Main).await.unwrap_err();
     assert!(
         format!("{why:#}").contains("uncertain notification push"),
         "{why:#}"
     );
-    assert!(h.store.due_intents(i64::MAX, 10).await.is_err());
+    assert!(h.store.due_intents(i64::MAX, 10).await?.is_empty());
+    assert!(
+        h.store
+            .record_occurrence_inserted(&occurrence(2), 42)
+            .await?
+    );
+    assert_eq!(h.store.due_intents(i64::MAX, 10).await?.len(), 1);
     assert_eq!(
         h.ledger
             .read(|db| deliveries::claimed(db, "unknown"))?
@@ -464,9 +472,16 @@ async fn interrupted_audience_is_visible_and_never_reoffered() -> Result<()> {
         .await?;
     drop(h);
     let h = Host::open(dir.path()).await?;
-    let why = h.locate().await.unwrap_err();
-    assert!(format!("{why:#}").contains("uncertain notification handoff"));
-    assert!(h.store.due_intents(i64::MAX, 1).await.is_err());
+    assert_eq!(h.locate().await?, DomainPlace::Home);
+    assert!(h.store.due_intents(i64::MAX, 1).await?.is_empty());
+    h.move_to(DomainPlace::Home).await?;
+    h.move_to(DomainPlace::Main).await?;
+    assert!(h.store.due_intents(i64::MAX, 1).await?.is_empty());
+    let at: i64 =
+        h.db.query_row("SELECT expanded_at_ms FROM notification_intents", [], |r| {
+            r.get(0)
+        })?;
+    assert_eq!(at, 12);
     assert_eq!(
         h.ledger.read(|db| deliveries::due(db, i64::MAX, 10))?.len(),
         1
@@ -497,7 +512,7 @@ async fn outbox_choice_survives_interruptions() {
             tx.execute("UPDATE core_outbox_intents SET state='resolved'", [])?;
             Ok(())
         },
-        also_reads: &["sessions", "managed_agent_calls"],
+        also_reads: &["sessions", "managed_agent_calls", "session_purges"],
         with: || None,
     })
     .await;
@@ -553,4 +568,17 @@ async fn purge_forgets_only_that_sessions_evidence() -> Result<()> {
             ensure_empty(tx)
         })
         .await
+}
+
+#[tokio::test]
+async fn a_proven_child_purge_does_not_strand_the_parent() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let h = Host::new(dir.path()).await?;
+    h.store.delete_session("child").await?;
+    assert_eq!(h.store.purge_deleted(-1).await?, 1);
+    h.move_to(DomainPlace::Home).await?;
+    assert_eq!(h.store.route_receipt("child", "parent").await?, None);
+    h.move_to(DomainPlace::Main).await?;
+    assert_eq!(h.store.due_intents(i64::MAX, 1).await?.len(), 1);
+    Ok(())
 }

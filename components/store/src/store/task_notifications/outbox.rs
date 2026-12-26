@@ -100,13 +100,18 @@ fn ensure_empty(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-// Neither moving nor returning may schedule an audience again. An interrupted
-// handoff has to be reconciled by the delivery owner before changing places.
-fn delivery_ready(db: &Connection) -> Result<()> {
+// A claim is owned by the delivery actor. It can delay a transfer, never
+// startup or unrelated occurrences. No outbox operation releases a claim.
+fn delivery_present(db: &Connection) -> Result<()> {
     ensure!(
         says(db, "core_notifications_moved")? == Some(true),
         "move notification deliveries first"
     );
+    Ok(())
+}
+
+fn delivery_ready(db: &Connection) -> Result<()> {
+    delivery_present(db)?;
     let claimed: Option<String> = db
         .query_row(
             "SELECT push FROM core_notifications_deliveries WHERE push IS NOT NULL LIMIT 1",
@@ -120,19 +125,20 @@ fn delivery_ready(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-fn ready(db: &Connection) -> Result<()> {
-    delivery_ready(db)?;
-    let taken: Option<String> = db
-        .query_row(
-            "SELECT i.dedupe_key FROM core_outbox_intents i JOIN core_notifications_intents n
-         ON n.dedupe_key=i.dedupe_key WHERE i.state='pending' AND i.expanded_at_ms IS NULL LIMIT 1",
-            [],
-            |row| row.get(0),
-        )
-        .optional()?;
-    if let Some(key) = taken {
-        bail!("uncertain notification handoff {key} requires reconciliation");
-    }
+// Take commits the audience before the outbox acknowledges it. Finish
+// only that acknowledgement, never run Take or a push on recovery.
+fn acknowledge_taken(tx: &CoreTx<'_, Outbox>) -> Result<()> {
+    delivery_present(tx)?;
+    tx.execute(
+        "UPDATE core_outbox_intents AS i SET expanded_at_ms=coalesce(
+        (SELECT n.taken_at_ms FROM core_notifications_intents n
+         WHERE n.dedupe_key=i.dedupe_key AND n.owner=i.owner_user_id AND n.session=i.session_id
+         AND n.category=i.category AND n.destination=i.destination AND n.marker=i.marker
+         AND n.expires_at_ms=i.expires_at_ms), ?1)
+        WHERE i.state='pending' AND i.expanded_at_ms IS NULL AND EXISTS(
+        SELECT 1 FROM core_notifications_intents n WHERE n.dedupe_key=i.dedupe_key)",
+        [settle::UNCERTAIN],
+    )?;
     Ok(())
 }
 
@@ -159,7 +165,7 @@ impl Store {
             look.read(|db| {
                 match says(db, "core_outbox_moved")? {
                     None => ensure!(returned.is_none(), "missing outbox ledger"),
-                    Some(true) => ready(db)?,
+                    Some(true) => delivery_present(db)?,
                     Some(false) => {
                         ensure_empty(db)?;
                         ensure!(
@@ -167,7 +173,7 @@ impl Store {
                             "outbox return generation mismatch"
                         );
                         if returned.is_some() {
-                            ready(db)?;
+                            delivery_present(db)?;
                         }
                     }
                 }
@@ -196,14 +202,18 @@ impl Store {
                 && ledger_format::reader_floor(floor) >= Outbox::FORMAT,
             "rollback_release_unverified"
         );
-        if self.locate_outbox(home, ledger).await? == DomainPlace::Home {
-            return Ok(());
+        if self.locate_outbox(home, ledger).await? == DomainPlace::Main {
+            sql::query(RETURN_TABLE).execute(pool(self)?).await?;
+            let look = ledger.clone();
+            tokio::task::spawn_blocking(move || look.read(delivery_ready)).await??;
+            self.move_domain::<Outbox>(home, ledger, floor, writes)
+                .await?;
         }
-        // This witness is installed only by a future writer, never by a reader.
-        sql::query(RETURN_TABLE).execute(pool(self)?).await?;
-        let look = ledger.clone();
-        tokio::task::spawn_blocking(move || look.read(delivery_ready)).await??;
-        self.move_domain::<Outbox>(home, ledger, floor, writes)
+        self.stay::<Outbox>()
+            .await?
+            .home()
+            .context("outbox not connected")?
+            .write::<Outbox, _>(acknowledge_taken)
             .await
     }
 
@@ -227,6 +237,7 @@ impl Store {
         // A backup made after an abandoned main commit must not match a retry.
         ledger
             .core::<Outbox, _>(crate::actor_ledger::WriteClass::Control, |tx| {
+                acknowledge_taken(tx)?;
                 let id = uuid::Uuid::new_v4().simple().to_string();
                 ensure!(
                     tx.execute("UPDATE core_outbox_moved SET return_id=?", [id])? == 1,
