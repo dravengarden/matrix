@@ -399,7 +399,7 @@ pub async fn api_upgrade_overview(
     #[cfg(target_os = "linux")]
     let principal = authenticated
         .as_ref()
-        .filter(|Extension(auth)| auth.caller.is_person())
+        .filter(|Extension(auth)| auth.is_person())
         .map(|Extension(auth)| auth.principal.clone());
     let scope = match principal_scope(&state, authenticated, &headers) {
         Ok(scope) => scope,

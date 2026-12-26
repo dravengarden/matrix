@@ -8,6 +8,10 @@ both reviews and request a signature. With sudo it can reset the review
 budget, sign and switch rules without a person. A person and an agent use
 the same login, so these records cannot distinguish them. A privileged
 shell can also change the journal, replace programs or obtain the key.
+Only the `view-release mode` command records changes to the serving mode.
+Anyone with write access can change serving or signing without a mode
+record by editing `upgrade-view.toml`, `view-signer.toml` or the
+`view-signing-enabled` marker by hand.
 
 ## Two reviews of one tree
 
@@ -216,14 +220,15 @@ Supply an existing release directory, raw hybrid public key and executable.
 Use real, absolute paths. Root must own the file, inputs, journal and all
 parent directories. No links or group/other writes. Publish the complete
 file by atomic rename. An absent file or an inaccessible parent keeps Rust
-active. A visible file that fails the trust or contents check refuses
-product reads. Use a separate unprivileged Controller with only
-read, traversal and worker execution access. It rejects writable paths.
+active. If a visible file fails the trust or contents check, the dashboard
+shows the built-in overview with a warning. Use a separate unprivileged
+Controller with only read, traversal and worker execution access. It rejects
+writable paths.
 The root operator creates `home/` (0755) and atomically publishes its
 public records (0644). Protect durable storage from restoring old records.
 
-After provisioning, use the root command for every mode change. Direct
-file edits bypass the audit. The command replaces the TOML atomically,
+After provisioning, use the root command for every serving mode change.
+The command replaces the TOML atomically,
 preserving the settings but dropping comments. It records the old and new
 modes, time, effective UID, login UID when available and reason in the
 release directory before replacement, then records the outcome. If the
