@@ -336,6 +336,14 @@ async fn settle_holds(
     settle_doubt(state, grant, Doubt::Holds, request).await
 }
 
+async fn settle_outbox(
+    State(state): State<Arc<AppState>>,
+    Extension(grant): Extension<Arc<Grant>>,
+    Json(request): Json<DomainMove>,
+) -> Response {
+    settle_doubt(state, grant, Doubt::Outbox, request).await
+}
+
 async fn settle_machines(
     State(state): State<Arc<AppState>>,
     Extension(grant): Extension<Arc<Grant>>,
@@ -818,7 +826,11 @@ fn router(
     (transcripts, actors): (Transcripts, Sessions),
     boundary: Boundary,
 ) -> Router {
-    Router::new()
+    let mut routes = Router::new();
+    if cfg!(test) || crate::ledger_format::READER >= crate::ledger_format::OUTBOX {
+        routes = routes.route("/v1/home-domains/outbox/move", post(settle_outbox));
+    }
+    routes
         .merge(machine_api::owner_command::local_routes())
         .route("/v1/status", get(status))
         .route("/v1/sessions", get(sessions))

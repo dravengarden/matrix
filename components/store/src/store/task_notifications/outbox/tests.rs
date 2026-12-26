@@ -987,6 +987,146 @@ mod writers {
     }
 
     #[tokio::test]
+    async fn outbox_choice_immediate_use() -> Result<()> {
+        use crate::store::Keep;
+        let dir = tempfile::tempdir()?;
+        let h = Host::new(dir.path()).await?;
+        h.copy("old")?;
+        h.move_to(DomainPlace::Home).await?;
+        drop(h);
+
+        let h = restore(dir.path()).await?;
+        assert!(h.locate().await.is_err());
+        h.store.moved.write_formats(WRITERS);
+        let shown = h.store.outbox_difference().await?.unwrap();
+        assert!(h.store.settle_outbox(Keep::Home, "stale").await.is_err());
+        assert!(!handover::installed(&h.store.sqlite().pool).await?);
+        h.store
+            .settle_outbox(Keep::Home, shown["accept"].as_str().unwrap())
+            .await?;
+        // No locate or move between the choice and the first writes.
+        h.store.record_occurrence(&occurrence(2), 20).await?;
+        let due = h.store.due_intents(i64::MAX, 10).await?;
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].dedupe_key, occurrence(2).dedupe_key);
+        let (record, request) = make_notify_call("parent", "call-1", "req-1", true);
+        h.store.admit_managed_call(&record, &request).await?;
+        for call in [false, true] {
+            assert!(cause(&h, call).await?);
+            assert_eq!(count(&h, call).await?, 1);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn outbox_choice_missing_acknowledged_causes() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path();
+        let h = Host::new(path).await?;
+        h.move_to(DomainPlace::Home).await?;
+        let ledger = path.join("home/home.sqlite3");
+        let old = path.join("old-home");
+        Connection::open(&ledger)?.execute("VACUUM INTO ?", [old.to_str().unwrap()])?;
+        h.move_to(DomainPlace::Main).await?;
+        h.move_to(DomainPlace::Home).await?;
+        cause(&h, false).await?;
+        assert_eq!(count(&h, false).await?, 1);
+        assert_eq!(
+            h.db.query_row("SELECT count(*) FROM outbox_owed", [], |r| r
+                .get::<_, i64>(0))?,
+            0
+        );
+        drop(h);
+
+        crate::store::ledger_place::choice_tests::put_back(&old, &ledger);
+        let h = Host::open(path).await?;
+        assert!(h.locate().await.is_err());
+        let shown = h.store.outbox_difference().await?.unwrap();
+        for side in ["main", "home"] {
+            let rows = shown[side]["rows"]["intents"].as_array().unwrap();
+            assert!(
+                !rows
+                    .iter()
+                    .any(|row| row["key"] == expected(false).dedupe_key)
+            );
+        }
+        let warning = shown["after"].as_str().unwrap();
+        assert!(warning.contains("Home is older than Main"));
+        assert!(warning.contains("events and completed or failed calls"));
+        assert!(warning.contains("missing from both outboxes"));
+        Ok(())
+    }
+
+    // Executable proposal only. The call actor still owns its existing route.
+    #[tokio::test]
+    async fn outbox_choice_one_call_queue() -> Result<()> {
+        use crate::store::managed_calls::{ledger as calls, rules};
+        let dir = tempfile::tempdir()?;
+        let h = Host::new(dir.path()).await?;
+        h.move_to(DomainPlace::Home).await?;
+        h.ledger.install_core::<calls::CallTables>()?;
+        let (record, request) = make_notify_call("parent", "call-1", "req-1", true);
+        let mut entry = calls::Entry {
+            record,
+            request,
+            owner_turn: None,
+            dismissed: false,
+            owner: Some("owner".into()),
+            clear_generation: 0,
+            told: false,
+            read: false,
+        };
+        let initial = entry.clone();
+        h.ledger
+            .core::<calls::CallTables, _>(WriteClass::Control, move |tx| calls::admit(tx, &initial))
+            .await?;
+        let from = entry.record.revision;
+        entry.record = complete_steps(&entry.record, 200).pop().unwrap();
+        for rollback in [true, false] {
+            let end = entry.clone();
+            let result = h
+                .ledger
+                .core::<calls::CallTables, _>(WriteClass::Control, move |tx| {
+                    calls::change(tx, from, &end)?;
+                    let owner = end.owner.as_deref().unwrap();
+                    let item = rules::occurrence(&end.record).unwrap();
+                    access::accept(&tx.of::<Outbox>(), owner, &item, 200)?;
+                    ensure!(!rollback, "rollback call end");
+                    Ok(())
+                })
+                .await;
+            if rollback {
+                assert_eq!(result.unwrap_err().to_string(), "rollback call end");
+            } else {
+                result?;
+            }
+            h.ledger.read(|db| {
+                let call = calls::reads::one(db, "call-1")?.unwrap();
+                assert_eq!(
+                    call.record.revision,
+                    if rollback {
+                        from
+                    } else {
+                        entry.record.revision
+                    }
+                );
+                assert!(
+                    calls::reads::due(db, i64::MAX, 10)?.is_empty(),
+                    "second call queue"
+                );
+                Ok(())
+            })?;
+            assert_eq!(count(&h, true).await?, usize::from(!rollback));
+        }
+        assert!(
+            !h.store
+                .record_occurrence_inserted(&expected(true), 201)
+                .await?
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     #[ignore = "crash subprocess"]
     async fn writer_child() {
         let Some(dir) = std::env::var_os(DIR) else {

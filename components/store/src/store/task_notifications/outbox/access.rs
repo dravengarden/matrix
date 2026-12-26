@@ -19,28 +19,33 @@ pub(in crate::store) async fn record(
         "SELECT owner_user_id FROM sessions WHERE id=$1 AND owner_user_id IS NOT NULL AND system=FALSE")
         .bind(&session).fetch_optional(pool).await?;
     let Some(owner) = owner else { return Ok(false) };
-    let key = occurrence.dedupe_key.clone();
-    let destination = occurrence.destination.clone();
-    let marker = occurrence.marker.clone();
+    let occurrence = occurrence.clone();
+    home.write::<Outbox, _>(move |tx| accept(tx, &owner, &occurrence, now))
+        .await
+}
+
+pub(super) fn accept(
+    tx: &CoreTx<'_, Outbox>,
+    owner: &str,
+    occurrence: &Occurrence,
+    now: i64,
+) -> Result<bool> {
     let category = occurrence.category;
-    home.write::<Outbox, _>(move |tx| {
-        let inserted = tx.execute(
-            super::handover::ACCEPT,
-            params![
-                key,
-                owner,
-                session,
-                category.code(),
-                destination,
-                marker,
-                now.saturating_add(category.delay_ms()),
-                now.saturating_add(category.ttl_ms()),
-                now
-            ],
-        )?;
-        Ok(inserted == 1)
-    })
-    .await
+    let inserted = tx.execute(
+        super::handover::ACCEPT,
+        params![
+            occurrence.dedupe_key,
+            owner,
+            occurrence.session_id,
+            category.code(),
+            occurrence.destination,
+            occurrence.marker,
+            now.saturating_add(category.delay_ms()),
+            now.saturating_add(category.ttl_ms()),
+            now
+        ],
+    )?;
+    Ok(inserted == 1)
 }
 
 // A failed freeze_audience can also leave a committed Take between two
