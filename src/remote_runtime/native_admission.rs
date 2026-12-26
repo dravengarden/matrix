@@ -2648,6 +2648,7 @@ mod tests {
             &initial.id,
             Some(&worker),
             ("2.0.0", "sha256:v2"),
+            hub1.provider_reload_operation(&initial.id).as_deref(),
             false,
             None,
         );
@@ -2952,6 +2953,7 @@ mod tests {
                 &initial.id,
                 Some(&worker),
                 ("2.0.0", "sha256:v2"),
+                hub1.provider_reload_operation(&initial.id).as_deref(),
                 false,
                 Some("reset-r2-h1"),
             )

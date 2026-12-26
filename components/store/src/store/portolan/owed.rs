@@ -5,7 +5,8 @@ use crate::store::preferences::rows::{Approval, Audit};
 use anyhow::Result;
 
 macro_rules! owed {
-    ($storage:ty, $db:ty) => {
+    ($(#[$attr:meta])* $storage:ty, $db:ty) => {
+        $(#[$attr])*
         impl $storage {
             pub(in crate::store) async fn record_approval(
                 &self,
@@ -77,5 +78,9 @@ macro_rules! owed {
         }
     };
 }
-owed!(PostgresStorage, sqlx::Postgres);
+owed!(
+    #[allow(dead_code, reason = "Open catalog copies still call these methods")]
+    PostgresStorage,
+    sqlx::Postgres
+);
 owed!(SqliteStorage, sqlx::Sqlite);

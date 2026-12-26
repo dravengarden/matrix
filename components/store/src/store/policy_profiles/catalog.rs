@@ -3,8 +3,8 @@
 use super::{registry::Resource, snapshot::canonical};
 use crate::mcp_binding::{Binding, valid_epoch, validate_bindings};
 use crate::store::{
-    StorageBackend, Store, agents::home::change::Change, observed_sql as sql,
-    preferences::skills::catalog, skills::Skill,
+    Store, agents::home::change::Change, observed_sql as sql, preferences::skills::catalog,
+    skills::Skill,
 };
 use anyhow::{Result, ensure};
 use serde_json::Value;
@@ -79,47 +79,66 @@ impl Store {
     /// Each owner's seeds in one commit.
     pub(in crate::store) async fn index_catalog(&self) -> Result<()> {
         let turn = self.change_catalog().await?;
-        macro_rules! backfill {($db:expr)=>{{
-            let owners:Vec<(String,String)>=sql::query_as("SELECT DISTINCT owner_user_id,payload FROM agent_revisions WHERE schema_version=1").fetch_all(&$db.pool).await?;
-            let mut runtimes=std::collections::BTreeSet::new();
-            for (owner,data) in owners {
-                if let Ok(d)=serde_json::from_str::<crate::store::reader_floor::AgentRevision>(&data) && d.validate().is_ok(){
-                    runtimes.insert((owner,d.runtime));
+        {
+            let owners: Vec<(String, String)> = sql::query_as(
+                "SELECT DISTINCT owner_user_id,payload FROM agent_revisions WHERE schema_version=1",
+            )
+            .fetch_all(&self.sqlite().pool)
+            .await?;
+            let mut runtimes = std::collections::BTreeSet::new();
+            for (owner, data) in owners {
+                if let Ok(d) =
+                    serde_json::from_str::<crate::store::reader_floor::AgentRevision>(&data)
+                    && d.validate().is_ok()
+                {
+                    runtimes.insert((owner, d.runtime));
                 }
             }
-            let mut seeds = std::collections::BTreeMap::<String, [Vec<(Resource, String)>; 2]>::new();
-            for (owner,runtime) in runtimes {
+            let mut seeds =
+                std::collections::BTreeMap::<String, [Vec<(Resource, String)>; 2]>::new();
+            for (owner, runtime) in runtimes {
                 let [built_in, _] = seeds.entry(owner).or_default();
-                built_in.extend(catalog::SKILLS.iter().map(|def| (skill(def.id,&runtime), def.digest())));
+                built_in.extend(
+                    catalog::SKILLS
+                        .iter()
+                        .map(|def| (skill(def.id, &runtime), def.digest())),
+                );
             }
-            let rows:Vec<(String,String,i64,Value)>=sql::query_as("SELECT s.owner_user_id,t.key,t.revision,t.value FROM sessions s JOIN settings t ON t.key=($1 || s.id) WHERE s.owner_user_id IS NOT NULL").bind(crate::model::settings_keys::SESSION_MCP_BINDINGS_PREFIX).fetch_all(&$db.pool).await?;
-            for (owner,key,revision,raw) in rows {
-                if let Some(resources)=explicit(&owner,&raw){
-                    let source=canonical(&(key,revision))?;
+            let rows:Vec<(String,String,i64,Value)>=sql::query_as("SELECT s.owner_user_id,t.key,t.revision,t.value FROM sessions s JOIN settings t ON t.key=($1 || s.id) WHERE s.owner_user_id IS NOT NULL").bind(crate::model::settings_keys::SESSION_MCP_BINDINGS_PREFIX).fetch_all(&self.sqlite().pool).await?;
+            for (owner, key, revision, raw) in rows {
+                if let Some(resources) = explicit(&owner, &raw) {
+                    let source = canonical(&(key, revision))?;
                     let [_, explicit] = seeds.entry(owner).or_default();
-                    explicit.extend(resources.into_iter().map(|resource| (resource, source.clone())));
+                    explicit.extend(
+                        resources
+                            .into_iter()
+                            .map(|resource| (resource, source.clone())),
+                    );
                 }
             }
             for (owner, [built_in, explicit]) in seeds {
-                let mut tx = $db.policy_write_tx("policy_profiles::index_catalog").await?;
+                let mut tx = self
+                    .sqlite()
+                    .policy_write_tx("policy_profiles::index_catalog")
+                    .await?;
                 for (resource, source) in built_in.iter().chain(&explicit) {
                     let (digest, payload) = resource.payload()?;
                     let (table, prefix) = resource.table();
                     let id = seed_id(&owner, source, &digest, prefix)?;
                     let changed=sql::query(&format!("INSERT INTO {table}(owner_user_id,id,revision,schema_version,payload,digest,archived) VALUES($1,$2,1,1,$3,$4,FALSE) ON CONFLICT DO NOTHING")).bind(&owner).bind(&id).bind(&payload).bind(&digest).execute(&mut *tx).await?;
-                    if changed.rows_affected()==0 {
+                    if changed.rows_affected() == 0 {
                         let existing:String=sql::query_scalar(&format!("SELECT digest FROM {table} WHERE owner_user_id=$1 AND id=$2 AND revision=1")).bind(&owner).bind(&id).fetch_one(&mut *tx).await?;
-                        ensure!(existing==digest,"catalog identity conflict");
+                        ensure!(existing == digest, "catalog identity conflict");
                     }
                 }
-                let change = Change::Seed { resources: explicit };
-                $db.commit_catalog(tx, &turn, &owner, change, &[]).await?;
+                let change = Change::Seed {
+                    resources: explicit,
+                };
+                self.sqlite()
+                    .commit_catalog(tx, &turn, &owner, change, &[])
+                    .await?;
             }
-        }}}
-        match &self.backend {
-            StorageBackend::Postgres(db) => backfill!(db),
-            StorageBackend::Sqlite(db) => backfill!(db),
-        }
+        };
         Ok(())
     }
 }

@@ -11,15 +11,13 @@ use crate::store::notices::{
     ledger::{NoticeTables, moves},
     reads as rows,
 };
-use crate::store::{StorageBackend, Store, observed_sql as sql};
+use crate::store::{Store, observed_sql as sql};
 
 macro_rules! on_pool {
-    ($store:expr, $db:ident => $body:expr) => {
-        match &$store.backend {
-            StorageBackend::Postgres($db) => $body,
-            StorageBackend::Sqlite($db) => $body,
-        }
-    };
+    ($store:expr, $db:ident => $body:expr) => {{
+        let $db = $store.sqlite();
+        $body
+    }};
 }
 
 /// Why a notice of a moved session is `unknown` when the turn that could have

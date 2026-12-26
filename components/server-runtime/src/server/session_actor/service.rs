@@ -70,6 +70,9 @@ pub trait SessionActors: Send + Sync {
     /// When this release or host does not allow it, or the ledger does not take it.
     fn open_format<'a>(&'a self, gate: &'a Gate) -> BoxFuture<'a, Result<()>>;
 
+    /// Bound to the same ledger as the session actor that takes the birth.
+    fn birth_writer(&self, gate: &Gate) -> crate::store::session_marks::births::keyed::Writer;
+
     /// Give a new session to its actor, see [`Moves::give_birth`].
     ///
     /// # Errors
@@ -340,6 +343,10 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> SessionActors for
                 .await?;
             Ok(())
         })
+    }
+
+    fn birth_writer(&self, gate: &Gate) -> crate::store::session_marks::births::keyed::Writer {
+        crate::store::session_marks::births::keyed::Writer::new(self.host.ledger().clone(), gate)
     }
 
     fn give_birth<'a>(
