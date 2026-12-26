@@ -33,7 +33,14 @@ async fn end(state: &Arc<AppState>, store: &Store, session: &str) -> Result<(), 
         };
     };
     let close = match info.meta.execution_binding.as_ref() {
-        None => None,
+        None => {
+            let known = store.session_was_registered(session).await;
+            if known.map_err(|error| error.to_string())? {
+                return Err("nothing says which Machine has its environment".into());
+            }
+            // An environment is asked for only after the registration.
+            None
+        }
         Some(record) => match (record.preparation(), record.decode()) {
             (Some(preparation), _) => Some((
                 preparation.machine_id.clone(),
@@ -79,7 +86,7 @@ async fn end(state: &Arc<AppState>, store: &Store, session: &str) -> Result<(), 
                 "{machine} is not connected, its worker may still run"
             ));
         };
-        if runtime.reports_no_worker(session) {
+        if runtime.reports_worker_ended(session) {
             break;
         }
         if tokio::time::Instant::now() >= deadline {

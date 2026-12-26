@@ -58,6 +58,7 @@ mod interrupted_reload;
 mod subagent_delivery;
 #[cfg(test)]
 mod undelivered_replay_tests;
+mod worker_end;
 mod worker_tasks;
 pub use highwaters::RuntimeHighwaters;
 #[cfg(test)]
@@ -205,6 +206,8 @@ pub struct Shared {
     /// registry claims, not pending commands: absence never authorizes Machine broker
     /// to spawn while surviving workers are still converging.
     declarations: Mutex<HashMap<String, StartSession>>,
+    /// Sessions whose last stop the Machine refused: a missing worker proves no end.
+    refused_stops: Mutex<HashSet<String>>,
     /// The worker epoch each session's declaration repair was last sent for:
     /// a Machine acknowledges with the worker's own report, which still lacks
     /// the switches, so a repair goes once per worker.
@@ -390,6 +393,7 @@ impl RemoteRuntime {
                 pending_inventory: Mutex::new(HashMap::new()),
                 pending_tail_reads: Mutex::new(HashSet::new()),
                 pending_worker_events: Mutex::new(HashMap::new()),
+                refused_stops: Mutex::new(HashSet::new()),
                 withheld_events: Mutex::new(HashSet::new()),
                 cleared_workers: Mutex::default(),
                 stored_acks: Mutex::default(),
@@ -489,6 +493,7 @@ impl RemoteRuntime {
                 pending_inventory: Mutex::new(HashMap::new()),
                 pending_tail_reads: Mutex::new(HashSet::new()),
                 pending_worker_events: Mutex::new(HashMap::new()),
+                refused_stops: Mutex::new(HashSet::new()),
                 withheld_events: Mutex::new(HashSet::new()),
                 cleared_workers: Mutex::default(),
                 stored_acks: Mutex::default(),
@@ -2707,6 +2712,7 @@ async fn handle_frame<W: tokio::io::AsyncWrite + Unpin + Send>(
                 .await;
                 return Ok(());
             }
+            worker_end::note_stop_answer(shared, &session_id, &command_id, accepted);
             let Some((command, parked_ambiguous)) = notice_recovery::take_acked_command(
                 shared,
                 &session_id,

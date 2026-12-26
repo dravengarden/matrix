@@ -313,9 +313,10 @@ enum OperatorCommand {
         #[arg(long, required = true)]
         lose_unstored_output: bool,
     },
-    /// Say that a subagent has ended of which no Machine can tell any more, so
-    /// that the revocation of its account can go on. Its id is in the readiness
-    /// report of the revocation. One that is not stopping is refused.
+    /// Say that a subagent has ended of which no Machine can tell any more. Its
+    /// id is in the readiness report of the revocation of its account. This ends
+    /// only the wait for the subagent: the revocation still waits for the proof
+    /// that the session of the subagent has stopped. One that still works is refused.
     EndSubagent {
         #[arg(long)]
         subagent: String,

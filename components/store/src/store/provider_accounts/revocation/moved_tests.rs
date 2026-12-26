@@ -655,6 +655,23 @@ async fn a_plan_that_cannot_be_read_does_not_hold_up_the_others() {
     ] {
         store.execute_for_test(damaged).await.unwrap();
     }
+    // Text that is no text, a value that is no text, and a name that is none.
+    for (operation, result) in [
+        ("'a-bad-text'", "CAST(CAST(result AS BLOB)||x'ff' AS TEXT)"),
+        (
+            "'a-bad-string'",
+            "replace(result,'\"account_id\":\"','\"account_id\":\"'||CAST(x'ff' AS TEXT))",
+        ),
+        ("'a-blob'", "x'ff00'"),
+        ("CAST(x'61ff' AS TEXT)", "result"),
+    ] {
+        let damaged = format!(
+            "INSERT INTO provider_account_operations(owner_user_id,operation_id,request_hash,\
+             result) SELECT owner_user_id,{operation},request_hash,{result} \
+             FROM provider_account_operations WHERE operation_id='revoke'"
+        );
+        store.execute_for_test(&damaged).await.unwrap();
+    }
     let page = store.provider_account_revocations(None).await.unwrap();
     let operations: Vec<_> = page.operations.iter().map(|one| &one.operation).collect();
     assert_eq!(operations, ["revoke"]);

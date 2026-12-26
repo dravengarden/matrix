@@ -45,9 +45,9 @@ pub struct Page {
 fn readable<T: serde::de::DeserializeOwned>(
     owner: &str,
     operation: Option<&str>,
-    value: &str,
+    value: &[u8],
 ) -> Option<T> {
-    serde_json::from_str(value)
+    serde_json::from_slice(value)
         .inspect_err(|error| {
             tracing::error!(owner, operation, %error, "an account revocation cannot be read");
         })
@@ -96,7 +96,7 @@ impl Store {
         &self,
         owner: &str,
     ) -> Result<Vec<crate::provider_account::ProviderAccountId>> {
-        let rows = sql::query_scalar::<_, String>("SELECT result FROM provider_account_operations WHERE owner_user_id=$1 AND \
+        let rows = sql::query_scalar::<_, Vec<u8>>("SELECT CAST(result AS BLOB) FROM provider_account_operations WHERE owner_user_id=$1 AND \
             COALESCE(CASE WHEN json_valid(result) THEN json_type(result, '$.revocation') ELSE 'unreadable' END, 'null') <> 'null'")
         .bind(owner)
         .fetch_all(&self.sqlite().pool)
@@ -121,7 +121,7 @@ impl Store {
     pub async fn provider_account_revocations(&self, after: Option<&Cursor>) -> Result<Page> {
         let owner = after.map_or("", |cursor| cursor.owner.as_str());
         let operation = after.map_or("", |cursor| cursor.operation.as_str());
-        let rows = sql::query_as::<_, (String, String, String, String)>("SELECT o.owner_user_id,o.operation_id,o.result,r.value FROM provider_account_operations o \
+        let rows = sql::query_as::<_, (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>)>("SELECT CAST(o.owner_user_id AS BLOB),CAST(o.operation_id AS BLOB),CAST(o.result AS BLOB),CAST(r.value AS BLOB) FROM provider_account_operations o \
             JOIN provider_account_registries r ON r.owner_user_id=o.owner_user_id WHERE \
             COALESCE(CASE WHEN json_valid(o.result) THEN json_type(o.result, '$.revocation') ELSE 'unreadable' END, 'null') <> 'null' \
             AND (o.owner_user_id > $1 OR (o.owner_user_id=$1 AND o.operation_id > $2)) \
@@ -131,6 +131,13 @@ impl Store {
         let mut operations = Vec::new();
         let mut last = None;
         for (owner, operation, receipt, registry) in rows.into_iter().take(32) {
+            // The next page can begin with this row again, but after the last named one.
+            let (Ok(owner), Ok(operation)) =
+                (String::from_utf8(owner), String::from_utf8(operation))
+            else {
+                tracing::error!("an account revocation has no readable name");
+                continue;
+            };
             let receipt = readable::<Receipt>(&owner, Some(&operation), &receipt);
             let registry = readable::<Registry>(&owner, Some(&operation), &registry);
             let cursor = Cursor { owner, operation };

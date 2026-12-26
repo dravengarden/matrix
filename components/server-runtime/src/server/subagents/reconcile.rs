@@ -859,9 +859,9 @@ mod tests {
         }
     }
 
-    /// Its tools can be on another Machine, which says nothing about its worker.
+    /// Nobody can say it here: the Hub does not know the Machine of its tools.
     #[tokio::test]
-    async fn a_child_is_not_over_while_the_machine_of_its_worker_is_away() {
+    async fn a_child_is_not_over_before_its_machines_say_so() {
         let fixture = cut_off_child("codex").await;
         let store = fixture.state.store.as_ref().unwrap();
         let stopping = store.mark_subagent_stopping("parent", "sub-00000001", 7);

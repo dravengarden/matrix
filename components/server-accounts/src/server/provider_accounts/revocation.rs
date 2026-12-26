@@ -352,6 +352,8 @@ mod tests {
         assert!(result.get("remote_grants").is_none());
     }
     use crate::core::Hub;
+    use crate::machine_protocol::execution::Response as ExecutionResponse;
+    use crate::machine_protocol::{MachineCommand, MachineEvent};
     const OWNER: &str = "0123456789abcdef0123456789abcdef";
 
     async fn fixture(store: &Store) -> String {
@@ -487,6 +489,13 @@ mod tests {
         }
         // The start left it out.
         state.hub.delete_session("lost");
+        // The tools of `here` are on another Machine than its worker.
+        let tools = serde_json::json!({
+            "schema": 1, "phase": "preparing", "machine_id": "tools", "workspace_id": "w",
+            "runtime": {"machine_id": here.machine_id, "cwd": "/runtime/here"},
+            "source_path": "/w", "executor_digest": format!("sha256:{}", "ab".repeat(32)),
+        });
+        let tools = cowboy::execution_environment::ExecutionBinding::from_record(tools);
         let subagent = |child: &str| {
             format!(
                 "INSERT INTO subagent_sessions(subagent_id,parent_session_id,child_session_id,\
@@ -506,14 +515,62 @@ mod tests {
         assert!(stop().await);
 
         store.execute_for_test(&subagent("here")).await.unwrap();
-        assert!(!stop().await, "its Machine is not connected");
+        assert!(!stop().await, "nothing says where its tools are");
+        assert!(state.hub.session_info("here").is_some());
+        state.hub.delete_session("here");
+        state.hub.create_session(crate::core::SessionRegistration {
+            id: "here".into(),
+            provider: here.provider.clone(),
+            provider_account_id: here.provider_account_id.clone(),
+            provider_version: here.provider_version.clone(),
+            provider_generation_digest: here.provider_generation_digest.clone(),
+            provider_auth_generation: None,
+            provider_behavior: None,
+            machine_id: here.machine_id.clone(),
+            workspace_id: None,
+            workspace_name: None,
+            workspace_source_path: None,
+            execution_binding: Some(tools),
+            cwd: "/runtime/here".into(),
+            title: String::new(),
+            origin: here.origin,
+            system: false,
+            owner_user_id: None,
+            owner_username: None,
+        });
+        assert!(!stop().await, "the Machine of its tools is away");
+        let (tx, mut asked) = tokio::sync::mpsc::unbounded_channel();
+        let control = &state.machine_control;
+        let protocol = crate::machine_protocol::MACHINE_PROTOCOL_VERSION;
+        let connection = control.install("tools".into(), "one".into(), false, protocol, tx);
+        let mut closed = async || {
+            let Some(MachineCommand::Execution { request_id, .. }) = asked.recv().await else {
+                panic!("the tools were not asked");
+            };
+            let answer = MachineEvent::ExecutionResponse {
+                request_id,
+                response: Box::new(ExecutionResponse::Closed),
+            };
+            control.record_remote(&connection, answer);
+        };
+        let (ended, ()) = tokio::join!(stop(), closed());
+        assert!(!ended, "the Machine of its worker is not connected");
         assert!(state.hub.session_info("here").is_some());
         let runtime = RemoteRuntime::for_test(state.hub.clone(), Vec::new());
         runtime.connect_for_test();
         runtime.await_inventory_for_test(false);
         let machine = here.machine_id.clone();
-        state.runtime_router.install(machine, runtime);
-        assert!(stop().await);
+        state.runtime_router.install(machine, Arc::clone(&runtime));
+        // The Machine answers the stop of the worker as soon as it is there.
+        let answers = tokio::spawn(async move {
+            loop {
+                runtime.answer_stops_for_test(true).await;
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        });
+        let (ended, ()) = tokio::join!(stop(), closed());
+        assert!(ended);
+        answers.abort();
         assert!(state.hub.session_info("here").is_none());
         assert!(deleted("here").await);
 

@@ -4748,9 +4748,15 @@ back. Its row in `sessions` still has the owner and the Machine.
 - A subagent has ended when the Machine of its environment and the Machine of its worker
   have both said so, or when its session was never registered, so that no Machine got it.
   If one of them is away, or the Hub does not have the session, it stays open and the report
-  names it. `matrix operator end-subagent --subagent ID --it-has-ended` is for a person who
-  knows that it has ended. Nothing does this by itself.
-- A registry or a plan that cannot be read stops the recovery of its own revocations only.
+  names it. The same is true for a registered session of which nothing says where its
+  environment is. The worker has ended when its Machine took the stop: a refused stop or a
+  session that the broker only knows proves no end.
+- `matrix operator end-subagent --subagent ID --it-has-ended` is for a person who
+  knows that it has ended. Nothing does this by itself. It ends only the wait for the
+  subagent, not for the stop of its session. One that failed stays failed, and its parent
+  still hears of it.
+- A registry or a plan that cannot be read, also as text, stops the recovery of its own
+  revocations only.
 - Not live: agents change in `session_agents/advance.rs`, which is compiled only for tests.
   There a damaged operation of another account does not stop the change of an agent. If it
   can be the revocation of an account of that change, the change is refused.
@@ -4773,13 +4779,15 @@ back. Its row in `sessions` still has the owner and the Machine.
 - Verified-by: `test:components/server-accounts/src/server/standalone_browsers/lifecycle_tests.rs::a_profile_of_an_account_stays_where_an_agent_can_still_run`
 - Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::a_machine_is_busy_with_whatever_runs_there`
 - Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::the_agents_of_all_sessions_are_unknown_while_every_session_is_held`
+- Verified-by: `test:src/remote_runtime/worker_end.rs::a_worker_has_ended_only_when_the_machine_took_the_stop`
+- Verified-by: `test:components/store/src/store/subagents/tests.rs::one_that_failed_stays_failed_when_a_person_ends_it`
 - Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::a_mark_counts_also_when_the_ledger_has_no_parts`
 - Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::no_agent_changes_to_an_account_whose_revocation_is_damaged`
 - Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::a_plan_that_cannot_be_read_does_not_hold_up_the_others`
 - Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::the_end_of_one_agent_does_not_free_the_machine_of_another`
 - Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::subagents_that_cannot_be_read_hold_every_machine_and_are_named`
 - Verified-by: `test:components/server-accounts/src/server/provider_accounts/revocation.rs::a_subagent_is_not_over_before_its_machine_says_so`
-- Verified-by: `test:components/server-runtime/src/server/subagents/reconcile.rs::a_child_is_not_over_while_the_machine_of_its_worker_is_away`
+- Verified-by: `test:components/server-runtime/src/server/subagents/reconcile.rs::a_child_is_not_over_before_its_machines_say_so`
 - Verified-by: `test:components/server-accounts/src/server/provider_accounts/revocation/sandbox/tests.rs::no_sandbox_is_removed_while_the_agents_of_a_session_are_unknown`
 - Verified-by: `test:components/server-accounts/src/server/provider_accounts/revocation.rs::no_cleanup_begins_while_the_agents_of_a_session_are_unknown`
 - Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::a_session_whose_agents_are_here_gives_the_same_plan`
