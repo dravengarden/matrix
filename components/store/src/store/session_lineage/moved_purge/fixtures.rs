@@ -63,5 +63,9 @@ pub fn put(tx: &Tx<'_>, session: &str, state: &State<'_>) -> Result<()> {
             field(part, name, &value)?;
         }
     }
-    field("agent", "1", &json!({"agent_no": 1, "state": "active"}))
+    field(
+        "agent",
+        "1",
+        &json!({"agent_no": 1, "state": "active", "exit_evidence": null}),
+    )
 }
