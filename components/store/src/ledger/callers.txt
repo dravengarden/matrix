@@ -240,6 +240,8 @@ components/store/src/store/runtime_incidents/tests.rs
 components/store/src/store/runtime_incidents/with_rows.rs
 components/store/src/store/session_lineage/moved_purge.rs
 components/store/src/store/session_lineage/moved_purge/birth.rs
+components/store/src/store/session_lineage/moved_purge/kept.rs
+components/store/src/store/session_lineage/moved_purge/older.rs
 components/store/src/store/session_lineage/moved_purge_tests.rs
 components/store/src/store/session_lineage/purge_list.rs
 components/store/src/store/session_lineage/purge_list/reached.rs
