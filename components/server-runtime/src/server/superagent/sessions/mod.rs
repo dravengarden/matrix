@@ -283,6 +283,7 @@ impl<B: PoolBackend, E: ActorPackExecutor> Sessions<'_, B, E> {
             actor: &format!("session:{}", target.id),
             component: Some("session"),
             delivery: None,
+            source: session_actor::source(&command),
             owner_scope: self.scope,
             origin: AdmissionOrigin::LocalLoopback,
             home_epoch: self.host.ledger().epoch(),

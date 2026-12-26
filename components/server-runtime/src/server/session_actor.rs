@@ -716,7 +716,7 @@ async fn asked<B: PoolBackend, E: ActorPackExecutor>(
 }
 
 /// Who asks. What names nobody counts as the host's.
-fn source(command: &Command) -> Source {
+pub(super) fn source(command: &Command) -> Source {
     let Command::Decide { rule, .. } = command else {
         return Source::Host;
     };

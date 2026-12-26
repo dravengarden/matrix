@@ -64,6 +64,7 @@ async fn command(host: &Host, id: &str, op: &str, cmd: Command) -> Result<()> {
     let op = format!("session/{id}/{op}");
     let turn = Turn {
         component: Some("session"),
+        source: session_actor::source(&cmd),
         input: serde_json::to_value(cmd)?,
         ..request(host.ledger().epoch(), &actor, &op, 0)
     };
