@@ -79,7 +79,7 @@ async fn apply(state: Arc<AppState>, command: Command) -> Response {
                 .await
             {
                 Ok(token) => {
-                    supply_api::no_store_json(StatusCode::OK, serde_json::json!({"token":token}))
+                    supply_api::no_store_json(StatusCode::OK, &serde_json::json!({"token":token}))
                 }
                 Err(_) => (StatusCode::BAD_REQUEST, "Machine enrollment refused").into_response(),
             }
