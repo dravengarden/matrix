@@ -21,7 +21,6 @@ use tokio::sync::{broadcast, mpsc};
 use crate::persistence::EventReducer;
 use crate::runtime_wire::{WorkerSnapshot, WorkerState};
 use matrix_store::transcript::projection as transcript_projection;
-
 pub mod activity_preview;
 mod code_scope;
 mod colocated_publication;
@@ -142,6 +141,7 @@ pub mod session_triggers;
 mod worker_background;
 pub use code_scope::{CodeReadScope, SessionCodeScope};
 pub use session_trash::{TRASHED_SESSION_REFUSAL, Trashed};
+pub mod process_fanout;
 mod product_permissions;
 mod prompts_held;
 pub use product_permissions::ProductPermissionObservation;
