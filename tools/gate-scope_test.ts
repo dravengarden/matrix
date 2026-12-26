@@ -442,13 +442,15 @@ test("a gate on a small slice keeps its form, shows its lanes and stops its moni
   assert.match(failed.end, /^GATE END: full gate failed \(1\), /);
 }, 60_000);
 
-test("a failed gate ends with the tests that failed, each once", async () => {
+test("a failed gate ends with the tests that failed and why, each once", async () => {
   const r = repository();
   const at = (log: string) =>
     log.slice(log.indexOf("GATE FAILED:")).trimEnd().split("\n").slice(0, -1);
   const SAYS = [
     "        PASS [   0.1s] (1/3) pkg a::passes",
     "\u001b[31m        FAIL\u001b[0m [   1.824s] ( 2/3) pkg a::fails",
+    "    thread 'a::fails' (17) panicked at src/a.rs:7:5:",
+    "    assertion `left == right` failed: it   holds",
     "test a::fails ... FAILED",
     "     SIGKILL [   2.000s] ( 3/3) pkg a::killed",
     "        FAIL [   1.824s] ( 2/3) pkg a::fails",
@@ -459,6 +461,7 @@ test("a failed gate ends with the tests that failed, each once", async () => {
       "GATE FAILED:",
       "  lane test-rust-clock (exit 1)",
       "  test-rust-clock: pkg a::fails",
+      "  test-rust-clock: at src/a.rs:7:5: assertion `left == right` failed: it holds",
       "  test-rust-clock: pkg a::killed",
     ]);
   }

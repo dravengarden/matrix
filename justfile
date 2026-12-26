@@ -1404,7 +1404,7 @@ check-gate: toolchain-check
       echo "GATE START: web-only gate of $began; $about"
     fi
     monitor=""
-    # The end of a failed gate: each lane that failed and each test it names, once,
+    # The end of a failed gate: each lane that failed, each test it names and where it panicked, once,
     # as nextest, bun, cargo test and unittest print them.
     failed_tests() {
       local log
@@ -1414,10 +1414,13 @@ check-gate: toolchain-check
         [[ -f "$log" ]] || continue
         sed 's/\x1b\[[0-9;]*m//g' "$log" | awk -v lane="$(basename "${log/post-/}" .log)" '
           function add(name) { if (!(name in seen)) { seen[name]; if (++n <= 40) print "  " lane ": " substr(name, 1, 240) } }
+          function print_reason(line) { gsub(/ +/, " ", line); if (!(line in told)) { told[line]; if (++reasons <= 12) print "  " lane ": at " substr(line, 1, 240) } }
           /^ *(FAIL|LEAK-FAIL|TIMEOUT|ABORT|SIG[A-Z0-9]+) +\[[^]]*\]/ { nextest = 1; sub(/^[^]]*\] *(\([^)]*\) *)?/, ""); add($0) }
           /^\(fail\) / { sub(/ \[[0-9.]+m?s\]$/, ""); add(substr($0, 8)) }
           !nextest && /^test .* \.\.\. FAILED$/ { add($2) }
           /^(FAIL|ERROR): / { add($2 " " $3) }
+          reason != "" { print_reason(reason ": " $0); reason = "" }
+          / panicked at / { reason = $0; sub(/.* panicked at /, "", reason); sub(/:$/, "", reason) }
           END { if (n > 40) print "  " lane ": and " n - 40 " more" }'
       done
     }
