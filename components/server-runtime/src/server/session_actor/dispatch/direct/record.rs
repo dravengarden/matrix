@@ -122,7 +122,10 @@ impl Flight {
                 && sent.requested == p.requested,
             "different prompt"
         );
-        if sent.stage != Stage::Leaving || sent.cancelled || sent.over {
+        // The SQL row above says leaving. Contradictory delivery evidence
+        // cannot authorize a return to the queue.
+        ensure!(sent.stage == Stage::Leaving, "conflicting prompt stages");
+        if sent.cancelled || sent.over {
             return Ok(Some("prompt no longer leaving"));
         }
         if !current {

@@ -859,6 +859,22 @@ async fn pause_during_prepare_returns_the_prompt_without_marking_or_writing() ->
 }
 
 #[tokio::test]
+async fn conflicting_delivery_evidence_cannot_return_a_prompt() -> Result<()> {
+    for stage in [Stage::Delivered, Stage::Unconfirmed] {
+        let dir = tempfile::tempdir()?;
+        let mut state = submitted();
+        let sent = state.sent.as_mut().unwrap();
+        sent.requested = false;
+        sent.stage = stage;
+        let d = handler(seed_state(dir.path(), &state)?, dir.path(), Mode::Normal).await;
+        assert!(send(&d).await.is_err());
+        assert_eq!(d.transport.admissions.load(Ordering::SeqCst), 0);
+        assert!(!dir.path().join("frames").exists());
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn withdrawn_prompt_returns_unstarted_only_for_the_matching_effect() -> Result<()> {
     for cancelled in [true, false] {
         let dir = tempfile::tempdir()?;
