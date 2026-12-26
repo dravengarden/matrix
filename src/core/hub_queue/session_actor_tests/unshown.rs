@@ -100,7 +100,7 @@ fn only_the_actor_waits_for_a_prompt_that_nobody_showed() {
             let absent = own.clone();
             let sent = pair.actor(Command::NoTrace { epoch, absent, own }, None);
             assert_eq!(sent, Some(second));
-            assert_eq!(pair.recovered(), [first.clone()]);
+            assert_eq!(pair.recovered(), [first.as_str()]);
             assert!(pair.state.queue.is_empty());
 
             let id = pair.state.drafts[0].id.clone();
