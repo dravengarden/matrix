@@ -123,7 +123,7 @@ async fn either_choice_keeps_a_lost_reply_held() -> Result<()> {
                 .choose_session::<ContextTables>("s", keep, shown["accept"].as_str().unwrap(), &())
                 .await?;
             let rows = kept::<ContextTables>(&store, "s").await;
-            let held = value(&rows.context)?;
+            let held = value(rows.context.as_deref())?;
             assert_eq!(held["delivery"]["state"], "unknown");
             assert_eq!(held["delivery"]["operation"], "x");
             assert_eq!(held["future_field"], true);
@@ -150,6 +150,44 @@ async fn record_restore(ledger: &Ledger) -> Result<()> {
 }
 
 #[tokio::test]
+async fn doubt_holds_only_fork_keys_of_that_destination_on_either_side() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path();
+    let (store, _ledger) = start(dir).await;
+    for id in ["a", "b"] {
+        fill(&CASE, &store, id).await;
+        (CASE.ends)(&store, id).await?;
+        move_there::<ContextTables>(&store, dir, id, true).await?;
+    }
+    // Model different receipts on the two sides of a restore. Main
+    // still knows operation "a", while Home knows "other" for that ID.
+    {
+        let stay = store.sessions_stay().await;
+        let here = stay.side_of::<ContextTables>("a").await?.unwrap();
+        here.change(|tx, id| {
+            tx.execute(
+                "UPDATE core_session_context_rows SET fork=json_set(fork,'$.operation','other')
+                 WHERE session=?",
+                [id],
+            )?;
+            Ok(())
+        })
+        .await?;
+    }
+    store.change_mark::<ContextTables>("a", Some(DOUBT)).await?;
+    let stay = store.sessions_stay().await;
+    let (id, receipt) = stay.moved_fork("source", "b").await?.unwrap();
+    assert_eq!(id, "b");
+    assert_eq!(value(receipt.fork.as_deref())?["operation"], "b");
+    assert!(stay.moved_fork("source", "missing").await?.is_none());
+    assert!(stay.moved_fork("another-source", "a").await?.is_none());
+    for op in ["a", "other"] {
+        assert!(stay.moved_fork("source", op).await.is_err());
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn fork_index_finds_only_the_destination_and_checks_its_ownership() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let dir = tmp.path();
@@ -171,8 +209,7 @@ async fn fork_index_finds_only_the_destination_and_checks_its_ownership() -> Res
         assert!(stay.moved_fork("other", "s").await?.is_none());
         assert!(stay.moved_fork("source", "other").await?.is_none());
     }
-    // An unrelated hold must not hide a receipt. A miss cannot authorize
-    // another fork while a restored file could have lost its destination.
+    // A hold with no matching receipt affects neither hits nor misses.
     store.change_mark::<ContextTables>("a", Some(DOUBT)).await?;
     {
         let stay = store.sessions_stay().await;
@@ -181,7 +218,7 @@ async fn fork_index_finds_only_the_destination_and_checks_its_ownership() -> Res
             stay.moved_fork("source", "s").await?,
             Some(("s".into(), before))
         );
-        assert!(stay.moved_fork("source", "missing").await.is_err());
+        assert!(stay.moved_fork("source", "missing").await?.is_none());
     }
     store.change_mark::<ContextTables>("s", Some(DOUBT)).await?;
     assert!(
@@ -271,7 +308,7 @@ fn an_open_fork_or_revision_cannot_move() -> Result<()> {
         let rows=Stored{fork:Some(json!({"operation":"fork","source_session_id":"s","source_agent_session_id":"t","state":state}).to_string()),context:None};
         assert!(ContextTables::is_over(&rows).is_err());
         let joined = ContextTables::join(rows, None, &())?;
-        assert_eq!(value(&joined.fork)?["state"], "refused");
+        assert_eq!(value(joined.fork.as_deref())?["state"], "refused");
     }
     let rows = Stored {
         fork: Some("null".into()),

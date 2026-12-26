@@ -145,11 +145,14 @@ pub struct Stay<'a> {
 }
 
 impl Stay<'_> {
-    /// Resolve an index key to a candidate ID only. A hit still needs
-    /// side_of and Here::rows. An unresolved move can hide a missing hit.
+    /// An index can identify a destination before we have a session handle.
+    /// Select only its ID. The caller must still resolve ownership with
+    /// `side_of` and read the receipt through the resulting handle.
     async fn indexed_session<D: SessionDomain>(
         &self,
-        lookup: impl FnOnce(&Connection) -> Result<Option<String>> + Send + 'static,
+        table: &'static str,
+        query: &'static str,
+        key: [String; 2],
     ) -> Result<Option<String>> {
         let ledger = self.store.by_session::<D>()?.0.clone();
         let home = self
@@ -159,24 +162,22 @@ impl Stay<'_> {
             .get()
             .context("the Home is not open")?
             .clone();
-        let found = spawn_blocking(move || {
+        spawn_blocking(move || {
             ledger.read(|db| {
                 let tx = db.unchecked_transaction()?;
+                // Even a miss must come from the current file. Per-session
+                // restore epochs are checked on the matching handles below.
                 ensure!(
                     !ledger_restored_since(&tx, &home, recorded_restore(&tx)?)?,
                     "{OLDER_COPY}"
                 );
-                lookup(&tx)
+                if !has_table(&tx, table)? {
+                    return Ok(None);
+                }
+                Ok(tx.query_row(query, key, |row| row.get(0)).optional()?)
             })
         })
-        .await??;
-        if found.is_none() {
-            // A missing destination in a restored file is not proof of absence.
-            for id in self.store.known_sessions::<D>().await? {
-                self.side_of::<D>(&id).await?;
-            }
-        }
-        Ok(found)
+        .await?
     }
 
     /// The rows in the ledger, or `None` if the main Store has the session.

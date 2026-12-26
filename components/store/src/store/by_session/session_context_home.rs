@@ -28,9 +28,8 @@ pub struct Stored {
     pub context: Option<String>,
 }
 
-fn value(raw: &Option<String>) -> Result<Value> {
+fn value(raw: Option<&str>) -> Result<Value> {
     Ok(raw
-        .as_deref()
         .map(serde_json::from_str)
         .transpose()?
         .unwrap_or(Value::Null))
@@ -121,7 +120,7 @@ impl SessionDomain for ContextTables {
     }
 
     fn is_over(rows: &Stored) -> Result<()> {
-        let fork = value(&rows.fork)?;
+        let fork = value(rows.fork.as_deref())?;
         ensure!(
             fork.is_null()
                 || (matches!(
@@ -132,7 +131,7 @@ impl SessionDomain for ContextTables {
                     .all(|key| fork[*key].as_str().is_some_and(|s| !s.is_empty()))),
             "the native fork is open or invalid"
         );
-        let context = value(&rows.context)?;
+        let context = value(rows.context.as_deref())?;
         if !context.is_null() {
             let revision = context["revision"]
                 .as_u64()
@@ -155,9 +154,9 @@ impl SessionDomain for ContextTables {
     }
 
     fn join(mut kept: Stored, other: Option<&Stored>, _with: &()) -> Result<Stored> {
-        let mut context = value(&kept.context)?;
+        let mut context = value(kept.context.as_deref())?;
         let alternate = other
-            .map(|rows| value(&rows.context))
+            .map(|rows| value(rows.context.as_deref()))
             .transpose()?
             .unwrap_or_default();
         // Even when the chosen copy predates the send, keep its dispatch
@@ -180,9 +179,9 @@ impl SessionDomain for ContextTables {
             }
             kept.context = Some(context.to_string());
         }
-        let mut fork = value(&kept.fork)?;
+        let mut fork = value(kept.fork.as_deref())?;
         let other_fork = other
-            .map(|rows| value(&rows.fork))
+            .map(|rows| value(rows.fork.as_deref()))
             .transpose()?
             .unwrap_or_default();
         if fork.is_null() && other_fork.is_object() {
@@ -197,8 +196,8 @@ impl SessionDomain for ContextTables {
     }
 
     fn facts(rows: &Stored) -> Value {
-        let fork = value(&rows.fork).unwrap_or_default();
-        let context = value(&rows.context).unwrap_or_default();
+        let fork = value(rows.fork.as_deref()).unwrap_or_default();
+        let context = value(rows.context.as_deref()).unwrap_or_default();
         json!({"fork":fork["state"],"operation":fork["operation"],"revision":context["revision"],
             "applied":context["applied_revision"],"delivery":context["delivery"]["state"],
             "delivery_operation":context["delivery"]["operation"],"rollover":context["rollover"]["before"]})
@@ -231,39 +230,57 @@ impl Stay<'_> {
         Ok(self.side_of::<ContextTables>(session).await?.map(Here))
     }
 
-    /// The index identifies a candidate. Only its handle can give us the receipt.
+    /// A restored destination may have different fork keys in Main and
+    /// Home. Only a match on either side can put this lookup in doubt.
     ///
-    /// Before enabling writes for 1027, narrow the hold on an index miss.
-    /// Only a session whose Main or Home receipt could match this source
-    /// and operation may block lookup. Test that unrelated sessions in doubt
-    /// allow a miss and that a possible match on either side prevents retry.
+    /// A move leaves a copy of the fork receipt in Main. Do not write a
+    /// fork receipt first in Home, including at session birth, until retries
+    /// after a restore are safe. An older Home could lose the only receipt
+    /// and a retry after `None` could fork a second time.
     pub async fn moved_fork(
         &self,
         source: &str,
         operation: &str,
     ) -> Result<Option<(String, Stored)>> {
-        let (from, op) = (source.to_owned(), operation.to_owned());
-        let id = self
-            .indexed_session::<ContextTables>(move |db| {
-                if !has_table(db, "core_session_context_rows")? {
-                    return Ok(None);
-                }
-                let query = "SELECT session FROM core_session_context_rows
-                INDEXED BY core_session_context_operations WHERE fork IS NOT NULL
-                AND json_extract(fork,'$.source_session_id')=?
-                AND json_extract(fork,'$.operation')=?";
-                Ok(db
-                    .query_row(query, params![from, op], |row| row.get(0))
-                    .optional()?)
-            })
+        let (_, pool) = self.store.by_session::<ContextTables>()?;
+        let main = "SELECT substr(key,14) FROM settings WHERE key GLOB 'session_fork:*'
+            AND CASE WHEN json_valid(value) THEN
+                json_extract(value,'$.source_session_id')=$1 AND json_extract(value,'$.operation')=$2
+            END";
+        let candidates: Vec<String> = sql::query_scalar(main)
+            .bind(source)
+            .bind(operation)
+            .fetch_all(pool)
             .await?;
-        let Some(id) = id else { return Ok(None) };
+        let query = "SELECT session FROM core_session_context_rows
+            INDEXED BY core_session_context_operations WHERE fork IS NOT NULL
+            AND json_extract(fork,'$.source_session_id')=?
+            AND json_extract(fork,'$.operation')=?";
+        let home = self
+            .indexed_session::<ContextTables>(
+                "core_session_context_rows",
+                query,
+                [source.to_owned(), operation.to_owned()],
+            )
+            .await?;
+
+        // Resolve all matching Main copies before returning a Home hit.
+        // Main-owned receipts are read by the Main caller.
+        for id in candidates {
+            if home.as_ref() != Some(&id) {
+                ensure!(
+                    self.session_context(&id).await?.is_none() && home.is_none(),
+                    "fork destinations disagree"
+                );
+            }
+        }
+        let Some(id) = home else { return Ok(None) };
         let here = self
             .session_context(&id)
             .await?
             .context("fork destination is not here")?;
         let rows = here.rows().await?;
-        let receipt = value(&rows.fork)?;
+        let receipt = value(rows.fork.as_deref())?;
         ensure!(
             receipt["source_session_id"] == source && receipt["operation"] == operation,
             "fork changed"
