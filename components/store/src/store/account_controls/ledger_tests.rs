@@ -696,7 +696,7 @@ async fn after_a_ledger_that_could_not_be_read_only_a_person_opens_the_accounts(
     all_closed(&next, "gone").await;
 
     // Without the table, and then with it: the same start finds a readable ledger.
-    let says = |ledger: &Ledger| ledger.read(|db| has::<HoldTables>(db)).unwrap();
+    let says = |ledger: &Ledger| ledger.read(has::<HoldTables>).unwrap();
     for prepared in [false, true] {
         let ledger = open(dir);
         if prepared {
