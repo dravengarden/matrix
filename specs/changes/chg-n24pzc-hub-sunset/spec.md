@@ -1881,12 +1881,15 @@ Hub first. That stays until a session can have its details and its binding in th
 - **Evidence.** After the move the row of a session in the main Store is old. Its
   `execution_binding` can name a worktree of an earlier time. So commit 2 reads nothing
   from it. Whatever is not certain in commit 1, such as a binding that cannot be read,
-  refuses the purge there, before anything is gone.
+  refuses the purge there, before anything is gone. If commit 1 names no worktree,
+  commit 2 notes that too: then nothing is removed, whatever older receipts say.
 - **Older copies.** Commit 2 needs the generation of the mark and the exact time of the
   deletion that commit 1 saw. A main Store without them is another copy: nothing is
   removed, the purge stays open, and the log says why. The row of a finished purge stays
-  for good. If the main Store has such a session again, the start holds it, and nothing
-  sends, purges or cleans up until a person decides. An older ledger gives a purged
+  for good. Only two states of the main Store fit to a purge: the session with the
+  mark of its move, or the note of the purge and nothing else. In any other, also when it
+  never knew the session, the start holds the ID, and nothing sends, purges or cleans up
+  until a person decides. An older ledger gives a purged
   session to an actor that the main Store does not know; that is held as well.
 - **Clean-up of worktrees.** While a session has a mark of any kind, its worktree stays.
   This is no longer only a matter of the ledger's purge: before, a session that the start had
@@ -1906,6 +1909,7 @@ commit 1. And `library` as the owner of the operation.
 - Verified-by: `test:components/store/src/store/session_lineage/moved_purge_tests.rs::a_purge_records_what_the_ledger_says_and_not_the_old_rows`
 - Verified-by: `test:components/store/src/store/session_lineage/moved_purge_tests.rs::a_kill_at_any_step_purges_all_of_it_or_nothing`
 - Verified-by: `test:components/store/src/store/session_lineage/moved_purge_tests.rs::an_older_main_store_gives_nothing_away`
+- Verified-by: `test:components/server-runtime/src/server/session_trash/worktree_cleanup.rs::a_purge_in_the_ledger_gives_only_the_worktree_that_it_names`
 - Verified-by: `test:components/server-runtime/src/server/session_trash/worktree_cleanup.rs::a_worktree_stays_while_its_session_has_a_mark`
 
 #### Work leases, notices and rounds

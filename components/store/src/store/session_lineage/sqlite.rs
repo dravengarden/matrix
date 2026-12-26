@@ -829,9 +829,7 @@ pub(super) async fn delete_decided_sqlite(
     .await
     .context("delete a session that was purged in the ledger")?;
     ensure!(purged.len() == 1, "the deleted session is not there");
-    if let Some(worktree) = &purge.rest.worktree {
-        super::worktree_deletions::put_sqlite(tx, id, worktree).await?;
-    }
+    super::worktree_deletions::put_sqlite(tx, id, purge.rest.worktree.as_ref()).await?;
     let purging = serde_json::to_string(&purging)?;
     after_delete_sqlite(tx, &purged, &purging, now_ms, |_| {
         purge.rest.natives.clone()

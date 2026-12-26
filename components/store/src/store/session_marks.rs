@@ -94,7 +94,7 @@ type Owners = BTreeMap<String, Owner>;
 /// Why a session is left out that the ledger has purged.
 const PURGE_GOES_ON: &str = "this session is being deleted";
 const PURGED: &str =
-    "this session was deleted for good, but the main Store still has it; it may be an older copy";
+    "this session was deleted for good, but the main Store does not agree; it may be another copy";
 
 fn has_owners(db: &Connection) -> Result<bool> {
     let query = "SELECT EXISTS(SELECT 1 FROM sqlite_schema \
@@ -520,10 +520,11 @@ impl Store {
         Ok(())
     }
 
-    /// The sessions that the ledger has purged, and that the main Store still has. While the
-    /// main Store has a part to do, nothing of them changes here. A session after that, or
-    /// one without the mark that it had, can only come from an older copy. So a person
-    /// decides, and until then nothing may use or delete what is there.
+    /// The sessions that the ledger has purged. While the main Store has a part to do, it has
+    /// the session with the mark of its move. After that it has the note of the purge and
+    /// nothing else. Anything else can only come from another copy, also one that never knew
+    /// the session. So a person decides, and until then nothing may use or delete what is
+    /// there.
     async fn settle_purged(
         &self,
         purges: &BTreeMap<String, bool>,
@@ -533,31 +534,33 @@ impl Store {
             return Ok(BTreeMap::new());
         };
         let ids = serde_json::to_string(&purges.keys().collect::<Vec<_>>())?;
-        let there: Vec<String> = sql::query_scalar(
-            "SELECT id FROM sessions WHERE id IN (SELECT value FROM json_each($1))",
+        let found: Vec<(String, bool, bool)> = sql::query_as(
+            "SELECT value, value IN (SELECT id FROM sessions), \
+             value IN (SELECT session_id FROM session_purges) FROM json_each($1)",
         )
         .bind(ids)
         .fetch_all(&db.pool)
         .await
         .context("look for sessions that the ledger has purged")?;
-        let mut found = BTreeMap::new();
-        for (id, &goes_on) in purges {
-            let (row, mark) = (there.contains(id), marks.get(id));
-            // The decision left it with the mark of its move.
-            let same = !row || matches!(mark, Some(Mark::Moved { .. }));
-            if goes_on && same {
-                found.insert(id.clone(), LeftOut::Unavailable(PURGE_GOES_ON.to_owned()));
-            } else if row || mark.is_some() {
+        let mut left_out = BTreeMap::new();
+        for (id, row, noted) in found {
+            let goes_on = purges.get(&id).copied().unwrap_or_default();
+            let mark = marks.get(&id);
+            let before = goes_on && row && !noted && matches!(mark, Some(Mark::Moved { .. }));
+            let after = !row && noted && mark.is_none();
+            if before || (goes_on && after) {
+                left_out.insert(id, LeftOut::Unavailable(PURGE_GOES_ON.to_owned()));
+            } else if !after {
                 let held = Mark::Held {
                     reason: PURGED.to_owned(),
                 };
                 if mark != Some(&held) {
-                    self.mark_session(id, Some(&held)).await?;
+                    self.mark_session(&id, Some(&held)).await?;
                 }
-                found.insert(id.clone(), LeftOut::Unavailable(PURGED.to_owned()));
+                left_out.insert(id, LeftOut::Unavailable(PURGED.to_owned()));
             }
         }
-        Ok(found)
+        Ok(left_out)
     }
 
     /// Say so before the restore, which then brings back what the main Store

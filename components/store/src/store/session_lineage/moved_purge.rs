@@ -56,7 +56,8 @@ pub type Tx<'a> = CoreTx<'a, PurgeTables>;
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Rest {
-    /// `None` if the session had no worktree of its own, or it is not certain.
+    /// `None` if the session had no worktree of its own, or it is not certain. The main
+    /// Store then notes that nothing may be removed for it.
     pub worktree: Option<Worktree>,
     pub natives: Vec<PurgedSessionNativeScope>,
 }

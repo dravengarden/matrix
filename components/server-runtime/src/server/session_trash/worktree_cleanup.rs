@@ -133,7 +133,7 @@ async fn authorized(state: &AppState, machine: &str, candidate: &WorktreeCandida
         }
         // The journal of a Machine alone is no proof: a hard stop writes it too, also
         // for an automation run that lives on, or before an uninstall that is given up.
-        Ok(Evidence::LiveOrUnsupported | Evidence::Missing) => false,
+        Ok(Evidence::LiveOrUnsupported | Evidence::Kept | Evidence::Missing) => false,
         Err(error) => {
             tracing::warn!(session = %id, %error, "worktree deletion evidence unavailable");
             false
@@ -144,6 +144,7 @@ async fn authorized(state: &AppState, machine: &str, candidate: &WorktreeCandida
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::actor_ledger::{HomeWriter, Ledger, RecoveryEvidence, Startup, WriteClass};
     use crate::machine_protocol::{MachineCommand, MachineEvent};
     use crate::server::peer_notices::tests::document_fixture;
     use tokio::sync::mpsc;
@@ -335,6 +336,89 @@ mod tests {
         let mut other = candidate("sess-gone");
         other.journaled = false;
         assert!(!authorized(state, "host", &other).await);
+    }
+
+    /// Earlier evidence that a session with this ID was deleted.
+    async fn note_earlier_deletion(store: &crate::store::Store, id: &str) {
+        store
+            .execute_for_test(&format!(
+                "INSERT INTO archived_lineage_segments
+                 (segment_id,source_session_id,title,provider,before_seq,reason,created_at_ms)
+                 VALUES ('segment','{id}','test','codex',1,'delete',1)"
+            ))
+            .await
+            .unwrap();
+    }
+
+    /// The ledger decides about a session. Whatever it does not name stays, also when the
+    /// main Store has older evidence, or never knew the session.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_purge_in_the_ledger_gives_only_the_worktree_that_it_names() {
+        use crate::session_rows::{self, SessionTables};
+        use crate::store::preferences::faults;
+        use crate::store::session_lineage::moved_purge::{PurgeTables, Rest};
+
+        let id = "sess-ledger";
+        let candidate = WorktreeCandidate {
+            session_id: id.into(),
+            runtime: "host".into(),
+            incarnation: "incarnation".into(),
+            journaled: true,
+            root_identity: "test".into(),
+        };
+        for point in [None, Some("after the purge commit")] {
+            let home = tempfile::tempdir().unwrap();
+            let evidence = RecoveryEvidence {
+                deleted: &[],
+                revoked: &[],
+            };
+            let writer = HomeWriter::open(home.path(), 10, 1024, Startup::Live, evidence);
+            let ledger = Ledger::start(writer.unwrap());
+            ledger.install_core::<SessionTables>().unwrap();
+            ledger.install_core::<PurgeTables>().unwrap();
+            let fixture = document_fixture().await;
+            let store = fixture.state.store.as_ref().unwrap();
+            fixture.add(id, "codex", false).await;
+            store.delete_session(id).await.unwrap();
+            fixture.state.hub.detach_session(id);
+            note_earlier_deletion(store, id).await;
+            store
+                .execute_for_test(&format!(
+                    "UPDATE sessions SET deleted_at_ms=1 WHERE id='{id}'"
+                ))
+                .await
+                .unwrap();
+            let take = |_| {
+                ledger.core::<SessionTables, _>(WriteClass::Control, move |tx| {
+                    session_rows::take(tx, id)
+                })
+            };
+            store.move_session(&ledger, id, take).await.unwrap();
+            assert!(!authorized(&fixture.state, "host", &candidate).await);
+            // Its owner is not certain.
+            let purge = store.purge_moved(&ledger, id, 3, |_, _| Ok(Rest::default()));
+            let Some(point) = point else {
+                assert!(purge.await.unwrap());
+                assert_eq!(store.worktree_deletion(id).await.unwrap(), Evidence::Kept);
+                assert!(!authorized(&fixture.state, "host", &candidate).await);
+                continue;
+            };
+            assert!(faults::failing_at(point, purge).await.is_err());
+            // A main Store without the session, its mark and the note of the purge.
+            let older = document_fixture().await;
+            let store = older.state.store.as_ref().unwrap();
+            note_earlier_deletion(store, id).await;
+            for _ in 0..2 {
+                let home = Some(home.path().to_owned());
+                store.settle_session_marks(home, None).await.unwrap();
+                assert_eq!(store.finish_purges(&ledger).await.unwrap(), 0);
+                assert_eq!(
+                    store.worktree_deletion(id).await.unwrap(),
+                    Evidence::LiveOrUnsupported
+                );
+                assert!(!authorized(&older.state, "host", &candidate).await);
+            }
+        }
     }
 
     #[tokio::test]

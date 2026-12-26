@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, PartialEq, Eq)]
 pub enum Evidence {
     LiveOrUnsupported,
+    /// It was purged, and it is not certain that its worktree may go.
+    Kept,
     /// Nothing is known of it. This database can be an older copy, and the session can
     /// live.
     Missing,
@@ -31,17 +33,22 @@ pub struct Worktree {
     pub incarnation: String,
 }
 
-/// Record it in the transaction that deletes the session.
+/// Record it in the transaction that deletes the session. `None` keeps whatever there is:
+/// that row has no Machine, so an earlier release keeps it too, and it is asked before the
+/// older receipts.
 pub(super) async fn put_sqlite(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     id: &str,
-    worktree: &Worktree,
+    worktree: Option<&Worktree>,
 ) -> Result<()> {
+    let (runtime, execution, incarnation) = worktree.map_or(("", "", ""), |of| {
+        (&of.runtime, &of.execution, &of.incarnation)
+    });
     sql::query(PUT_SQLITE)
         .bind(id)
-        .bind(&worktree.runtime)
-        .bind(&worktree.execution)
-        .bind(&worktree.incarnation)
+        .bind(runtime)
+        .bind(execution)
+        .bind(incarnation)
         .execute(&mut **tx)
         .await?;
     Ok(())
@@ -133,6 +140,9 @@ impl Store {
             .await?,
         };
         if let Some((runtime, execution, incarnation)) = archived {
+            if execution.is_empty() {
+                return Ok(Evidence::Kept);
+            }
             return Ok(Evidence::Deleted {
                 runtime,
                 execution,
