@@ -1,6 +1,6 @@
 //! Compatibility with the original WORK generation. Keep the installed schema
 //! and the account and capacity readers. Never discard a legacy run on either move.
-use anyhow::{Result, bail, ensure};
+use anyhow::{Result, ensure};
 use rusqlite::params;
 
 use super::Load;
@@ -8,7 +8,7 @@ use crate::{
     actor_ledger::{Connection, CoreTables, CoreTx},
     ledger_format,
     store::{
-        StorageBackend, Store,
+        Store,
         ledger_place::{Back, Domain, Place, Table},
         observed_sql as sql,
     },
@@ -141,9 +141,7 @@ impl Domain for WorkflowTables {
     }
 
     async fn read_main(store: &Store) -> Result<()> {
-        let StorageBackend::Sqlite(db) = &store.backend else {
-            bail!("only SQLite work can move")
-        };
+        let db = store.sqlite();
         for table in FENCED.into_iter().chain(["workflow_notices"]) {
             let query = format!("SELECT EXISTS(SELECT 1 FROM {table})");
             let found: bool = sql::query_scalar(&query).fetch_one(&db.pool).await?;

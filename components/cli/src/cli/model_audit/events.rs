@@ -1,13 +1,14 @@
 //! Transcript inputs for local reports. Session keys join to the audit's local
 //! snapshot. No prompt text, tool input or generated content leaves the reader.
 use super::{StoresArgs, open};
+use crate::context_rollover::{CLEAR_UPDATE, MARKER};
 use crate::store::transcripts::{Find, Kind, Row};
 use serde_json::{Value, json};
 
 const KINDS: &[Kind] = &[
     Kind::Event("turn_end"),
-    Kind::Update("context_cleared"),
-    Kind::Update("context_rolled_over"),
+    Kind::Update(CLEAR_UPDATE),
+    Kind::Update(MARKER),
     Kind::Update("compaction_update"),
     Kind::Update("user_message_chunk"),
 ];

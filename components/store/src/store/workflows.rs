@@ -2,7 +2,7 @@
 pub mod ledger;
 
 use super::{
-    NoticeDeliveryState, StorageBackend, Store,
+    NoticeDeliveryState, Store,
     ledger_place::{from_place, main},
     notices::{ledger::NoticeTables, reads},
     observed_sql as sql,

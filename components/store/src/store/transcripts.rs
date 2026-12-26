@@ -709,28 +709,6 @@ pub fn images(db: &rusqlite::Connection) -> Result<std::collections::HashSet<Str
     Ok(names.collect::<Result<_, _>>()?)
 }
 
-/// The rows in `events` that this reader may see.
-macro_rules! main_rows {
-    ($tx:expr, $session:expr, $reader:expr) => {
-        match $reader {
-            As::Session => 0..i64::MAX,
-            As::Fork(fork) => {
-                // A sealed or detached edge reads archived rows, not these.
-                let before: Option<i64> = sql::query_scalar(
-                    "SELECT max(before_seq) FROM session_lineage_edges \
-                     WHERE parent_session_id = $1 AND child_session_id = $2 \
-                     AND segment_id IS NULL AND NOT display_detached",
-                )
-                .bind($session)
-                .bind(fork)
-                .fetch_one(&mut **$tx)
-                .await?;
-                0..before.with_context(|| format!("{fork} reads no rows of {}", $session))?
-            }
-        }
-    };
-}
-
 impl Store {
     pub async fn durable_session_events_after(
         &self,
@@ -887,9 +865,7 @@ impl Store {
     }
 
     pub(super) async fn transcript_marked(&self, session_id: &str) -> Result<bool> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            return Ok(false);
-        };
+        let db = self.sqlite();
         sql::query_scalar("SELECT EXISTS(SELECT 1 FROM settings WHERE key = $1)")
             .bind(mark_key(session_id))
             .fetch_one(&db.pool)
@@ -933,9 +909,7 @@ impl Store {
 
     /// The sessions with a mark, and what it says.
     pub(super) async fn transcript_marks(&self) -> Result<Vec<(String, String)>> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            return Ok(Vec::new());
-        };
+        let db = self.sqlite();
         let marks: Vec<(String, String)> =
             sql::query_as("SELECT key, value FROM settings WHERE substr(key, 1, length($1)) = $1")
                 .bind(mark_key(""))
@@ -963,29 +937,29 @@ impl Store {
         session_id: &str,
         reader: As<'_>,
     ) -> Result<Transcript<'static>> {
-        let db = match &self.backend {
-            StorageBackend::Postgres(db) => {
-                let mut tx = sql::begin_with(&db.pool, "BEGIN ISOLATION LEVEL REPEATABLE READ")
-                    .await
-                    .context("open transcript")?;
-                let visible = main_rows!(&mut tx, session_id, reader);
-                return Ok(Transcript {
-                    session_id: session_id.to_owned(),
-                    snapshot: Snapshot::Postgres(Tx::Own(tx)),
-                    dialect: &POSTGRES,
-                    visible,
-                    objects: None,
-                });
-            }
-            StorageBackend::Sqlite(db) => db,
-        };
+        let db = self.sqlite();
         // A move marks the session before it commits, so without a mark these
         // rows are the transcript.
         let (mut main, moved) = self.main_or_ledger(db, session_id, reader).await?;
         if let Some(moved) = moved {
             return Ok(moved);
         }
-        let visible = main_rows!(&mut main, session_id, reader);
+        let visible = match reader {
+            As::Session => 0..i64::MAX,
+            As::Fork(fork) => {
+                // A sealed or detached edge reads archived rows, not these.
+                let before: Option<i64> = sql::query_scalar(
+                    "SELECT max(before_seq) FROM session_lineage_edges \
+                     WHERE parent_session_id = $1 AND child_session_id = $2 \
+                     AND segment_id IS NULL AND NOT display_detached",
+                )
+                .bind(session_id)
+                .bind(fork)
+                .fetch_one(&mut *main)
+                .await?;
+                0..before.with_context(|| format!("{fork} reads no rows of {session_id}"))?
+            }
+        };
         Ok(Transcript {
             session_id: session_id.to_owned(),
             snapshot: Snapshot::Sqlite(Tx::Own(main)),
@@ -1001,9 +975,7 @@ impl Store {
         session_id: &str,
         reader: As<'_>,
     ) -> Result<Option<Transcript<'static>>> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            return Ok(None);
-        };
+        let db = self.sqlite();
         Ok(self.main_or_ledger(db, session_id, reader).await?.1)
     }
 
@@ -1095,9 +1067,7 @@ impl Store {
 
     /// Mark the session before the commit that moves it, and `done` after it.
     pub(crate) async fn mark_transcript(&self, session_id: &str, done: bool) -> Result<()> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            bail!("the ledger takes transcripts only from SQLite");
-        };
+        let db = self.sqlite();
         sql::query(
             "INSERT INTO settings(key, value, updated_at_ms) VALUES ($1, $2, $3) \
              ON CONFLICT(key) DO UPDATE SET value = excluded.value, \
@@ -1125,9 +1095,7 @@ impl Store {
 
     /// The session did not move. Only the ledger can tell.
     pub(crate) async fn unmark_transcript(&self, session_id: &str) -> Result<()> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            return Ok(());
-        };
+        let db = self.sqlite();
         sql::query("DELETE FROM settings WHERE key = $1")
             .bind(mark_key(session_id))
             .execute(&db.pool)

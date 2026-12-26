@@ -1,7 +1,7 @@
 //! Controller-private receipts. These keys are deliberately outside the Hub
 //! setting allowlist. A pending operation never becomes a fresh write on TTL.
 use super::session_marks::births::keyed::Keys;
-use super::{StorageBackend, Store, observed_sql as sql};
+use super::{Store, observed_sql as sql};
 use anyhow::Result;
 use rusqlite::OptionalExtension as _;
 use serde_json::Value;
@@ -27,26 +27,16 @@ impl Store {
                    rusqlite::params![key,value,chrono::Utc::now().timestamp_millis()])? == 1)
             }).await;
         }
-        let inserted = match &self.backend {
-            StorageBackend::Postgres(db) => {
-                let statement = "INSERT INTO settings(key,value,updated_at) VALUES ($1,$2,now()) ON CONFLICT(key) DO NOTHING";
-                sql::query(statement)
-                    .bind(key)
-                    .bind(record)
-                    .execute(&db.pool)
-                    .await?
-                    .rows_affected()
-            }
-            StorageBackend::Sqlite(db) => {
-                let statement = "INSERT INTO settings(key,value,updated_at_ms) VALUES ($1,$2,$3) ON CONFLICT(key) DO NOTHING";
-                sql::query(statement)
-                    .bind(key)
-                    .bind(record.to_string())
-                    .bind(chrono::Utc::now().timestamp_millis())
-                    .execute(&db.pool)
-                    .await?
-                    .rows_affected()
-            }
+        let inserted = {
+            let db = self.sqlite();
+            let statement = "INSERT INTO settings(key,value,updated_at_ms) VALUES ($1,$2,$3) ON CONFLICT(key) DO NOTHING";
+            sql::query(statement)
+                .bind(key)
+                .bind(record.to_string())
+                .bind(chrono::Utc::now().timestamp_millis())
+                .execute(&db.pool)
+                .await?
+                .rows_affected()
         };
         Ok(inserted == 1)
     }
@@ -67,25 +57,13 @@ impl Store {
                 })
                 .await;
         }
-        let result = match &self.backend {
-            StorageBackend::Postgres(db) => {
-                sql::query_scalar("SELECT value FROM settings WHERE key=$1")
-                    .bind(key)
-                    .fetch_optional(&db.pool)
-                    .await?
-            }
-            StorageBackend::Sqlite(db) => {
-                sql::query_scalar::<_, String>("SELECT value FROM settings WHERE key=$1")
-                    .bind(key)
-                    .fetch_optional(&db.pool)
-                    .await?
-                    .map(|s| serde_json::from_str(&s))
-                    .transpose()?
-            }
-        };
-        if matches!(&self.backend, StorageBackend::Sqlite(_)) {
-            self.still_in_main::<Keys>().await?;
-        }
+        let result = sql::query_scalar::<_, String>("SELECT value FROM settings WHERE key=$1")
+            .bind(key)
+            .fetch_optional(&self.sqlite().pool)
+            .await?
+            .map(|s| serde_json::from_str(&s))
+            .transpose()?;
+        self.still_in_main::<Keys>().await?;
         Ok(result)
     }
     pub async fn finish_creation(
@@ -107,28 +85,17 @@ impl Store {
                 Ok(())
             }).await;
         }
-        let updated = match &self.backend {
-            StorageBackend::Postgres(db) => {
-                let statement = "UPDATE settings SET value=$2,revision=revision+1,updated_at=now() WHERE key=$1 AND value=$3";
-                sql::query(statement)
-                    .bind(key)
-                    .bind(receipt)
-                    .bind(record)
-                    .execute(&db.pool)
-                    .await?
-                    .rows_affected()
-            }
-            StorageBackend::Sqlite(db) => {
-                let statement = "UPDATE settings SET value=$2,revision=revision+1,updated_at_ms=$4 WHERE key=$1 AND value=$3";
-                sql::query(statement)
-                    .bind(key)
-                    .bind(receipt.to_string())
-                    .bind(record.to_string())
-                    .bind(chrono::Utc::now().timestamp_millis())
-                    .execute(&db.pool)
-                    .await?
-                    .rows_affected()
-            }
+        let updated = {
+            let db = self.sqlite();
+            let statement = "UPDATE settings SET value=$2,revision=revision+1,updated_at_ms=$4 WHERE key=$1 AND value=$3";
+            sql::query(statement)
+                .bind(key)
+                .bind(receipt.to_string())
+                .bind(record.to_string())
+                .bind(chrono::Utc::now().timestamp_millis())
+                .execute(&db.pool)
+                .await?
+                .rows_affected()
         };
         anyhow::ensure!(updated == 1, "creation receipt already sealed");
         Ok(())
@@ -140,25 +107,17 @@ impl Store {
     /// Registration commits sessions and consumes the matching intent atomically.
     pub async fn resolve_creation(&self, claim: &Value, response: Option<Value>) -> Result<Value> {
         const SQL: &str = "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=$1 AND COALESCE(owner_user_id,CASE WHEN required_policy_schema=1 THEN 'local' END)=$2)";
-        macro_rules! registered {
-            ($db:expr,$id:expr,$owner:expr) => {
-                sql::query_scalar::<_, bool>(SQL)
-                    .bind($id)
-                    .bind($owner)
-                    .fetch_one(&$db.pool)
-                    .await?
-            };
-        }
         let id = claim["session_id"]
             .as_str()
             .ok_or_else(|| anyhow::anyhow!("legacy uncorrelated creation"))?;
         let owner = claim["owner"]
             .as_str()
             .ok_or_else(|| anyhow::anyhow!("missing creation owner"))?;
-        let committed = match &self.backend {
-            StorageBackend::Postgres(db) => registered!(db, id, owner),
-            StorageBackend::Sqlite(db) => registered!(db, id, owner),
-        };
+        let committed = sql::query_scalar::<_, bool>(SQL)
+            .bind(id)
+            .bind(owner)
+            .fetch_one(&self.sqlite().pool)
+            .await?;
         if committed {
             if let Some(record) = response.filter(|r| {
                 r["status"]
@@ -186,17 +145,12 @@ impl Store {
         serde_json::json!({"status":409,"body":"Session was not registered. Submit again."})
     }
     pub(super) async fn recover_creations(&self) -> Result<()> {
-        if matches!(&self.backend, StorageBackend::Sqlite(_))
-            && self.moved_mark::<Keys>().await?.is_some()
-        {
+        if self.moved_mark::<Keys>().await?.is_some() {
             // Migration runs before Home location. Do not resolve frozen claims.
             return Ok(());
         }
         loop {
-            let rows:Vec<(String,Value)>=match &self.backend {
-                StorageBackend::Postgres(db)=>sql::query_as("SELECT key,value FROM settings WHERE key LIKE 'session-create:%' AND value->>'pending'='true' AND value->>'session_id' IS NOT NULL LIMIT 100").fetch_all(&db.pool).await?,
-                StorageBackend::Sqlite(db)=>sql::query_as::<_,(String,String)>("SELECT key,value FROM settings WHERE key LIKE 'session-create:%' AND json_extract(value,'$.pending')=1 AND json_extract(value,'$.session_id') IS NOT NULL LIMIT 100").fetch_all(&db.pool).await?.into_iter().map(|(k,v)|Ok((k,serde_json::from_str(&v)?))).collect::<Result<_>>()?,
-            };
+            let rows:Vec<(String,Value)>=sql::query_as::<_,(String,String)>("SELECT key,value FROM settings WHERE key LIKE 'session-create:%' AND json_extract(value,'$.pending')=1 AND json_extract(value,'$.session_id') IS NOT NULL LIMIT 100").fetch_all(&self.sqlite().pool).await?.into_iter().map(|(k,v)|Ok((k,serde_json::from_str(&v)?))).collect::<Result<_>>()?;
             if rows.is_empty() {
                 return Ok(());
             }
