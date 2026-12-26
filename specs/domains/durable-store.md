@@ -27,9 +27,9 @@ runtime check.
 - Paired PostgreSQL/SQLite migrations that must stay textually equivalent
   are asserted equal after mapping `BIGINT` to `INTEGER`.
 
-- Verified-by: `test:src/migration_policy.rs::published_postgres_migrations_are_immutable`
-- Verified-by: `test:src/migration_policy.rs::published_sqlite_migrations_are_immutable`
-- Verified-by: `test:src/migration_policy.rs::doc_translation_cache_and_session_active_spec_migrations_have_backend_parity`
+- Verified-by: `test:tools/source-scans/migration_policy.rs::published_postgres_migrations_are_immutable`
+- Verified-by: `test:tools/source-scans/migration_policy.rs::published_sqlite_migrations_are_immutable`
+- Verified-by: `test:tools/source-scans/migration_policy.rs::doc_translation_cache_and_session_active_spec_migrations_have_backend_parity`
 
 ### req-6d2w4b: Startup migration tolerates rollback, not tampering
 
@@ -59,7 +59,7 @@ version 8 (`sqlite/0008_baseline.sql`). Older history was squashed into it
 - Verified-by: `test:components/store/src/migration_compat.rs::only_a_complete_verified_legacy_ledger_needs_a_marker`
 - Verified-by: `test:components/store/src/migration_compat.rs::partial_or_modified_history_fails_closed`
 - Verified-by: `test:components/store/src/store/sqlite.rs::complete_legacy_ledger_is_marked_without_reapplying_schema`
-- Verified-by: `test:src/migration_policy.rs::baselines_preserve_predecessor_rollback_ledgers`
+- Verified-by: `test:tools/source-scans/migration_policy.rs::baselines_preserve_predecessor_rollback_ledgers`
 
 ### req-6d2w4d: Data-preserving migrations carry a fixture
 
@@ -282,4 +282,4 @@ expired authority or unavailable storage.
 
 - Verified-by: manual: Race concurrent consumers on SQLite and PostgreSQL and restart after prepare, consume and effect start to verify at most one dispatch.
 - Verified-by: `test:components/store/src/store/cardea_v4.rs::sqlite_cardea_v4_restart_and_single_effect`
-- Verified-by: `test:src/migration_policy.rs::cardea_v4_migrations_have_backend_parity`
+- Verified-by: `test:tools/source-scans/migration_policy.rs::cardea_v4_migrations_have_backend_parity`

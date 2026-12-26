@@ -6,7 +6,7 @@ use super::{
     steps::{Command, Reply, Step},
 };
 use crate::store::{
-    StorageBackend, Store,
+    Store,
     managed_calls::ledger::{CallTables, approval_reads as rows},
 };
 
@@ -39,10 +39,7 @@ impl Store {
         at_ms: i64,
         step: Step,
     ) -> Result<Answer> {
-        let takes = match &self.backend {
-            StorageBackend::Postgres(db) => db.parent_takes(parent, new_work).await?,
-            StorageBackend::Sqlite(db) => db.parent_takes(parent, new_work).await?,
-        };
+        let takes = self.sqlite().parent_takes(parent, new_work).await?;
         if !takes {
             return Ok(None);
         }

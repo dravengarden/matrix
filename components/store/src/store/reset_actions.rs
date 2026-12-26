@@ -9,8 +9,8 @@
 //! (`account-<id>`) is visible only to its owner. That filter runs in SQL, before
 //! the row limit, so another owner's rows can never displace or reveal the caller's.
 use super::{
-    DiagnosticLogDetail, DiagnosticLogSection, PostgresStorage, SqliteStorage, StorageBackend,
-    Store, diagnostic_field, diagnostic_title, optional_diagnostic_field,
+    DiagnosticLogDetail, DiagnosticLogSection, PostgresStorage, SqliteStorage, Store,
+    diagnostic_field, diagnostic_title, optional_diagnostic_field,
 };
 use crate::store::observed_sql as sql;
 use anyhow::{Context as _, Result};
@@ -100,29 +100,33 @@ impl ProviderActionLog {
     }
 }
 
-macro_rules! shared_impl {
-    ($backend:ty) => {
-        impl $backend {
-            /// A Service-lane row, for the Service-wide diagnostics view.
-            pub(super) async fn service_action_log(
-                &self,
-                id: i64,
-            ) -> Result<Option<ProviderActionLog>> {
-                let row: Option<Row> = sql::query_as(&format!(
-                    "{COLUMNS} WHERE id = $1 AND provider NOT LIKE 'account-%'"
-                ))
-                .bind(id)
-                .fetch_optional(&self.pool)
-                .await
-                .context("load automation diagnostic detail")?;
-                Ok(row.map(into_log))
-            }
-        }
-    };
+impl SqliteStorage {
+    /// A Service-lane row, for the Service-wide diagnostics view.
+    pub(super) async fn service_action_log(&self, id: i64) -> Result<Option<ProviderActionLog>> {
+        let row: Option<Row> = sql::query_as(&format!(
+            "{COLUMNS} WHERE id = $1 AND provider NOT LIKE 'account-%'"
+        ))
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .context("load automation diagnostic detail")?;
+        Ok(row.map(into_log))
+    }
 }
 
-shared_impl!(PostgresStorage);
-shared_impl!(SqliteStorage);
+impl PostgresStorage {
+    /// A Service-lane row, for the Service-wide diagnostics view.
+    pub(super) async fn service_action_log(&self, id: i64) -> Result<Option<ProviderActionLog>> {
+        let row: Option<Row> = sql::query_as(&format!(
+            "{COLUMNS} WHERE id = $1 AND provider NOT LIKE 'account-%'"
+        ))
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .context("load automation diagnostic detail")?;
+        Ok(row.map(into_log))
+    }
+}
 
 impl SqliteStorage {
     /// The newest Service-lane rows only, for the Service-wide diagnostics
@@ -155,12 +159,10 @@ pub(super) fn ensure_reset_provider(provider: &str) -> Result<()> {
 
 /// The same statement on either backend.
 macro_rules! on_backend {
-    ($store:expr, $db:ident => $run:expr) => {
-        match &$store.backend {
-            StorageBackend::Postgres($db) => $run,
-            StorageBackend::Sqlite($db) => $run,
-        }
-    };
+    ($store:expr, $db:ident => $run:expr) => {{
+        let $db = $store.sqlite();
+        $run
+    }};
 }
 
 impl Store {
@@ -314,30 +316,15 @@ impl Store {
     ) -> Result<Vec<ProviderActionLog>> {
         let lanes = serde_json::to_string(lanes)?;
         let limit = limit.clamp(1, 200);
-        let rows: Vec<Row> = match &self.backend {
-            StorageBackend::Postgres(db) => {
-                sql::query_as(&format!(
-                    "{COLUMNS} WHERE provider NOT LIKE 'account-%' \
-                     OR provider IN (SELECT jsonb_array_elements_text($1::jsonb)) \
-                     ORDER BY created_at_ms DESC, id DESC LIMIT $2"
-                ))
-                .bind(&lanes)
-                .bind(limit)
-                .fetch_all(&db.pool)
-                .await
-            }
-            StorageBackend::Sqlite(db) => {
-                sql::query_as(&format!(
-                    "{COLUMNS} WHERE provider NOT LIKE 'account-%' \
+        let rows: Vec<Row> = sql::query_as(&format!(
+            "{COLUMNS} WHERE provider NOT LIKE 'account-%' \
                      OR provider IN (SELECT value FROM json_each(?1)) \
                      ORDER BY created_at_ms DESC, id DESC LIMIT ?2"
-                ))
-                .bind(&lanes)
-                .bind(limit)
-                .fetch_all(&db.pool)
-                .await
-            }
-        }
+        ))
+        .bind(&lanes)
+        .bind(limit)
+        .fetch_all(&self.sqlite().pool)
+        .await
         .context("list visible provider action logs")?;
         Ok(rows.into_iter().map(into_log).collect())
     }
@@ -350,36 +337,30 @@ impl Store {
         lanes: &[String],
         now_ms: i64,
     ) -> Result<Vec<String>> {
-        macro_rules! cancel {
-            ($db:expr, $lane:expr) => {async {
-                let mut tx = sql::begin(&$db.pool).await?;
-                let deleted = sql::query("DELETE FROM scheduled_provider_actions WHERE provider=$1")
-                    .bind($lane)
-                    .execute(&mut *tx)
-                    .await?
-                    .rows_affected();
-                if deleted > 0 {
-                    sql::query(
-                        "INSERT INTO provider_action_logs (provider,action,trigger,status,phase,message,created_at_ms) \
-                         VALUES ($1,'rate_limit_reset','scheduled','cancelled','timer',$2,$3)",
-                    )
-                    .bind($lane)
-                    .bind("Scheduled reset cancelled: the legacy default card is retired")
-                    .bind(now_ms)
-                    .execute(&mut *tx)
-                    .await?;
-                }
-                sql::commit(tx).await?;
-                anyhow::Ok(deleted > 0)
-            }.await};
-        }
         // Every lane is attempted; any failure fails the whole call.
         let (mut cancelled, mut failed) = (Vec::new(), Vec::new());
         for lane in lanes {
-            let done = match &self.backend {
-                StorageBackend::Postgres(db) => cancel!(db, lane),
-                StorageBackend::Sqlite(db) => cancel!(db, lane),
-            };
+            let done = async {
+                            let mut tx = sql::begin(&self.sqlite().pool).await?;
+                            let deleted = sql::query("DELETE FROM scheduled_provider_actions WHERE provider=$1")
+                                .bind(lane)
+                                .execute(&mut *tx)
+                                .await?
+                                .rows_affected();
+                            if deleted > 0 {
+                                sql::query(
+                                    "INSERT INTO provider_action_logs (provider,action,trigger,status,phase,message,created_at_ms) \
+                         VALUES ($1,'rate_limit_reset','scheduled','cancelled','timer',$2,$3)",
+                                )
+                                .bind(lane)
+                                .bind("Scheduled reset cancelled: the legacy default card is retired")
+                                .bind(now_ms)
+                                .execute(&mut *tx)
+                                .await?;
+                            }
+                            sql::commit(tx).await?;
+                            anyhow::Ok(deleted > 0)
+                        }.await;
             match done {
                 Ok(true) => cancelled.push(lane.clone()),
                 Ok(false) => {}
@@ -443,32 +424,5 @@ mod tests {
         let stranger = store.visible_provider_action_logs(10, &[]).await.unwrap();
         assert_eq!(stranger.len(), 1);
         assert_eq!(stranger[0].provider, "anthropic");
-    }
-
-    /// The files that may name the tables of scheduled resets and their log. A move
-    /// of these rows has to change each of them.
-    const ALLOWED: [&str; 6] = [
-        // The diagnostic views of PostgreSQL.
-        "components/store/src/store.rs",
-        "components/store/src/store/account_reset_schedules.rs",
-        // The copy from PostgreSQL to SQLite.
-        "components/store/src/store/copy.rs",
-        "components/store/src/store/reset_actions.rs",
-        "components/store/src/store/restored_resets.rs",
-        // Tests of the migrations.
-        "src/migration_policy.rs",
-    ];
-
-    #[test]
-    fn only_these_files_name_the_reset_tables() {
-        let tables = [
-            "provider_account_reset_schedules",
-            "scheduled_provider_actions",
-            "provider_action_logs",
-        ];
-        assert_eq!(
-            crate::store::test_table_files::files_naming(&tables),
-            ALLOWED
-        );
     }
 }

@@ -156,7 +156,7 @@ pub(super) fn intent(case: InstallCase) -> InstallIntent {
     intent.service_id = SERVICE.into();
     intent.machine_id = MACHINE.into();
     if matches!(case, InstallCase::WorkspaceExtension) {
-        intent.plugin_kind = cowboy_plugin_sdk::PluginKind::WorkspaceExtension;
+        intent.plugin_kind = plugin_sdk::PluginKind::WorkspaceExtension;
     }
     intent.actor = crate::plugin_operation::Actor::Product {
         user_id: crate::product_auth::local_product_principal().user_id,
