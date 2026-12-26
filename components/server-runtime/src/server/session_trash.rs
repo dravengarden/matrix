@@ -753,7 +753,7 @@ struct Due {
 }
 
 /// Read-only so startup can count overdue items without running a sweep.
-async fn due(state: &AppState, now_ms: i64) -> Due {
+async fn due(state: &Arc<AppState>, now_ms: i64) -> Due {
     const DAY_MS: i64 = 86_400_000;
     let mut due = Due::default();
     if state.hub.every_session_held().is_some() {
