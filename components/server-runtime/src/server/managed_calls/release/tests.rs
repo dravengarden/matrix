@@ -190,3 +190,28 @@ fn review_record_logs_reservation_and_admission_causes() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn signer_review_7_generic_label_is_not_a_release() {
+    let ordinary = Request::parse(&serde_json::to_vec(&json!({
+        "schema":1,"request_id":"ordinary","purpose":"analysis","instruction":"Read the files",
+        "context":{"scope":"current-worktree"},"conversation":{"mode":"fresh"},"access":"read-only",
+        "labels":{"release_commit":"a".repeat(40)}
+    })).unwrap()).unwrap();
+    let dedicated = fixed(&"a".repeat(40), "review").unwrap();
+    let persisted = Request::parse(&serde_json::to_vec(&dedicated).unwrap()).unwrap();
+    assert!(requested(&persisted));
+    let mut generic = persisted.clone();
+    generic.view_release = None;
+    assert!(!requested(&generic));
+    assert_ne!(generic.digest(), dedicated.digest());
+    let gateway = Action::Start {
+        provider: "auto".into(),
+        request: Box::new(persisted),
+        wait_ms: 0,
+        preset: None,
+    };
+    assert!(gateway.validate().is_err());
+    assert!(!requested(&ordinary));
+    assert!(independent_targets(&ordinary, &mut vec![]).is_ok());
+}

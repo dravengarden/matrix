@@ -35,7 +35,7 @@ fn oid(id: &str) -> bool {
 fn fixed(commit: &str, operation: &str) -> Result<Request> {
     ensure!(oid(commit), "full commit required");
     Request::parse(&serde_json::to_vec(&json!({
-        "schema":1, "request_id":operation, "purpose":"review","instruction":PROMPT,
+        "schema":1, "view_release":commit,"request_id":operation, "purpose":"review","instruction":PROMPT,
         "context":{"scope":"current-worktree"},"conversation":{"mode":"fresh"},"access":"read-only",
         "labels":{(LABEL):commit,"review_risk":"high","selection_reason":"Release rules could hide upgrade evidence."}
     }))?).map_err(|cause| anyhow::anyhow!("invalid release review {cause:?}"))
@@ -55,7 +55,7 @@ pub fn action(args: &Value, operation: &str) -> Option<Action> {
 }
 
 pub(super) fn requested(request: &Request) -> bool {
-    request.labels.contains_key(LABEL)
+    request.view_release.is_some()
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -163,7 +163,7 @@ pub(super) async fn prepare(
     preset: Option<String>,
     call: &str,
 ) -> Result<Option<Claim>> {
-    let Some(commit) = request.labels.get(LABEL) else {
+    let Some(commit) = &request.view_release else {
         return Ok(None);
     };
     ensure!(
@@ -201,7 +201,13 @@ pub(super) async fn reserve(state: &crate::server::AppState, claim: Option<Claim
 }
 
 pub(super) fn documents(record: &Record, request: &Request) -> Result<Vec<ContextDocument>> {
-    let claim = Claim::load(&request.labels[LABEL], &record.call_id)?;
+    let claim = Claim::load(
+        request
+            .view_release
+            .as_deref()
+            .context("missing release marker")?,
+        &record.call_id,
+    )?;
     ensure!(
         claim.matches(record) && request.digest() == claim.digest,
         "wrong review input"
@@ -213,7 +219,7 @@ pub(super) fn independent_targets(
     request: &Request,
     targets: &mut Vec<agent_tools::CallTarget>,
 ) -> Result<()> {
-    if let Some(commit) = request.labels.get(LABEL) {
+    if let Some(commit) = &request.view_release {
         policy()?;
         let book = Journal::open(Path::new(ROOT))?;
         if let Some(first) = book.first_family(commit) {

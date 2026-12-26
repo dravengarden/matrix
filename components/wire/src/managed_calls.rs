@@ -61,6 +61,10 @@ pub struct Request {
     pub labels: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub routing: Option<review::RoutingPaths>,
+    /// Controller-only discriminator in the persisted request and its digest.
+    /// Generic gateway starts reject this field, including with identical labels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view_release: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
