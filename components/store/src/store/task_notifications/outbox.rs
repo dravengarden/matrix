@@ -17,6 +17,8 @@ use std::path::Path;
 pub(super) mod access;
 mod calls;
 pub use calls::{AwaitingChoice, CallOutbox};
+#[cfg(any(test, feature = "test-support"))]
+mod fixtures;
 pub(in crate::store) mod handover;
 mod rows;
 mod settle;
