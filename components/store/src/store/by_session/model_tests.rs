@@ -16,7 +16,7 @@ use crate::{
             Keep,
             choice_tests::{back_up, put_back},
         },
-        preferences::faults::meanwhile_at,
+        preferences::faults::{failing_at, meanwhile_at},
         session_lineage::purge_list,
     },
 };
@@ -444,6 +444,75 @@ async fn a_purge_goes_through_without_a_choice() {
             .unwrap()
             .is_empty()
     );
+}
+
+async fn restore_ledger(ledger: &Ledger, epoch: i64) {
+    let restore = move |tx: &CoreTx<'_, SessionTables>| {
+        let table = "CREATE TABLE IF NOT EXISTS file_restores(epoch INTEGER PRIMARY KEY)";
+        tx.execute(table, [])?;
+        Ok(tx.execute("INSERT INTO file_restores VALUES(?)", [epoch])?)
+    };
+    ledger.core(WriteClass::Control, restore).await.unwrap();
+}
+
+/// A move after a restore is as good as one before any. Its commit in the ledger is never
+/// one that the next start refuses, also if the process ends right after it.
+#[tokio::test]
+async fn a_host_that_was_restored_once_asks_only_for_what_had_moved() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let (store, ledger) = start(dir).await;
+    for session in ["old", "a", "b"] {
+        fill(&CASE, &store, session).await;
+        (CASE.ends)(&store, session).await.unwrap();
+    }
+    move_there::<NoteTables>(&store, dir, "old", true)
+        .await
+        .unwrap();
+    for epoch in [1, 2] {
+        restore_ledger(&ledger, epoch).await;
+        let doubts = store.recover_sessions::<NoteTables>().await.unwrap();
+        assert_eq!(doubts, [("old".to_owned(), OLDER_COPY.to_owned())]);
+        // One in doubt does not keep the others from moving, there and back.
+        for point in [
+            "after the ledger commit",
+            "after the mark",
+            "after the end is noted",
+        ] {
+            let cut = move_there::<NoteTables>(&store, dir, "a", true);
+            let _ = failing_at(point, cut).await;
+            let doubts = store.recover_sessions::<NoteTables>().await.unwrap();
+            assert_eq!(doubts.len(), 1, "{point}: {doubts:?}");
+            move_there::<NoteTables>(&store, dir, "a", true)
+                .await
+                .unwrap();
+            assert_eq!(states(&kept::<NoteTables>(&store, "a").await), [DONE]);
+            move_there::<NoteTables>(&store, dir, "a", false)
+                .await
+                .unwrap();
+        }
+        choose(&store, "old", Keep::Home).await;
+        assert!(
+            store
+                .recover_sessions::<NoteTables>()
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+    move_there::<NoteTables>(&store, dir, "b", true)
+        .await
+        .unwrap();
+    drop((store, ledger));
+    let (store, _ledger) = start(dir).await;
+    assert!(
+        store
+            .recover_sessions::<NoteTables>()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(states(&kept::<NoteTables>(&store, "b").await), [DONE]);
 }
 
 /// Open work, an older floor and a missing session refuse, and change nothing.

@@ -5905,8 +5905,6 @@ loses, and `accept`. The choice is
 ##### The same choice for every other domain, and the purge of a session
 
 Every domain that moves with a generation uses the choice above, also the catalog.
-No domain with this choice moves on a host before the purge of a session and an end date
-also reach the files in `before-choices`.
 
 - A person can always go on with one side. A domain refuses a choice only while work goes
   on that ends by itself, never for what its rows say. If both sides have different rows
@@ -5953,6 +5951,7 @@ in the ledger are then those of the session, both with the generation of its las
 - Verified-by: `test:components/store/src/store/by_session/model_tests.rs::both_files_agree_after_a_crash_and_offer_a_choice_after_a_restore`
 - Verified-by: `test:components/store/src/store/by_session/model_tests.rs::a_purge_goes_through_without_a_choice`
 - Verified-by: `test:components/store/src/store/by_session/model_tests.rs::a_session_with_open_work_does_not_move`
+- Verified-by: `test:components/store/src/store/by_session/model_tests.rs::a_host_that_was_restored_once_asks_only_for_what_had_moved`
 
 ##### Who decides by a hold and commits in the main Store
 
