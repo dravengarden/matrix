@@ -519,13 +519,14 @@ another release writes it. The numbers are in `components/store/src/ledger_forma
 | 8 | `LIBRARY_ORDERS` | Library: the two orders of the sidebar | 7 |
 | 9 | `NOTIFICATIONS` | Notification deliveries | 10 |
 | 10 | `PINS` | Pinned documents and their snapshots | 7 |
-| 11 | `CATALOG` | Catalog | 10 |
+| 11 | `CATALOG` | Catalog, read only. No release writes it, see `CATALOG_MOVE` | 10 |
 | 12 | `INCIDENTS` | Incidents | 10 |
 | 13 | `SESSIONS` | Sessions are actors | 7 |
 | 14 | `GUARD` | The storm guard holds and slows lanes; in use from the first attempt to move a session | 7 |
 | Provisional | `ACKNOWLEDGEMENTS` | Task acknowledgements | 9 |
 | Provisional | `WORK` | Notices, watches, background commands, browsers, calls, approvals and workflows, in one move | 9 |
 | Provisional | `WIDGETS` | Widgets | 10 |
+| Provisional | `CATALOG_MOVE` | Catalog, with a generation for each move | 10 |
 
 13 had a reader first, which runs the actors of sessions and moves none. The release
 that writes it moves none by itself either: only `matrix operator session-moves` does,
@@ -3895,8 +3896,41 @@ that commit decides. It can be repeated until then. The old rows stay. A person
 starts it; no release or restart does. The way back first
 settles what the ledger owes and then does the same in the other direction.
 
-**Ledger format** `CATALOG` means "the catalog is in the ledger". Its number is in
-the table under "Rollback floor".
+**Each move has a generation**, a fence and an end in one commit, in both
+directions, like the work. The generation is in the row of the move in the ledger
+and in the mark of the main Store, behind a colon.
+
+- **Another generation.** A main Store and a ledger from two moves are never used
+  together, also if they have the same rows. A person chooses, as after a restore.
+- **The fence.** While the mark says `moving`, the main Store refuses to add, change or
+  delete a row of the catalog. On the way back the rows are written first, then marked, then compared.
+  A row that was deleted in between stops the way back, and the ledger gives it back.
+  A choice after a restore is compared in the same way with what the person saw.
+- **An end that cannot be noted** makes the catalog unavailable until the next start,
+  which finds out where it is. Nobody can choose a side until then.
+- **A ledger without rows** ends a move only if it is the one of that move. It notes the
+  generation (`core_begun_moves`) before the mark. An older copy does not have it, so a
+  person decides.
+- **Choosing the main Store.** Until the ledger has agreed, the mark is one that fits to no
+  ledger, so a start asks again. What the ledger still owes goes in the commit that
+  removes its rows, and not before.
+
+PostgreSQL has no such fence. No installation there has moved its catalog.
+
+- Verified-by: `test:components/server-runtime/src/server/catalog/tests/restored/orders.rs::a_copy_from_before_another_move_asks_a_person`
+- Verified-by: `test:components/server-runtime/src/server/catalog/tests/restored/orders.rs::no_row_of_the_catalog_is_deleted_during_a_move`
+- Verified-by: `test:components/server-runtime/src/server/catalog/tests/restored/orders.rs::a_row_deleted_before_the_fence_stops_the_way_back`
+- Verified-by: `test:components/server-runtime/src/server/catalog/tests/restored/orders.rs::a_choice_does_not_cover_a_row_that_is_deleted_afterwards`
+- Verified-by: `test:components/server-runtime/src/server/catalog/tests/restored/orders.rs::no_row_of_the_catalog_is_added_or_changed_during_a_move`
+- Verified-by: `test:components/server-runtime/src/server/catalog/tests/restored/orders.rs::an_older_empty_ledger_does_not_end_a_move`
+- Verified-by: `test:components/server-runtime/src/server/catalog/tests/restored/orders.rs::a_killed_choice_is_made_again_or_is_over`
+- Verified-by: `test:components/server-runtime/src/server/catalog/tests/restored/orders.rs::a_failed_choice_changes_nothing`
+- Verified-by: `test:components/server-runtime/src/server/catalog/tests/restored/orders.rs::an_end_that_is_not_noted_closes_the_catalog`
+- Verified-by: `test:components/server-runtime/src/server/catalog/tests/restored/orders.rs::a_killed_way_back_leaves_all_rows_or_none`
+
+**Ledger format** `CATALOG_MOVE` means "the catalog is in the ledger, and its moves have
+generations". It is not `CATALOG`: releases that read only that one would write the mark
+without the generation, so a rollback must not select them.
 The move records it in its commit. It is not in `WRITES`, so the move
 refuses with `rollback_release_unverified`. It also refuses until the host's rollback floor reaches it.
 

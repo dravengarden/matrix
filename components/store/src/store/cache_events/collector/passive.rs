@@ -6,11 +6,7 @@ mod pricing;
 #[cfg(test)]
 mod tests;
 
-use crate::store::{
-    StorageBackend, Store,
-    eval_facts::{EvalLedger, read_ledger},
-    observed_sql as sql,
-};
+use crate::store::{StorageBackend, Store, eval_facts::read_ledger, observed_sql as sql};
 use anyhow::Result;
 use futures::TryStreamExt;
 use serde::{Deserialize, Serialize};

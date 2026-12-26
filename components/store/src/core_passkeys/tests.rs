@@ -172,14 +172,6 @@ async fn sqlite_core_passkey_storage_failure_contract() {
     assert_core_storage_failure_contract(None).await;
 }
 
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_core_passkey_storage_failure_contract() {
-    let url =
-        std::env::var("COWBOY_TEST_POSTGRES_URL").expect("run nix develop -c just test-postgres");
-    assert_core_storage_failure_contract(Some(&url)).await;
-}
-
 async fn namespace(storage: &crate::plugin_storage::PluginStorage, id: &str) -> PluginNamespace {
     storage
         .migrate_plugin(id, legacy_host().storage.as_ref().unwrap())

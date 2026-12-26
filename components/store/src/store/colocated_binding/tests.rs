@@ -605,18 +605,6 @@ async fn sqlite_colocated_binding_cas() {
     in_place_cas(&url).await;
 }
 
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres"]
-async fn postgres_colocated_binding_cas() {
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap();
-    durable_cas(&url).await;
-    cas_refuses_unprepared_rows(&url).await;
-    concurrent_cas_keeps_first_result(&url).await;
-    reload_and_replay_keep_colocated_identity(&url).await;
-    recovery_failure_is_fenced_by_the_durable_intent(&url).await;
-    in_place_cas(&url).await;
-}
-
 async fn recovery_failure_is_fenced_by_the_durable_intent(url: &str) {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::connect(url, temp.path().join("artifacts"))

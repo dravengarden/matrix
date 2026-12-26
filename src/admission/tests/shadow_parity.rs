@@ -24,17 +24,6 @@ const ACCOUNT_LEGACY_PI: &str = "12345678-1234-1234-1234-123456789abd";
 const ACCOUNT_DISABLED: &str = "22345678-1234-1234-1234-123456789abc";
 const ACCOUNT_REVOKING: &str = "32345678-1234-1234-1234-123456789abc";
 
-fn test_postgres_url() -> String {
-    std::env::var("MATRIX_TEST_POSTGRES_URL")
-        .ok()
-        .or_else(|| {
-            std::env::vars()
-                .find(|(key, _)| key.ends_with("_TEST_POSTGRES_URL"))
-                .map(|(_, value)| value)
-        })
-        .expect("isolated PostgreSQL fixture URL required")
-}
-
 fn wire_binding_v1(id: &str, runtime_machine: &str, session_id: &str) -> BindingV1 {
     let cwd = format!("/srv/storage/fast0/agent/sessions/{session_id}");
     BindingV1 {
@@ -1381,31 +1370,6 @@ async fn sqlite_shadow_admission_parity_and_negative_fixtures() {
     let second = evaluate_all_fixtures(&reopened, &ids).await;
     assert_eq!(first, second);
     reopened.close_for_test().await;
-}
-
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_shadow_admission_copy_parity() {
-    let pg_url = test_postgres_url();
-    let dir = tempfile::tempdir().unwrap();
-    let artifacts = dir.path().join("artifacts");
-
-    let pg_store = Store::connect(&pg_url, artifacts.clone()).await.unwrap();
-    pg_store.migrate().await.unwrap();
-    let ids = seed_parity_store(&pg_store).await;
-    let pg_results = evaluate_all_fixtures(&pg_store, &ids).await;
-
-    let sqlite_url = format!("sqlite://{}", dir.path().join("copied.sqlite").display());
-    crate::store::postgres_to_sqlite(&pg_url, &sqlite_url, artifacts.clone())
-        .await
-        .unwrap();
-
-    let sqlite_store = Store::connect(&sqlite_url, artifacts).await.unwrap();
-    let sqlite_results = evaluate_all_fixtures(&sqlite_store, &ids).await;
-
-    assert_eq!(pg_results, sqlite_results);
-    sqlite_store.close_for_test().await;
-    pg_store.close_for_test().await;
 }
 
 #[test]

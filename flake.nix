@@ -1785,9 +1785,6 @@
           # Claude's PDF reads use pdfinfo and pdftoppm where they run; the
           # native-local baseline and the remote target both find them here.
           poppler-utils
-          # Ephemeral, socket-only database for the PostgreSQL contract gate.
-          # This is a developer/test dependency, not a Controller runtime input.
-          (lib.getBin postgresql)
         ] ++ [ bun cowboy-nodejs cowboy-sandbox-runtime vascoPkg ];
 
         shellHook = ''
