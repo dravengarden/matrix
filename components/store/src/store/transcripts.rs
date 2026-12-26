@@ -846,7 +846,6 @@ impl Store {
         if asked && marks.is_empty() && !home.in_use.load(Ordering::Acquire) {
             return Ok(());
         }
-        self.forget_outdated_returns().await?;
         // Readers take a connection of the main Store first and one of the ledger
         // then, so nothing here may wait for the main Store with one of the ledger.
         let moved: Vec<String> = {
@@ -861,6 +860,7 @@ impl Store {
                 Vec::new()
             }
         };
+        self.forget_outdated_returns().await?;
         let mut unsettled: std::collections::HashSet<String> = moved.into_iter().collect();
         for (id, value) in marks {
             let moved = unsettled.contains(&id);
