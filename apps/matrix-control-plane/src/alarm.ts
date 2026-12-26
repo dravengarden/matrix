@@ -1,13 +1,28 @@
 // The alarm interface of Matrix, version 1. Producers fill it with closed words and
 // numbers only. A receiver turns it into sentences and decides how the owner hears it.
 
-export type Priority = "P1" | "P2" | "P3";
+import type { HomeAlarmKind, HomeAlarmReason, HomeAlarmWork } from "./home-alarm";
 
-export type AlarmCause =
+export const PRIORITIES = ["P1", "P2", "P3"] as const;
+export type Priority = (typeof PRIORITIES)[number];
+
+export const ALARM_STATES = ["opened", "resolved"] as const;
+export type AlarmState = (typeof ALARM_STATES)[number];
+
+/** What this program finds out itself. */
+export type OwnCause =
   | { readonly kind: "home_silent"; readonly reason: "no_report" | "never_reported" }
-  | { readonly kind: "matrix_not_answering"; readonly reason: "failing" | "unreachable" };
+  | { readonly kind: "matrix_not_answering"; readonly reason: "failing" | "unreachable" }
+  | { readonly kind: "alarms_unreadable"; readonly reason: "no_list" | "broken_list" };
 
-export type AlarmKind = AlarmCause["kind"];
+/** What Matrix says about itself, see `home-alarm.ts`. */
+export type AlarmCause =
+  | OwnCause
+  | {
+      readonly kind: HomeAlarmKind;
+      readonly reason: HomeAlarmReason;
+      readonly work: HomeAlarmWork;
+    };
 
 export type Alarm = AlarmCause & {
   readonly v: 1;
@@ -17,8 +32,9 @@ export type Alarm = AlarmCause & {
   readonly incident: string;
   readonly home: string;
   readonly priority: Priority;
-  readonly state: "opened" | "resolved";
-  readonly target: { readonly type: "home"; readonly alias: string };
+  readonly state: AlarmState;
+  /** Of a session or a lane, the alias is a number that says nothing outside its Home. */
+  readonly target: { readonly type: "home" | "session" | "lane"; readonly alias: string };
   readonly counts: Readonly<Record<string, number>>;
   readonly opened_at: string;
   readonly at: string;

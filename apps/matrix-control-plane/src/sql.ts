@@ -1,3 +1,5 @@
+import { isOneOf } from "./values";
+
 /** The part of the SQLite interface of a Durable Object that is used here. */
 export interface Sql {
   exec(query: string, ...values: (string | number | null)[]): { toArray(): object[] };
@@ -26,6 +28,12 @@ export class Row {
   intOrNull(column: string): number | null {
     return this.#values.get(column) === null ? null : this.int(column);
   }
+}
+
+export function word<T extends string>(row: Row, column: string, words: readonly T[]): T {
+  const value = row.text(column);
+  if (!isOneOf(value, words)) throw new Error(`column ${column} has an unknown word`);
+  return value;
 }
 
 export function rows(sql: Sql, query: string, ...values: (string | number | null)[]): Row[] {
