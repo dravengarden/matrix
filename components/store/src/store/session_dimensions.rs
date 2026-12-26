@@ -2,7 +2,6 @@
 use anyhow::Result;
 use serde_json::Value;
 
-use super::eval_sources::{millis, read_source};
 use super::{Store, observed_sql as sql};
 
 #[derive(sqlx::FromRow)]
@@ -32,18 +31,13 @@ pub struct AgentDimensions {
 
 impl Store {
     pub async fn session_dimensions(&self, session_id: &str) -> Result<Option<SessionDimensions>> {
-        Ok(read_source!(self, |pool, postgres| {
-            let created = millis("s.created_at", postgres);
-            let query = format!(
-                "SELECT s.id, {created} AS created_ms, s.owner_user_id, s.machine_id, s.workspace_id,
+        let query = "SELECT s.id, s.created_at_ms AS created_ms, s.owner_user_id, s.machine_id, s.workspace_id,
                         s.config_options, s.last_usage, m.inventory, s.system
-                 FROM sessions s JOIN machines m ON m.id = s.machine_id WHERE s.id = $1",
-            );
-            sql::query_as(&query)
-                .bind(session_id)
-                .fetch_optional(pool)
-                .await
-        })?)
+                 FROM sessions s JOIN machines m ON m.id = s.machine_id WHERE s.id = $1";
+        Ok(sql::query_as(query)
+            .bind(session_id)
+            .fetch_optional(&self.sqlite().pool)
+            .await?)
     }
 
     /// The active agent, the one that is named, or all of them.
@@ -53,8 +47,7 @@ impl Store {
         agent_no: Option<i32>,
         all: bool,
     ) -> Result<Vec<AgentDimensions>> {
-        Ok(read_source!(self, |pool, _postgres| {
-            sql::query_as(
+        Ok(sql::query_as(
                 "SELECT a.agent_no, a.provider, a.provider_account_id, a.provider_version,
                         a.provider_generation_digest, a.config_preferences, a.execution_binding,
                         a.state = 'active' AS active
@@ -64,20 +57,17 @@ impl Store {
             .bind(session_id)
             .bind(all)
             .bind(agent_no)
-            .fetch_all(pool)
-            .await
-        })?)
+            .fetch_all(&self.sqlite().pool)
+            .await?)
     }
 
     /// Whether another session created this one.
     pub async fn session_has_creator(&self, session_id: &str) -> Result<bool> {
-        Ok(read_source!(self, |pool, _postgres| {
-            sql::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM settings WHERE key = 'session_created_by:' || $1)",
-            )
-            .bind(session_id)
-            .fetch_one(pool)
-            .await
-        })?)
+        Ok(sql::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM settings WHERE key = 'session_created_by:' || $1)",
+        )
+        .bind(session_id)
+        .fetch_one(&self.sqlite().pool)
+        .await?)
     }
 }
