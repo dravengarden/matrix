@@ -179,7 +179,10 @@ mod tests {
             }
             if path.is_dir() {
                 tables(&path, found);
-            } else if name.ends_with(".rs") || name.ends_with(".sql") {
+            } else if path
+                .extension()
+                .is_some_and(|end| end == "rs" || end == "sql")
+            {
                 let text = fs::read_to_string(&path).unwrap();
                 let text = text.split("#[cfg(test)]\nmod tests {").next().unwrap();
                 for table in text.split("CREATE TABLE ").skip(1) {
@@ -261,9 +264,9 @@ mod tests {
         let refused = test_home::move_out(&store, &ledger, dir).await;
         let error = format!("{:#}", refused.unwrap_err());
         assert!(error.contains("core_holds_more"), "{error}");
-        assert!(store.holds_place().await == DomainPlace::Main);
+        assert_eq!(store.holds_place().await, DomainPlace::Main);
         test_home::execute(dir, "DROP TABLE core_holds_more");
         test_home::move_out(&store, &ledger, dir).await.unwrap();
-        assert!(store.holds_place().await == DomainPlace::Home);
+        assert_eq!(store.holds_place().await, DomainPlace::Home);
     }
 }
