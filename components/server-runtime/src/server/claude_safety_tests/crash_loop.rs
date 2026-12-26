@@ -53,12 +53,12 @@ async fn start(directory: &Path, machine: &Machine, now: Uptime, run: Duration) 
     HubController::start_held(directory, machine, None, &gate).await
 }
 
-/// Every session has a wakeup that is overdue at the next start.
-async fn with_overdue_wakeups(directory: &Path, machine: &Machine) -> HubController {
+/// Every session has a scheduled message that is overdue at the next start.
+async fn with_overdue_drafts(directory: &Path, machine: &Machine) -> HubController {
     let controller = start(directory, machine, uptime("a", 0), LONG).await;
     for session in SESSIONS {
         controller.add_session(session).await;
-        controller.store_overdue_wakeup(session, "wakeup").await;
+        controller.store_overdue_draft(session, "later").await;
     }
     controller
 }
@@ -70,7 +70,7 @@ pub(super) fn shows_the_loop(controller: &HubController, session: &str) -> bool 
 }
 
 async fn until_shown(controller: &HubController, session: &str) {
-    // Overdue wakeups fire one after another.
+    // Overdue messages leave one after another.
     for _ in 0..900 {
         if shows_the_loop(controller, session) {
             return;
@@ -97,7 +97,7 @@ async fn a_loop_of_five_crashes_starts_no_more_than_the_first_one_may() {
     let directory = tempfile::tempdir().unwrap();
     let directory = directory.path();
     let machine = Machine::default();
-    let mut controller = with_overdue_wakeups(directory, &machine).await;
+    let mut controller = with_overdue_drafts(directory, &machine).await;
     for crash in 1..=5 {
         controller.end(End::Crash).await;
         let now = uptime("a", crash * 20);
@@ -424,7 +424,7 @@ async fn a_planned_restart_does_not_end_a_loop_early() {
     let directory = tempfile::tempdir().unwrap();
     let directory = directory.path();
     let machine = Machine::default();
-    let controller = with_overdue_wakeups(directory, &machine).await;
+    let controller = with_overdue_drafts(directory, &machine).await;
     controller.end(End::Crash).await;
     let controller = start(directory, &machine, uptime("a", 1), LONG).await;
     controller.end(End::Crash).await;
@@ -547,11 +547,11 @@ async fn what_waited_during_a_loop_leaves_once_and_in_turn_afterwards() {
     let directory = directory.path();
     let machine = Machine::default();
     let controller = start(directory, &machine, uptime("a", 0), LONG).await;
-    for session in ["typed", "woken", "older"] {
+    for session in ["typed", "timed", "older"] {
         controller.add_session(session).await;
     }
-    controller.store_overdue_wakeup("woken", "wakeup").await;
-    controller.store_overdue_wakeup("older", "wakeup").await;
+    controller.store_overdue_draft("timed", "later").await;
+    controller.store_overdue_draft("older", "later").await;
     controller.end(End::Crash).await;
     let controller = start(directory, &machine, uptime("a", 1), LONG).await;
     controller.end(End::Crash).await;
@@ -559,7 +559,7 @@ async fn what_waited_during_a_loop_leaves_once_and_in_turn_afterwards() {
     let from = Instant::now();
     let controller = start(directory, &machine, uptime("a", 2), run).await;
     controller.submit("typed", "typed", "typed").await;
-    for session in ["typed", "woken", "older"] {
+    for session in ["typed", "timed", "older"] {
         until_shown(&controller, session).await;
     }
     // The wait shows before the prompt is back in the queue.
@@ -583,7 +583,7 @@ async fn what_waited_during_a_loop_leaves_once_and_in_turn_afterwards() {
         .map(|sent| sent.session)
         .collect();
     sent.sort();
-    assert_eq!(sent, ["older", "typed", "woken"]);
+    assert_eq!(sent, ["older", "timed", "typed"]);
     assert!(!shows_the_loop(&controller, "typed"));
 }
 
@@ -594,7 +594,7 @@ async fn planned_restarts_hold_nothing_back() {
     let directory = tempfile::tempdir().unwrap();
     let directory = directory.path();
     let machine = Machine::default();
-    let mut controller = with_overdue_wakeups(directory, &machine).await;
+    let mut controller = with_overdue_drafts(directory, &machine).await;
     let restarts = [(End::Release, "a"), (End::Cut, "a"), (End::Release, "b")];
     for (sent, (how, boot)) in (1..).zip(restarts) {
         controller.end(how).await;
@@ -615,7 +615,7 @@ async fn a_clock_that_goes_back_does_not_release_the_brake() {
     let directory = tempfile::tempdir().unwrap();
     let directory = directory.path();
     let machine = Machine::default();
-    let controller = with_overdue_wakeups(directory, &machine).await;
+    let controller = with_overdue_drafts(directory, &machine).await;
     controller.end(End::Crash).await;
     let controller = start(directory, &machine, uptime("a", 1), LONG).await;
     let later = "UPDATE sessions SET created_at_ms = created_at_ms + 31536000000";
