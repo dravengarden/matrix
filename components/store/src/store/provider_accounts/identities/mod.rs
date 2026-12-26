@@ -1,5 +1,5 @@
 //! Optional enrichment only. Registry membership and signed methods remain authoritative.
-use super::{Account, Registry, StorageBackend, Store, sql};
+use super::{Account, Registry, Store, sql};
 use crate::model::short_id::{TIER_M, is_prefixed_crockford, mint_m};
 use anyhow::{Result, ensure};
 use cowboy_provider_sdk::backend::{CredentialKind, legacy_backend};
@@ -132,12 +132,10 @@ fn validated(rows: &[Link]) -> Option<Group> {
 }
 
 macro_rules! both {
-    ($store:expr, $db:ident, $body:block) => {
-        match &$store.backend {
-            StorageBackend::Postgres($db) => $body,
-            StorageBackend::Sqlite($db) => $body,
-        }
-    };
+    ($store:expr, $db:ident, $body:block) => {{
+        let $db = $store.sqlite();
+        $body
+    }};
 }
 
 fn members(registry: &Registry) -> BTreeMap<&str, Option<&Account>> {
@@ -284,16 +282,10 @@ impl Store {
         account: &Account,
         method: &Method,
     ) -> Result<Outcome> {
-        let (begin, lock) = match &self.backend {
-            StorageBackend::Postgres(_) => (
-                "BEGIN",
-                "SELECT value FROM provider_account_registries WHERE owner_user_id=$1 AND revision=$2 FOR UPDATE",
-            ),
-            StorageBackend::Sqlite(_) => (
-                "BEGIN IMMEDIATE",
-                "SELECT value FROM provider_account_registries WHERE owner_user_id=$1 AND revision=$2",
-            ),
-        };
+        let (begin, lock) = (
+            "BEGIN IMMEDIATE",
+            "SELECT value FROM provider_account_registries WHERE owner_user_id=$1 AND revision=$2",
+        );
         let id = account.id.as_str();
         both!(self, db, {
             let mut tx = sql::labeled_begin(&db.pool, begin, "identities::link_account").await?;

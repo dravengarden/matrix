@@ -1,7 +1,7 @@
 //! Widget transcript generations: Clear advances a session's generation in its
 //! own transaction so widget writes and prompt queueings admitted before a
 //! Clear are refused cleanly afterwards.
-use super::super::{StorageBackend, Store};
+use super::super::Store;
 use crate::store::observed_sql as sql;
 use anyhow::Result;
 
@@ -17,18 +17,10 @@ impl Store {
     /// write is admitted.
     pub async fn session_widget_generation(&self, session_id: &str) -> Result<i64> {
         let sql = "SELECT generation FROM session_widget_clears WHERE session_id = $1";
-        macro_rules! read {
-            ($db:expr) => {
-                sql::query_as::<_, (i64,)>(sql)
-                    .bind(session_id)
-                    .fetch_optional(&$db.pool)
-                    .await?
-            };
-        }
-        let row = match &self.backend {
-            StorageBackend::Postgres(db) => read!(db),
-            StorageBackend::Sqlite(db) => read!(db),
-        };
+        let row = sql::query_as::<_, (i64,)>(sql)
+            .bind(session_id)
+            .fetch_optional(&self.sqlite().pool)
+            .await?;
         Ok(row.map_or(0, |(generation,)| generation))
     }
 
@@ -42,25 +34,17 @@ impl Store {
     /// The generation cannot be read.
     pub async fn settled_widget_generation(&self, session_id: &str) -> Result<Option<i64>> {
         const LOCK_IF_PRESENT: &str = "INSERT INTO session_widget_clears (session_id, generation)              SELECT $1, 0 WHERE EXISTS (SELECT 1 FROM sessions WHERE id = $1)              ON CONFLICT (session_id) DO UPDATE SET generation = session_widget_clears.generation              RETURNING generation";
-        macro_rules! read {
-            ($db:expr, $begin:expr) => {{
-                let mut tx = sql::begin(&$db.pool).await?;
-                if let Some(begin) = $begin {
-                    sql::query(begin).execute(&mut *tx).await?;
-                }
-                let generation: Option<(i64,)> = sql::query_as(LOCK_IF_PRESENT)
-                    .bind(session_id)
-                    .fetch_optional(&mut *tx)
-                    .await?;
-                sql::commit(tx).await?;
-                generation.map(|(generation,)| generation)
-            }};
-        }
-        Ok(match &self.backend {
-            StorageBackend::Postgres(db) => {
-                read!(db, Some("SET TRANSACTION ISOLATION LEVEL READ COMMITTED"))
+        Ok({
+            let mut tx = sql::begin(&self.sqlite().pool).await?;
+            if let Some(begin) = None::<&str> {
+                sql::query(begin).execute(&mut *tx).await?;
             }
-            StorageBackend::Sqlite(db) => read!(db, None::<&str>),
+            let generation: Option<(i64,)> = sql::query_as(LOCK_IF_PRESENT)
+                .bind(session_id)
+                .fetch_optional(&mut *tx)
+                .await?;
+            sql::commit(tx).await?;
+            generation.map(|(generation,)| generation)
         })
     }
 }

@@ -31,6 +31,45 @@ fn binary() -> PathBuf {
         .expect("pinned workerd required")
 }
 
+impl View {
+    pub(crate) async fn test_fixture() -> anyhow::Result<std::sync::Arc<Self>> {
+        Ok(std::sync::Arc::new(
+            Self::prepare(&binary(), ECHO.into(), DESCRIPTOR, 64).await?,
+        ))
+    }
+}
+
+#[tokio::test]
+async fn view_comparison_scopes_snapshots_and_releases_the_slot() -> anyhow::Result<()> {
+    use super::reader::Reader;
+    let view = View::test_fixture().await?;
+    let first = Reader::begin(&view, "owner", 7)?;
+    let second = Reader::begin(&view, "owner", 7)?;
+    assert!(Reader::begin(&view, "owner", 7).is_err());
+    assert!(first.answer(row("other", "private")).await.is_err());
+    let third = Reader::begin(&view, "owner", 7)?;
+    assert_eq!(
+        second.answer(row("owner", "allowed")).await?,
+        json!({"labels":["allowed"],"ratio":0.125})
+    );
+    let counts = std::sync::Arc::new(Comparisons::default());
+    third.compare(
+        "example",
+        row("owner", "different"),
+        json!({"labels":["allowed"],"ratio":0.125}),
+        counts.clone(),
+    );
+    let _both = tokio::time::timeout(DEADLINE, view.slots.acquire_many(2)).await??;
+    assert_eq!(
+        counts.counts(),
+        Counts {
+            different: 1,
+            ..Counts::default()
+        }
+    );
+    Ok(())
+}
+
 fn principal(id: &str) -> ProductPrincipal {
     ProductPrincipal {
         user_id: id.to_owned(),

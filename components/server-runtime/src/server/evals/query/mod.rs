@@ -1,6 +1,8 @@
 //! Shared HTTP and query contracts of the Evals reads. The numbers come from
 //! Vela; the ledger only says what Vela does not have yet.
 
+#[cfg(target_os = "linux")]
+pub(super) use estimate::observation;
 mod admission;
 mod estimate;
 mod filters;

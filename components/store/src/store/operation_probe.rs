@@ -3,16 +3,14 @@
 //! A retry of an accepted operation replays its receipt (or conflicts); it
 //! never admits a new child, so it must not be re-judged by policy that
 //! changed after the original admission.
-use super::{StorageBackend, Store, observed_sql as sql};
+use super::{Store, observed_sql as sql};
 use anyhow::Result;
 
 macro_rules! both {
-    ($store:expr, $db:ident, $body:block) => {
-        match &$store.backend {
-            StorageBackend::Postgres($db) => $body,
-            StorageBackend::Sqlite($db) => $body,
-        }
-    };
+    ($store:expr, $db:ident, $body:block) => {{
+        let $db = $store.sqlite();
+        $body
+    }};
 }
 
 impl Store {

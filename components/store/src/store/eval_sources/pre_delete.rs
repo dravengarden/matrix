@@ -5,7 +5,6 @@ use std::collections::{HashMap, HashSet};
 use anyhow::{Context as _, Result};
 
 use super::{Store, millis, sql};
-use crate::store::StorageBackend;
 use crate::store::native_conversation_purges::children::{Children, named_children};
 use crate::store::transcript_steps::TURN_END;
 use crate::store::transcripts::{Find, Order, Transcript, Within};
@@ -67,12 +66,9 @@ async fn last_turn(rows: &mut Transcript<'_>) -> Result<Option<u64>> {
     Ok(rows.outline(&last).await?.pop().map(|row| row.seq))
 }
 
-/// The facts of a SQLite Store are in another file, so they must be there before
-/// the transaction that deletes their source.
+/// The facts are in another file, so they must be there before the transaction
+/// that deletes their source.
 async fn keep_facts(store: &Store, session: &str) -> Result<Option<u64>> {
-    if matches!(store.backend, StorageBackend::Postgres(_)) {
-        return Ok(None);
-    }
     let last = last_turn(&mut store.transcript(session).await?).await?;
     store.project_missing_turns(session).await?;
     Ok(last)

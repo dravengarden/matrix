@@ -30,26 +30,14 @@ async fn contract(url: &str, artifacts: &std::path::Path) {
     .enumerate()
     {
         let seq = i64::try_from(index).unwrap() + 1;
-        macro_rules! write {
-            ($pool:expr) => {
-                sql::query(insert)
-                    .bind(seq)
-                    .bind(ANTHROPIC)
-                    .bind(account)
-                    .bind(at)
-                    .execute(&$pool)
-                    .await
-                    .unwrap()
-            };
-        }
-        match store.facts_pool() {
-            crate::store::fixtures::TestPool::Postgres(pool) => {
-                write!(*pool);
-            }
-            crate::store::fixtures::TestPool::Sqlite(pool) => {
-                write!(*pool);
-            }
-        }
+        sql::query(insert)
+            .bind(seq)
+            .bind(ANTHROPIC)
+            .bind(account)
+            .bind(at)
+            .execute(store.facts_pool())
+            .await
+            .unwrap();
         let mut evidence = quota();
         if index == 1 {
             evidence["rate_limit"] = json!({"provider":"anthropic","status":200,"observed_at":"2026-12-13T11:00:00Z","headers":{"anthropic-ratelimit-requests-remaining":"10"}});

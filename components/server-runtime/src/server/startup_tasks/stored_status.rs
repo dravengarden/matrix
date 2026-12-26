@@ -9,7 +9,8 @@ use super::{Hub, Store};
 pub(super) struct StoredStatuses(Option<Vec<String>>);
 
 impl StoredStatuses {
-    /// Store what is settled. Returns whether a Machine is still waited for.
+    /// Store what is settled. Returns whether a Machine, or room in the
+    /// queue to the store, is still waited for.
     pub(super) async fn settle(
         &mut self,
         hub: &Hub,
@@ -31,11 +32,7 @@ impl StoredStatuses {
         };
         let waits = |id: &String| {
             let machine = hub.session_info(id).map(|info| info.meta.machine_id);
-            let waits = machine.is_some_and(|machine| !settled(&machine));
-            if !waits {
-                hub.store_exited(id);
-            }
-            waits
+            machine.is_some_and(|machine| !settled(&machine)) || !hub.store_exited(id)
         };
         let left: Vec<String> = sessions.into_iter().filter(waits).collect();
         let waiting = !left.is_empty();
@@ -111,5 +108,45 @@ mod tests {
             store.update_status(&id, status).await.unwrap();
         }
         assert_eq!(store.sessions_stored_as_started().await.unwrap(), ["lives"]);
+    }
+
+    /// Each waits for room, and is looked at again before it is stored.
+    #[tokio::test]
+    async fn a_corrected_status_waits_while_the_queue_to_the_store_is_full() {
+        let fixture = crate::server::peer_notices::tests::fixture().await;
+        let store = fixture.state.store.as_ref().unwrap();
+        for id in ["returns", "runs", "starts"] {
+            let mut meta = crate::store::fixtures::session(id);
+            meta.status = Status::Running;
+            store.insert_session(&meta).await.unwrap();
+        }
+        let (sink, mut writes) = StoreSink::channel(64, Arc::new(PersistenceHealth::default()));
+        let hub = Hub::with_store(Some(sink.clone()));
+        restore_hub_from_store(store, &hub).await.unwrap();
+        while sink.send(StoreWrite::UpdateStatus {
+            session_id: "other".into(),
+            status: Status::Running,
+        }) {}
+
+        let mut statuses = StoredStatuses::default();
+        assert!(statuses.settle(&hub, Some(store), |_| true).await);
+        assert!(statuses.settle(&hub, Some(store), |_| true).await);
+        // The worker of this one comes back meanwhile.
+        hub.set_status("returns", Status::Running, None);
+        while writes.try_recv().is_ok() {}
+        assert!(!statuses.settle(&hub, Some(store), |_| true).await);
+        let mut stored = Vec::new();
+        while let Ok(write) = writes.try_recv() {
+            match write {
+                StoreWrite::UpdateStatus { session_id, status } => {
+                    stored.push((session_id, status))
+                }
+                _ => panic!("only the status is stored"),
+            }
+        }
+        let exited = |id: &str| (id.to_owned(), Status::Exited);
+        assert_eq!(stored, [exited("runs"), exited("starts")]);
+        assert!(!statuses.settle(&hub, Some(store), |_| true).await);
+        assert!(writes.try_recv().is_err(), "once");
     }
 }

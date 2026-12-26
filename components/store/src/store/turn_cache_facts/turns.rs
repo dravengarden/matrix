@@ -6,10 +6,10 @@ use anyhow::{Context as _, Result};
 use serde_json::Value;
 
 use super::{BackfillState, ProjectionMode, Turn, Window, retained_since};
+use crate::store::Store;
 use crate::store::observed_sql as sql;
 use crate::store::transcript_steps::{Segments, TURN_END};
 use crate::store::transcripts::{Find, Row, Transcript};
-use crate::store::{StorageBackend, Store};
 
 /// What one step of the backfill found.
 pub(super) struct Scan {
@@ -29,14 +29,7 @@ const KNOWN_SQLITE: &str = "SELECT turn_end_seq FROM turn_cache_facts \
 
 macro_rules! all {
     ($store:expr, $query:expr $(, $value:expr)*) => {
-        match &$store.backend {
-            StorageBackend::Postgres(db) => {
-                sql::query_as($query)$(.bind($value))*.fetch_all(&db.pool).await
-            }
-            StorageBackend::Sqlite(db) => {
-                sql::query_as($query)$(.bind($value))*.fetch_all(&db.pool).await
-            }
-        }
+        sql::query_as($query)$(.bind($value))*.fetch_all(&$store.sqlite().pool).await
     };
 }
 
@@ -180,13 +173,7 @@ impl Store {
     /// Also those that only the main database has: who reads beside the Controller
     /// copies nothing.
     async fn known_turns(&self, session_id: &str) -> Result<Vec<(i64,)>> {
-        let db = match &self.backend {
-            StorageBackend::Postgres(db) => {
-                let known = sql::query_as(KNOWN_PG).bind(session_id);
-                return Ok(known.fetch_all(&db.pool).await?);
-            }
-            StorageBackend::Sqlite(db) => db,
-        };
+        let db = self.sqlite();
         let created: Option<i64> =
             sql::query_scalar("SELECT created_at_ms FROM sessions WHERE id = $1")
                 .bind(session_id)

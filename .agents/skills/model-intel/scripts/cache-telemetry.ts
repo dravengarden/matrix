@@ -5,7 +5,8 @@
 // Strictly anonymized: session IDs are counted only in memory to compute
 // `distinct_sessions` and never emitted in reports.
 
-import { Database } from "bun:sqlite";
+import type { Database } from "bun:sqlite";
+import { checkReportEvents, openReport } from "../../../../tools/report-events.ts";
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -704,16 +705,18 @@ export function readCacheTelemetryAudit(
   days: number,
   nowMs: number,
   askStore: AskStore = () => null,
+  moved?: unknown,
 ): CacheTelemetryAudit {
   const since = nowMs - days * 86_400_000;
   const movedTurnsWithoutFacts = askStore(since);
-  const db = new Database(database, { readonly: true });
+  const db: Database = openReport(database, moved);
   let inTx = false;
   try {
     joinFactFiles(db, database);
     db.exec("PRAGMA query_only = 1");
     db.exec("BEGIN DEFERRED");
     inTx = true;
+    const reported = moved === undefined ? undefined : checkReportEvents(db);
     const hasFacts = db
       .query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'turn_cache_facts'")
       .get();
@@ -727,13 +730,13 @@ export function readCacheTelemetryAudit(
       .query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'settings'")
       .get();
     // The Store marks a session before it moves the transcript.
-    const movedSessions = hasSettings
+    const movedSessions = reported ?? (hasSettings
       ? (
           db
             .query("SELECT count(*) AS n FROM settings WHERE key GLOB 'transcript_ledger:session:*'")
             .get() as { n: number }
         ).n
-      : 0;
+      : 0);
     let projectionComplete = false;
     if (hasFacts) {
       // The service keeps its own progress in memory. Here only a turn without
@@ -750,6 +753,9 @@ export function readCacheTelemetryAudit(
           hasIncarnationCol && hasSessionCreatedCol
             ? " AND f.session_created_at_ms = s.created_at_ms"
             : "";
+        // The Controller already checked moved turns, allowing five minutes
+        // for their facts to arrive. Only check the other sessions here.
+        const localOnly = reported ? "AND e.session_id NOT IN (SELECT id FROM report_sessions)" : "";
         const unprojected = db
           .query(
             `SELECT 1
@@ -760,7 +766,7 @@ export function readCacheTelemetryAudit(
               AND f.turn_end_seq = e.seq
              WHERE json_extract(e.payload, '$.kind') = 'turn_end'
                AND e.ts_ms >= ?
-               AND f.session_id IS NULL
+               AND f.session_id IS NULL ${localOnly}
              LIMIT 1`,
           )
           .get(since);
@@ -770,7 +776,7 @@ export function readCacheTelemetryAudit(
       }
     }
 
-    if (hasFacts && projectionComplete) {
+    if (hasFacts && (projectionComplete || reported !== undefined)) {
       const firstSeenRows = db
         .query(
           `SELECT provider, provider_version, MIN(occurred_at_ms) AS first_seen_ms
@@ -829,7 +835,7 @@ export function readCacheTelemetryAudit(
         uncached_input_tokens: r.uncached_input_tokens,
       }));
       return summarizeCacheTelemetryRows(rows, nowMs, days, "turn_cache_facts", {
-        projectionComplete: true,
+        projectionComplete,
         movedSessions,
         movedTurnsWithoutFacts,
         versionFirstSeenMs,

@@ -59,7 +59,7 @@ impl Store {
         if changed.is_empty() && gone.is_empty() {
             return Ok(0);
         }
-        let db = self.transcript_source()?;
+        let db = self.sqlite();
         let mut tx = sql::immediate(&db.pool, "events::renew_old_rows").await?;
         let hidden: bool = sql::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM settings WHERE key = $1 AND value = $2)",
@@ -100,7 +100,7 @@ impl Store {
     }
 
     async fn old_rows(&self, session_id: &str, from: u64, to: Option<u64>) -> Result<Vec<OldRow>> {
-        let db = self.transcript_source()?;
+        let db = self.sqlite();
         let rows: Vec<(i64, i64, String)> = sql::query_as(
             "SELECT seq, ts_ms, payload FROM events \
              WHERE session_id = $1 AND seq >= $2 AND seq < $3 ORDER BY seq",
@@ -128,7 +128,7 @@ impl Store {
         session_id: &str,
         anchors: &[(String, u64)],
     ) -> Result<()> {
-        let db = self.transcript_source()?;
+        let db = self.sqlite();
         let now_ms = chrono::Utc::now().timestamp_millis();
         let mut tx = sql::immediate(&db.pool, "settings::begin_return").await?;
         for (key, seq) in anchors {
@@ -181,7 +181,7 @@ impl Store {
     }
 
     async fn unmark_returned(&self, session_id: &str) -> Result<()> {
-        let db = self.transcript_source()?;
+        let db = self.sqlite();
         let mut tx = sql::immediate(&db.pool, "settings::finish_return").await?;
         sql::query(
             "INSERT INTO settings(key, value, updated_at_ms) VALUES ($1, 'true', $2) \
@@ -202,7 +202,7 @@ impl Store {
 
     /// Whether the session came back and did not move again.
     pub(super) async fn has_returned(&self, session_id: &str) -> Result<bool> {
-        let db = self.transcript_source()?;
+        let db = self.sqlite();
         sql::query_scalar("SELECT EXISTS(SELECT 1 FROM settings WHERE key = $1)")
             .bind(returned_key(session_id))
             .fetch_one(&db.pool)

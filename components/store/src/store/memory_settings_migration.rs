@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use anyhow::Result;
 use serde_json::Value;
 
-use super::{StorageBackend, Store, observed_sql as sql};
+use super::{Store, observed_sql as sql};
 use crate::model::settings_keys::{
     AGENT_TOOLS_PREFIX, AGENT_TURN_BUDGET_PREFIX, SESSION_TOOLS_PREFIX, SESSION_TURN_BUDGET_PREFIX,
 };
@@ -64,33 +64,18 @@ fn updates(rows: Vec<(String, Value)>) -> Vec<(String, Value)> {
 /// Idempotent data-only migration; `SQLx` schema migrations run first. Use the
 /// same canonical JSON digest as the Tools policy owner on both databases.
 pub(super) async fn run(store: &Store) -> Result<()> {
-    match &store.backend {
-        StorageBackend::Postgres(storage) => {
-            let mut tx = sql::begin(&storage.pool).await?;
-            let rows = sql::query_as(&format!("{SELECT} FOR UPDATE"))
-                .fetch_all(&mut *tx)
+    {
+        let storage = store.sqlite();
+        let mut tx = sql::immediate(&storage.pool, "memory_settings_migration").await?;
+        let rows = sql::query_as(SELECT).fetch_all(&mut *tx).await?;
+        for (key, value) in updates(rows) {
+            sql::query("UPDATE settings SET value = ?2 WHERE key = ?1")
+                .bind(key)
+                .bind(value)
+                .execute(&mut *tx)
                 .await?;
-            for (key, value) in updates(rows) {
-                sql::query("UPDATE settings SET value = $2 WHERE key = $1")
-                    .bind(key)
-                    .bind(value)
-                    .execute(&mut *tx)
-                    .await?;
-            }
-            sql::commit(tx).await?;
         }
-        StorageBackend::Sqlite(storage) => {
-            let mut tx = sql::immediate(&storage.pool, "memory_settings_migration").await?;
-            let rows = sql::query_as(SELECT).fetch_all(&mut *tx).await?;
-            for (key, value) in updates(rows) {
-                sql::query("UPDATE settings SET value = ?2 WHERE key = ?1")
-                    .bind(key)
-                    .bind(value)
-                    .execute(&mut *tx)
-                    .await?;
-            }
-            sql::commit(tx).await?;
-        }
+        sql::commit(tx).await?;
     }
     Ok(())
 }

@@ -11,13 +11,6 @@ use crate::store::{ProductUser, Store};
 
 mod place;
 
-fn facts(store: &Store) -> &sqlx::SqlitePool {
-    match store.facts_pool() {
-        crate::store::fixtures::TestPool::Sqlite(pool) => pool,
-        crate::store::fixtures::TestPool::Postgres(_) => panic!("a SQLite Store"),
-    }
-}
-
 fn sample_user(id: &str, username: &str) -> ProductUser {
     ProductUser {
         id: id.to_owned(),
@@ -1192,7 +1185,7 @@ async fn startup_reconcile_repairs_rollback_inserted_unmetered_zero_cache_writes
         "SELECT session_id, cache_write_tokens, other_uncached_input_tokens
          FROM turn_cache_facts ORDER BY session_id",
     )
-    .fetch_all(facts(&store))
+    .fetch_all(store.facts_pool())
     .await
     .expect("read repaired rows");
 
@@ -1819,7 +1812,7 @@ async fn sqlite_phase4c_resume_cause_attribution_and_aggregation() {
     ) = sql::query_as(
         "SELECT agent_session_id, provider_generation_digest, model, resume_cause          FROM turn_cache_facts WHERE session_id = 'sess-800' AND turn_end_seq = 1",
     )
-    .fetch_one(facts(&store))
+    .fetch_one(store.facts_pool())
     .await
     .expect("read replayed seq 1");
     assert_eq!(replayed_thread.as_deref(), Some("native-a"));
@@ -2006,7 +1999,7 @@ async fn r2_f17_f18_f19_preference_switch_live_refusal_and_null_replay_safety() 
         "UPDATE turn_cache_facts SET agent_session_id = NULL, model = 'model-legacy' \
          WHERE session_id = 'sess-r2-tcf' AND turn_end_seq = 1",
     )
-    .execute(facts(&store))
+    .execute(store.facts_pool())
     .await
     .expect("seed pre-migration null agent_session_id");
 
@@ -2051,7 +2044,7 @@ async fn r2_f17_f18_f19_preference_switch_live_refusal_and_null_replay_safety() 
         "SELECT agent_session_id, provider_generation_digest, model, resume_cause \
          FROM turn_cache_facts WHERE session_id = 'sess-r2-tcf' AND turn_end_seq = 1",
     )
-    .fetch_one(facts(&store))
+    .fetch_one(store.facts_pool())
     .await
     .expect("read replayed row");
     assert_eq!(
@@ -2116,7 +2109,7 @@ async fn r2_f17_f18_f19_preference_switch_live_refusal_and_null_replay_safety() 
     sql::query(
         "DELETE FROM turn_cache_facts WHERE session_id = 'sess-r2-tcf' AND turn_end_seq = 1",
     )
-    .execute(facts(&store))
+    .execute(store.facts_pool())
     .await
     .expect("simulate unprojected historical TurnEnd");
     store
@@ -2144,7 +2137,7 @@ async fn r2_f17_f18_f19_preference_switch_live_refusal_and_null_replay_safety() 
         "SELECT provider_version, provider_generation_digest, model, agent_session_id, resume_cause \
          FROM turn_cache_facts WHERE session_id = 'sess-r2-tcf' AND turn_end_seq = 1",
     )
-    .fetch_one(facts(&store))
+    .fetch_one(store.facts_pool())
     .await
     .expect("read unprojected replayed row");
     assert_eq!(
@@ -2373,7 +2366,7 @@ async fn resume_attribution_compares_turns_of_the_same_agent_contract(url: &str)
             .unwrap(),
         crate::store::StorageBackend::Sqlite(_) => sql::query_as(query)
             .bind(id)
-            .fetch_all(facts(&store))
+            .fetch_all(store.facts_pool())
             .await
             .unwrap(),
     };

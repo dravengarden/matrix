@@ -11,7 +11,7 @@ pub mod types;
 use crate::store::observed_sql as sql;
 use anyhow::Result;
 
-use super::{StorageBackend, Store, ledger_place::main};
+use super::{Store, ledger_place::main};
 pub use types::{
     AdmitSubagentStart, AdmitSubagentStartOutcome, AdmitSubagentTurn, AdmitSubagentTurnOutcome,
     DESCRIPTION_MAX_BYTES, ERROR_MAX_BYTES, MAX_ACTIVE_TIER_B_PER_MACHINE,
@@ -120,10 +120,7 @@ pub(in crate::store) async fn clear_on_transcript_clear_sqlite(
 
 macro_rules! dispatch {
     ($store:expr, $method:ident($($arg:expr),* $(,)?)) => {
-        match &$store.backend {
-            StorageBackend::Postgres(db) => db.$method($($arg),*).await,
-            StorageBackend::Sqlite(db) => db.$method($($arg),*).await,
-        }
+        $store.sqlite().$method($($arg),*).await
     };
 }
 

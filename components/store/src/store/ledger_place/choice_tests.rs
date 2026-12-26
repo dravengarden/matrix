@@ -55,12 +55,12 @@ pub(super) async fn move_out<D: Domain>(dir: &Path, store: &Store, ledger: &Ledg
 }
 
 /// A consistent copy, which no process has open.
-pub(super) async fn back_up(store: &Store, to: &Path) {
+pub(in crate::store) async fn back_up(store: &Store, to: &Path) {
     let copy = format!("VACUUM INTO '{}'", to.display());
     store.execute_for_test(&copy).await.unwrap();
 }
 
-pub(super) fn put_back(from: &Path, to: &Path) {
+pub(in crate::store) fn put_back(from: &Path, to: &Path) {
     // Another file, so that a connection that is not closed yet cannot touch the copy.
     for more in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(format!("{}{more}", to.display()));
@@ -194,7 +194,18 @@ pub(in crate::store) async fn every_table_has_a_fence<D: Domain>(
 ) {
     D::read_main(store).await.unwrap();
     store.fence::<D>().await.unwrap();
-    let own = D::main_tables();
+    let reads = async || D::read_main(store).await.is_ok();
+    let wrong = unfenced(dir, &D::main_tables(), also_reads, reads).await;
+    assert!(wrong.is_empty(), "{}: {wrong:?}", D::NAME);
+}
+
+/// The tables of the main Store that `reads` needs and nobody names.
+pub(in crate::store) async fn unfenced(
+    dir: &Path,
+    own: &[String],
+    also_reads: &[&str],
+    reads: impl AsyncFn() -> bool,
+) -> Vec<String> {
     let db = Connection::open(dir.join("main.sqlite")).unwrap();
     db.busy_timeout(Duration::from_secs(5)).unwrap();
     // Nothing that names the table follows it to its other name.
@@ -215,12 +226,25 @@ pub(in crate::store) async fn every_table_has_a_fence<D: Domain>(
             db.execute_batch(&rename).unwrap();
         };
         rename(&table, "away_for_a_moment");
-        let reads = D::read_main(store).await.is_err();
+        let needed = !reads().await;
         rename("away_for_a_moment", &table);
         let known = own.contains(&table) || also_reads.contains(&&*table);
-        if reads && !known {
+        if needed && !known {
             wrong.push(table);
         }
     }
-    assert!(wrong.is_empty(), "{}: {wrong:?}", D::NAME);
+    wrong
+}
+
+/// Every table, index and trigger of both stores.
+pub(in crate::store) fn schemas(dir: &Path) -> Vec<(String, Option<String>)> {
+    let mut all = Vec::new();
+    for file in ["main.sqlite", "home/home.sqlite3"] {
+        let db = Connection::open(dir.join(file)).unwrap();
+        let query = "SELECT name,sql FROM sqlite_schema ORDER BY name";
+        let mut query = db.prepare(query).unwrap();
+        let rows = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)));
+        all.extend(rows.unwrap().map(Result::unwrap));
+    }
+    all
 }

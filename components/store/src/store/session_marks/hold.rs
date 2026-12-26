@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{Store, sql};
-use crate::{ledger_format, store::StorageBackend};
+use crate::ledger_format;
 
 /// The key in `settings`.
 const HOLD: &str = "session_ledger:hold";
@@ -101,9 +101,7 @@ fn explain(reason: &str, floor: u32) -> String {
 
 impl Store {
     async fn stored_hold(&self) -> Result<Option<Hold>> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            return Ok(None);
-        };
+        let db = self.sqlite();
         let value: Option<String> = sql::query_scalar("SELECT value FROM settings WHERE key = $1")
             .bind(HOLD)
             .fetch_optional(&db.pool)

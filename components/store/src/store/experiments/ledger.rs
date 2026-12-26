@@ -27,7 +27,7 @@ use crate::{
     actor_ledger::{Connection, CoreTables, CoreTx, Ledger},
     ledger_format,
     store::{
-        StorageBackend, Store,
+        Store,
         ledger_place::{Domain, DomainPlace, Home, Place, Return, Stay},
     },
 };
@@ -146,10 +146,7 @@ impl Domain for ExperimentTables {
     }
 
     async fn read_main(store: &Store) -> Result<Definitions> {
-        match &store.backend {
-            StorageBackend::Postgres(db) => db.all_definitions().await,
-            StorageBackend::Sqlite(db) => db.all_definitions().await,
-        }
+        store.sqlite().all_definitions().await
     }
 
     fn read(db: &Connection) -> Result<Definitions> {
@@ -202,10 +199,7 @@ impl Domain for ExperimentTables {
 
 impl Return for ExperimentTables {
     async fn write_main(store: &Store, rows: Definitions) -> Result<()> {
-        match &store.backend {
-            StorageBackend::Postgres(db) => db.restore_definitions(&rows).await?,
-            StorageBackend::Sqlite(db) => db.restore_definitions(&rows).await?,
-        }
+        store.sqlite().restore_definitions(&rows).await?;
         let mut expected = rows;
         for definition in &mut expected.experiments {
             // Now each assignment has its own mark again.
@@ -599,10 +593,7 @@ impl Store {
         let copied = async {
             self.settle_deletions(home).await?;
             let rows: Vec<_> = home.definitions().await?.into_values().collect();
-            match &self.backend {
-                StorageBackend::Postgres(db) => db.copy_definitions(&rows).await,
-                StorageBackend::Sqlite(db) => db.copy_definitions(&rows).await,
-            }
+            self.sqlite().copy_definitions(&rows).await
         };
         if let Err(error) = copied.await {
             tracing::error!(

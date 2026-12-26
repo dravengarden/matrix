@@ -145,13 +145,11 @@ impl Store {
         let query = "SELECT owner_user_id,provider,provider_account_id,session_created_at_ms,occurred_at_ms,COALESCE(agent_no,1)
             FROM turn_cache_facts WHERE session_id=$1 AND turn_end_seq=$2 AND owner_user_id IS NOT NULL
             AND provider IN ('matrix-pi-anthropic','matrix-pi-openai','matrix-pi-gemini') LIMIT 2";
-        let rows = read_ledger!(self.turn_facts().await?, |pool| {
-            sql::query_as::<_, (String, String, String, i64, i64, i32)>(query)
-                .bind(session)
-                .bind(i64::try_from(seq)?)
-                .fetch_all(pool)
-                .await?
-        });
+        let rows = sql::query_as::<_, (String, String, String, i64, i64, i32)>(query)
+            .bind(session)
+            .bind(i64::try_from(seq)?)
+            .fetch_all(self.turn_facts().await?.readers())
+            .await?;
         let [(owner, provider, account, created, at, agent)] = rows.as_slice() else {
             return Ok(());
         };
@@ -246,37 +244,35 @@ impl Store {
 
             let mut evidence = self.passive_evidence(owner, provider, account).await?;
             let limits = readings.entry(account).or_default();
-            read_ledger!(self.turn_facts().await?, |pool| {
-                let mut stream = sql::query_as::<_, Fact>(query)
-                    .bind(owner)
-                    .bind(provider)
-                    .bind(account)
-                    .bind(now - 30 * DAY)
-                    .bind(now)
-                    .fetch(pool);
-                while let Some(row) = stream.try_next().await? {
-                    let key = (row.session_id.clone(), row.event_id.clone());
-                    let evidence = evidence
-                        .remove(&key)
-                        .map(|payload| serde_json::from_str::<Evidence>(&payload))
-                        .transpose()?
-                        .unwrap_or_default();
-                    if let Some(limit) = evidence.rate_limit {
-                        limits.observe(limit);
-                    }
-                    let turn = Turn::from_fact(provider, &row, evidence.models);
-                    // A model error may carry limits alone. It supplies no
-                    // observed tokens and must not erase a measured window.
-                    if turn.input.is_none() && turn.output.is_none() {
-                        continue;
-                    }
-                    windows.add(&turn, row.at_ms, now);
-                    match row.agent_id {
-                        Some(id) => agents.entry(id).or_default().add(&turn, row.at_ms, now),
-                        None => unattributed.add(&turn, row.at_ms, now),
-                    }
+            let mut stream = sql::query_as::<_, Fact>(query)
+                .bind(owner)
+                .bind(provider)
+                .bind(account)
+                .bind(now - 30 * DAY)
+                .bind(now)
+                .fetch(self.turn_facts().await?.readers());
+            while let Some(row) = stream.try_next().await? {
+                let key = (row.session_id.clone(), row.event_id.clone());
+                let evidence = evidence
+                    .remove(&key)
+                    .map(|payload| serde_json::from_str::<Evidence>(&payload))
+                    .transpose()?
+                    .unwrap_or_default();
+                if let Some(limit) = evidence.rate_limit {
+                    limits.observe(limit);
                 }
-            });
+                let turn = Turn::from_fact(provider, &row, evidence.models);
+                // A model error may carry limits alone. It supplies no
+                // observed tokens and must not erase a measured window.
+                if turn.input.is_none() && turn.output.is_none() {
+                    continue;
+                }
+                windows.add(&turn, row.at_ms, now);
+                match row.agent_id {
+                    Some(id) => agents.entry(id).or_default().add(&turn, row.at_ms, now),
+                    None => unattributed.add(&turn, row.at_ms, now),
+                }
+            }
         }
         let readings = readings
             .into_iter()

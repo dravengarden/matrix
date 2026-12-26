@@ -4,10 +4,8 @@ use super::*;
 tokio::task_local! {
  pub(in crate::server) static FRESH_WEB: std::sync::Arc<std::sync::atomic::AtomicBool>;
 }
-mod advance;
 mod dispatch;
 mod eligibility;
-pub use advance::install;
 pub(in crate::server) use eligibility::allows_call;
 mod live;
 tokio::task_local! {

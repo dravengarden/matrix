@@ -5,7 +5,7 @@
 //! replaces (see [`crate::context_rollover`]). Long sessions trim their held
 //! tail, so the Hub alone loses exactly that request.
 
-use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
+use super::{SqliteStorage, Store};
 use crate::agent_model::Event;
 use crate::model::Envelope;
 use crate::store::observed_sql as sql;
@@ -17,10 +17,7 @@ const OPENING_ROWS: usize = 64;
 
 macro_rules! dispatch {
     ($store:expr, $method:ident($($arg:expr),* $(,)?)) => {
-        match &$store.backend {
-            StorageBackend::Postgres(db) => db.$method($($arg),*).await,
-            StorageBackend::Sqlite(db) => db.$method($($arg),*).await,
-        }
+        $store.sqlite().$method($($arg),*).await
     };
 }
 
@@ -69,68 +66,47 @@ impl Store {
     }
 }
 
-macro_rules! implementation {
-    ($backend:ty, $update_kind:literal, $index:literal) => {
-        impl $backend {
-            async fn latest_context_boundary(
-                &self,
-                session_id: &str,
-            ) -> Result<Option<serde_json::Value>> {
-                sql::query_scalar(&format!(
-                    concat!(
-                        "SELECT payload FROM events ",
-                        $index,
-                        " WHERE session_id = $1 AND ",
-                        $update_kind,
-                        " IN ({}) ORDER BY seq DESC LIMIT 1"
-                    ),
-                    crate::context_rollover::boundary_updates_sql()
-                ))
-                .bind(session_id)
-                .fetch_optional(&self.pool)
-                .await
-                .context("SELECT newest context boundary observation")
-            }
+impl SqliteStorage {
+    async fn latest_context_boundary(&self, session_id: &str) -> Result<Option<serde_json::Value>> {
+        sql::query_scalar(&format!(
+            "SELECT payload FROM events INDEXED BY events_context_boundary_v2_idx \
+                WHERE session_id = $1 AND \
+                json_extract(payload, '$.update.sessionUpdate') \
+                IN ({}) ORDER BY seq DESC LIMIT 1",
+            crate::context_rollover::boundary_updates_sql()
+        ))
+        .bind(session_id)
+        .fetch_optional(&self.pool)
+        .await
+        .context("SELECT newest context boundary observation")
+    }
 
-            async fn context_opening_prompt_rows(
-                &self,
-                session_id: &str,
-                before: i64,
-            ) -> Result<Vec<(i64, serde_json::Value)>> {
-                let boundary: Option<i64> = sql::query_scalar(&format!(
-                    concat!(
-                        "SELECT MAX(seq) FROM events WHERE session_id = $1 AND seq < $2 AND ",
-                        $update_kind,
-                        " IN ({})"
-                    ),
-                    crate::context_rollover::boundary_updates_sql()
-                ))
-                .bind(session_id)
-                .bind(before)
-                .fetch_one(&self.pool)
-                .await
-                .context("SELECT newest context boundary")?;
-                sql::query_as(concat!(
-                    "SELECT seq, payload FROM events WHERE session_id = $1 AND seq > $2 \
-                     AND seq < $3 AND ",
-                    $update_kind,
-                    " = 'user_message_chunk' ORDER BY seq LIMIT $4"
-                ))
-                .bind(session_id)
-                .bind(boundary.unwrap_or(-1))
-                .bind(before)
-                .bind(i64::try_from(OPENING_ROWS).unwrap_or(i64::MAX))
-                .fetch_all(&self.pool)
-                .await
-                .context("SELECT context opening prompts")
-            }
-        }
-    };
+    async fn context_opening_prompt_rows(
+        &self,
+        session_id: &str,
+        before: i64,
+    ) -> Result<Vec<(i64, serde_json::Value)>> {
+        let boundary: Option<i64> = sql::query_scalar(&format!(
+            "SELECT MAX(seq) FROM events WHERE session_id = $1 AND seq < $2 AND \
+                json_extract(payload, '$.update.sessionUpdate') IN ({})",
+            crate::context_rollover::boundary_updates_sql()
+        ))
+        .bind(session_id)
+        .bind(before)
+        .fetch_one(&self.pool)
+        .await
+        .context("SELECT newest context boundary")?;
+        sql::query_as(
+            "SELECT seq, payload FROM events WHERE session_id = $1 AND seq > $2 \
+                     AND seq < $3 AND json_extract(payload, '$.update.sessionUpdate') \
+            = 'user_message_chunk' ORDER BY seq LIMIT $4",
+        )
+        .bind(session_id)
+        .bind(boundary.unwrap_or(-1))
+        .bind(before)
+        .bind(i64::try_from(OPENING_ROWS).unwrap_or(i64::MAX))
+        .fetch_all(&self.pool)
+        .await
+        .context("SELECT context opening prompts")
+    }
 }
-
-implementation!(PostgresStorage, "payload->'update'->>'sessionUpdate'", "");
-implementation!(
-    SqliteStorage,
-    "json_extract(payload, '$.update.sessionUpdate')",
-    "INDEXED BY events_context_boundary_v2_idx"
-);

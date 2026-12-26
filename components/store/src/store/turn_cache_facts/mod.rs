@@ -1,8 +1,8 @@
 //! Indexed turn-level prompt-cache telemetry projection (`turn_cache_facts`).
 //!
-//! Each completed `Event::TurnEnd` is projected into `turn_cache_facts`: on
-//! PostgreSQL inside the event-batch transaction, on SQLite in `evals.sqlite`
-//! right after its commit. It is preserved before `Clear` or session purge, and reconciled in bounded keyset batches on startup so
+//! Each completed `Event::TurnEnd` is projected into `turn_cache_facts` in
+//! `evals.sqlite` right after the commit of its event batch, preserved before
+//! `Clear` or session purge, and reconciled in bounded keyset batches on startup so
 //! historical turns (including turns written during a Controller rollback) are
 //! filled without ever overwriting live-captured turn-time attribution.
 //!
@@ -24,7 +24,6 @@ use serde_json::Value;
 
 use crate::agent_model::TurnUsage;
 
-pub(in crate::store) use queries::place::with_facts;
 pub(in crate::store) use queries::{
     BackfillState, ReadyFact, project_events_pg, project_missing_for_session_pg,
     ready_events_sqlite, upsert_event_row_pg, upsert_event_row_sqlite,

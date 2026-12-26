@@ -1,7 +1,7 @@
 //! Durable at-most-once native-login dispatch. A reservation never proves send
 //! or success. Only the caller receiving a fresh committed claim may dispatch;
 //! after an uncertain commit or process loss, replay observes and never resends.
-use super::{ProviderAccountId, Registry, StorageBackend, Store};
+use super::{ProviderAccountId, Registry, Store};
 use crate::store::observed_sql as sql;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -121,22 +121,11 @@ impl Store {
         request: &str,
     ) -> Result<Option<String>> {
         let query = "SELECT operation_id FROM provider_login_operations WHERE owner_user_id=$1 AND request_id=$2";
-        Ok(match &self.backend {
-            StorageBackend::Postgres(db) => {
-                sql::query_scalar(query)
-                    .bind(owner)
-                    .bind(request)
-                    .fetch_optional(&db.pool)
-                    .await?
-            }
-            StorageBackend::Sqlite(db) => {
-                sql::query_scalar(query)
-                    .bind(owner)
-                    .bind(request)
-                    .fetch_optional(&db.pool)
-                    .await?
-            }
-        })
+        Ok(sql::query_scalar(query)
+            .bind(owner)
+            .bind(request)
+            .fetch_optional(&self.sqlite().pool)
+            .await?)
     }
     /// The caller must authenticate the sending Machine and verify its signed
     /// release/identity recipe first. This journal is deliberately separate
@@ -156,49 +145,85 @@ impl Store {
             .identity
             .fingerprint(&profile.provider_id)
             .map_err(anyhow::Error::msg)?;
-        macro_rules! record { ($db:expr, $revoked:literal) => {{
-            let mut tx = sql::begin(&$db.pool).await?;
+        Ok({
+            let mut tx = sql::begin(&self.sqlite().pool).await?;
             let locked = sqlite_observe::query_origin("provider_accounts::logins", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
-                .bind(owner).execute(&mut *tx)).await?;
+            .bind(owner).execute(&mut *tx)).await?;
             anyhow::ensure!(locked.rows_affected() == 1, "account_unavailable");
             let value: String = sql::query_scalar("SELECT value FROM provider_login_operations WHERE owner_user_id=$1 AND operation_id=$2")
-                .bind(owner).bind(operation).fetch_one(&mut *tx).await?;
+            .bind(owner).bind(operation).fetch_one(&mut *tx).await?;
             let mut receipt: Receipt = serde_json::from_str(&value)?;
-            anyhow::ensure!(receipt.request_id == profile.request_id && receipt.provider_id == profile.provider_id
-                && (receipt.native_generation == Some(profile.generation)
-                    || (receipt.native_generation.is_none() && receipt.native_completion.as_ref() == Some(completion)))
-                && receipt.input.account_id == profile.account_id && receipt.input.machine_id == completion.machine_id
-                && receipt.input.method == profile.method && receipt.input.provider_version == profile.provider_version
-                && receipt.input.generation_digest == profile.generation_digest, "native_completion_scope_mismatch");
+            anyhow::ensure!(
+                receipt.request_id == profile.request_id
+                    && receipt.provider_id == profile.provider_id
+                    && (receipt.native_generation == Some(profile.generation)
+                        || (receipt.native_generation.is_none()
+                            && receipt.native_completion.as_ref() == Some(completion)))
+                    && receipt.input.account_id == profile.account_id
+                    && receipt.input.machine_id == completion.machine_id
+                    && receipt.input.method == profile.method
+                    && receipt.input.provider_version == profile.provider_version
+                    && receipt.input.generation_digest == profile.generation_digest,
+                "native_completion_scope_mismatch"
+            );
             if let Some(old) = &receipt.native_completion {
                 anyhow::ensure!(old == completion, "native_completion_conflict");
                 // Idempotent historical read, even after subsequent revocation.
                 sql::commit(tx).await?;
                 return Ok(receipt);
             }
-            anyhow::ensure!(receipt.dispatch_recipient_fingerprint.as_ref().is_none_or(|fingerprint|
-                fingerprint == &completion.recipient_fingerprint), "machine_enrollment_changed");
-            anyhow::ensure!(!receipt.cancel_requested && receipt.dispatch_rejection.is_none(), "login_not_admitted");
-            let machine = sql::query(concat!("UPDATE machines SET encryption_public_key=encryption_public_key WHERE id=$1 AND ", $revoked, " IS NULL"))
-                .bind(&completion.machine_id).execute(&mut *tx).await?;
+            anyhow::ensure!(
+                receipt
+                    .dispatch_recipient_fingerprint
+                    .as_ref()
+                    .is_none_or(|fingerprint| fingerprint == &completion.recipient_fingerprint),
+                "machine_enrollment_changed"
+            );
+            anyhow::ensure!(
+                !receipt.cancel_requested && receipt.dispatch_rejection.is_none(),
+                "login_not_admitted"
+            );
+            let machine = sql::query(
+                "UPDATE machines SET encryption_public_key=encryption_public_key WHERE id=$1 AND \
+            revoked_at_ms IS NULL",
+            )
+            .bind(&completion.machine_id)
+            .execute(&mut *tx)
+            .await?;
             anyhow::ensure!(machine.rows_affected() == 1, "machine_unavailable");
-            let recipient: Option<String> = sql::query_scalar("SELECT encryption_public_key FROM machines WHERE id=$1")
-                .bind(&completion.machine_id).fetch_one(&mut *tx).await?;
-            anyhow::ensure!(recipient.as_ref().is_some_and(|key| crate::digest::hex_sha256(key.as_bytes()) == completion.recipient_fingerprint), "machine_enrollment_changed");
-            let value: String = sql::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1")
-                .bind(owner).fetch_one(&mut *tx).await?;
+            let recipient: Option<String> =
+                sql::query_scalar("SELECT encryption_public_key FROM machines WHERE id=$1")
+                    .bind(&completion.machine_id)
+                    .fetch_one(&mut *tx)
+                    .await?;
+            anyhow::ensure!(
+                recipient
+                    .as_ref()
+                    .is_some_and(|key| crate::digest::hex_sha256(key.as_bytes())
+                        == completion.recipient_fingerprint),
+                "machine_enrollment_changed"
+            );
+            let value: String = sql::query_scalar(
+                "SELECT value FROM provider_account_registries WHERE owner_user_id=$1",
+            )
+            .bind(owner)
+            .fetch_one(&mut *tx)
+            .await?;
             let registry: Registry = serde_json::from_str(&value)?;
-            anyhow::ensure!(registry.accounts.iter().any(|account| account.id == profile.account_id
-                && account.provider_id == profile.provider_id && account.available()), "account_unavailable");
+            anyhow::ensure!(
+                registry
+                    .accounts
+                    .iter()
+                    .any(|account| account.id == profile.account_id
+                        && account.provider_id == profile.provider_id
+                        && account.available()),
+                "account_unavailable"
+            );
             receipt.native_completion = Some(completion.clone());
             sql::query("UPDATE provider_login_operations SET value=$3 WHERE owner_user_id=$1 AND operation_id=$2")
-                .bind(owner).bind(operation).bind(serde_json::to_string(&receipt)?).execute(&mut *tx).await?;
+            .bind(owner).bind(operation).bind(serde_json::to_string(&receipt)?).execute(&mut *tx).await?;
             sql::commit(tx).await?;
             receipt
-        }}; }
-        Ok(match &self.backend {
-            StorageBackend::Postgres(db) => record!(db, "revoked_at"),
-            StorageBackend::Sqlite(db) => record!(db, "revoked_at_ms"),
         })
     }
 
@@ -210,26 +235,32 @@ impl Store {
         reason: DispatchRejection,
     ) -> Result<Receipt> {
         anyhow::ensure!(claim.fresh, "fresh_login_claim_required");
-        macro_rules! reject { ($db:expr) => {{
-            let mut tx = sql::begin(&$db.pool).await?;
+        Ok({
+            let mut tx = sql::begin(&self.sqlite().pool).await?;
             sqlite_observe::query_origin("provider_accounts::logins", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
-                .bind(owner).execute(&mut *tx)).await?;
+            .bind(owner).execute(&mut *tx)).await?;
             let value: String = sql::query_scalar("SELECT value FROM provider_login_operations WHERE owner_user_id=$1 AND operation_id=$2")
-                .bind(owner).bind(operation).fetch_one(&mut *tx).await?;
+            .bind(owner).bind(operation).fetch_one(&mut *tx).await?;
             let mut receipt: Receipt = serde_json::from_str(&value)?;
-            anyhow::ensure!(receipt.request_id == claim.receipt.request_id && receipt.provider_id == claim.receipt.provider_id &&
-                receipt.input == claim.receipt.input, "login_claim_mismatch");
-            anyhow::ensure!(receipt.dispatch_rejection.is_none_or(|old| old == reason), "login_rejection_mismatch");
-            anyhow::ensure!(receipt.native_completion.is_none() && receipt.vault_generation.is_none(), "login_already_completed");
+            anyhow::ensure!(
+                receipt.request_id == claim.receipt.request_id
+                    && receipt.provider_id == claim.receipt.provider_id
+                    && receipt.input == claim.receipt.input,
+                "login_claim_mismatch"
+            );
+            anyhow::ensure!(
+                receipt.dispatch_rejection.is_none_or(|old| old == reason),
+                "login_rejection_mismatch"
+            );
+            anyhow::ensure!(
+                receipt.native_completion.is_none() && receipt.vault_generation.is_none(),
+                "login_already_completed"
+            );
             receipt.dispatch_rejection = Some(reason);
             sql::query("UPDATE provider_login_operations SET value=$3 WHERE owner_user_id=$1 AND operation_id=$2")
-                .bind(owner).bind(operation).bind(serde_json::to_string(&receipt)?).execute(&mut *tx).await?;
+            .bind(owner).bind(operation).bind(serde_json::to_string(&receipt)?).execute(&mut *tx).await?;
             sql::commit(tx).await?;
             receipt
-        }}; }
-        Ok(match &self.backend {
-            StorageBackend::Postgres(db) => reject!(db),
-            StorageBackend::Sqlite(db) => reject!(db),
         })
     }
 
@@ -238,28 +269,26 @@ impl Store {
         owner: &str,
         operation: &str,
     ) -> Result<Option<Receipt>> {
-        macro_rules! cancel { ($db:expr) => {{
-            let mut tx = sql::begin(&$db.pool).await?;
+        Ok({
+            let mut tx = sql::begin(&self.sqlite().pool).await?;
             // Same lock order as claim; cancellation cannot create a receipt
             // or mutate the request identity, input hash, or dispatch authority.
             sqlite_observe::query_origin("provider_accounts::logins", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
-                .bind(owner).execute(&mut *tx)).await?;
+            .bind(owner).execute(&mut *tx)).await?;
             let value: Option<String> = sql::query_scalar("SELECT value FROM provider_login_operations WHERE owner_user_id=$1 AND operation_id=$2")
-                .bind(owner).bind(operation).fetch_optional(&mut *tx).await?;
+            .bind(owner).bind(operation).fetch_optional(&mut *tx).await?;
             let receipt = if let Some(value) = value {
                 let mut receipt: Receipt = serde_json::from_str(&value)?;
                 receipt.cancel_requested = true;
                 sql::query("UPDATE provider_login_operations SET value=$3 WHERE owner_user_id=$1 AND operation_id=$2")
-                    .bind(owner).bind(operation).bind(serde_json::to_string(&receipt)?)
-                    .execute(&mut *tx).await?;
+                .bind(owner).bind(operation).bind(serde_json::to_string(&receipt)?)
+                .execute(&mut *tx).await?;
                 Some(receipt)
-            } else { None };
+            } else {
+                None
+            };
             sql::commit(tx).await?;
             receipt
-        }}; }
-        Ok(match &self.backend {
-            StorageBackend::Postgres(db) => cancel!(db),
-            StorageBackend::Sqlite(db) => cancel!(db),
         })
     }
 
@@ -297,20 +326,10 @@ impl Store {
         account: &ProviderAccountId,
     ) -> Result<Vec<u64>> {
         let query = "SELECT value FROM provider_login_operations WHERE owner_user_id=$1";
-        let values: Vec<String> = match &self.backend {
-            StorageBackend::Postgres(db) => {
-                sql::query_scalar(query)
-                    .bind(owner)
-                    .fetch_all(&db.pool)
-                    .await?
-            }
-            StorageBackend::Sqlite(db) => {
-                sql::query_scalar(query)
-                    .bind(owner)
-                    .fetch_all(&db.pool)
-                    .await?
-            }
-        };
+        let values: Vec<String> = sql::query_scalar(query)
+            .bind(owner)
+            .fetch_all(&self.sqlite().pool)
+            .await?;
         Ok(values
             .iter()
             .filter_map(|value| serde_json::from_str::<Receipt>(value).ok())
@@ -325,22 +344,11 @@ impl Store {
         operation: &str,
     ) -> Result<Option<Receipt>> {
         let query = "SELECT value FROM provider_login_operations WHERE owner_user_id=$1 AND operation_id=$2";
-        let value: Option<String> = match &self.backend {
-            StorageBackend::Postgres(db) => {
-                sql::query_scalar(query)
-                    .bind(owner)
-                    .bind(operation)
-                    .fetch_optional(&db.pool)
-                    .await?
-            }
-            StorageBackend::Sqlite(db) => {
-                sql::query_scalar(query)
-                    .bind(owner)
-                    .bind(operation)
-                    .fetch_optional(&db.pool)
-                    .await?
-            }
-        };
+        let value: Option<String> = sql::query_scalar(query)
+            .bind(owner)
+            .bind(operation)
+            .fetch_optional(&self.sqlite().pool)
+            .await?;
         value
             .map(|value| serde_json::from_str(&value).map_err(Into::into))
             .transpose()
@@ -404,47 +412,83 @@ impl Store {
             );
         }
         let hash = crate::digest::hex_sha256(&serde_json::to_vec(input)?);
-        macro_rules! claim { ($db:expr) => {{
-            let mut tx = sql::begin(&$db.pool).await?;
+        Ok({
+            let mut tx = sql::begin(&self.sqlite().pool).await?;
             let locked = sqlite_observe::query_origin("provider_accounts::logins", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
-                .bind(owner).execute(&mut *tx)).await?;
+            .bind(owner).execute(&mut *tx)).await?;
             anyhow::ensure!(locked.rows_affected() == 1, "account_unavailable");
             let old: Option<(String,String)> = sql::query_as("SELECT request_hash,value FROM provider_login_operations WHERE owner_user_id=$1 AND operation_id=$2")
-                .bind(owner).bind(operation).fetch_optional(&mut *tx).await?;
-            if let Some((old_hash,value)) = old {
+            .bind(owner).bind(operation).fetch_optional(&mut *tx).await?;
+            if let Some((old_hash, value)) = old {
                 anyhow::ensure!(old_hash == hash, "operation_reused");
                 let receipt: Receipt = serde_json::from_str(&value)?;
-                anyhow::ensure!(receipt.is_native_promotion() == promotion, "operation_reused");
+                anyhow::ensure!(
+                    receipt.is_native_promotion() == promotion,
+                    "operation_reused"
+                );
                 sql::commit(tx).await?;
-                return Ok(Claim { receipt, fresh:false });
+                return Ok(Claim {
+                    receipt,
+                    fresh: false,
+                });
             }
-            let value: String = sql::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1")
-                .bind(owner).fetch_one(&mut *tx).await?;
+            let value: String = sql::query_scalar(
+                "SELECT value FROM provider_account_registries WHERE owner_user_id=$1",
+            )
+            .bind(owner)
+            .fetch_one(&mut *tx)
+            .await?;
             let registry: Registry = serde_json::from_str(&value)?;
-            let account = registry.accounts.iter().find(|account| account.id == input.account_id && account.available())
+            let account = registry
+                .accounts
+                .iter()
+                .find(|account| account.id == input.account_id && account.available())
                 .ok_or_else(|| anyhow::anyhow!("account_unavailable"))?;
             // A native-only Provider (Claude) signs in inside a per-Machine native
             // home; each login reserves its generation in the same transaction.
             // Every other sign-in is a Service candidate committed to the
             // account vault. Tests may reserve the historical native ones too.
-            anyhow::ensure!(!promotion || (account.provider_id == "antigravity" && input.method == "google-account"),
-                "native_promotion_unsupported");
+            anyhow::ensure!(
+                !promotion
+                    || (account.provider_id == "antigravity" && input.method == "google-account"),
+                "native_promotion_unsupported"
+            );
             let native_generation = if crate::provider_account::native_only(&account.provider_id)
-                || (native && ["codex", "grok", "antigravity"].contains(&account.provider_id.as_str())) {
+                || (native
+                    && ["codex", "grok", "antigravity"].contains(&account.provider_id.as_str()))
+            {
                 let generation: i64 = sql::query_scalar("INSERT INTO provider_native_generations (owner_user_id,account_id,machine_id,generation) VALUES ($1,$2,$3,1) ON CONFLICT (owner_user_id,account_id,machine_id) DO UPDATE SET generation=provider_native_generations.generation+1 WHERE provider_native_generations.generation < 9223372036854775807 RETURNING generation")
-                    .bind(owner).bind(input.account_id.as_str()).bind(&input.machine_id).fetch_one(&mut *tx).await?;
+                .bind(owner).bind(input.account_id.as_str()).bind(&input.machine_id).fetch_one(&mut *tx).await?;
                 Some(u64::try_from(generation)?)
-            } else { None };
-            let prefix = if promotion { "provider-native-promotion" } else { "provider-login" };
-            let receipt = Receipt { request_id:format!("{prefix}-{}", uuid::Uuid::new_v4()), provider_id:account.provider_id.clone(), input:input.clone(), cancel_requested:false, dispatch_rejection:None, native_completion:None, native_logout:None, native_generation, native_binding_revision:None, dispatch_recipient_fingerprint:None, dispatch_registry_revision:None, vault_generation:None };
+            } else {
+                None
+            };
+            let prefix = if promotion {
+                "provider-native-promotion"
+            } else {
+                "provider-login"
+            };
+            let receipt = Receipt {
+                request_id: format!("{prefix}-{}", uuid::Uuid::new_v4()),
+                provider_id: account.provider_id.clone(),
+                input: input.clone(),
+                cancel_requested: false,
+                dispatch_rejection: None,
+                native_completion: None,
+                native_logout: None,
+                native_generation,
+                native_binding_revision: None,
+                dispatch_recipient_fingerprint: None,
+                dispatch_registry_revision: None,
+                vault_generation: None,
+            };
             sql::query("INSERT INTO provider_login_operations (owner_user_id,operation_id,request_hash,request_id,value) VALUES ($1,$2,$3,$4,$5)")
-                .bind(owner).bind(operation).bind(&hash).bind(&receipt.request_id).bind(serde_json::to_string(&receipt)?).execute(&mut *tx).await?;
+            .bind(owner).bind(operation).bind(&hash).bind(&receipt.request_id).bind(serde_json::to_string(&receipt)?).execute(&mut *tx).await?;
             sql::commit(tx).await?;
-            Claim { receipt, fresh:true }
-        }}; }
-        Ok(match &self.backend {
-            StorageBackend::Postgres(db) => claim!(db),
-            StorageBackend::Sqlite(db) => claim!(db),
+            Claim {
+                receipt,
+                fresh: true,
+            }
         })
     }
 }

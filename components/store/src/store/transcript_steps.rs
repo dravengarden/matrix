@@ -5,9 +5,9 @@ use std::ops::ControlFlow;
 
 use anyhow::{Context as _, Result};
 
+use super::Store;
 use super::observed_sql as sql;
 use super::transcripts::{Find, Kind, Order, Read, Row, Transcript, Within};
-use super::{StorageBackend, Store};
 use crate::agent_model::Event;
 
 pub(super) const PROMPT: Kind = Kind::Update("user_message_chunk");
@@ -30,9 +30,12 @@ impl Row {
         self.payload.pointer(path)?.as_str()
     }
 
+    /// Delivery metadata retained in older transcripts and their audit projections.
+    pub const LEGACY_DELIVERY_FIELD: &str = "cowboyDelivery";
+
     /// Whether this prompt went into a turn that was running.
     pub(super) fn steers(&self) -> bool {
-        self.text("/update/_meta/cowboyDelivery") == Some("current_turn")
+        self.payload["update"]["_meta"][Self::LEGACY_DELIVERY_FIELD] == "current_turn"
     }
 }
 
@@ -233,15 +236,10 @@ impl Store {
     pub(super) async fn claim(&self, session: &str, cmid: &str, at_ms: i64) -> Result<Claim> {
         let query = "SELECT cmid FROM prompt_dispatches WHERE session_id = $1 AND dispatch_seq < \
              (SELECT dispatch_seq FROM prompt_dispatches WHERE session_id = $1 AND cmid = $2)";
-        let earlier: Vec<String> = match &self.backend {
-            StorageBackend::Postgres(db) => {
-                let query = sql::query_scalar(query).bind(session).bind(cmid);
-                query.fetch_all(&db.pool).await
-            }
-            StorageBackend::Sqlite(db) => {
-                let query = sql::query_scalar(query).bind(session).bind(cmid);
-                query.fetch_all(&db.pool).await
-            }
+        let earlier: Vec<String> = {
+            let db = self.sqlite();
+            let query = sql::query_scalar(query).bind(session).bind(cmid);
+            query.fetch_all(&db.pool).await
         }
         .context("read earlier dispatches")?;
         Ok(Claim {
@@ -251,15 +249,10 @@ impl Store {
     }
 
     pub(super) async fn agent_segments(&self, session_id: &str) -> Result<Segments> {
-        let segments = match &self.backend {
-            StorageBackend::Postgres(db) => {
-                let query = sql::query_as(SEGMENTS).bind(session_id);
-                query.fetch_all(&db.pool).await
-            }
-            StorageBackend::Sqlite(db) => {
-                let query = sql::query_as(SEGMENTS).bind(session_id);
-                query.fetch_all(&db.pool).await
-            }
+        let segments = {
+            let db = self.sqlite();
+            let query = sql::query_as(SEGMENTS).bind(session_id);
+            query.fetch_all(&db.pool).await
         };
         Ok(Segments(segments.context("read agent segments")?))
     }
@@ -267,9 +260,7 @@ impl Store {
     /// Which of the sessions a transaction of the main Store cannot read. Others
     /// may move right after the answer.
     pub(super) async fn moved_among(&self, sessions: Vec<String>) -> Result<Vec<String>> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            return Ok(Vec::new());
-        };
+        let db = self.sqlite();
         let mut connection = sql::acquire(&db.pool).await?;
         let mut moved = Vec::new();
         for session in sessions {

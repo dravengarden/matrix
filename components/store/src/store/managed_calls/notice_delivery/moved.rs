@@ -17,7 +17,7 @@ pub(super) use crate::store::notices::rules::Asks;
 use crate::store::notices::rules::{self, Question};
 use crate::store::transcript_steps::{PROMPT, TURN_END, event};
 use crate::store::transcripts::{Find, Kind, Outline, Read, Row, Transcript};
-use crate::store::{StorageBackend, Store, observed_sql as sql};
+use crate::store::{Store, observed_sql as sql};
 
 const LIFECYCLE: Kind = Kind::Event("lifecycle");
 const STEP_ROWS: usize = 256;
@@ -298,9 +298,7 @@ impl Store {
             self.transcript_moved(session).await?,
             "the rows of {session} settle its notices in their own commit"
         );
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            unreachable!("only sessions of a SQLite Store move");
-        };
+        let db = self.sqlite();
         let mut rows = self.transcript(session).await?;
         let Some(last) = rows.bounds(from..u64::MAX).await?.last else {
             return Ok(from);

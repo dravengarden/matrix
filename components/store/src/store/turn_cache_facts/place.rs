@@ -26,24 +26,6 @@ const CALLS: (&str, &str) = (
      response_bytes,duration_ms,safety_flag,agent_no",
 );
 
-/// Run `$body` with the backend and the pool of the facts: `$read` in the first
-/// form, the one that writes in the second.
-macro_rules! with_facts {
-    ($store:expr, $pool:ident: $side:ident, |$db:ident| $body:expr) => {
-        match &$store.backend {
-            $crate::store::StorageBackend::Postgres($db) => {
-                let $pool = &$db.pool;
-                $body
-            }
-            $crate::store::StorageBackend::Sqlite($db) => {
-                let $pool = $store.turn_facts().await?.$side();
-                $body
-            }
-        }
-    };
-}
-pub(in crate::store) use with_facts;
-
 impl Store {
     /// The place of the facts, with everything retained that the main database
     /// still has. After an error rows may be missing, so nobody may read then. The
