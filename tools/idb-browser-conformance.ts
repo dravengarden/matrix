@@ -70,6 +70,7 @@ const ENTRIES: Readonly<Record<string, [string, number, string?]>> = {
   "review-context": ["runReviewContextBrowserConformance", 8],
   "review-compare": ["runReviewCompareBrowserConformance", 4],
   subscriptions: ["runSubscriptionsBrowserConformance", 155],
+  "held-prompts": ["runHeldPromptsBrowserConformance", 10],
   "session-action-wait": ["runSessionActionWaitBrowserConformance", 12],
   "session-context": ["runSessionContextBrowserConformance", 146],
   delegation: ["runDelegationBrowserConformance", 17],

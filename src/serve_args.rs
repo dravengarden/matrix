@@ -256,6 +256,12 @@ pub struct ServeArgs {
     #[arg(long, env = "MATRIX_LEDGER_READER_FLOOR", value_name = "PATH")]
     pub ledger_reader_floor: Option<PathBuf>,
 
+    /// Where alarms are handed to a program of this host that sends them on. The host
+    /// makes the directories `owed` and `stored` in it. Without it, alarms are only
+    /// logged and listed.
+    #[arg(long, env = "MATRIX_ALARM_DIRECTORY", value_name = "PATH")]
+    pub alarm_directory: Option<PathBuf>,
+
     /// Vela collector on a loopback address that gets the Evals facts. The
     /// Evals reads get their numbers from its `--vela-data-dir`.
     #[arg(long, env = "MATRIX_EVALS_VELA_URL", value_name = "URL")]
@@ -416,6 +422,7 @@ impl ServeArgs {
         args.core_security_config = None;
         args.home_admission_config = None;
         args.ledger_reader_floor = None;
+        args.alarm_directory = None;
         args.evals_vela_url = None;
         args.ui_logs_vela_url = None;
         args.vela_data_dir = None;

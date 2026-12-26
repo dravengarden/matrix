@@ -13,6 +13,7 @@ type Decided = Result<Outcome<State, Event, Effect>, Refusal>;
 
 fn decide(state: &State, command: Command) -> Decided {
     let facts = Facts {
+        prompts_held: false,
         open: true,
         context: Context::Open,
         unread: false,
