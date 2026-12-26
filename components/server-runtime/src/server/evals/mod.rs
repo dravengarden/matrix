@@ -26,18 +26,52 @@ use crate::store::eval_facts::{
 };
 use crate::vela::sql::Reader;
 
+#[cfg(target_os = "linux")]
+type Comparison = (
+    Arc<crate::pack_views::View>,
+    Arc<crate::pack_views::Comparisons>,
+);
+
 /// The connection of the Evals reads to Vela. Without one they answer with an
 /// error, and capture and projection go on.
 #[derive(Default)]
-pub struct Evals(OnceLock<Reader>);
+pub struct Evals {
+    reader: OnceLock<Reader>,
+    #[cfg(target_os = "linux")]
+    comparison: parking_lot::RwLock<Option<Comparison>>,
+}
+
+#[cfg(target_os = "linux")]
+impl Evals {
+    /// Called only by trusted release wiring after verification. No version
+    /// is selected by default. Keep counts tied to the version that ran.
+    pub fn compare_with(
+        &self,
+        view: Option<Arc<crate::pack_views::View>>,
+    ) -> Arc<crate::pack_views::Comparisons> {
+        let counts = Arc::new(crate::pack_views::Comparisons::default());
+        *self.comparison.write() = view.map(|v| (v, counts.clone()));
+        counts
+    }
+
+    fn observe(
+        &self,
+        scope: &query::Scope,
+        now: i64,
+        tag: &'static str,
+    ) -> Option<query::observation::Observation> {
+        let (view, counts) = self.comparison.read().clone()?;
+        query::observation::Observation::new(&view, scope, now, tag, counts)
+    }
+}
 
 impl Evals {
     fn reader(&self) -> Option<&Reader> {
-        self.0.get()
+        self.reader.get()
     }
 
     pub fn connect(&self, reader: Reader) {
-        if self.0.set(reader).is_err() {
+        if self.reader.set(reader).is_err() {
             tracing::error!("evals are connected to Vela already");
         }
     }

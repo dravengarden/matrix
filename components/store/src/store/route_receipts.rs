@@ -1,5 +1,5 @@
 //! Immutable advisory routing observations; never used for live admission.
-use super::{StorageBackend, Store, observed_sql as sql, task_notifications::outbox::Outbox};
+use super::{Store, observed_sql as sql, task_notifications::outbox::Outbox};
 use anyhow::Result;
 use serde_json::Value;
 
@@ -28,28 +28,14 @@ impl Store {
                 .await;
         }
         let statement = "INSERT INTO route_receipts (execution_id,parent_session_id,execution_kind,receipt_json,created_at_ms) VALUES ($1,$2,$3,$4,$5) ON CONFLICT (execution_id) DO NOTHING";
-        match &self.backend {
-            StorageBackend::Postgres(db) => {
-                sql::query(statement)
-                    .bind(id)
-                    .bind(parent)
-                    .bind(kind)
-                    .bind(&json)
-                    .bind(now)
-                    .execute(&db.pool)
-                    .await?;
-            }
-            StorageBackend::Sqlite(db) => {
-                sql::query(statement)
-                    .bind(id)
-                    .bind(parent)
-                    .bind(kind)
-                    .bind(&json)
-                    .bind(now)
-                    .execute(&db.pool)
-                    .await?;
-            }
-        }
+        sql::query(statement)
+            .bind(id)
+            .bind(parent)
+            .bind(kind)
+            .bind(&json)
+            .bind(now)
+            .execute(&self.sqlite().pool)
+            .await?;
         Ok(())
     }
 
@@ -74,22 +60,11 @@ impl Store {
                 .await;
         }
         let statement = "SELECT receipt_json FROM route_receipts WHERE execution_id = $1 AND parent_session_id = $2";
-        let value: Option<String> = match &self.backend {
-            StorageBackend::Postgres(db) => {
-                sql::query_scalar(statement)
-                    .bind(id)
-                    .bind(parent)
-                    .fetch_optional(&db.pool)
-                    .await?
-            }
-            StorageBackend::Sqlite(db) => {
-                sql::query_scalar(statement)
-                    .bind(id)
-                    .bind(parent)
-                    .fetch_optional(&db.pool)
-                    .await?
-            }
-        };
+        let value: Option<String> = sql::query_scalar(statement)
+            .bind(id)
+            .bind(parent)
+            .fetch_optional(&self.sqlite().pool)
+            .await?;
         value
             .map(|v| serde_json::from_str(&v).map_err(Into::into))
             .transpose()

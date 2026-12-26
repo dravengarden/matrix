@@ -1,7 +1,7 @@
 //! Bounded recovery discovery, not authorization to perform cleanup.
+use crate::store::Store;
 use crate::store::observed_sql as sql;
 use crate::store::provider_accounts::{Receipt, Registry};
-use crate::store::{StorageBackend, Store};
 use anyhow::Result;
 
 #[derive(Debug)]
@@ -57,24 +57,11 @@ impl Store {
         {
             return Err(LookupError::AccountNotFound.into());
         }
-        macro_rules! read { ($db:expr, $scope:literal, $plan:literal) => {
-            sql::query_as::<_, (String, String)>(concat!(
-                "SELECT operation_id,result FROM provider_account_operations WHERE owner_user_id=$1 AND ",
-                $scope, "=$2 AND ", $plan, " ORDER BY operation_id LIMIT 2"))
-                .bind(owner).bind(account.as_str()).fetch_all(&$db.pool).await?
-        }; }
-        let mut rows = match &self.backend {
-            StorageBackend::Postgres(db) => read!(
-                db,
-                "result::jsonb ->> 'account_id'",
-                "result::jsonb -> 'revocation' IS NOT NULL AND result::jsonb -> 'revocation' <> 'null'::jsonb"
-            ),
-            StorageBackend::Sqlite(db) => read!(
-                db,
-                "json_extract(result, '$.account_id')",
-                "json_type(result, '$.revocation') IS NOT NULL AND json_type(result, '$.revocation') <> 'null'"
-            ),
-        };
+        let mut rows = sql::query_as::<_, (String, String)>("SELECT operation_id,result FROM provider_account_operations WHERE owner_user_id=$1 AND \
+            json_extract(result, '$.account_id')=$2 AND \
+            json_type(result, '$.revocation') IS NOT NULL AND json_type(result, '$.revocation') <> 'null' \
+            ORDER BY operation_id LIMIT 2")
+            .bind(owner).bind(account.as_str()).fetch_all(&self.sqlite().pool).await?;
         if rows.len() > 1 {
             return Err(LookupError::AmbiguousPlan.into());
         }
@@ -95,27 +82,11 @@ impl Store {
         &self,
         owner: &str,
     ) -> Result<Vec<crate::provider_account::ProviderAccountId>> {
-        macro_rules! read {
-            ($db:expr, $has_plan:literal) => {
-                sql::query_scalar::<_, String>(concat!(
-                    "SELECT result FROM provider_account_operations WHERE owner_user_id=$1 AND ",
-                    $has_plan
-                ))
-                .bind(owner)
-                .fetch_all(&$db.pool)
-                .await?
-            };
-        }
-        let rows = match &self.backend {
-            StorageBackend::Postgres(db) => read!(
-                db,
-                "result::jsonb -> 'revocation' IS NOT NULL AND result::jsonb -> 'revocation' <> 'null'::jsonb"
-            ),
-            StorageBackend::Sqlite(db) => read!(
-                db,
-                "json_type(result, '$.revocation') IS NOT NULL AND json_type(result, '$.revocation') <> 'null'"
-            ),
-        };
+        let rows = sql::query_scalar::<_, String>("SELECT result FROM provider_account_operations WHERE owner_user_id=$1 AND \
+            json_type(result, '$.revocation') IS NOT NULL AND json_type(result, '$.revocation') <> 'null'")
+        .bind(owner)
+        .fetch_all(&self.sqlite().pool)
+        .await?;
         let mut accounts = Vec::new();
         for row in rows {
             let receipt: Receipt = serde_json::from_str(&row)?;
@@ -134,24 +105,12 @@ impl Store {
     pub async fn provider_account_revocations(&self, after: Option<&Cursor>) -> Result<Page> {
         let owner = after.map_or("", |cursor| cursor.owner.as_str());
         let operation = after.map_or("", |cursor| cursor.operation.as_str());
-        macro_rules! read { ($db:expr, $has_plan:literal) => {
-            sql::query_as::<_, (String, String, String, String)>(concat!(
-                "SELECT o.owner_user_id,o.operation_id,o.result,r.value FROM provider_account_operations o ",
-                "JOIN provider_account_registries r ON r.owner_user_id=o.owner_user_id WHERE ", $has_plan,
-                " AND (o.owner_user_id > $1 OR (o.owner_user_id=$1 AND o.operation_id > $2)) ",
-                "ORDER BY o.owner_user_id,o.operation_id LIMIT 33"))
-                .bind(owner).bind(operation).fetch_all(&$db.pool).await?
-        }; }
-        let rows = match &self.backend {
-            StorageBackend::Postgres(db) => read!(
-                db,
-                "o.result::jsonb -> 'revocation' IS NOT NULL AND o.result::jsonb -> 'revocation' <> 'null'::jsonb"
-            ),
-            StorageBackend::Sqlite(db) => read!(
-                db,
-                "json_type(o.result, '$.revocation') IS NOT NULL AND json_type(o.result, '$.revocation') <> 'null'"
-            ),
-        };
+        let rows = sql::query_as::<_, (String, String, String, String)>("SELECT o.owner_user_id,o.operation_id,o.result,r.value FROM provider_account_operations o \
+            JOIN provider_account_registries r ON r.owner_user_id=o.owner_user_id WHERE \
+            json_type(o.result, '$.revocation') IS NOT NULL AND json_type(o.result, '$.revocation') <> 'null' \
+            AND (o.owner_user_id > $1 OR (o.owner_user_id=$1 AND o.operation_id > $2)) \
+            ORDER BY o.owner_user_id,o.operation_id LIMIT 33")
+            .bind(owner).bind(operation).fetch_all(&self.sqlite().pool).await?;
         let more = rows.len() > 32;
         let mut operations = Vec::new();
         let mut last = None;

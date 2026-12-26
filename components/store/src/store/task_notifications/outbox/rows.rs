@@ -35,7 +35,7 @@ async fn validate_receipts(store: &Store) -> Result<()> {
         WHERE NOT (r.execution_kind='delegation' AND EXISTS(
             SELECT 1 FROM session_purges WHERE session_id=r.execution_id))";
     let all: Vec<(String, String, String, bool, bool)> =
-        sql::query_as(query).fetch_all(pool(store)?).await?;
+        sql::query_as(query).fetch_all(&store.sqlite().pool).await?;
     let calls = store.stay::<CallTables>().await?;
     for (id, parent, kind, session, call) in all {
         let found = if kind == "delegation" {
@@ -92,7 +92,7 @@ impl Domain for Outbox {
     }
 
     async fn read_main(store: &Store) -> Result<Rows> {
-        let pool = pool(store)?;
+        let pool = &store.sqlite().pool;
         let query = format!("SELECT {INTENTS} FROM notification_intents ORDER BY dedupe_key");
         let texts: Vec<String> = sql::query_scalar(&query).fetch_all(pool).await?;
         let intents = texts

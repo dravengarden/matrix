@@ -17,7 +17,7 @@ pub(in crate::store) async fn record(
     let session = occurrence.session_id.clone();
     let owner: Option<String> = sql::query_scalar(
         "SELECT owner_user_id FROM sessions WHERE id=$1 AND owner_user_id IS NOT NULL AND system=FALSE")
-        .bind(&session).fetch_optional(pool(store)?).await?;
+        .bind(&session).fetch_optional(&store.sqlite().pool).await?;
     let Some(owner) = owner else { return Ok(false) };
     let key = occurrence.dedupe_key.clone();
     let destination = occurrence.destination.clone();

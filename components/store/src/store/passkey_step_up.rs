@@ -4,7 +4,7 @@
 use crate::store::observed_sql as sql;
 use anyhow::{Context as _, Result};
 
-use super::{StorageBackend, Store};
+use super::Store;
 
 impl Store {
     pub async fn touch_user_session_passkey_verified(
@@ -12,34 +12,18 @@ impl Store {
         token_hash: &str,
         now_ms: i64,
     ) -> Result<u64> {
-        match self.auth_rows()? {
-            StorageBackend::Postgres(db) => {
-                let result = sql::query(
-                    "UPDATE user_sessions \
-                     SET passkey_verified_at = to_timestamp($2::double precision / 1000) \
-                     WHERE token_hash = $1 AND revoked_at IS NULL",
-                )
-                .bind(token_hash)
-                .bind(now_ms)
-                .execute(&db.pool)
-                .await
-                .context("TOUCH user session Passkey verification")?;
-                Ok(result.rows_affected())
-            }
-            StorageBackend::Sqlite(db) => {
-                let result = sql::query(
-                    "UPDATE user_sessions \
+        let db = self.sqlite_auth()?;
+        let result = sql::query(
+            "UPDATE user_sessions \
                      SET passkey_verified_at_ms = ?2 \
                      WHERE token_hash = ?1 AND revoked_at_ms IS NULL",
-                )
-                .bind(token_hash)
-                .bind(now_ms)
-                .execute(&db.pool)
-                .await
-                .context("TOUCH SQLite user session Passkey verification")?;
-                Ok(result.rows_affected())
-            }
-        }
+        )
+        .bind(token_hash)
+        .bind(now_ms)
+        .execute(&db.pool)
+        .await
+        .context("TOUCH SQLite user session Passkey verification")?;
+        Ok(result.rows_affected())
     }
 }
 

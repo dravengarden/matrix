@@ -8,7 +8,7 @@ use std::sync::{
 use anyhow::{Context as _, Result, ensure};
 
 use super::{
-    Leased, Record, Request, StorageBackend, Store,
+    Leased, Record, Request, Store,
     approvals::steps::{Command, Reply},
     ledger::{CallTables, Entry, reads},
 };

@@ -70,6 +70,8 @@ pub const ACKNOWLEDGEMENTS: u32 = 1001;
 /// that they send messages to: once the notices are gone, no other row of the main
 /// Store could commit its end.
 pub const WORK: u32 = 1002;
+/// Stable creation keys for the remaining kinds of session births.
+pub const SESSION_BIRTHS: u32 = 1028;
 /// Notification occurrences and immutable route advice. Reader only.
 pub const OUTBOX: u32 = 1037;
 /// Widgets are in the ledger. All of them move at once, after the last session.
@@ -91,6 +93,9 @@ pub const SUPPLY_PORTOLAN: u32 = 1030;
 /// Everything that writes notices.
 pub const NOTICE_WRITERS: &[u32] = &[WORK];
 
+/// Owner-scoped dispatch holds. No release writes this format.
+pub const DISPATCH_HOLDS: u32 = 1034;
+
 /// Every kind, once.
 const KINDS: &[u32] = &[
     PREFERENCES,
@@ -108,6 +113,8 @@ const KINDS: &[u32] = &[
     GUARD,
     ACKNOWLEDGEMENTS,
     WORK,
+    SESSION_BIRTHS,
+    DISPATCH_HOLDS,
     OUTBOX,
     WIDGETS,
     CATALOG_MOVE,

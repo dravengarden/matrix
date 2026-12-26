@@ -12,8 +12,8 @@ use tokio::{sync::RwLockWriteGuard, task::spawn_blocking};
 #[cfg(any(test, feature = "test-support"))]
 use super::faults;
 use super::{
-    Condition, DROP_MARK, Domain, MARKS, MOVED, MOVING, NOT_NOTED, PUT_MARK, Source,
-    StorageBackend, Store, Together, generation, has, move_mark, sql,
+    Condition, DROP_MARK, Domain, MARKS, MOVED, MOVING, NOT_NOTED, PUT_MARK, Source, Store,
+    Together, generation, has, move_mark, sql,
 };
 use crate::{
     actor_ledger::{CoreTx, Ledger, WriteClass},
@@ -179,9 +179,7 @@ impl Store {
         names: &[&str],
         moving: &str,
     ) -> Result<()> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            bail!("only a SQLite Store has a ledger")
-        };
+        let db = self.sqlite();
         let mut tx = sql::immediate(&db.pool, "ledger_place::write_back").await?;
         let sessions: Vec<(String, String)> =
             sql::query_as("SELECT key, value FROM settings WHERE substr(key, 1, length($1)) = $1")

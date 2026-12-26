@@ -6,7 +6,7 @@ use crate::{
     actor_ledger::{CoreTables, CoreTx, Ledger},
     ledger_format,
     store::{
-        DomainPlace, StorageBackend, Store,
+        DomainPlace, Store,
         ledger_place::{Back, Domain, Place, Table, says},
         observed_sql as sql,
     },
@@ -47,13 +47,6 @@ impl CoreTables for Outbox {
             singleton INTEGER PRIMARY KEY CHECK(singleton=1), generation TEXT NOT NULL
         ) STRICT;
     "];
-}
-
-fn pool(store: &Store) -> Result<&sqlx::SqlitePool> {
-    let StorageBackend::Sqlite(db) = &store.backend else {
-        bail!("outbox move requires SQLite")
-    };
-    Ok(&db.pool)
 }
 
 const RETURN_TABLE: &str = "CREATE TABLE IF NOT EXISTS outbox_returned(
@@ -158,7 +151,7 @@ impl Store {
         self.connect_domain::<Outbox>(ledger).await?;
         // The shared generation check covers the active move. Even after a
         // return has cleared it, a backup must match the committed return.
-        let returned = main_return(pool(self)?).await?;
+        let returned = main_return(&self.sqlite().pool).await?;
         let look = ledger.clone();
         tokio::task::spawn_blocking(move || {
             look.read(|db| {
@@ -208,7 +201,7 @@ impl Store {
         if self.locate_outbox(home, ledger).await? == DomainPlace::Home {
             return Ok(());
         }
-        sql::query(RETURN_TABLE).execute(pool(self)?).await?;
+        sql::query(RETURN_TABLE).execute(&self.sqlite().pool).await?;
         let look = ledger.clone();
         tokio::task::spawn_blocking(move || look.read(delivery_ready)).await??;
         self.move_domain::<Outbox>(home, ledger, floor, writes)
@@ -236,7 +229,7 @@ impl Store {
         if self.locate_outbox(home, ledger).await? == DomainPlace::Main {
             return Ok(());
         }
-        sql::query(RETURN_TABLE).execute(pool(self)?).await?;
+        sql::query(RETURN_TABLE).execute(&self.sqlite().pool).await?;
         let back = self.go_back::<Outbox>().await?;
         // A backup made after an abandoned main commit must not match a retry.
         ledger

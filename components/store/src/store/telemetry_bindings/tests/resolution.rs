@@ -101,24 +101,12 @@ async fn reject_corrupt_audit(store: &Store, saved: &Ledger, resolution: &Change
         .unwrap();
     let document = corrupted.to_string();
     let sql = "UPDATE telemetry_binding_journal SET document = $1, document_sha256 = $2 WHERE slot = 'telemetry'";
-    match &store.backend {
-        StorageBackend::Postgres(db) => {
-            sql::query(sql)
-                .bind(&document)
-                .bind(checksum(&document))
-                .execute(&db.pool)
-                .await
-                .unwrap();
-        }
-        StorageBackend::Sqlite(db) => {
-            sql::query(sql)
-                .bind(&document)
-                .bind(checksum(&document))
-                .execute(&db.pool)
-                .await
-                .unwrap();
-        }
-    }
+    sql::query(sql)
+        .bind(&document)
+        .bind(checksum(&document))
+        .execute(&store.sqlite().pool)
+        .await
+        .unwrap();
     assert!(
         store
             .telemetry_binding_ledger(resolution.service())
@@ -210,9 +198,7 @@ async fn sqlite_queued_resolution_cannot_renew_its_permit_after_lock_wait() {
         .operation;
     let request = resolution_intent(&before, None);
     let permit = std::sync::Arc::new(permit(&request, &before, None));
-    let StorageBackend::Sqlite(db) = &store.backend else {
-        unreachable!()
-    };
+    let db = store.sqlite();
     let mut tx = sql::begin(&db.pool).await.unwrap();
     sql::query("UPDATE telemetry_binding_journal SET slot = slot WHERE slot = 'telemetry'")
         .execute(&mut *tx)
