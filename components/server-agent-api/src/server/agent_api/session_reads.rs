@@ -272,3 +272,6 @@ pub(super) async fn read(
         _ => Err("unknown_operation".into()),
     }
 }
+
+#[cfg(test)]
+mod view_cases;

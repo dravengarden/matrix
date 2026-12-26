@@ -1,0 +1,7 @@
+name = "session-search"
+language = "typescript"
+prefix = "session-search:"
+spec = "chg-swqe90"
+capabilities = ["read"]
+receives = []
+hot_update = false
