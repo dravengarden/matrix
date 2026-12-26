@@ -146,7 +146,7 @@ function fit(rows: readonly Counts[]): Beta | null {
     const newton = m < 0 && det > 0;
     let a = newton ? (cross * gc - c * gm) / det : gm / Math.max(-m, 1);
     let b = newton ? (cross * gm - m * gc) / det : gc / Math.max(-c, 1);
-    if (newton && gradient < 1e-10 && Math.hypot(a, b) < 1e-10)
+    if (newton && gradient < 1e-7 && Math.hypot(a, b) < 1e-7)
       return state.value > limit + roundoff ? state.prior : null;
     const scale = Math.max(Math.abs(a), Math.abs(b), 2) / 2;
     a /= scale;

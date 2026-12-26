@@ -111,3 +111,18 @@ function evaluate(kind: string, input: unknown): unknown {
 }
 for (const v of vectors.vectors)
   test(v.id, () => check(evaluate(v.estimator, v.input), v.expected, v.id));
+
+test("large counts converge at the Rust beta-binomial stopping tolerance", () => {
+  const fit = betaPrior([
+    [2904, 6580, 2.9095857720822096],
+    [4108, 8820, 3.7126990447286516],
+    [246, 549, 2.987599585670978],
+    [1508, 3484, 1.9432493995409459],
+    [2356, 5266, 1.158804565668106],
+    [1196, 2783, 2.3656139180529863],
+    [398, 990, 2.8918090106453747],
+    [2662, 5987, 2.7905029302928597],
+  ]);
+  check(fit.prior, { alpha: 376942.2504579266, beta: 470486.2416983464 }, "prior");
+  check(fit.shrunk?.[0], 0.44479791274329233, "shrunk[0]");
+});
