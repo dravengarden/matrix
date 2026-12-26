@@ -1,0 +1,37 @@
+{
+  "component": "screen-preferences",
+  "prefix": "screen-preferences:",
+  "active": "1e89bd1856cfb640e45f823d90146227162d6a50da80be4b55416632de824a7b",
+  "previous": "1e89bd1856cfb640e45f823d90146227162d6a50da80be4b55416632de824a7b",
+  "baseline": "1e89bd1856cfb640e45f823d90146227162d6a50da80be4b55416632de824a7b",
+  "previousHost": "1e89bd1856cfb640e45f823d90146227162d6a50da80be4b55416632de824a7b",
+  "rows": [
+    {
+      "kind": "state",
+      "body": {
+        "scope": "about",
+        "revision": 1,
+        "values": {
+          "usage_order": [
+            "a"
+          ],
+          "machine_order": [],
+          "usage_windows": [],
+          "usage_top_bar_hidden": []
+        }
+      }
+    },
+    {
+      "kind": "queued",
+      "body": {
+        "nowMs": 10,
+        "expected_revision": 0,
+        "changes": {
+          "usage_order": [
+            "a"
+          ]
+        }
+      }
+    }
+  ]
+}

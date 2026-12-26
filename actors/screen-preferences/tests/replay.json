@@ -1,0 +1,54 @@
+{
+  "actorId": "screen-preferences:one",
+  "initialState": null,
+  "turns": [
+    {
+      "nowMs": 10,
+      "opId": "one",
+      "input": {
+        "expected_revision": 0,
+        "changes": {
+          "usage_order": [
+            "a"
+          ]
+        }
+      },
+      "expect": {
+        "state": {
+          "scope": "about",
+          "revision": 1,
+          "values": {
+            "usage_order": [
+              "a"
+            ],
+            "machine_order": [],
+            "usage_windows": [],
+            "usage_top_bar_hidden": []
+          }
+        },
+        "events": []
+      }
+    },
+    {
+      "nowMs": 11,
+      "opId": "stale",
+      "input": {
+        "expected_revision": 0,
+        "changes": {
+          "usage_order": [
+            "a"
+          ]
+        }
+      },
+      "expect": "refuse"
+    },
+    {
+      "nowMs": 12,
+      "opId": "invalid",
+      "input": {
+        "owner": "other"
+      },
+      "expect": "refuse"
+    }
+  ]
+}
