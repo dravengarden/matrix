@@ -388,7 +388,7 @@ impl Back for WidgetTables {
         Ok(rows)
     }
 
-    fn release(tx: &CoreTx<'_, Self>) -> Result<()> {
+    fn before_clear(tx: &CoreTx<'_, Self>) -> Result<()> {
         let mut query = tx.prepare(
             "SELECT session_id,widget_id FROM core_widgets_documents WHERE object IS NOT NULL",
         )?;
