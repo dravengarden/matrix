@@ -189,6 +189,7 @@ fn a_person_that_cannot_leave_is_not_brought_forward() {
         id: "p".to_owned(),
         operation: "steer".to_owned(),
         cancelled: false,
+        shown: false,
     }];
     let over = Command::Over { epoch: Some(1) };
     let out = decide(&steered, true, over.clone());

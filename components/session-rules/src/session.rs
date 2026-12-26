@@ -541,9 +541,15 @@ pub enum Command {
         sought: bool,
     },
     /// The agent shows the prompt that left under this message ID, or the item with
-    /// this ID, as one of `origin` if that is still known. Its text goes, also from
-    /// the queue, and its recovery draft unless somebody changed it or holds it. While the prompt still
-    /// leaves this only says that it arrived, so it is said again after that.
+    /// this ID, as one of `origin` if that is still known. Its text goes, and its
+    /// recovery draft unless somebody changed it or holds it. While the prompt still
+    /// leaves this only says that it arrived, so it is said again after that. This
+    /// attempt may leave only while its stage is [`Stage::Leaving`]; one that did not
+    /// is reported as [`Command::Dropped`].
+    ///
+    /// Whatever waits in the queue does not leave by itself after this. The rules do
+    /// not store which items left before, so this may only be said of a message that
+    /// was sent: whoever reports it needs the record of that dispatch.
     Shown {
         cmid: String,
         origin: Option<Origin>,
