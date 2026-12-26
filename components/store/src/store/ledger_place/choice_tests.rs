@@ -26,7 +26,7 @@ pub(in crate::store) struct Restored<D: Settle> {
 }
 
 /// The next process. A domain that is in doubt is not connected.
-pub(super) async fn start<D: Domain>(dir: &Path) -> (Store, Ledger) {
+pub(in crate::store) async fn start<D: Domain>(dir: &Path) -> (Store, Ledger) {
     let url = format!("sqlite://{}/main.sqlite?mode=rwc", dir.display());
     let store = Store::connect(&url, dir.join("artifacts")).await.unwrap();
     store.migrate().await.unwrap();
@@ -44,7 +44,7 @@ pub(super) async fn start<D: Domain>(dir: &Path) -> (Store, Ledger) {
     (store, ledger)
 }
 
-pub(super) async fn move_out<D: Domain>(dir: &Path, store: &Store, ledger: &Ledger) {
+pub(in crate::store) async fn move_out<D: Domain>(dir: &Path, store: &Store, ledger: &Ledger) {
     let floor = dir.join("floor");
     let text = json!({"schema": 1, "readerSchema": D::FORMAT}).to_string();
     std::fs::write(&floor, text).unwrap();

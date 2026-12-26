@@ -166,5 +166,6 @@ async fn an_open_move_of_a_later_domain_without_its_ledger_is_lost() {
 #[tokio::test]
 async fn an_open_move_of_a_dark_domain_without_its_ledger_is_lost() {
     both::<HoldTables>().await;
+    both::<crate::store::provider_accounts::home::Tables>().await;
     both::<MachineTables>().await;
 }

@@ -88,7 +88,9 @@ impl Store {
             return Ok(0);
         };
         let value: serde_json::Value = serde_json::from_str(&row.value)?;
-        Ok(value["accounts"].as_array().map_or(0, |a| a.len() as i64))
+        Ok(i64::try_from(
+            value["accounts"].as_array().map_or(0, Vec::len),
+        )?)
     }
     pub async fn card_event_bounds(&self, id: &str) -> Result<(Option<i64>, Option<i64>)> {
         let mut rows = self.transcript(id).await?;

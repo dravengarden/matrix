@@ -13,6 +13,9 @@ pub mod browser_pending_navigations;
 pub mod browser_placements;
 pub mod browser_shares;
 pub mod grants;
+// Only tests exercise transfers while registry callers still use Main.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(in crate::store) mod home;
 pub mod identities;
 pub mod legacy_cards;
 mod legacy_cleanup;

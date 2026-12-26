@@ -1,0 +1,163 @@
+use super::*;
+use crate::store::{
+    ledger_place::{
+        choice_tests::{Restored, a_choice_always_works, move_out, start},
+        copies,
+    },
+    supply::home::Supply,
+};
+use serde_json::json;
+use std::os::unix::fs::PermissionsExt as _;
+
+const OP: &str = r#"INSERT INTO provider_account_operations VALUES('owner','stop','hash','{ "future": true, "agent_no":2147483647 }')"#;
+const STOP: &str = "INSERT INTO provider_account_agent_stops VALUES('owner','stop','session-test',2147483647,'unknown')";
+
+async fn seed(store: &Store) -> Result<()> {
+    store.execute_for_test(OP).await?;
+    store.execute_for_test(STOP).await?;
+    store
+        .execute_for_test(
+            "INSERT INTO provider_native_generations VALUES('owner','account','machine',1)",
+        )
+        .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn registry_uses_shared_choice_and_survives_interrupted_settlement() {
+    Box::pin(a_choice_always_works(&Restored::<Tables> {
+        main: |store| Box::pin(seed(store)),
+        later: |tx| {
+            tx.execute(
+                "UPDATE core_account_registry_provider_native_generations SET generation=2",
+                [],
+            )?;
+            Ok(())
+        },
+        also_reads: &[],
+        with: || (),
+    }))
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn registry_witness_orders_supply_and_return_and_preserves_unknown_agents() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (store, ledger) = start::<Tables>(root).await;
+    seed(&store).await.unwrap();
+    let before = Tables::read_main(&store).await.unwrap();
+    assert_eq!(
+        before["provider_account_operations"][0][3],
+        r#"{ "future": true, "agent_no":2147483647 }"#
+    );
+    assert_eq!(before.len(), 23);
+    assert!(Supply::condition(&store).await.is_err());
+    move_out::<Tables>(root, &store, &ledger).await;
+    let handle = handle::Handle::acquire(&store).await.unwrap();
+    let moved = handle
+        .read(async { bail!("unexpected Main read") }, Tables::read)
+        .await
+        .unwrap();
+    assert_eq!(before, moved);
+    let condition = Supply::condition(&store).await.unwrap();
+    handle
+        .write(async { bail!("unexpected Main write") }, move |tx| {
+            condition(tx)
+        })
+        .await
+        .unwrap();
+    drop(handle);
+    store
+        .locate_domain::<Supply>(Some(root.join("home")))
+        .await
+        .unwrap();
+    move_out::<Supply>(root, &store, &ledger).await;
+    assert!(store.return_domain::<Tables>(&ledger).await.is_err());
+    // Even a restored Main missing the Supply mark cannot bypass the ledger.
+    let mark = store.mark("supply").await.unwrap().unwrap();
+    store.set_mark("supply", None).await.unwrap();
+    assert!(store.return_domain::<Tables>(&ledger).await.is_err());
+    store.set_mark("supply", Some(&mark)).await.unwrap();
+    store.return_domain::<Supply>(&ledger).await.unwrap();
+    store.return_domain::<Tables>(&ledger).await.unwrap();
+    assert!(Supply::condition(&store).await.is_err());
+    assert_eq!(before, Tables::read_main(&store).await.unwrap());
+}
+
+#[tokio::test]
+async fn registry_private_copy_forgets_session_details_only_in_the_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _ledger) = start::<Tables>(dir.path()).await;
+    seed(&store).await.unwrap();
+    let rows = Tables::read_main(&store).await.unwrap();
+    let copy = Tables::copy(&rows).unwrap();
+    let path = copies::write_copy(
+        dir.path(),
+        Tables::NAME,
+        json!({"at_ms":1,"main":copy,"home":copy}),
+    )
+    .unwrap();
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let (files, error) = copies::end_copies(dir.path(), i64::MAX - 1).unwrap();
+    assert!(error.is_none());
+    assert_eq!(files.len(), 1);
+    copies::forget_in_copy(&path, &["session-test".to_owned()].into()).unwrap();
+    let saved = std::fs::read_to_string(path).unwrap();
+    assert!(!saved.contains("session-test"));
+    assert!(saved.contains("future"));
+    assert_eq!(Tables::read_main(&store).await.unwrap(), rows);
+}
+
+#[test]
+fn registry_preserves_denials_and_refuses_divergent_operations() {
+    let snapshot = |revision, enabled, revoking| {
+        let value = json!({"revision":revision,"accounts":[{"id":"a","enabled":enabled,"revoking":revoking,"unknown":1}]});
+        let mut rows: Rows = TABLES.iter().map(|t| (t.name.into(), Vec::new())).collect();
+        rows.insert(
+            "provider_account_registries".into(),
+            vec![vec![
+                json!("owner"),
+                json!(revision),
+                json!(value.to_string()),
+            ]],
+        );
+        rows
+    };
+    let mut old = snapshot(1, false, true);
+    let mut new = snapshot(2, true, false);
+    for (one, two) in [(&old, &new), (&new, &old)] {
+        let joined = Tables::join(one.clone(), Some(two), &()).unwrap();
+        assert_eq!(
+            Tables::join(joined.clone(), Some(two), &()).unwrap(),
+            joined
+        );
+        let row = &joined["provider_account_registries"][0];
+        let v: Value = serde_json::from_str(row[2].as_str().unwrap()).unwrap();
+        assert_eq!(
+            v["accounts"][0],
+            json!({"id":"a","enabled":false,"revoking":true,"unknown":1})
+        );
+        assert!(
+            !Tables::loses(&joined, &[one, two])
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+    }
+    assert!(Tables::join(old.clone(), Some(&snapshot(1, true, false)), &()).is_err());
+    for (side, result) in [(&mut old, "first"), (&mut new, "second")] {
+        side.insert(
+            "provider_account_operations".into(),
+            vec![vec![
+                json!("owner"),
+                json!("operation"),
+                json!("hash"),
+                json!(result),
+            ]],
+        );
+    }
+    assert!(Tables::join(old, Some(&new), &()).is_err());
+}

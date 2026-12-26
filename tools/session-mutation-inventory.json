@@ -2701,6 +2701,10 @@
     "main:update:provider_account_grants:Store::resolve_provider_grant:d48d16688af42f82": 1,
     "main:insert into:provider_grant_routes:Store::resolve_provider_grant:9456498bae5c5e90": 1
   },
+  "components/store/src/store/provider_accounts/home/transfer.rs": {
+    "call:write_copy": 1,
+    "main:delete from:{}:replace:b403f546250bce6e": 1
+  },
   "components/store/src/store/provider_accounts/identities/rows.rs": {
     "sql:insert_into:provider_accounts": 2,
     "sql:update:provider_accounts": 2,
@@ -4877,6 +4881,9 @@
     "main:update:provider_browser_shares:Store::finish_share_reset:399a13e2b6d6e544": 1,
     "main:delete from:provider_browser_share_members:Store::finish_share_reset:256934e3b1abfd45": 1,
     "main:insert into:provider_browser_share_members:Store::finish_share_reset:9b232de5d2cd8f97": 1
+  },
+  "components/store/src/store/provider_accounts/home/schema.rs": {
+    "main:insert into:{table}:Table::insert:93977ceff452e6cd": 1
   },
   "components/store/src/store/provider_accounts/logins/control_logout.rs": {
     "main:update:provider_login_operations:Store::record_control_logout:fc064370561dcd2a": 1

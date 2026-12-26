@@ -46,6 +46,9 @@ struct Entry {
 
 /// Add a domain with `entry::<ItsTables>()`, and one whose sessions move one by one with
 /// `one_by_one::<ItsTables>()`.
+// account_registry stays out. provider_account_stops and provider_account_agent_stops
+// belong to revocation operations, even after their sessions go. The shared copy
+// purge removes session details from the private before-choice files.
 static DOMAINS: &[Entry] = &[
     #[cfg(test)]
     entry::<crate::store::ledger_place::model_tests::ModelTables>(),
