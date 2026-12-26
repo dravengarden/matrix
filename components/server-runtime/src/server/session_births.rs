@@ -4,6 +4,11 @@
 //! last setting. In between the session is one whose actor is not there yet, so it
 //! takes nothing and nobody sees it. What the owner chose is worked out on a Hub
 //! that exists only for that, by the same functions as for any other session.
+pub(crate) mod kind;
+pub mod other;
+#[cfg(test)]
+mod tests;
+
 use std::{
     collections::BTreeMap,
     sync::{Arc, OnceLock},

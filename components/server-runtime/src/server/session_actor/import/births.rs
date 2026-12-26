@@ -64,6 +64,9 @@ impl<B: PoolBackend, E: ActorPackExecutor> Moves<'_, B, E> {
     /// The actor may have the session. The plan stays until the main Store knows it.
     pub async fn give_birth(&self, session: &str, plan: &Plan, transcripts: &Gate) -> Result<()> {
         let ledger = self.host.ledger();
+        // This also checks a replay that only repairs the mark. In that case
+        // the actor already owns generation one and the closure never runs.
+        let facts = self.store.birth_facts(ledger, session, plan).await?;
         let commit = async |generation| {
             // A start may have written rows of its own.
             self.flushed(session).await?;
@@ -85,7 +88,7 @@ impl<B: PoolBackend, E: ActorPackExecutor> Moves<'_, B, E> {
                 return Err(error);
             }
             aside.to_ledger([]);
-            let import = self.born(session, plan, generation).await?;
+            let import = self.born(session, plan, generation, facts).await?;
             let step = Command::Move(Box::new(Move::Actor(Box::new(import))));
             let op = format!("move/{generation}");
             give(self.host, self.scope, session, (&op, now_ms()), &step).await?;
@@ -94,13 +97,33 @@ impl<B: PoolBackend, E: ActorPackExecutor> Moves<'_, B, E> {
         self.store.give_birth(ledger, session, commit).await
     }
 
-    async fn born(&self, session: &str, plan: &Plan, generation: u64) -> Result<Import> {
+    async fn born(
+        &self,
+        session: &str,
+        plan: &Plan,
+        generation: u64,
+        facts: Option<(Value, String)>,
+    ) -> Result<Import> {
         let stored = self.store.stored_session(session).await?;
-        let stored = as_stored(stored.context("the session is not registered")?, plan)?;
+        let mut stored = as_stored(stored.context("the session is not registered")?, plan)?;
         let status = self
             .hub
             .session_info(session)
             .context("the Hub does not know it")?;
+        let keyed_system = facts.is_some() && status.meta.system;
+        let (managed, birth) = match facts {
+            Some((facts, digest)) => {
+                let managed = crate::server::session_births::kind::check(
+                    self.store,
+                    &mut stored,
+                    &status.meta,
+                    facts,
+                )
+                .await?;
+                (managed, Some(digest))
+            }
+            None => (self.hub.is_managed_child(session), None),
+        };
         let hub = Leaving::of_a_birth(
             plan.prompt.iter().cloned().collect(),
             plan.drafts.clone(),
@@ -116,9 +139,11 @@ impl<B: PoolBackend, E: ActorPackExecutor> Moves<'_, B, E> {
             stored: &stored,
             hub: &hub,
             echoes: &[],
-            managed: self.hub.is_managed_child(session),
+            managed,
             automated: self.hub.is_automation_run(session),
         };
-        build::import(&sides, generation, now_ms())
+        let mut import = build::import_birth(&sides, generation, now_ms(), keyed_system)?;
+        import.birth = birth;
+        Ok(import)
     }
 }

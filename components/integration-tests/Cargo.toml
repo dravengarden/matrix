@@ -13,32 +13,63 @@ path = "src/lib.rs"
 
 [features]
 default = ["full"]
-full = []
-machine-host = ["cowboy/machine-host", "matrix-server/machine-host", "matrix-machine/machine-host"]
+# Cargo builds all dev-dependencies even for filtered unit tests. Only the
+# source inventory runs without the full Controller and Machine graph.
+full = [
+    "dep:cowboy",
+    "dep:matrix-machine",
+    "dep:plugin-sdk",
+    "dep:provider-sdk",
+    "dep:matrix-server",
+    "dep:matrix-wire",
+    "dep:anyhow",
+    "dep:axum",
+    "dep:base64",
+    "dep:chrono",
+    "dep:futures",
+    "dep:libc",
+    "dep:opentelemetry-proto",
+    "dep:p256",
+    "dep:parking_lot",
+    "dep:prost",
+    "dep:rand",
+    "dep:reqwest",
+    "dep:rusqlite",
+    "dep:rustix",
+    "dep:rustls",
+    "dep:sqlx",
+    "dep:serde",
+    "dep:serde_json",
+    "dep:tempfile",
+    "dep:tokio",
+    "dep:tokio-tungstenite",
+    "dep:url",
+]
+machine-host = ["full"]
 
-[dev-dependencies]
-cowboy = { version = "0.1.0", path = "../..", features = ["full", "machine-host", "test-support"] }
-matrix-machine = { version = "0.1.0", path = "../machine", features = ["full", "machine-host", "test-support"] }
-cowboy-plugin-sdk = { version = "=1.30.0", path = "../plugin-sdk" }
-cowboy-provider-sdk = { version = "=3.11.0", path = "../provider-sdk" }
-matrix-server = { version = "0.1.0", path = "../server", features = ["full", "machine-host", "test-support"] }
-matrix-wire = { version = "0.1.0", path = "../wire", features = ["test-fixtures"] }
-anyhow = "1"
-axum = { version = "0.8", features = ["ws"] }
-base64 = "0.22"
-chrono = { version = "0.4", features = ["serde"] }
-futures = "0.3"
-libc = "0.2"
-opentelemetry-proto = { version = "=0.32.0", default-features = false, features = ["gen-tonic-messages", "with-serde", "trace", "metrics", "logs"] }
-p256 = { version = "0.13", features = ["ecdsa", "pem", "pkcs8"] }
-parking_lot = "0.12"
-prost = "0.14"
-rand = "0.8"
-reqwest = { version = "0.13", default-features = false, features = ["form", "json", "query", "rustls-no-provider", "stream"] }
-rusqlite = { version = "0.42", features = ["bundled", "hooks"] }
-rustix = { version = "1", features = ["process", "fs"] }
-rustls = { version = "0.23.45", default-features = false, features = ["ring"] }
-sqlx = { version = "0.9.1", default-features = false, features = [
+[dependencies]
+cowboy = { optional = true, version = "0.1.0", path = "../..", features = ["full", "machine-host", "test-support"] }
+matrix-machine = { optional = true, version = "0.1.0", path = "../machine", features = ["full", "machine-host", "test-support"] }
+plugin-sdk = { package = "cowboy-plugin-sdk", optional = true, version = "=1.30.0", path = "../plugin-sdk" }
+provider-sdk = { package = "cowboy-provider-sdk", optional = true, version = "=3.11.0", path = "../provider-sdk" }
+matrix-server = { optional = true, version = "0.1.0", path = "../server", features = ["full", "machine-host", "test-support"] }
+matrix-wire = { optional = true, version = "0.1.0", path = "../wire", features = ["test-fixtures"] }
+anyhow = { optional = true, version = "1" }
+axum = { optional = true, version = "0.8", features = ["ws"] }
+base64 = { optional = true, version = "0.22" }
+chrono = { optional = true, version = "0.4", features = ["serde"] }
+futures = { optional = true, version = "0.3" }
+libc = { optional = true, version = "0.2" }
+opentelemetry-proto = { optional = true, version = "=0.32.0", default-features = false, features = ["gen-tonic-messages", "with-serde", "trace", "metrics", "logs"] }
+p256 = { optional = true, version = "0.13", features = ["ecdsa", "pem", "pkcs8"] }
+parking_lot = { optional = true, version = "0.12" }
+prost = { optional = true, version = "0.14" }
+rand = { optional = true, version = "0.8" }
+reqwest = { optional = true, version = "0.13", default-features = false, features = ["form", "json", "query", "rustls-no-provider", "stream"] }
+rusqlite = { optional = true, version = "0.42", features = ["bundled", "hooks"] }
+rustix = { optional = true, version = "1", features = ["process", "fs"] }
+rustls = { optional = true, version = "0.23.45", default-features = false, features = ["ring"] }
+sqlx = { optional = true, version = "0.9.1", default-features = false, features = [
   "runtime-tokio",
   "postgres",
   "sqlite",
@@ -48,13 +79,13 @@ sqlx = { version = "0.9.1", default-features = false, features = [
   "migrate",
   "tls-rustls",
 ] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde = { optional = true, version = "1", features = ["derive"] }
+serde_json = { optional = true, version = "1" }
 sha2 = "0.10"
-tempfile = "3"
-tokio = { version = "1", features = ["full", "test-util"] }
-tokio-tungstenite = { version = "0.29", features = ["rustls-tls-native-roots"] }
-url = "2"
+tempfile = { optional = true, version = "3" }
+tokio = { optional = true, version = "1", features = ["full", "test-util"] }
+tokio-tungstenite = { optional = true, version = "0.29", features = ["rustls-tls-native-roots"] }
+url = { optional = true, version = "2" }
 
 [lints.rust]
 warnings = "deny"
