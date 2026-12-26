@@ -1,0 +1,449 @@
+{
+  "actorId": "settings-reads:sample",
+  "initialState": null,
+  "turns": [
+    {
+      "nowMs": 10,
+      "opId": "rust-0",
+      "input": {
+        "facts": [
+          {
+            "tag": "rollover",
+            "entries": []
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "rollover",
+            "providers": []
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 10,
+      "opId": "rust-1",
+      "input": {
+        "facts": [
+          {
+            "tag": "rollover",
+            "entries": [
+              {
+                "id": "\t",
+                "name": "Choice 0",
+                "independent": true
+              },
+              {
+                "id": "",
+                "name": "Choice 1",
+                "independent": false
+              },
+              {
+                "id": "﻿",
+                "name": "Choice 2",
+                "independent": true
+              },
+              {
+                "id": "　",
+                "name": "Choice 3",
+                "independent": false
+              },
+              {
+                "id": "",
+                "name": "Choice 4",
+                "independent": true
+              },
+              {
+                "id": "🦀",
+                "name": "Choice 5",
+                "independent": false
+              },
+              {
+                "id": "custom",
+                "name": "Choice 6",
+                "independent": true
+              },
+              {
+                "id": "codex",
+                "name": "Choice 7",
+                "independent": false
+              },
+              {
+                "id": "antigravity",
+                "name": "Choice 8",
+                "independent": true
+              },
+              {
+                "id": "claude-code",
+                "name": "Choice 9",
+                "independent": false
+              },
+              {
+                "id": "codex-deepseek",
+                "name": "Choice 10",
+                "independent": true
+              },
+              {
+                "id": "deepseek-harness",
+                "name": "Choice 11",
+                "independent": false
+              },
+              {
+                "id": "claude-deepseek",
+                "name": "Choice 12",
+                "independent": true
+              },
+              {
+                "id": "codex",
+                "name": "Choice 13",
+                "independent": false
+              },
+              {
+                "id": " codex ",
+                "name": "Choice 14",
+                "independent": true
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "rollover",
+            "providers": [
+              {
+                "id": " codex ",
+                "name": "Choice 14",
+                "builtin_idle_minutes": null,
+                "recommended_idle_minutes": null,
+                "policy_restricted": false,
+                "restriction": null,
+                "keepalive_independent": true
+              },
+              {
+                "id": "antigravity",
+                "name": "Choice 8",
+                "builtin_idle_minutes": 60,
+                "recommended_idle_minutes": 60,
+                "policy_restricted": false,
+                "restriction": null,
+                "keepalive_independent": true
+              },
+              {
+                "id": "claude-code",
+                "name": "Choice 9",
+                "builtin_idle_minutes": 60,
+                "recommended_idle_minutes": 60,
+                "policy_restricted": false,
+                "restriction": null,
+                "keepalive_independent": false
+              },
+              {
+                "id": "claude-deepseek",
+                "name": "Choice 12",
+                "builtin_idle_minutes": null,
+                "recommended_idle_minutes": 360,
+                "policy_restricted": false,
+                "restriction": null,
+                "keepalive_independent": true
+              },
+              {
+                "id": "codex",
+                "name": "Choice 13",
+                "builtin_idle_minutes": 240,
+                "recommended_idle_minutes": 240,
+                "policy_restricted": false,
+                "restriction": null,
+                "keepalive_independent": false
+              },
+              {
+                "id": "codex-deepseek",
+                "name": "Choice 10",
+                "builtin_idle_minutes": null,
+                "recommended_idle_minutes": 360,
+                "policy_restricted": false,
+                "restriction": null,
+                "keepalive_independent": true
+              },
+              {
+                "id": "custom",
+                "name": "Choice 6",
+                "builtin_idle_minutes": null,
+                "recommended_idle_minutes": null,
+                "policy_restricted": false,
+                "restriction": null,
+                "keepalive_independent": true
+              },
+              {
+                "id": "deepseek-harness",
+                "name": "Choice 11",
+                "builtin_idle_minutes": null,
+                "recommended_idle_minutes": 360,
+                "policy_restricted": false,
+                "restriction": null,
+                "keepalive_independent": false
+              },
+              {
+                "id": "",
+                "name": "Choice 4",
+                "builtin_idle_minutes": null,
+                "recommended_idle_minutes": null,
+                "policy_restricted": false,
+                "restriction": null,
+                "keepalive_independent": true
+              },
+              {
+                "id": "﻿",
+                "name": "Choice 2",
+                "builtin_idle_minutes": null,
+                "recommended_idle_minutes": null,
+                "policy_restricted": false,
+                "restriction": null,
+                "keepalive_independent": true
+              },
+              {
+                "id": "🦀",
+                "name": "Choice 5",
+                "builtin_idle_minutes": null,
+                "recommended_idle_minutes": null,
+                "policy_restricted": false,
+                "restriction": null,
+                "keepalive_independent": false
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 10,
+      "opId": "rust-2",
+      "input": {
+        "facts": [
+          {
+            "tag": "about",
+            "bindings": [],
+            "accounts": [],
+            "groups": [],
+            "machines": []
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "about",
+            "choices": {
+              "usage_order": [],
+              "machine_order": []
+            }
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 10,
+      "opId": "rust-3",
+      "input": {
+        "facts": [
+          {
+            "tag": "about",
+            "bindings": [
+              {
+                "account": "z"
+              },
+              {
+                "account": "y",
+                "order": 65535
+              },
+              {
+                "account": "a",
+                "product": "",
+                "order": 0
+              },
+              {
+                "account": "b",
+                "order": 0
+              },
+              {
+                "account": "c",
+                "order": 1,
+                "product": "Label 🦀"
+              },
+              {
+                "account": "anthropic",
+                "order": 0
+              },
+              {
+                "account": "deepseek",
+                "order": 0
+              },
+              {
+                "account": "openai",
+                "order": 0
+              },
+              {
+                "account": "xai",
+                "order": 0
+              }
+            ],
+            "accounts": [
+              {
+                "id": "u",
+                "label": "Label u"
+              },
+              {
+                "id": "z",
+                "label": "Label z"
+              },
+              {
+                "id": "a",
+                "label": "Label a"
+              }
+            ],
+            "groups": [
+              {
+                "id": "u",
+                "identity_id": "one",
+                "primary_identity_id": "other"
+              },
+              {
+                "id": "z",
+                "identity_id": "two"
+              }
+            ],
+            "machines": [
+              {
+                "id": "m2",
+                "display_name": "Second"
+              },
+              {
+                "id": "m1",
+                "display_name": "First"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "about",
+            "choices": {
+              "usage_order": [
+                {
+                  "id": "a",
+                  "name": ""
+                },
+                {
+                  "id": "b",
+                  "name": "b"
+                },
+                {
+                  "id": "c",
+                  "name": "Label 🦀"
+                },
+                {
+                  "id": "z",
+                  "name": "z"
+                },
+                {
+                  "id": "y",
+                  "name": "y"
+                },
+                {
+                  "id": "u",
+                  "name": "Label u",
+                  "identity_id": "other"
+                },
+                {
+                  "id": "z",
+                  "name": "Label z",
+                  "identity_id": "two"
+                },
+                {
+                  "id": "a",
+                  "name": "Label a",
+                  "identity_id": null
+                }
+              ],
+              "machine_order": [
+                {
+                  "id": "m2",
+                  "name": "Second"
+                },
+                {
+                  "id": "m1",
+                  "name": "First"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 10,
+      "opId": "rust-4",
+      "input": {
+        "facts": [
+          {
+            "tag": "about",
+            "bindings": [],
+            "accounts": [
+              {
+                "id": "q",
+                "label": "🦀"
+              }
+            ],
+            "groups": [
+              {
+                "id": "q",
+                "identity_id": "old"
+              },
+              {
+                "id": "q",
+                "identity_id": "new",
+                "primary_identity_id": ""
+              }
+            ],
+            "machines": []
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "about",
+            "choices": {
+              "usage_order": [
+                {
+                  "id": "q",
+                  "name": "🦀",
+                  "identity_id": ""
+                }
+              ],
+              "machine_order": []
+            }
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 10,
+      "opId": "bad",
+      "input": {
+        "unknown": true
+      },
+      "expect": "refuse"
+    }
+  ]
+}
