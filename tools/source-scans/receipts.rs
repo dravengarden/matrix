@@ -57,6 +57,7 @@ fn the_statements_on_receipts_are_in_known_files() {
             "model_audit_tests.rs",
             // Reads the marks of moved work.
             "moved.rs",
+            "movement.rs",
             // The catalog's tests, which read and break its own marks.
             "orders.rs",
             "place_tests.rs",

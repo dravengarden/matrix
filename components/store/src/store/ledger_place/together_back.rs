@@ -43,6 +43,11 @@ pub(in crate::store) trait Back: Domain {
     /// The rows as `read_main` will find them. What only the ledger can say about a
     /// row that is over is left out. An error refuses the way back.
     fn for_main(db: &Connection) -> Result<Self::Rows>;
+    /// Drop CAS references and record any return witness in the same commit
+    /// as the rows, after the last comparison.
+    fn before_clear(_tx: &CoreTx<'_, Self>) -> Result<()> {
+        Ok(())
+    }
     /// The tables, those first that others refer to.
     fn tables(rows: &Self::Rows) -> Result<Vec<Table>>;
     /// Release references in the same commit that removes the rows.
@@ -84,6 +89,7 @@ fn read_of<D: Back>(db: &Connection) -> Result<(Vec<Table>, Compare, Clear)> {
             D::NAME
         );
         D::release(&tx)?;
+        D::before_clear(&tx)?;
         for table in D::TABLES {
             tx.execute(&format!("DELETE FROM {table}"), [])?;
         }
