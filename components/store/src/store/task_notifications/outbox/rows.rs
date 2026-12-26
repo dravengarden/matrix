@@ -2,8 +2,9 @@
 //! A receipt with no caller stays in main. A missing execution for a living
 //! caller is different: silently omitting it would change escalation.
 use super::{
-    Back, Connection, CoreTx, Domain, Outbox, Place, Result, Store, Table, delivery_present,
-    delivery_ready, ensure, ensure_empty, last_return, ledger_format, main_return, return_id, sql,
+    Back, Connection, Context as _, CoreTables as _, CoreTx, Domain, Outbox, Place, Result, Store,
+    Table, delivery_present, delivery_ready, ensure, ensure_empty, last_return, ledger_format,
+    main_return, return_id, sql,
 };
 use crate::store::managed_calls::ledger::CallTables;
 use serde_json::{Value, json};
