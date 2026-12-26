@@ -189,11 +189,17 @@ async fn audit_calls_follow_the_work_generation_without_finishing_a_move() {
         limit: 20,
     };
     let work = ["calls", "tasks", "workflows", "watches", "notices"];
+    sqlx::raw_sql(
+        "CREATE TABLE core_calls_moved(generation TEXT);
+         CREATE TABLE core_tasks_moved(generation TEXT);
+         CREATE TABLE core_workflows_moved(generation TEXT);
+         CREATE TABLE core_watches_moved(generation TEXT);
+         CREATE TABLE core_notices_moved(generation TEXT);",
+    )
+    .execute(&ledger)
+    .await
+    .unwrap();
     for name in work {
-        sqlx::query(&format!("CREATE TABLE core_{name}_moved(generation TEXT)"))
-            .execute(&ledger)
-            .await
-            .unwrap();
         sqlx::query(
             "INSERT INTO agent_api_operations
              (owner_user_id,parent_session_id,operation_id,request_hash,created_at_ms)
@@ -215,12 +221,19 @@ async fn audit_calls_follow_the_work_generation_without_finishing_a_move() {
     .execute(&ledger)
     .await
     .unwrap();
-    for name in work {
-        sqlx::query(&format!("INSERT INTO core_{name}_moved VALUES ('g')"))
-            .execute(&ledger)
-            .await
-            .unwrap();
-    }
+    let moved = async || {
+        sqlx::raw_sql(
+            "INSERT INTO core_calls_moved VALUES ('g');
+         INSERT INTO core_tasks_moved VALUES ('g');
+         INSERT INTO core_workflows_moved VALUES ('g');
+         INSERT INTO core_watches_moved VALUES ('g');
+         INSERT INTO core_notices_moved VALUES ('g');",
+        )
+        .execute(&ledger)
+        .await
+        .unwrap();
+    };
+    moved().await;
     // Stopped after the ledger commit. Only a writer may finish it.
     assert!(completed_calls(&args).await.is_err());
     let change = async |mark: &str| {
@@ -242,23 +255,22 @@ async fn audit_calls_follow_the_work_generation_without_finishing_a_move() {
     assert!(completed_calls(&args).await.is_err());
     change("moving:g").await;
     assert!(completed_calls(&args).await.is_err());
-    for name in work {
-        sqlx::query(&format!("DELETE FROM core_{name}_moved"))
-            .execute(&ledger)
-            .await
-            .unwrap();
-    }
+    sqlx::raw_sql(
+        "DELETE FROM core_calls_moved;
+         DELETE FROM core_tasks_moved;
+         DELETE FROM core_workflows_moved;
+         DELETE FROM core_watches_moved;
+         DELETE FROM core_notices_moved;",
+    )
+    .execute(&ledger)
+    .await
+    .unwrap();
     assert!(completed_calls(&args).await.is_err());
     sqlx::query("DELETE FROM agent_api_operations WHERE owner_user_id='matrix.moved'")
         .execute(&main)
         .await
         .unwrap();
     assert_eq!(completed_calls(&args).await.unwrap()["calls"], json!([]));
-    for name in work {
-        sqlx::query(&format!("INSERT INTO core_{name}_moved VALUES ('g')"))
-            .execute(&ledger)
-            .await
-            .unwrap();
-    }
+    moved().await;
     assert!(completed_calls(&args).await.is_err(), "older Main");
 }
