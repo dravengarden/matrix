@@ -240,6 +240,101 @@ fn review_record_signer_waits_for_unsettled_local_history() -> Result<()> {
     let call = begin(&mut j, 2, "codex")?;
     assert!(j.for_signing(&id(1)).is_err());
     j.recover_terminal(&call, "", None, false)?;
-    assert!(j.for_signing(&id(1)).is_err());
+    j.for_signing(&id(1))?;
+    let refused = begin(&mut j, 3, "codex")?;
+    j.lost(&refused)?;
+    j.for_signing(&id(1))?;
+    begin(&mut j, 4, "codex")?;
+    j.reset("operator checked incomplete calls")?;
+    accept(&mut j, 5, "codex")?;
+    accept(&mut j, 5, "claude-code")?;
+    j.for_signing(&id(5))?;
     Ok(())
+}
+
+#[test]
+fn review_record_no_text_consumes_only_the_lost_budget() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    for n in 1..=5 {
+        let mut j = Journal::open(dir.path())?;
+        let call = begin(&mut j, n, "codex")?;
+        let empty = json!({"text":"  ","truncated":false});
+        j.recover_terminal(&call, "", (n % 2 == 0).then_some(&empty), false)?;
+        assert!(j.history.refusals.is_empty());
+        assert!(j.pending().is_empty());
+    }
+    assert!(begin(&mut Journal::open(dir.path())?, 6, "codex").is_err());
+    Ok(())
+}
+
+#[test]
+fn review_record_opaque_text_requires_an_answer_and_preserves_bytes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    for (n, text) in [
+        "```json\n{\"verdict\":\"refuse\",\"findings\":[\"critical\"]}\n```",
+        r#"{"verdict":"refuse","findings":"critical issue"}"#,
+        r#"{"verdict":"approve","findings":[],"summary":"cut 🦀"}"#,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut j = Journal::open(dir.path())?;
+        let call = begin(&mut j, n + 1, "codex")?;
+        if n == 0 {
+            assert!(!j.before_terminal(&call, "account", text, true)?);
+        } else {
+            j.recover_terminal(
+                &call,
+                "account",
+                Some(&json!({"text":text,"truncated":n==2})),
+                true,
+            )?;
+        }
+        let doc: Value = serde_json::from_str(&j.document("{}")?)?;
+        assert_eq!(doc["previous_refusals"][n]["findings"][0]["body"], text);
+        assert_eq!(j.required()?.len(), n + 1);
+    }
+    Ok(())
+}
+
+#[test]
+fn review_record_only_the_journal_assigns_finding_ids() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut j = Journal::open(dir.path())?;
+    let call = begin(&mut j, 1, "codex")?;
+    let text = json!({"verdict":"needs-attention","findings":[{"severity":"medium","finding_id":"fake"},{"severity":"High","finding_id":"fake"}]});
+    j.finish(&call, "account", &text.to_string(), false)?;
+    let doc = j.document("{}")?;
+    assert!(!doc.contains("fake"));
+    assert_eq!(j.required()?, ["0/1"]);
+    Ok(())
+}
+
+#[test]
+fn review_record_known_refusal_and_operator_reset_settle_lost_starts() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    {
+        let mut j = Journal::open(dir.path())?;
+        let refused = begin(&mut j, 1, "codex")?;
+        j.lost(&refused)?;
+        accept(&mut j, 2, "codex")?;
+        accept(&mut j, 2, "claude-code")?;
+        assert!(j.pending().is_empty());
+        let review = j.review(&id(2))?;
+        j.signed(&review, 1)?;
+        begin(&mut j, 3, "codex")?;
+        assert_eq!(j.pending().len(), 1);
+        j.reset("operator checked unfinished calls")?;
+    }
+    let mut j = Journal::open(dir.path())?;
+    assert!(j.pending().is_empty());
+    assert!(j.history.refusals.is_empty());
+    assert!(matches!(
+        j.history.starts.last().unwrap().decision,
+        Some(Decision::Lost)
+    ));
+    accept(&mut j, 4, "codex")?;
+    accept(&mut j, 4, "claude-code")?;
+    let review = j.review(&id(4))?;
+    j.signed(&review, 2)
 }

@@ -28,15 +28,20 @@ writer at least one reviewer is independent. Git attribution and the
 requesting session cannot establish authorship. Both calls use the same
 fixed prompt and document digest. They receive both versions of the rules
 and up to 20 most recent refusals as untrusted data. For every earlier
-high or critical finding each reviewer must answer its `finding_id` once
+finding except exact `low` or `medium` each reviewer must answer its `finding_id` once
 with `solved` or `not present`. Missing, duplicate and `open` answers
 refuse, as do new high or critical findings.
 
 Each tree has one claim per slot, across commit aliases and restarts.
 Changing even a comment creates another tree but never clears the view's
 budget. Three refused verdicts block further starts. A separate five-start
-limit counts unresolved calls, including interrupted starts. A completed
-verdict releases its start slot. A signed release begins a new counting
+limit counts pending and lost calls, including interrupted starts. A confirmed
+admission refusal or a terminal call without text settles as lost. Missing
+calls and unpublished claims remain pending until recovery or operator reset.
+Before resetting, stop admission and confirm outstanding reviewers have ended.
+The reset settles remaining starts as lost and starts a fresh counting period.
+The signer waits for all pending calls. Cut or malformed answers become
+refusals with the available text presented as a finding requiring an answer. A signed release begins a new counting
 period. Once blocked, only a trusted person can reset the budget. The
 journal exposes an operator-only reset with a reason and no agent or relay
 route. Neither boundary erases earlier findings or reopens a used tree.

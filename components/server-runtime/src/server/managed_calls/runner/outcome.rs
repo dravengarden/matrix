@@ -122,8 +122,10 @@ pub(super) async fn finish_turn(
         let approval = match super::super::release::before_terminal(&candidate, &turn.final_text) {
             Ok(approval) => approval,
             Err(cause) => {
-                tracing::warn!(%cause,call=%record.call_id,"release review journal unavailable");
-                return Step::Wait(Duration::from_secs(1));
+                if let Err(step) = journal_failure(record, &mut candidate, &cause) {
+                    return step;
+                }
+                false
             }
         };
         advance_record(state, store, record, move |next| *next = candidate)
@@ -139,6 +141,41 @@ pub(super) async fn finish_turn(
         tracing::warn!(%cause,call=%done.call_id,"release review did not produce a usable journal entry");
     }
     Step::Again
+}
+
+fn journal_failure(
+    previous: &Record,
+    next: &mut Record,
+    cause: &anyhow::Error,
+) -> Result<(), Step> {
+    use std::io::ErrorKind;
+    let stopping = previous.cancel_requested_at_ms.is_some()
+        || previous.state == State::Stopping
+        || next.state == State::Cancelled;
+    let retry = !stopping
+        && cause
+            .chain()
+            .filter_map(|e| e.downcast_ref::<std::io::Error>())
+            .any(|e| {
+                matches!(
+                    e.kind(),
+                    ErrorKind::StorageFull
+                        | ErrorKind::QuotaExceeded
+                        | ErrorKind::Interrupted
+                        | ErrorKind::WouldBlock
+                        | ErrorKind::TimedOut
+                )
+            });
+    tracing::warn!(%cause,call=%previous.call_id,retry,"release review journal unavailable");
+    if retry {
+        return Err(Step::Wait(Duration::from_secs(1)));
+    }
+    next.state = State::Failed;
+    next.error = Some(CallError::new(
+        "release_review_journal_failed",
+        Some("Could not record this review. It cannot authorize signing.".into()),
+    ));
+    Ok(())
 }
 
 fn completion_error(
@@ -643,6 +680,30 @@ mod tests {
     use std::sync::Mutex;
     use tracing::field::{Field, Visit};
     use tracing::span::{Attributes, Id};
+
+    #[test]
+    fn review_record_journal_retry_stops_and_keeps_text() {
+        let mut previous = call(Purpose::Review);
+        let mut next = previous.clone();
+        next.result = Some(json!({"text":"original"}));
+        let full = anyhow::Error::from(std::io::Error::from(std::io::ErrorKind::StorageFull));
+        assert!(matches!(
+            journal_failure(&previous, &mut next, &full),
+            Err(Step::Wait(_))
+        ));
+        for failure in [
+            anyhow::anyhow!("unknown review"),
+            std::io::Error::from(std::io::ErrorKind::PermissionDenied).into(),
+        ] {
+            journal_failure(&previous, &mut next, &failure).unwrap();
+            assert_eq!(next.state, State::Failed);
+        }
+        previous.cancel_requested_at_ms = Some(1);
+        next.state = State::Stopping;
+        journal_failure(&previous, &mut next, &full).unwrap();
+        assert_eq!(next.state, State::Failed);
+        assert_eq!(next.result.unwrap()["text"], "original");
+    }
 
     fn call(purpose: Purpose) -> Record {
         serde_json::from_value(json!({

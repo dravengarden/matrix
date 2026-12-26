@@ -97,6 +97,7 @@ struct Start {
 
 #[derive(Serialize, Deserialize)]
 enum Decision {
+    Lost,
     Approved(Vote),
     Refused(String),
 }
@@ -120,6 +121,10 @@ pub struct Journal<'a> {
     dir: &'a Path,
     _lock: fs::File,
     history: History,
+}
+
+fn opaque(text: &str) -> Value {
+    json!({"verdict":"unreadable","findings":[{"title":"Unstructured reviewer output","body":text}]})
 }
 
 impl<'a> Journal<'a> {
@@ -164,7 +169,9 @@ impl<'a> Journal<'a> {
             .history
             .starts
             .iter()
-            .filter(|s| s.epoch == self.epoch() && s.decision.is_none())
+            .filter(|s| {
+                s.epoch == self.epoch() && matches!(s.decision, None | Some(Decision::Lost))
+            })
             .count();
         // A delayed refusal counts when received, even if its call started before a release.
         let refused = self
@@ -186,10 +193,16 @@ impl<'a> Journal<'a> {
             let Some(Decision::Refused(text)) = &start.decision else {
                 anyhow::bail!("missing refusal")
             };
-            let response: Value = serde_json::from_str(text)?;
+            let response = serde_json::from_str::<Value>(text)
+                .ok()
+                .filter(|v| v["verdict"].is_string() && v["findings"].is_array())
+                .unwrap_or_else(|| opaque(text));
             let mut findings = response["findings"].clone();
             if let Some(items) = findings.as_array_mut() {
                 for (n, item) in items.iter_mut().enumerate() {
+                    if let Some(map) = item.as_object_mut() {
+                        map.remove("finding_id");
+                    }
                     if !matches!(item["severity"].as_str(), Some("medium" | "low")) {
                         if !item.is_object() {
                             *item = json!({"original":item});
@@ -246,19 +259,37 @@ impl<'a> Journal<'a> {
         if start.decision.is_some() {
             return Ok(());
         }
-        let text = result
-            .filter(|r| r["truncated"] == false && r.get("release_error").is_none())
-            .and_then(|r| r["text"].as_str())
-            .filter(|s| serde_json::from_str::<Value>(s).is_ok_and(|v| v["verdict"].is_string()));
-        match text {
-            Some(text) => self.finish(call, account, text, usable),
-            None => self.finish(
-                call,
-                account,
-                r#"{"verdict":"unavailable","findings":[]}"#,
-                false,
-            ),
+        let Some(result) = result else {
+            return self.lost(call);
+        };
+        let text = result["text"].as_str().unwrap_or_default();
+        if text.trim().is_empty() {
+            return self.lost(call);
         }
+        if result["truncated"] != false {
+            return self.finish(call, account, &opaque(text).to_string(), false);
+        }
+        self.finish(
+            call,
+            account,
+            text,
+            usable && result.get("release_error").is_none(),
+        )
+    }
+
+    pub fn lost(&mut self, call: &str) -> Result<()> {
+        let start = self
+            .history
+            .starts
+            .iter_mut()
+            .find(|s| s.call == call)
+            .context("unknown review")?;
+        if matches!(start.decision, Some(Decision::Lost)) {
+            return Ok(());
+        }
+        ensure!(start.decision.is_none(), "decision already recorded");
+        start.decision = Some(Decision::Lost);
+        self.save()
     }
 
     pub fn first_family(&self, commit: &str) -> Option<&str> {
@@ -348,6 +379,10 @@ impl<'a> Journal<'a> {
             .iter()
             .find(|s| s.call == call)
             .context("unknown review")?;
+        if text.trim().is_empty() {
+            self.lost(call)?;
+            return Ok(false);
+        }
         if let Some(Decision::Refused(saved)) = &start.decision {
             ensure!(saved == text, "conflicting review replay");
             // The previous rename may have succeeded but directory sync failed.
@@ -358,9 +393,7 @@ impl<'a> Journal<'a> {
         if usable && !account.is_empty() && approved(text, &self.prior(start.previous)?.1).is_ok() {
             return Ok(true);
         }
-        if serde_json::from_str::<Value>(text).is_ok_and(|v| v["verdict"].is_string()) {
-            self.finish(call, account, text, false)?;
-        }
+        self.finish(call, account, text, false)?;
         Ok(false)
     }
 
@@ -385,8 +418,9 @@ impl<'a> Journal<'a> {
                 text: text.into(),
             })
         } else {
-            let reply: Value = serde_json::from_str(text)?;
-            ensure!(reply["verdict"].is_string(), "no verdict");
+            if text.trim().is_empty() {
+                return self.lost(call);
+            }
             self.history.refusals.push(index);
             Decision::Refused(text.into())
         };
@@ -455,6 +489,15 @@ impl<'a> Journal<'a> {
             crate::local_operator::uid() == 0 && !reason.trim().is_empty(),
             "operator required"
         );
+        self.reset(reason)
+    }
+
+    fn reset(&mut self, reason: &str) -> Result<()> {
+        for start in &mut self.history.starts {
+            if start.decision.is_none() {
+                start.decision = Some(Decision::Lost);
+            }
+        }
         self.history.since = self.history.refusals.len();
         self.history.boundaries.push(Boundary::Manual {
             reason: reason.into(),
