@@ -130,12 +130,13 @@ impl Store {
         let more = rows.len() > 32;
         let mut operations = Vec::new();
         let mut last = None;
+        let mut unnamed = 0;
         for (owner, operation, receipt, registry) in rows.into_iter().take(32) {
             // The next page can begin with this row again, but after the last named one.
             let (Ok(owner), Ok(operation)) =
                 (String::from_utf8(owner), String::from_utf8(operation))
             else {
-                tracing::error!("an account revocation has no readable name");
+                unnamed += 1;
                 continue;
             };
             let receipt = readable::<Receipt>(&owner, Some(&operation), &receipt);
@@ -154,6 +155,14 @@ impl Store {
                 operations.push(cursor.clone());
             }
             last = Some(cursor);
+        }
+        if unnamed > 0 {
+            let stopped = more && last.is_none();
+            tracing::error!(
+                unnamed,
+                stopped,
+                "account revocations without a readable name; when stopped, none after them is recovered"
+            );
         }
         Ok(Page {
             operations,
