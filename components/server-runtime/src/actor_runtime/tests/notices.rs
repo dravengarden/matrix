@@ -22,7 +22,7 @@ use crate::store::NoticeDeliveryState as State;
 use crate::store::notices::handoffs::Handoff;
 use crate::store::notices::ledger::{self as rows, Entry, NoticeTables};
 use crate::store::notices::rules::Step;
-use crate::store::notices::start::{Followed, NoticeCommands, Page, Verdict};
+use crate::store::notices::start::{Followed, NoticeCommands, Page};
 use crate::store::notices::watches::{MOST, WatchTables};
 
 const ACTOR: &str = "notices:s";
@@ -369,15 +369,6 @@ type Said<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
 pub(crate) struct Decides(pub(crate) Arc<Host>, pub(crate) AtomicUsize);
 
 impl NoticeCommands for Decides {
-    fn decide<'a>(&'a self, open: &'a rows::Open, verdict: Verdict) -> Said<'a, bool> {
-        let command = Command::Decide {
-            notice: open.entry.id.clone(),
-            seen: open.entry.notice.clone(),
-            verdict,
-        };
-        Box::pin(async move { Ok(self.give(&open.session, &command).await? == Reply::Done) })
-    }
-
     fn clear<'a>(&'a self, session: &'a str, generation: u64) -> Said<'a, ()> {
         let command = Command::Clear {
             clear_generation: generation,

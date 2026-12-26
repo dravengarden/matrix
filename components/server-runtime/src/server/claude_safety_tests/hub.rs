@@ -506,9 +506,16 @@ impl HubController {
             .session_maintenance
             .observe_capacity(MACHINE, capacity);
         runtime.start(bootstrap);
-        while !runtime.connected() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
+        // The fake Machine gives one connection. Unread output of a worker can make
+        // the runtime want another one, which never comes.
+        let connects = async {
+            while !runtime.connected() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(60), connects)
+            .await
+            .expect("the runtime connects to the Machine");
     }
 }
 

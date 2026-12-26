@@ -2,22 +2,14 @@
 use super::*;
 use crate::{
     actor_ledger::{Connection, HomeWriter, RecoveryEvidence, Startup},
-    agent_model::NoticeKind,
     managed_calls::lifecycle::State,
     store::{
         fixtures::{managed_call, managed_call_in, session, workflow},
         ledger_place::DomainPlace,
-        managed_calls::trusted_origin_list,
         preferences::faults::failing_at,
         workflows::types::AdmitWorkflowOutcome,
     },
 };
-
-/// An open watch.
-const OPEN: &str = "
-    INSERT INTO peer_watches(sender,target,prompt,kind,started_at_ms,generation,
-        sender_created_at_ms,target_created_at_ms)
-    VALUES ('a','b','p','submit',1,'last',1,1);";
 
 struct Start {
     dir: tempfile::TempDir,
@@ -44,7 +36,6 @@ impl Start {
         let run = store.admit_workflow(workflow("w", "a", 1)).await.unwrap();
         assert!(matches!(run, AdmitWorkflowOutcome::Admitted(_)));
         let db = Connection::open(file).unwrap();
-        db.execute_batch(OPEN).unwrap();
         let evidence = RecoveryEvidence {
             deleted: &[],
             revoked: &[],
@@ -84,15 +75,14 @@ impl Start {
     }
 
     /// Whether the main Store takes changes: the end of the call, a new watch, a
-    /// change of the old one, a change of the call and the start of the workflow.
-    fn takes(&self) -> [bool; 5] {
+    /// change of the call and the start of the workflow.
+    fn takes(&self) -> [bool; 4] {
         [
             "INSERT INTO managed_call_notices(completion_id,call_id,parent_session_id,state,
                  created_at_ms,updated_at_ms) VALUES ('call-notice:c','c','a','enqueued',1,1)",
             "INSERT INTO peer_watches(sender,target,prompt,kind,started_at_ms,generation,
                  sender_created_at_ms,target_created_at_ms)
              VALUES ('a','b','q','submit',1,'last',1,1)",
-            "UPDATE peer_watches SET terminal='{}'",
             "UPDATE managed_agent_calls SET revision=revision+1",
             "UPDATE workflows SET state='running'",
         ]
@@ -110,14 +100,14 @@ async fn all_that_writes_notices_moves_in_one_commit() {
     for point in ["after the mark", "before the ledger commit"] {
         assert!(failing_at(point, start.moves(&hold)).await.is_err());
         assert_eq!(start.places().await, [DomainPlace::Main; 5], "{point}");
-        assert_eq!(start.takes(), [true; 5], "{point}");
+        assert_eq!(start.takes(), [true; 4], "{point}");
     }
     // The commit decides, also when its answer is lost.
     let moved = failing_at("after the ledger commit", start.moves(&hold));
     moved.await.unwrap();
     for _ in 0..2 {
         assert_eq!(start.places().await, [DomainPlace::Home; 5]);
-        assert_eq!(start.takes(), [false; 5]);
+        assert_eq!(start.takes(), [false; 4]);
         start.moves(&hold).await.unwrap();
     }
     // Deleting a session still takes its old rows with it.
@@ -130,8 +120,10 @@ async fn all_that_writes_notices_moves_in_one_commit() {
 async fn one_row_that_does_not_fit_keeps_everything_where_it_is() {
     for (change, why) in [
         (
-            "UPDATE peer_watches SET terminal='{\"kind\":\"discard\"}'",
-            "it has ended",
+            "INSERT INTO peer_watches(sender,target,prompt,kind,started_at_ms,generation,
+                 sender_created_at_ms,target_created_at_ms)
+             VALUES ('a','b','p','submit',1,'last',1,1)",
+            "a watch is not over",
         ),
         (
             "UPDATE managed_agent_calls SET document_sha256='x'",
@@ -156,7 +148,7 @@ async fn one_row_that_does_not_fit_keeps_everything_where_it_is() {
         let refused = start.moves(&hold).await.unwrap_err();
         assert!(format!("{refused:#}").contains(why), "{refused:#}");
         assert_eq!(start.places().await, [DomainPlace::Main; 5], "{why}");
-        assert_eq!(start.takes(), [true; 5], "{why}");
+        assert_eq!(start.takes(), [true; 4], "{why}");
         for table in [
             "calls_records",
             "watches_rows",
@@ -235,7 +227,7 @@ async fn a_start_of_this_release_moves_no_work() {
     let refused = format!("{:#}", moved.await.unwrap_err());
     assert!(refused.contains("rollback_release_unverified"), "{refused}");
     assert_eq!(start.places().await, [DomainPlace::Main; 5]);
-    assert_eq!(start.takes(), [true; 5]);
+    assert_eq!(start.takes(), [true; 4]);
     assert_eq!(dump(&start.db).unwrap(), main);
     assert_eq!(start.ledger.read(dump).unwrap(), home);
 }
@@ -320,37 +312,4 @@ async fn a_start_finds_them_where_they_are() {
     store.locate_notices(None, Some(&floor)).await.unwrap();
     let places = store.notice_places().await.map(|(_, place)| place);
     assert_eq!(places, [DomainPlace::Lost; 5]);
-}
-
-/// Nobody could decide about a queued copy without a row, so nothing moves until it has
-/// left the queue. A message of a client with such an ID is no copy.
-#[tokio::test]
-async fn a_queued_copy_without_its_row_keeps_everything_where_it_is() {
-    let start = Start::new().await;
-    let hold = start.store.hold_notices().unwrap();
-    let queue = |rows: &str| {
-        let change = "UPDATE sessions SET queue=? WHERE id='a'";
-        start.db.execute(change, [rows]).unwrap();
-    };
-    let origin = trusted_origin_list(NoticeKind::Peer);
-    let peer = format!(
-        r#"[{{"id":"1","text":"x","cmid":"session-notice:gone","origin":{}}}]"#,
-        origin.trim_matches('\'')
-    );
-    let run = r#"[{"id":"1","text":"x","cmid":"m"},
-        {"id":"2","text":"x","cmid":"workflow-notice:gone"}]"#;
-    for copy in [run, &peer] {
-        queue(copy);
-        let refused = start.moves(&hold).await.unwrap_err();
-        assert!(format!("{refused:#}").contains("has no row"), "{refused:#}");
-        assert_eq!(start.places().await, [DomainPlace::Main; 5]);
-        assert_eq!(start.takes(), [true; 5]);
-    }
-    queue(
-        r#"[{"id":"1","text":"x","cmid":"m"},{"id":"2","text":"x"},
-            {"id":"3","text":"x","cmid":"session-notice:mine","origin":{"kind":"owner"}},
-            {"id":"4","text":"x","cmid":"session-notice:old"}]"#,
-    );
-    start.moves(&hold).await.unwrap();
-    assert_eq!(start.places().await, [DomainPlace::Home; 5]);
 }

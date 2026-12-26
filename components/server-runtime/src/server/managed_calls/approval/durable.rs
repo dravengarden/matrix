@@ -17,8 +17,9 @@ use super::super::coordinator::{error, ledger_unavailable};
 use super::{
     ApprovalKey, ApprovalScope, Approvals, Asked, CONFLICT_CODE, DECIDED_TTL, DecidedEntry,
     Decision, DeferredCall, Gate, MAX_WAITING, MCP_WAITING_TTL, PRESET_APPROVAL_REASON, asked,
-    launch,
+    launch, waiting_launch,
 };
+use crate::core::WorkOwner;
 use crate::managed_calls::{OutputFormat, Request, review};
 use crate::server::AppState;
 use crate::store::session_fence;
@@ -226,7 +227,12 @@ async fn gate(
         expires_at_ms: now.saturating_add(ms(DURABLE_WAITING_TTL)),
         now_ms: now,
     };
-    match store.record_pending_approval(&approval).await {
+    let recorded = if state.hub.work_owner(parent) == WorkOwner::Actor {
+        store.record_approval_of_actor(&approval).await
+    } else {
+        store.record_pending_approval(&approval).await
+    };
+    match recorded {
         Err(error) => Err(unavailable(error)),
         Ok(RecordApprovalOutcome::Recorded {
             approval,
@@ -303,6 +309,9 @@ pub async fn decide(
 ) -> Decided {
     let parent = &meta.id;
     let approvals = &state.managed_calls.approvals;
+    if let Some(decided) = waiting_launch::answer(state, parent, decision, presented).await {
+        return decided;
+    }
     let targets = approvals.targets(parent, presented);
     let Some(store) = state.store.clone() else {
         return decide_in_memory(state, meta, decision, &targets);

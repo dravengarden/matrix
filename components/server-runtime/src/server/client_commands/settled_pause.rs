@@ -17,10 +17,14 @@ fn passes(cmd: &Inbound) -> bool {
     )
 }
 
-/// The one command that a child session takes from a person: nobody else can end
-/// this pause.
-pub fn ends_by_person(state: &AppState, caller: &RequestCaller, cmd: &Inbound) -> bool {
-    matches!(cmd, Inbound::SetPaused { paused: false, .. })
+/// What a child session takes from a person: nobody else can end this pause, and
+/// before that they may remove what the agent already got.
+pub fn settles_by_person(state: &AppState, caller: &RequestCaller, cmd: &Inbound) -> bool {
+    let settles = matches!(
+        cmd,
+        Inbound::SetPaused { paused: false, .. } | Inbound::RemoveQueued { .. }
+    );
+    settles
         && caller.is_person()
         && command_session_id(cmd).is_some_and(|id| state.hub.waits_for_person(&id))
 }

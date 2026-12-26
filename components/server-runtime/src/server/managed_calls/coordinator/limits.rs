@@ -149,16 +149,8 @@ pub(super) async fn reserve_and_admit(
             return Err(refusal);
         }
     };
-    let admission = preflight::admit(
-        &state.machine_control,
-        meta,
-        ledger,
-        &target.agent,
-        request,
-        ids,
-        &choice,
-    )
-    .await;
+    let admission =
+        preflight::admit_in(state, meta, ledger, &target.agent, request, ids, &choice).await;
     drop(fence);
     drop(serial);
     match admission {

@@ -5,6 +5,7 @@
 //! any point leaves either nothing, or a ledger row that recovery
 //! reconciles against the queue, echoes and dispatch records.
 use super::*;
+use crate::core::WorkOwner;
 use crate::prompt_origin::DeliveryOrigin;
 use crate::store::{
     NewPeerNotice, NoticeDeliveryState, NoticeDispatchProvenance, PeerNoticeCommit, PeerNoticeKind,
@@ -61,6 +62,8 @@ pub(in crate::server) enum Staged {
     Settled,
     /// The live queue row is admitted; wake it after releasing the commit.
     Queued { row_id: String },
+    /// The row waits for its session, which has an actor and queues it itself.
+    Told,
 }
 
 pub(in crate::server) async fn retire_watches(
@@ -95,6 +98,11 @@ pub(in crate::server) async fn stage(
     spec: &Spec<'_>,
 ) -> anyhow::Result<Staged> {
     let sender = spec.sender;
+    match hub.work_owner(sender) {
+        WorkOwner::Hub => {}
+        WorkOwner::Actor => return leased::record(store, spec).await.map(|()| Staged::Told),
+        WorkOwner::Nobody => anyhow::bail!("nobody has the peer notice sender now"),
+    }
     let existing = store.peer_notice(sender, spec.cmid).await?;
     let mut effective = existing.as_ref().map_or_else(
         || spec.cmid.to_owned(),
@@ -198,10 +206,17 @@ pub(in crate::server) async fn commit(
     let guard = recovery::begin_confirmed_notice(&state.hub, spec.sender).await;
     let staged = stage(&state.hub, store, &guard, &spec).await?;
     drop(guard);
-    if let Staged::Queued { row_id } = staged {
-        cache_metrics_api::heartbeat::completed(state, heartbeat, spec.cmid);
-        recovery::wake_confirmed_notice(&state.hub, spec.sender, &row_id);
+    match staged {
+        Staged::Settled => {}
+        Staged::Told => cache_metrics_api::heartbeat::completed(state, heartbeat, spec.cmid),
+        Staged::Queued { row_id } => {
+            cache_metrics_api::heartbeat::completed(state, heartbeat, spec.cmid);
+            recovery::wake_confirmed_notice(&state.hub, spec.sender, &row_id);
+        }
     }
+    let mut sessions = vec![spec.sender];
+    sessions.extend(spec.watches.iter().map(|watch| watch.target.as_str()));
+    leased::changed(state, &sessions).await;
     Ok(())
 }
 
