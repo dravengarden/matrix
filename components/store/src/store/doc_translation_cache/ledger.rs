@@ -47,8 +47,7 @@ async fn read<T: Send + 'static>(
     ledger: &Ledger,
     read: impl FnOnce(&Connection) -> Result<T> + Send + 'static,
 ) -> Result<T> {
-    let ledger = ledger.clone();
-    tokio::task::spawn_blocking(move || ledger.read(read)).await?
+    crate::ledger::readers::blocking(ledger, move |db, _| read(db)).await
 }
 
 fn entries(db: &Connection, keys: &[String]) -> Result<Vec<Entry>> {
