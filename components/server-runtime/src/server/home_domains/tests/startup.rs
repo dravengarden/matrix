@@ -327,3 +327,85 @@ fn a_start_without_the_ledger_of_a_used_home_keeps_the_marks_and_ends() {
         started.stop().await;
     });
 }
+
+#[cfg(debug_assertions)]
+#[test]
+fn start_without_main_restores_committed_actors_and_refuses_a_partial_move() -> anyhow::Result<()> {
+    use crate::{
+        actor_runtime::{
+            Turn,
+            tests::{open as open_actor, request},
+        },
+        matrix_session_rules::{
+            Status,
+            session::{Identity, Settings},
+        },
+        server::{
+            session_actor::{Command, SessionActor},
+            startup_restore::check_start_without_main,
+        },
+        session_rows::SessionTables,
+    };
+    let temp = tempfile::tempdir()?;
+    let dir = temp.path();
+    in_its_own_process(dir, async {
+        let server = seeded(dir).await;
+        for domain in DOMAINS {
+            server.move_there(domain).await;
+        }
+        server.stop().await;
+    });
+    in_its_own_process(dir, async {
+        let host = open_actor(&state(dir)).await?;
+        let actor = SessionActor::new(host.cas().clone());
+        let host = host.with_rust_actor(actor);
+        host.ledger().install_core::<SessionTables>()?;
+        let turn = Turn {
+            component: Some("session"),
+            input: serde_json::to_value(Command::Begin {
+                identity: Identity::default(),
+                status: Status::Running,
+                settings: Settings {
+                    title: Some("committed".into()),
+                    preferences: None,
+                },
+            })?,
+            ..request(host.ledger().epoch(), "session:one", "session/one/begin", 0)
+        };
+        host.turn_reply(&turn, None).await?;
+        anyhow::Ok(())
+    })?;
+    // Keep the source intact. The simulated Controller sees a different, empty Main.
+    let empty = dir.join("empty.sqlite");
+    std::fs::File::create_new(&empty)?;
+    let mut args = args(dir);
+    args.check_plugin_hosts = false;
+    args.database_url = Some(format!("sqlite://{}?mode=ro", empty.display()));
+    assert!(check_start_without_main(&args).is_err());
+    args.check_start_without_main = true;
+    check_start_without_main(&args)?;
+    let restored = crate::server::startup_restore::without_main::restore(&args)?;
+    assert_eq!(restored.len(), 1);
+    assert_eq!(
+        restored["one"].0.settings.title.as_deref(),
+        Some("committed")
+    );
+    assert_eq!(empty.metadata()?.len(), 0);
+    let missing = dir.join("missing.sqlite");
+    args.database_url = Some(format!("sqlite://{}?mode=ro", missing.display()));
+    check_start_without_main(&args)?;
+    assert!(!missing.exists());
+    let ledger = Connection::open(state(dir).join("home.sqlite3"))?;
+    assert_eq!(
+        ledger.execute("UPDATE core_session_owners SET owner='hub'", [])?,
+        1
+    );
+    assert!(check_start_without_main(&args).is_err());
+    assert_eq!(
+        ledger.execute("UPDATE core_session_owners SET owner='actor'", [])?,
+        1
+    );
+    assert_eq!(ledger.execute("DELETE FROM core_pins_moved", [])?, 1);
+    assert!(check_start_without_main(&args).is_err());
+    Ok(())
+}

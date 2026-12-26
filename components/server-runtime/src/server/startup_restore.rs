@@ -8,6 +8,24 @@ pub use ledger::{home_directory, locate_domains};
 #[cfg(test)]
 pub(super) use ledger::{locate_moved, locate_records};
 mod residency;
+#[cfg(debug_assertions)]
+pub(super) mod without_main;
+
+/// Rehearse only the read side of a Controller start. Never enters serving mode.
+///
+/// # Errors
+/// Refuses release builds, missing evidence and incomplete restoration.
+pub fn check_start_without_main(args: &ServeArgs) -> anyhow::Result<()> {
+    anyhow::ensure!(args.check_start_without_main, "ledger rehearsal is off");
+    #[cfg(debug_assertions)]
+    {
+        let restored = without_main::restore(args)?;
+        println!("ledger rehearsal restored {} sessions", restored.len());
+        Ok(())
+    }
+    #[cfg(not(debug_assertions))]
+    anyhow::bail!("ledger rehearsal is unavailable in a release")
+}
 
 /// Warm the Hub from durable state before any client connects: settings,
 /// Draft directories, workspace orders, session folders, all metadata and

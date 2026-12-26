@@ -171,6 +171,10 @@ pub struct ServeArgs {
     #[arg(long, conflicts_with_all = ["check_plugin_hosts", "check_plugin_catalog"])]
     pub check_startup_admission: bool,
 
+    /// Rehearse ledger restore without starting services. Refused in releases.
+    #[arg(long, hide = true, conflicts_with_all = ["check_startup_admission", "check_plugin_hosts", "check_plugin_catalog"])]
+    pub check_start_without_main: bool,
+
     /// `PostgreSQL` or `SQLite` URL for durable Matrix state. When absent, reuse
     /// the selected data directory's matrix.sqlite3 or cowboy.sqlite3 if
     /// exactly one exists; otherwise a fresh directory has no persistence.

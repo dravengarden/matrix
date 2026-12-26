@@ -84,6 +84,9 @@ fn start_controller_logging(
 
 /// Start the HTTP/WebSocket server and the agent supervisor.
 pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
+    if args.check_start_without_main {
+        return startup_restore::check_start_without_main(&args);
+    }
     let mut lifetime = PersistenceLifetime::default();
     let mut log_guard = None;
     let mut capture_task = None;

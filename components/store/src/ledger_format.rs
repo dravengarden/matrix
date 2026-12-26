@@ -355,6 +355,38 @@ pub fn floor_recorded(path: &Path) -> bool {
     )
 }
 
+/// Read one committed Home snapshot without opening a writer or creating files.
+///
+/// # Errors
+/// Refuses a missing, restored, unmarked or incompatible ledger.
+#[cfg(debug_assertions)]
+pub fn rehearsal<T>(
+    home: &Path,
+    floor: &Path,
+    read: impl FnOnce(&Connection, &crate::actor_ledger::LocalCas) -> Result<T>,
+) -> Result<T> {
+    let db = Connection::open_with_flags(
+        home.join("home.sqlite3"),
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
+    let tx = db.unchecked_transaction()?;
+    let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    let application: i64 = tx.pragma_query_value(None, "application_id", |r| r.get(0))?;
+    ensure!(
+        version == SCHEMA_VERSION && application != crate::actor_ledger::SNAPSHOT_ID,
+        "unrecognized or restored Home"
+    );
+    let required = required_reader(&tx)?.context("missing ledger mark")?;
+    ensure!(
+        ((SESSIONS..=READER).contains(&required) || required == CATALOG_MOVE)
+            && reader_floor(floor) >= required,
+        "incompatible ledger reader or floor"
+    );
+    let epoch: i64 = tx.query_row("SELECT epoch FROM home WHERE singleton=1", [], |r| r.get(0))?;
+    ensure!(epoch > 0, "invalid Home epoch");
+    read(&tx, &crate::actor_ledger::LocalCas::reader(home))
+}
+
 #[cfg(test)]
 #[path = "ledger_format_tests.rs"]
 mod tests;
