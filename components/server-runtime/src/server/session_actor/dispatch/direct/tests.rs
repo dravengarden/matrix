@@ -204,14 +204,18 @@ fn commit_prompt(
         payload: &serde_json::to_vec(&request.payload)?,
         reservation: 0,
     }];
+    hit("before-intent")?;
     let receipt = commit_state(home, state, &request.effect_id, revision, &effects)?;
+    hit("intent")?;
     let home_epoch = home.epoch()?;
     let attempt = home.start_attempt(&Attempt {
         effect_id: request.effect_id.clone(),
         home_epoch,
         attempt_generation: 0,
     })?;
+    hit("attempt")?;
     home.mark_may_have_sent(&attempt)?;
+    hit("claimed")?;
     Ok(receipt)
 }
 
@@ -369,6 +373,7 @@ impl Ports for Fake {
                 prompt: if self.mode == Mode::Recovery { 2 } else { 1 }
             }
         );
+        hit("preparing").unwrap();
         self.admissions.fetch_add(1, Ordering::SeqCst);
         if self.mode == Mode::Limit {
             return Err(no("limit", true));
@@ -420,6 +425,7 @@ impl Ports for Fake {
         if matches!(self.mode, Mode::Hold | Mode::Spacing) {
             return Err(no("blocked", true));
         }
+        hit("admitting").unwrap();
         let mut for_prompt = expected.clone();
         if self.mode == Mode::ForeignAdmission {
             for_prompt.prompt += 1;
@@ -507,6 +513,7 @@ impl Transport for Fake {
             if mode == Mode::RestoreAtGate {
                 restore(&ledger).await;
             }
+            hit("before-gate").unwrap();
             let outcome = match mode {
                 Mode::Repeated => Outcome::Repeated,
                 Mode::Disconnected => Outcome::NotWritten(NotWritten::NotConnected),
@@ -533,6 +540,7 @@ impl Transport for Fake {
                             .append(true)
                             .open(path)
                             .unwrap();
+                        hit("before-write").unwrap();
                         writeln!(file, "{}", prompt.command_id).unwrap();
                         file.sync_all().unwrap();
                         hit("written").unwrap();
@@ -548,6 +556,7 @@ impl Transport for Fake {
                     }
                 },
             };
+            hit("reply").unwrap();
             if mode == Mode::RestoreAfterWrite {
                 restore(&ledger).await;
             }
@@ -727,51 +736,36 @@ async fn owner_return_and_retake_stale_binding_and_old_workers_cannot_send() -> 
 }
 
 #[cfg(unix)]
+mod crash;
+
+#[cfg(unix)]
 #[tokio::test]
 #[ignore = "child killed by the crash test"]
 async fn child() -> Result<()> {
     let dir = PathBuf::from(std::env::var("DIRECT_TEST_HOME")?);
-    let d = handler(seed(&dir, false)?, &dir, Mode::Normal).await;
-    send(&d).await?;
+    let mode = match std::env::var("DIRECT_TEST_REPLY")?.as_str() {
+        "delivered" => Mode::Normal,
+        "refused" => Mode::Refused,
+        "lost" => Mode::Lost,
+        "expired" => Mode::Expired,
+        _ => bail!("unknown fixture"),
+    };
+    let d = handler(seed(&dir, false)?, &dir, mode).await;
+    if mode == Mode::Lost {
+        assert!(send(&d).await.is_err());
+        hit("lost")?;
+    } else if mode == Mode::Refused {
+        record_refusal(&d, send(&d).await?).await?;
+    } else {
+        send(&d).await?;
+    }
     bail!("kill point missed")
 }
 
 #[cfg(unix)]
 #[tokio::test]
 async fn kills_on_both_sides_of_each_commit_and_write_never_repeat() -> Result<()> {
-    use std::{os::unix::process::ExitStatusExt as _, process};
-    let (_, module) = module_path!().split_once("::").unwrap();
-    for point in [
-        "prepared", "marking", "marked", "checked", "admitted", "written", "received", "settling",
-        "settled",
-    ] {
-        let dir = tempfile::tempdir()?;
-        let path = dir.path();
-        let status = process::Command::new(std::env::current_exe()?)
-            .args(["--exact", "--ignored", &format!("{module}::child")])
-            .env("DIRECT_TEST_HOME", path)
-            .env(faults::KILL_AT, point)
-            .status()?;
-        assert_eq!(status.signal(), Some(9), "{point}");
-        let d = handler(open(path)?, path, Mode::Normal).await;
-        let result = send(&d).await;
-        if point == "settled" {
-            assert_eq!(result?.outcome, EffectOutcome::Applied);
-        } else {
-            assert!(result.is_err(), "{point}");
-        }
-        assert_eq!(d.transport.admissions.load(Ordering::SeqCst), 0);
-        let written = matches!(point, "written" | "received" | "settling" | "settled");
-        if written {
-            assert_eq!(
-                fs::read_to_string(path.join("frames"))?,
-                format!("handoff:{ID}\n")
-            );
-        } else {
-            assert!(!path.join("frames").exists());
-        }
-    }
-    Ok(())
+    crash::matrix().await
 }
 
 #[tokio::test]
@@ -1461,5 +1455,86 @@ async fn stop_committed_after_gate_follows_the_prompt_even_without_an_answer() -
         fs::read_to_string(path.join("frames"))?,
         format!("handoff:{ID}\ncancel worker {ID}\n")
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn written_refusal_returns_the_full_prompt_to_the_visible_queue() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path();
+    let d = handler(seed(path, false)?, path, Mode::Refused).await;
+    record_refusal(&d, send(&d).await?).await?;
+    visible_prompt(&d).await?;
+    assert_eq!(
+        fs::read_to_string(path.join("frames"))?,
+        format!("handoff:{ID}\n")
+    );
+    Ok(())
+}
+
+async fn record_refusal(d: &Direct<Fake>, reply: EffectReply) -> Result<()> {
+    use super::super::super::{Known, SessionActor, inbox, load, shown, transfers};
+    use crate::actor_runtime::Delivered;
+
+    assert_eq!(reply.outcome, EffectOutcome::NotApplied);
+    assert_eq!(reply.result[UNSTARTED], false);
+    let actor = SessionActor::new(d.ledger.cas().clone());
+    let state = serde_json::from_slice(&snapshot::encode::<Session>(&submitted())?)?;
+    let decision = actor.delivered(
+        "s",
+        1,
+        Some(state),
+        Delivered::Effect {
+            payload: json!({"effectId":ID, "outcome":"not_applied", "result":reply.result}),
+        },
+        Known {
+            generation: Some(1),
+            messages: Vec::new(),
+            request: None,
+            texts: shown::Texts::new(),
+            prompts_held: false,
+            brings_hold: false,
+            ended: false,
+            work: inbox::Rows::default(),
+            transfer: transfers::Known::default(),
+        },
+    )?;
+    assert!(decision.effects.is_empty());
+    let after = load(decision.state)?;
+    assert!(after.sent.is_none());
+    let write = decision.rows.unwrap();
+    hit("before-return")?;
+    d.ledger
+        .write_async(WriteClass::Control, move |home| {
+            let receipt = commit_state(home, &after, "refusal", 1, &[])?;
+            write(home, &receipt)?;
+            Ok(())
+        })
+        .await?;
+    hit("returned")
+}
+
+async fn visible_prompt(d: &Direct<Fake>) -> Result<()> {
+    use super::super::super::{load, shown};
+
+    let access = PromptAccess::acquire(Some(&d.store), &d.ledger, "s", 1, true).await;
+    let cas = d.ledger.cas().clone();
+    let queue = access
+        .here
+        .rows(move |db, session| {
+            let state: Vec<u8> = db.query_row(
+                "SELECT state FROM actors WHERE actor='session:s'",
+                [],
+                |row| row.get(0),
+            )?;
+            let snapshot: Value = serde_json::from_slice(&state)?;
+            let state = load(Some(snapshot["state"].clone()))?;
+            Ok(shown::rows(&state, shown::texts(db, &cas, session)?).queue)
+        })
+        .await?;
+    assert_eq!(queue.len(), 1);
+    assert_eq!(queue[0].item, "item");
+    assert!(queue[0].text);
+    assert_eq!(queue[0].row.text, "hello");
     Ok(())
 }

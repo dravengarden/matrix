@@ -188,3 +188,91 @@ fn only_a_floor_with_sessions_says_that_sessions_moved() {
         assert_eq!(moved_to(floor, recorded, reader), moved, "{case:?}");
     }
 }
+
+/// The previous release declares reader 14. A fake future writer is
+/// confined to this temporary Home and never changes WRITES.
+#[test]
+fn prompt_sends_rollback_keeps_text_and_fences_the_previous_reader() -> Result<()> {
+    use crate::{
+        session_rows::{self, Body, SessionTables},
+        store::Sends,
+    };
+    const PREVIOUS: u32 = 14;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path();
+    let previous = floor(path, r#"{"schema":1,"readerSchema":14}"#);
+    let text =
+        serde_json::json!({"text":"first line\n第二行  ".repeat(8192),"content":[]}).to_string();
+    {
+        let mut writer = open(path);
+        writer.install_core::<SessionTables>()?;
+        writer.install_core::<Sends>()?;
+        let body = Body::stage(writer.cas(), text.clone())?;
+        writer.core::<SessionTables, _>(|tx| {
+            mark_as(tx, &previous, SESSIONS, &[SESSIONS])?;
+            session_rows::take(tx, "s")?;
+            session_rows::put_item(tx, "s", "item", body)
+        })?;
+    }
+    let mut db = Connection::open(path.join("home.sqlite3"))?;
+    let count = |db: &Connection| {
+        db.query_row("SELECT count(*) FROM core_delivery_sends", [], |r| {
+            r.get::<_, i64>(0)
+        })
+    };
+    let insert = |tx: &Connection| {
+        tx.execute(
+            "INSERT INTO core_delivery_sends VALUES(
+                'effect','handoff:effect','s',1,1,'item','m',1,1,'worker','unknown',NULL)",
+            [],
+        )
+    };
+    let refused = mark(path, &previous, PROMPT_SENDS, &[PROMPT_SENDS]).unwrap_err();
+    assert!(refused.to_string().contains("rollback_release_unverified"));
+    let ready = floor(
+        path,
+        &format!(r#"{{"schema":1,"readerSchema":{PROMPT_SENDS}}}"#),
+    );
+    assert!(mark_in_use(&db, &ready, PROMPT_SENDS).is_err());
+    {
+        let tx = db.transaction()?;
+        mark_as(&tx, &ready, PROMPT_SENDS, &[PROMPT_SENDS])?;
+        insert(&tx)?;
+        tx.rollback()?;
+    }
+    assert_eq!(inspect_as(path, PREVIOUS), LedgerState::InUse(SESSIONS));
+    assert_eq!(count(&db)?, 0);
+    {
+        let old = open(path);
+        assert_eq!(
+            session_rows::item(&db, old.cas(), "s", "item")?.as_ref(),
+            Some(&text)
+        );
+    }
+    let tx = db.transaction()?;
+    mark_as(&tx, &ready, PROMPT_SENDS, &[PROMPT_SENDS])?;
+    insert(&tx)?;
+    tx.commit()?;
+    // An older mark cannot make the rollback candidate eligible again.
+    mark(path, &ready, SESSIONS, &[SESSIONS])?;
+    assert!(matches!(inspect_as(path, PREVIOUS), LedgerState::TooNew(_)));
+    assert_eq!(
+        inspect_as(path, PROMPT_SENDS),
+        LedgerState::InUse(PROMPT_SENDS)
+    );
+    let compatible = open(path);
+    assert_eq!(
+        session_rows::item(&db, compatible.cas(), "s", "item")?,
+        Some(text)
+    );
+    assert_eq!(count(&db)?, 1);
+    assert!(!Sends::available(
+        &db,
+        "s",
+        "next",
+        Some("new"),
+        "another",
+        true
+    )?);
+    Ok(())
+}
