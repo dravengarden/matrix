@@ -285,10 +285,12 @@ draft.
 
 The notice of an actor is not in question here. Its actor keeps the text and ends the
 wait the same way, with a draft in its own list. After a lost connection it first waits
-up to four minutes for the answer. Known gap: a session can have a notice
-of an actor before it counts as the actor's. Until it does, that text is in no list and
-only the log names it. While any notice still waits for an answer, no list shows it
-either.
+up to four minutes for the answer. While a session still moves to its actor, its notice
+waits until the actor has the session, or until the next start if the move was not
+finished. An actor gives a session back only when none of its prompts is on its way, and
+one that nobody can confirm goes back as a draft. The Hub makes no second draft of it.
+Known gaps: the record of such a notice stays after the return, and the log names it
+once. While any notice still waits for an answer, no list shows its text.
 
 A fired wakeup is deleted in the transaction that stores its prompt. The
 prompt's id names the scheduled time, so a replay finds the first prompt.

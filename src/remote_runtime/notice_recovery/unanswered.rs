@@ -30,7 +30,7 @@ struct Handoff {
     content: Vec<serde_json::Value>,
     #[serde(default)]
     dispatch_boot_id: Option<String>,
-    /// Set for one that an actor sent, also in a session that is not its own yet.
+    /// Set for one that an actor sent, also in a session that is not its own any more.
     #[serde(default)]
     actor_attempt: Option<String>,
 }
@@ -38,9 +38,12 @@ struct Handoff {
 /// The actor of a session has the text of its notice in its ledger. Its wait ends when the
 /// Machine answers, after the patience of its lane (four minutes, see `session_actor::dispatch`)
 /// or after a restart. Then `session_actor::evidence` finds the notice in the transcript,
-/// or the actor's own list of drafts gets it. That looks only at sessions that are the
-/// actor's by now. In any other the notice waits, and the log says so.
-const OF_ACTOR: &str = "an actor sent it, and the session is not the actor's yet";
+/// or the actor's own list of drafts gets it. While the session still moves to its actor,
+/// nobody may change it, and the notice waits for the end of that. The Hub has a session
+/// with such a record only after its actor gave it back. That refuses while a prompt is on
+/// its way, and makes a draft of one that nobody can confirm. So the text has its place,
+/// and only the record is left over.
+const OF_ACTOR: &str = "an actor sent it, and settled it before the Hub had the session";
 
 pub(super) fn records(hub: &Hub, session: &str) -> Vec<PersistedInFlightRow> {
     let stored = hub.setting(&persisted_in_flight_key(session));

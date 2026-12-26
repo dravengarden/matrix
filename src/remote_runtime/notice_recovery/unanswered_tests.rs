@@ -1,7 +1,9 @@
 //! The stop of Matrix while a Machine still owes the answer for a notice.
 use super::tests::seed_deferred_notice_fixture;
 use super::{Left, recover_notices_of_connection, recover_unanswered_notices};
-use crate::core::{HandoffOwner, Hub, PersistenceHealth, SessionMeta, StoreSink, StoreWrite};
+use crate::core::{
+    HandoffOwner, Hub, PersistenceHealth, SessionMeta, StoreSink, StoreWrite, WorkOwner,
+};
 use crate::remote_runtime::{RemoteRuntime, prompt_tracking, tests::snapshot};
 use crate::store::{
     DispatchClaim, NewPeerNotice, NoticeDeliveryState, PeerNoticeKind, Store,
@@ -532,7 +534,29 @@ async fn what_a_worker_has_not_repeated_yet_may_be_the_answer() {
     assert_eq!(start.drafts().len(), 1);
 }
 
-/// The actor has the text itself. The session shows it once it is the actor's.
+/// A session that moves to its actor is nobody's. The wait ends when the actor has it.
+#[tokio::test]
+async fn a_notice_waits_while_the_session_moves_to_its_actor() {
+    let directory = tempfile::tempdir().unwrap();
+    let (start, store) = first(directory.path()).await;
+    let runtime = connection(&start.hub, Vec::new());
+    start.hub.await_birth(S, "its actor is not there yet");
+    assert_eq!(start.hub.work_owner(S), WorkOwner::Nobody);
+    for _ in 0..2 {
+        assert!(waits(start.round(&store, &runtime).await));
+        assert!(!start.recover(&store, gone, Ok(false)).await);
+        assert!(start.drafts().is_empty() && start.record());
+    }
+    start.hub.mark_session(S, crate::core::SessionMark::Moved);
+    start.hub.admit_left_out([S]);
+    assert_eq!(start.hub.work_owner(S), WorkOwner::Actor);
+    assert_eq!(start.round(&store, &runtime).await, Left::Nothing);
+    assert!(start.recover(&store, gone, Ok(false)).await);
+    // What becomes of it is up to the actor.
+    assert!(start.drafts().is_empty() && start.record());
+}
+
+/// An actor that gave the session back has put the text in its place before.
 #[tokio::test]
 async fn a_notice_that_an_actor_sent_gets_no_draft_in_a_session_of_the_hub() {
     let directory = tempfile::tempdir().unwrap();
