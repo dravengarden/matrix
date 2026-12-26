@@ -83,3 +83,14 @@ test("large contracts keep generated modules within the actor file limit", () =>
   assertEquals(files.has("contract.generated.ts"), true);
   for (const text of files.values()) assertEquals(text.split("\n").length <= 800, true);
 });
+
+test("finite numbers are exclusive to a view answer, even through aliases", () => {
+  const defs = "alias N = Finite; alias Ns = List<N, 2>; model Answer { values: Ns; } ";
+  const view = "model Contract { command: Command; }";
+  lower("namespace Demo; " + defs + "model Command {} " + view);
+  rejects(defs + "model Command { facts: Ns; }" + view);
+  rejects(defs + "model Command {} model Contract {command: Command; state: Answer;}");
+  rejects(defs + "model Command {} model Contract {command: Command; effects: Ns;}");
+  rejects(defs + "model Command {} model Message { value: N; }" + view);
+  rejects("alias N = Finite; model Command {}" + view);
+});

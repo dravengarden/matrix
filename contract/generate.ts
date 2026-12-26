@@ -8,9 +8,10 @@ function typeOf(d: Descriptor, name: string, t: Shape): string {
   switch (t.kind) {
     case "text":
     case "token":
+    case "finite":
     case "int":
       return (
-        (t.kind === "int" ? "number" : "string") +
+        (t.kind === "int" || t.kind === "finite" ? "number" : "string") +
         " & { readonly [brand]: " +
         quote(d.namespace + "." + name) +
         " }"
@@ -46,6 +47,8 @@ function typeOf(d: Descriptor, name: string, t: Shape): string {
 
 function guard(t: Shape): string | undefined {
   switch (t.kind) {
+    case "finite":
+      return `typeof raw === "number" && Number.isFinite(raw)`;
     case "int":
       return `typeof raw === "number" && Number.isSafeInteger(raw) && raw >= ${t.min} && raw <= ${t.max}`;
     case "text":
@@ -94,6 +97,7 @@ function body(d: Descriptor, t: Shape, name: string): string {
   switch (t.kind) {
     case "text":
     case "token":
+    case "finite":
     case "int":
       return "return make" + name + "(raw);";
     case "bool":
