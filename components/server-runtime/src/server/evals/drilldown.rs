@@ -148,6 +148,10 @@ impl ReadQuery for Drilldown {
             breakdown(ctx, &self, cells.collect())
         } else {
             ctx.budget.exhaust(&self.metric);
+            #[cfg(target_os = "linux")]
+            if let Some(obs) = ctx.take_comparison() {
+                obs.unavailable("missing_groups");
+            }
             Vec::new()
         };
         if let Some(cursor) = &self.cursor {
@@ -260,6 +264,12 @@ fn breakdown(
     let registry = std::sync::Arc::clone(&ctx.registry);
     let metric = registry.metric(&query.metric).expect("validated metric");
     let stat = metric.declaration.statistic;
+    #[cfg(target_os = "linux")]
+    if let Some((obs, _pause)) = ctx.budget.snapshot(&mut ctx.observation) {
+        obs.start(metric);
+        obs.input["direction"] = json!(metric.declaration.direction);
+        obs.input["strata"] = json!([]);
+    }
     let estimates: Vec<_> = cells
         .iter()
         .map(|(value, cell)| {
@@ -269,6 +279,13 @@ fn breakdown(
                 query.filters_hash,
                 filter_hash(&(query.window.bounds(), value))
             );
+            #[cfg(target_os = "linux")]
+            if let Some((obs, _pause)) = ctx.budget.snapshot(&mut ctx.observation)
+                && obs.reserve(32 + value.as_ref().map_or(0, String::len))
+            {
+                let item = json!({"value":value,"cell":obs.cell(cell,Some(&seed))});
+                obs.input["strata"].as_array_mut().unwrap().push(item);
+            }
             estimate(metric, Some(cell), 0, &mut ctx.budget, &seed)
         })
         .collect();
@@ -291,6 +308,21 @@ fn breakdown(
             (key, body)
         }).collect();
     rows.sort_by(|a, b| a.0.order(&b.0));
+    #[cfg(target_os = "linux")]
+    if let Some(obs) = ctx.take_comparison() {
+        #[derive(Serialize)]
+        struct Expected<'a> {
+            schema: &'static str,
+            rows: Vec<&'a Value>,
+            budget: Value,
+        }
+        let expected = Expected {
+            schema: "matrix.evals.drilldown/v1",
+            rows: rows.iter().map(|(_, v)| v).collect(),
+            budget: ctx.budget.body(),
+        };
+        obs.compare_expected(&expected);
+    }
     rows
 }
 

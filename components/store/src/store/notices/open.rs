@@ -9,7 +9,7 @@ use tokio::task::spawn_blocking;
 use crate::{
     actor_ledger::{Connection, Ledger},
     store::{
-        StorageBackend, Store,
+        Store,
         ledger_place::{LastLook, main},
         observed_sql as sql,
         session_work::all_in_ledger,
@@ -110,9 +110,7 @@ impl Store {
             AND NOT EXISTS (SELECT 1 FROM settings AS mark \
                 WHERE mark.key = 'session_ledger:session:' || s.id \
                 AND json_extract(mark.value, '$.state') = 'moved')";
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            bail!("only a SQLite Store has a ledger")
-        };
+        let db = self.sqlite();
         Ok(sql::query_scalar(query).fetch_one(&db.pool).await?)
     }
 
