@@ -152,6 +152,10 @@ async fn start(dir: &Path) -> Moved {
         .await
         .unwrap();
     let home = open(dir).await;
+    store
+        .locate_outbox(&state(dir), &home.service.ledger().await.unwrap())
+        .await
+        .unwrap();
     let (stop, _) = tokio::sync::watch::channel(false);
     Moved { store, home, stop }
 }
@@ -175,6 +179,7 @@ impl Moved {
 
     async fn connect_to(&self, desk: impl Desk + Send + Sync + 'static) {
         let ledger = self.home.service.ledger().await.unwrap();
+        self.home.service.call_outbox.connect(&self.store);
         let commands = commands(&self.home.service, desk);
         self.store.connect_work(&ledger, commands).await.unwrap();
         let effects = crate::actor_runtime::EffectHandlers::default();

@@ -284,6 +284,10 @@ async fn open_calls_move_as_they_are() {
 
         let approvals = approve(&store).await;
         let hold = settled(&store).await;
+        store
+            .prepare_call_outbox_for_test(&path, &ledger)
+            .await
+            .unwrap();
         let moves = || store.move_notices_for_test(&hold, &path, &ledger, &floor);
         // One of the formats is missing.
         reads_format(&floor, ledger_format::WORK - 1);
@@ -369,6 +373,10 @@ async fn a_call_that_does_not_fit_keeps_all_in_the_main_store() {
             format!("UPDATE managed_agent_calls SET document_sha256='{digest}' WHERE call_id='c1'");
         store.execute_for_test(&sql).await.unwrap();
 
+        store
+            .prepare_call_outbox_for_test(&path, &ledger)
+            .await
+            .unwrap();
         let moved = store.move_notices_for_test(&hold, &path, &ledger, &floor);
         let moved = moved.await;
         let error = format!("{:#}", moved.unwrap_err());
@@ -424,6 +432,19 @@ async fn a_killed_move_leaves_all_calls_or_none() {
         let first = store(dir).await;
         history(&first, &mut StdRng::seed_from_u64(9)).await;
         drop(settled(&first).await);
+        let ledger = home(dir);
+        first
+            .prepare_call_outbox_for_test(&dir.join("home"), &ledger)
+            .await
+            .unwrap();
+        drop(ledger);
+        drop(first);
+        let first = Store::connect(
+            &format!("sqlite://{}", dir.join("main.sqlite").display()),
+            dir.join("artifacts"),
+        )
+        .await
+        .unwrap();
         let main = CallTables::read_main(&first).await.unwrap();
         assert!(main.calls.iter().any(Stored::active));
         for kill_at in [point, "never"] {

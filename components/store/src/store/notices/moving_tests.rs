@@ -45,6 +45,11 @@ impl Start {
             db,
             ledger: Ledger::start(writer),
         };
+        start
+            .store
+            .prepare_call_outbox_for_test(&home, &start.ledger)
+            .await
+            .unwrap();
         start.reads(ledger_format::WORK);
         start
     }

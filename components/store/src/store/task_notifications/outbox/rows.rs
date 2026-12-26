@@ -219,6 +219,7 @@ impl Back for Outbox {
     const IMMUTABLE: &'static [&'static str] = &["route_receipts"];
 
     fn for_main(db: &Connection) -> Result<Rows> {
+        super::calls::work_absent(db)?;
         delivery_ready(db)?;
         let mut rows = Self::read(db)?;
         rows.returned = Some(return_id(db)?);

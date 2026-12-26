@@ -1,9 +1,9 @@
 //! The actor `call:<id>` (Stage 9 of `chg-n24pzc-hub-sunset`). It keeps one
-//! managed call. Nothing outside tests adds it to a Home yet.
+//! managed call. It owns the call only after WORK moves.
 //!
 //! The host runs the call, as it does today, and says here what happened. The
-//! actor has no effects and no wakes, so it can never prompt, launch or ask
-//! again. Its end goes to `notices:<parent>`, which hands it to the parent once.
+//! only wake retains a finished result while its outbox is unavailable. It
+//! cannot run a call. Its end goes to `notices:<parent>`, which hands it to the parent once.
 use anyhow::{Context as _, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
@@ -91,7 +91,16 @@ pub enum Reply {
     Unknown,
 }
 
-pub struct CallActor;
+#[derive(Clone, Default)]
+pub struct CallActor(pub crate::store::task_notifications::outbox::CallOutbox);
+
+#[derive(Serialize, Deserialize)]
+struct HeldEnd {
+    revision: u64,
+    digest: String,
+    steps: Vec<Record>,
+    now_ms: i64,
+}
 
 pub enum Facts {
     Admit {
@@ -101,19 +110,20 @@ pub enum Facts {
     },
     Reserve(Option<(Box<Entry>, Source)>),
     One {
+        ready: bool,
         entry: Option<Box<Entry>>,
         /// Its notice was told, and is not consumed.
         untold: bool,
     },
 }
 
-type Decided = Decision<(), Reply>;
+type Decided = Decision<bool, Reply>;
 
 impl RustActor for CallActor {
     const COMPONENT: &'static str = "calls";
     const PREFIX: &'static str = PREFIX;
-    /// All of it is in the rows.
-    type State = ();
+    /// A pending wake owns the next revision. Its full input stays in the ledger.
+    type State = bool;
     type Command = Command;
     type Facts = Facts;
     type Reply = Reply;
@@ -155,26 +165,50 @@ impl RustActor for CallActor {
             untold =
                 notice.is_none_or(|notice| notice.notice.state != NoticeDeliveryState::Consumed);
         }
-        Ok(Facts::One { entry, untold })
+        let ready = matches!(
+            input,
+            ActorInput::Command(Command::Advance { .. })
+                | ActorInput::Delivered(Delivered::Wake { .. })
+        ) && self.0.ready(db);
+        Ok(Facts::One {
+            entry,
+            untold,
+            ready,
+        })
     }
 
     fn apply(
         &self,
         call: ActorCall<'_>,
-        _: Option<()>,
+        held: Option<bool>,
         input: ActorInput<Command>,
         facts: Facts,
     ) -> Result<Decided> {
         let id = id(call)?;
+        let mut now_ms = call.now_ms;
+        let waking = matches!(&input, ActorInput::Delivered(Delivered::Wake { .. }));
         let command = match input {
+            ActorInput::Command(Command::Advance { .. }) if held == Some(true) => {
+                return Ok(refused("awaiting_outbox"));
+            }
             ActorInput::Command(command) => command,
+            ActorInput::Delivered(Delivered::Wake { payload, .. }) => {
+                ensure!(held == Some(true), "no call result is held");
+                let end: HeldEnd = serde_json::from_value(payload)?;
+                now_ms = end.now_ms;
+                Command::Advance {
+                    revision: end.revision,
+                    digest: end.digest,
+                    steps: end.steps,
+                }
+            }
             // The session is gone, and so is whoever wanted to know.
             ActorInput::Delivered(Delivered::Undelivered { .. }) => {
                 return Ok(Decision::keep(Reply::Unknown));
             }
             ActorInput::Delivered(_) => bail!("nobody but the host tells a call anything"),
         };
-        let (command, entry, untold) = match (command, facts) {
+        let (command, entry, untold, ready) = match (command, facts) {
             (Command::Admit(new), Facts::Admit { same, busy }) => {
                 return admit(id, *new, same.as_deref(), busy);
             }
@@ -182,13 +216,18 @@ impl RustActor for CallActor {
                 return Ok(reserve(identity, found));
             }
             (_, Facts::One { entry: None, .. }) => return Ok(Decision::keep(Reply::Unknown)),
-            (command, Facts::One { entry, untold }) => {
-                (command, *entry.context("no call")?, untold)
-            }
+            (
+                command,
+                Facts::One {
+                    entry,
+                    untold,
+                    ready,
+                },
+            ) => (command, *entry.context("no call")?, untold, ready),
             _ => bail!("wrong facts"),
         };
         let mut turn = Turn {
-            now_ms: call.now_ms,
+            now_ms,
             before: entry.clone(),
             entry,
             out: Decision::keep(Reply::Unknown),
@@ -205,7 +244,27 @@ impl RustActor for CallActor {
                 {
                     return Ok(Decision::keep(Reply::Stale));
                 }
-                turn.advance(steps)?;
+                turn.advance(&steps)?;
+                if turn.occurred.is_some() && !ready {
+                    if waking {
+                        return Err(crate::store::task_notifications::outbox::AwaitingChoice.into());
+                    }
+                    // Keep only the input. The revision, notices and lease ends
+                    // all wait for the same commit as the notification.
+                    let mut wait = refused("awaiting_outbox");
+                    wait.state = Some(true);
+                    let end = HeldEnd {
+                        revision,
+                        digest,
+                        steps,
+                        now_ms,
+                    };
+                    wait.wakes.push((now_ms, serde_json::to_value(end)?));
+                    return Ok(wait);
+                }
+                if waking {
+                    turn.out.state = Some(false);
+                }
             }
             Command::Read => turn.read()?,
             Command::Dismiss { dismissed } => {
@@ -236,7 +295,7 @@ impl RustActor for CallActor {
             }
             Command::Admit(_) | Command::Reserve { .. } => bail!("wrong facts"),
         }
-        Ok(turn.end())
+        Ok(turn.end(self.0.clone()))
     }
 }
 
@@ -313,7 +372,7 @@ struct Turn {
 }
 
 impl Turn {
-    fn end(self) -> Decided {
+    fn end(self, outbox: crate::store::task_notifications::outbox::CallOutbox) -> Decided {
         let Self {
             now_ms,
             before,
@@ -328,7 +387,7 @@ impl Turn {
                 home.core::<CallTables, _>(|tx| {
                     rows::change(tx, from, &entry)?;
                     match &occurred {
-                        Some((owner, end)) => rows::occurred(tx, owner, end, now_ms),
+                        Some((owner, end)) => outbox.accept(tx, owner, end, now_ms),
                         None => Ok(()),
                     }
                 })
@@ -337,15 +396,15 @@ impl Turn {
         out
     }
 
-    fn advance(&mut self, steps: Vec<Record>) -> Result<()> {
+    fn advance(&mut self, steps: &[Record]) -> Result<()> {
         ensure!(!steps.is_empty(), "empty managed call transition");
         for next in steps {
             let current = &self.entry.record;
             ensure!(
-                current.accepts(&next) || current.accepts_cancel_request(&next),
+                current.accepts(next) || current.accepts_cancel_request(next),
                 "invalid managed call transition"
             );
-            self.entry.record = next;
+            self.entry.record.clone_from(next);
         }
         // A call that is over accepts nothing, so this is its only end.
         if self.entry.record.state.terminal() {

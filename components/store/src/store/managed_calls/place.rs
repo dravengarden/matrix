@@ -315,6 +315,14 @@ impl Store {
             .await
     }
 
+    /// Only ordinary, owned sessions receive a push. The import uses the
+    /// same predicate. The owner used for access control stays unchanged.
+    pub async fn call_notification_owner(&self, parent: &str) -> Result<Option<String>> {
+        Ok(crate::store::observed_sql::query_scalar(
+            "SELECT owner_user_id FROM sessions WHERE id=? AND system=FALSE AND owner_user_id IS NOT NULL",
+        ).bind(parent).fetch_optional(&self.sqlite().pool).await?)
+    }
+
     async fn admit_in_home(
         &self,
         record: &Record,
@@ -327,7 +335,7 @@ impl Store {
             record,
             request,
             owner_turn,
-            owner: self.managed_call_parent_owner(parent).await?,
+            owner: self.call_notification_owner(parent).await?,
             approval,
         };
         let first = self.moved.new_work.get()?.call(new).await?;

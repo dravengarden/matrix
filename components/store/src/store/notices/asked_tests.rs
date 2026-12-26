@@ -50,6 +50,10 @@ impl Host {
         }
         host.main("UPDATE managed_call_notices SET state='consumed'");
         host.main(MARKED);
+        host.store
+            .prepare_call_outbox_for_test(&dir.join("home"), &host.ledger)
+            .await
+            .unwrap();
         host
     }
 

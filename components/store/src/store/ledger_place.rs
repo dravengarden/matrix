@@ -647,6 +647,10 @@ fn check_file<D: Domain>(db: &Connection, home: &Path, expected: Option<&str>) -
 }
 
 impl Home {
+    pub(in crate::store) fn check_join<D: Domain>(&self, db: &Connection) -> Result<()> {
+        check_file::<D>(db, &self.path, self.generation.as_deref())
+    }
+
     /// Read committed rows.
     pub(in crate::store) async fn read<D: Domain, T: Send + 'static>(
         self: &Arc<Self>,

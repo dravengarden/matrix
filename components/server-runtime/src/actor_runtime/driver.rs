@@ -63,7 +63,9 @@ fn message_is(error: &anyhow::Error, known: &[&str]) -> bool {
 
 /// Backups and a full disk hold everything back, for a time that others know.
 pub(super) fn paused(error: &anyhow::Error) -> bool {
-    error.is::<BackgroundWritesPaused>() || error.is::<LedgerBusy>()
+    error.is::<BackgroundWritesPaused>()
+        || error.is::<LedgerBusy>()
+        || error.is::<crate::store::task_notifications::outbox::AwaitingChoice>()
 }
 
 /// The first delay after a failure that no other input would have avoided.

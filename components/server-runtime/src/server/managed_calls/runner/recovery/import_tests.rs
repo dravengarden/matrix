@@ -12,7 +12,7 @@ use crate::{
     actor_runtime::tests::{
         Host,
         notices::{
-            calls::{Commands, calls_home, delete_session},
+            calls::{Commands, calls_beside, delete_session},
             session, settle,
         },
     },
@@ -27,7 +27,6 @@ use crate::{
     store::{
         NoticeDeliveryState, completion_id_for_call,
         fixtures::{managed_call, managed_call_in},
-        managed_calls::ledger::reads,
         notices::start::NoticeHold,
         preferences::faults::failing_at,
     },
@@ -227,9 +226,12 @@ async fn compare(seed: u64, crash: Option<&'static str>) -> Result<BTreeSet<Stri
     let all: Vec<_> = (0..count).map(|n| left(&mut rng, n, now)).collect();
     let (mut old, mut new) = (Start::new(&all).await?, Start::new(&all).await?);
     let dir = tempfile::tempdir()?;
-    let host = Arc::new(calls_home(dir.path()).await?);
+    let host = Arc::new(calls_beside(dir.path(), Some(new.store())).await?);
     delete_session(&host, "closing").await?;
 
+    new.store()
+        .prepare_call_outbox_for_test(dir.path(), host.ledger())
+        .await?;
     let hold = prepare(&new, &host, dir.path()).await?;
     let before = new.store().active_managed_calls().await?;
     let moved = match crash {
@@ -315,9 +317,11 @@ async fn compare(seed: u64, crash: Option<&'static str>) -> Result<BTreeSet<Stri
         .collect()
     };
     let expected = keys(old.store().due_intents(i64::MAX, 1000).await?);
-    let mut found = keys(new.store().due_intents(i64::MAX, 1000).await?);
-    let due = host.ledger().read(|db| reads::due(db, i64::MAX, 1000))?;
-    found.extend(keys(due));
+    let found = keys(new.store().due_intents(i64::MAX, 1000).await?);
+    assert_eq!(
+        host.scalar("SELECT count(*) FROM core_calls_occurrences"),
+        0
+    );
     assert_eq!(found, expected, "{seed} {crash:?}: the pushes");
     assert_eq!(host.scalar("SELECT count(*) FROM effects"), 0);
     Ok(reached)
@@ -365,7 +369,11 @@ async fn recover_all() -> Result<()> {
 async fn calls_move_only_before_the_first_runner() -> Result<()> {
     let start = Start::new(&[]).await?;
     let dir = tempfile::tempdir()?;
-    let host = Arc::new(calls_home(dir.path()).await?);
+    let host = Arc::new(calls_beside(dir.path(), Some(start.store())).await?);
+    start
+        .store()
+        .prepare_call_outbox_for_test(dir.path(), host.ledger())
+        .await?;
     let hold = prepare(&start, &host, dir.path()).await?;
     crate::server::managed_calls::Coordinator::start(&start.fixture.state);
     let late = import(&start, &hold, &host, dir.path()).await.unwrap_err();

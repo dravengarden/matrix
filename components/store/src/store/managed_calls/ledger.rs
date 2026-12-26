@@ -10,11 +10,7 @@ use super::{Record, Request, Row, Store, checksum, rules, sql};
 use crate::{
     actor_ledger::{Connection, CoreTables, CoreTx},
     ledger_format,
-    store::{
-        ledger_place::{Back, Domain, Place, Table},
-        task_notifications::Intent,
-    },
-    task_notifications::Occurrence,
+    store::ledger_place::{Back, Domain, Place, Table},
 };
 
 pub mod approval_reads;
@@ -342,38 +338,6 @@ pub fn change(tx: &Tx<'_>, from: u64, entry: &Entry) -> Result<()> {
     Ok(())
 }
 
-/// Keep the end of a call until its owner's notifications take it.
-///
-/// # Errors
-/// When it was kept before.
-pub fn occurred(tx: &Tx<'_>, owner: &str, occurrence: &Occurrence, now_ms: i64) -> Result<()> {
-    let category = occurrence.category;
-    tx.execute(
-        "INSERT INTO core_calls_occurrences VALUES(?,?,?,?,?,?,?,?)",
-        params![
-            occurrence.dedupe_key,
-            owner,
-            occurrence.session_id,
-            category.code(),
-            occurrence.destination,
-            occurrence.marker,
-            now_ms.saturating_add(category.delay_ms()),
-            now_ms.saturating_add(category.ttl_ms()),
-        ],
-    )?;
-    Ok(())
-}
-
-/// The owner's notifications have it now.
-///
-/// # Errors
-/// When it cannot be deleted.
-pub fn taken(tx: &Tx<'_>, occurrence: &Intent) -> Result<()> {
-    let sql = "DELETE FROM core_calls_occurrences WHERE dedupe_key=?";
-    tx.execute(sql, [&occurrence.dedupe_key])?;
-    Ok(())
-}
-
 /// The call that gives a review its result.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Source {
@@ -457,8 +421,7 @@ pub fn forget(tx: &Tx<'_>, call: &str) -> Result<()> {
     Ok(())
 }
 
-/// Every row, sorted, in the state that it has. The occurrences stay behind: the
-/// main Store delivers its own.
+/// Every call row in stable order. Notification intents move with the outbox.
 #[derive(Clone, PartialEq)]
 pub struct Rows {
     calls: Vec<Stored>,
@@ -565,6 +528,23 @@ impl Domain for CallTables {
 
     fn place(store: &Store) -> &Place<Self> {
         &store.moved.calls.place
+    }
+
+    async fn condition(store: &Store) -> Result<crate::store::ledger_place::Condition> {
+        let queue = crate::store::task_notifications::outbox::CallOutbox::default();
+        queue.connect(store);
+        Ok(Box::new(move |db| {
+            ensure!(queue.ready(db), "outbox unavailable at WORK commit");
+            ensure!(
+                !db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM core_calls_occurrences)",
+                    [],
+                    |row| row.get::<_, bool>(0)
+                )?,
+                "unsettled legacy call pushes"
+            );
+            Ok(())
+        }))
     }
 
     async fn read_main(store: &Store) -> Result<Rows> {

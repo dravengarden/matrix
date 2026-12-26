@@ -35,7 +35,10 @@ const OTHERS: &[(&str, &str)] = &[
     ("core_by_session_places", "by_session::forget"),
     ("core_calls_approvals", WORK),
     ("core_calls_inputs", WORK),
-    ("core_calls_occurrences", "taken by the next push"),
+    (
+        "core_calls_occurrences",
+        "legacy evidence, must be empty before WORK moves",
+    ),
     ("core_calls_prompts", WORK),
     ("core_calls_records", WORK),
     ("core_calls_sources", WORK),

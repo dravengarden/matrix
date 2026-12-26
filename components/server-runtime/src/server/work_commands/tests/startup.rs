@@ -93,6 +93,15 @@ impl Controller {
         assert_eq!(hold.is_some(), in_ledger || moves);
         assert_eq!(store.notices_go_on(), hold.is_none());
         let home = open(dir).await;
+        let ledger = home.service.ledger().await.unwrap();
+        if moves && !in_ledger {
+            store
+                .prepare_call_outbox_for_test(&state(dir), &ledger)
+                .await
+                .unwrap();
+        } else if in_ledger {
+            store.locate_outbox(&state(dir), &ledger).await.unwrap();
+        }
         home_domains::move_work(Some(&store), hold.as_ref(), &files, &home.service).await;
         let (told, sessions) = (Arc::<Deliveries>::default(), Arc::default());
         let main = Some(&store);

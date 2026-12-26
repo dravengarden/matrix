@@ -267,6 +267,10 @@ async fn open_tasks_move_as_they_are() {
     let told = "UPDATE background_command_notices SET state='consumed'";
     store.execute_for_test(told).await.unwrap();
     let hold = store.hold_notices().unwrap();
+    store
+        .prepare_call_outbox_for_test(&path, &ledger)
+        .await
+        .unwrap();
     let moves = || store.move_notices_for_test(&hold, &path, &ledger, &floor);
     for point in ["after the mark", "before the ledger commit"] {
         assert!(failing_at(point, moves()).await.is_err(), "{point}");

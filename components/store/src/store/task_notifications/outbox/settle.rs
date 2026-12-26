@@ -233,6 +233,12 @@ impl Store {
             self.moved.writes().contains(&Outbox::FORMAT),
             "rollback_release_unverified"
         );
+        if keep == Keep::Main {
+            let ledger = Outbox::place(self)
+                .opened()
+                .context("outbox not connected")?;
+            self.require_work_in_main(&ledger).await?;
+        }
         self.settle::<Outbox>(keep, accept, &self.outbox_witness().await?)
             .await
     }

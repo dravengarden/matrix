@@ -55,6 +55,14 @@ impl Store {
         self.moved.notices.connect(commands.notices);
         self.moved.new_work.set(commands.new);
         self.connect_notice_rows(ledger).await?;
+        // Reconnect the queue on restart even when no move was requested.
+        // Calls can retain their finished results while a choice is pending.
+        if self.calls_have_moved().await?
+            && let Some(home) = CallTables::place(self).looked()
+            && let Err(error) = self.locate_outbox(&home, ledger).await
+        {
+            tracing::error!(%error, "call notifications are waiting for the outbox");
+        }
         self.settle_moved_work().await
     }
 
@@ -182,6 +190,15 @@ impl Store {
             "rollback_release_unverified"
         );
         ensure!(hold.is_of(self), "the hold of another Store");
+        // Keep placement fixed through the WORK commit. The per-domain
+        // condition checks the same generation again inside that commit.
+        self.locate_outbox(home, ledger)
+            .await
+            .map_err(|e| anyhow::anyhow!("outbox unavailable: {e:#}"))?;
+        let outbox = self
+            .stay::<crate::store::task_notifications::outbox::Outbox>()
+            .await?;
+        ensure!(outbox.home().is_some(), "move the outbox before WORK");
         let there = [
             self.stay::<CallTables>().await?.home().is_some(),
             self.stay::<TaskTables>().await?.home().is_some(),

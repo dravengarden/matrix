@@ -105,6 +105,7 @@ pub struct HomeAdmissionHttpService {
     home: Arc<tokio::sync::Mutex<Home>>,
     /// The running effects, and the signal that ends them.
     effects: parking_lot::Mutex<Option<local_actor::Effects>>,
+    pub(in crate::server) call_outbox: crate::store::task_notifications::outbox::CallOutbox,
     /// The texts of draft changes on their way to the library of this Home.
     pub(in crate::server) drafts: crate::store::library::documents::Beside,
     /// None while no session belongs to an actor of this Home.
@@ -198,6 +199,7 @@ impl HomeAdmissionHttpService {
             })),
             effects: parking_lot::Mutex::default(),
             drafts: Default::default(),
+            call_outbox: Default::default(),
             sessions: None,
         }
     }

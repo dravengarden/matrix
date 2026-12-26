@@ -6,11 +6,7 @@ use super::{COLUMNS, Entry, Record, Stored};
 use crate::{
     actor_ledger::Connection,
     managed_calls::review::NOTIFY,
-    store::{
-        managed_calls::history::{CompletedCall, EndedCall},
-        task_notifications::Intent,
-    },
-    task_notifications::Category,
+    store::managed_calls::history::{CompletedCall, EndedCall},
 };
 
 /// The calls of which `rest` is true. It may go on with an order and a limit.
@@ -347,33 +343,4 @@ pub fn source(db: &Connection, parent: &str, call: &str) -> Result<Option<String
     let sql = "SELECT source FROM core_calls_sources WHERE parent=? AND call=?";
     let found = db.query_row(sql, [parent, call], |row| row.get(0));
     Ok(found.optional()?)
-}
-
-/// Ends that the owners' notifications should take now.
-///
-/// # Errors
-/// See [`one`].
-pub fn due(db: &Connection, now_ms: i64, limit: i64) -> Result<Vec<Intent>> {
-    let mut query = db.prepare_cached(
-        "SELECT dedupe_key,owner,session,category,destination,marker,expires_at_ms
-         FROM core_calls_occurrences WHERE due_at_ms<=? ORDER BY due_at_ms LIMIT ?",
-    )?;
-    let mut rows = query.query([now_ms, limit])?;
-    let mut due = Vec::new();
-    while let Some(row) = rows.next()? {
-        // As the main Store does: a category that this release does not know waits.
-        let Some(category) = Category::parse(&row.get::<_, String>(3)?) else {
-            continue;
-        };
-        due.push(Intent {
-            dedupe_key: row.get(0)?,
-            owner_user_id: row.get(1)?,
-            session_id: row.get(2)?,
-            category,
-            destination: row.get(4)?,
-            marker: row.get(5)?,
-            expires_at_ms: row.get(6)?,
-        });
-    }
-    Ok(due)
 }

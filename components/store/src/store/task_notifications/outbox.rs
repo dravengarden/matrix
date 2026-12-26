@@ -15,6 +15,8 @@ use rusqlite::{Connection, OptionalExtension as _};
 use std::path::Path;
 
 pub(super) mod access;
+mod calls;
+pub use calls::{AwaitingChoice, CallOutbox};
 pub(in crate::store) mod handover;
 mod rows;
 mod settle;
@@ -238,6 +240,7 @@ impl Store {
             .execute(&self.sqlite().pool)
             .await?;
         let back = self.go_back::<Outbox>().await?;
+        self.require_work_in_main(ledger).await?;
         // A backup made after an abandoned main commit must not match a retry.
         ledger
             .core::<Outbox, _>(crate::actor_ledger::WriteClass::Control, |tx| {

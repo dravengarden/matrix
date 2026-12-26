@@ -55,12 +55,17 @@ impl Host {
             revoked: &[],
         };
         let writer = HomeWriter::open(&home, 10, 1024, Startup::Live, evidence).unwrap();
+        let ledger = Ledger::start(writer);
+        store
+            .prepare_call_outbox_for_test(&home, &ledger)
+            .await
+            .unwrap();
         Self {
             dir,
             hold: store.hold_notices().unwrap(),
             store,
             db,
-            ledger: Ledger::start(writer),
+            ledger,
         }
     }
 

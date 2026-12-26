@@ -244,6 +244,7 @@ pub async fn connect(
             );
         }
     }
+    home.call_outbox.connect(&parts.store);
     let work = work_commands::commands(home, work_commands::Sessions(sessions));
     if let Err(error) = parts.store.connect_work(&parts.ledger, work).await {
         tracing::error!(

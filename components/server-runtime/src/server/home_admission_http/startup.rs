@@ -728,12 +728,13 @@ fn with_own_actors<B: PoolBackend, E: ActorPackExecutor + 'static>(
 ) -> Result<(Arc<ActorRuntimeHost<B, E>>, HomeAdmissionHttpService)> {
     let library = LibraryActor::default();
     let drafts = library.0.clone();
+    let calls = CallActor::default();
     let mut runtime = runtime
         .with_rust_actor(PrincipalActor)
         .with_rust_actor(CatalogActor)
         .with_rust_actor(library)
         .with_rust_actor(NoticeActor)
-        .with_rust_actor(CallActor)
+        .with_rust_actor(calls.clone())
         .with_rust_actor(ApprovalActor)
         .with_rust_actor(TaskActor);
     let runs_sessions = sessions.is_some();
@@ -744,6 +745,7 @@ fn with_own_actors<B: PoolBackend, E: ActorPackExecutor + 'static>(
     let (runtime, scope) = (Arc::new(runtime), settings.home_id.clone());
     let mut service = HomeAdmissionHttpService::from_actor_host(runtime.clone(), settings, host)?;
     service.drafts = drafts;
+    service.call_outbox = calls.0;
     if runs_sessions {
         service.sessions = Some(Arc::new(Service::new(runtime.clone(), scope)));
     }

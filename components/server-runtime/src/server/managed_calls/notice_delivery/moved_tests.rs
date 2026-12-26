@@ -15,7 +15,7 @@ use super::*;
 use crate::{
     actor_runtime::tests::{
         Host,
-        notices::{Decides, calls::calls_home, session, settle},
+        notices::{Decides, calls::calls_beside, session, settle},
     },
     core::Event,
     ledger_format,
@@ -33,7 +33,10 @@ struct Home {
 impl Home {
     async fn open(store: &Store) -> Result<Self> {
         let dir = tempfile::tempdir()?;
-        let host = Arc::new(calls_home(dir.path()).await?);
+        let host = Arc::new(calls_beside(dir.path(), Some(store)).await?);
+        store
+            .prepare_call_outbox_for_test(dir.path(), host.ledger())
+            .await?;
         let text = json!({"schema": 1, "readerSchema": ledger_format::WORK});
         std::fs::write(floor(dir.path()), text.to_string())?;
         let commands = Decides(Arc::clone(&host), AtomicUsize::new(0));

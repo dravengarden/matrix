@@ -5331,16 +5331,18 @@ yet. The code is `components/server-runtime/src/server/call_actor.rs`, the rows 
 code shares are in `managed_calls/rules.rs`.
 
 - **It only records.** The host runs the call as today and says what happened. The
-  actor has no effects and no wakes, so it can never prompt, launch or ask again. An
-  unknown outcome stays as it is until the host or a person says more.
+  actor never prompts, launches or asks again. Its only wake keeps a finished
+  result while the outbox is in doubt. The original revision and result survive
+  restart. After settlement the actor finishes the call once. An unknown outcome
+  waits for the host or a person.
 - **A change names what it saw:** revision and digest of the call. If the call is
   different now, nothing changes and the caller hears `stale`. Several steps commit
   together or not at all. The rules are `Record::accepts`, as today.
 - **The end is one commit:** the result, the message to `notices:<parent>`, the end of
   the parent's lease (with the notice if there is one) and of the child's lease, and
-  the push for the owner. Today the row for the push is written into the outbox of the
-  main Store. Here it is a row in `core_calls_occurrences`, and the notifications have
-  to take it from there.
+  the push for the owner. Only an owned, non-system session gets a push. Home
+  records it once in `core_outbox_intents`. An existing key succeeds unchanged.
+  WORK requires an undisputed Home outbox before moving and must return first.
 - **An admission** needs both leases. The same request again gets the first call. A
   child has one active call. A refusal writes nothing.
 - **Review inputs** are reserved in the turn of the review and read again in its

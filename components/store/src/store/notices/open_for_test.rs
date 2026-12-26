@@ -58,6 +58,7 @@ impl Store {
         ledger: &Ledger,
         floor: &std::path::Path,
     ) -> Result<()> {
+        self.prepare_call_outbox_for_test(home, ledger).await?;
         let db = self.sqlite();
         let watches = self.peer_watches().await?.into_iter().map(begun);
         let watches: Vec<_> = watches.collect::<Result<_>>()?;

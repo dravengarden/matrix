@@ -27,13 +27,23 @@ use crate::store::managed_calls::{
 use crate::store::{Store, completion_id_for_call};
 
 mod approvals;
+mod single_queue;
+use single_queue::with_queue;
 
 const PARENTS: [&str; 2] = ["a", "b"];
 
 pub(crate) async fn calls_home(path: &Path) -> Result<Host> {
+    calls_beside(path, None).await
+}
+
+pub(crate) async fn calls_beside(path: &Path, store: Option<&Store>) -> Result<Host> {
+    let actor = CallActor::default();
+    if let Some(store) = store {
+        actor.0.connect(store);
+    }
     let host = home(path)
         .await?
-        .with_rust_actor(CallActor)
+        .with_rust_actor(actor)
         .with_rust_actor(ApprovalActor);
     host.ledger().install_core::<CallTables>()?;
     Ok(host)
@@ -160,6 +170,7 @@ async fn main_store(dir: &Path) -> Result<Store> {
 struct Pair {
     store: Store,
     host: Host,
+    outbox: Store,
     versions: Vec<Vec<Record>>,
     turns: usize,
 }
@@ -387,8 +398,16 @@ impl Pair {
             .collect()
         };
         let main = of(self.store.due_intents(i64::MAX, 1000).await?);
-        let due = |db: &Connection| reads::due(db, i64::MAX, 1000);
-        assert_eq!(of(self.host.ledger().read(due)?), main, "{case}");
+        assert_eq!(
+            of(self.outbox.due_intents(i64::MAX, 1000).await?),
+            main,
+            "{case}"
+        );
+        assert_eq!(
+            self.host
+                .scalar("SELECT count(*) FROM core_calls_occurrences"),
+            0
+        );
         assert_eq!(self.host.scalar("SELECT count(*) FROM effects"), 0);
         Ok(())
     }
@@ -402,9 +421,11 @@ async fn a_call_does_what_it_does_today() -> Result<()> {
     for seed in 0..20 {
         let mut rng = StdRng::seed_from_u64(seed);
         let (main, ledger) = (tempdir()?, tempdir()?);
+        let (outbox, host) = with_queue(ledger.path()).await?;
         let mut pair = Pair {
             store: main_store(main.path()).await?,
-            host: calls_home(ledger.path()).await?,
+            outbox,
+            host,
             versions: Vec::new(),
             turns: 0,
         };
@@ -417,7 +438,8 @@ async fn a_call_does_what_it_does_today() -> Result<()> {
                     pair.host.shutdown().await?;
                     let other = calls_home(tempdir()?.path()).await?;
                     drop(std::mem::replace(&mut pair.host, other));
-                    pair.host = calls_home(ledger.path()).await?;
+                    drop(pair.outbox);
+                    (pair.outbox, pair.host) = with_queue(ledger.path()).await?;
                     "restarted"
                 }
                 (_, Some(at)) => pair.anything(&mut rng, at, now).await?,
@@ -557,51 +579,5 @@ async fn a_call_speaks_for_itself() -> Result<()> {
     settle(&host).await?;
     assert_eq!(sessions(&host).told.len(), 1, "its end is still told");
     host.shutdown().await?;
-    Ok(())
-}
-
-async fn ending(host: &Host, store: &Store, system: bool) -> Result<(Record, Call)> {
-    if system {
-        store.execute_for_test("UPDATE sessions SET system=TRUE WHERE id='a'").await?;
-    }
-    let (record, request) = managed_call(["a","end","child","request"],"look",true,1);
-    let owner = store.managed_call_parent_owner("a").await?;
-    let new = Call::Admit(Box::new(Admit { record: record.clone(), request, owner_turn: None, owner, clear_generation: 0, approval: None }));
-    say(host,"new","end",&new).await?;
-    let failed = managed_call_in(&record, Phase::Failed, 2);
-    Ok((record.clone(),advance(&record,&[failed])))
-}
-
-#[tokio::test]
-async fn single_queue_system_parent_has_no_push() -> Result<()> {
-    let dir = tempdir()?;
-    let store = main_store(dir.path()).await?;
-    let host = calls_home(dir.path()).await?;
-    let (_, end) = ending(&host,&store,true).await?;
-    say(&host,"finish","end",&end).await?;
-    assert!(row(&host,"end").unwrap().record.state.terminal());
-    assert_eq!(host.scalar("SELECT count(*) FROM core_calls_occurrences"),0);
-    Ok(())
-}
-
-#[tokio::test]
-async fn single_queue_hold_until_choice() -> Result<()> {
-    let dir = tempdir()?;
-    let store = main_store(dir.path()).await?;
-    let host = calls_home(dir.path()).await?;
-    let (old,end) = ending(&host,&store,false).await?;
-    say(&host,"finish","end",&end).await?;
-    assert_eq!(row(&host,"end").unwrap().record.revision,old.revision);
-    Ok(())
-}
-
-#[tokio::test]
-async fn single_queue_one_commit() -> Result<()> {
-    let dir = tempdir()?;
-    let store = main_store(dir.path()).await?;
-    let host = calls_home(dir.path()).await?;
-    let (_,end) = ending(&host,&store,false).await?;
-    say(&host,"finish","end",&end).await?;
-    assert_eq!(host.scalar("SELECT count(*) FROM core_calls_occurrences"),0);
     Ok(())
 }
