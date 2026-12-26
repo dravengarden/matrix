@@ -1,14 +1,22 @@
 #!/usr/bin/env bash
-# RUSTC_WRAPPER for agent builds. All builds on this host share one memory limit,
-# so the compiles that need more than 2 GB book their memory first: together
-# they stay below locks/budget (in GB). After 45s the oldest waiter reserves
-# its full request against later tickets. Earlier compiles drain normally. A
-# compile larger than the whole budget runs alone. Other crates run as usual. A
-# release build (its own slice, up to 12 GB) books in locks/release: "<GB> <pid>".
-# One compile at a time may always run beside it, so nobody waits for its end.
-# Each compile adds a line to log/rustc.tsv:
-# end, tree, directory, crate, lib|test|bin.., emit, waited ms, ran ms, exit code.
+# Candidate only. Budget and legacy tickets in GiB, exact reservations in MiB.
+# Use locks/budget up to 32 GiB. Larger-than-configured compiles can run
+# alone without a release. During release only requests fitting its remainder
+# can reserve or claim priority. Always check slice headroom before admission.
+# Only use --extra-mib for an already-built stage which never invokes Cargo.
 base=$HOME/worktrees/matrix-agents
+was=cold last=- unit= mib=0
+if [[ ${1-} == --extra-mib ]]; then
+  [[ ${2-} =~ ^[1-9][0-9]{0,4}$ && ${3-} == -- && $# -ge 4 ]] || exit 2
+  mib=$2
+  shift 3
+  kind=stage name=${1##*/} emit=run out=-
+elif [[ ${1-} == --release-room ]]; then
+  # The release calls this after it wrote locks/release: wait until its whole
+  # peak fits beside the running compiles, or fail after $2 seconds.
+  [[ $# == 2 && $2 =~ ^[1-9][0-9]{0,4}$ ]] || exit 2
+  kind=release
+else
 prev= name= out= kind= emit=link unit_key=
 for a in "$@"; do
   case "$prev" in
@@ -16,7 +24,7 @@ for a in "$@"; do
     --out-dir) out=$a ;;
     --crate-type) kind=$a ;;
   esac
-  case "$a" in --test) kind=test ;; --emit=*) emit=${a#--emit=} ;; */main.rs|*/bin/*.rs) name="$name-main" ;; esac
+  case "$a" in --test) kind=test ;; --emit=*) emit=${a#--emit=} ;;  esac
   # Cargo passes the workspace root library as src/lib.rs. Keep the
   # actual crate name for incremental directories and measurement logs.
   case "$a" in src/lib.rs|"$PWD/src/lib.rs") unit_key=@root ;; esac
@@ -25,8 +33,7 @@ done
 [ -n "$out" ] || exec "$@"
 case "$emit" in *link*) emit=link ;; *) emit=check ;; esac
 
-# Peak memory in GB, from peaks.tsv. A changed crate can need as much with the results
-# of an earlier compile (runtime: 16), so only two units book less when "warm".
+# Existing large-class fallbacks for unmeasured combinations.
 need=0
 unit_key=${unit_key:-$name}
 case "$unit_key:$kind:$emit" in
@@ -43,7 +50,359 @@ case "$unit_key:$kind:$emit" in
   matrix_machine:*|matrix_server_agent_api:*|matrix_server_routes:*|matrix_server_accounts:test:link) need=3 ;;
 esac
 
-if [ "$need" -gt 0 ]; then
+mib=$((need*1024))
+# Max of previous compiler peaks and observed simultaneous process family,
+# rounded up to 256 MiB with no extra percentage. A warm build is not a smaller memory class.
+case "$unit_key:$kind:$emit" in
+  @root:lib:check) mib=4352 ;;
+  @root:lib:link) mib=6144 ;;
+  @root:test:check) mib=6144 ;;
+  @root:test:link) mib=9472 ;;
+  ___:proc-macro:link) mib=256 ;;
+  agent_client_protocol:lib:check) mib=512 ;;
+  agent_client_protocol_schema:lib:check) mib=1024 ;;
+  alloc_stdlib:lib:check) mib=256 ;;
+  allocator_api2:lib:check) mib=256 ;;
+  asn1_rs:lib:check) mib=256 ;;
+  asn1_rs_derive:proc-macro:link) mib=256 ;;
+  autocfg_4fbc28d9e088ca27_1:lib:check) mib=256 ;;
+  autocfg_c07a938a1e3cbcdb_0:lib:check) mib=256 ;;
+  axum:lib:check) mib=512 ;;
+  axum_core:lib:check) mib=256 ;;
+  background_commands_containment:test:link) mib=2048 ;;
+  base64:lib:link) mib=256 ;;
+  base64ct:lib:check) mib=256 ;;
+  blitz:test:check) mib=256 ;;
+  blitz_protocol:lib:check) mib=256 ;;
+  blitz_resources:lib:check) mib=256 ;;
+  blitz_security:lib:check) mib=256 ;;
+  block_buffer:lib:check) mib=256 ;;
+  bootstrap_refresh_releases:test:link) mib=256 ;;
+  brotli:lib:check) mib=512 ;;
+  brotli_decompressor:lib:check) mib=256 ;;
+  build_script_build:bin:link) mib=256 ;;
+  build_script_main:bin:link) mib=256 ;;
+  bytes:lib:check) mib=256 ;;
+  bytes:lib:link) mib=256 ;;
+  cap_primitives:lib:check) mib=256 ;;
+  cardea_authorization:lib:check) mib=256 ;;
+  cardea_core:lib:check) mib=512 ;;
+  cardea_oidc_client:lib:check) mib=256 ;;
+  cc:lib:link) mib=256 ;;
+  chacha20:lib:check) mib=256 ;;
+  chrono:lib:check) mib=256 ;;
+  chrono:lib:link) mib=256 ;;
+  clap_builder:lib:check) mib=256 ;;
+  clap_derive:proc-macro:link) mib=256 ;;
+  cmov:lib:link) mib=256 ;;
+  compression_codecs:lib:check) mib=256 ;;
+  connection_probe:test:link) mib=512 ;;
+  const_hex:lib:check) mib=256 ;;
+  controller_lifecycle:test:check) mib=512 ;;
+  controller_lifecycle:test:link) mib=3072 ;;
+  cowboy_controller:bin:check) mib=512 ;;
+  cowboy_controller:bin:link) mib=4096 ;;
+  cowboy_controller:test:check) mib=512 ;;
+  cowboy_controller:test:link) mib=3072 ;;
+  cowboy_plugin_sdk:lib:check) mib=512 ;;
+  cowboy_plugin_sdk:lib:link) mib=768 ;;
+  cowboy_plugin_sdk:test:check) mib=512 ;;
+  cowboy_provider_sdk:lib:check) mib=512 ;;
+  cowboy_provider_sdk:lib:link) mib=768 ;;
+  crc:lib:check) mib=256 ;;
+  crossbeam_epoch:lib:check) mib=256 ;;
+  crossbeam_utils:lib:link) mib=256 ;;
+  crypto_bigint:lib:check) mib=256 ;;
+  crypto_common:lib:link) mib=256 ;;
+  curve25519_dalek:lib:check) mib=256 ;;
+  darling:lib:link) mib=256 ;;
+  darling_core:lib:link) mib=512 ;;
+  der:lib:check) mib=256 ;;
+  deranged:lib:check) mib=256 ;;
+  derive_more_impl:proc-macro:link) mib=256 ;;
+  digest:lib:link) mib=256 ;;
+  displaydoc:proc-macro:link) mib=256 ;;
+  dotenvy:lib:link) mib=256 ;;
+  ed25519:lib:check) mib=256 ;;
+  ed25519_dalek:lib:check) mib=256 ;;
+  email_address:lib:check) mib=256 ;;
+  errno:lib:check) mib=256 ;;
+  event_listener:lib:check) mib=256 ;;
+  event_listener:lib:link) mib=256 ;;
+  fallible_iterator:lib:check) mib=256 ;;
+  fancy_regex:lib:check) mib=256 ;;
+  flume:lib:check) mib=256 ;;
+  flume:lib:link) mib=256 ;;
+  foldhash:lib:check) mib=256 ;;
+  fs_set_times:lib:check) mib=256 ;;
+  futures_channel:lib:check) mib=256 ;;
+  futures_concurrency:lib:check) mib=512 ;;
+  futures_intrusive:lib:check) mib=256 ;;
+  futures_lite:lib:check) mib=256 ;;
+  futures_macro:proc-macro:link) mib=256 ;;
+  futures_util:lib:check) mib=512 ;;
+  futures_util:lib:link) mib=256 ;;
+  generic_array:lib:check) mib=256 ;;
+  ghash:lib:check) mib=256 ;;
+  globset:lib:check) mib=256 ;;
+  group:lib:check) mib=256 ;;
+  hashbrown:lib:check) mib=256 ;;
+  hashbrown:lib:link) mib=256 ;;
+  hashlink:lib:check) mib=256 ;;
+  hashlink:lib:link) mib=256 ;;
+  hex:lib:link) mib=256 ;;
+  hmac:lib:link) mib=256 ;;
+  http:lib:check) mib=256 ;;
+  hybrid_array:lib:check) mib=256 ;;
+  hybrid_array:lib:link) mib=256 ;;
+  hyper:lib:check) mib=256 ;;
+  hyper_util:lib:check) mib=256 ;;
+  icu_collections:lib:link) mib=256 ;;
+  icu_locale_core:lib:check) mib=256 ;;
+  icu_locale_core:lib:link) mib=256 ;;
+  icu_normalizer:lib:link) mib=256 ;;
+  icu_properties:lib:check) mib=256 ;;
+  icu_properties:lib:link) mib=256 ;;
+  icu_provider:lib:check) mib=256 ;;
+  idna:lib:link) mib=256 ;;
+  indexmap:lib:link) mib=256 ;;
+  itertools:lib:link) mib=256 ;;
+  itoa:lib:link) mib=256 ;;
+  jiff:lib:check) mib=256 ;;
+  jiff_core:lib:check) mib=256 ;;
+  jsonschema:lib:check) mib=512 ;;
+  jsonschema_value:lib:check) mib=256 ;;
+  libc:lib:check) mib=256 ;;
+  libc:lib:link) mib=256 ;;
+  linux_raw_sys:lib:check) mib=256 ;;
+  lock_api:lib:link) mib=256 ;;
+  matrix_acp_worker:bin:link) mib=1792 ;;
+  matrix_acp_worker:test:link) mib=1792 ;;
+  matrix_cli:lib:check) mib=768 ;;
+  matrix_cli:lib:link) mib=1536 ;;
+  matrix_cli:test:check) mib=1024 ;;
+  matrix_code_adapter:bin:link) mib=1536 ;;
+  matrix_code_adapter:test:link) mib=1024 ;;
+  matrix_codeact:test:check) mib=256 ;;
+  matrix_codeact_runtime:lib:check) mib=256 ;;
+  matrix_codeact_runtime:lib:link) mib=512 ;;
+  matrix_codeact_runtime:test:check) mib=512 ;;
+  matrix_codex_app_server:bin:link) mib=256 ;;
+  matrix_codex_app_server:test:link) mib=256 ;;
+  matrix_evals_stats:lib:check) mib=256 ;;
+  matrix_evals_stats:lib:link) mib=256 ;;
+  matrix_evals_stats:test:check) mib=256 ;;
+  matrix_execution_host:bin:link) mib=1792 ;;
+  matrix_execution_host:test:check) mib=256 ;;
+  matrix_execution_host:test:link) mib=1024 ;;
+  matrix_integration_tests:test:check) mib=768 ;;
+  matrix_integration_tests:test:link) mib=3584 ;;
+  matrix_machine:bin:link) mib=1792 ;;
+  matrix_machine:lib:check) mib=2560 ;;
+  matrix_machine:lib:link) mib=4352 ;;
+  matrix_machine:test:check) mib=4096 ;;
+  matrix_machine:test:link) mib=6656 ;;
+  matrix_machine_install:bin:link) mib=1792 ;;
+  matrix_machine_install:test:link) mib=512 ;;
+  matrix_policy_floor:lib:check) mib=256 ;;
+  matrix_sandbox_supervisor:bin:check) mib=256 ;;
+  matrix_server:lib:check) mib=1280 ;;
+  matrix_server:lib:link) mib=2048 ;;
+  matrix_server:test:check) mib=1536 ;;
+  matrix_server:test:link) mib=4864 ;;
+  matrix_server_accounts:lib:check) mib=1280 ;;
+  matrix_server_accounts:lib:link) mib=2304 ;;
+  matrix_server_accounts:test:check) mib=1792 ;;
+  matrix_server_accounts:test:link) mib=3072 ;;
+  matrix_server_agent_api:lib:check) mib=2304 ;;
+  matrix_server_agent_api:lib:link) mib=3584 ;;
+  matrix_server_agent_api:test:check) mib=2816 ;;
+  matrix_server_agent_api:test:link) mib=5888 ;;
+  matrix_server_auth:lib:check) mib=1024 ;;
+  matrix_server_auth:lib:link) mib=1792 ;;
+  matrix_server_auth:test:check) mib=1280 ;;
+  matrix_server_code:lib:check) mib=768 ;;
+  matrix_server_code:lib:link) mib=1280 ;;
+  matrix_server_code:test:check) mib=768 ;;
+  matrix_server_code_buffers:lib:check) mib=512 ;;
+  matrix_server_code_buffers:lib:link) mib=1024 ;;
+  matrix_server_code_buffers:test:check) mib=768 ;;
+  matrix_server_plugins:lib:check) mib=512 ;;
+  matrix_server_plugins:lib:link) mib=1024 ;;
+  matrix_server_plugins:test:check) mib=768 ;;
+  matrix_server_routes:lib:check) mib=768 ;;
+  matrix_server_routes:lib:link) mib=2560 ;;
+  matrix_server_routes:test:check) mib=768 ;;
+  matrix_server_runtime:lib:check) mib=7168 ;;
+  matrix_server_runtime:lib:link) mib=11264 ;;
+  matrix_server_runtime:test:check) mib=12544 ;;
+  matrix_server_runtime:test:link) mib=17920 ;;
+  matrix_server_telemetry:lib:check) mib=768 ;;
+  matrix_server_telemetry:lib:link) mib=1024 ;;
+  matrix_server_telemetry:test:check) mib=768 ;;
+  matrix_store:lib:check) mib=5888 ;;
+  matrix_store:lib:link) mib=7424 ;;
+  matrix_store:test:check) mib=8448 ;;
+  matrix_store:test:link) mib=11264 ;;
+  matrix_wire:lib:check) mib=1280 ;;
+  matrix_wire:lib:link) mib=1792 ;;
+  matrix_wire:test:check) mib=1280 ;;
+  memchr:lib:link) mib=256 ;;
+  micromap:lib:check) mib=256 ;;
+  mime_guess:lib:check) mib=256 ;;
+  mio:lib:check) mib=256 ;;
+  mio:lib:link) mib=256 ;;
+  ml_dsa:lib:check) mib=256 ;;
+  nom:lib:check) mib=256 ;;
+  notify:lib:check) mib=256 ;;
+  num_bigint:lib:check) mib=256 ;;
+  num_traits:lib:link) mib=256 ;;
+  openssl:lib:check) mib=512 ;;
+  openssl_sys:lib:check) mib=256 ;;
+  opentelemetry:lib:check) mib=256 ;;
+  opentelemetry_proto:lib:check) mib=256 ;;
+  opentelemetry_sdk:lib:check) mib=256 ;;
+  outref:lib:check) mib=256 ;;
+  p256:lib:check) mib=256 ;;
+  parking_lot:lib:check) mib=256 ;;
+  parking_lot:lib:link) mib=256 ;;
+  pastey:proc-macro:link) mib=256 ;;
+  pem_rfc7468:lib:check) mib=256 ;;
+  percent_encoding:lib:link) mib=256 ;;
+  poly1305:lib:check) mib=256 ;;
+  polyval:lib:check) mib=256 ;;
+  portable_session_deletion:test:link) mib=256 ;;
+  potential_utf:lib:check) mib=256 ;;
+  powerfmt:lib:check) mib=256 ;;
+  proc_macro2:lib:link) mib=256 ;;
+  prost_derive:proc-macro:link) mib=256 ;;
+  rand:lib:check) mib=256 ;;
+  rand:lib:link) mib=256 ;;
+  rand_chacha:lib:check) mib=256 ;;
+  rand_core:lib:check) mib=256 ;;
+  ref_cast_impl:proc-macro:link) mib=256 ;;
+  referencing:lib:check) mib=256 ;;
+  regex:lib:check) mib=256 ;;
+  regex_automata:lib:check) mib=256 ;;
+  regex_syntax:lib:check) mib=256 ;;
+  reqwest:lib:check) mib=256 ;;
+  ring:lib:check) mib=256 ;;
+  ring:lib:link) mib=256 ;;
+  rmcp:lib:check) mib=768 ;;
+  rusqlite:lib:check) mib=256 ;;
+  rustc_version:lib:link) mib=256 ;;
+  rusticata_macros:lib:check) mib=256 ;;
+  rustix:lib:check) mib=512 ;;
+  rustls:lib:check) mib=512 ;;
+  rustls:lib:link) mib=512 ;;
+  rustls_native_certs:lib:check) mib=256 ;;
+  rustls_pki_types:lib:check) mib=256 ;;
+  rustls_pki_types:lib:link) mib=256 ;;
+  rustls_platform_verifier:lib:check) mib=256 ;;
+  schemars:lib:check) mib=256 ;;
+  schemars_derive:proc-macro:link) mib=256 ;;
+  sec1:lib:check) mib=256 ;;
+  serde:lib:check) mib=256 ;;
+  serde:lib:link) mib=256 ;;
+  serde_cbor_2:lib:check) mib=256 ;;
+  serde_core:lib:check) mib=256 ;;
+  serde_core:lib:link) mib=512 ;;
+  serde_derive:proc-macro:link) mib=512 ;;
+  serde_derive_internals:lib:link) mib=256 ;;
+  serde_json:lib:check) mib=256 ;;
+  serde_json:lib:link) mib=256 ;;
+  serde_with:lib:check) mib=256 ;;
+  serde_with_macros:proc-macro:link) mib=256 ;;
+  session_context:test:check) mib=256 ;;
+  session_context:test:link) mib=512 ;;
+  session_deletion_releases:test:link) mib=2048 ;;
+  sha1:lib:check) mib=256 ;;
+  sha2:lib:check) mib=256 ;;
+  sha2:lib:link) mib=256 ;;
+  shake:lib:check) mib=256 ;;
+  sharded_slab:lib:check) mib=256 ;;
+  signal_codes:lib:check) mib=256 ;;
+  signal_codes:lib:link) mib=256 ;;
+  signal_codes:test:check) mib=256 ;;
+  socket2:lib:link) mib=256 ;;
+  spin:lib:link) mib=256 ;;
+  sqlite_observe:lib:check) mib=256 ;;
+  sqlite_observe:lib:link) mib=512 ;;
+  sqlite_observe:test:check) mib=256 ;;
+  sqlx_core:lib:check) mib=512 ;;
+  sqlx_core:lib:link) mib=512 ;;
+  sqlx_macros_core:lib:link) mib=512 ;;
+  sqlx_postgres:lib:check) mib=512 ;;
+  sqlx_postgres:lib:link) mib=512 ;;
+  sqlx_sqlite:lib:check) mib=256 ;;
+  sqlx_sqlite:lib:link) mib=512 ;;
+  stringprep:lib:link) mib=256 ;;
+  strsim:lib:check) mib=256 ;;
+  strsim:lib:link) mib=256 ;;
+  strum_macros:proc-macro:link) mib=256 ;;
+  syn:lib:link) mib=512 ;;
+  synstructure:lib:link) mib=256 ;;
+  tempfile:lib:check) mib=256 ;;
+  thiserror:lib:link) mib=256 ;;
+  thiserror_impl:proc-macro:link) mib=256 ;;
+  time:lib:check) mib=256 ;;
+  time_core:lib:link) mib=256 ;;
+  time_macros:proc-macro:link) mib=256 ;;
+  tinystr:lib:check) mib=256 ;;
+  tokio:lib:check) mib=512 ;;
+  tokio:lib:link) mib=512 ;;
+  tokio_macros:proc-macro:link) mib=256 ;;
+  tokio_rustls:lib:check) mib=256 ;;
+  tokio_stream:lib:link) mib=256 ;;
+  tokio_tungstenite:lib:check) mib=256 ;;
+  tokio_util:lib:check) mib=256 ;;
+  tower:lib:check) mib=256 ;;
+  tower_http:lib:check) mib=256 ;;
+  tracing:lib:link) mib=256 ;;
+  tracing_attributes:proc-macro:link) mib=256 ;;
+  tracing_core:lib:link) mib=256 ;;
+  tracing_subscriber:lib:check) mib=256 ;;
+  tree_sitter:lib:check) mib=256 ;;
+  tree_sitter_tags:staticlib:check) mib=256 ;;
+  tungstenite:lib:check) mib=256 ;;
+  typenum:lib:check) mib=256 ;;
+  typenum:lib:link) mib=256 ;;
+  unicase:lib:check) mib=256 ;;
+  unicase:lib:link) mib=256 ;;
+  unicode_bidi:lib:link) mib=256 ;;
+  unicode_normalization:lib:check) mib=256 ;;
+  unicode_properties:lib:check) mib=256 ;;
+  unicode_properties:lib:link) mib=256 ;;
+  unicode_segmentation:lib:check) mib=256 ;;
+  unknown:lib:check) mib=256 ;;
+  unknown:lib:link) mib=256 ;;
+  uri_template_core:lib:check) mib=256 ;;
+  url:lib:check) mib=256 ;;
+  url:lib:link) mib=256 ;;
+  utf8_iter:lib:link) mib=256 ;;
+  vcpkg:lib:link) mib=256 ;;
+  walkdir:lib:check) mib=256 ;;
+  webauthn_attestation_ca:lib:check) mib=256 ;;
+  webauthn_rs_core:lib:check) mib=256 ;;
+  webauthn_rs_proto:lib:check) mib=256 ;;
+  webpki:lib:link) mib=256 ;;
+  webpki_roots:lib:check) mib=256 ;;
+  whoami:lib:check) mib=256 ;;
+  whoami:lib:link) mib=256 ;;
+  x25519_dalek:lib:check) mib=256 ;;
+  x509_parser:lib:check) mib=256 ;;
+  xattr:lib:check) mib=256 ;;
+  yaml_serde:lib:check) mib=256 ;;
+  zerocopy:lib:check) mib=512 ;;
+  zerocopy_derive:proc-macro:link) mib=256 ;;
+  zerofrom_derive:proc-macro:link) mib=256 ;;
+  zerotrie:lib:check) mib=256 ;;
+  zerovec:lib:check) mib=256 ;;
+  zerovec:lib:link) mib=256 ;;
+  zerovec_derive:proc-macro:link) mib=256 ;;
+esac
+((mib>=1024)) || mib=0
+if ((mib>0)); then
   was=cold last=- inc=
   for a in "$@"; do case $a in incremental=*|-Cincremental=*) inc=${a#*=} ;; esac; done
   unit="$base/units/${out//\//_}"
@@ -51,42 +410,240 @@ if [ "$need" -gt 0 ]; then
   if [ -n "$inc" ] && [ -e "$unit.ok" ] && ls -d "$inc/$name"-* >/dev/null 2>&1; then
     was=warm; read -r last 2>/dev/null <"$unit" || last=-
   fi
-  case "$was:$unit_key:$kind:$emit" in
-    warm:@root:test:link) need=6 ;;
-    warm:matrix_machine:test:link) need=4 ;;
-  esac
 fi
-
-book="$base/locks/booked"  # one file per compile: <epoch microseconds>-<pid>, holds need and state
+fi
+# Preserve the integer GiB first line for old queue readers. The second line
+# gives exact MiB. A legacy ticket is charged at the full displayed size.
+readonly MAX_BUDGET_GIB=32
+readonly SLICE_HIGH_GIB=36
+book="$base/locks/booked"
 t0=${EPOCHREALTIME/./} me=
-if [ "$need" -gt 0 ]; then
+# Keep file cache reclaimable. Above the slice's configured high watermark,
+# a linker or unrelated active process can stall everyone even with free tickets.
+has_room() {
+  [[ -z $slice ]] && return 0
+  local key bytes rest used=0 high limit seen=0
+  read -r high <"$slice/memory.high" || exit 1
+  read -r limit <"$slice/memory.max" || exit 1
+  if [[ $high == max ]] || { [[ $limit != max ]] && (( limit < high )); }; then high=$limit; fi
+  if [[ $high == max ]] || ((high > SLICE_HIGH_GIB*1073741824)); then high=$((SLICE_HIGH_GIB*1073741824)); fi
+  while read -r key bytes rest; do
+    case $key in anon|shmem|kernel) ((used+=bytes,seen++)) ;; esac
+  done <"$slice/memory.stat"
+  (( seen == 3 )) || { echo "rustc-gate: cannot read build slice" >&2; exit 1; }
+  (( used + mib*1048576 < high ))
+}
+# A release builds in nix-daemon.service, outside the build slice, and agents use
+# the same host memory. So while a release is live, a compile also needs free host
+# memory for itself and for all that the release and the running compiles may
+# still allocate. That check makes the release safe, not a booking: it only books
+# the size in locks/release while a Fleet job runs or a number cannot be read.
+# Decided again for every start, under the lock. locks/release-full forces the
+# booking without the check for all waiting and later compiles. No new release
+# starts then: --release-room fails, and Hawk builds it.
+readonly CGROUPS=/sys/fs/cgroup MEMINFO=/proc/meminfo
+readonly RELEASE_PEAK_MIB=23552 SPARE_MIB=4096
+# Sets $3 to the one number of key $1 in file $2, or fails.
+field() {
+  local key value rest found=
+  while read -r key value rest; do
+    [[ $key == "$1" ]] || continue
+    [[ -z $found && $value =~ ^[0-9]{1,18}$ ]] || return 1
+    found=$value
+  done 2>/dev/null <"$2" || return 1
+  [[ -n $found ]] && printf -v "$3" %s "$found"
+}
+# What the running compiles use now and may still allocate of their bookings.
+# Memory that cannot be read counts as not allocated, which is the strict side.
+read_running() {
+  local f n state exact pid key value rest kids family
+  local -a todo
+  running_used=0 running_growth=0
+  for f in "$book"/*; do
+    n='' state='' exact=''
+    { read -r n state && read -r exact; } 2>/dev/null <"$f"
+    [[ $state == run && $n =~ ^[1-9][0-9]*$ ]] || continue
+    [[ $exact =~ ^[1-9][0-9]*$ ]] || exact=$((n*1024))
+    family=0 todo=("${f##*-}")
+    while ((${#todo[@]})); do
+      pid=${todo[0]} todo=("${todo[@]:1}")
+      while read -r key value rest; do
+        if [[ $key == RssAnon: && $value =~ ^[0-9]+$ ]]; then family=$((family+value)); fi
+      done 2>/dev/null <"/proc/$pid/status"
+      for f in "/proc/$pid/task/"*/children; do
+        kids=''
+        read -r kids 2>/dev/null <"$f"
+        # The kernel lists plain process numbers.
+        # shellcheck disable=SC2206
+        todo+=($kids)
+      done
+    done
+    family=$((family/1024))
+    running_used=$((running_used+family))
+    ((family>=exact)) || running_growth=$((running_growth+exact-family))
+  done
+}
+# Sets free_mib beside the release and the spare part, or fails. The daemon's
+# memory counts as the release's, so another Nix build can hide some growth.
+# With "start" the release has not begun, so its whole peak is still to come.
+read_host() {
+  local ci=$CGROUPS/columbus.slice/columbus-ci.slice available built left
+  [[ ! -e $base/locks/release-full ]] || return 1
+  # systemd removes the jobs slice when it is idle, but not the worker's parent.
+  [[ -r $ci/cgroup.events ]] || return 1
+  ci_busy=0
+  if [[ -e $ci/columbus-ci-jobs.slice ]]; then
+    field populated "$ci/columbus-ci-jobs.slice/cgroup.events" ci_busy || return 1
+    [[ $ci_busy == [01] ]] || return 1
+  fi
+  field MemAvailable: "$MEMINFO" available || return 1
+  field anon "$CGROUPS/system.slice/nix-daemon.service/memory.stat" built || return 1
+  if [[ ${1-} == start ]]; then built=0; fi
+  left=$((RELEASE_PEAK_MIB-built/1048576))
+  ((left>0)) || left=0
+  read_running
+  free_mib=$((available/1024-left-SPARE_MIB))
+}
+# bin/run starts bash "$base/jobs/$job/command" under Fleet. Look up that
+# exact ancestor, not the checkout name, an env var, or a marker alone.
+job_of() {
+  local pid=$1 exe script rest
+  [[ $pid =~ ^[1-9][0-9]*$ ]] || return 1
+  {
+    IFS= read -r -d '' exe && IFS= read -r -d '' script
+  } 2>/dev/null <"/proc/$pid/cmdline" || return 1
+  [[ ${exe##*/} == bash && $script == "$base/jobs/"*/command ]] || return 1
+  rest=${script#"$base/jobs/"}
+  marker_job=${rest%/command}
+  [[ $marker_job =~ ^[0-9]{8}T[0-9]{6}-[0-9]+$ &&
+     -f $base/jobs/$marker_job/.shared-check-train ]]
+}
+train_identity() {
+  local p=$PPID rest marker_job
+  train_pid=0 train_job=-
+  while ((p>1)); do
+    if job_of "$p"; then
+      train_pid=$p train_job=$marker_job
+      return
+    fi
+    IFS= read -r rest 2>/dev/null <"/proc/$p/stat" || break
+    rest=${rest##*) }
+    read -r _ p _ <<<"$rest"
+    [[ $p =~ ^[0-9]+$ ]] || break
+  done
+}
+# First line is the legacy ticket. Line two holds MiB. Line three identifies
+# the live job. Only a train that is actually waiting closes normal admission.
+publish() {
+  printf '%d %s\n%d\n%s %s\n' "$(((mib+1023)/1024))" "$1" "$mib" "$train_pid" "$train_job" >"$book/.$$" &&
+    mv -f -- "$book/.$$" "$me"
+}
+select_ticket() {
+  local f n state exact size w owner job marker_job active= first= own= mine=
+  local sum=0 reserve=0 younger=0
+  for f in "$book"/*; do
+    [[ -f $f ]] || continue
+    if ! grep -qa rustc-gate "/proc/${f##*-}/cmdline" 2>/dev/null; then
+      rm -f -- "$f"; continue
+    fi
+    {
+      read -r n state || continue
+      read -r exact || exact=
+      read -r owner job || owner=0
+    } 2>/dev/null <"$f" || continue
+    [[ $n =~ ^[1-9][0-9]*$ && ( $state == wait || $state == run ) ]] || exit 1
+    size=$((n*1024))
+    if [[ $exact =~ ^[1-9][0-9]*$ ]] && (( (exact+1023)/1024 == n )); then size=$exact; fi
+    # Keep the ticket and its age, but reserve only if it fits after release.
+    # Running bookings always count, even after a budget reduction.
+    # The same for the host: nothing may wait behind a compile that would not
+    # fit even after all running ones have ended.
+    if [[ $state == wait ]] && ((release && size>budget)); then continue; fi
+    if [[ $state == wait && -n $free_mib ]] && ((size>free_mib+running_used)); then continue; fi
+    if [[ $owner != 0 ]] && job_of "$owner" && [[ $marker_job == "$job" ]]; then
+      if [[ $state == run ]]; then
+        active=$job
+      else
+        [[ -n $first ]] || first=$f
+        if [[ $job == "$train_job" && -z $own ]]; then own=$f; fi
+        if [[ $f == "$me" ]]; then mine=$job; fi
+      fi
+    elif [[ $state == wait && $owner != 0 ]]; then
+      # An orphaned wait cannot acquire an aged reservation either.
+      continue
+    fi
+    if [[ $state == run ]]; then
+      sum=$((sum+size))
+      ((reserve==0)) || younger=$((younger+size))
+    elif [[ $f < $me && $reserve == 0 ]]; then
+      w=${f##*/}
+      (( ${EPOCHREALTIME/./} - ${w%-*} < 45000000 )) || reserve=$size
+    fi
+  done
+  # Only an empty queue of running bookings permits a solo exception.
+  # Do not override a release, train ordering, or the slice pressure check.
+  ((sum + mib <= budget || (!release && sum == 0))) || return 1
+  if [[ -n $first ]]; then
+    # One active wagon. Within it the oldest compile goes first, without
+    # waiting behind ordinary aged reservations. Existing bookings still count.
+    [[ -n $mine ]] || return 1
+    if [[ -n $active ]]; then
+      [[ $active == "$mine" && $own == "$me" ]]
+    else
+      [[ $first == "$me" ]]
+    fi
+  else
+    ((reserve == 0 || younger + mib + reserve <= budget))
+  fi
+}
+if [[ $kind == release ]]; then
   mkdir -p "$book" || exit 1
+  while :; do
+    # Under the lock, a compile that decided before it saw the release has
+    # already published its booking, and every later one sees the release.
+    left=$(($2-SECONDS))
+    ((left>0)) || left=0
+    exec {l}>"$base/locks/booked.lock" || exit 1
+    if flock -w "$left" "$l" && read_host start && ((running_growth<=free_mib)); then exit 0; fi
+    exec {l}>&-
+    if ((SECONDS>=$2)); then
+      echo "rustc-gate: no room for the release (${free_mib-unknown} MiB free, ${running_growth-unknown} MiB still to come)" >&2
+      exit 1
+    fi
+    sleep 5
+  done
+fi
+if ((mib>0)); then
+  mkdir -p "$book" || exit 1
+  slice=
+  read -r cg </proc/self/cgroup || exit 1
+  if [[ $cg == 0::*'/cowboy-build.slice/'* ]]; then
+    cg=${cg#0::}
+    slice="/sys/fs/cgroup${cg%%/cowboy-build.slice/*}/cowboy-build.slice"
+  fi
   me="$book/$t0-$$"
-  trap 'rm -f -- "$me"' EXIT
-  echo "$need wait" >"$book/.$$" && mv -- "$book/.$$" "$me" || exit 1
+  trap 'rm -f -- "$me" "$book/.$$"' EXIT
+  train_identity
+  ((mib<=MAX_BUDGET_GIB*1024)) || { echo "request exceeds $MAX_BUDGET_GIB GiB hard limit" >&2; exit 1; }
   while :; do
     exec {l}>"$base/locks/booked.lock" || exit 1
     flock "$l" || exit 1
-    budget=$(<"$base/locks/budget") sum=0 reserve=0 younger=0
-    [[ $budget =~ ^[1-9][0-9]*$ ]] || { echo "invalid or missing memory budget" >&2; exit 1; }
+    # Register and decide under the same lock: no waiter can slip between.
+    [[ -f $me ]] || publish wait || exit 1
+    budget=$(<"$base/locks/budget")
+    [[ $budget =~ ^[1-9][0-9]*$ ]] || { echo "invalid memory budget" >&2; exit 1; }
+    if (( ${#budget} > 2 || budget > MAX_BUDGET_GIB )); then budget=$MAX_BUDGET_GIB; fi
+    budget=$((budget*1024))
+    release=0 free_mib=
     if read -r n pid 2>/dev/null <"$base/locks/release" && grep -qa controller-release "/proc/$pid/cmdline" 2>/dev/null; then
-      budget=$((budget - n))
+      [[ $n =~ ^[1-9][0-9]*$ ]] || exit 1
+      release=1
+      (( ${#n} <= 2 )) || exit 1
+      read_host || free_mib=
+      if [[ -z $free_mib ]] || ((ci_busy)); then budget=$((budget-n*1024)); fi
     fi
-    for f in "$book"/*; do
-      if ! grep -qa rustc-gate "/proc/${f##*-}/cmdline" 2>/dev/null; then rm -f -- "$f"; continue; fi
-      read -r n state 2>/dev/null <"$f" || continue
-      if [[ $state == run ]]; then
-        sum=$((sum + n))
-        # Files sort by arrival. Even a continuous stream of newer jobs
-        # cannot take the head's space once older running tickets drain.
-        (( reserve == 0 )) || younger=$((younger + n))
-      elif [[ $f < $me && $reserve == 0 ]]; then
-        w=${f##*/}
-        [ $((${EPOCHREALTIME/./} - ${w%-*})) -lt 45000000 ] || reserve=$n
-      fi
-    done
-    if (( reserve == 0 || younger + need + reserve <= budget )) && { [ "$sum" = 0 ] || [ $((sum + need)) -le "$budget" ]; }; then
-      echo "$need run" >"$me" || exit 1
+    if select_ticket && has_room && { [[ -z $free_mib ]] || ((mib+running_growth<=free_mib)); }; then
+      publish run || exit 1
       exec {l}>&-
       break
     fi
@@ -95,43 +652,107 @@ if [ "$need" -gt 0 ]; then
   done
 fi
 t1=${EPOCHREALTIME/./}
-# A compile that waits here keeps the job Cargo gave it, which would leave the
-# running one a single thread. So a booked compile does not ask Cargo for more.
-[ "$need" = 0 ] || unset CARGO_MAKEFLAGS MAKEFLAGS MFLAGS
-# Beside a booked compile: its real peak memory, one line per compile in peaks.tsv:
-# end, tree, crate, kind, emit, booked GB, warm|cold, peak MB, seconds, peak MB of
-# the last good compile of this unit (or -). "warm": there was one since this is
-# logged, and its incremental state is there. Changes no booking.
-if [ "$need" -gt 0 ]; then
-  start=${t1%??????}
-  (
-    pid= max=0 s0=$SECONDS t=${PWD#$base/trees/}
-    for i in 1 2 3 4 5 6; do
-      read -r kids <"/proc/$$/task/$$/children" || true
-      for k in $kids; do
-        read -r c 2>/dev/null <"/proc/$k/comm" && case $c in rustc|clippy-driver) pid=$k ;; esac
-      done
-      [ -z "$pid" ] || break
-      sleep 0.2
-    done
-    [ -n "$pid" ] || exit 0
-    while [ -r "/proc/$pid/status" ]; do
-      v=
-      while read -r key val _; do [ "$key" != VmHWM: ] || { v=$val; break; }; done 2>/dev/null <"/proc/$pid/status"
-      [ -n "$v" ] || break
-      [ "$v" -le "$max" ] || max=$v
-      sleep 0.5
-    done
-    end=${EPOCHREALTIME%.*}
-    sleep 1
-    [ "$(stat -c %Y "$unit.ok" 2>/dev/null || echo 0)" -lt "$start" ] || echo "$((max / 1024))" >"$unit"
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$end" "${t%%/*}" "$name" "$kind" "$emit" \
-      "$need" "$was" "$((max / 1024))" "$((SECONDS - s0 - 1))" "$last" >>"$base/log/peaks.tsv"
-  ) </dev/null >/dev/null 2>&1 &
+if ((mib>0)); then
+  if [[ $kind != stage ]] && ((mib >= 3072)); then unset CARGO_MAKEFLAGS MAKEFLAGS MFLAGS; fi
+  python3 -I -c '"""Collect Linux wait4 peak RSS (KiB) of this child. Never retry it."""
+
+import os
+import sys
+import time
+from pathlib import Path
+
+
+def settings(command):
+    tool = "rustc"
+    flags = {}
+    for a in command:
+        if os.path.basename(a) == "clippy-driver":
+            tool = "clippy"
+        if a.startswith(("-C", "-Z")):
+            a = a[2:]
+        key, _, val = a.partition("=")
+        if key in ("codegen-units", "debuginfo", "opt-level", "threads"):
+            flags[key] = val
+    return [
+        tool,
+        *(
+            flags.get(k, "default")
+            for k in ("codegen-units", "debuginfo", "opt-level", "threads")
+        ),
+    ]
+
+
+def append(path, fields):
+    # One O_APPEND write per record. Never expose arguments or environment values.
+    data = (
+        "\t".join(str(v).replace("\t", " ").replace("\n", " ") for v in fields) + "\n"
+    )
+    with path.open("ab", buffering=0) as f:
+        if f.write(data.encode()) != len(data.encode()):
+            raise OSError("short peak log write")
+
+
+def main():
+    root = Path.home() / "worktrees/matrix-agents"
+    name, kind, emit, need, warm, last, unit, *command = sys.argv[1:]
+    tree = os.getcwd().removeprefix(str(root / "trees") + "/").split("/")[0]
+    started = time.monotonic()
+    pid = os.posix_spawnp(command[0], command, os.environ)
+    _, status, usage = os.wait4(pid, 0)
+    code = os.waitstatus_to_exitcode(status)
+    if code < 0:
+        code = 128 - code
+    elapsed = time.monotonic() - started
+    peak = usage.ru_maxrss
+    now = int(time.time())
+    try:
+        append(
+            root / "log/wait4.tsv",
+            [
+                now,
+                tree,
+                name,
+                kind,
+                emit,
+                *settings(command),
+                need,
+                warm,
+                peak,
+                round(elapsed, 3),
+                code,
+            ],
+        )
+        if kind != "stage":
+            append(
+                root / "log/peaks.tsv",
+                [
+                    now,
+                    tree,
+                    name,
+                    kind,
+                    emit,
+                    (int(need) + 1023) // 1024,
+                    warm,
+                    peak // 1024,
+                    int(elapsed),
+                    last,
+                ],
+            )
+            if not code:
+                Path(unit).write_text(f"{peak // 1024}\n")
+                Path(unit + ".ok").touch()
+    except OSError as exc:
+        print("rustc-gate: telemetry failed:", exc, file=sys.stderr)
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+' "$name" "$kind" "$emit" "$mib" "$was" "$last" "$unit" "$@"
+else
+  "$@"
 fi
-"$@"
 rc=$?
-[ "$need" = 0 ] || [ "$rc" != 0 ] || : >"$unit.ok"
 t2=${EPOCHREALTIME/./}
 tree=${PWD#"$base/trees/"}
 out=${out##*/target/}
