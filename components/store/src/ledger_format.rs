@@ -88,6 +88,8 @@ pub const AUTH: u32 = 1015;
 pub const HOLDS: u32 = 1016;
 /// Observed child timelines and native task reports of one parent.
 pub const OBSERVATIONS: u32 = 1025;
+/// Quota actions and admission policy have independent generations.
+pub const QUOTA_ADMISSION: u32 = 1023;
 /// Frozen Supply and Portolan rows, each with its own move generation.
 pub const SUPPLY_PORTOLAN: u32 = 1030;
 /// Everything that writes notices.
@@ -121,6 +123,7 @@ const KINDS: &[u32] = &[
     AUTH,
     HOLDS,
     OBSERVATIONS,
+    QUOTA_ADMISSION,
     SUPPLY_PORTOLAN,
 ];
 
