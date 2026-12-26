@@ -100,10 +100,14 @@ pub fn start(state: &Arc<AppState>) {
                 break;
             };
             reply(peer, policy().ok().map(|p| p.reader_uid), async |commit| {
-                let journal = recovery::current(&state)
-                    .await
-                    .map_err(|_| "journal_unavailable")?;
-                let review = journal.review(&commit).map_err(|_| "verdict_refused")?;
+                let journal = recovery::current(&state).await.map_err(|cause| {
+                    tracing::warn!(%commit, %cause, "release journal reconciliation failed");
+                    "journal_unavailable"
+                })?;
+                let review = journal.review(&commit).map_err(|cause| {
+                    tracing::warn!(%commit, %cause, "release journal refused review");
+                    "verdict_refused"
+                })?;
                 drop(journal);
                 lookup(Claim::load(&commit, &review.votes[0].call), async |claim| {
                     let store = state.store.as_ref().ok_or("store_unavailable")?;
