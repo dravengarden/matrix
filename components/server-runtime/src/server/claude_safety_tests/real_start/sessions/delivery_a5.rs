@@ -2,6 +2,8 @@
 use super::prompts::{asked, asleep, resume, say, send_now, signed_in};
 use super::*;
 use crate::core::settings_keys::SESSION_QUEUE_PAUSED_PREFIX;
+use crate::server::background_commands::leased::{self, tests as commands};
+use crate::server::background_commands::reconcile::recover_unsettled_notices;
 use crate::server::managed_calls::cancel_call;
 use crate::server::managed_calls::leased::tests as made_up;
 use crate::server::managed_calls::made_up_launches::{approved_in, asks_in, launches};
@@ -13,6 +15,23 @@ fn files(dir: &Path) -> [(PathBuf, PathBuf); 2] {
         (dir.join("matrix.sqlite"), dir.join("main.copy")),
         (state(dir).join("home.sqlite3"), dir.join("ledger.copy")),
     ]
+}
+
+fn copies(dir: &Path) {
+    for (file, copy) in files(dir) {
+        let db = Connection::open(file).unwrap();
+        db.execute("VACUUM INTO ?", [copy.to_str().unwrap()])
+            .unwrap();
+    }
+}
+
+fn put_back(dir: &Path) {
+    for (file, copy) in files(dir) {
+        for end in ["-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{end}", file.display()));
+        }
+        std::fs::copy(copy, file).unwrap();
+    }
 }
 
 /// The turn of what waits is over, and the session takes the next prompt.
@@ -73,11 +92,7 @@ fn delivery_a5_after_a_restore_nothing_leaves_until_a_person_has_released_and_re
         });
         gone(dir);
         asleep(dir);
-        for (file, copy) in files(dir) {
-            let db = Connection::open(file).unwrap();
-            db.execute("VACUUM INTO ?", [copy.to_str().unwrap()])
-                .unwrap();
-        }
+        copies(dir);
         // In the copy nothing but the hold keeps the queue of the Hub.
         let db = Connection::open(&files(dir)[0].1).unwrap();
         let key = format!("{SESSION_QUEUE_PAUSED_PREFIX}{MOVED}");
@@ -93,12 +108,7 @@ fn delivery_a5_after_a_restore_nothing_leaves_until_a_person_has_released_and_re
         });
         gone(dir);
         let sent = sent.max(process(async { machine.settled().await.len() }));
-        for (file, copy) in files(dir) {
-            for end in ["-wal", "-shm"] {
-                let _ = std::fs::remove_file(format!("{}{end}", file.display()));
-            }
-            std::fs::copy(copy, file).unwrap();
-        }
+        put_back(dir);
 
         let hold = process(async {
             let controller = runs(dir, &machine).await;
@@ -181,6 +191,91 @@ fn delivery_a5_after_a_restore_nothing_leaves_until_a_person_has_released_and_re
                 "{}",
                 controller.explain().await
             );
+            controller.end(End::Release).await;
+        });
+        gone(dir);
+    });
+}
+
+/// In the copy the notice of one command is at the head of the queue, and the other
+/// command still runs. The first notice has left since. After the restore the second
+/// command ends as well, and neither notice leaves, also not by the release.
+#[test]
+fn delivery_a5_after_a_restore_no_notice_leaves_by_itself() {
+    in_pairs([false, true], |home| {
+        let case = format!("actor={home}");
+        let directory = tempfile::tempdir().unwrap();
+        let (dir, machine) = (directory.path(), Machine::default());
+        signed_in(dir, &machine, false);
+        let ids = process(async {
+            let controller = runs(dir, &machine).await;
+            let state = controller.state();
+            let _host = commands::Machine::connect(state, commands::Says::Started);
+            if home {
+                shifts(&controller, dir, "home").await;
+            }
+            let head = commands::run_in(state, MOVED, "head").await;
+            let runs = commands::run_in(state, MOVED, "runs").await;
+            // Without its Machine the notice cannot leave.
+            controller.disconnect();
+            commands::ends(state, &head).await;
+            let ids = [head, runs];
+            until("the notice is at the head", async || {
+                items(&controller)[0] == [commands::notice_of(&ids[0])]
+            })
+            .await;
+            assert!(
+                controller
+                    .hub()
+                    .store_barrier()
+                    .unwrap()
+                    .await
+                    .unwrap()
+                    .unwrap()
+            );
+            controller.end(End::Crash).await;
+            ids
+        });
+        let notices = ids.clone().map(|id| commands::notice_of(&id));
+        gone(dir);
+        asleep(dir);
+        copies(dir);
+        let sent = process(async {
+            let controller = runs(dir, &machine).await;
+            assert!(machine.wait_for(1).await, "{}", controller.explain().await);
+            let sent = machine.settled().await;
+            assert_eq!(sent[0].id, notices[0], "{case}");
+            controller.end(End::Crash).await;
+            sent.len()
+        });
+        gone(dir);
+        put_back(dir);
+        process(async {
+            let controller = runs(dir, &machine).await;
+            let (hub, state) = (controller.hub(), controller.state());
+            let _host = commands::Machine::connect(state, commands::Says::Started);
+            nothing_leaves(&machine, sent).await;
+            assert_eq!(items(&controller)[0], notices[..1], "{case}");
+            commands::ends(state, &ids[1]).await;
+            leased::follow_all(state).await;
+            recover_unsettled_notices(state).await;
+            nothing_leaves(&machine, sent).await;
+            let hold = hub.delivery_hold(MOVED).expect(&case);
+            let by = json!("person");
+            let release = send_delivery::release_restored(state, MOVED, &hold, &by).await;
+            release.unwrap();
+            leased::follow_all(state).await;
+            recover_unsettled_notices(state).await;
+            nothing_leaves(&machine, sent).await;
+            assert!(hub.waits_for_person(MOVED), "{case}");
+            assert_eq!(items(&controller)[0], notices, "{case}: both are shown");
+            controller.end(End::Crash).await;
+        });
+        gone(dir);
+        process(async {
+            let controller = runs(dir, &machine).await;
+            nothing_leaves(&machine, sent).await;
+            assert_eq!(items(&controller)[0], notices, "{case}");
             controller.end(End::Release).await;
         });
         gone(dir);

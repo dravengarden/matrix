@@ -80,6 +80,7 @@ pub(super) const OWN: &[(&str, Why, &str)] = &[
     ("src/core/hub_queue/refused_notices.rs", Within, "forget_refusals_of_gone_notices refused_notice_stays only_refused_notices pass_refused_notices undo_pass"),
     ("src/core/hub_queue/retry.rs", Asks, "plan_retry"),
     ("src/core/hub_queue/returned_cancels.rs", Within, "cancel_steered drop_unsteered settle_restored_cancels"),
+    ("src/core/hub_queue/settled_pause.rs", Refuses, "end_restore_hold"),
     ("src/core/hub_queue/submit.rs", Asks, "is_delivery_proven_in_hub"),
     ("src/core/hub_queue/submit.rs", Refuses, "force_submit_with_provenance withdraw_queued_by_cmid"),
     ("src/core/hub_queue/submit.rs", Within, "prompt_already_accepted_excluding_draft"),

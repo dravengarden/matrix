@@ -1040,21 +1040,61 @@ mod tests {
         let store = looks(dir).await;
         nothing_is_held(&store).await;
         ends(store).await;
-        // A start that ended before the Home opened. Then a backup is taken, and a
-        // rehearsal runs on the copy.
+        // A start that ended before the Home opened.
         let store = start(dir).await;
-        nothing_is_held(&store).await;
-        let there = root.path().join("rehearsal");
-        std::fs::create_dir_all(home(&there)).unwrap();
-        copy(&main(dir), &main(&there));
-        copy(&ledger(dir), &ledger(&there));
-        let rehearsal = looks(&there).await;
-        assert!(rehearsal.restored_work_waits(), "a rehearsal sends nothing");
-        ends(rehearsal).await;
         nothing_is_held(&store).await;
         ends(store).await;
+    }
+
+    /// The restore epochs of the two files, and what the witness beside them has.
+    fn records(dir: &Path) -> ([Option<i64>; 2], Value) {
+        let of = |file: PathBuf| {
+            let db = rusqlite::Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY);
+            recorded_restore(&db.unwrap()).unwrap()
+        };
+        let witness = std::fs::read(home(dir).join(crate::file_origin::WITNESS)).unwrap();
+        let witness = serde_json::from_slice(&witness).unwrap();
+        ([of(main(dir)), of(ledger(dir))], witness)
+    }
+
+    /// A backup is taken while the Controller runs, and restored somewhere else. That
+    /// one holds. The live files hear nothing of it, and their next start is a normal one.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn delivery_a5_a_rehearsal_on_a_copy_does_not_touch_the_live_files() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        seed(dir).await;
+        ends(start(dir).await).await;
+        let live = start(dir).await;
+        let before = records(dir);
+        assert_eq!(before.0, [None, None]);
+        let elsewhere = dir.join("rehearsal");
+        std::fs::create_dir_all(home(&elsewhere)).unwrap();
+        let copies = [dir.join("main.copy"), dir.join("ledger.copy")];
+        for (file, to) in [main(dir), ledger(dir)].iter().zip(&copies) {
+            copy(file, to);
+            let db = rusqlite::Connection::open(to).unwrap();
+            db.pragma_update(None, "application_id", crate::file_origin::SNAPSHOT_ID)
+                .unwrap();
+        }
+        assert_eq!(records(dir), before, "a backup writes nothing there");
+        let target = elsewhere.as_path();
+        put_back(&copies[0], &main(target));
+        put_back(&copies[1], &ledger(target));
+        let rehearsal = start(target).await;
+        let held = rehearsal.delivery_hold().await.unwrap().unwrap();
+        assert_eq!(held.sessions, [ACTOR, HUB]);
+        is_held(&rehearsal, &held.hold.unwrap()).await;
+        assert!(records(target).0.iter().all(Option::is_some));
+        ends(rehearsal).await;
+
+        assert_eq!(records(dir), before, "a rehearsal writes nothing there");
+        nothing_is_held(&live).await;
+        ends(live).await;
         let store = start(dir).await;
         nothing_is_held(&store).await;
+        assert!(store.was_never_restored());
+        assert_eq!(records(dir).0, [None, None]);
         ends(store).await;
     }
 
