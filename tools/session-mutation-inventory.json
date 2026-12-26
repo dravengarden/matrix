@@ -469,7 +469,8 @@
     "call:record_prompt_dispatch": 2,
     "call:record_prompt_dispatch_if_compatible": 1,
     "call:reserve_in_flight_dispatch_cmid": 1,
-    "ordering:sessions": 1
+    "ordering:sessions": 1,
+    "call:begin_supervised_wait": 1
   },
   "components/server-runtime/src/server/background_jobs/in_flight_writes.rs": {
     "call:mutate_in_flight_prompts": 1,
@@ -3297,7 +3298,8 @@
     "call:set_status_if_revision": 1,
     "call:settle_restart": 4,
     "ordering:sessions": 5,
-    "setting:SESSION_STOP_ASKED_PREFIX": 1
+    "setting:SESSION_STOP_ASKED_PREFIX": 1,
+    "call:stop_supervised_wait": 1
   },
   "src/core/session_agent_advance.rs": {
     "call:apply_canonical_hot_log": 1,
