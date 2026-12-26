@@ -1,0 +1,53 @@
+//! The end of a revocation that began while the agents of a session were unknown.
+use super::{AGENTS_HERE, AgentRow, agent_stops, all_agents, session_targets};
+use crate::store::{
+    StorageBackend, Store, observed_sql as sql, provider_accounts::Receipt,
+    session_marks::agents::KNOWN,
+};
+use anyhow::{Context as _, Result, ensure};
+use std::collections::BTreeSet;
+
+impl Store {
+    /// Add the agents to the plan that could not be read before. What nobody can read now
+    /// either stays unknown, and so does a session whose row is gone. The recovery of
+    /// revocations calls it again and again.
+    ///
+    /// # Errors
+    /// When there is no such revocation, or the main Store fails.
+    pub async fn find_revoked_agents(&self, owner: &str, operation: &str) -> Result<()> {
+        macro_rules! find { ($db:expr, $capture:path) => {{
+            let mut tx = sql::begin(&$db.pool).await?;
+            let locked = sqlite_observe::query_origin("provider_accounts::unknown_agents", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
+                .bind(owner).execute(&mut *tx)).await?;
+            ensure!(locked.rows_affected() == 1, "account_unavailable");
+            let value: String = sql::query_scalar("SELECT result FROM provider_account_operations WHERE owner_user_id=$1 AND operation_id=$2")
+                .bind(owner).bind(operation).fetch_one(&mut *tx).await?;
+            let mut receipt: Receipt = serde_json::from_str(&value)?;
+            let account = receipt.account_id.clone();
+            let plan = receipt.revocation.as_mut().context("revocation_plan_missing")?;
+            if plan.agents_unknown.is_empty() { return Ok(()); }
+            let known = format!("{KNOWN} WHERE COALESCE(s.owner_user_id,CASE WHEN s.required_policy_schema=1 THEN 'local' END)=$1");
+            let known: Vec<crate::store::session_marks::agents::Known> = sql::query_as(&known).bind(owner).fetch_all(&mut *tx).await?;
+            let rows: BTreeSet<_> = known.iter().map(|(id, ..)| id.clone()).collect();
+            let moved = self.moved_agents(known).await;
+            let (unknown, found): (Vec<_>, Vec<_>) = std::mem::take(&mut plan.agents_unknown)
+                .into_iter().partition(|id| moved.unknown.contains(id) || !rows.contains(id));
+            if found.is_empty() { return Ok(()); }
+            let here: Vec<AgentRow> = sql::query_as(AGENTS_HERE).bind(owner).bind(account.as_str()).fetch_all(&mut *tx).await?;
+            let mut agents = all_agents(here, &moved, &account)?;
+            agents.retain(|(session, ..)| found.contains(session));
+            plan.agents_unknown = unknown;
+            plan.sessions.extend(session_targets(agents));
+            plan.sessions.sort_by(|a, b| a.session_id.cmp(&b.session_id));
+            sql::query("UPDATE provider_account_operations SET result=$3 WHERE owner_user_id=$1 AND operation_id=$2")
+                .bind(owner).bind(operation).bind(serde_json::to_string(&receipt)?).execute(&mut *tx).await?;
+            $capture(&mut tx, owner, operation, &receipt, &moved).await?;
+            sql::commit(tx).await?;
+        }}; }
+        match &self.backend {
+            StorageBackend::Postgres(db) => find!(db, agent_stops::capture_retired_pg),
+            StorageBackend::Sqlite(db) => find!(db, agent_stops::capture_retired_sqlite),
+        }
+        Ok(())
+    }
+}

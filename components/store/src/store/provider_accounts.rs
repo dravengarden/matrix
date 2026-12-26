@@ -556,7 +556,7 @@ impl Store {
             // After the lock of the registry, so that no agent changes there any more.
             let moved = if matches!(input.change, Change::BeginRevocation { .. }) {
                 let known = format!("{KNOWN} WHERE COALESCE(s.owner_user_id,CASE WHEN s.required_policy_schema=1 THEN 'local' END)=$1");
-                self.moved_agents(sql::query_as(&known).bind(owner).fetch_all(&mut *tx).await?).await?
+                self.moved_agents(sql::query_as(&known).bind(owner).fetch_all(&mut *tx).await?).await
             } else { Moved::default() };
             let account_id = match registry.apply(&input.change) {
                 Ok(id) => id, Err(code) => return Ok(MutationResult::Invalid(code)),
@@ -575,19 +575,16 @@ impl Store {
                     .bind(owner).bind(account_id.as_str()).fetch_all(&mut *tx).await?;
                 let grants: Vec<(String, String)> = sql::query_as(concat!("SELECT operation_id,value FROM provider_account_grants WHERE owner_user_id=$1 AND ", $grant_account, "=$2 ORDER BY operation_id"))
                     .bind(owner).bind(account_id.as_str()).fetch_all(&mut *tx).await?;
-                let mut sessions: Vec<(String, Option<String>, i32)> = sql::query_as("SELECT s.id,s.machine_id,a.agent_no FROM sessions s JOIN session_agents a ON a.session_id=s.id WHERE COALESCE(s.owner_user_id,CASE WHEN s.required_policy_schema=1 THEN 'local' END)=$1 AND a.provider_account_id=$2 UNION SELECT s.id,s.machine_id,1 FROM sessions s WHERE COALESCE(s.owner_user_id,CASE WHEN s.required_policy_schema=1 THEN 'local' END)=$1 AND s.provider_account_id=$2 AND NOT EXISTS(SELECT 1 FROM session_agents a WHERE a.session_id=s.id) ORDER BY 1,3")
+                let sessions: Vec<revocation::AgentRow> = sql::query_as(revocation::AGENTS_HERE)
                     .bind(owner).bind(account_id.as_str()).fetch_all(&mut *tx).await?;
-                // An agent counts by its own account, also if the session has another one.
-                sessions.retain(|(session, ..)| moved.agents(session).is_none());
-                for (session, machine, agent) in moved.of_account(account_id.as_str()) {
-                    sessions.push((session.clone(), machine.clone(), i32::try_from(agent.agent_no)?));
-                }
+                let sessions = revocation::all_agents(sessions, &moved, &account_id)?;
                 let browsers: Vec<(String, String)> = sql::query_as("SELECT machine_id,instance_id FROM browser_placements WHERE owner_user_id=$1 AND account_id=$2 ORDER BY machine_id")
                     .bind(owner).bind(account_id.as_str()).fetch_all(&mut *tx).await?;
                 let portable = registry.accounts.iter().any(|account| account.id == account_id && account.portable_credentials);
                 Some(
                     revocation::Plan::capture(&account_id, logins, grants, sessions, browsers)?
-                        .with_portable(portable),
+                        .with_portable(portable)
+                        .with_unknown(moved.unknown.iter().cloned()),
                 )
             } else { None };
             if matches!(input.change, Change::BeginRevocation { .. }) {

@@ -8,7 +8,8 @@ use crate::{
     session_binding::rows::{Place, part},
     session_details::rows::{Agent, agents},
 };
-use anyhow::Context as _;
+use std::collections::BTreeSet;
+
 use rusqlite::Connection;
 
 /// A session in the main Store, with its Machine, its account and its mark.
@@ -19,21 +20,32 @@ pub(in crate::store) const KNOWN: &str = "SELECT s.id,s.machine_id,s.provider_ac
      CAST(m.value AS TEXT) FROM sessions s \
      LEFT JOIN settings m ON m.key='session_ledger:session:'||s.id";
 
-/// Every session whose agents are in the ledger, with its Machine.
+/// Who has the agents of some sessions.
 #[derive(Default)]
-pub(in crate::store) struct Moved(BTreeMap<String, (Option<String>, Vec<Agent>)>);
+pub(in crate::store) struct Moved {
+    /// With its Machine and its agents, from the ledger.
+    there: BTreeMap<String, (Option<String>, Vec<Agent>)>,
+    /// Nobody can say it now.
+    pub(in crate::store) unknown: BTreeSet<String>,
+}
 
 impl Moved {
     pub(in crate::store) fn agents(&self, session: &str) -> Option<&[Agent]> {
-        self.0.get(session).map(|(_, agents)| agents.as_slice())
+        self.there.get(session).map(|(_, agents)| agents.as_slice())
     }
 
-    /// The agents of this account, each with its session and its Machine.
+    /// Whether the main Store has them.
+    pub(in crate::store) fn is_here(&self, session: &str) -> bool {
+        !self.there.contains_key(session) && !self.unknown.contains(session)
+    }
+
+    /// The agents of this account that are in the ledger, each with its session and its
+    /// Machine.
     pub(in crate::store) fn of_account<'a>(
         &'a self,
         account: &'a str,
     ) -> impl Iterator<Item = (&'a String, &'a Option<String>, &'a Agent)> {
-        let all = self.0.iter().flat_map(|(session, (machine, agents))| {
+        let all = self.there.iter().flat_map(|(session, (machine, agents))| {
             agents.iter().map(move |agent| (session, machine, agent))
         });
         all.filter(move |(.., agent)| agent.account.as_deref() == Some(account))
@@ -47,34 +59,44 @@ impl Store {
         let _ = self.moved.sessions.ledger.set(ledger.clone());
     }
 
-    /// Those of these sessions whose agents are in the ledger. Whoever decides by them
-    /// calls it in his transaction, after he has taken the lock of the owner's account
-    /// registry: whoever changes an agent there holds that lock as well.
-    ///
-    /// # Errors
-    /// When it is not certain who has the agents of one of them, or they cannot be read.
-    pub(in crate::store) async fn moved_agents(&self, known: Vec<Known>) -> Result<Moved> {
-        let Some(ledger) = self.moved.sessions.ledger.get().cloned() else {
-            if let Some((id, ..)) = known.iter().find(|(.., mark)| mark.is_some()) {
-                bail!("the agents of session {id} are unknown, because the ledger is not open");
-            }
-            return Ok(Moved::default());
+    /// Whoever decides by them calls it in his transaction, after he has taken the lock of
+    /// the owner's account registry: whoever changes an agent in the ledger holds that lock
+    /// as well.
+    pub(in crate::store) async fn moved_agents(&self, known: Vec<Known>) -> Moved {
+        let marked = known.iter().filter(|(.., mark)| mark.is_some());
+        let marked: BTreeSet<_> = marked.map(|(id, ..)| id.clone()).collect();
+        let read = match self.moved.sessions.ledger.get().cloned() {
+            Some(ledger) => spawn_blocking(move || read(&ledger, known))
+                .await
+                .map_err(Into::into)
+                .and_then(|read| read),
+            None if marked.is_empty() => return Moved::default(),
+            None => Err(anyhow::anyhow!("the ledger is not open")),
         };
-        spawn_blocking(move || {
-            let cas = ledger.cas().clone();
-            ledger.read(|db| {
-                if !has_table(db, "core_session_parts")? {
-                    return Ok(Moved::default());
-                }
-                let mut moved = BTreeMap::new();
-                for (id, machine, account, mark) in known {
-                    if !is_there(db, &id, mark.as_deref())
-                        .with_context(|| format!("find the agents of session {id}"))?
-                    {
-                        continue;
-                    }
-                    let mut all = agents(db, &cas, &id)
-                        .with_context(|| format!("read the agents of session {id}"))?;
+        read.unwrap_or_else(|error| {
+            let error = format!("{error:#}");
+            tracing::warn!(error, "the agents of the moved sessions are unknown");
+            Moved {
+                there: BTreeMap::new(),
+                unknown: marked,
+            }
+        })
+    }
+}
+
+fn read(ledger: &Ledger, known: Vec<Known>) -> Result<Moved> {
+    let cas = ledger.cas().clone();
+    ledger.read(|db| {
+        let mut moved = Moved::default();
+        if !has_table(db, "core_session_parts")? {
+            return Ok(moved);
+        }
+        for (id, machine, account, mark) in known {
+            let found = is_there(db, &id, mark.as_deref())
+                .and_then(|there| there.then(|| agents(db, &cas, &id)).transpose());
+            match found {
+                Ok(None) => {}
+                Ok(Some(mut all)) => {
                     if all.is_empty() {
                         all.push(Agent {
                             agent_no: 1,
@@ -84,14 +106,17 @@ impl Store {
                             exit: None,
                         });
                     }
-                    moved.insert(id, (machine, all));
+                    moved.there.insert(id, (machine, all));
                 }
-                Ok(Moved(moved))
-            })
-        })
-        .await?
-        .context("read the agents of the moved sessions")
-    }
+                Err(error) => {
+                    let error = format!("{error:#}");
+                    tracing::warn!(session = %id, error, "the agents of a session are unknown");
+                    moved.unknown.insert(id);
+                }
+            }
+        }
+        Ok(moved)
+    })
 }
 
 /// Whether the ledger has the agents of the session.

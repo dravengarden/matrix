@@ -4600,12 +4600,18 @@ back. Its row in `sessions` still has the owner and the Machine.
 - An agent counts by its own account. A session without agents in the ledger has agent 1
   with the account of its row.
 - If the ledger is not open, contradicts the mark of a session, or has rows that cannot
-  be read, nothing of the revocation is stored. It can be tried again.
+  be read, the account is off all the same, for new prompts, starts and leases, and stays
+  off after a restart. The plan names each such session, and the agents that are known
+  are stopped. Until those sessions are settled the revocation is unfinished, and
+  no credential is erased. The recovery of revocations asks again by itself.
+- A controller without this rule cannot read such a plan. It refuses to go on with that
+  revocation, and the account stays off.
 - A revocation is refused while an advance to the account is pending. An actor must not
   begin one until that advance is seen here as well.
 - Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::an_agent_that_only_the_ledger_knows_is_in_the_plan_and_is_stopped`
 - Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::a_moved_session_without_agents_has_the_one_of_its_row`
-- Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::nothing_is_revoked_while_the_agents_of_a_session_are_unknown`
+- Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::a_closed_ledger_stops_the_account_at_once_and_ends_the_revocation_later`
+- Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::a_session_with_unknown_agents_keeps_the_revocation_open`
 - Verified-by: `test:components/store/src/store/provider_accounts/revocation/moved_tests.rs::a_session_whose_agents_are_here_gives_the_same_plan`
 
 ##### The actor `notices:<session>`

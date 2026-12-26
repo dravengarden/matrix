@@ -1,15 +1,18 @@
 //! The agents of a session that is with an actor are in the ledger. A revocation takes
-//! them from there, or does not happen.
+//! them from there, and is not over as long as they are unknown.
 use std::path::Path;
 
 use super::{
-    super::{Change, Mutation, MutationResult, Registry},
+    super::{
+        Change, Mutation, MutationResult,
+        portable::{PortableCall, Use},
+    },
     Plan, retired_revocation_fixture,
     stops::Evidence,
 };
 use crate::{
     actor_ledger::{HomeWriter, Ledger, RecoveryEvidence, Startup},
-    provider_account::ProviderAccountId,
+    provider_account::{ProviderAccountId, WorkerExitObservation, WorkerExitRequest},
     session_agent_key::SessionAgentKey,
     session_binding,
     session_details::{Details, rows},
@@ -27,7 +30,11 @@ const KEY: &str = "ssh-ed25519 dGVzdA==";
 const MARK: &str = r#"{"state":"moved","generation":1}"#;
 
 async fn main_store() -> (tempfile::TempDir, Store, ProviderAccountId) {
-    let (dir, store, account) = retired_revocation_fixture("sqlite::memory:", false, false).await;
+    main_store_at("sqlite::memory:").await
+}
+
+async fn main_store_at(url: &str) -> (tempfile::TempDir, Store, ProviderAccountId) {
+    let (dir, store, account) = retired_revocation_fixture(url, false, false).await;
     let token = store.create_machine_enrollment(MACHINE, "A", 60).await;
     let token = token.unwrap();
     let enrolled = store.consume_machine_enrollment(&token, KEY, "test-key");
@@ -132,15 +139,6 @@ fn plan(plan: &Plan) -> Vec<(&str, Vec<u32>)> {
         .collect()
 }
 
-/// Nothing of the revocation is stored, so it can be tried again.
-async fn nothing_began(store: &Store) {
-    let registry: Registry = store.provider_accounts(OWNER).await.unwrap();
-    assert_eq!(registry.revision, 1);
-    assert!(registry.accounts.iter().all(|account| !account.revoking));
-    let receipt = store.provider_account_receipt(OWNER, "revoke").await;
-    assert!(receipt.unwrap().is_none());
-}
-
 #[tokio::test]
 async fn an_agent_that_only_the_ledger_knows_is_in_the_plan_and_is_stopped() {
     for place in ["actor", "leaving"] {
@@ -211,46 +209,160 @@ async fn a_moved_session_without_agents_has_the_one_of_its_row() {
     assert_eq!(plan(&begun), [(NAMED, vec![1])]);
 }
 
+/// What a prompt to a session of the account needs.
+async fn prompt(store: &Store, account: &ProviderAccountId) -> anyhow::Result<()> {
+    let mut meta = fixtures::session(NAMED);
+    meta.owner_user_id = Some(OWNER.to_owned());
+    meta.provider = "claude-code".into();
+    meta.provider_account_id = account.clone();
+    meta.machine_id = MACHINE.into();
+    meta.provider_version = "1".into();
+    meta.provider_generation_digest = "d".into();
+    meta.provider_auth_generation = Some(1);
+    store
+        .with_portable_account(
+            OWNER,
+            account,
+            Use::Existing(&meta),
+            PortableCall::Command,
+            |_| true,
+            || async { Ok(()) },
+        )
+        .await
+}
+
+async fn plan_of(store: &Store) -> Plan {
+    let receipt = store.provider_account_receipt(OWNER, "revoke").await;
+    receipt.unwrap().unwrap().revocation.unwrap()
+}
+
+async fn has_unknown_agents(store: &Store) -> bool {
+    let readiness = store.provider_revocation_readiness(OWNER, "revoke").await;
+    let missing = readiness.unwrap().missing;
+    missing
+        .iter()
+        .any(|one| one.kind == "session_agents" && one.target == OTHER)
+}
+
+/// The only agent of `NAMED` has ended, with all that it started.
+async fn stop_named(store: &Store, account: &ProviderAccountId) {
+    let mut evidence = Evidence {
+        account_id: account.clone(),
+        session_id: NAMED.into(),
+        machine_id: MACHINE.into(),
+        recipient_fingerprint: crate::digest::hex_sha256(b"test-key"),
+        tree_exit: None,
+    };
+    let sent = store.dispatch_provider_account_stop(OWNER, "revoke", &evidence, || Ok(()));
+    sent.await.unwrap();
+    for exit in [false, true] {
+        evidence.tree_exit = exit.then(|| WorkerExitObservation {
+            request: WorkerExitRequest {
+                agent_no: None,
+                stop_command_id: None,
+                account_id: account.clone(),
+                session_id: NAMED.into(),
+            },
+            launch_id: uuid::Uuid::new_v4(),
+        });
+        let noted = store.record_provider_account_stop(OWNER, "revoke", &evidence, || true);
+        noted.await.unwrap();
+    }
+}
+
 #[tokio::test]
-async fn nothing_is_revoked_while_the_agents_of_a_session_are_unknown() {
-    let (dir, store, account) = main_store().await;
-    let ledger = ledger(dir.path(), true);
+async fn a_closed_ledger_stops_the_account_at_once_and_ends_the_revocation_later() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let url = format!("sqlite://{}?mode=rwc", dir.join("main.sqlite3").display());
+    let start = || async {
+        let store = Store::connect(&url, dir.join("artifacts")).await.unwrap();
+        store.migrate().await.unwrap();
+        store
+    };
+    let (_artifacts, store, account) = main_store_at(&url).await;
+    let version = "UPDATE sessions SET provider_version='1', provider_generation_digest='d', \
+        provider_auth_generation=1";
+    store.execute_for_test(version).await.unwrap();
+    let open = ledger(dir, true);
     let mut other = details(&store, OTHER).await;
     add_agent(&mut other, 3, None);
     add_agent(&mut other, 2, Some(&account));
-    give(&store, &ledger, OTHER, "actor", &other).await;
-    // The ledger is not open.
-    revoke(&store, &account).await.unwrap_err();
-    nothing_began(&store).await;
-    store.connect_moved_agents(&ledger);
+    give(&store, &open, OTHER, "actor", &other).await;
+    drop((store, open));
 
-    let change = |statement: &'static str| {
-        let ledger = &ledger;
-        async move {
+    let store = start().await;
+    prompt(&store, &account).await.unwrap();
+    let begun = revoke(&store, &account).await.unwrap();
+    assert_eq!(plan(&begun), [(NAMED, vec![1])]);
+    assert_eq!(begun.agents_unknown, [OTHER]);
+    drop(store);
+
+    // The next process knows it, and still not the agents.
+    let store = start().await;
+    let refused = prompt(&store, &account).await.unwrap_err();
+    assert_eq!(refused.to_string(), "account_unavailable");
+    let again = store.provider_accounts(OWNER).await.unwrap();
+    let again = again.accounts.iter().find(|one| one.id == account).unwrap();
+    assert!(again.revoking && !again.enabled);
+    // What is known stops, but it is not the end.
+    stop_named(&store, &account).await;
+    store.find_revoked_agents(OWNER, "revoke").await.unwrap();
+    assert!(has_unknown_agents(&store).await);
+    let complete = || store.complete_provider_revocation(OWNER, "revoke");
+    assert!(!complete().await.unwrap());
+
+    let open = ledger(dir, false);
+    store.connect_moved_agents(&open);
+    store.find_revoked_agents(OWNER, "revoke").await.unwrap();
+    assert!(!has_unknown_agents(&store).await);
+    let whole = plan_of(&store).await;
+    assert_eq!(plan(&whole), [(NAMED, vec![1]), (OTHER, vec![2])]);
+    assert!(complete().await.unwrap());
+    prompt(&store, &account).await.unwrap_err();
+}
+
+/// Rows that cannot be read, and a ledger that has lost the session.
+#[tokio::test]
+async fn a_session_with_unknown_agents_keeps_the_revocation_open() {
+    for (damage, repair) in [
+        (
+            "UPDATE core_session_details SET body=body||'x' WHERE part='agent' AND key='2'",
+            "UPDATE core_session_details SET body=substr(body,1,length(body)-1)
+             WHERE part='agent' AND key='2'",
+        ),
+        (
+            "UPDATE core_session_parts SET session_id='gone';
+             UPDATE core_session_owners SET session_id='gone'",
+            "UPDATE core_session_parts SET session_id='other';
+             UPDATE core_session_owners SET session_id='other'",
+        ),
+    ] {
+        let (dir, store, account) = main_store().await;
+        let ledger = ledger(dir.path(), true);
+        store.connect_moved_agents(&ledger);
+        let mut other = details(&store, OTHER).await;
+        add_agent(&mut other, 3, None);
+        add_agent(&mut other, 2, Some(&account));
+        give(&store, &ledger, OTHER, "actor", &other).await;
+        let change = |statement: &'static str| {
             let write = move |home: &mut HomeWriter| {
                 home.core::<SessionTables, _>(|tx| Ok(tx.execute_batch(statement)?))
             };
-            let class = crate::actor_ledger::WriteClass::Control;
-            ledger.write_async(class, write).await.unwrap();
-        }
-    };
-    // An agent whose row is damaged, and one session that the ledger has lost.
-    change("UPDATE core_session_details SET body='{}' WHERE part='agent' AND key='2'").await;
-    revoke(&store, &account).await.unwrap_err();
-    nothing_began(&store).await;
-    change(
-        "DELETE FROM core_session_details; DELETE FROM core_session_parts;
-         DELETE FROM core_session_owners",
-    )
-    .await;
-    revoke(&store, &account).await.unwrap_err();
-    nothing_began(&store).await;
-
-    let unmark = "DELETE FROM settings WHERE key GLOB 'session_ledger:session:*'";
-    store.execute_for_test(unmark).await.unwrap();
-    give(&store, &ledger, OTHER, "actor", &other).await;
-    let begun = revoke(&store, &account).await.unwrap();
-    assert_eq!(plan(&begun), [(NAMED, vec![1]), (OTHER, vec![2])]);
+            ledger.write_async(crate::actor_ledger::WriteClass::Control, write)
+        };
+        change(damage).await.unwrap();
+        let begun = revoke(&store, &account).await.unwrap();
+        assert_eq!(plan(&begun), [(NAMED, vec![1])]);
+        assert_eq!(begun.agents_unknown, [OTHER]);
+        store.find_revoked_agents(OWNER, "revoke").await.unwrap();
+        assert!(has_unknown_agents(&store).await, "{damage}");
+        change(repair).await.unwrap();
+        store.find_revoked_agents(OWNER, "revoke").await.unwrap();
+        let whole = plan_of(&store).await;
+        assert_eq!(plan(&whole), [(NAMED, vec![1]), (OTHER, vec![2])]);
+        assert!(whole.agents_unknown.is_empty());
+    }
 }
 
 /// With the Hub, and with an actor that has only the queue, as today.

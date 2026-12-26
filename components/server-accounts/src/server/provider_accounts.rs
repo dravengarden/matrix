@@ -57,9 +57,13 @@ pub fn validate_native_evidence(
 
 pub fn receipt_value(receipt: &crate::store::provider_accounts::Receipt) -> Value {
     if let Some(plan) = &receipt.revocation {
-        return json!({"status":if receipt.revocation_completed { "completed" } else { "revoking" },"revision":receipt.registry.revision,"account_id":receipt.account_id,
+        let mut value = json!({"status":if receipt.revocation_completed { "completed" } else { "revoking" },"revision":receipt.registry.revision,"account_id":receipt.account_id,
             "planned":{"logins":plan.logins.len(),"sessions":plan.sessions.len(),"grants":plan.grants.len(),"browsers":plan.browsers.len()},
             "completion_state":if receipt.revocation_completed { "completed" } else { "unconfirmed" }});
+        if !plan.agents_unknown.is_empty() {
+            value["unknown_sessions"] = json!(plan.agents_unknown.len());
+        }
+        return value;
     }
     let mut value = json!({"status":"committed","revision":receipt.registry.revision,"account_id":receipt.account_id});
     if let Some(share) = &receipt.browser_share_id {

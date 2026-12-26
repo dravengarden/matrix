@@ -34,7 +34,11 @@ impl Store {
             .revocation
             .as_ref()
             .context("revocation_plan_missing")?;
-        let mut missing = Vec::new();
+        let unknown = plan.agents_unknown.iter().map(|session| Missing {
+            kind: "session_agents",
+            target: session.clone(),
+        });
+        let mut missing: Vec<_> = unknown.collect();
         for target in &plan.sessions {
             missing.extend(agent_session_missing(self, owner, operation, &receipt, target).await?);
         }

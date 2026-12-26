@@ -82,6 +82,7 @@ where
     WF: FnOnce(String) -> WfFut,
     WfFut: Future<Output = bool>,
 {
+    store.find_revoked_agents(owner, operation).await?;
     let receipt = store
         .provider_account_receipt(owner, operation)
         .await?
@@ -144,6 +145,11 @@ where
         stop_subagents(receipt.account_id.as_str().to_owned()),
         stop_workflows(receipt.account_id.as_str().to_owned())
     );
+    // Its agents are not known yet, so one of them can still run.
+    let unknown = plan.agents_unknown.iter().map(|session| Target {
+        id: session.clone(),
+        state: State::Pending,
+    });
     let sessions: Vec<_> = sessions?
         .into_iter()
         .map(|target| Target {
@@ -155,6 +161,7 @@ where
                 Err(_) => State::Failed,
             },
         })
+        .chain(unknown)
         .collect();
     // Do not erase central grant material while a planned session, any Target
     // Machine background command, any durable subagent, or

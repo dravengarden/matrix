@@ -2,6 +2,7 @@
 //! Locators retain offline/deleted-session work. They are not dispatch authority
 //! or proof that a process stopped, a grant was revoked, or credentials erased.
 use super::{ProviderAccountId, grants, logins};
+use crate::store::session_marks::agents::Moved;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
@@ -18,6 +19,7 @@ pub mod login_stops;
 mod moved_tests;
 mod readiness;
 pub mod remote_wipes;
+mod unknown_agents;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
@@ -42,6 +44,43 @@ pub struct SessionTarget {
     pub agent_nos: Vec<u32>,
     /// Missing placement must be reconciled; it does not mean no worker exists.
     pub machine_id: Option<String>,
+}
+
+/// An agent of the account, with its session and its Machine.
+pub(super) type AgentRow = (String, Option<String>, i32);
+
+/// The agents of an account by the main Store, for `$1` the owner and `$2` the account.
+pub(super) const AGENTS_HERE: &str = "SELECT s.id,s.machine_id,a.agent_no FROM sessions s JOIN session_agents a ON a.session_id=s.id WHERE COALESCE(s.owner_user_id,CASE WHEN s.required_policy_schema=1 THEN 'local' END)=$1 AND a.provider_account_id=$2 UNION SELECT s.id,s.machine_id,1 FROM sessions s WHERE COALESCE(s.owner_user_id,CASE WHEN s.required_policy_schema=1 THEN 'local' END)=$1 AND s.provider_account_id=$2 AND NOT EXISTS(SELECT 1 FROM session_agents a WHERE a.session_id=s.id) ORDER BY 1,3";
+
+/// Those that are really here, and those that are in the ledger. An agent counts by its
+/// own account, also if its session has another one.
+pub(super) fn all_agents(
+    mut here: Vec<AgentRow>,
+    moved: &Moved,
+    account: &ProviderAccountId,
+) -> Result<Vec<AgentRow>> {
+    here.retain(|(session, ..)| moved.is_here(session));
+    for (session, machine, agent) in moved.of_account(account.as_str()) {
+        let number = i32::try_from(agent.agent_no)?;
+        here.push((session.clone(), machine.clone(), number));
+    }
+    Ok(here)
+}
+
+fn session_targets(agents: Vec<AgentRow>) -> Vec<SessionTarget> {
+    let mut targets = std::collections::BTreeMap::<String, SessionTarget>::new();
+    for (session_id, machine_id, agent_no) in agents {
+        targets
+            .entry(session_id.clone())
+            .or_insert_with(|| SessionTarget {
+                session_id,
+                machine_id,
+                agent_nos: Vec::new(),
+            })
+            .agent_nos
+            .push(u32::try_from(agent_no).expect("positive agent number"));
+    }
+    targets.into_values().collect()
 }
 
 fn legacy_agents() -> Vec<u32> {
@@ -73,12 +112,22 @@ pub struct Plan {
     /// must be wiped (targets are fixed when the vault is wiped).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub portable_credentials: bool,
+    /// Sessions whose agents could not be read yet. The account is off, but nothing of
+    /// it is erased or completed until
+    /// [`Store::find_revoked_agents`](crate::store::Store::find_revoked_agents) has them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agents_unknown: Vec<String>,
 }
 
 impl Plan {
     #[must_use]
     pub(super) fn with_portable(mut self, portable_credentials: bool) -> Self {
         self.portable_credentials = portable_credentials;
+        self
+    }
+
+    pub(super) fn with_unknown(mut self, unknown: impl IntoIterator<Item = String>) -> Self {
+        self.agents_unknown = unknown.into_iter().collect();
         self
     }
 
@@ -91,27 +140,10 @@ impl Plan {
     ) -> Result<Self> {
         let mut plan = Self {
             portable_credentials: false,
+            agents_unknown: Vec::new(),
             logins: Vec::new(),
             grants: Vec::new(),
-            sessions: sessions
-                .into_iter()
-                .fold(
-                    std::collections::BTreeMap::<String, SessionTarget>::new(),
-                    |mut targets, (session_id, machine_id, agent_no)| {
-                        targets
-                            .entry(session_id.clone())
-                            .or_insert_with(|| SessionTarget {
-                                session_id,
-                                machine_id,
-                                agent_nos: Vec::new(),
-                            })
-                            .agent_nos
-                            .push(u32::try_from(agent_no).expect("positive agent number"));
-                        targets
-                    },
-                )
-                .into_values()
-                .collect(),
+            sessions: session_targets(sessions),
             browsers: browsers
                 .into_iter()
                 .map(|(machine_id, instance_id)| BrowserTarget {

@@ -103,6 +103,7 @@ macro_rules! locked_revocation { ($tx:expr, $owner:expr, $operation:expr) => {{
     let receipt: Receipt = serde_json::from_str(&value)?;
     ensure!(!receipt.account_id.is_default() && !receipt.revocation_completed
         && receipt.revocation.as_ref().is_some_and(|plan| plan.portable_credentials), "portable_revocation_scope_mismatch");
+    ensure!(receipt.revocation.as_ref().is_some_and(|plan| plan.agents_unknown.is_empty()), "session_agents_unknown");
     let value: String = sql::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1")
         .bind($owner).fetch_one(&mut *$tx).await?;
     let registry: Registry = serde_json::from_str(&value)?;
