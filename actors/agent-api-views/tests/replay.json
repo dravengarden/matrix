@@ -1,0 +1,172 @@
+{
+  "actorId": "agent-views:sample",
+  "initialState": null,
+  "turns": [
+    {
+      "nowMs": 0,
+      "opId": "case-0",
+      "input": {
+        "tag": "plan",
+        "catalog": [
+          {
+            "name": "session",
+            "links": [],
+            "facets": [
+              "stream"
+            ],
+            "facts": [],
+            "sections": []
+          }
+        ],
+        "query": {
+          "describe": "session",
+          "facet": "stream"
+        }
+      },
+      "expect": {
+        "state": {
+          "text": "type SessionFacet={\"position\":\"number\",\"status\":\"string\"}\n// stream take 1..32, 8192 bytes"
+        },
+        "events": []
+      }
+    },
+    {
+      "nowMs": 1,
+      "opId": "case-1",
+      "input": {
+        "tag": "plan",
+        "catalog": [
+          {
+            "name": "session",
+            "links": [],
+            "facets": [
+              "stream"
+            ],
+            "facts": [],
+            "sections": []
+          }
+        ],
+        "query": {
+          "refs": [
+            "session:a"
+          ],
+          "source": "main"
+        }
+      },
+      "expect": {
+        "state": {
+          "error": "source_unavailable"
+        },
+        "events": []
+      }
+    },
+    {
+      "nowMs": 2,
+      "opId": "case-2",
+      "input": {
+        "tag": "help",
+        "reads": [
+          "session.info",
+          "calls.list",
+          "calls.inspect"
+        ],
+        "actions": [
+          "calls.start"
+        ]
+      },
+      "expect": {
+        "state": {
+          "index": [
+            {
+              "topic": "calls",
+              "reads": 2,
+              "actions": 1
+            },
+            {
+              "topic": "session",
+              "reads": 1,
+              "actions": 0
+            }
+          ]
+        },
+        "events": []
+      }
+    },
+    {
+      "nowMs": 3,
+      "opId": "case-3",
+      "input": {
+        "tag": "problem",
+        "code": "timeout"
+      },
+      "expect": {
+        "state": {
+          "problem": {
+            "code": "timeout",
+            "message": "reduce the scope or use a larger timeout_ms (maximum 60000)"
+          }
+        },
+        "events": []
+      }
+    },
+    {
+      "nowMs": 4,
+      "opId": "case-4",
+      "input": {
+        "tag": "events",
+        "reachedStart": true,
+        "after": 0,
+        "limit": 1,
+        "chars": 2,
+        "window": [
+          {
+            "seq": 1,
+            "kind": "agent",
+            "text": "a🦀"
+          },
+          {
+            "seq": 2,
+            "kind": "agent",
+            "text": "b"
+          },
+          {
+            "seq": 3,
+            "kind": "user",
+            "text": "c"
+          }
+        ]
+      },
+      "expect": {
+        "state": {
+          "transcript": {
+            "items": [
+              {
+                "seq": 1,
+                "to": 2,
+                "kind": "agent",
+                "text": "a🦀",
+                "truncated": true
+              }
+            ],
+            "more": true,
+            "next": {
+              "after": 2
+            },
+            "reached_start": false
+          }
+        },
+        "events": []
+      }
+    },
+    {
+      "nowMs": 5,
+      "opId": "case-5",
+      "input": {
+        "tag": "problem",
+        "code": "timeout",
+        "effects": []
+      },
+      "expect": "refuse"
+    }
+  ]
+}
