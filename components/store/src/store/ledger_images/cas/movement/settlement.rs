@@ -1,61 +1,84 @@
 //! Offline choice for an image inventory. The shared form owns the evidence,
 //! acceptance token, durable decision and commit order. A returned directory
 //! belongs to Main. Its generation in the ledger is only a witness.
-use base64::Engine as _;
 use serde_json::{Value, json};
+use std::{
+    fs::{self, File},
+    os::unix::fs::OpenOptionsExt as _,
+    path::{Path, PathBuf},
+};
 
-use super::{ImageReader, Images, Rows, Source, Store, directory_read, holders, sql};
+use super::{
+    ImageReader, Images, Rows, Source, Store, digest, directory_file, holders, sql, stream,
+};
 use crate::actor_ledger::{CoreTx, LocalCas};
 use crate::store::ledger_place::{Keep, Settle};
 use anyhow::{Context as _, Result};
 
+fn preserve(rows: &Rows, directory: &Path) -> Result<()> {
+    fs::create_dir(directory)?;
+    rows.names.visit(|name| {
+        let hash = digest(name)?;
+        let input = match &rows.source {
+            Source::Home(home) => LocalCas::reader(home).object(&hash)?,
+            Source::Main(dir, old) => match directory_file(dir, name)? {
+                Some(file) => file,
+                None => directory_file(old, name)?.context("missing image during choice")?,
+            },
+        };
+        let mut output = File::options()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(directory.join(name))?;
+        stream(input, &hash, &mut output)?;
+        output.sync_all()?;
+        Ok(())
+    })?;
+    File::open(directory)?.sync_all()?;
+    Ok(())
+}
+
 impl Settle for Images {
     type With = ();
-    const AFTER: &'static str = "The chosen inventory serves image URLs. The original directory remains readable. If Home has already returned its images, only Main owns files.";
+    const AFTER: &'static str = "The chosen inventory serves image URLs. The original directory remains readable. If Home has already returned its images, only Main owns files. The preview lists the first 64 missing URLs. Both full inventories are kept beside the choice.";
 
-    fn join(mut kept: Rows, _: Option<&Rows>, (): &()) -> Result<Rows> {
+    fn join(mut kept: Rows, other: Option<&Rows>, (): &()) -> Result<Rows> {
         if let Some(pointer) = &mut kept.pointer {
             // A choice of Main keeps its own directory. Record exactly which
             // return it reconciled, including the absence of a return.
             pointer.witness.clone_from(&pointer.observed);
         }
+        let mut missing = Vec::new();
+        let mut count = 0_usize;
+        if let Some(side) = other.filter(|side| side.names != kept.names) {
+            side.names.visit(|name| {
+                if !kept.names.contains(name)? {
+                    count += 1;
+                    if missing.len() < 64 {
+                        missing.push(name.to_owned());
+                    }
+                }
+                Ok(())
+            })?;
+        }
+        kept.losses = json!({"images":missing, "total":count, "more":count > missing.len()});
         Ok(kept)
     }
 
     fn facts(rows: &Rows) -> Value {
-        json!({"images": rows.names.len(), "directory": rows.pointer})
+        json!({"images": rows.names.count, "directory": rows.pointer})
     }
 
-    fn loses(joined: &Rows, sides: &[&Rows]) -> Value {
-        let missing: std::collections::BTreeSet<_> = sides
-            .iter()
-            .flat_map(|side| side.names.keys())
-            .filter(|name| !joined.names.contains_key(*name))
-            .collect();
-        json!({"images": missing})
+    fn loses(joined: &Rows, _: &[&Rows]) -> Value {
+        joined.losses.clone()
     }
 
-    fn copy(rows: &Rows) -> Result<Value> {
-        // The collector can reclaim released objects. Preserve their actual
-        // bytes, once per digest, alongside the exact URL names.
-        let mut objects = serde_json::Map::new();
-        for (name, hash) in &rows.names {
-            if objects.contains_key(hash) {
-                continue;
-            }
-            let bytes = match &rows.source {
-                Source::Home(home) => LocalCas::reader(home).read(hash)?,
-                Source::Main(dir, old) => match directory_read(dir, name)? {
-                    Some(bytes) => bytes,
-                    None => directory_read(old, name)?.context("missing image during choice")?,
-                },
-            };
-            objects.insert(
-                hash.clone(),
-                Value::String(base64::engine::general_purpose::STANDARD.encode(bytes)),
-            );
-        }
-        Ok(json!({"inventory":rows,"base64":objects}))
+    fn save_copy(home: &Path, copy: Value, main: &Rows, there: &Rows) -> Result<PathBuf> {
+        crate::store::ledger_place::copies::archive_copy(home, copy, |dir| {
+            preserve(main, &dir.join("main"))?;
+            preserve(there, &dir.join("home"))
+        })
     }
 
     async fn change_main(db: &mut sqlx::SqliteConnection, rows: &Rows) -> Result<()> {
@@ -75,9 +98,7 @@ impl Settle for Images {
     }
 
     fn clear(tx: &CoreTx<'_, Self>) -> Result<()> {
-        for name in holders(tx)?.keys() {
-            tx.release(name)?;
-        }
+        holders(tx)?.visit(|name| tx.release(name))?;
         tx.execute("DELETE FROM core_images_moved", [])?;
         Ok(())
     }

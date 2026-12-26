@@ -696,6 +696,19 @@ fn images_in(home: &Path) -> Result<std::collections::HashSet<String>> {
 /// them, and must not run when this fails. It fails while an import is
 /// unfinished, because the ledger then holds only a part of a transcript.
 pub fn images(db: &rusqlite::Connection) -> Result<std::collections::HashSet<String>> {
+    let mut names = std::collections::HashSet::new();
+    visit_images(db, |name| {
+        names.insert(name);
+        Ok(())
+    })?;
+    Ok(names)
+}
+
+/// Visit references one at a time. A name can occur more than once.
+pub(super) fn visit_images(
+    db: &rusqlite::Connection,
+    mut visit: impl FnMut(String) -> Result<()>,
+) -> Result<()> {
     let importing: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM core_transcript_sessions WHERE importing)",
         [],
@@ -703,10 +716,12 @@ pub fn images(db: &rusqlite::Connection) -> Result<std::collections::HashSet<Str
     )?;
     ensure!(!importing, "an import is unfinished");
     let mut query = db.prepare(
-        "SELECT name FROM core_transcript_images UNION SELECT name FROM core_transcript_inbox_images",
+        "SELECT name FROM core_transcript_images UNION ALL SELECT name FROM core_transcript_inbox_images",
     )?;
-    let names = query.query_map([], |row| row.get(0))?;
-    Ok(names.collect::<Result<_, _>>()?)
+    for name in query.query_map([], |row| row.get(0))? {
+        visit(name?)?;
+    }
+    Ok(())
 }
 
 impl Store {

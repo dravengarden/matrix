@@ -7,8 +7,8 @@
 use std::{
     collections::BTreeSet,
     fs,
-    io::{ErrorKind, Write as _},
-    os::unix::fs::DirBuilderExt as _,
+    io::{BufRead as _, BufReader, BufWriter, ErrorKind, Write as _},
+    os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _},
     path::{Path, PathBuf},
     time::{Duration, UNIX_EPOCH},
 };
@@ -63,6 +63,109 @@ pub(in crate::store) fn write_copy(home: &Path, domain: &str, mut copy: Value) -
     store(&path, &copy, false)?;
     sync(home)?;
     Ok(path)
+}
+
+/// Publish a small manifest together with the files for both sides.
+/// A failed write cannot leave a manifest pointing to partial files.
+pub(in crate::store) fn archive_copy(
+    home: &Path,
+    mut copy: Value,
+    fill: impl FnOnce(&Path) -> Result<()>,
+) -> Result<PathBuf> {
+    let directory = home.join(BEFORE);
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&directory)?;
+    let domain = copy["domain"]
+        .as_str()
+        .context("missing archive domain")?
+        .to_owned();
+    anyhow::ensure!(
+        matches!(domain.as_str(), "widgets" | "images"),
+        "unknown archive domain"
+    );
+    let staged = tempfile::Builder::new()
+        .prefix(".archive-")
+        .suffix(&format!(".{NEW}"))
+        .tempdir_in(&directory)?;
+    let lease = fs::File::open(staged.path())?;
+    lease.lock()?;
+    fill(staged.path())?;
+    let at = copy["at_ms"].as_i64().context("a copy without its time")?;
+    copy[UNTIL] = at.saturating_add(KEPT_MS).into();
+    let manifest = staged.path().join("choice.json");
+    let mut file = fs::File::options()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&manifest)?;
+    serde_json::to_writer(&mut file, &copy)?;
+    file.sync_all()?;
+    lease.sync_all()?;
+    let path = directory.join(format!("{domain}-{}", uuid::Uuid::new_v4()));
+    fs::rename(staged.path(), &path)?;
+    sync(&directory)?;
+    sync(home)?;
+    Ok(path.join("choice.json"))
+}
+
+// Widget archives contain one complete row per line. The session column owns
+// the row. Never treat arbitrary words inside a document as session IDs.
+fn visit_widgets(path: &Path, mut visit: impl FnMut(&str, &str) -> Result<()>) -> Result<()> {
+    for line in BufReader::new(fs::File::open(path)?).lines() {
+        let line = line?;
+        let row: Value = serde_json::from_str(&line)?;
+        let session = row
+            .as_object()
+            .filter(|fields| fields.len() == 1)
+            .and_then(|fields| fields.values().next())
+            .and_then(|record| record["session_id"].as_str())
+            .context("widget row without a session")?;
+        visit(session, &line)?;
+    }
+    Ok(())
+}
+
+fn forget_widgets(path: &Path, gone: &BTreeSet<String>) -> Result<()> {
+    let directory = path.parent().context("no choice directory")?;
+    let before = directory.parent().context("no copy directory")?;
+    let mut new = tempfile::Builder::new()
+        .suffix(&format!(".{NEW}"))
+        .tempfile_in(before)?;
+    {
+        let mut output = BufWriter::new(&mut new);
+        visit_widgets(path, |session, line| {
+            if !gone.contains(session) {
+                writeln!(output, "{line}")?;
+            }
+            Ok(())
+        })?;
+        output.flush()?;
+    }
+    new.as_file().sync_all()?;
+    new.persist(path)?;
+    sync(before)?;
+    sync(directory)
+}
+
+fn end_archive(path: &Path, domain: &str, now_ms: i64, stay: &mut Vec<Words>) -> Result<()> {
+    let copy = read(&path.join("choice.json"))?.context("missing archive manifest")?;
+    anyhow::ensure!(copy["domain"] == domain, "wrong archive manifest");
+    if copy[UNTIL].as_i64().context("archive without expiry")? <= now_ms {
+        fs::remove_dir_all(path)?;
+    } else if domain == "widgets" {
+        for side in ["main.jsonl", "home.jsonl"] {
+            let file = path.join(side);
+            let mut sessions = BTreeSet::new();
+            visit_widgets(&file, |session, _| {
+                sessions.insert(session.to_owned());
+                Ok(())
+            })?;
+            stay.push((file, sessions));
+        }
+    }
+    Ok(())
 }
 
 /// The parts of a text that can be an ID.
@@ -154,7 +257,20 @@ fn end_new(path: &Path, now_ms: i64) -> Result<()> {
     let written = written.duration_since(UNIX_EPOCH).unwrap_or_default();
     let now = Duration::from_millis(u64::try_from(now_ms).unwrap_or_default());
     if now.saturating_sub(written) >= LEFT_AFTER {
-        fs::remove_file(path)?;
+        if path
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with(".archive-"))
+            && path.symlink_metadata()?.is_dir()
+        {
+            let directory = fs::File::open(path)?;
+            match directory.try_lock() {
+                Ok(()) => fs::remove_dir_all(path)?,
+                Err(fs::TryLockError::WouldBlock) => (),
+                Err(error) => return Err(error.into()),
+            }
+        } else {
+            fs::remove_file(path)?;
+        }
     }
     Ok(())
 }
@@ -183,6 +299,19 @@ pub(in crate::store) fn end_copies(
             end_new(&path, now_ms).unwrap_or_else(fails);
             continue;
         }
+        if let Some((domain, id)) = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.split_once('-'))
+            && matches!(domain, "images" | "widgets")
+            && uuid::Uuid::parse_str(id).is_ok()
+            && path.symlink_metadata().is_ok_and(|meta| meta.is_dir())
+        {
+            if let Err(error) = end_archive(&path, domain, now_ms, &mut stay) {
+                fails(error);
+            }
+            continue;
+        }
         match end_copy(&path, now_ms) {
             Ok(Some((words, ends))) => {
                 if !ends {
@@ -203,6 +332,14 @@ pub(in crate::store) fn end_copies(
 /// # Errors
 /// When the file cannot be changed. It is then as it was.
 pub(in crate::store) fn forget_in_copy(path: &Path, gone: &BTreeSet<String>) -> Result<()> {
+    if path.extension().is_some_and(|ext| ext == "jsonl")
+        && path
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|name| name.to_string_lossy().starts_with("widgets-"))
+    {
+        return forget_widgets(path, gone);
+    }
     let Some(mut copy) = read(path)? else {
         return Ok(());
     };
@@ -263,6 +400,23 @@ mod tests {
 
         assert!(end_copies(home, 5 + KEPT_MS).unwrap().0.is_empty());
         assert!(files(home).is_empty());
+    }
+
+    #[test]
+    fn interrupted_archive_expires_only_after_the_writer_leaves() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let home = temp.path();
+        let manifest = archive_copy(home, json!({"domain":"images","at_ms":5}), |dir| {
+            fs::write(dir.join("partial"), b"bytes")?;
+            assert!(end_copies(home, i64::MAX)?.1.is_none());
+            assert!(dir.join("partial").exists());
+            Ok(())
+        })?;
+        let left = home.join(BEFORE).join(".archive-abandoned.new");
+        fs::rename(manifest.parent().unwrap(), &left)?;
+        assert!(end_copies(home, i64::MAX)?.1.is_none());
+        assert!(!left.exists());
+        Ok(())
     }
 
     fn files(home: &Path) -> Vec<PathBuf> {
