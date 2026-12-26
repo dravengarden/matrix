@@ -118,7 +118,7 @@ fn decision_cases() {
         files,
         moved: compared(),
     };
-    let decide = |e| rules::decide("test", false, false, Some(e));
+    let decide = |e: &Evidence| rules::decide("test", false, false, Some(e));
     assert!(matches!(decide(&valid), Decision::Open(_)));
     type Change = fn(&mut Evidence);
     let cases: &[(&str, Change)] = &[
