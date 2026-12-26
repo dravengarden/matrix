@@ -4,6 +4,7 @@ use super::*;
 use crate::store::fixtures::SqliteWriteLatch;
 
 const ID: &str = "sess-7";
+const OWNER: &str = "0123456789abcdef0123456789abcdef";
 const DAY_MS: i64 = 86_400_000;
 const FACTS: &str =
     "SELECT turn_end_seq || ':' || coalesce(model,'') FROM turn_cache_facts ORDER BY turn_end_seq";
@@ -19,10 +20,10 @@ async fn open(dir: &std::path::Path) -> Store {
 async fn started(dir: &std::path::Path) -> Store {
     let store = open(dir).await;
     store
-        .insert_user(&sample_user("owner", "owner"))
+        .insert_user(&sample_user(OWNER, "owner"))
         .await
         .unwrap();
-    let meta = sample_meta(ID, "owner", "codex", "default");
+    let meta = sample_meta(ID, OWNER, "codex", "default");
     store.insert_session(&meta).await.unwrap();
     store
 }
@@ -55,7 +56,7 @@ async fn old_fact(store: &Store, seq: i64, at_ms: i64) {
     let insert = format!(
         "INSERT INTO turn_cache_facts(session_id,session_created_at_ms,turn_end_seq,
              occurred_at_ms,owner_user_id,provider,provider_account_id,stop_reason,model)
-         SELECT id,created_at_ms,{seq},{at_ms},'owner','codex','default','end_turn','old'
+         SELECT id,created_at_ms,{seq},{at_ms},'{OWNER}','codex','default','end_turn','old'
          FROM sessions"
     );
     store.execute_for_test(&insert).await.unwrap();
@@ -119,7 +120,7 @@ async fn half_a_copy_is_not_read_and_the_next_call_ends_it() {
         "WITH RECURSIVE n(seq) AS (SELECT 0 UNION ALL SELECT seq+1 FROM n WHERE seq<2499)
          INSERT INTO turn_cache_facts(session_id,session_created_at_ms,turn_end_seq,occurred_at_ms,
              owner_user_id,provider,provider_account_id,stop_reason)
-         SELECT 'sess-7',1,seq,{now},'owner','codex','default','end_turn' FROM n"
+         SELECT 'sess-7',1,seq,{now},'{OWNER}','codex','default','end_turn' FROM n"
     );
     store.execute_for_test(&many).await.unwrap();
     store
@@ -129,7 +130,7 @@ async fn half_a_copy_is_not_read_and_the_next_call_ends_it() {
         )
         .await;
     let metrics = async || {
-        let metrics = store.account_cache_metrics("owner", "codex", "default", 0, i64::MAX, "all");
+        let metrics = store.account_cache_metrics(OWNER, "codex", "default", 0, i64::MAX, "all");
         metrics.await.map(|metrics| metrics.totals.total_turns)
     };
     assert!(metrics().await.is_err());
@@ -153,7 +154,7 @@ async fn a_clear_or_purge_does_not_delete_a_turn_whose_fact_cannot_be_kept() {
     assert_eq!(store.texts(FACTS).await, ["0:", "1:"]);
 
     // The session without a transcript goes in the same purge.
-    let other = sample_meta("sess-8", "owner", "codex", "default");
+    let other = sample_meta("sess-8", OWNER, "codex", "default");
     store.insert_session(&other).await.unwrap();
     store.delete_session("sess-8").await.unwrap();
     end_turn(&store, 5).await;

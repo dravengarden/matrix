@@ -1857,7 +1857,9 @@ mod event_batch_tests {
                 .iter()
                 .map(crate::store::turn_cache_facts::ReadyFact::told)
                 .collect();
-            assert_eq!(facts, [(130, "end_turn"), (131, "end_turn")]);
+            // One per event: the fact of a repeated turn is written again.
+            let turn = |seq| (seq, "end_turn");
+            assert_eq!(facts, [turn(130), turn(131), turn(131)]);
         }
         let actual: Vec<(i64, String)> =
             sql::query_as("SELECT seq,payload FROM events ORDER BY seq")
