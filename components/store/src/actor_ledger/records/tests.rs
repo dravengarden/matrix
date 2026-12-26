@@ -160,8 +160,12 @@ fn old_copy_and_unmarked_empty_ledger_cannot_claim_a_generation() -> Result<()> 
     assert_eq!(head.generation, first);
     assert!(head.active);
     assert_eq!(head.relation, Relation::BehindOrUnknown);
-    assert!(screen::adopt(&stale.db, "one", &mut retained, Choice::Automatic).is_err());
-    assert!(screen::adopt(&stale.db, "one", &mut retained, Choice::Accept(&second)).is_err());
+    assert!(screen::adopt(&stale.db, "one", &mut retained).is_err());
+    // Losing a receipt and restoring a backup must not look alike, even
+    // when both the retained and restored generations were active.
+    let mut newer = Some(second.clone());
+    assert!(screen::adopt(&stale.db, "one", &mut newer).is_err());
+    assert_eq!(newer.as_deref(), Some(second.as_str()));
     assert_eq!(retained.as_deref(), Some(returned.as_str()));
     assert!(stale.core(|tx| screen::back(tx, "one", &returned)).is_err());
     assert!(screen::read(&stale.db, "one", &second).is_err());
@@ -171,15 +175,24 @@ fn old_copy_and_unmarked_empty_ledger_cannot_claim_a_generation() -> Result<()> 
             .core(|tx| screen::restore(tx, "one", &second))
             .is_err()
     );
-    screen::adopt(&stale.db, "one", &mut retained, Choice::Accept(&first))?;
+    // The host supplies a replacement witness only after shared settlement.
+    // Exercise the records boundary with the generation it retained.
+    let mut settled = Some(first.clone());
+    assert_eq!(
+        screen::adopt(&stale.db, "one", &mut settled)?.relation,
+        Relation::Same
+    );
     assert_eq!(stale.db.total_changes(), changes);
-    let accepted = retained.as_deref().unwrap();
+    let accepted = settled.as_deref().unwrap();
     assert_eq!(
         screen::read(&stale.db, "one", accepted)?.as_deref(),
         Some(OLD)
     );
     let updated = update(&mut stale, accepted)?;
-    assert!(screen::adopt(&stale.db, "one", &mut retained, Choice::Accept(&first)).is_err());
+    assert!(screen::read(&stale.db, "one", accepted).is_err());
+    assert!(stale.core(|tx| screen::back(tx, "one", accepted)).is_err());
+    assert!(screen::adopt(&stale.db, "one", &mut retained).is_err());
+    assert_eq!(retained.as_deref(), Some(returned.as_str()));
     let back = stale.core(|tx| screen::back(tx, "one", &updated))?;
     screen::returned(&stale.db, "one", &back)?;
     assert!(
@@ -385,10 +398,7 @@ fn lost_receipt_after_each_commit_resumes_without_repeating_the_operation() -> R
         let head = screen::inspect(&home.db, "one", retained.as_deref())?;
         assert_eq!(head.relation, Relation::Ahead);
         assert_eq!(head.active, action != "back");
-        assert_eq!(
-            screen::adopt(&home.db, "one", &mut retained, Choice::Automatic)?,
-            head
-        );
+        assert_eq!(screen::adopt(&home.db, "one", &mut retained)?, head);
         assert_eq!(
             screen::inspect(&home.db, "one", retained.as_deref())?.relation,
             Relation::Same
@@ -434,10 +444,13 @@ fn ancestry_requires_intact_links_and_only_the_first_import_can_start_without_a_
         );
     }
     let mut witness = None;
-    assert!(screen::adopt(&home.db, "one", &mut witness, Choice::Automatic).is_err());
-    let chosen = screen::adopt(&home.db, "one", &mut witness, Choice::Accept(&returned))?;
+    assert!(screen::adopt(&home.db, "one", &mut witness).is_err());
+    assert!(witness.is_none());
+    let mut settled = Some(returned.clone());
+    let chosen = screen::adopt(&home.db, "one", &mut settled)?;
+    assert_eq!(chosen.relation, Relation::Same);
     assert!(!chosen.active);
-    screen::returned(&home.db, "one", witness.as_deref().unwrap())?;
+    screen::returned(&home.db, "one", settled.as_deref().unwrap())?;
     let again = home.core(|tx| screen::forward(tx, "one", Some(&returned)))?;
     assert_eq!(
         screen::inspect(&home.db, "one", None)?.relation,

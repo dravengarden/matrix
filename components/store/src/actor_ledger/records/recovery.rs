@@ -19,12 +19,6 @@ pub struct Head {
     pub relation: Relation,
 }
 
-pub enum Choice<'a> {
-    Automatic,
-    /// An operator chose this exact verified generation after inspection.
-    Accept(&'a str),
-}
-
 struct Version {
     nonce: String,
     encoded: String,
@@ -183,25 +177,15 @@ impl Collection<'_> {
         })
     }
 
-    /// Recheck at decision time, then change only the caller's witness.
-    /// The host persists it before resuming. Repeating after a crash is safe.
-    pub fn adopt(
-        &self,
-        db: &Connection,
-        retained: &mut Option<String>,
-        choice: Choice<'_>,
-    ) -> Result<Head> {
+    /// Catch up a missed receipt without choosing a side after a restore.
+    /// The host persists the witness before resuming. If the head is older
+    /// or unrelated, the witness must come from shared settlement instead.
+    pub fn adopt(&self, db: &Connection, retained: &mut Option<String>) -> Result<Head> {
         let head = self.inspect(db, retained.as_deref())?;
-        match choice {
-            Choice::Automatic => ensure!(
-                head.relation != Relation::BehindOrUnknown,
-                "explicit generation choice required"
-            ),
-            Choice::Accept(id) => ensure!(
-                head.generation == id,
-                "selected generation is no longer current"
-            ),
-        }
+        ensure!(
+            head.relation != Relation::BehindOrUnknown,
+            "record generation requires shared settlement"
+        );
         *retained = Some(head.generation.clone());
         Ok(head)
     }

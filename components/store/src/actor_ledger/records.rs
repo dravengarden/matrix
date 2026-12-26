@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 mod recovery;
-pub use recovery::{Choice, Head, Relation};
+pub use recovery::{Head, Relation};
 
 pub struct Tables;
 

@@ -8,7 +8,7 @@ use super::{
 };
 use crate::actor_ledger::{
     Connection, CoreTx,
-    records::{Choice, Collection, Head, Row, Tables},
+    records::{Collection, Head, Row, Tables},
 };
 use anyhow::{Result, ensure};
 use serde_json::Value;
@@ -162,11 +162,6 @@ pub fn inspect(db: &Connection, owner: &str, retained: Option<&str>) -> Result<H
 }
 
 /// Update only the host's witness. The Pack cannot choose a generation.
-pub fn adopt(
-    db: &Connection,
-    owner: &str,
-    retained: &mut Option<String>,
-    choice: Choice<'_>,
-) -> Result<Head> {
-    binding(owner).adopt(db, retained, choice)
+pub fn adopt(db: &Connection, owner: &str, retained: &mut Option<String>) -> Result<Head> {
+    binding(owner).adopt(db, retained)
 }
