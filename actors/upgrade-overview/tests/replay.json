@@ -56,7 +56,7 @@
         "state": null,
         "events": [
           {
-            "schema": "cowboy.upgrade-overview/v1",
+            "schema": "matrix.upgrade-overview/v1",
             "generated_at_ms": 10,
             "service": {
               "component_release": "fixture",
