@@ -15,6 +15,7 @@ revision=$(git rev-parse HEAD)
 git diff --quiet HEAD -- || die 'commit the snapshot first'
 case "$action" in
 save)
+    [[ -f .git ]] || die "publish from a linked worktree with an external object store"
     [[ ! -e $seed && -d target/test-graph/debug/build ]] || die 'need a fresh destination and a completed graph'
     stage=$(mktemp -d -- "$seed.tmp.XXXXXX")
     trap 'rm -rf -- "$stage"' EXIT
