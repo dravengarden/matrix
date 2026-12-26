@@ -199,6 +199,7 @@ impl Broker {
                 detail.as_str(),
                 "agent subprocess exited mid-session (signal: 15 (SIGTERM))"
                     | r#"acp connection: Internal error: "Broken pipe (os error 32)""#
+                    | "acp connection: ACP v2 transport closed"
             )
         {
             // The retained worker needs an ACK to exit. Forward a neutral

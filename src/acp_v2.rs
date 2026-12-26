@@ -193,7 +193,7 @@ pub(super) async fn connect(
                 ) => result,
                 () = eof.incoming_closed() => {
                     transport.transport_closed.store(true, Ordering::Release);
-                    Err(Error::new(-32603, "ACP v2 transport closed"))
+                    Err(transport_closed())
                 }
             }
         })
@@ -603,6 +603,17 @@ pub(super) struct Session {
     pending: Mutex<Option<PendingPrompt>>,
     retained_goal: Mutex<Option<RetainedGoal>>,
     transport_closed: AtomicBool,
+}
+
+const TRANSPORT_CLOSED: &str = "ACP v2 transport closed";
+
+/// The agent closed its end of the connection.
+pub(super) fn transport_closed() -> Error {
+    Error::new(-32603, TRANSPORT_CLOSED)
+}
+
+pub(super) fn is_transport_closed(error: &Error) -> bool {
+    error.code == super::ErrorCode::INTERNAL_ERROR && error.message == TRANSPORT_CLOSED
 }
 
 pub(super) fn local_transport_loss(error: &Error) -> bool {

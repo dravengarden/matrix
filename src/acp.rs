@@ -3603,6 +3603,7 @@ pub(crate) fn settle_connection(
 
 fn stop_transport_error(error: &Error) -> bool {
     v2_protocol::local_transport_loss(error)
+        || v2_protocol::is_transport_closed(error)
         || (error.code == ErrorCode::INTERNAL_ERROR
             && matches!(
                 error.data.as_ref().and_then(serde_json::Value::as_str),
@@ -3623,6 +3624,15 @@ fn hibernation_accepts_only_idle_transport_closure() {
         assert!(settle_connection(failure(), true, false, &stop).is_err());
         assert!(settle_connection(failure(), false, false, &AtomicBool::new(false)).is_err());
     }
+    let closed = || Err(v2_protocol::transport_closed());
+    assert!(settle_connection(closed(), false, false, &stop).is_ok());
+    assert!(settle_connection(closed(), true, false, &stop).is_err());
+    let unasked = settle_connection(closed(), false, false, &AtomicBool::new(false));
+    // The broker compares this text (`observe_hibernation_event`).
+    assert_eq!(
+        unasked.unwrap_err().to_string(),
+        "acp connection: ACP v2 transport closed"
+    );
     assert!(settle_connection(Err(Error::internal_error()), false, false, &stop).is_err());
 }
 

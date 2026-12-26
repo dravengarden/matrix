@@ -1980,8 +1980,12 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn hibernation_broken_pipe_is_clean_only_for_a_confirmed_idle_stop() {
-        for outcome in ["live", "confirmed", "failed"] {
+    async fn a_closed_connection_is_clean_only_for_a_confirmed_idle_stop() {
+        let broken = r#"acp connection: Internal error: "Broken pipe (os error 32)""#;
+        let closed = "acp connection: ACP v2 transport closed";
+        let outcomes = ["live", "confirmed", "failed"];
+        let cases = [broken, closed].map(|detail| outcomes.map(|outcome| (detail, outcome)));
+        for (detail, outcome) in cases.into_iter().flatten() {
             let dir = tempfile::tempdir().unwrap();
             let (broker, _, mut rx, mut worker_rx, _hint_rx) = connected_peer(&dir);
             let mut idle = sample_snapshot(Some("antigravity"));
@@ -1990,7 +1994,6 @@ mod tests {
             idle.background_tasks = Some(0);
             broker.workers.lock().get_mut("s1").unwrap().snapshot = idle;
             while rx.try_recv().is_ok() {}
-            let detail = r#"acp connection: Internal error: "Broken pipe (os error 32)""#;
             let crash = || {
                 broker.handle_worker_event(
                     "s1",
