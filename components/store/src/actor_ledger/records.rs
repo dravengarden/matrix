@@ -7,6 +7,9 @@ use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+mod recovery;
+pub use recovery::{Choice, Head, Relation};
+
 pub struct Tables;
 
 impl CoreTables for Tables {
@@ -26,6 +29,9 @@ impl CoreTables for Tables {
             component TEXT NOT NULL, owner TEXT NOT NULL, generation TEXT PRIMARY KEY, nonce TEXT NOT NULL, snapshot TEXT NOT NULL
         ) STRICT;
         CREATE INDEX core_records_versions ON core_records_history(component,owner);
+    ", "
+        ALTER TABLE core_records_history ADD COLUMN previous TEXT;
+        ALTER TABLE core_records_history ADD COLUMN active INTEGER CHECK(active IN (0,1));
     "];
 }
 
@@ -94,30 +100,6 @@ impl Collection<'_> {
         Ok(())
     }
 
-    fn digest(&self, active: bool, nonce: &str, snapshot: &str) -> Result<String> {
-        Ok(crate::digest::hex_sha256(&serde_json::to_vec(&(
-            self.component,
-            self.owner,
-            active,
-            nonce,
-            snapshot,
-        ))?))
-    }
-
-    fn snapshot(&self, db: &Connection, generation: &str, active: bool) -> Result<Vec<Row>> {
-        let (nonce, encoded): (String,String) = db.query_row(
-            "SELECT nonce,snapshot FROM core_records_heads JOIN core_records_history USING(component,owner,generation)
-             WHERE component=? AND owner=? AND generation=? AND active=? AND length(CAST(snapshot AS BLOB))<=?",
-            params![self.component,self.owner,generation,active,3*MAX_BYTES], |r| Ok((r.get(0)?,r.get(1)?)))?;
-        ensure!(
-            self.digest(active, &nonce, &encoded)? == generation,
-            "damaged record history"
-        );
-        let rows: Vec<Row> = serde_json::from_str(&encoded)?;
-        self.check(&rows)?;
-        Ok(rows)
-    }
-
     fn indexed(&self, db: &Connection) -> Result<Vec<Row>> {
         let mut stmt = db.prepare(
             "SELECT key,revision,shape,body FROM core_records_rows
@@ -173,15 +155,28 @@ impl Collection<'_> {
 
     // Small collections only. Retain every revision, including the initial
     // import. No garbage collection until there is a host retention policy.
-    fn mark(&self, tx: &CoreTx<'_, Tables>, active: bool) -> Result<String> {
+    fn mark(
+        &self,
+        tx: &CoreTx<'_, Tables>,
+        active: bool,
+        previous: Option<&str>,
+    ) -> Result<String> {
         let rows = self.indexed(tx)?;
         self.check(&rows)?;
         let encoded = serde_json::to_string(&rows)?;
         let nonce: String = tx.query_row("SELECT hex(randomblob(16))", [], |r| r.get(0))?;
-        let generation = self.digest(active, &nonce, &encoded)?;
+        let generation = self.digest(active, &nonce, &encoded, previous)?;
         tx.execute(
-            "INSERT INTO core_records_history VALUES(?,?,?,?,?)",
-            params![self.component, self.owner, generation, nonce, encoded],
+            "INSERT INTO core_records_history VALUES(?,?,?,?,?,?,?)",
+            params![
+                self.component,
+                self.owner,
+                generation,
+                nonce,
+                encoded,
+                previous,
+                active
+            ],
         )?;
         tx.execute(
             "INSERT INTO core_records_heads VALUES(?,?,?,?) ON CONFLICT(component,owner)
@@ -209,7 +204,7 @@ impl Collection<'_> {
         for row in rows {
             self.insert(tx, row)?;
         }
-        self.mark(tx, true)
+        self.mark(tx, true, previous)
     }
 
     /// Compare both the collection generation and the individual row revision.
@@ -247,7 +242,7 @@ impl Collection<'_> {
                 row.body
             ],
         )?;
-        self.mark(tx, true)
+        self.mark(tx, true, Some(generation))
     }
 
     /// Rebuild the projection only from its authenticated current snapshot.
@@ -265,7 +260,7 @@ impl Collection<'_> {
     pub fn export(&self, tx: &CoreTx<'_, Tables>, generation: &str) -> Result<(String, Vec<Row>)> {
         let rows = self.read(tx, generation)?;
         self.clear(tx)?;
-        Ok((self.mark(tx, false)?, rows))
+        Ok((self.mark(tx, false, Some(generation))?, rows))
     }
 
     pub fn returned(&self, db: &Connection, generation: &str) -> Result<()> {

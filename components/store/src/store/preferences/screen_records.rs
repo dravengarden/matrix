@@ -8,7 +8,7 @@ use super::{
 };
 use crate::actor_ledger::{
     Connection, CoreTx,
-    records::{Collection, Row, Tables},
+    records::{Choice, Collection, Head, Row, Tables},
 };
 use anyhow::{Result, ensure};
 use serde_json::Value;
@@ -154,4 +154,19 @@ pub fn back(tx: &CoreTx<'_, Tables>, owner: &str, generation: &str) -> Result<St
 /// Verify the inactive generation before resuming the previous writer.
 pub fn returned(db: &Connection, owner: &str, generation: &str) -> Result<()> {
     binding(owner).returned(db, generation)
+}
+
+/// Compare the retained witness with the verified ledger head, without writes.
+pub fn inspect(db: &Connection, owner: &str, retained: Option<&str>) -> Result<Head> {
+    binding(owner).inspect(db, retained)
+}
+
+/// Update only the host's witness. The Pack cannot choose a generation.
+pub fn adopt(
+    db: &Connection,
+    owner: &str,
+    retained: &mut Option<String>,
+    choice: Choice<'_>,
+) -> Result<Head> {
+    binding(owner).adopt(db, retained, choice)
 }
