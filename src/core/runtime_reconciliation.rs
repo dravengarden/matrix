@@ -1,11 +1,17 @@
 //! Restart reconciliation of restored Busy turns: a turn without a worker
 //! snapshot is reported cut off only after its runtime Machine has had its
 //! chance to replay snapshots.
+use std::collections::HashMap;
+use std::time::Duration;
+
+use parking_lot::Mutex;
+use tokio::time::Instant;
+
 use super::rule_inputs::{rule_now, rule_status};
 use super::{Envelope, Event, Hub, Session, Status, WorkerSnapshot};
 use crate::matrix_session_rules::{
     Outcome, Rules,
-    restart::{self, LastTurn},
+    restart::{self, LastTurn, Verdict},
     settled,
 };
 use crate::runtime_wire::WorkerState;
@@ -17,6 +23,38 @@ fn stop_asked_key(session_id: &str) -> String {
     )
 }
 
+#[cfg(test)]
+thread_local! {
+    /// What a test does between the look at a turn and the row about it.
+    pub(crate) static BEFORE_THE_ROW: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// How long a reported worker may repeat its events before its turn is judged
+/// without them. It counts from the first report, also over a lost connection.
+pub const REPEAT_LIMIT: Duration = Duration::from_secs(15);
+
+/// A restored turn whose worker is there without it, and may still repeat how
+/// the turn ended.
+#[derive(Debug)]
+pub(super) struct Repeats {
+    worker_epoch: String,
+    /// The last event that the worker had reported when its Machine connected.
+    last_seq: u64,
+    since: Instant,
+}
+
+/// The restored turns that wait for their worker, and then for its events.
+type Waiting = HashMap<String, Option<Repeats>>;
+
+#[derive(Default)]
+pub(super) struct Restored {
+    pub(super) waiting: Mutex<Waiting>,
+    /// Held while a turn is judged: from the look at it to the row about it, and
+    /// while its wait begins or its end arrives.
+    judging: Mutex<()>,
+}
+
 type Decided = Outcome<restart::State, restart::Event, restart::Effect>;
 
 pub const RESTART_DETAIL: &str = "turn cut off by a cowboy restart — it never finished";
@@ -24,6 +62,12 @@ pub const RESTART_DETAIL: &str = "turn cut off by a cowboy restart — it never 
 /// stays the same: what waits in the queue must not leave by itself.
 const STOPPED_DETAIL: &str =
     "the last turn had stopped before Matrix restarted — it did not finish";
+
+/// Whether a restart or what it revealed is given as the reason. The late end of
+/// that turn withdraws such an interruption.
+fn blames_a_restart(detail: Option<&str>) -> bool {
+    matches!(detail, Some(RESTART_DETAIL | STOPPED_DETAIL))
+}
 
 /// Restore the Controller status from an observed runtime, otherwise use
 /// the persisted lifecycle and its bounded missing-Busy recovery behavior.
@@ -99,7 +143,7 @@ impl Hub {
         let after = decided.state;
         s.lifecycle_epoch = after.revision;
         if before.awaiting && !after.awaiting {
-            self.inner.runtime_reconciliation.lock().remove(id);
+            self.inner.runtime_reconciliation.waiting.lock().remove(id);
         }
         if after.cut_off != before.cut_off {
             let mut cut_off = self.inner.restart_interrupted.lock();
@@ -215,8 +259,9 @@ impl Hub {
         let pending: Vec<String> = self
             .inner
             .runtime_reconciliation
+            .waiting
             .lock()
-            .iter()
+            .keys()
             .cloned()
             .collect();
         let mut interrupted = Vec::new();
@@ -225,37 +270,45 @@ impl Hub {
                 // Its history decides whether the turn ended, or its actor.
                 continue;
             }
-            let placement = self.inner.sessions.lock().get(&id).map(|session| {
-                (
-                    session.meta.status,
-                    session.meta.machine_id.clone(),
-                    session.lifecycle_epoch,
-                )
-            });
-            let Some((status, machine_id, revision)) = placement else {
-                self.inner.runtime_reconciliation.lock().remove(&id);
-                continue;
-            };
-            let grace_over = restart::Command::GraceOver {
-                settled: status != Status::Busy || machine_settled(&machine_id),
-            };
-            // A snapshot claims the pending entry and advances the revision
-            // before projecting its state. The conditional write loses to it.
-            let state = self.restart_state(&id, status, revision);
-            let decided = settled(restart::Restart::decide(&state, grace_over, rule_now()));
-            for effect in decided.effects {
-                match effect {
-                    restart::Effect::Judge { then, revision } => {
-                        let revision = (Status::Busy, revision);
-                        if self.reconcile_missing_turn_at(&id, hub_status(then), revision) {
-                            interrupted.push(id.clone());
-                        }
-                    }
-                    restart::Effect::EndWait => {
-                        self.inner.runtime_reconciliation.lock().remove(&id);
-                    }
-                    restart::Effect::Resume { .. } => {}
+            let machine = |s: &Session| s.meta.machine_id.clone();
+            let machine = self.inner.sessions.lock().get(&id).map(machine);
+            let settled = machine.is_none_or(|machine| machine_settled(&machine));
+            if self.end_wait(&id, settled) {
+                interrupted.push(id);
+            }
+        }
+        interrupted
+    }
+
+    /// The time to wait for a worker is over if the Machine is `settled`; a
+    /// worker that has reported meanwhile gets the time for its events.
+    /// Returns whether the session is now interrupted.
+    fn end_wait(&self, id: &str, settled: bool) -> bool {
+        let _judging = self.inner.runtime_reconciliation.judging.lock();
+        if self.awaits_repeats(id) {
+            return self.judge_late(id);
+        }
+        let state = (self.inner.sessions.lock().get(id))
+            .map(|s| self.restart_state(id, s.meta.status, s.lifecycle_epoch));
+        let Some(state) = state else {
+            self.inner.runtime_reconciliation.waiting.lock().remove(id);
+            return false;
+        };
+        let settled = settled || state.status != rule_status(Status::Busy);
+        let grace_over = restart::Command::GraceOver { settled };
+        let over = restart::Restart::decide(&state, grace_over, rule_now());
+        let mut interrupted = false;
+        for effect in crate::matrix_session_rules::settled(over).effects {
+            match effect {
+                restart::Effect::Judge { then, revision } => {
+                    let (then, revision) = (hub_status(then), (Status::Busy, revision));
+                    interrupted =
+                        self.reconcile_missing_turn_at(id, then, revision, RESTART_DETAIL);
                 }
+                restart::Effect::EndWait => {
+                    self.inner.runtime_reconciliation.waiting.lock().remove(id);
+                }
+                restart::Effect::Resume { .. } => {}
             }
         }
         interrupted
@@ -266,34 +319,51 @@ impl Hub {
     pub fn session_runtime_reconciliation_pending(&self, session_id: &str) -> bool {
         self.inner
             .runtime_reconciliation
+            .waiting
             .lock()
-            .contains(session_id)
+            .contains_key(session_id)
     }
 
     /// Whether restored Busy sessions still await their Machine's snapshots.
     #[must_use]
     pub fn runtime_reconciliation_pending(&self) -> bool {
-        !self.inner.runtime_reconciliation.lock().is_empty()
+        !self.inner.runtime_reconciliation.waiting.lock().is_empty()
     }
 }
 
 impl Hub {
+    /// Settle a turn that no worker has, by its history. `cut_off` says why it
+    /// will not end by itself. Returns whether the session is now interrupted.
     pub(super) fn reconcile_missing_turn_at(
         &self,
         id: &str,
         completed_status: Status,
         revision: (Status, u64),
+        cut_off: &str,
     ) -> bool {
-        let last_turn = (self.inner.sessions.lock().get(id)).map_or(LastTurn::Open, |s| {
-            restart::last_turn(s.log.iter().map(rule_trace))
-        });
-        let detail = match last_turn {
-            LastTurn::Finished => {
+        let over = (self.inner.sessions.lock().get(id))
+            .map_or(Verdict::CutOff, |session| verdict(session, false));
+        self.judge_missing_turn(id, completed_status, revision, (over, cut_off))
+    }
+
+    fn judge_missing_turn(
+        &self,
+        id: &str,
+        completed_status: Status,
+        revision: (Status, u64),
+        (over, cut_off): (Verdict, &str),
+    ) -> bool {
+        #[cfg(test)]
+        if let Some(meanwhile) = BEFORE_THE_ROW.take() {
+            meanwhile();
+        }
+        let detail = match over {
+            Verdict::Finished => {
                 self.set_status_if_revision(id, Some(revision), completed_status, None);
                 return false;
             }
-            LastTurn::Stopped => STOPPED_DETAIL,
-            LastTurn::Open => RESTART_DETAIL,
+            Verdict::Stopped => STOPPED_DETAIL,
+            Verdict::CutOff | Verdict::Wait => cut_off,
         };
         self.record_restart_interruption_at(id, revision, detail)
     }
@@ -305,7 +375,9 @@ impl Hub {
     /// reconciliation. A broker-only placeholder is ignored while a persisted
     /// Busy turn is still waiting for its owner, so it cannot overwrite Busy
     /// with a speculative Starting/Running state.
-    pub fn accept_runtime_snapshot(&self, worker: &WorkerSnapshot) -> bool {
+    ///
+    /// `repeats`: the worker has reported events that did not arrive here.
+    pub fn accept_runtime_snapshot(&self, worker: &WorkerSnapshot, repeats: bool) -> bool {
         if !self.accepts_runtime_projection(&worker.session_id)
             || !self.matches_runtime_snapshot_binding(worker)
         {
@@ -315,38 +387,147 @@ impl Hub {
             return !self.session_runtime_reconciliation_pending(&worker.session_id);
         }
         let has_turn = worker.owns_in_flight_turn();
-        let decided = {
-            let mut sessions = self.inner.sessions.lock();
-            let Some(session) = sessions.get_mut(&worker.session_id) else {
-                (self.inner.runtime_reconciliation.lock()).remove(&worker.session_id);
-                return true;
-            };
-            let seen = restart::Command::WorkerSeen { has_turn };
-            self.settle_restart(&worker.session_id, session, seen)
+        let reported = Repeats {
+            worker_epoch: worker.worker_epoch.clone(),
+            last_seq: worker.last_runtime_seq,
+            since: Instant::now(),
         };
-        for event in decided.events {
-            match event {
-                restart::Event::TurnKept => tracing::info!(
-                    session = %worker.session_id,
-                    worker_epoch = %worker.worker_epoch,
-                    "detached worker adopted restored in-flight turn"
-                ),
-                restart::Event::TurnMissing => tracing::warn!(
-                    session = %worker.session_id,
-                    worker_epoch = %worker.worker_epoch,
-                    state = ?worker.state,
-                    "detached worker reconnected without the restored turn"
-                ),
-            }
-        }
-        for effect in decided.effects {
-            if let restart::Effect::Judge { then, revision } = effect {
-                let revision = (Status::Busy, revision);
-                self.reconcile_missing_turn_at(&worker.session_id, hub_status(then), revision);
-            }
-        }
+        let repeats =
+            repeats && matches!(worker.state, WorkerState::Running | WorkerState::Draining);
+        let repeats = repeats.then_some(reported);
+        let _judging = self.inner.runtime_reconciliation.judging.lock();
+        self.worker_seen(&worker.session_id, has_turn, repeats, None);
         true
     }
+
+    /// Judge the restored turn, or wait for the events that `repeats` names.
+    /// `ended` is an end that has just arrived; without one the history tells,
+    /// which may no longer hold the prompt of a long turn. Returns whether the
+    /// session is now interrupted.
+    /// The caller holds [`Restored::judging`].
+    fn worker_seen(
+        &self,
+        id: &str,
+        has_turn: bool,
+        repeats: Option<Repeats>,
+        ended: Option<LastTurn>,
+    ) -> bool {
+        let decided = {
+            let mut sessions = self.inner.sessions.lock();
+            let Some(session) = sessions.get_mut(id) else {
+                self.inner.runtime_reconciliation.waiting.lock().remove(id);
+                return false;
+            };
+            let wait = !has_turn
+                && session.meta.status == Status::Busy
+                && verdict(session, repeats.is_some()) == Verdict::Wait
+                && repeats.is_some_and(|repeats| self.wait_for_repeats(id, repeats));
+            let seen = restart::Command::WorkerSeen { has_turn, wait };
+            self.settle_restart(id, session, seen)
+        };
+        if decided.events.contains(&restart::Event::TurnKept) {
+            tracing::info!(session = %id, "detached worker adopted restored in-flight turn");
+        }
+        let mut interrupted = false;
+        for effect in decided.effects {
+            if let restart::Effect::Judge { then, revision } = effect {
+                let (then, revision) = (hub_status(then), (Status::Busy, revision));
+                interrupted = if let Some(ended) = ended {
+                    let over = (restart::verdict(ended, false), RESTART_DETAIL);
+                    self.judge_missing_turn(id, then, revision, over)
+                } else {
+                    self.reconcile_missing_turn_at(id, then, revision, RESTART_DETAIL)
+                };
+            }
+        }
+        if interrupted {
+            tracing::warn!(session = %id, "detached worker reconnected without the restored turn");
+        }
+        interrupted
+    }
+
+    /// Whether the time for them is not over yet.
+    fn wait_for_repeats(&self, id: &str, mut repeats: Repeats) -> bool {
+        let mut waiting = self.inner.runtime_reconciliation.waiting.lock();
+        let Some(slot) = waiting.get_mut(id) else {
+            return false;
+        };
+        if let Some(before) = slot {
+            repeats.since = before.since;
+        }
+        let waits = repeats.since.elapsed() < REPEAT_LIMIT;
+        *slot = Some(repeats);
+        waits
+    }
+
+    /// Whether the session's turn is judged only after its worker repeated its
+    /// events. Until then its slot stays taken.
+    #[must_use]
+    pub fn awaits_repeats(&self, id: &str) -> bool {
+        matches!(
+            self.inner.runtime_reconciliation.waiting.lock().get(id),
+            Some(Some(_))
+        )
+    }
+
+    /// The worker's events up to this one are in the history.
+    pub fn repeated_up_to(&self, id: &str, worker_epoch: &str, seq: u64) {
+        if !self.awaits_repeats(id) {
+            return;
+        }
+        let _judging = self.inner.runtime_reconciliation.judging.lock();
+        let all = matches!(
+            self.inner.runtime_reconciliation.waiting.lock().get(id),
+            Some(Some(repeats)) if repeats.worker_epoch == worker_epoch && repeats.last_seq <= seq
+        );
+        if all {
+            self.worker_seen(id, false, None, None);
+        }
+    }
+
+    /// Judge the turn without the missing events once their time is over.
+    /// Returns whether the session is now interrupted.
+    pub fn end_late_repeats(&self, id: &str) -> bool {
+        let _judging = self.inner.runtime_reconciliation.judging.lock();
+        self.judge_late(id)
+    }
+
+    fn judge_late(&self, id: &str) -> bool {
+        let late = matches!(
+            self.inner.runtime_reconciliation.waiting.lock().get(id),
+            Some(Some(repeats)) if repeats.since.elapsed() >= REPEAT_LIMIT
+        );
+        late && self.worker_seen(id, false, None, None)
+    }
+
+    /// The restored turn's own end arrived.
+    pub fn restored_turn_ended(&self, id: &str, normal: bool) {
+        let _judging = self.inner.runtime_reconciliation.judging.lock();
+        if self.awaits_repeats(id) {
+            let ended = if normal {
+                LastTurn::Finished
+            } else {
+                LastTurn::Stopped
+            };
+            self.worker_seen(id, false, None, Some(ended));
+        } else if normal {
+            self.settle_restart_interruption(id);
+        } else if self.is_reported_cut_off(id) {
+            // Nothing cut it off: it had stopped, and may only be followed by
+            // what a person sends.
+            let revision = self.status_revision(id);
+            if let Some(revision) = revision.filter(|(status, _)| *status == Status::Interrupted) {
+                self.record_restart_interruption_at(id, revision, STOPPED_DETAIL);
+            }
+        }
+    }
+}
+
+fn verdict(session: &Session, repeats: bool) -> Verdict {
+    restart::verdict(
+        restart::last_turn(session.log.iter().map(rule_trace)),
+        repeats,
+    )
 }
 
 pub(crate) fn normal_turn_completion(reason: &str) -> bool {
@@ -364,8 +545,16 @@ impl Hub {
     ) {
         let changed = restart::Command::StatusChanged {
             to: rule_status(status),
-            by_restart: matches!(detail, Some(RESTART_DETAIL | STOPPED_DETAIL)),
+            by_restart: blames_a_restart(detail),
         };
+        if status != Status::Busy && self.awaits_repeats(session_id) {
+            // What comes next is another turn.
+            self.inner
+                .runtime_reconciliation
+                .waiting
+                .lock()
+                .remove(session_id);
+        }
         self.settle_restart(session_id, s, changed);
         if status == Status::Starting && s.meta.status != Status::Starting {
             self.forget_stop_asked(session_id);
@@ -415,5 +604,5 @@ fn agent_switch_after_a_completed_turn_is_not_an_interruption() {
         let s = &sessions["switched"];
         (s.meta.status, s.lifecycle_epoch)
     };
-    assert!(!hub.reconcile_missing_turn_at("switched", Status::Running, revision));
+    assert!(!hub.reconcile_missing_turn_at("switched", Status::Running, revision, RESTART_DETAIL));
 }

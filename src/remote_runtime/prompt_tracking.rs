@@ -1007,10 +1007,11 @@ pub(super) fn project_turn_ended(
             crate::core::Status::Crashed,
             Some(crate::core::MODEL_REFUSAL_DETAIL.to_owned()),
         );
-    } else if crate::core::normal_turn_completion(stop_reason) {
-        hub.settle_restart_interruption(session_id);
     }
     let normal = crate::core::normal_turn_completion(stop_reason);
+    if !refused {
+        hub.restored_turn_ended(session_id, normal);
+    }
     hub.end_turn(session_id, Some(turn_id), normal);
 }
 

@@ -46,6 +46,8 @@ mod deferred_notice_receipts;
 mod late_echo_tests;
 #[cfg(test)]
 mod moved_output_tests;
+#[cfg(test)]
+mod restart_replay_tests;
 pub use deferred_notice_receipts::reconcile_deferred_undelivered_notices_for_machine;
 mod cache_events;
 mod departing_cleanup;
@@ -68,6 +70,7 @@ mod prompt_tracking;
 mod protocol_gate;
 pub mod pump_observation;
 mod refused_start;
+mod repeats;
 mod reset_admission;
 #[cfg(test)]
 pub(crate) use reset_admission::tests::named_reload_fixture;

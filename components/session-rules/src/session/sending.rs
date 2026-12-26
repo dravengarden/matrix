@@ -996,7 +996,9 @@ impl Turn<'_> {
             return Err(Refusal::NotCurrent);
         }
         if let Some(freed) = freed {
-            self.s.stop_asked = false;
+            if restart::ends_stop(self.s.status, normal) {
+                self.s.stop_asked = false;
+            }
             if freed {
                 self.forget_sent();
                 self.drain_automatic();

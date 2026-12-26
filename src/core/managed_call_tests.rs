@@ -87,17 +87,17 @@ fn a_bound_session_settles_on_its_surviving_workers_release_before_acceptance() 
         hub.session_info("bound").unwrap().meta.provider_version,
         "3.4.0"
     );
-    assert!(!hub.accept_runtime_snapshot(&worker));
+    assert!(!hub.accept_runtime_snapshot(&worker, false));
 
     // The record ran ahead of the live worker; its owner defines the
     // release, and only then does the acceptance fence admit it.
     worker.launch.as_mut().unwrap().execution_binding = binding;
-    assert!(!hub.accept_runtime_snapshot(&worker));
+    assert!(!hub.accept_runtime_snapshot(&worker, false));
     hub.reconcile_provider_release(&worker);
     let settled = hub.session_info("bound").unwrap().meta;
     assert_eq!(settled.provider_version, "3.3.0");
     assert_eq!(settled.provider_generation_digest, "older-generation");
-    assert!(hub.accept_runtime_snapshot(&worker));
+    assert!(hub.accept_runtime_snapshot(&worker, false));
 }
 
 #[test]
