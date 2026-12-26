@@ -1,5 +1,18 @@
 //! Dormant homes for session assignments and two kinds of evidence that survive
 //! the session. Each moves separately. No registration or purge writer changes.
+//!
+//! Before assigning a release number to 1038:
+//!
+//! * Switch the purge proof INSERT, fork reservation and receipt UPDATEs
+//!   on delete and clear in the same release as their readers. The guards
+//!   refuse all of those Main writes after a move. Readers include
+//!   `worktree_deletion` (including HISTORICAL), `retained_session_ids`,
+//!   freeze floors, `transcript_candidates` and `transcript_head`.
+//! * Record a ledger proof only after the Main DELETE commits. In doubt,
+//!   `worktree_deletion` must return an error or `LiveOrUnsupported`.
+//! * Give `fence_assignments` a ledger path for halt, `copy_definitions`
+//!   and `restore_definitions`. Updating moved assignments in Main is
+//!   refused and would block the return of experiment definitions.
 mod assignments;
 mod evidence;
 #[cfg(test)]

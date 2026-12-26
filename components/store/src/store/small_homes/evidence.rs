@@ -28,7 +28,10 @@ impl Proof {
     }
 
     fn fact(&self) -> Value {
-        json!({"session_id": self.session_id, "kept": self.execution.is_empty()})
+        // Preserve the original placement in the before-choice copy even
+        // when the chosen rows must keep the worktree.
+        json!({"session_id": self.session_id, "kept": self.execution.is_empty(),
+            "runtime":self.runtime,"execution":self.execution,"incarnation":self.incarnation})
     }
 
     // The empty placement is the purge writer's instruction to keep the worktree.
@@ -69,9 +72,10 @@ impl Receipt {
             "state": self.state, "created_at_ms": self.created_at_ms, "updated_at_ms": self.updated_at_ms})
     }
 
-    // The fork reader refuses this operation, even after returning to Main.
+    // Both states close a fork, but HISTORICAL takes "deleted" as proof
+    // that the worktree may go. A restore cannot supply that proof.
     fn uncertain(&mut self) {
-        "deleted".clone_into(&mut self.state);
+        "cleared".clone_into(&mut self.state);
     }
 }
 
@@ -124,7 +128,7 @@ macro_rules! evidence {
             }
 
             fn read(db: &Connection) -> Result<Self::Rows> {
-                let mut query = db.prepare(concat!("SELECT body FROM core_", $name, "_rows ORDER BY ordinal"))?;
+                let mut query = db.prepare(concat!("SELECT body FROM core_", $name, "_rows ORDER BY ", $index))?;
                 let rows = query.query_map([], |row| row.get::<_,String>(0))?;
                 rows.map(|body| Ok(serde_json::from_str(&body?)?)).collect()
             }

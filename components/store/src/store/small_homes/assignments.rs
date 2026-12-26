@@ -43,6 +43,43 @@ pub(in crate::store) struct Assignment {
 }
 
 impl Assignment {
+    fn key(&self) -> (i64, &str) {
+        (self.session_created_at_ms, &self.experiment_id)
+    }
+
+    // A session can have only one effective arm per layer, even if the
+    // two copies assigned it to different experiments.
+    fn same_slot(&self, other: &Self) -> bool {
+        self.session_created_at_ms == other.session_created_at_ms
+            && (self.experiment_id == other.experiment_id
+                || (self.layer == other.layer && self.arm_id.is_some() && other.arm_id.is_some()))
+    }
+
+    fn same_target(&self, other: &Self) -> bool {
+        self.resolved_target_json == other.resolved_target_json
+            || matches!(
+                (serde_json::from_str::<Value>(&self.resolved_target_json),
+                 serde_json::from_str::<Value>(&other.resolved_target_json)),
+                (Ok(a), Ok(b)) if a == b
+            )
+    }
+
+    fn reconcile(&mut self, other: &Self) {
+        if self.arm_id.is_none() || self.exposure_state == "fenced" {
+            return;
+        }
+        if self.experiment_id != other.experiment_id
+            || self.experiment_revision != other.experiment_revision
+            || self.arm_id != other.arm_id
+            || !self.same_target(other)
+            || other.exposure_state == "fenced"
+        {
+            "fenced".clone_into(&mut self.exposure_state);
+        } else if other.exposure_state == "exposed" {
+            "exposed".clone_into(&mut self.exposure_state);
+        }
+    }
+
     fn fact(&self) -> Value {
         json!({"session_id": self.session_id, "session_created_at_ms":self.session_created_at_ms,
             "experiment_id":self.experiment_id,"experiment_revision":self.experiment_revision,
@@ -54,7 +91,7 @@ impl SessionDomain for Assignments {
     const FORMAT: u32 = super::FORMAT;
     const COMMAND: &'static str = "matrix operator home-domains";
     const AFTER: &'static str =
-        "Disputed or pending assignments are fenced. No assignment is drawn again.";
+        "Matching assignments retain exposure and safety fences. Conflicting arms are fenced.";
     const MAIN: &'static [(&'static str, &'static str)] =
         &[("session_experiment_assignments", "{}.session_id")];
     type Rows = Vec<Assignment>;
@@ -136,22 +173,30 @@ impl SessionDomain for Assignments {
         Ok(())
     }
 
-    fn is_over(rows: &Self::Rows) -> Result<()> {
-        ensure!(
-            !rows.iter().any(|r| r.exposure_state == "assigned_pending"),
-            "assignment exposure is pending"
-        );
+    fn is_over(_rows: &Self::Rows) -> Result<()> {
+        // Pending describes exposure history. It can last for the entire session.
         Ok(())
     }
 
     fn join(mut kept: Self::Rows, other: Option<&Self::Rows>, _with: &()) -> Result<Self::Rows> {
-        for row in &mut kept {
-            if row.exposure_state == "assigned_pending"
-                || !other.is_some_and(|rows| rows.contains(row))
+        for row in other.into_iter().flatten() {
+            if let Some(own) = kept
+                .iter_mut()
+                .find(|own| own.arm_id.is_some() && own.same_slot(row))
             {
-                "fenced".clone_into(&mut row.exposure_state);
+                own.reconcile(row);
+            } else if row.arm_id.is_some() && row.exposure_state == "fenced" {
+                // A choice cannot lift an existing safety stop, even if the
+                // chosen snapshot predates enrollment.
+                if let Some(unarmed) = kept.iter_mut().find(|own| own.key() == row.key()) {
+                    // Keep the original armed stop, never fence an ineligible row.
+                    unarmed.clone_from(row);
+                } else {
+                    kept.push(row.clone());
+                }
             }
         }
+        kept.sort_by(|a, b| a.key().cmp(&b.key()));
         Ok(kept)
     }
 
@@ -225,6 +270,8 @@ mod tests {
         unarmed.arm_id = None;
         unarmed.assignment_source = "ineligible".into();
         assert_eq!(joined(&unarmed, &own), unarmed);
+        let stop = row("fenced");
+        assert_eq!(joined(&unarmed, &stop), stop);
         assert_eq!(joined(&own, &own), own);
         for other in [
             Assignment {
