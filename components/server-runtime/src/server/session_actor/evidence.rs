@@ -17,7 +17,7 @@ use tokio::{
 
 use crate::{
     core::{ActorWay, HandoffOwner, Hub, SessionMeta, is_attempt_cmid},
-    matrix_session_rules::session::Stage,
+    matrix_session_rules::{Status, session::Stage},
     remote_runtime::RemoteRuntime,
     runtime_router::RuntimeRouter,
     server::startup_tasks::{
@@ -45,23 +45,25 @@ pub struct Evidence {
     missing: Missing,
 }
 
+type Seen = (u64, Option<u64>);
+
 /// Since when the connected Machine has had no worker for a prompt, by session.
 #[derive(Default)]
 struct Missing {
     /// A worker can come back later than its Machine.
     limit: Duration,
-    /// With the number of the prompt.
-    since: HashMap<String, (u64, Instant)>,
+    /// With the number of the prompt and the revision of the session's status.
+    since: HashMap<String, (Seen, Instant)>,
 }
 
 impl Missing {
     /// Whether it has been missing for long enough at `now`. Any other look at the
     /// session has to [`Self::end`] it.
-    fn long(&mut self, session: &str, epoch: u64, now: Instant) -> bool {
+    fn long(&mut self, session: &str, seen: Seen, now: Instant) -> bool {
         let since = self.since.entry(session.to_owned());
-        let since = since.or_insert((epoch, now));
-        if since.0 != epoch {
-            *since = (epoch, now);
+        let since = since.or_insert((seen, now));
+        if since.0 != seen {
+            *since = (seen, now);
         }
         now.duration_since(since.1) >= self.limit
     }
@@ -160,9 +162,12 @@ impl Evidence {
             self.missing.end(id);
         }
         if let Some(way) = open {
-            done = self
-                .look_for(from, session, settled, &way, view.taken)
-                .await;
+            // An end that was heard needs no proof that the worker is gone. When the Hub
+            // gives a turn up, it has heard nothing.
+            let ended = way.stage == Stage::Delivered
+                && !view.taken
+                && view.status != Some(Status::Interrupted);
+            done = self.look_for(from, session, settled, &way, ended).await;
             if !done && view.taken && way.stage == Stage::Delivered {
                 return false;
             }
@@ -198,13 +203,13 @@ impl Evidence {
             // One of this process has no Machine that could tell.
             HandoffOwner::Gone if session.machine_id == "local" => Some(false),
             HandoffOwner::Gone => {
-                // Who asks knows that this Machine says no more.
+                // One that is away for however long proves nothing.
                 let runtime = from.router.runtime(&session.machine_id);
                 let absent = |runtime: &RemoteRuntime| {
                     runtime.connected() && runtime.worker_absent(&session.id)
                 };
                 runtime
-                    .is_none_or(|runtime| absent(&runtime))
+                    .is_some_and(|runtime| absent(&runtime))
                     .then_some(true)
             }
         }
@@ -212,7 +217,7 @@ impl Evidence {
 
     /// Whether the worker that had this very prompt is gone, with nothing more to
     /// come from it. None: no worker of this process is known to have left it. The
-    /// turn of the prompt can still seem to run then.
+    /// turn of the prompt can still seem to run then. It can come back with the prompt.
     fn left(
         from: &Sources<'_>,
         session: &SessionMeta,
@@ -222,7 +227,7 @@ impl Evidence {
         let lost = from.hub.lost_actor_handoffs(&session.id);
         let lost = (lost.iter()).find(|lost| lost.is_left() && lost.is_attempt(&way.sought))?;
         let owner = owner(from.router, settled, session);
-        Some(!from.hub.lost_handoff_waits(lost, &owner))
+        Some(!owner.may_have_any() && !from.hub.lost_handoff_waits(lost, &owner))
     }
 
     /// The message IDs under which an echo would be that of this prompt. Its own
@@ -307,13 +312,15 @@ impl Evidence {
         session: &SessionMeta,
         settled: &impl Fn(&str) -> bool,
         way: &ActorWay,
-        runs: bool,
+        ended: bool,
     ) -> bool {
         let left = || Self::left(from, session, settled, way);
         let waits = || left().map_or_else(|| Self::waits(from, session, settled), |left| !left);
-        // An end that was heard needs no proof that the worker is gone.
-        let ended = !runs && way.stage == Stage::Delivered;
         let missing = || ended || Self::misses(from, session, settled) == Some(false);
+        let seen = || {
+            let status = from.hub.status_revision(&session.id);
+            (way.epoch, status.map(|(_, revision)| revision))
+        };
         if waits() {
             self.missing.end(&session.id);
             return false;
@@ -323,7 +330,7 @@ impl Evidence {
         } else if Self::misses(from, session, settled).is_none() {
             self.missing.end(&session.id);
             return false;
-        } else if !(self.missing).long(&session.id, way.epoch, Instant::now()) {
+        } else if !(self.missing).long(&session.id, seen(), Instant::now()) {
             return false;
         }
         let Ok(ids) = Self::its_ids(from, &session.id, way).await else {
@@ -418,14 +425,22 @@ mod delivery_a3_missing {
     fn a_worker_is_missing_only_after_the_whole_time_for_the_same_prompt() {
         let mut missing = Evidence::after(ABSENCE_LIMIT).missing;
         let start = Instant::now();
+        let seen = |epoch| (epoch, Some(1));
         let at = |seconds| start + Duration::from_secs(seconds);
-        assert!(!missing.long("s", 1, at(0)));
-        assert!(!missing.long("s", 1, at(59)));
-        assert!(missing.long("s", 1, at(60)));
-        assert!(!missing.long("s", 2, at(61)), "another prompt");
-        assert!(!missing.long("other", 2, at(61)), "another session");
+        assert!(!missing.long("s", seen(1), at(0)));
+        assert!(!missing.long("s", seen(1), at(59)));
+        assert!(missing.long("s", seen(1), at(60)));
+        assert!(!missing.long("s", seen(2), at(61)), "another prompt");
+        assert!(!missing.long("other", seen(2), at(61)), "another session");
         missing.end("s");
-        assert!(!missing.long("s", 2, at(200)), "it was there in between");
-        assert!(missing.long("s", 2, at(260)));
+        assert!(
+            !missing.long("s", seen(2), at(200)),
+            "it was there in between"
+        );
+        assert!(missing.long("s", seen(2), at(260)));
+        assert!(
+            !missing.long("s", (2, Some(2)), at(261)),
+            "its status changed"
+        );
     }
 }

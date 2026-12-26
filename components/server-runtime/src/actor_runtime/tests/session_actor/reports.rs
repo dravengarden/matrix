@@ -21,6 +21,10 @@ const SCOPE: &str = "owner/session";
 
 /// A Hub whose dispatcher runs, but takes nothing of its own here.
 fn hub(sessions: &[&str]) -> (Hub, mpsc::Receiver<DispatchReq>) {
+    hub_on(sessions, "host-a")
+}
+
+fn hub_on(sessions: &[&str], machine: &str) -> (Hub, mpsc::Receiver<DispatchReq>) {
     let hub = Hub::new();
     let (tx, rx) = mpsc::channel(8);
     hub.set_dispatch_tx(tx);
@@ -33,7 +37,7 @@ fn hub(sessions: &[&str]) -> (Hub, mpsc::Receiver<DispatchReq>) {
             provider_account_id: ProviderAccountId::default(),
             provider_auth_generation: None,
             provider_behavior: None,
-            machine_id: "host-a".into(),
+            machine_id: machine.into(),
             workspace_id: None,
             workspace_name: None,
             workspace_source_path: None,
@@ -364,7 +368,7 @@ async fn reports_lost_with_the_process_are_made_up_for_after_the_start() -> Resu
             runs,
         } = case;
         let dir = tempdir()?;
-        let (first, _rx) = hub(&[S]);
+        let (first, _rx) = hub_on(&[S], "local");
         let host = shown(dir.path(), &first).await?;
         give(&host, "request/begin", &begin()).await?;
         let epoch = sent(give(&host, "client/a", &submit("a", "a", "a")).await?).unwrap();
@@ -390,7 +394,7 @@ async fn reports_lost_with_the_process_are_made_up_for_after_the_start() -> Resu
         host.shutdown().await?;
         drop(host);
 
-        let (second, _rx) = hub(&[S]);
+        let (second, _rx) = hub_on(&[S], "local");
         let origin = crate::prompt_origin::DeliveryOrigin::Owner;
         second.record_prompt_dispatch(S, "a".into(), origin.clone(), origin, 1);
         if echoed {
@@ -468,8 +472,8 @@ async fn reports_lost_with_the_process_are_made_up_for_after_the_start() -> Resu
                 assert_eq!(stage, Some(Stage::Leaving));
                 assert_eq!(seen.drafts.len(), 0, "{case:?}");
             }
-            // The Hub saw the end of an accepted prompt's turn itself.
-            Some(accepted) if echoed || (accepted && runs) => {
+            // The end of its turn does not say that the agent had it.
+            Some(_) if echoed => {
                 assert_eq!(stages(&host)[0], name("ended"), "{case:?}");
                 assert!(seen.drafts.is_empty(), "{case:?}");
             }

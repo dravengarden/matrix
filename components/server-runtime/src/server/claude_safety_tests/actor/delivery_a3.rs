@@ -1,7 +1,7 @@
 //! What a session's actor finds out about a prompt that the Machine accepted and no
 //! agent showed: a person's prompt and a notice alike.
 use super::{
-    evidence::{Told, listen, look, nothing_in_the_hub, over, settle, shown, text, until},
+    evidence::{Told, listen, look, look_if, nothing_in_the_hub, over, settle, shown, text, until},
     lost_workers::kept,
     notices::{NOTICE, tell},
     *,
@@ -227,6 +227,58 @@ async fn delivery_a3_idle_or_gone_waits_for_a_worker_that_may_come_back() {
     actors.end(End::Release).await;
 }
 
+/// The Controller runs for so long that a Machine which is away counts as settled. That
+/// says nothing about its worker, also when the Hub has given the turn up.
+#[tokio::test]
+async fn delivery_a3_offline_machine_decides_nothing() {
+    const LIMIT: Duration = Duration::from_secs(3);
+    for given_up in [false, true] {
+        for back in [false, true] {
+            let case = format!("given up {given_up}, back {back}");
+            let directory = tempfile::tempdir().unwrap();
+            let machine = Machine::default();
+            let (mut actors, told) = accepted(directory.path(), &machine, Sent::Prompt).await;
+            listen(&mut actors, told);
+            let mut evidence = Evidence::after(LIMIT);
+            look_for(&actors, &mut evidence, Duration::from_millis(500)).await;
+            actors.hub.disconnect();
+            actors.hub.state().runtime_router.remove(MACHINE);
+            if given_up {
+                let hub = actors.hub.hub();
+                hub.set_status("s", crate::core::Status::Interrupted, None);
+                over(&actors).await;
+            }
+            let until = tokio::time::Instant::now() + LIMIT * 2;
+            while tokio::time::Instant::now() < until {
+                look_if(&actors, &mut evidence, |_| true).await;
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            assert_eq!(kept(&actors), [], "{case}: away");
+            if !back {
+                machine.part_worker("s");
+            }
+            actors.hub.reconnect(&machine).await;
+            if back {
+                machine.echo("s", "a", "a");
+                until_shown(&actors, "a").await;
+                look_for(&actors, &mut evidence, LIMIT * 2).await;
+                assert_eq!(kept(&actors), [], "{case}");
+            } else {
+                look_for(&actors, &mut evidence, LIMIT / 2).await;
+                assert_eq!(kept(&actors), [], "{case}: too early");
+                look_for(&actors, &mut evidence, LIMIT * 2).await;
+                assert_eq!(kept(&actors), Sent::Prompt.draft(), "{case}");
+            }
+            assert_eq!(count(&machine.settled().await, "a"), 1, "{case}");
+            actors.end(End::Release).await;
+        }
+    }
+}
+
+async fn until_shown(actors: &Actors, item: &str) {
+    until("the text is gone", || text(actors, item).is_none()).await;
+}
+
 /// The Trash sends nothing, and still finds out what became of a prompt.
 #[tokio::test]
 async fn delivery_a3_trash_settles_a_prompt_that_no_agent_showed() {
@@ -377,7 +429,6 @@ async fn delivery_a3_stop_holds_back_a_prompt_that_is_shown_during_its_preparati
     let hub = actors.hub.hub().clone();
     hub.mark_session("s", crate::core::SessionMark::Moved);
     maintain(&actors);
-    let mut errors = hub.subscribe();
     give(&actors.host, "s", "first", &submit("a")).await;
     assert!(machine.wait_for(1).await, "{}", actors.hub.explain().await);
     actors.stage("s", Some(Stage::Delivered)).await;
@@ -394,6 +445,7 @@ async fn delivery_a3_stop_holds_back_a_prompt_that_is_shown_during_its_preparati
     .await;
     give(&actors.host, "s", "second", &submit("b")).await;
 
+    let mut errors = hub.subscribe();
     let latch = SqliteWriteLatch::new("prompt_dispatches::record");
     *armed.lock() = Some(Arc::clone(&latch));
     machine.finish("s");

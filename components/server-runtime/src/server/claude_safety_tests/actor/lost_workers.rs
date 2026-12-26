@@ -56,6 +56,8 @@ async fn a_prompt_whose_worker_is_gone_becomes_one_draft_unless_the_agent_showed
             settle(&actors).await;
             if next && !echoed {
                 assert_eq!(state(&actors.host, "s").queue.len(), 1);
+                let (queue, _) = actors.hub.hub().queue_and_drafts("s", |_| true).unwrap();
+                assert_eq!((queue.len(), queue[0].text.as_str()), (1, "b"));
                 assert_eq!(machine.settled().await.len(), 1);
                 let now = Rule::SendNow {
                     id: "b".to_owned(),

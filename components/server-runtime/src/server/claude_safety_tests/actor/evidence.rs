@@ -375,14 +375,24 @@ async fn an_open_prompt_waits_for_the_output_that_the_machine_keeps() {
 
 /// Whether anything is left to decide, for the Hub's prompts and the actors'.
 pub(super) async fn look(actors: &Actors, evidence: &mut Evidence) -> bool {
-    let app = actors.hub.state();
+    let router = &actors.hub.state().runtime_router;
     let settled = |id: &str| {
-        let runtime = app.runtime_router.runtime(id);
+        let runtime = router.runtime(id);
         runtime.is_some_and(|runtime| runtime.inventory_settled())
     };
+    look_if(actors, evidence, settled).await
+}
+
+/// `settled`: whether what the Machine reports now counts as all it has.
+pub(super) async fn look_if(
+    actors: &Actors,
+    evidence: &mut Evidence,
+    settled: impl Fn(&str) -> bool,
+) -> bool {
+    let app = actors.hub.state();
     let (store, router) = (app.store.as_ref(), &app.runtime_router);
     let hub = LostHandoffs::default()
-        .settle(&app.hub, store, router, settled)
+        .settle(&app.hub, store, router, &settled)
         .await;
     assert_eq!(hub, None, "the Hub decides about a prompt of an actor");
     let sources = Sources {
