@@ -462,3 +462,41 @@ fn registry_operations_keep_latest_retirement_and_show_superseded_claim() -> Res
     assert!(Tables::join(old, Some(&snapshot("different", 3)), &()).is_err());
     Ok(())
 }
+
+#[test]
+fn registry_checks_secondary_journal_keys_before_either_choice() -> Result<()> {
+    for (table, first, second, distinct) in [
+        (
+            "provider_login_operations",
+            json!([OWNER, "one", "hash", "request", LOGIN]),
+            json!([OWNER, "two", "other", "request", LOGIN]),
+            json!([OWNER, "two", "other", "next", LOGIN]),
+        ),
+        (
+            "provider_grant_routes",
+            json!(["first", OWNER, "one"]),
+            json!(["second", OWNER, "one"]),
+            json!(["second", OWNER, "two"]),
+        ),
+    ] {
+        let snapshot = |row: Value| {
+            let mut rows: Rows = super::super::TABLES
+                .iter()
+                .map(|t| (t.name.into(), Vec::new()))
+                .collect();
+            rows.insert(table.into(), vec![row.as_array().unwrap().clone()]);
+            rows
+        };
+        let a = snapshot(first);
+        let b = snapshot(second);
+        for (own, other) in [(&a, &b), (&b, &a)] {
+            let error = Tables::join(own.clone(), Some(other), &()).unwrap_err();
+            assert!(error.to_string().contains("conflicting operation keys"));
+        }
+        assert_eq!(
+            Tables::join(a, Some(&snapshot(distinct)), &())?[table].len(),
+            2
+        );
+    }
+    Ok(())
+}
