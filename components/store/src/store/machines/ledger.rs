@@ -624,7 +624,7 @@ impl Store {
     /// The move of a later release. From its mark on, the main Store refuses every
     /// change of the old rows, also by another process or in the transaction of
     /// another domain. So nobody enrols, revokes or locks a Machine there.
-    pub(super) async fn move_machines(
+    pub(in crate::store) async fn move_machines(
         &self,
         home: &std::path::Path,
         ledger: &crate::actor_ledger::Ledger,

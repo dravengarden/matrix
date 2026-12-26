@@ -173,26 +173,24 @@ pub async fn start_usage(
     store: Option<&Store>,
     files: &Files,
     home: Option<&Arc<HomeAdmissionHttpService>>,
-) -> anyhow::Result<()> {
+) {
     if ledger_format::READER < ledger_format::USAGE {
-        return Ok(());
+        return;
     }
     let Some(store) = store.filter(|store| store.backend_name() == "sqlite") else {
-        return Ok(());
+        return;
     };
-    let directory = files
-        .places
-        .home
-        .as_deref()
-        .context("usage requires the configured Home")?;
-    let ledger = home
-        .context("missing usage Home")?
-        .ledger()
-        .await
-        .context("missing usage ledger")?;
+    let ledger = match home {
+        Some(service) => service.ledger().await,
+        None => None,
+    };
     store
-        .start_usage(directory, &ledger, files.floor.as_deref())
-        .await
+        .start_usage(
+            files.places.home.as_deref(),
+            ledger.as_ref(),
+            files.floor.as_deref(),
+        )
+        .await;
 }
 
 struct Parts {
@@ -332,11 +330,29 @@ impl Parts {
     ) -> anyhow::Result<()> {
         if let Some(accept) = accept {
             return match domain {
-                Domain::Catalog => {
+                Domain::Catalog | Domain::Usage => {
                     let keep = match target {
                         Target::Main => Keep::Main,
                         Target::Home => Keep::Home,
                     };
+                    if domain == Domain::Usage {
+                        let home = self
+                            .files
+                            .places
+                            .home
+                            .as_deref()
+                            .context("missing usage Home")?;
+                        return self
+                            .store
+                            .settle_usage(
+                                home,
+                                &self.ledger,
+                                self.files.floor.as_deref(),
+                                keep,
+                                &accept,
+                            )
+                            .await;
+                    }
                     self.store.settle_catalog(&self.ledger, keep, &accept).await
                 }
                 Domain::PinnedDocuments if target == Target::Home => {
@@ -460,6 +476,12 @@ impl HomeDomains {
             });
             let difference = match domain {
                 Domain::Catalog => self.parts.store.catalog_difference().await?,
+                Domain::Usage => {
+                    self.parts
+                        .store
+                        .usage_difference(&self.parts.ledger)
+                        .await?
+                }
                 Domain::PinnedDocuments => self.parts.store.pins_difference().await?,
                 _ => None,
             };
@@ -519,7 +541,7 @@ impl HomeDomains {
         self.run(domain, target, None).await
     }
 
-    /// Go on with the rows of `target`, after a restore that left two catalogs
+    /// Go on with the rows of `target`, after a restore that left two copies
     /// from different times. `accept` is what the status shows for them.
     ///
     /// # Errors

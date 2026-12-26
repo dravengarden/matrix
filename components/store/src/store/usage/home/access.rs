@@ -128,6 +128,7 @@ pub(in crate::store) async fn ingest(
     ledger
         .core::<Usage, _>(WriteClass::Stream { bytes }, move |db| {
             ensure!(ledger_place::has::<Usage>(db)?, "usage outside Home");
+            require_machines(db)?;
             if let Some(epoch) = epoch {
                 let current: bool = db.query_row(
                     "SELECT EXISTS(SELECT 1 FROM core_machines_rows
@@ -184,6 +185,7 @@ pub(in crate::store) async fn set_execution(
     ledger
         .core::<Usage, _>(WriteClass::Control, move |tx| {
             ensure!(ledger_place::has::<Usage>(tx)?, "usage outside Home");
+            require_machines(tx)?;
             if let Some(machine) = machine {
                 machine_exists(tx, &machine)?;
                 tx.execute(

@@ -13,12 +13,14 @@ use crate::{
     store::{
         StorageBackend, Store,
         ledger_place::{self, Back, Domain, DomainPlace, Place, Table},
+        machines::ledger::MachineTables,
         observed_sql as sql,
     },
 };
 
 pub(in crate::store) mod access;
 mod moving;
+mod restored;
 #[cfg(test)]
 mod tests;
 
@@ -57,7 +59,7 @@ impl CoreTables for Usage {
     "];
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, serde::Serialize)]
 pub(in crate::store) struct Rows {
     events: Vec<Value>,
     producers: Vec<Value>,
@@ -129,6 +131,21 @@ fn put_producer(db: &Connection, row: &Value) -> Result<()> {
     Ok(())
 }
 
+fn require_machines(db: &Connection) -> Result<String> {
+    ensure!(
+        ledger_place::has::<MachineTables>(db)?,
+        "move Machines to Home before usage"
+    );
+    let generation: String = db.query_row(
+        "SELECT generation FROM core_machines_moved WHERE singleton=1",
+        [],
+        |row| row.get(0),
+    )?;
+    ensure!(!generation.is_empty(), "missing Machines generation");
+    db.prepare("SELECT id, connection_epoch, revoked_at_ms FROM core_machines_rows")?;
+    Ok(generation)
+}
+
 impl Domain for Usage {
     const FORMAT: u32 = ledger_format::USAGE;
     const REPEATS: bool = true;
@@ -176,6 +193,16 @@ impl Domain for Usage {
     }
 
     fn write(tx: &CoreTx<'_, Self>, rows: &Rows, at_ms: i64) -> Result<()> {
+        // This check and the reverse dependency commit with the usage mark.
+        require_machines(tx)?;
+        tx.of::<MachineTables>().execute_batch(
+            "CREATE TRIGGER IF NOT EXISTS core_machines_usage_return
+             BEFORE DELETE ON core_machines_moved WHEN EXISTS(SELECT 1 FROM core_usage_moved)
+             BEGIN SELECT RAISE(ABORT,'return usage before Machines'); END;
+             CREATE TRIGGER IF NOT EXISTS core_machines_usage_generation
+             BEFORE UPDATE OF generation ON core_machines_moved WHEN EXISTS(SELECT 1 FROM core_usage_moved)
+             BEGIN SELECT RAISE(ABORT,'return usage before Machines'); END;"
+        )?;
         for row in &rows.events {
             insert_event(tx, row)?;
         }

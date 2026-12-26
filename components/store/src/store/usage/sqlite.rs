@@ -995,14 +995,17 @@ impl SqliteStorage {
 
     pub(in crate::store) async fn purge_provider_usage(&self, retention_days: i32) -> Result<u64> {
         let cutoff = now_ms().saturating_sub(i64::from(retention_days) * 86_400_000);
-        if let Some(ledger) = self.usage_writer()? {
-            return super::home::access::purge(ledger, cutoff).await;
-        }
+        // Expire both copies with one cutoff. Count only the authoritative
+        // rows. A retry after either commit is harmless.
+        let moved = match self.usage_writer()? {
+            Some(ledger) => Some(super::home::access::purge(ledger, cutoff).await?),
+            None => None,
+        };
         let result = sql::query("DELETE FROM provider_usage_events WHERE received_at_ms < ?1")
             .bind(cutoff)
             .execute(&self.pool)
             .await
             .context("purge SQLite provider usage ledger")?;
-        Ok(result.rows_affected())
+        Ok(moved.unwrap_or(result.rows_affected()))
     }
 }
