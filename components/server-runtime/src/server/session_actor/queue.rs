@@ -54,7 +54,7 @@ pub(super) fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
-pub(in crate::server) fn head(state: &State, context: &Context) -> Option<ActorHead> {
+fn head(state: &State, context: &Context) -> Option<ActorHead> {
     let first = state.queue.first()?;
     let requested = first.request.is_some();
     let after = if requested {
