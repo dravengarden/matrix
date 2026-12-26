@@ -268,7 +268,8 @@ impl Here {
 
     /// Read or replace context only in the binding's own transaction.
     pub fn within(&self, tx: &crate::session_rows::Tx<'_>) -> Result<Stored> {
-        ContextTables::read(&self.0.within(tx)?, self.session())
+        let own = self.0.within(tx)?;
+        ContextTables::read(&own, self.session())
     }
 
     pub fn replace_context(
