@@ -18,7 +18,7 @@ use crate::account_controls::{
 use crate::actor_ledger::CoreTables as _;
 use crate::file_origin::{DataFile, Origins};
 use crate::provider_account::AccountFenceAction;
-use crate::store::observed_sql as sql;
+use crate::store::{finish, observed_sql as sql};
 use anyhow::{Context as _, Result};
 use std::collections::{BTreeMap, BTreeSet};
 use tokio::sync::RwLockReadGuard;
@@ -43,13 +43,13 @@ macro_rules! holds {
         }
     }};
     // The same for a change. In the main Store its lock does what the other one does.
-    ($store:expr, change $ask:ident($($value:expr),*), $main:expr $(,)?) => {{
-        let _changing = $store.changing_admission();
+    ($store:expr, $changing:ident, change $ask:ident($($value:expr),*), $main:expr $(,)?) => {{
+        let $changing = $store.changing_admission();
         let stay = $store.stay::<HoldTables>().await?;
         match stay.home() {
             Some(home) => {
-                let _alone = $store.moved.hold_changes.write().await;
-                ledger::$ask(home, $($value),*).await
+                let alone = $store.change_holds_alone($changing).await;
+                ledger::$ask(home, alone, $($value),*).await
             }
             None => $main,
         }
@@ -330,6 +330,11 @@ impl Store {
         })
     }
 
+    async fn change_holds_alone(&self, changing: Changing) -> ledger::Alone {
+        let holds = std::sync::Arc::clone(&self.moved.hold_changes);
+        ledger::Alone::new(holds.write_owned().await, changing)
+    }
+
     pub async fn account_controls(&self) -> Result<Vec<Control>> {
         holds!(self, controls(), dispatch!(self, account_controls()))
     }
@@ -338,8 +343,9 @@ impl Store {
     pub async fn set_account_state(&self, change: &StateChange<'_>) -> Result<Option<Control>> {
         holds!(
             self,
+            changing,
             change set(change),
-            dispatch!(self, set_account_state(change))
+            dispatch!(self, set_account_state(change, changing))
         )
     }
 
@@ -348,8 +354,9 @@ impl Store {
     pub async fn put_back_account_control(&self, control: &Control) -> Result<()> {
         holds!(
             self,
+            changing,
             change keep_lost(control),
-            dispatch!(self, put_back_account_control(control))
+            dispatch!(self, put_back_account_control(control, changing))
         )
     }
 
@@ -368,8 +375,9 @@ impl Store {
     pub async fn raise_account_state(&self, raise: &Raise<'_>) -> Result<bool> {
         holds!(
             self,
+            changing,
             change raise(raise),
-            dispatch!(self, raise_account_state(raise))
+            dispatch!(self, raise_account_state(raise, changing))
         )
     }
 
@@ -386,14 +394,17 @@ impl Store {
         now_ms: i64,
     ) -> Result<Vec<String>> {
         let files = file_origins(self.origins());
-        let _changing = self.changing_admission();
+        let changing = self.changing_admission();
         let stay = self.stay::<HoldTables>().await?;
         if let Some(home) = stay.home() {
             let registries = self.registries_of_owners().await?;
-            let _alone = self.moved.hold_changes.write().await;
-            return ledger::hold_restored(home, files, used, registries, now_ms).await;
+            let alone = self.change_holds_alone(changing).await;
+            return ledger::hold_restored(home, alone, files, used, registries, now_ms).await;
         }
-        dispatch!(self, hold_claude_after_restore(files, used, now_ms))
+        dispatch!(
+            self,
+            hold_claude_after_restore(files, used, now_ms, changing)
+        )
     }
 
     async fn registries_of_owners(&self) -> Result<Vec<(String, String)>> {
@@ -415,8 +426,9 @@ impl Store {
     ) -> Result<bool> {
         holds!(
             self,
+            changing,
             change fence_outcome(fence, confirmed, detail, now_ms),
-            dispatch!(self, record_account_fence(fence, confirmed, detail, now_ms))
+            dispatch!(self, record_account_fence(fence, confirmed, detail, now_ms, changing))
         )
     }
 
@@ -437,10 +449,11 @@ impl Store {
     ) -> Result<u64> {
         holds!(
             self,
+            changing,
             change add_missing_stops(account_id, machines, revision, now_ms),
             dispatch!(
                 self,
-                add_missing_stop_fences(account_id, machines, revision, now_ms)
+                add_missing_stop_fences(account_id, machines, revision, now_ms, changing)
             )
         )
     }
@@ -614,7 +627,8 @@ macro_rules! implementation {
                 rows.into_iter().map(control).collect()
             }
 
-            pub(super) async fn put_back_account_control(&self, control: &Control) -> Result<()> {
+            pub(super) async fn put_back_account_control(&self, control: &Control, changing: Changing) -> Result<()> {
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "account_controls::put_back_account_control").await.context("begin lost account control")?;
                 sql::query(
                     "INSERT INTO provider_account_controls(account_id, owner_user_id, provider_id, \
                      state, reason, until_ms, updated_at_ms, revision) \
@@ -628,13 +642,13 @@ macro_rules! implementation {
                 .bind(control.until_ms)
                 .bind(control.updated_at_ms)
                 .bind(control.revision)
-                .execute(&self.pool)
+                .execute(&mut *tx)
                 .await
                 .context("INSERT lost account control")?;
-                Ok(())
+                finish::commit(tx, changing).await.context("commit lost account control")
             }
 
-            pub(super) async fn set_account_state(&self, change: &StateChange<'_>) -> Result<Option<Control>> {
+            pub(super) async fn set_account_state(&self, change: &StateChange<'_>, changing: Changing) -> Result<Option<Control>> {
                 let mut tx = sql::labeled_begin(&self.pool, $begin, "account_controls::set_account_state").await.context("begin account state")?;
                 let current: Option<i64> = sql::query_scalar(
                     "SELECT revision FROM provider_account_controls WHERE account_id = $1",
@@ -667,7 +681,7 @@ macro_rules! implementation {
                             .await?;
                     }
                 }
-                sql::commit(tx).await.context("commit account state")?;
+                finish::commit(tx, changing).await.context("commit account state")?;
                 Ok(Some(written))
             }
 
@@ -683,11 +697,11 @@ macro_rules! implementation {
                 row.map(control).transpose()
             }
 
-            pub(super) async fn raise_account_state(&self, raise: &Raise<'_>) -> Result<bool> {
+            pub(super) async fn raise_account_state(&self, raise: &Raise<'_>, changing: Changing) -> Result<bool> {
                 let mut tx = sql::labeled_begin(&self.pool, $begin, "account_controls::raise_account_state").await.context("begin account raise")?;
                 let written = raise_in(&mut tx, raise).await?;
                 if written {
-                    sql::commit(tx).await.context("commit account raise")?;
+                    finish::commit(tx, changing).await.context("commit account raise")?;
                 }
                 Ok(written)
             }
@@ -697,6 +711,7 @@ macro_rules! implementation {
                 files: [FileOrigin; 2],
                 used: &[(String, String)],
                 now_ms: i64,
+                changing: Changing,
             ) -> Result<Vec<String>> {
                 let mut tx = sql::labeled_begin(&self.pool, $begin, "account_controls::hold_claude_after_restore").await.context("begin hold after a restore")?;
                 let restores: Vec<(String, i64)> =
@@ -773,7 +788,7 @@ macro_rules! implementation {
                             .context("DELETE the restore dealt with")?;
                     }
                 }
-                sql::commit(tx).await.context("commit hold after a restore")?;
+                finish::commit(tx, changing).await.context("commit hold after a restore")?;
                 Ok(changed)
             }
 
@@ -802,7 +817,9 @@ macro_rules! implementation {
                 confirmed: bool,
                 detail: &str,
                 now_ms: i64,
+                changing: Changing,
             ) -> Result<bool> {
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "account_controls::record_account_fence").await.context("begin account fence")?;
                 let result = sql::query(
                     "UPDATE provider_account_fences SET state = $4, detail = $5, updated_at_ms = $6 \
                      WHERE account_id = $1 AND machine_id = $2 AND operation_id = $3 \
@@ -814,9 +831,10 @@ macro_rules! implementation {
                 .bind(if confirmed { "confirmed" } else { "pending" })
                 .bind(bounded(detail, 512))
                 .bind(now_ms)
-                .execute(&self.pool)
+                .execute(&mut *tx)
                 .await
                 .context("UPDATE account fence")?;
+                finish::commit(tx, changing).await.context("commit account fence")?;
                 Ok(result.rows_affected() == 1)
             }
 
@@ -826,7 +844,9 @@ macro_rules! implementation {
                 machines: &[String],
                 revision: i64,
                 now_ms: i64,
+                changing: Changing,
             ) -> Result<u64> {
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "account_controls::add_missing_stop_fences").await.context("begin missing account fences")?;
                 let mut added = 0;
                 for machine in machines {
                     let action = AccountFenceAction::Stop;
@@ -841,11 +861,12 @@ macro_rules! implementation {
                     .bind(action_name(action))
                     .bind(fence_operation_id(account_id, machine, action, revision))
                     .bind(now_ms)
-                    .execute(&self.pool)
+                    .execute(&mut *tx)
                     .await
                     .context("INSERT missing account fence")?;
                     added += result.rows_affected();
                 }
+                finish::commit(tx, changing).await.context("commit missing account fences")?;
                 Ok(added)
             }
 

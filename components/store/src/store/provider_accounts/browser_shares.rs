@@ -16,7 +16,7 @@ use super::super::Store;
 use super::browser_placements::Refusal;
 use super::{Change, Mutation, MutationResult, Receipt, Registry, label_valid};
 use crate::provider_account::ProviderAccountId;
-use crate::store::observed_sql as sql;
+use crate::store::{finish, observed_sql as sql};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use sha2::Digest as _;
@@ -691,7 +691,7 @@ impl Store {
             return Ok(MutationResult::Invalid("invalid_argument"));
         }
         let hash = crate::digest::hex_sha256(&serde_json::to_vec(input)?);
-        let _change = self.moved.account_writes.change(owner).await;
+        let change = self.moved.account_writes.change(owner).await;
         Ok({
             let mut tx = sql::begin(&self.sqlite().pool).await?;
             sql::query("INSERT INTO provider_account_registries (owner_user_id,revision,value) VALUES ($1,0,$2) ON CONFLICT (owner_user_id) DO UPDATE SET revision=provider_account_registries.revision")
@@ -777,7 +777,7 @@ impl Store {
             };
             sql::query("INSERT INTO provider_account_operations (owner_user_id,operation_id,request_hash,result) VALUES ($1,$2,$3,$4)")
             .bind(owner).bind(operation).bind(&hash).bind(serde_json::to_string(&receipt)?).execute(&mut *tx).await?;
-            sql::commit(tx).await?;
+            finish::commit(tx, change).await?;
             MutationResult::Applied(receipt)
         })
     }

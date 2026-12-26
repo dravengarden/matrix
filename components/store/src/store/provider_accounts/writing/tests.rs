@@ -23,9 +23,9 @@ async fn the_stores_of_one_database_wait_for_each_other() {
     assert!(Owners::of_database(Some(&root.path().join("none"))).is_err());
 }
 
-/// The functions of `source` that change the value of a registry, and whether they take
-/// the lock before their transaction.
-fn writers(source: &str) -> Vec<(String, bool)> {
+/// The functions of `source` that change the value of a registry, whether they take the
+/// lock before their transaction, and whether a commit of theirs ends without it.
+fn writers(source: &str) -> Vec<(String, bool, bool)> {
     let source = source.split("#[cfg(test)]\nmod tests {").next().unwrap();
     let mut functions = vec![(String::new(), String::new())];
     for line in source.lines() {
@@ -59,11 +59,18 @@ fn writers(source: &str) -> Vec<(String, bool)> {
     functions.retain(|(_, text)| changes(text));
     (functions.into_iter())
         .map(|(name, text)| {
-            let begins = ["sql::begin(", "write_backend!("];
+            let begins = ["sql::begin(", "sql::immediate(", "write_backend!("];
             let begins = begins.iter().filter_map(|it| text.find(it)).min();
-            let lock = text.find("let _change = self.moved.account_writes.change(owner).await;");
+            let lock = text.find("let change = self.moved.account_writes.change(owner).await;");
             let locked = matches!((lock, begins), (Some(lock), Some(begins)) if lock < begins);
-            (name, locked)
+            let loose = ["sql::commit(", "write_backend!("]
+                .iter()
+                .any(|it| text.contains(it));
+            (
+                name,
+                locked,
+                loose || !text.contains("finish::commit(tx, change"),
+            )
         })
         .collect()
 }
@@ -89,16 +96,26 @@ fn every_writer_of_the_accounts_takes_the_lock_before_its_transaction() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = Vec::new();
     sources(&root, &mut files);
-    let (mut locked, mut unlocked) = (Vec::new(), Vec::new());
+    let (mut locked, mut unlocked, mut leaves) = (Vec::new(), Vec::new(), Vec::new());
     for file in files {
         let path = file.strip_prefix(&root).unwrap().display().to_string();
-        for (name, locks) in writers(&std::fs::read_to_string(&file).unwrap()) {
+        for (name, locks, loose) in writers(&std::fs::read_to_string(&file).unwrap()) {
             let to = if locks { &mut locked } else { &mut unlocked };
             to.push(format!("{path} {name}"));
+            if loose {
+                leaves.push(format!("{path} {name}"));
+            }
         }
     }
     locked.sort();
     unlocked.sort();
+    leaves.sort();
+    // The same as below, without the one that works for others.
+    assert_eq!(
+        leaves,
+        unlocked[..3],
+        "a caller who is gone frees the accounts early"
+    );
     assert_eq!(
         locked,
         [
@@ -170,11 +187,11 @@ fn the_reader_of_the_source_knows_a_writer_when_it_sees_one() {
         (format!("DELETE FROM {table}"), true),
     ] {
         let begin = "let mut tx = sql::begin(pool).await?;";
-        let lock = "let _change = self.moved.account_writes.change(owner).await;";
+        let lock = "let change = self.moved.account_writes.change(owner).await;";
         let of = |body: String| writers(&format!("async fn it(\n) {{\n{body}\n}}"));
         let expected = |locks| {
             if writes {
-                vec![("it".to_owned(), locks)]
+                vec![("it".to_owned(), locks, true)]
             } else {
                 vec![]
             }
@@ -186,5 +203,11 @@ fn the_reader_of_the_source_knows_a_writer_when_it_sees_one() {
         );
         assert_eq!(of(format!("{begin}\n{lock}\n\"{query}\"")), expected(false));
         assert_eq!(of(format!("{lock}\n{begin}\n\"{query}\"")), expected(true));
+        let ends = of(format!(
+            "{begin}\n\"{query}\"\nfinish::commit(tx, change).await?;"
+        ));
+        assert!(ends.iter().all(|(_, _, loose)| !loose), "{query}");
+        let ends = of(format!("{begin}\n\"{query}\"\nsql::commit(tx).await?;"));
+        assert!(ends.iter().all(|(_, _, loose)| *loose), "{query}");
     }
 }

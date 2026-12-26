@@ -6,7 +6,7 @@
 //! reconciled, also across a Controller restart.
 use super::super::super::Store;
 use super::{Member, PendingReset, Registry, ShareRow, decode, family_of};
-use crate::store::observed_sql as sql;
+use crate::store::{finish, observed_sql as sql};
 use anyhow::Result;
 
 impl Store {
@@ -98,7 +98,7 @@ impl Store {
         fresh: bool,
     ) -> Result<Option<i64>> {
         let key = super::share_key(owner, share_id);
-        let _change = self.moved.account_writes.change(owner).await;
+        let change = self.moved.account_writes.change(owner).await;
         Ok({
             let mut tx = sql::begin(&self.sqlite().pool).await?;
             sqlite_observe::query_origin("provider_accounts::browser_share_resets", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
@@ -153,7 +153,7 @@ impl Store {
                 sql::query("UPDATE provider_account_registries SET revision=$1,value=$2 WHERE owner_user_id=$3")
                 .bind(registry.revision).bind(serde_json::to_string(&registry)?).bind(owner).execute(&mut *tx).await?;
             }
-            sql::commit(tx).await?;
+            finish::commit(tx, change).await?;
             renewed.then_some(registry.revision)
         })
     }

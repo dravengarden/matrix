@@ -1,7 +1,7 @@
 //! User-owned subscription metadata, independent of Machine placement and secrets.
 use super::Store;
 use crate::provider_account::{NativeIdentity, ProviderAccountId};
-use crate::store::observed_sql as sql;
+use crate::store::{finish, observed_sql as sql};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -502,7 +502,7 @@ impl Store {
             return Ok(MutationResult::Invalid("invalid_argument"));
         }
         let hash = crate::digest::hex_sha256(&serde_json::to_vec(input)?);
-        let _change = self.moved.account_writes.change(owner).await;
+        let change = self.moved.account_writes.change(owner).await;
         macro_rules! write { ($db:expr, $cancel:literal, $cancel_grants:literal, $login_account:literal, $grant_account:literal, $capture:path) => {{
             let mut tx = sql::begin(&$db.pool).await?;
             // This write acquires the owner lock before any reads, on both DBs.
@@ -588,7 +588,7 @@ impl Store {
             sql::query("INSERT INTO provider_account_operations (owner_user_id,operation_id,request_hash,result) VALUES ($1,$2,$3,$4)")
                 .bind(owner).bind(operation).bind(&hash).bind(serde_json::to_string(&receipt)?).execute(&mut *tx).await?;
             $capture(&mut tx, owner, operation, &receipt).await?;
-            sql::commit(tx).await?;
+            finish::commit(tx, change).await?;
             MutationResult::Applied(receipt)
         }}; }
         Ok(write!(

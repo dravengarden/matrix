@@ -41,10 +41,22 @@ impl Store {
         (count.running == 0).then_some(AdmissionSeen(count.revision))
     }
 
+    /// Do `work` if nothing changed since `seen`. No change begins until it is done, so it
+    /// waits for nothing. `None` if it was not done.
+    pub fn while_admission_is<T>(
+        &self,
+        seen: AdmissionSeen,
+        work: impl FnOnce() -> T,
+    ) -> Option<T> {
+        let count = self.moved.account_writes.admission.0.lock();
+        (count.running == 0 && count.revision == seen.0).then(work)
+    }
+
     /// Whoever changes something that an admission decides by takes it first, and keeps it
-    /// until every admission sees the change: until the commit, or until a copy in memory
-    /// is new as well. It never waits, and several may live at once. The changes of the
-    /// holds in the Store take it themselves.
+    /// until every admission sees the change: until the commit is over, also if the
+    /// caller is gone by then, or until a copy in memory is new as well. It never waits,
+    /// and several may live at once. The changes of the holds in the Store take it
+    /// themselves.
     pub fn changing_admission(&self) -> Changing {
         let changes = Arc::clone(&self.moved.account_writes.admission);
         {

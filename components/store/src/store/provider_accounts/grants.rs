@@ -5,7 +5,7 @@
 #![allow(dead_code)] // Named login remains gated until vault receipts and revocation are wired.
 
 use super::{Change, NativeIdentity, ProviderAccountId, Registry, Store};
-use crate::store::observed_sql as sql;
+use crate::store::{finish, observed_sql as sql};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
@@ -225,7 +225,7 @@ impl Store {
             Err(code) => return Ok(Outcome::Rejected(code)),
         };
         let request_hash = crate::digest::hex_sha256(&serde_json::to_vec(input)?);
-        let _change = self.moved.account_writes.change(owner).await;
+        let change = self.moved.account_writes.change(owner).await;
         Ok({
             let mut tx = sql::begin(&self.sqlite().pool).await?;
             // Same owner-row lock as metadata mutation; PostgreSQL and SQLite
@@ -299,7 +299,7 @@ impl Store {
             .bind(registry.revision).bind(serde_json::to_string(&registry)?).bind(owner).execute(&mut *tx).await?;
             sql::query("INSERT INTO provider_account_grants (owner_user_id,operation_id,request_hash,value) VALUES ($1,$2,$3,$4)")
             .bind(owner).bind(operation).bind(&request_hash).bind(serde_json::to_string(&receipt)?).execute(&mut *tx).await?;
-            sql::commit(tx).await?;
+            finish::commit(tx, change).await?;
             Outcome::Applied(receipt)
         })
     }

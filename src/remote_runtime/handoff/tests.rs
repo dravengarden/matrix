@@ -561,10 +561,89 @@ async fn a_writer_that_is_ready_when_the_time_is_over_gets_nothing() {
         ready: Instant::now() + left,
         took: 0,
     };
-    let wrote = write(&runtime.shared, &mut writer, taken).await;
-    assert!(wrote.is_err(), "the connection has to end");
+    // Nothing was begun, so the connection stays.
+    write(&runtime.shared, &mut writer, taken).await.unwrap();
     assert_eq!(writer.took, 0);
-    assert_eq!(awaiting.outcome().await.outcome, Outcome::Unknown);
+    let late = Outcome::NotWritten(NotWritten::TooLate);
+    assert_eq!(awaiting.outcome().await.outcome, late);
+}
+
+/// Takes `first` bytes, and nothing more until it is opened. It says when it is asked for
+/// more.
+struct Shut {
+    first: usize,
+    open: Arc<std::sync::atomic::AtomicBool>,
+    asked: mpsc::UnboundedSender<std::task::Waker>,
+    took: usize,
+}
+
+impl Shut {
+    fn new(first: usize) -> (Self, mpsc::UnboundedReceiver<std::task::Waker>) {
+        let (asked, was_asked) = mpsc::unbounded_channel();
+        let open = Arc::default();
+        let took = 0;
+        let shut = Self {
+            first,
+            open,
+            asked,
+            took,
+        };
+        (shut, was_asked)
+    }
+}
+
+impl tokio::io::AsyncWrite for Shut {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        bytes: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        let mut takes = bytes.len();
+        if !self.open.load(Ordering::Acquire) {
+            takes = takes.min(self.first - self.took);
+            if takes == 0 {
+                let _ = self.asked.send(cx.waker().clone());
+                return Poll::Pending;
+            }
+        }
+        self.took += takes;
+        Poll::Ready(Ok(takes))
+    }
+
+    fn poll_flush(
+        self: Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(
+        self: Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+}
+
+/// The Machine takes nothing at first, so nothing was begun and it can still go.
+#[tokio::test]
+async fn who_leaves_before_the_first_byte_takes_the_prompt_back() {
+    let runtime = runtime();
+    let mut line = Attached::new(&runtime.shared);
+    let awaiting = runtime.hand_off(prompt("s", "left-early"), open_gate());
+    let taken = line.next().await.unwrap();
+    let (mut writer, mut was_asked) = Shut::new(0);
+    let open = Arc::clone(&writer.open);
+    let leaves = async {
+        let waker = was_asked.recv().await.unwrap();
+        drop(awaiting);
+        open.store(true, Ordering::Release);
+        waker.wake();
+    };
+    let (wrote, ()) = tokio::join!(write(&runtime.shared, &mut writer, taken), leaves);
+    wrote.unwrap();
+    assert_eq!(writer.took, 0);
+    assert!(runtime.shared.handoff.live.lock().open.is_empty());
 }
 
 #[tokio::test(start_paused = true)]

@@ -21,6 +21,7 @@ use crate::{
     ledger_format::HOLDS,
     store::{
         DomainPlace, StorageBackend, Store,
+        fixtures::SqliteWriteLatch,
         ledger_place::{Domain as _, has},
         observed_sql as sql,
         preferences::faults::{KILL_AT, failing_at, meanwhile_at},
@@ -794,4 +795,78 @@ async fn a_change_of_a_hold_shows_before_it_is_committed() {
     drop(deciding);
     change.await.unwrap();
     assert!(moved.admission_seen().is_some() && moved.admission_seen() != before);
+}
+
+/// A caller who leaves during the commit takes nothing back, so the change still shows.
+#[tokio::test]
+async fn a_change_of_a_hold_shows_until_its_commit_is_over() {
+    let (main, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (moved, _ledger) = moved(home.path()).await;
+    for store in [main_store(main.path()).await, moved] {
+        set(&store, FREE, Open).await.unwrap();
+        assert!(signal(&store, HELD).await.unwrap());
+        let known = ["mach-a".to_owned()];
+        (store.add_missing_stop_fences(HELD, &known, 1, 30).await).unwrap();
+        let machines = ["mach-c".to_owned()];
+        let mut fence = store.account_fences().await.unwrap();
+        fence.retain(|fence| fence.state == crate::account_controls::FenceState::Pending);
+        let mut lost = store.account_control(FREE).await.unwrap().unwrap();
+        lost.account_id = "lost".into();
+        let writers: [(&str, futures::future::BoxFuture<'_, anyhow::Result<()>>); 5] = [
+            ("set", Box::pin(set(&store, FREE, Blocked))),
+            (
+                "raise",
+                Box::pin(async { signal(&store, "raised").await.map(drop) }),
+            ),
+            ("put back", Box::pin(store.put_back_account_control(&lost))),
+            (
+                "fence",
+                Box::pin(async {
+                    let sent = store.record_account_fence(&fence[0], true, "", 40).await?;
+                    anyhow::ensure!(sent, "no such fence");
+                    Ok(())
+                }),
+            ),
+            (
+                "missing",
+                Box::pin(async {
+                    let added = store
+                        .add_missing_stop_fences(HELD, &machines, 1, 30)
+                        .await?;
+                    anyhow::ensure!(added == 1, "added {added}");
+                    Ok(())
+                }),
+            ),
+        ];
+        for (name, writer) in writers {
+            let before = (
+                store.account_controls().await.unwrap(),
+                store.account_fences().await.unwrap(),
+            );
+            let commit = SqliteWriteLatch::new("finish");
+            let mut writer = Box::pin(commit.scope(writer));
+            tokio::select! {
+                biased;
+                () = commit.reached() => {}
+                done = &mut writer => panic!("{name} committed by itself: {done:?}"),
+            }
+            drop(writer);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            assert_eq!(store.admission_seen(), None, "{name}");
+            commit.release();
+            let over = async {
+                while store.admission_seen().is_none() {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(5), over)
+                .await
+                .unwrap();
+            let after = (
+                store.account_controls().await.unwrap(),
+                store.account_fences().await.unwrap(),
+            );
+            assert_ne!(before, after, "{name}");
+        }
+    }
 }

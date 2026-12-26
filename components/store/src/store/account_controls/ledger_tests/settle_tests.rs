@@ -442,6 +442,37 @@ async fn a_late_choice_blocks_nobody() {
     assert!(late.await.unwrap().is_err());
 }
 
+/// The choice has several commits, and the holds change with each.
+#[tokio::test]
+async fn a_choice_is_made_to_its_end_without_the_person() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    restored(dir).await;
+    let (store, _ledger) = start(dir).await;
+    let shown = choice(&store).await;
+    let (accept, used) = (shown["accept"].as_str().unwrap(), used());
+    let commit = SqliteWriteLatch::new("finish");
+    let mut settles = Box::pin(commit.scope(store.settle_holds(Keep::Home, accept, &used, 60)));
+    tokio::select! {
+        biased;
+        () = commit.reached() => {}
+        done = &mut settles => panic!("it committed by itself: {done:?}"),
+    }
+    drop(settles);
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert_eq!(store.admission_seen(), None);
+    commit.release();
+    let over = async {
+        while store.admission_seen().is_none() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), over)
+        .await
+        .unwrap();
+    assert_eq!(store.holds_place().await, DomainPlace::Home);
+}
+
 /// The generation of the move is the same, but the copy does not know the block.
 #[tokio::test]
 async fn an_older_ledger_of_the_same_move_opens_no_account() {

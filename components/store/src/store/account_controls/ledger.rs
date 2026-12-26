@@ -4,10 +4,11 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, Result, bail};
 use rusqlite::{OptionalExtension as _, Params, Row as Found, params};
+use tokio::sync::OwnedRwLockWriteGuard;
 
 use super::{
-    ControlRow, Dealt, FenceRow, FileOrigin, Raise, StoredHold, action_name, control, fence,
-    held_after_restore, raised, restored_accounts,
+    Changing, ControlRow, Dealt, FenceRow, FileOrigin, Raise, StoredHold, action_name, control,
+    fence, held_after_restore, raised, restored_accounts,
 };
 use crate::{
     account_controls::{
@@ -18,7 +19,7 @@ use crate::{
     ledger_format,
     provider_account::AccountFenceAction,
     store::{
-        StorageBackend, Store,
+        StorageBackend, Store, finish,
         ledger_place::{Domain, Home, Place},
         observed_sql as sql,
     },
@@ -327,23 +328,52 @@ pub(super) async fn fences(home: &Arc<Home>) -> Result<Vec<Fence>> {
     rows.into_iter().map(fence).collect()
 }
 
-pub(super) async fn keep_lost(home: &Arc<Home>, control: &Control) -> Result<()> {
+/// Of one change of the holds. Nobody decides by a hold until it is dropped.
+pub(super) struct Alone {
+    // Dropped first: whoever sees that no change is on its way finds the holds free.
+    _holds: OwnedRwLockWriteGuard<()>,
+    _changing: Changing,
+}
+
+impl Alone {
+    pub(super) const fn new(holds: OwnedRwLockWriteGuard<()>, changing: Changing) -> Self {
+        Self {
+            _holds: holds,
+            _changing: changing,
+        }
+    }
+
+    /// The ledger makes a change that it was given, also when nobody waits for it.
+    async fn write<T: Send + 'static>(
+        self,
+        home: &Arc<Home>,
+        write: impl FnOnce(&Tx<'_>) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let home = Arc::clone(home);
+        let work = async move { home.write::<HoldTables, _>(write).await };
+        finish::finish(self, work).await
+    }
+}
+
+pub(super) async fn keep_lost(home: &Arc<Home>, alone: Alone, control: &Control) -> Result<()> {
     let row = stored_row(control);
-    home.write::<HoldTables, _>(move |tx| {
-        tx.execute(
-            &format!(
-                "INSERT INTO core_holds_controls({CONTROL}) VALUES(?,?,?,?,?,?,?,?)
+    alone
+        .write(home, move |tx| {
+            tx.execute(
+                &format!(
+                    "INSERT INTO core_holds_controls({CONTROL}) VALUES(?,?,?,?,?,?,?,?)
                  ON CONFLICT(account_id) DO NOTHING"
-            ),
-            params![row.0, row.1, row.2, row.3, row.4, row.5, row.6, row.7],
-        )?;
-        Ok(())
-    })
-    .await
+                ),
+                params![row.0, row.1, row.2, row.3, row.4, row.5, row.6, row.7],
+            )?;
+            Ok(())
+        })
+        .await
 }
 
 pub(super) async fn set(
     home: &Arc<Home>,
+    alone: Alone,
     change: &super::StateChange<'_>,
 ) -> Result<Option<Control>> {
     let [account_id, owner_user_id, provider_id, reason] = [
@@ -356,91 +386,97 @@ pub(super) async fn set(
     let (state, until_ms, now_ms) = (change.state, change.until_ms, change.now_ms);
     let expected = change.expected_revision;
     let fence = change.fence.map(|(action, on)| (action, on.to_vec()));
-    home.write::<HoldTables, _>(move |tx| {
-        let current: Option<i64> = tx
-            .query_row(
-                "SELECT revision FROM core_holds_controls WHERE account_id=?",
-                [&account_id],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let current = current.unwrap_or(Stored::NONE.revision);
-        let Some(next) = transition::replace(current, expected, (state, &reason, until_ms)) else {
-            return Ok(None);
-        };
-        let written = Control {
-            account_id,
-            owner_user_id,
-            provider_id,
-            state: next.state,
-            reason: next.reason,
-            until_ms: next.until_ms,
-            updated_at_ms: now_ms,
-            revision: next.revision,
-        };
-        write_control(tx, &stored_row(&written))?;
-        if let Some((action, machines)) = fence {
-            let account = (written.account_id.as_str(), written.revision);
-            for machine in &machines {
-                write_fence(tx, account, machine, action, now_ms)?;
+    alone
+        .write(home, move |tx| {
+            let current: Option<i64> = tx
+                .query_row(
+                    "SELECT revision FROM core_holds_controls WHERE account_id=?",
+                    [&account_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let current = current.unwrap_or(Stored::NONE.revision);
+            let Some(next) = transition::replace(current, expected, (state, &reason, until_ms))
+            else {
+                return Ok(None);
+            };
+            let written = Control {
+                account_id,
+                owner_user_id,
+                provider_id,
+                state: next.state,
+                reason: next.reason,
+                until_ms: next.until_ms,
+                updated_at_ms: now_ms,
+                revision: next.revision,
+            };
+            write_control(tx, &stored_row(&written))?;
+            if let Some((action, machines)) = fence {
+                let account = (written.account_id.as_str(), written.revision);
+                for machine in &machines {
+                    write_fence(tx, account, machine, action, now_ms)?;
+                }
             }
-        }
-        Ok(Some(written))
-    })
-    .await
+            Ok(Some(written))
+        })
+        .await
 }
 
-pub(super) async fn raise(home: &Arc<Home>, raise: &Raise<'_>) -> Result<bool> {
+pub(super) async fn raise(home: &Arc<Home>, alone: Alone, raise: &Raise<'_>) -> Result<bool> {
     let [account, owner, provider] =
         [raise.account_id, raise.owner_user_id, raise.provider_id].map(ToOwned::to_owned);
     let (state, reason, until_ms) = raise.state;
     let (reason, machines) = (reason.to_owned(), raise.machines.to_vec());
     let (stop_units, now_ms) = (raise.stop_units, raise.now_ms);
-    home.write::<HoldTables, _>(move |tx| {
-        let raise = Raise {
-            account_id: &account,
-            owner_user_id: &owner,
-            provider_id: &provider,
-            state: (state, &reason, until_ms),
-            stop_units,
-            machines: &machines,
-            now_ms,
-        };
-        raise_in(tx, &raise)
-    })
-    .await
+    alone
+        .write(home, move |tx| {
+            let raise = Raise {
+                account_id: &account,
+                owner_user_id: &owner,
+                provider_id: &provider,
+                state: (state, &reason, until_ms),
+                stop_units,
+                machines: &machines,
+                now_ms,
+            };
+            raise_in(tx, &raise)
+        })
+        .await
 }
 
 /// `registries` are those of the main Store, with their owners.
 pub(super) async fn hold_restored(
     home: &Arc<Home>,
+    alone: Alone,
     files: [FileOrigin; 2],
     used: &[(String, String)],
     registries: Vec<(String, String)>,
     now_ms: i64,
 ) -> Result<Vec<String>> {
     let used = used.to_vec();
-    home.write::<HoldTables, _>(move |tx| {
-        let dealt = read_dealt(tx)?;
-        let Some((hold, next)) = dealt.after(&files) else {
-            return Ok(Vec::new());
-        };
-        let mut changed = Vec::new();
-        if hold {
-            for (account, owner) in restored_accounts(&used, registries)? {
-                if raise_in(tx, &held_after_restore(&account, &owner, now_ms))? {
-                    changed.push(owner);
+    alone
+        .write(home, move |tx| {
+            let dealt = read_dealt(tx)?;
+            let Some((hold, next)) = dealt.after(&files) else {
+                return Ok(Vec::new());
+            };
+            let mut changed = Vec::new();
+            if hold {
+                for (account, owner) in restored_accounts(&used, registries)? {
+                    if raise_in(tx, &held_after_restore(&account, &owner, now_ms))? {
+                        changed.push(owner);
+                    }
                 }
             }
-        }
-        write_dealt(tx, &next)?;
-        Ok(changed)
-    })
-    .await
+            write_dealt(tx, &next)?;
+            Ok(changed)
+        })
+        .await
 }
 
 pub(super) async fn fence_outcome(
     home: &Arc<Home>,
+    alone: Alone,
     fence: &Fence,
     confirmed: bool,
     detail: &str,
@@ -454,45 +490,48 @@ pub(super) async fn fence_outcome(
         &fence.operation_id,
     ]
     .map(ToOwned::to_owned);
-    home.write::<HoldTables, _>(move |tx| {
-        let [state, detail, account, machine, operation] = texts;
-        let changed = tx.execute(
-            "UPDATE core_holds_fences SET state=?,detail=?,updated_at_ms=?
+    alone
+        .write(home, move |tx| {
+            let [state, detail, account, machine, operation] = texts;
+            let changed = tx.execute(
+                "UPDATE core_holds_fences SET state=?,detail=?,updated_at_ms=?
              WHERE account_id=? AND machine_id=? AND operation_id=? AND state='pending'",
-            params![state, detail, now_ms, account, machine, operation],
-        )?;
-        Ok(changed == 1)
-    })
-    .await
+                params![state, detail, now_ms, account, machine, operation],
+            )?;
+            Ok(changed == 1)
+        })
+        .await
 }
 
 pub(super) async fn add_missing_stops(
     home: &Arc<Home>,
+    alone: Alone,
     account: &str,
     machines: &[String],
     revision: i64,
     now_ms: i64,
 ) -> Result<u64> {
     let (account, machines) = (account.to_owned(), machines.to_vec());
-    home.write::<HoldTables, _>(move |tx| {
-        let stop = AccountFenceAction::Stop;
-        let mut added = 0;
-        for machine in &machines {
-            added += tx.execute(
-                "INSERT INTO core_holds_fences VALUES(?,?,?,?,'pending','',?)
+    alone
+        .write(home, move |tx| {
+            let stop = AccountFenceAction::Stop;
+            let mut added = 0;
+            for machine in &machines {
+                added += tx.execute(
+                    "INSERT INTO core_holds_fences VALUES(?,?,?,?,'pending','',?)
                  ON CONFLICT(account_id,machine_id) DO NOTHING",
-                params![
-                    account,
-                    machine,
-                    action_name(stop),
-                    fence_operation_id(&account, machine, stop, revision),
-                    now_ms
-                ],
-            )?;
-        }
-        Ok(u64::try_from(added)?)
-    })
-    .await
+                    params![
+                        account,
+                        machine,
+                        action_name(stop),
+                        fence_operation_id(&account, machine, stop, revision),
+                        now_ms
+                    ],
+                )?;
+            }
+            Ok(u64::try_from(added)?)
+        })
+        .await
 }
 
 /// The tables of the main Store that nobody changes once the holds have left.

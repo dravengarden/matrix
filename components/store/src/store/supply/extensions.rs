@@ -11,8 +11,8 @@ use super::{
 };
 use crate::model::short_id::{self, TIER_M, is_prefixed_crockford, mint_m};
 use crate::provider_account::ProviderAccountId;
-use crate::store::observed_sql as sql;
 use crate::store::provider_accounts::{Account, Registry};
+use crate::store::{finish, observed_sql as sql};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -750,8 +750,10 @@ impl Store {
         let lock_sql =
             "SELECT revision,value FROM provider_account_registries WHERE owner_user_id=$1";
         let ensured;
-        let _change = self.moved.account_writes.change(owner).await;
-        write_backend!(self, tx, "supply::provision_or_reuse_custom_account", {
+        let change = self.moved.account_writes.change(owner).await;
+        {
+            let pool = &self.sqlite().pool;
+            let mut tx = sql::immediate(pool, "supply::provision_or_reuse_custom_account").await?;
             let row: Option<(i64, String)> = sql::query_as(lock_sql)
                 .bind(owner)
                 .fetch_optional(&mut *tx)
@@ -824,7 +826,8 @@ impl Store {
                     created: true,
                 };
             }
-        });
+            finish::commit(tx, change).await?;
+        }
         Ok(ensured)
     }
 }

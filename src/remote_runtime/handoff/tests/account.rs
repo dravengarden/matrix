@@ -210,6 +210,85 @@ async fn a_gate_that_blocks_stops_no_change() {
     assert_eq!(awaiting.outcome().await.outcome, UNUSABLE);
 }
 
+/// Both are ready at the same moment: the yes of the gate, and the end of the second that
+/// a change waits.
+#[tokio::test]
+async fn a_gate_that_agrees_when_a_change_is_overdue_begins_no_write() {
+    let it = Named::new().await;
+    let mut line = Attached::new(&it.runtime.shared);
+    let (turned_off, mut was_turned_off) = mpsc::unbounded_channel();
+    let (asked, mut was_asked) = mpsc::unbounded_channel();
+    let (agree, agreed) = std::sync::mpsc::channel::<()>();
+    let gate = Box::new(move || {
+        asked.send(()).unwrap();
+        agreed.recv_timeout(Duration::from_secs(10)).unwrap();
+        Ok(())
+    });
+    let awaiting = it.runtime.hand_off(it.prompt("agreed-overdue"), gate);
+    let taken = line.next().await.unwrap();
+    let mut wire = Vec::new();
+    let off = async {
+        was_asked.recv().await.unwrap();
+        let (store, off) = (it.store.clone(), it.off());
+        let off = tokio::spawn(async move { change(&store, "off", 1, off).await });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        agree.send(()).unwrap();
+        // The connection is on the same thread and sees both only afterwards.
+        std::thread::sleep(Duration::from_millis(1100));
+        turned_off.send(off).unwrap();
+    };
+    let (wrote, ()) = tokio::join!(write(&it.runtime.shared, &mut wire, taken), off);
+    wrote.unwrap();
+    assert!(wire.is_empty());
+    assert_eq!(awaiting.outcome().await.outcome, UNUSABLE);
+    was_turned_off.try_recv().unwrap().await.unwrap();
+}
+
+/// The gate has said yes, and the Machine takes nothing at first. After its first byte
+/// a hold comes too late.
+#[tokio::test]
+async fn a_hold_stops_the_prompt_until_the_machine_took_a_byte() {
+    let it = Named::new().await;
+    for (first, still_being_made) in [(0, false), (0, true), (1, false)] {
+        let mut line = Attached::new(&it.runtime.shared);
+        let id = format!("hold-{first}-{still_being_made}");
+        let awaiting = it.runtime.hand_off(it.prompt(&id), open_gate());
+        let taken = line.next().await.unwrap();
+        let (mut writer, mut was_asked) = Shut::new(first);
+        let open = Arc::clone(&writer.open);
+        let holds = async {
+            let waker = was_asked.recv().await.unwrap();
+            let raise = Raise {
+                account_id: &id,
+                owner_user_id: OWNER,
+                provider_id: "claude-code",
+                state: (AccountState::VerificationRequired, "fixture", None),
+                stop_units: false,
+                machines: &[],
+                now_ms: 1,
+            };
+            assert!(it.store.raise_account_state(&raise).await.unwrap());
+            let held = still_being_made.then(|| it.store.changing_admission());
+            open.store(true, Ordering::Release);
+            waker.wake();
+            held
+        };
+        let writing = write(&it.runtime.shared, &mut writer, taken);
+        let (wrote, _held) = tokio::join!(writing, holds);
+        wrote.unwrap();
+        drop(line);
+        let outcome = awaiting.outcome().await.outcome;
+        if first == 0 {
+            assert_eq!(writer.took, 0, "{id}");
+            let changed = NotWritten::Worker(ADMISSION_CHANGED);
+            assert_eq!(outcome, Outcome::NotWritten(changed), "{id}");
+        } else {
+            assert!(writer.took > first, "{id}");
+            assert_eq!(outcome, Outcome::Unknown, "its connection ended");
+        }
+    }
+}
+
 /// Of whatever account: today none of those that are handed over can be held.
 #[tokio::test]
 async fn a_hold_that_is_raised_during_the_gate_stops_the_prompt() {

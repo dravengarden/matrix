@@ -8,18 +8,17 @@ use super::{WorkerState, mpsc, native_admission, oneshot};
 use crate::provider_account::ProviderAccountId;
 use crate::runtime_wire::{CRASHED_WORKER_DRAIN_RUNTIME_PROTOCOL_VERSION, MAX_FRAME_BYTES};
 use crate::store::account_controls::AdmissionSeen;
-use crate::store::provider_accounts::portable::AccountUse;
+use crate::store::provider_accounts::portable::{AccountUse, Unchanged};
 use anyhow::Context as _;
 use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet};
 use std::future::poll_fn;
 use std::io::ErrorKind;
 use std::pin::Pin;
-use std::sync::atomic::AtomicU8;
 use std::sync::{Arc, LazyLock};
 use std::task::Poll;
 use std::time::Duration;
-use tokio::time::Instant;
+use tokio::time::{Instant, error::Elapsed};
 
 /// The Providers whose prompts are handed over. All others are refused, also those that
 /// nobody has thought of: more than one runs Claude Code.
@@ -68,8 +67,9 @@ pub struct Credential {
 /// answer alone does not say that the prompt left, only the [`Outcome`] does.
 ///
 /// The connection waits for the answer. Then it looks again at the worker, the key, the
-/// time, and whether any hold or pause changed since before the gate, and awaits nothing
-/// until it asks the writer to take the first byte. Whatever else the gate decides by has
+/// time, whether a change of the account is overdue, and whether any hold or pause changed
+/// since before the gate. It does so each time before it asks the writer to take the first
+/// byte, so a writer that is ready later gets nothing after a refusal. Whatever else the gate decides by has
 /// to take [`Store::changing_admission`] when it changes.
 ///
 /// [`Store::changing_admission`]: crate::store::Store::changing_admission
@@ -118,14 +118,31 @@ const WRITING: u8 = 1;
 const WITHDRAWN: u8 = 2;
 
 /// Whether the write began. Either the connection or the one who waits decides, once.
-struct Stage(AtomicU8);
+struct Stage(Mutex<u8>);
 
 impl Stage {
-    fn leave(&self, stage: u8) -> bool {
-        let (from, order) = (WAITING, Ordering::AcqRel);
-        (self.0)
-            .compare_exchange(from, stage, order, Ordering::Acquire)
-            .is_ok()
+    fn withdraw(&self) -> bool {
+        let mut stage = self.0.lock();
+        let waited = *stage == WAITING;
+        if waited {
+            *stage = WITHDRAWN;
+        }
+        waited
+    }
+
+    /// Try to write the first byte. It did not begin while the writer has to be waited
+    /// for. `None` if it was withdrawn, and then nothing was tried.
+    fn begin<T>(&self, first: impl FnOnce() -> Poll<T>) -> Option<Poll<T>> {
+        let mut stage = self.0.lock();
+        if *stage != WAITING {
+            return None;
+        }
+        *stage = WRITING;
+        let first = first();
+        if first.is_pending() {
+            *stage = WAITING;
+        }
+        Some(first)
     }
 }
 
@@ -146,7 +163,7 @@ impl Reply {
 impl Drop for Reply {
     fn drop(&mut self) {
         if let Some(told) = self.told.take() {
-            let _ = told.send(if self.stage.0.load(Ordering::Acquire) == WRITING {
+            let _ = told.send(if *self.stage.0.lock() == WRITING {
                 Outcome::Unknown
             } else {
                 Outcome::NotWritten(NotWritten::NotConnected)
@@ -269,7 +286,7 @@ impl Drop for Attached {
 /// What is left of a prompt that its connection took.
 struct Last {
     prompt: Handoff,
-    /// Until something was refused, or the write began.
+    /// Until something was refused, or the writer took the first byte.
     reply: Option<Reply>,
     deadline: Instant,
     /// Fixed before anything is waited for. From then on no byte is written.
@@ -288,6 +305,85 @@ impl Last {
             return Err(NotWritten::TooLate);
         }
         Ok(())
+    }
+
+    /// `done` is an error if it was stopped or the writer failed. Only then, and after the
+    /// first byte, the connection ends.
+    fn done(&mut self, done: Result<anyhow::Result<()>, Elapsed>) -> anyhow::Result<()> {
+        if self.reply.is_some() {
+            // The write did not begin.
+            let why = (self.in_time().err()).unwrap_or(NotWritten::Worker(UNUSABLE));
+            self.refuse(why);
+            return Ok(());
+        }
+        done.context("Machine broker prompt write timed out")?
+    }
+
+    /// Everything that may have changed since the gate was asked. It waits for nothing.
+    fn look(&self, shared: &Shared, unchanged: Option<&Unchanged>) -> Result<(), NotWritten> {
+        self.in_time()?;
+        ready(shared, &self.prompt)?;
+        if let Some(credential) = &self.prompt.credential {
+            let (provider, account) = (&self.prompt.provider, &self.prompt.account);
+            native_admission::vault(shared, provider, account, credential.auth_generation)
+                .ok_or(NotWritten::Worker(UNUSABLE))?;
+        }
+        if unchanged.is_some_and(Unchanged::change_is_overdue) {
+            return Err(NotWritten::Worker(UNUSABLE));
+        }
+        Ok(())
+    }
+
+    /// Look again and ask the writer to take the first bytes, and how many it took. `None`
+    /// if nothing was written and nothing will be.
+    fn first<W: tokio::io::AsyncWrite + Unpin>(
+        &mut self,
+        shared: &Shared,
+        unchanged: Option<&Unchanged>,
+        admission: Option<AdmissionSeen>,
+        cx: &mut std::task::Context<'_>,
+        (writer, frame): (&mut W, &[u8]),
+    ) -> Poll<anyhow::Result<Option<usize>>> {
+        if let Err(why) = self.look(shared, unchanged) {
+            self.refuse(why);
+            return Poll::Ready(Ok(None));
+        }
+        let Some(reply) = &self.reply else {
+            return Poll::Ready(Ok(None));
+        };
+        let attempt = || (reply.stage).begin(|| Pin::new(writer).poll_write(cx, frame));
+        let store = shared.native_store.lock().clone();
+        let began = match (store, admission) {
+            (None, None) => Some(attempt()),
+            // No hold changes between this comparison and the first byte.
+            (Some((_, store)), Some(seen)) => store.while_admission_is(seen, attempt),
+            _ => None,
+        };
+        let Some(began) = began else {
+            self.refuse(NotWritten::Worker(ADMISSION_CHANGED));
+            return Poll::Ready(Ok(None));
+        };
+        let Some(began) = began else {
+            self.reply = None;
+            return Poll::Ready(Ok(None));
+        };
+        let wrote = std::task::ready!(began);
+        // It may have a byte now. This task also reads the answers, so none came yet.
+        let (session, id) = (&self.prompt.session_id, &self.prompt.command_id);
+        (shared.handoff.written.lock()).insert((session.clone(), id.clone()));
+        // A writer that failed leaves it unknown.
+        let reply = self.reply.take();
+        let wrote = match wrote {
+            Ok(0) => Err(ErrorKind::WriteZero.into()),
+            wrote => wrote,
+        };
+        let wrote = wrote.context("Machine broker prompt write failed")?;
+        if let Some(reply) = reply {
+            let deadline = self.deadline;
+            let open = Open { reply, deadline };
+            (shared.handoff.live.lock().open).insert(session.clone(), (id.clone(), open));
+        }
+        Poll::Ready(Ok(Some(wrote)))
     }
 }
 
@@ -321,7 +417,10 @@ pub(super) async fn write<W: tokio::io::AsyncWrite + Unpin + Send>(
         }
     };
     let Some(credential) = last.prompt.credential.clone() else {
-        return last_look(shared, writer, &mut last, gate, &frame).await;
+        let cutoff = last.cutoff;
+        let done = last_look(shared, writer, &mut last, gate, &frame, None);
+        let done = tokio::time::timeout_at(cutoff, done).await;
+        return last.done(done);
     };
     let named = Named {
         session: last.prompt.session_id.clone(),
@@ -330,15 +429,9 @@ pub(super) async fn write<W: tokio::io::AsyncWrite + Unpin + Send>(
         credential,
     };
     let (cutoff, held) = (last.cutoff, &mut last);
-    let action = || last_look(shared, writer, held, gate, &frame);
+    let action = |unchanged| last_look(shared, writer, held, gate, &frame, Some(unchanged));
     let done = tokio::time::timeout_at(cutoff, with_account(shared, &named, action)).await;
-    if last.reply.is_some() {
-        // The write did not begin.
-        let why = (last.in_time().err()).unwrap_or(NotWritten::Worker(UNUSABLE));
-        last.refuse(why);
-        return Ok(());
-    }
-    done.context("Machine broker prompt write timed out")?
+    last.done(done)
 }
 
 const UNUSABLE: &str = "its account cannot be used now";
@@ -349,28 +442,32 @@ async fn last_look<W: tokio::io::AsyncWrite + Unpin + Send>(
     last: &mut Last,
     gate: FinalGate,
     frame: &[u8],
+    unchanged: Option<Unchanged>,
 ) -> anyhow::Result<()> {
-    if let Err(why) = admitted(shared, last, gate).await {
-        last.refuse(why);
-        return Ok(());
-    }
-    // Nothing was awaited since the gate answered, and nothing is until the first write.
-    let Some(reply) = last.reply.take() else {
+    let admission = match agreed(shared, last, gate).await {
+        Ok(admission) => admission,
+        Err(why) => {
+            last.refuse(why);
+            return Ok(());
+        }
+    };
+    let first = poll_fn(|cx| {
+        let to = (&mut *writer, frame);
+        last.first(shared, unchanged.as_ref(), admission, cx, to)
+    });
+    let Some(wrote) = first.await? else {
         return Ok(());
     };
-    if !reply.stage.leave(WRITING) {
-        return Ok(());
-    }
-    let (session_id, id) = (&last.prompt.session_id, &last.prompt.command_id);
-    (shared.handoff.written.lock()).insert((session_id.clone(), id.clone()));
-    let deadline = last.deadline;
-    let open = Open { reply, deadline };
-    (shared.handoff.live.lock().open).insert(session_id.clone(), (id.clone(), open));
-    write_until(writer, frame, last.cutoff).await
+    let rest = frame.get(wrote..).unwrap_or_default();
+    write_until(writer, rest, last.cutoff).await
 }
 
-/// Ask the gate, and look again at what may have changed while it was waited for.
-async fn admitted(shared: &Shared, last: &Last, gate: FinalGate) -> Result<(), NotWritten> {
+/// Ask the gate. The holds and pauses are as they were before it was asked.
+async fn agreed(
+    shared: &Shared,
+    last: &Last,
+    gate: FinalGate,
+) -> Result<Option<AdmissionSeen>, NotWritten> {
     ready(shared, &last.prompt)?;
     let admission = admission_seen(shared)?;
     // Dropping it takes back a gate that no thread has begun yet.
@@ -381,16 +478,7 @@ async fn admitted(shared: &Shared, last: &Last, gate: FinalGate) -> Result<(), N
         Some(Ok(answer)) => answer.map_err(NotWritten::Gate)?,
         _ => return Err(NotWritten::Gate(NO_ANSWER.into())),
     }
-    ready(shared, &last.prompt)?;
-    if let Some(credential) = &last.prompt.credential {
-        let (provider, account) = (&last.prompt.provider, &last.prompt.account);
-        native_admission::vault(shared, provider, account, credential.auth_generation)
-            .ok_or(NotWritten::Worker(UNUSABLE))?;
-    }
-    if admission_seen(shared)? != admission {
-        return Err(NotWritten::Worker(ADMISSION_CHANGED));
-    }
-    last.in_time()
+    Ok(admission)
 }
 
 const ADMISSION_CHANGED: &str = "a hold or a pause of an account changed meanwhile";
@@ -446,7 +534,7 @@ struct Named {
 async fn with_account<F: Future<Output = anyhow::Result<()>> + Send>(
     shared: &Shared,
     of: &Named,
-    action: impl FnOnce() -> F + Send,
+    action: impl FnOnce(Unchanged) -> F + Send,
 ) -> anyhow::Result<()> {
     let generation = of.credential.auth_generation;
     let key = || {
@@ -469,9 +557,9 @@ async fn with_account<F: Future<Output = anyhow::Result<()>> + Send>(
         provider: &of.provider,
         auth_generation: generation,
     };
-    let action = || async {
+    let action = |unchanged| async {
         key()?;
-        action().await
+        action(unchanged).await
     };
     store
         .with_account_of_moved_session(account, serves, action)
@@ -586,7 +674,7 @@ impl Awaiting {
         if let Some(told) = self.told.take() {
             self.settled.outcome = match tokio::time::timeout_at(self.deadline, told).await {
                 Ok(Ok(outcome)) => outcome,
-                _ if self.stage.leave(WITHDRAWN) => Outcome::NotWritten(NotWritten::TooLate),
+                _ if self.stage.withdraw() => Outcome::NotWritten(NotWritten::TooLate),
                 _ => Outcome::Unknown,
             };
         }
@@ -599,7 +687,7 @@ impl Drop for Awaiting {
     /// prompt arrived, so the next one is held back until the receipt or the deadline.
     /// To open the way at once could send it beside an uncertain prompt.
     fn drop(&mut self) {
-        self.stage.leave(WITHDRAWN);
+        self.stage.withdraw();
     }
 }
 
@@ -610,7 +698,7 @@ impl RemoteRuntime {
     /// The owner of the session must not change before the outcome is known.
     pub fn hand_off(&self, prompt: Handoff, gate: FinalGate) -> Awaiting {
         let deadline = Instant::now() + LIMIT;
-        let stage = Arc::new(Stage(AtomicU8::new(WAITING)));
+        let stage = Arc::new(Stage(Mutex::new(WAITING)));
         let (told, outcome) = oneshot::channel();
         let awaiting = Awaiting {
             settled: Settled {

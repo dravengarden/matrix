@@ -14,7 +14,7 @@
 //! mark, and a failed or rejected candidate never binds an identity.
 use super::{Account, ProviderAccountId, Registry, Result, Store, bail, ensure};
 use crate::provider_account::NativeIdentity;
-use crate::store::observed_sql as sql;
+use crate::store::{finish, observed_sql as sql, provider_accounts::writing};
 
 /// The login a subscription sign-in commit belongs to.
 #[derive(Clone, Copy, Debug)]
@@ -116,7 +116,7 @@ impl Store {
     /// Returns the account's highest native generation (the vault floor).
     pub(super) async fn mark_portable(
         &self,
-        owner: &str,
+        (owner, change): (&str, &writing::Change),
         account: &ProviderAccountId,
         identity: Option<&NativeIdentity>,
         serves: &(dyn Fn(&Account) -> bool + Sync),
@@ -218,7 +218,7 @@ impl Store {
             }
             let floor: Option<i64> = sql::query_scalar("SELECT MAX(generation) FROM provider_native_generations WHERE owner_user_id=$1 AND account_id=$2")
             .bind(owner).bind(account.as_str()).fetch_one(&mut *tx).await?;
-            sql::commit(tx).await?;
+            finish::commit(tx, change.clone()).await?;
             u64::try_from(floor.unwrap_or(0))?
         })
     }
@@ -308,10 +308,10 @@ impl Store {
         write: &mut (dyn FnMut(u64) -> Result<u64> + Send),
     ) -> Result<()> {
         let serves = |_: &Account| true;
-        let _change = self.moved.account_writes.change(owner).await;
+        let change = self.moved.account_writes.change(owner).await;
         let floor = self
             .mark_portable(
-                owner,
+                (owner, &change),
                 account,
                 Some(identity),
                 &serves,
@@ -386,7 +386,7 @@ impl Store {
             receipt.vault_generation = Some(generation);
             sql::query("UPDATE provider_login_operations SET value=$1 WHERE owner_user_id=$2 AND request_id=$3")
             .bind(serde_json::to_string(&receipt)?).bind(owner).bind(login.request_id).execute(&mut *tx).await?;
-            sql::commit(tx).await?;
+            finish::commit(tx, change).await?;
         };
         Ok(())
     }

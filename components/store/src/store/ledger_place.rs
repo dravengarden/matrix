@@ -405,7 +405,7 @@ pub(in crate::store) struct Places {
     pub(super) holds: Place<super::account_controls::ledger::HoldTables>,
     /// Held by whoever changes a hold in the ledger, and shared by whoever decides by
     /// one, see `account_controls::Deciding`.
-    pub(super) hold_changes: tokio::sync::RwLock<()>,
+    pub(super) hold_changes: Arc<tokio::sync::RwLock<()>>,
     pub(super) account_writes: Arc<super::provider_accounts::writing::Owners>,
     pub(super) catalog: super::agents::home::place::Catalog,
     pub(super) supply: Place<super::supply::home::Supply>,

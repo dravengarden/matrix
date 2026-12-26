@@ -4,7 +4,7 @@
 use super::{Account, Receipt, Registry};
 use crate::provider_account::ProviderAccountId;
 use crate::store::observed_sql as sql;
-use crate::store::{StorageBackend, Store};
+use crate::store::{StorageBackend, Store, finish};
 use anyhow::{Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
@@ -339,35 +339,25 @@ impl Store {
         if let (StorageBackend::Sqlite(db), Use::Existing(meta)) = (&self.backend, &usage) {
             return sqlite_existing(&db.pool, meta, owner, origin, serves, action).await;
         }
-        let _change = match &usage {
-            Use::Commit | Use::SignIn(_) => Some(self.moved.account_writes.change(owner).await),
+        let identity = match &usage {
+            Use::Commit => Some(None),
+            Use::SignIn(identity) => Some(Some(*identity)),
             Use::Insert(_)
             | Use::InsertWithEnrollment(_, _, _)
             | Use::Existing(_)
             | Use::Observe => None,
         };
-        match &usage {
-            Use::Commit => self
-                .mark_portable(owner, account, None, serves, (None, None), &mut || Ok(()))
-                .await
-                .map(drop)?,
-            Use::SignIn(identity) => {
-                self.mark_portable(
-                    owner,
-                    account,
-                    Some(identity),
-                    serves,
-                    (None, None),
-                    &mut || Ok(()),
-                )
-                .await
-                .map(drop)?;
+        let change = match identity {
+            Some(identity) => {
+                let change = self.moved.account_writes.change(owner).await;
+                let check = &mut || Ok(());
+                let with = (owner, &change);
+                self.mark_portable(with, account, identity, serves, (None, None), check)
+                    .await?;
+                Some(change)
             }
-            Use::Insert(_)
-            | Use::InsertWithEnrollment(_, _, _)
-            | Use::Existing(_)
-            | Use::Observe => {}
-        }
+            None => None,
+        };
         let holds = match &usage {
             Use::Observe => Some(self.decide_by_holds().await),
             _ => None,
@@ -417,7 +407,10 @@ impl Store {
                 }
             }
             let result = run_observed_action!($backend, tx, action)?;
-            sql::commit(tx).await?;
+            match change {
+                Some(change) => finish::commit(tx, change).await?,
+                None => sql::commit(tx).await?,
+            }
             result
         }}; }
         match &self.backend {
@@ -578,7 +571,7 @@ impl Store {
 }
 
 mod moved;
-pub use moved::AccountUse;
+pub use moved::{AccountUse, Unchanged};
 mod sign_in;
 pub use sign_in::SignInLogin;
 #[cfg(test)]

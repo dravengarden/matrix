@@ -1,8 +1,8 @@
 //! Bind verified native identity separately from historical completion evidence.
 //! This operation never issues a grant or authorizes a worker.
 use super::{NativeCompletion, Receipt, Registry, Result, Store};
-use crate::store::observed_sql as sql;
 use crate::store::provider_accounts::Change;
+use crate::store::{finish, observed_sql as sql};
 
 impl Store {
     #[allow(clippy::too_many_lines)]
@@ -19,7 +19,7 @@ impl Store {
             .fingerprint(&profile.provider_id)
             .map_err(anyhow::Error::msg)?;
         anyhow::ensure!(!profile.account_id.is_default(), "native_account_required");
-        let _change = self.moved.account_writes.change(owner).await;
+        let change = self.moved.account_writes.change(owner).await;
         Ok({
             let mut tx = sql::begin(&self.sqlite().pool).await?;
             let locked = sqlite_observe::query_origin("provider_accounts::native_binding", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
@@ -88,7 +88,7 @@ impl Store {
                         && account.identity_fingerprint.as_ref() == Some(&fingerprint),
                     "native_binding_changed"
                 );
-                sql::commit(tx).await?;
+                finish::commit(tx, change).await?;
                 return Ok(registry);
             }
             anyhow::ensure!(
@@ -124,7 +124,7 @@ impl Store {
         .bind(bound_gen)
         .execute(&mut *tx)
         .await?;
-            sql::commit(tx).await?;
+            finish::commit(tx, change).await?;
             registry
         })
     }

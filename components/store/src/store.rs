@@ -53,6 +53,7 @@ macro_rules! dispatch_auth {
         }
     };
 }
+mod finish;
 mod observed_sql;
 use observed_sql as sql;
 #[cfg(any(test, feature = "test-support"))]

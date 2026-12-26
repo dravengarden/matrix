@@ -2,6 +2,7 @@
 use super::{Account, ProviderAccountId, Registry, Result, StorageBackend, Store, bail, ensure};
 use crate::provider_account::supports_account_controls as can_be_held;
 use crate::store::observed_sql as sql;
+pub use crate::store::provider_accounts::writing::Unchanged;
 
 /// Who a moved session is, from the ledger. The main Store keeps all but the
 /// generation as they were at the move, since an actor changes none of them.
@@ -22,7 +23,8 @@ impl Store {
     /// no transaction and so stops nobody else, however long it takes.
     ///
     /// When such a change has waited for a second, `action` is dropped where it is. Its
-    /// caller has to know what that leaves behind.
+    /// caller has to know what that leaves behind. Before `action` begins something that
+    /// cannot be taken back it asks [`Unchanged`], since it may run on past that second.
     ///
     /// The other rows need no lock. Only an advance of the agent changes the account of a
     /// session, and that one refuses a session that has moved. A sign-in whose operation
@@ -39,7 +41,7 @@ impl Store {
         &self,
         of: AccountUse<'_>,
         serves: impl Fn(&Account) -> bool + Send + Sync,
-        action: impl FnOnce() -> F + Send,
+        action: impl FnOnce(Unchanged) -> F + Send,
     ) -> Result<T>
     where
         F: std::future::Future<Output = Result<T>> + Send,
@@ -47,19 +49,19 @@ impl Store {
         ensure!(!of.account.is_default(), "named_account_required");
         ensure!(of.auth_generation > 0, "account_generation_required");
         ensure!(!can_be_held(of.provider), "account_holds_unsupported");
-        let StorageBackend::Sqlite(db) = &self.backend else {
+        let (serves, StorageBackend::Sqlite(db)) = (&serves, &self.backend) else {
             bail!("moved_sessions_need_sqlite");
         };
-        let work = async {
+        let work = |unchanged| async move {
             let account = {
                 let mut db = db.pool.acquire().await?;
-                admit(&mut db, of, &serves).await?
+                admit(&mut db, of, serves).await?
             };
             ensure!(
                 !can_be_held(&account.provider_id),
                 "account_holds_unsupported"
             );
-            action().await
+            action(unchanged).await
         };
         (self.moved.account_writes)
             .unchanged(of.owner_user, work)

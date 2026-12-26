@@ -12,7 +12,10 @@ use super::{
 };
 use crate::{
     account_controls::AccountState,
-    store::ledger_place::{Keep, Settle},
+    store::{
+        finish,
+        ledger_place::{Keep, Settle},
+    },
 };
 
 /// What the holds after a choice depend on besides both sides.
@@ -276,8 +279,11 @@ impl Store {
         let registries = self.registries_of_owners().await?;
         let accounts = restored_accounts(used, registries)?;
         let with = With { accounts, now_ms };
-        let _changing = self.changing_admission();
+        let changing = self.changing_admission();
+        let (store, accept) = (self.clone(), accept.to_owned());
         // Whoever changes a hold, or decides by one, holds the place that this takes alone.
-        self.settle::<HoldTables>(keep, accept, &with).await
+        // It has several commits, and all of them belong to the change.
+        let settle = async move { store.settle::<HoldTables>(keep, &accept, &with).await };
+        finish::finish(changing, settle).await
     }
 }

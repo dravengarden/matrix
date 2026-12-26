@@ -5,12 +5,13 @@
 //! knows.
 //!
 //! Everything that writes the value of `provider_account_registries`, or stores a key,
-//! takes it before its transaction and keeps it until the commit. A test reads the source
-//! for those that do not. The exception is `retire_legacy_card_rows`, which runs before
+//! takes it before its transaction and hands it to the commit, which keeps it to its end,
+//! see [`crate::store::finish`]. A test reads the source for those that do not. The exception is `retire_legacy_card_rows`, which runs before
 //! anything is served.
 //!
 //! All Stores of one database in this process share it, see [`Owners::of_database`]. The
-//! Controller has one for each database, under its lock file.
+//! Controller has one for each database, under its lock file. The lock assumes that a
+//! database has one path: hard links and shared databases in memory are not seen as one.
 //!
 //! The commands `machine-enroll` and `machine-revoke` open a Store beside it in a process
 //! of their own, where this lock does not reach. Nothing that they do, not even a
@@ -19,12 +20,13 @@ use crate::store::account_controls::changes::Changes;
 use anyhow::{Context as _, Result, bail};
 use parking_lot::Mutex;
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
     sync::{Arc, LazyLock, Weak},
     time::Duration,
 };
 use tokio::sync::{OwnedRwLockWriteGuard, RwLock, watch};
+use tokio::time::Instant;
 
 /// How long a write goes on once a change waits for it, and how long it waits for one.
 pub(super) const YIELD: Duration = Duration::from_secs(1);
@@ -32,8 +34,36 @@ pub(super) const YIELD: Duration = Duration::from_secs(1);
 #[derive(Default)]
 struct Owner {
     accounts: Arc<RwLock<()>>,
-    /// How many changes wait or are being made.
-    changes: watch::Sender<usize>,
+    changes: watch::Sender<Changing>,
+}
+
+/// The changes that wait or are being made, each with the time from which on it is
+/// overdue. That is fixed as it begins to wait.
+#[derive(Default)]
+struct Changing {
+    next: u64,
+    overdue: BTreeMap<u64, Instant>,
+}
+
+impl Changing {
+    /// The first of them.
+    fn overdue(&self) -> Option<Instant> {
+        self.overdue.first_key_value().map(|(_, at)| *at)
+    }
+}
+
+/// Of a write that goes on while no account of its owner changes.
+#[derive(Clone)]
+pub struct Unchanged(Arc<Owner>);
+
+impl Unchanged {
+    /// Whether a change waits for longer than the write may go on. Nothing more may begin
+    /// then, even if whoever would stop it has not run yet.
+    #[must_use]
+    pub fn change_is_overdue(&self) -> bool {
+        let overdue = self.0.changes.borrow().overdue();
+        overdue.is_some_and(|at| at <= Instant::now())
+    }
 }
 
 #[derive(Default)]
@@ -45,17 +75,22 @@ pub(in crate::store) struct Owners {
 
 static DATABASES: LazyLock<Mutex<HashMap<PathBuf, Weak<Owners>>>> = LazyLock::new(Mutex::default);
 
-/// While it lives nothing is written for the owner.
-pub(in crate::store) struct Change {
+/// While it or a copy of it lives nothing is written for the owner.
+#[derive(Clone)]
+pub(in crate::store) struct Change(#[expect(dead_code, reason = "a guard")] Arc<Alone>);
+
+struct Alone {
     _alone: OwnedRwLockWriteGuard<()>,
     _wanted: Wanted,
 }
 
-struct Wanted(Arc<Owner>);
+struct Wanted(Arc<Owner>, u64);
 
 impl Drop for Wanted {
     fn drop(&mut self) {
-        self.0.changes.send_modify(|changes| *changes -= 1);
+        self.0.changes.send_modify(|changes| {
+            changes.overdue.remove(&self.1);
+        });
     }
 }
 
@@ -80,24 +115,29 @@ impl Owners {
         Arc::clone(self.owners.lock().entry(owner.to_owned()).or_default())
     }
 
-    /// Take it before any transaction, and keep it until the commit.
+    /// Take it before any transaction, and give it to the commit.
     pub(in crate::store) async fn change(&self, owner: &str) -> Change {
         let of = self.of(owner);
-        of.changes.send_modify(|changes| *changes += 1);
+        let mut mine = 0;
+        of.changes.send_modify(|changes| {
+            mine = changes.next;
+            changes.next += 1;
+            changes.overdue.insert(mine, Instant::now() + YIELD);
+        });
         let accounts = Arc::clone(&of.accounts);
-        let wanted = Wanted(of);
-        Change {
+        let wanted = Wanted(of, mine);
+        Change(Arc::new(Alone {
             _alone: accounts.write_owned().await,
             _wanted: wanted,
-        }
+        }))
     }
 
     /// Do `work` while no account of the owner changes. A change that waits for longer
-    /// than [`YIELD`] ends it where it is.
-    pub(super) async fn unchanged<T>(
+    /// than [`YIELD`] ends it where it is, also if it could go on just then.
+    pub(super) async fn unchanged<T, F: Future<Output = Result<T>> + Send>(
         &self,
         owner: &str,
-        work: impl Future<Output = Result<T>> + Send,
+        work: impl FnOnce(Unchanged) -> F + Send,
     ) -> Result<T> {
         let of = self.of(owner);
         let accounts = Arc::clone(&of.accounts).read_owned();
@@ -105,22 +145,30 @@ impl Owners {
             bail!("account_changes")
         };
         let mut changes = of.changes.subscribe();
+        let work = work(Unchanged(of));
         tokio::select! {
             biased;
-            done = work => done,
             () = overdue(&mut changes) => bail!("account_change_waits"),
+            done = work => done,
         }
     }
 }
 
-async fn overdue(changes: &mut watch::Receiver<usize>) {
+async fn overdue(changes: &mut watch::Receiver<Changing>) {
     loop {
-        if changes.wait_for(|waiting| *waiting > 0).await.is_err() {
-            return;
-        }
-        let gone = changes.wait_for(|waiting| *waiting == 0);
-        if tokio::time::timeout(YIELD, gone).await.is_err() {
-            return;
+        let overdue = changes.borrow_and_update().overdue();
+        let Some(at) = overdue else {
+            if changes.changed().await.is_err() {
+                return;
+            }
+            continue;
+        };
+        tokio::select! {
+            biased;
+            () = tokio::time::sleep_until(at) => return,
+            more = changes.changed() => if more.is_err() {
+                return;
+            },
         }
     }
 }
