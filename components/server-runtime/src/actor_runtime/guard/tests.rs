@@ -820,6 +820,8 @@ async fn the_owner_is_told_of_holds_only_what_the_next_process_knows() {
     let told = files.incidents();
     assert_eq!(told.len(), 1);
     files.store(&told);
+    // The first look finds that it is stored, and the next one takes it from the list.
+    doubts.pass(now + STUCK * 3).await;
     doubts.pass(now + STUCK * 3).await;
     assert!(files.incidents().is_empty());
 

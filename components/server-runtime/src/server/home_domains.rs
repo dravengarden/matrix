@@ -306,7 +306,7 @@ impl Parts {
                         Target::Main => Keep::Main,
                         Target::Home => Keep::Home,
                     };
-                    self.store.settle_catalog(&self.ledger, keep, &accept).await
+                    self.store.settle_catalog(keep, &accept).await
                 }
                 Domain::PinnedDocuments if target == Target::Home => {
                     self.store.settle_pins(&accept).await
