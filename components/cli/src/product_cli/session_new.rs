@@ -32,7 +32,7 @@ pub(super) async fn run(connect: &ConnectArgs, command: SessionCommand) -> Resul
 
     if top_level
         || (std::env::var_os("MATRIX_CALL_CONTEXT").is_none()
-            && std::env::var_os("COWBOY_CALL_CONTEXT").is_none())
+            && std::env::var_os(crate::execution_protocol::CALL_CONTEXT_ENV).is_none())
     {
         println!(
             "{}",
