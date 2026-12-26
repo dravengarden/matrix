@@ -721,12 +721,12 @@ async fn streaming_image_child() -> Result<()> {
     let older = connect(&root, "older").await?;
     assert!(ImageReader::open(&older, &home, &root).await.is_err());
     let shown = ImageReader::doubt(&older).await?.unwrap();
-    ImageReader::settle(
-        &older,
-        ledger_place::Keep::Main,
-        shown["accept"].as_str().unwrap(),
-    )
-    .await?;
+    let keep = if std::env::var("STREAMING_CHOICE")? == "home" {
+        ledger_place::Keep::Home
+    } else {
+        ledger_place::Keep::Main
+    };
+    ImageReader::settle(&older, keep, shown["accept"].as_str().unwrap()).await?;
     let receipt = older.last_choice::<Images>().await?.unwrap();
     let path = Path::new(receipt["both_sides"].as_str().unwrap());
     assert!(path.metadata()?.len() < 4096);
@@ -743,25 +743,103 @@ async fn streaming_image_child() -> Result<()> {
 
 #[tokio::test]
 async fn startup_and_choice_never_load_a_whole_image() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let root = dir.path();
-    {
-        let main = setup(root).await?;
-        main.artifacts()
-            .put_bytes(&vec![17; 131_073], "image/png")?;
-        Connection::open(root.join("main"))?
-            .execute("VACUUM INTO ?", [root.join("older").to_str().unwrap()])?;
-        change(&main, &ledger(root)?, root, true).await?;
+    for keep in ["main", "home"] {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        {
+            let main = setup(root).await?;
+            main.artifacts()
+                .put_bytes(&vec![17; 131_073], "image/png")?;
+            Connection::open(root.join("main"))?
+                .execute("VACUUM INTO ?", [root.join("older").to_str().unwrap()])?;
+            change(&main, &ledger(root)?, root, true).await?;
+        }
+        let output = Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "store::ledger_images::cas::tests::streaming_image_child",
+            ])
+            .env("STREAMING_IMAGE_ROOT", root)
+            .env("STREAMING_CHOICE", keep)
+            .env("MATRIX_TEST_KILL_AT", "whole image read")
+            .output()?;
+        assert!(output.status.success(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
     }
-    let output = Command::new(std::env::current_exe()?)
-        .args([
-            "--exact",
-            "store::ledger_images::cas::tests::streaming_image_child",
-        ])
-        .env("STREAMING_IMAGE_ROOT", root)
-        .env("MATRIX_TEST_KILL_AT", "whole image read")
-        .output()?;
-    assert!(output.status.success(), "{output:?}");
-    assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
     Ok(())
+}
+
+async fn choose_with_unavailable_image(damaged: bool) -> Result<()> {
+    use ledger_place::Keep;
+    for side in ["main", "home"] {
+        for keep in [Keep::Main, Keep::Home] {
+            let dir = tempfile::tempdir()?;
+            let root = dir.path();
+            let hash = hex_sha256(b"lost");
+            let name = format!("{hash}.png");
+            let good = format!("{}.png", hex_sha256(b"good"));
+            {
+                let main = setup(root).await?;
+                main.artifacts().put_bytes(b"lost", "image/png")?;
+                main.artifacts().put_bytes(b"good", "image/png")?;
+                Connection::open(root.join("main"))?
+                    .execute("VACUUM INTO ?", [root.join("older").to_str().unwrap()])?;
+                let home = ledger(root)?;
+                change(&main, &home, root, true).await?;
+                let older = connect(root, "older").await?;
+                let file = if side == "main" {
+                    root.join("artifacts").join(&name)
+                } else {
+                    root.join("objects").join(&hash)
+                };
+                assert!(ImageReader::open(&older, &home, root).await.is_err());
+                let before = ImageReader::doubt(&older).await?.unwrap();
+                if damaged {
+                    fs::write(&file, b"damaged")?;
+                } else {
+                    fs::remove_file(&file)?;
+                }
+                assert!(
+                    ImageReader::settle(&older, keep, before["accept"].as_str().unwrap())
+                        .await
+                        .is_err()
+                );
+                let shown = ImageReader::doubt(&older).await?.unwrap();
+                assert_eq!(shown[side]["loses"]["images"][0], name);
+                ImageReader::settle(&older, keep, shown["accept"].as_str().unwrap()).await?;
+                let receipt = older.last_choice::<Images>().await?.unwrap();
+                let folder = Path::new(receipt["both_sides"].as_str().unwrap())
+                    .parent()
+                    .unwrap();
+                let suffix = if damaged { "damaged" } else { "missing" };
+                let evidence = fs::read(folder.join(side).join(format!("{name}.{suffix}")))?;
+                assert_eq!(evidence, if damaged { b"damaged".as_slice() } else { &[] });
+                let other = if side == "main" { "home" } else { "main" };
+                assert_eq!(fs::read(folder.join(other).join(&name))?, b"lost");
+            }
+            let chosen = connect(root, "older").await?;
+            let home = ledger(root)?;
+            let reader = ImageReader::open(&chosen, &home, root).await?;
+            assert_eq!(reader.in_home(), keep == Keep::Home);
+            assert_eq!(reader.read(&good).await?.unwrap(), b"good");
+            if (keep == Keep::Main) != (side == "main") {
+                assert_eq!(reader.read(&name).await?.unwrap(), b"lost");
+            } else if keep == Keep::Home {
+                fs::write(root.join("objects").join(&hash), b"other damage")?;
+                assert!(ImageReader::open(&chosen, &home, root).await.is_err());
+                assert!(ImageReader::doubt(&chosen).await?.unwrap()["accept"].is_string());
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_missing_image_on_either_side_allows_both_choices() -> Result<()> {
+    choose_with_unavailable_image(false).await
+}
+
+#[tokio::test]
+async fn a_damaged_image_on_either_side_allows_both_choices() -> Result<()> {
+    choose_with_unavailable_image(true).await
 }

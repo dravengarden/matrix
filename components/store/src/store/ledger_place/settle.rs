@@ -75,6 +75,11 @@ pub(in crate::store) trait Settle: Domain<Rows: serde::Serialize> {
     fn copy(rows: &Self::Rows) -> Result<Value> {
         Ok(serde_json::to_value(rows)?)
     }
+    /// An explicit choice can acknowledge a specific set of unavailable files.
+    fn missing_digest(_rows: &Self::Rows) -> Option<&str> {
+        None
+    }
+
     /// Domains with external objects can publish the manifest and files together.
     fn save_copy(
         home: &Path,
@@ -312,6 +317,9 @@ impl Store {
             "accept": accept,
             "at_ms": chrono::Utc::now().timestamp_millis(),
         });
+        if let Some(digest) = D::missing_digest(&rows) {
+            choice["missing_digest"] = digest.into();
+        }
         // Without rows in a ledger nothing is dropped.
         let both = if let Some(home) = D::place(self).looked().filter(|_| both.home.is_some()) {
             let mut copy = choice.clone();

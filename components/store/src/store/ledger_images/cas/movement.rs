@@ -236,10 +236,11 @@ impl Domain for Images {
         let mut pointer = pointer(store).await?;
         let dir = directory(&old, &pointer)?;
         let mark = store.moved_mark::<Self>().await?;
+        let choosing = CHOOSING.try_with(|()| ()).is_ok();
         let moving = mark
             .as_deref()
             .and_then(|s| s.strip_prefix("moving:"))
-            .filter(|_| CHOOSING.try_with(|()| ()).is_err());
+            .filter(|_| !choosing);
         let returning = moving.is_some() && moving == pointer.directory.as_deref();
         let importing = moving.is_some() && !returning;
         let ledger = Self::place(store).opened();
@@ -271,11 +272,13 @@ impl Domain for Images {
                             #[cfg(test)]
                             hit("staged image")?;
                         } else {
-                            stream(
-                                directory_file(source, &name)?.context("image disappeared")?,
-                                &digest(&name)?,
-                                std::io::sink(),
-                            )?;
+                            let input = directory_file(source, &name)?;
+                            if let Some(problem) =
+                                settlement::observe(input, &name, std::io::sink())?
+                            {
+                                ensure!(choosing, "invalid image during transfer");
+                                index.problem(&name, &problem)?;
+                            }
                         }
                         Ok(())
                     })?;
@@ -294,16 +297,28 @@ impl Domain for Images {
     }
 
     fn read(db: &Connection) -> Result<Rows> {
+        let source = Source::Home(
+            Path::new(db.path().context("ledger path")?)
+                .parent()
+                .context("Home directory")?
+                .to_owned(),
+        );
+        let names = Inventory::build(|index| {
+            visit_holders(db, |name, _| {
+                index.add(name)?;
+                if let Some(problem) =
+                    settlement::observe(source.input(name)?, name, std::io::sink())?
+                {
+                    index.problem(name, &problem)?;
+                }
+                Ok(())
+            })
+        })?;
         let rows = Rows {
-            names: holders(db)?,
+            names,
             losses: serde_json::Value::Null,
             pointer: None,
-            source: Source::Home(
-                Path::new(db.path().context("ledger path")?)
-                    .parent()
-                    .context("Home directory")?
-                    .to_owned(),
-            ),
+            source,
             pins: Arc::default(),
         };
         check_transcripts(db, |name| rows.names.contains(name))?;
@@ -480,7 +495,6 @@ impl ImageReader {
                 .await;
             anyhow::bail!("image generations disagree");
         }
-        let reader = ledger.clone();
         let inspect = move |db: &Connection| {
             let found = place(db)?;
             ensure!(found == expected, "image generation changed");
@@ -490,20 +504,15 @@ impl ImageReader {
                     "missing image format"
                 );
             }
-            if in_home {
-                visit_holders(db, |_, hash| {
-                    stream(reader.cas().object(hash)?, hash, std::io::sink())
-                })?;
-                let mut lookup = db.prepare(
-                    "SELECT EXISTS(SELECT 1 FROM core_objects WHERE domain='images' AND holder=?)",
-                )?;
-                check_transcripts(db, |name| Ok(lookup.query_row([name], |row| row.get(0))?))?;
+            let damage = if in_home {
+                Images::read(db)?.names.damage
             } else {
                 visit_holders(db, |_, _| anyhow::bail!("unowned image holders"))?;
-            }
-            Ok(found)
+                None
+            };
+            Ok((found, damage))
         };
-        let mark = if let Some(owner) = &home {
+        let (mark, damage) = if let Some(owner) = &home {
             owner.read::<Images, _>(inspect).await?
         } else {
             let ledger = ledger.clone();
@@ -512,6 +521,19 @@ impl ImageReader {
             })
             .await??
         };
+        if let Some(damage) = damage {
+            let receipt = store.last_choice::<Images>().await?.unwrap_or_default();
+            if receipt["keep"] != "home"
+                || receipt["missing_digest"] != damage
+                || receipt["generation"].as_str()
+                    != mark.as_deref().and_then(|m| m.strip_prefix("moved:"))
+            {
+                store
+                    .close_domain::<Images>("missing or damaged images")
+                    .await;
+                anyhow::bail!("missing or damaged images");
+            }
+        }
         let directory = if in_home {
             store.artifacts().root
         } else {

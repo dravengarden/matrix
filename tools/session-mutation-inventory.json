@@ -2164,7 +2164,7 @@
     "call:put_bytes_for": 1
   },
   "components/store/src/store/ledger_images/cas/movement.rs": {
-    "call:close_domain": 1,
+    "call:close_domain": 2,
     "call:move_domain": 1,
     "main:create trigger:{name}:fences:7824e7e906755e52": 1
   },
