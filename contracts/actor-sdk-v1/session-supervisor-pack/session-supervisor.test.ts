@@ -343,7 +343,13 @@ test("Finding 1: switching session account with lower accountControlRev applies 
 test("committed session-supervisor Pack artifact matches source build", async () => {
   const built = await buildSessionSupervisorPack();
   const parsed: unknown = JSON.parse(built);
-  assert(parsed !== null && typeof parsed === "object" && "component_id" in parsed && "capabilities" in parsed && "generation_id" in parsed);
+  assert(
+    parsed !== null &&
+      typeof parsed === "object" &&
+      "component_id" in parsed &&
+      "capabilities" in parsed &&
+      "generation_id" in parsed,
+  );
   assertEquals(parsed.component_id, SUPERVISOR_COMPONENT_ID);
   assertEquals(parsed.capabilities, ["read"]);
   assert(typeof parsed.generation_id === "string" && parsed.generation_id.length === 64);

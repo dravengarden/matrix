@@ -15,11 +15,7 @@ export class ProviderPackError extends Error {
   readonly accountId: string;
   readonly modelGroup: string | null;
   readonly untilMs: number;
-  constructor(
-    accountId: string,
-    modelGroup: string | null,
-    untilMs: number,
-  ) {
+  constructor(accountId: string, modelGroup: string | null, untilMs: number) {
     super(`Dispatch held until ${untilMs}`);
     this.accountId = accountId;
     this.modelGroup = modelGroup;

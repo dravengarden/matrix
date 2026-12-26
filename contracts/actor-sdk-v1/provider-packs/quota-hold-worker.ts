@@ -31,7 +31,7 @@ export type QuotaInput =
   | { readonly type: "restore"; readonly state: QuotaActorState }
   | (QuotaChange & { readonly revision: number });
 
-function next(state: QuotaHoldState, input: QuotaChange): QuotaHoldState {
+function next(state: QuotaHoldState, input: QuotaChange): QuotaHoldState | Error {
   switch (input.type) {
     case "refuse":
       return input.group === null
@@ -46,7 +46,7 @@ function next(state: QuotaHoldState, input: QuotaChange): QuotaHoldState {
     case "clear":
       return initialQuotaState(state.accountId);
     default:
-      throw new Error("Unknown quota input");
+      return new Error("Unknown quota input");
   }
 }
 
@@ -63,7 +63,9 @@ export function proposeQuotaChange(
   } else {
     if (state === null) throw new Error("Quota actor has no account yet");
     validateNonnegativeInteger("revision", input.revision);
-    held = { ...next(state, input), revision: input.revision };
+    const decision = next(state, input);
+    if (decision instanceof Error) throw decision;
+    held = { ...decision, revision: input.revision };
   }
   return transition<QuotaActorState>(actorId, version, opId)
     .setState(held)

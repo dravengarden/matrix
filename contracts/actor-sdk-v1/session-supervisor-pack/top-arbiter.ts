@@ -1,3 +1,4 @@
+import { isPlainObject, nonEmptyString, extractMessageContent } from "./arbiter-content.ts";
 /**
  * Pure facts-only request builder and strict response validator for the
  * configurable Top Supervisor (`supervisor.strategy_eval`, default DeepSeek API).
@@ -258,9 +259,7 @@ export function buildTopArbiterRequest(
   nowMs: number,
   model = "deepseek-flash",
 ): BuiltArbiterRequest {
-  if (slots.length === 0) {
-    throw new Error("buildTopArbiterRequest requires at least one slot");
-  }
+  if (slots.length === 0) throw new Error("buildTopArbiterRequest requires at least one slot");
   if (slots.length > MAX_SLOTS_PER_ARBITER_REQUEST) {
     throw new Error(
       `slot count (${slots.length}) exceeds MAX_SLOTS_PER_ARBITER_REQUEST (${MAX_SLOTS_PER_ARBITER_REQUEST}); use buildTopArbiterRequests to split`,
@@ -465,41 +464,8 @@ function failClosed(
   };
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function nonEmptyString(value: unknown): value is string {
-  return typeof value === "string" && value.trim().length > 0;
-}
-
 export function isValidReasonCode(value: unknown): value is string {
   return typeof value === "string" && ARBITER_REASON_CODE_PATTERN.test(value);
-}
-
-function extractMessageContent(
-  rawBody: string,
-): { readonly ok: true; readonly content: string } | { readonly ok: false; readonly code: string } {
-  if (rawBody.trim().length === 0) return { ok: false, code: "empty_response_body" };
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(rawBody);
-  } catch {
-    return { ok: false, code: "malformed_outer_json" };
-  }
-  if (!isPlainObject(parsed)) return { ok: false, code: "invalid_outer_shape" };
-  if (Array.isArray(parsed["choices"])) {
-    const first: unknown = parsed["choices"][0];
-    if (!isPlainObject(first) || !isPlainObject(first["message"])) {
-      return { ok: false, code: "missing_choice_message" };
-    }
-    const content = first["message"]["content"];
-    if (typeof content !== "string" || content.trim().length === 0) {
-      return { ok: false, code: "empty_message_content" };
-    }
-    return { ok: true, content };
-  }
-  return { ok: true, content: rawBody };
 }
 
 interface SeededTickState {
@@ -605,7 +571,6 @@ export function validateTopArbiterResponse(
   if (!seeded.ok) {
     return reject(seeded.code);
   }
-  const { claudeObsCounts, accountSlotCounts, seenSwitchedSessions, acceptedSoFar } = seeded.state;
 
   switch (outcome.kind) {
     case "timeout":
@@ -648,10 +613,33 @@ export function validateTopArbiterResponse(
   const shortRationale =
     typeof body["short_rationale"] === "string" ? body["short_rationale"].trim().slice(0, 240) : "";
 
+  return resolveAssignments(
+    body["assignments"],
+    body["reason_code"],
+    body["confidence"],
+    shortRationale,
+    tokenMap,
+    seeded.state,
+    recheckSlotPolicy,
+    reject,
+  );
+}
+
+function resolveAssignments(
+  items: readonly unknown[],
+  reasonCode: string,
+  confidence: number,
+  shortRationale: string,
+  tokenMap: ArbiterTokenMap,
+  state: SeededTickState,
+  recheckSlotPolicy: PolicyRecheckFn,
+  reject: (code: string) => ValidatedArbiterResult,
+): ValidatedArbiterResult {
+  const { claudeObsCounts, accountSlotCounts, seenSwitchedSessions, acceptedSoFar } = state;
   const seenSlots = new Set<string>();
   const resolvedBySlot = new Map<string, ValidatedSlotAssignment>();
 
-  for (const item of body["assignments"]) {
+  for (const item of items) {
     if (!isPlainObject(item)) return reject("invalid_assignment_item");
     if (!nonEmptyString(item["slot_token"])) return reject("missing_slot_token");
     const slotBinding = tokenMap.slotsByToken.get(item["slot_token"]);
@@ -666,7 +654,7 @@ export function validateTopArbiterResponse(
     if (item["reason_code"] !== undefined && item["reason_code"] !== null) {
       if (!isValidReasonCode(item["reason_code"])) return reject("invalid_assignment_reason_code");
     }
-    const itemReason = isValidReasonCode(item["reason_code"]) ? item["reason_code"] : body["reason_code"];
+    const itemReason = isValidReasonCode(item["reason_code"]) ? item["reason_code"] : reasonCode;
 
     let chosenCandidate: CandidateTokenBinding | null = null;
     if (action === "switch") {
@@ -774,8 +762,8 @@ export function validateTopArbiterResponse(
     ok: true,
     assignments,
     acceptedAssignments: [...acceptedSoFar],
-    reasonCode: body["reason_code"],
-    confidence: body["confidence"],
+    reasonCode: reasonCode,
+    confidence: confidence,
     shortRationale,
   };
 }

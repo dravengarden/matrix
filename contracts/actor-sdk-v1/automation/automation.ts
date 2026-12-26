@@ -6,7 +6,8 @@
  */
 import { transition } from "../transition.ts";
 import type { ActorSnapshot, Json, TransitionEnvelope } from "../types.ts";
-import { Refusal, touch, ENDED, TRIAGE, type Draft } from "./draft.ts";
+import { Refusal } from "../refusal.ts";
+import { copyState, type WorkingState, touch, ENDED, TRIAGE, type Draft } from "./draft.ts";
 import type { AutomationInput, Of } from "./input.ts";
 import { stage, confirm, pause, prune, unstage } from "./approval.ts";
 import { takeSlot, runNow, onRun, NOTIFY } from "./runs.ts";
@@ -18,27 +19,43 @@ const MAX_ENDED_RUNS = 100;
 const MAX_CHALLENGES = 32;
 const MAX_RESULTS = 32;
 
-
 /** The host said which browsers want this notification: push to each. */
-function onEffect(draft: Draft, input: Of<"matrix.effect">): void {
+function onEffect(draft: Draft, input: Of<"matrix.effect">): Json | Error {
   const { kind, outcome, result } = input.payload;
-  if (kind !== NOTIFY || outcome !== "applied") return;
-  if (result === null || typeof result !== "object" || !("targets" in result) ||
-    !("run_id" in result) || !("category" in result) || !Array.isArray(result["targets"]))
-    throw new Error("Invalid notification");
+  if (kind !== NOTIFY || outcome !== "applied") return null;
+  if (
+    result === null ||
+    typeof result !== "object" ||
+    !("targets" in result) ||
+    !("run_id" in result) ||
+    !("category" in result) ||
+    !Array.isArray(result["targets"])
+  )
+    return new Error("Invalid notification");
   const { targets, ...notice } = result;
   const recipients: readonly Json[] = targets;
+  const runId = notice["run_id"];
+  const category = notice["category"];
+  if (typeof runId !== "string" || typeof category !== "string")
+    return new Error("Invalid notification");
   for (const target of recipients) {
-    if (target === null || typeof target !== "object" || !("endpoint_sha256" in target)) throw new Error("Invalid target");
+    if (
+      target === null ||
+      typeof target !== "object" ||
+      !("endpoint_sha256" in target) ||
+      typeof target["endpoint_sha256"] !== "string"
+    )
+      return new Error("Invalid target");
     draft.effects.push({
-      effectId: `${notice["run_id"]}:push:${notice["category"]}:${target["endpoint_sha256"]}`,
+      effectId: `${runId}:push:${category}:${target["endpoint_sha256"]}`,
       class: "idempotent",
       payload: { kind: PUSH, ...notice, ...target },
     });
   }
+  return null;
 }
 
-function apply(draft: Draft, input: AutomationInput): Json {
+function apply(draft: Draft, input: AutomationInput): Json | Refusal | Error {
   const { s } = draft;
   switch (input.type) {
     case "stage":
@@ -67,8 +84,7 @@ function apply(draft: Draft, input: AutomationInput): Json {
     case "run_now":
       return runNow(draft, input);
     case "matrix.effect":
-      onEffect(draft, input);
-      return null;
+      return onEffect(draft, input);
     case "matrix.wake":
       if (s.wake_at_ms === input.atMs) {
         s.wake_at_ms = null;
@@ -83,7 +99,7 @@ function apply(draft: Draft, input: AutomationInput): Json {
     case "body.put":
     case "body.drop":
     case "import":
-      throw new Refusal("invalid_input");
+      return new Refusal("invalid_input");
     case "bind":
     case "claim":
     case "defer":
@@ -101,12 +117,14 @@ function apply(draft: Draft, input: AutomationInput): Json {
 }
 
 /** Forget old ended runs, first those that nobody needs to look at. */
-function trimRuns(s: AutomationState): void {
+function trimRuns(s: WorkingState): void {
   let extra = s.runs.filter((run) => ENDED.includes(run.state)).length - MAX_ENDED_RUNS;
   const drop = (candidate: (run: Run) => boolean): void => {
     s.runs = s.runs.filter((run) => extra <= 0 || !candidate(run) || extra-- <= 0);
   };
-  drop((run) => ENDED.includes(run.state) && (!TRIAGE.includes(run.state) || Boolean(run.seen_at_ms)));
+  drop(
+    (run) => ENDED.includes(run.state) && (!TRIAGE.includes(run.state) || Boolean(run.seen_at_ms)),
+  );
   drop((run) => ENDED.includes(run.state));
 }
 
@@ -153,17 +171,16 @@ export function proposeAutomation(
   const existing = old;
   const base = existing ?? (input.type === "stage" ? fresh(input.automation) : null);
   if (base === null) throw new Error("no such automation");
-  let draft: Draft = { s: structuredClone(base), effects: [] };
+  let draft: Draft = { s: copyState(base), effects: [] };
   let error: string | null = null;
-  let value: Json = null;
-  try {
-    value = apply(draft, input);
-  } catch (refusal) {
-    if (!(refusal instanceof Refusal)) throw refusal;
+  const decision = apply(draft, input);
+  if (decision instanceof Error) throw decision;
+  const value = decision instanceof Refusal ? null : decision;
+  if (decision instanceof Refusal) {
     // Nothing may remain of a first revision that was refused.
-    if (existing === null) throw refusal;
-    draft = { s: structuredClone(existing), effects: [] };
-    error = refusal.message;
+    if (existing === null) throw new Error(decision.code);
+    draft = { s: copyState(existing), effects: [] };
+    error = decision.code;
   }
   const { s, effects } = draft;
   trimRuns(s);

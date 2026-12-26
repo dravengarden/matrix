@@ -71,7 +71,8 @@ class Host {
       this.now,
     );
     this.version += 1;
-    if (next.state === undefined || !("automation" in next.state)) throw new Error("no automation state");
+    if (next.state === undefined || !("automation" in next.state))
+      throw new Error("no automation state");
     this.state = next.state;
     this.effects = next.effects;
     this.wakes = next.wakes.map((wake) => wake.atMs);

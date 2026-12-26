@@ -218,14 +218,12 @@ function activeDelegatedBlocks(
       resetAtMs: hold.resetAtMs,
     });
   }
-  out.sort(
-    (left, right) => {
-      const time = left.startedAtMs - right.startedAtMs;
-      if (time !== 0) return time;
-      const session = left.childSessionId.localeCompare(right.childSessionId);
-      return session !== 0 ? session : left.promptId.localeCompare(right.promptId);
-    },
-  );
+  out.sort((left, right) => {
+    const time = left.startedAtMs - right.startedAtMs;
+    if (time !== 0) return time;
+    const session = left.childSessionId.localeCompare(right.childSessionId);
+    return session !== 0 ? session : left.promptId.localeCompare(right.promptId);
+  });
   return out;
 }
 

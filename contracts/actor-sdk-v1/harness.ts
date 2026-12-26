@@ -76,7 +76,11 @@ export class ActorTestHarness<TState> {
   get resources(): readonly ResourceBinding[] {
     return structuredClone([...this.bindings.values()]);
   }
-  get budget(): { readonly dailyCapMinor: number; readonly reservedMinor: number; readonly settledMinor: number } {
+  get budget(): {
+    readonly dailyCapMinor: number;
+    readonly reservedMinor: number;
+    readonly settledMinor: number;
+  } {
     return {
       dailyCapMinor: this.cap,
       reservedMinor: this.held,
@@ -283,7 +287,8 @@ export class ActorTestHarness<TState> {
       throw new ActorSdkValidationError("execution", "have a dispatched attempt", effect.execution);
     const settlement = computeBudgetSettlement(effect.reservedMinor, actualMinor);
     const reservedDay = this.reservationDays.get(effectId);
-    if (reservedDay === undefined) throw new ActorSdkValidationError("effectId", "have a reservation day", effectId);
+    if (reservedDay === undefined)
+      throw new ActorSdkValidationError("effectId", "have a reservation day", effectId);
     const total = (this.spend.get(reservedDay) ?? 0) + actualMinor;
     validateNonnegativeInteger("settledMinor", total);
     this.spend.set(reservedDay, total);

@@ -29,7 +29,7 @@ export function normalizeResetAtMs(nowMs: number, reportedResetAtMs?: number | n
 
 function groupDeadline(state: QuotaHoldState, group: string): number | null {
   validateIdentifier("quotaGroup", group);
-  return Object.hasOwn(state.holds, group) ? state.holds[group] ?? null : null;
+  return Object.hasOwn(state.holds, group) ? (state.holds[group] ?? null) : null;
 }
 
 export function recordGroupRateLimit(
@@ -96,6 +96,6 @@ export function onPostExpiryDispatchResult(
   const deadline = group === null ? state.accountWideHoldUntilMs : groupDeadline(state, group);
   if (deadline === null || deadline > nowMs) return state;
   if (group === null) return { ...state, accountWideHoldUntilMs: null };
-  const { [group]: expired, ...holds } = state.holds;
+  const { [group]: _expired, ...holds } = state.holds;
   return { ...state, holds };
 }

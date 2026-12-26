@@ -13,9 +13,17 @@ import {
 
 function describe(value: unknown): string {
   try {
-    return typeof value === "object" || typeof value === "string"
-      ? JSON.stringify(value)
-      : String(value);
+    if (typeof value === "object" || typeof value === "string") return JSON.stringify(value);
+    if (value === undefined) return "undefined";
+    if (typeof value === "function") return value.toString();
+    if (
+      typeof value === "number" ||
+      typeof value === "boolean" ||
+      typeof value === "symbol" ||
+      typeof value === "bigint"
+    )
+      return String(value);
+    return "[unserializable value]";
   } catch {
     return "[unserializable value]";
   }
@@ -26,11 +34,7 @@ export class ActorSdkValidationError extends Error {
   readonly field: string;
   readonly constraint: string;
   readonly value: unknown;
-  constructor(
-    field: string,
-    constraint: string,
-    value: unknown,
-  ) {
+  constructor(field: string, constraint: string, value: unknown) {
     super(`${field} must ${constraint}, received ${describe(value)}`);
     this.field = field;
     this.constraint = constraint;
@@ -90,11 +94,7 @@ export function canonicalJson(
           (key) =>
             JSON.stringify(key) +
             ":" +
-            canonicalJson(
-              Reflect.get(value, key),
-              field !== "" ? field + "." + key : key,
-              parents,
-            ),
+            canonicalJson(Reflect.get(value, key), field !== "" ? field + "." + key : key, parents),
         )
         .join(",") +
       "}";
@@ -184,12 +184,7 @@ export function validateTransition(t: TransitionEnvelope<unknown>): string {
           "be a positive safe integer",
           change.generation,
         );
-    } else
-      throw new ActorSdkValidationError(
-        field + ".type",
-        "be bind or release",
-        kind,
-      );
+    } else throw new ActorSdkValidationError(field + ".type", "be bind or release", kind);
   });
   // Only declared optional fields can be omitted. Undefined payloads remain invalid.
   const { state, ...rest } = t;
@@ -209,14 +204,11 @@ export class TransitionBuilder<TState = Json> {
   private readonly actorId: string;
   private readonly expectedVersion: number;
   private readonly opId: string;
-  constructor(
-    actorId: string,
-    expectedVersion: number,
-    opId: string,
-  ) {
+  constructor(actorId: string, expectedVersion: number, opId: string) {
     this.actorId = actorId;
     this.expectedVersion = expectedVersion;
-    this.opId = opId;}
+    this.opId = opId;
+  }
   setState(state: TState): this {
     this.update = { state };
     return this;
@@ -271,6 +263,10 @@ export class TransitionBuilder<TState = Json> {
     return structuredClone(proposal);
   }
 }
-export function transition<TState = Json>(actorId: string, expectedVersion: number, opId: string): TransitionBuilder<TState> {
+export function transition<TState = Json>(
+  actorId: string,
+  expectedVersion: number,
+  opId: string,
+): TransitionBuilder<TState> {
   return new TransitionBuilder<TState>(actorId, expectedVersion, opId);
 }

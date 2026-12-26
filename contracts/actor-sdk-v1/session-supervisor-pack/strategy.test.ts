@@ -305,9 +305,9 @@ test("all pre-labelled R0 scenarios match their spec-derived expected outcomes",
 });
 
 test("Fix 2a L1: multi-slot same-tick deterministic evaluation admits at most 1 Claude switch per observation and respects 1-slot headroom", () => {
-  const claudeScenario = present(R0_LABELLED_SCENARIOS.find(
-    (s) => s.id === "hb-08-claude-25pct-5h-admitted",
-  ));
+  const claudeScenario = present(
+    R0_LABELLED_SCENARIOS.find((s) => s.id === "hb-08-claude-25pct-5h-admitted"),
+  );
   const slot1 = {
     ...claudeScenario.input,
     source: { ...claudeScenario.input.source, sessionId: "sess-tick-1" },
@@ -320,10 +320,15 @@ test("Fix 2a L1: multi-slot same-tick deterministic evaluation admits at most 1 
   assertEquals(decisions.length, 2);
   assertEquals(present(decisions[0]).outcome.action, "switch");
   assertEquals(present(decisions[1]).outcome.action, "pause_ask");
-  assertEquals(present(decisions[1]).rejectedReasons["claude-ovh-t2"], "claude_one_per_observation_cap");
+  assertEquals(
+    present(decisions[1]).rejectedReasons["claude-ovh-t2"],
+    "claude_one_per_observation_cap",
+  );
 
   // Also verify non-Claude 1-slot headroom cap across 2 sessions in the same tick.
-  const codexScenario = present(R0_LABELLED_SCENARIOS.find((s) => s.id === "hb-02-routine-20pct-admitted"));
+  const codexScenario = present(
+    R0_LABELLED_SCENARIOS.find((s) => s.id === "hb-02-routine-20pct-admitted"),
+  );
   const tightCand = { ...present(codexScenario.input.candidates[0]), maxAssignmentsPerTick: 1 };
   const c1 = {
     ...codexScenario.input,
@@ -356,7 +361,9 @@ test("Fix 2a L1: multi-slot same-tick deterministic evaluation admits at most 1 
 });
 
 test("Finding 9: easy work excludes scarce T3 from admissibleCandidateIds even when scarce T2 escalates to L3", () => {
-  const baseEasy = present(R0_LABELLED_SCENARIOS.find((s) => s.id === "sv-05-easy-scarce-t2-3d-l3")).input;
+  const baseEasy = present(
+    R0_LABELLED_SCENARIOS.find((s) => s.id === "sv-05-easy-scarce-t2-3d-l3"),
+  ).input;
   const scarceT2 = present(baseEasy.candidates[0]);
   const scarceT3: CandidateInput = {
     ...scarceT2,
@@ -392,12 +399,20 @@ test("Finding 9: easy work excludes scarce T3 from admissibleCandidateIds even w
 });
 
 test("Finding 10: Claude refuses missing 7d/5h windows and undefined optional safety flags fail closed", () => {
-  const claudeBase = present(R0_LABELLED_SCENARIOS.find(
-    (s) => s.id === "hb-08-claude-25pct-5h-admitted",
-  )).input;
+  const claudeBase = present(
+    R0_LABELLED_SCENARIOS.find((s) => s.id === "hb-08-claude-25pct-5h-admitted"),
+  ).input;
   const fullClaude = present(claudeBase.candidates[0]);
-  const only5h = { ...fullClaude, agentId: "claude-no-7d", windows: [present(fullClaude.windows[0])] };
-  const only7d = { ...fullClaude, agentId: "claude-no-5h", windows: [present(fullClaude.windows[1])] };
+  const only5h = {
+    ...fullClaude,
+    agentId: "claude-no-7d",
+    windows: [present(fullClaude.windows[0])],
+  };
+  const only7d = {
+    ...fullClaude,
+    agentId: "claude-no-5h",
+    windows: [present(fullClaude.windows[1])],
+  };
   const bothNa = {
     ...fullClaude,
     agentId: "claude-both-na",
@@ -429,9 +444,9 @@ test("Finding 10: Claude refuses missing 7d/5h windows and undefined optional sa
     assertEquals(decision.rankedAdmissible.length, 0);
   }
 
-  const agBase = present(R0_LABELLED_SCENARIOS.find(
-    (s) => s.id === "cl-07-claude-dormant-outbound-to-admitted-ag",
-  )).input;
+  const agBase = present(
+    R0_LABELLED_SCENARIOS.find((s) => s.id === "cl-07-claude-dormant-outbound-to-admitted-ag"),
+  ).input;
   const undefAg = {
     ...present(agBase.candidates[0]),
     agentId: "ag-undef-admitted",
@@ -446,9 +461,11 @@ test("Finding 10: Claude refuses missing 7d/5h windows and undefined optional sa
 });
 
 test("Finding 11: switch-back compares A's own resetA < observedAt <= now and rejects unknown resetA or future timestamps", () => {
-  const returnBase = present(R0_LABELLED_SCENARIOS.find(
-    (s) => s.id === "lh-08-return-to-same-account-after-cooldown-allowed",
-  )).input;
+  const returnBase = present(
+    R0_LABELLED_SCENARIOS.find(
+      (s) => s.id === "lh-08-return-to-same-account-after-cooldown-allowed",
+    ),
+  ).input;
   const agReturn = present(returnBase.candidates[0]);
 
   // 1. Valid switch-back: Account A's reset was 10m ago, fresh observation 2m ago (<= now),
@@ -528,14 +545,14 @@ test("Finding 12: closed custody_family allowlist rejects unknown vendor familie
     ...present(baseInput.candidates[0]),
     agentId: "weird-vendor",
   };
-  Object.defineProperty(badCand, "custodyFamily", {value:"unlisted_free_string"});
+  Object.defineProperty(badCand, "custodyFamily", { value: "unlisted_free_string" });
   const candRes = evaluateSwitchStrategy({ ...baseInput, candidates: [badCand] });
   assertEquals(candRes.outcome.action, "pause_ask");
   assertEquals(candRes.rejectedReasons["weird-vendor"], "unknown_custody_family");
 
-  const source = {...baseInput.source};
+  const source = { ...baseInput.source };
   Object.defineProperty(source, "custodyFamily", { value: "unlisted_source_family" });
-  const srcRes = evaluateSwitchStrategy({...baseInput, source});
+  const srcRes = evaluateSwitchStrategy({ ...baseInput, source });
   assertEquals(srcRes.outcome.action, "pause_ask");
   assertEquals(srcRes.outcome.reasonCode, "unknown_custody_family");
 });

@@ -1,7 +1,7 @@
 /** The runs of an automation, from their admission to their end. */
+import { Refusal } from "../refusal.ts";
 import type { Json } from "../types.ts";
 import {
-  check,
   touch,
   setSchedule,
   revisionOf,
@@ -18,7 +18,8 @@ import {
   type Draft,
 } from "./draft.ts";
 import type { Capacity, Slot, Admission, OnRun, AutomationInput, Of } from "./input.ts";
-import type { Automation, Revision, Run, RunPhase } from "./state.ts";
+import type { Automation, Revision, Run } from "./draft.ts";
+import type { RunPhase } from "./state.ts";
 
 const START_RUN = "automation.start_run";
 export const NOTIFY = "automation.notify";
@@ -143,7 +144,7 @@ const notRunnable = (automation: Automation): string =>
     ? "circuit_open"
     : `automation_state_${automation.state}`;
 
-export function takeSlot(draft: Draft, input: Of<"slot">): Json {
+export function takeSlot(draft: Draft, input: Of<"slot">): Json | Refusal {
   const { automation, runs } = draft.s;
   if (automation.state !== "active" || automation.circuit_open_latched)
     return { outcome: "not_runnable", reason: notRunnable(automation) };
@@ -160,6 +161,7 @@ export function takeSlot(draft: Draft, input: Of<"slot">): Json {
     if (runs.some((run) => run.scheduled_slot_ms === input.nominal.slot))
       return { outcome: "slot_already_claimed" };
     const revision = revisionOf(draft, input.expected_revision_id);
+    if (revision === undefined) return new Refusal("revision_not_found");
     outcome = admit(draft, revision, "scheduled", input.nominal, input);
     const skipped = outcome.outcome === "skipped_overlap";
     if (skipped && input.next_on_skip !== null) next = input.next_on_skip;
@@ -170,7 +172,7 @@ export function takeSlot(draft: Draft, input: Of<"slot">): Json {
   return outcome;
 }
 
-export function runNow(draft: Draft, input: Of<"run_now">): Json {
+export function runNow(draft: Draft, input: Of<"run_now">): Json | Refusal {
   const { automation } = draft.s;
   if (automation.circuit_open_latched || automation.state !== "active")
     return { outcome: "not_runnable", reason: notRunnable(automation) };
@@ -180,9 +182,8 @@ export function runNow(draft: Draft, input: Of<"run_now">): Json {
   if (elapsed < input.min_interval_ms)
     return { outcome: "rate_limited", retry_after_ms: input.min_interval_ms - elapsed };
   const revision = revisionOf(draft, active);
-  try {
-    samePlacement(input.caller, revision);
-  } catch {
+  if (revision === undefined) return new Refusal("revision_not_found");
+  if (!samePlacement(input.caller, revision)) {
     return { outcome: "not_runnable", reason: "cross_machine_denied" };
   }
   const outcome = admit(draft, revision, "manual", null, input);
@@ -204,8 +205,7 @@ function stillWanted({ s }: Draft, run: Run, manualToo: boolean, now: number): b
   return !stopped;
 }
 
-function readmit(draft: Draft, input: Of<"readmit">): Json {
-  const run = runOf(draft, input.run_id);
+function readmit(draft: Draft, run: Run, input: Of<"readmit">): Json {
   const now = input.now_ms;
   if (!["deferred_quota", "deferred_capacity"].includes(run.state)) return false;
   if (run.defer_expires_at_ms !== null && run.defer_expires_at_ms <= now) return false;
@@ -226,9 +226,8 @@ function readmit(draft: Draft, input: Of<"readmit">): Json {
 }
 
 /** Take an admitted run for its preparation. */
-function claim(draft: Draft, input: Of<"claim">): Json {
+function claim(draft: Draft, run: Run, input: Of<"claim">): Json {
   const { s } = draft;
-  const run = runOf(draft, input.run_id);
   const now = input.now_ms;
   if (run.state !== "admitted" || !stillWanted(draft, run, true, now)) return false;
   const fenced = s.fences.some((fence) => fence.machine_id === run.execution_machine_id);
@@ -284,11 +283,11 @@ function bind({ s }: Draft, run: Run, input: Of<"bind">): Json {
   return true;
 }
 
-function settle(draft: Draft, run: Run, input: Of<"settle">): Json {
+function settle(draft: Draft, run: Run, input: Of<"settle">): Json | Refusal {
   const { s } = draft;
   const { automation } = s;
   const now = input.now_ms;
-  check(ENDED.includes(input.state), "invalid_terminal_state");
+  if (!ENDED.includes(input.state)) return new Refusal("invalid_terminal_state");
   if (ENDED.includes(run.state))
     return { settled: false, circuit_opened: false, promoted_followup_run_id: null };
   run.state = input.state;
@@ -361,7 +360,7 @@ function settle(draft: Draft, run: Run, input: Of<"settle">): Json {
 export function onRun(
   draft: Draft,
   input: Extract<AutomationInput, OnRun & { type: string }>,
-): Json {
+): Json | Refusal {
   const { s } = draft;
   const now = input.now_ms;
   if (input.type === "slot" || input.type === "run_now") return null;
@@ -371,11 +370,12 @@ export function onRun(
     return s.fences.length < open;
   }
   const run = runOf(draft, input.run_id);
+  if (run === undefined) return new Refusal("run_not_found");
   switch (input.type) {
     case "readmit":
-      return readmit(draft, input);
+      return readmit(draft, run, input);
     case "claim":
-      return claim(draft, input);
+      return claim(draft, run, input);
     case "start":
       if (run.state !== "preflight_running") return false;
       run.state = "session_starting";

@@ -35,7 +35,8 @@ class Swarm {
   }
 
   report(outcome: string, result: { worker_id: string; session_id: string } | null): SwarmState {
-    const effectId = this.state?.members.find((member) => member.pending !== null)?.pending?.effect_id;
+    const effectId = this.state?.members.find((member) => member.pending !== null)?.pending
+      ?.effect_id;
     const payload = { effectId: effectId ?? "none", kind: "any", outcome, result };
     return this.run({ type: "matrix.effect", payload });
   }
