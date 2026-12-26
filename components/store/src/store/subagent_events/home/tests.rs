@@ -96,25 +96,29 @@ impl Host {
     }
 
     fn fenced(&self, fenced: bool) {
-        for change in [
-            "INSERT INTO subagent_events VALUES('a','new',1,1,'e',1,'{}',1)",
-            "INSERT INTO session_worker_task_observations VALUES('a','new','k','o',1,1,'[]',0)",
-            "UPDATE subagent_events SET seq=3 WHERE session_id='a' AND seq=1",
-            "UPDATE session_worker_task_observations SET source_rev=3 WHERE session_id='a'",
-            "UPDATE subagent_events SET session_id='a' WHERE session_id='b'",
-            "UPDATE session_worker_task_observations SET session_id='a' WHERE session_id='b'",
-            "DELETE FROM subagent_events WHERE session_id='a'",
-            "DELETE FROM session_worker_task_observations WHERE session_id='a'",
-        ] {
-            let tx = self.db.unchecked_transaction().unwrap();
-            let result = tx.execute(change, []);
-            assert_eq!(
-                result.is_err(),
-                fenced && !change.starts_with("DELETE"),
-                "{change}: {result:?}"
-            );
-        }
         for table in TABLES {
+            let values = match table {
+                "subagent_events" => "'a','new',1,1,'e',1,'{}',1",
+                "session_worker_task_observations" => "'a','new','k','o',1,1,'[]',0",
+                _ => panic!("missing write fixture for {table}"),
+            };
+            for change in [
+                format!("INSERT INTO {table} VALUES({values})"),
+                format!("UPDATE {table} SET session_id='b' WHERE session_id='a'"),
+                format!("UPDATE {table} SET session_id='a' WHERE session_id='b'"),
+                format!("DELETE FROM {table} WHERE session_id='a'"),
+            ] {
+                let tx = self.db.unchecked_transaction().unwrap();
+                let result = tx.execute(&change, []);
+                if fenced {
+                    assert!(
+                        result.is_err_and(|e| e.to_string().contains("observations have moved")),
+                        "{change}"
+                    );
+                } else {
+                    assert!(result.unwrap() > 0, "{change}");
+                }
+            }
             let tx = self.db.unchecked_transaction().unwrap();
             assert_eq!(
                 tx.execute(&format!("DELETE FROM {table} WHERE session_id='b'"), [])
@@ -245,6 +249,7 @@ async fn crash_at_each_observation_commit_boundary() {
                     | "between ledger rows and mark"
                     | "after the ledger commit"
             ) {
+                host.fenced(true);
                 for delete in [
                     "DELETE FROM sessions WHERE id='a'",
                     "DELETE FROM subagent_events WHERE session_id='a'",
