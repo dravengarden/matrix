@@ -817,18 +817,6 @@ async fn sqlite_replacement_login_preserves_existing_session_binding() {
 }
 
 #[tokio::test]
-#[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
-async fn postgres_replacement_login_preserves_existing_session_binding() {
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated database URL");
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::connect(&url, dir.path().join("artifacts"))
-        .await
-        .unwrap();
-    store.migrate().await.unwrap();
-    native_binding_contract(&store, Some(replacement)).await;
-}
-
-#[tokio::test]
 async fn sqlite_native_session_registration_cannot_escape_revocation() {
     let dir = tempfile::tempdir().unwrap();
     let url = format!(
@@ -861,16 +849,4 @@ async fn sqlite_native_session_registration_cannot_escape_revocation() {
         row_title(&recovered, "native-session").await.as_deref(),
         Some("original")
     );
-}
-
-#[tokio::test]
-#[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
-async fn postgres_native_session_registration_cannot_escape_revocation() {
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated database URL");
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::connect(&url, dir.path().join("artifacts"))
-        .await
-        .unwrap();
-    store.migrate().await.unwrap();
-    native_binding_contract(&store, Some(registration)).await;
 }

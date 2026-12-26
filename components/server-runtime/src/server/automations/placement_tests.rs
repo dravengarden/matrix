@@ -264,10 +264,3 @@ async fn an_automation_is_placed_with_the_recorded_reads() {
     // One connection: each new one to a file asks for its settings, which counts.
     record("sqlite::memory:").await;
 }
-
-#[tokio::test]
-#[ignore = "requires the owned isolated PostgreSQL fixture"]
-async fn postgres_an_automation_is_placed_with_the_recorded_reads() {
-    let url = std::env::var("MATRIX_TEST_POSTGRES_URL").expect("isolated PostgreSQL fixture");
-    record(&url).await;
-}

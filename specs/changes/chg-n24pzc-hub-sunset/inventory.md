@@ -115,6 +115,7 @@ The in-memory request ledger of `external_intake` becomes `seen_ops` (Stage 10).
 | `transcript_anchors.calls_since_admission` | Ends when the anchors move | 6 |
 | `agent_tools`, `agent_review_effort`, `agent_turn_budget` | `agent` | 10 |
 | `cowboy.permissions`, `cowboy.admin.identities`, `cowboy.registration`, `cowboy.session_limits` | Core auth | 10 |
+| `unavailable_domain` | Ends with the move of the holds and the Machines: what the owner was told while their store is in doubt, which no ledger may keep | 10 |
 | `machine_maintenance` | Core Machine record | 10 |
 | `provider_account_logout` | Core account record and its effect | 10 |
 

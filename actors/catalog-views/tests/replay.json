@@ -1,0 +1,460 @@
+{
+  "actorId": "catalog-views:sample",
+  "initialState": null,
+  "turns": [
+    {
+      "nowMs": 1,
+      "opId": "case-1",
+      "input": {
+        "facts": [
+          {
+            "tag": "compile",
+            "mode": "preview",
+            "files": [
+              {
+                "path": "preferences/about/preference.json",
+                "text": "{\"fields\":{\"usage_order\":[\"a\"]},\"id\":\"about\",\"kind\":\"preferences\",\"version\":1}"
+              }
+            ],
+            "current": [],
+            "originals": [
+              {
+                "key": "preferences/about",
+                "fields": "{\"usage_order\":[\"b\"],\"machine_order\":[\"one\"]}",
+                "dependencies": []
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "compile",
+            "revisions": [
+              {
+                "key": "preferences/about",
+                "revision": "4a98f180a59da6af8d876b9ea33735e4b607eb97e0bc43d3a04aa8dbdad3df67"
+              }
+            ],
+            "impact": [
+              {
+                "key": "preferences/about",
+                "action": "edit",
+                "changes": [
+                  {
+                    "field": "usage_order",
+                    "before": "[\"b\"]",
+                    "after": "[\"a\"]"
+                  }
+                ],
+                "affected": [],
+                "dependencies": null,
+                "effective_revision": "2aa2bd2150be7069ff84f20470c9bcc8d1ce349df7f9f5b1de888b9b5ae8515d"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 2,
+      "opId": "case-2",
+      "input": {
+        "facts": [
+          {
+            "tag": "cards",
+            "rows": [
+              {
+                "kind": "agent",
+                "id": "alpha",
+                "name": "Alpha",
+                "state": "ok",
+                "facts": {
+                  "runtime": "pi",
+                  "backend": "local",
+                  "revision": 1,
+                  "usable": true,
+                  "active": true
+                },
+                "links": [
+                  "runtime:pi"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "cards",
+            "cards": [
+              {
+                "ref": "agent:alpha",
+                "kind": "agent",
+                "name": "Alpha",
+                "state": "ok",
+                "summary": "agent ok",
+                "api_rev": "matrix.card.v1",
+                "facts": {
+                  "runtime": "pi",
+                  "backend": "local",
+                  "revision": 1,
+                  "usable": true
+                },
+                "links": [
+                  "runtime:pi"
+                ],
+                "rev": "9d6325912c4056f2",
+                "view_rev": "f0d3f46d4a8e3a0a",
+                "live_rev": "9e74679fd4e20b5e",
+                "actions": [],
+                "facets": {}
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 3,
+      "opId": "case-3",
+      "input": {
+        "facts": [
+          {}
+        ]
+      },
+      "expect": "refuse"
+    },
+    {
+      "expect": {
+        "events": [
+          {
+            "cards": [
+              {
+                "actions": [],
+                "api_rev": "matrix.card.v1",
+                "facets": {},
+                "facts": {
+                  "eligible": true
+                },
+                "kind": "entitlement",
+                "links": [
+                  "account:2"
+                ],
+                "live_rev": "b35c10f7daaaa0c9",
+                "name": "team",
+                "ref": "entitlement:team",
+                "rev": "469e10897712c2cc",
+                "state": "ok",
+                "summary": "entitlement ok",
+                "view_rev": "6b12a9895226f64d"
+              },
+              {
+                "actions": [],
+                "api_rev": "matrix.card.v1",
+                "facets": {},
+                "facts": {
+                  "verified": true
+                },
+                "kind": "identity",
+                "links": [
+                  "account:2"
+                ],
+                "live_rev": "e1e84fadec1e05b6",
+                "name": "one",
+                "ref": "identity:one",
+                "rev": "2dbe482571a655e9",
+                "state": "ok",
+                "summary": "identity ok",
+                "view_rev": "41cda11291d11a44"
+              },
+              {
+                "actions": [],
+                "api_rev": "matrix.card.v1",
+                "facets": {},
+                "facts": {
+                  "connected": true
+                },
+                "kind": "machine",
+                "links": [],
+                "live_rev": "c03d75e172145635",
+                "name": "m",
+                "ref": "machine:m",
+                "rev": "3625850c35cf4c4a",
+                "state": "ok",
+                "summary": "machine ok",
+                "view_rev": "7f483c3820148f63"
+              },
+              {
+                "actions": [],
+                "api_rev": "matrix.card.v1",
+                "facets": {
+                  "bindings": {
+                    "rev": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "tokens": 0
+                  }
+                },
+                "facts": {
+                  "bindings": 0,
+                  "revision": 1
+                },
+                "kind": "mcp_server",
+                "links": [],
+                "live_rev": "30d20c2d6fdb6e1a",
+                "name": "item",
+                "ref": "mcp_server:item",
+                "rev": "0f33b0405cc1b9ad",
+                "state": "ok",
+                "summary": "mcp_server ok",
+                "view_rev": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              },
+              {
+                "actions": [],
+                "api_rev": "matrix.card.v1",
+                "facets": {
+                  "bindings": {
+                    "rev": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "tokens": 48
+                  }
+                },
+                "facts": {
+                  "bindings": 2,
+                  "revision": 1,
+                  "shared": true
+                },
+                "kind": "policy_profile",
+                "links": [],
+                "live_rev": "853e7ad5a60413dc",
+                "name": "item",
+                "ref": "policy_profile:item",
+                "rev": "d8ce6c4655748356",
+                "state": "ok",
+                "summary": "policy_profile ok",
+                "view_rev": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              },
+              {
+                "actions": [],
+                "api_rev": "matrix.card.v1",
+                "facets": {},
+                "facts": {
+                  "candidates": 2
+                },
+                "kind": "route",
+                "links": [
+                  "agent:visible"
+                ],
+                "live_rev": "3f7ed52dce04f9a9",
+                "name": "route",
+                "ref": "route:route",
+                "rev": "0c650e084e2a36b1",
+                "state": "ok",
+                "summary": "route ok",
+                "view_rev": "0ecf92e75f3bb784"
+              },
+              {
+                "actions": [],
+                "api_rev": "matrix.card.v1",
+                "facets": {},
+                "facts": {
+                  "active": true
+                },
+                "kind": "service",
+                "links": [],
+                "live_rev": "3f4f054d7ac77e68",
+                "name": "Matrix",
+                "ref": "service:controller",
+                "rev": "c57fe8e563ffd039",
+                "state": "ok",
+                "summary": "service ok",
+                "view_rev": "49bcacb6e638f906"
+              },
+              {
+                "actions": [],
+                "api_rev": "matrix.card.v1",
+                "facets": {
+                  "bindings": {
+                    "rev": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "tokens": 768
+                  }
+                },
+                "facts": {
+                  "bindings": 35,
+                  "revision": 1
+                },
+                "kind": "skill",
+                "links": [],
+                "live_rev": "9349500b4e5f2781",
+                "name": "item",
+                "ref": "skill:item",
+                "rev": "99f0a9cb4ae78035",
+                "state": "ok",
+                "summary": "skill ok",
+                "view_rev": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              }
+            ],
+            "tag": "cards"
+          }
+        ],
+        "state": null
+      },
+      "input": {
+        "facts": [
+          {
+            "rows": [
+              {
+                "facts": {
+                  "verified": false
+                },
+                "id": "one",
+                "kind": "identity",
+                "links": [
+                  "account:1"
+                ],
+                "name": "one",
+                "state": "ok"
+              },
+              {
+                "facts": {},
+                "id": "desk-helper-one",
+                "kind": "agent",
+                "links": [],
+                "name": "desk-helper-one",
+                "state": "ok"
+              },
+              {
+                "facts": {
+                  "verified": true
+                },
+                "id": "one",
+                "kind": "identity",
+                "links": [
+                  "account:2"
+                ],
+                "name": "one",
+                "state": "ok"
+              },
+              {
+                "facts": {
+                  "eligible": false
+                },
+                "id": "team",
+                "kind": "entitlement",
+                "links": [
+                  "account:1"
+                ],
+                "name": "team",
+                "state": "ok"
+              },
+              {
+                "facts": {
+                  "eligible": true
+                },
+                "id": "team",
+                "kind": "entitlement",
+                "links": [
+                  "account:2"
+                ],
+                "name": "team",
+                "state": "ok"
+              },
+              {
+                "facts": {
+                  "candidates": 2
+                },
+                "id": "route",
+                "kind": "route",
+                "links": [
+                  "agent:desk-helper-one",
+                  "agent:visible"
+                ],
+                "name": "route",
+                "state": "ok"
+              },
+              {
+                "facts": {
+                  "candidates": 2
+                },
+                "id": "task-planner-x",
+                "kind": "route",
+                "links": [
+                  "agent:desk-helper-one",
+                  "agent:visible"
+                ],
+                "name": "task-planner-x",
+                "state": "ok"
+              },
+              {
+                "facts": {
+                  "bindings": 0,
+                  "revision": 1,
+                  "shared": false
+                },
+                "id": "item",
+                "kind": "mcp_server",
+                "links": [],
+                "name": "item",
+                "observation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "state": "ok"
+              },
+              {
+                "facts": {
+                  "bindings": 35,
+                  "revision": 1,
+                  "shared": true
+                },
+                "id": "item",
+                "kind": "skill",
+                "links": [],
+                "name": "item",
+                "observation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "state": "ok"
+              },
+              {
+                "facts": {
+                  "bindings": 2,
+                  "revision": 1,
+                  "shared": true
+                },
+                "id": "item",
+                "kind": "policy_profile",
+                "links": [],
+                "name": "item",
+                "observation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "state": "ok"
+              },
+              {
+                "definition_rev": "3625850c35cf4c4a",
+                "facts": {
+                  "connected": true
+                },
+                "id": "m",
+                "kind": "machine",
+                "links": [],
+                "name": "m",
+                "state": "ok"
+              },
+              {
+                "definition_rev": "c57fe8e563ffd039",
+                "facts": {
+                  "active": true
+                },
+                "id": "controller",
+                "kind": "service",
+                "links": [],
+                "name": "Matrix",
+                "state": "ok"
+              }
+            ],
+            "tag": "cards"
+          }
+        ]
+      },
+      "nowMs": 4,
+      "opId": "rust-snapshot"
+    }
+  ]
+}

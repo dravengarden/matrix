@@ -1,0 +1,163 @@
+[
+  {
+    "case": "observability_overview/analytical_historical_incidents_report_the_bounded_ledger_floor_separately",
+    "command": {
+      "nowMs": 400,
+      "facts": [
+        {
+          "tag": "incidents",
+          "from_ms": 100,
+          "to_ms": 200,
+          "floor_inside_window": true,
+          "rows": []
+        }
+      ]
+    },
+    "answer": {
+      "tag": "incidents",
+      "value": {
+        "runtime_incidents": [],
+        "runtime_incidents_truncated": true,
+        "omitted_runtime_incidents": 0
+      }
+    }
+  },
+  {
+    "case": "ui_logs/an_owner_sees_only_own_anomalies",
+    "command": {
+      "nowMs": 300,
+      "facts": [
+        {
+          "tag": "ui",
+          "rows": [
+            {
+              "domain": "network",
+              "code": "network.http_failed",
+              "level": "critical",
+              "count": 1,
+              "latest_ms": 200
+            },
+            {
+              "domain": "network",
+              "code": "network.anomaly.ws_error",
+              "level": "warning",
+              "count": 1,
+              "latest_ms": 80
+            },
+            {
+              "domain": "transcript",
+              "code": "transcript.viewport_restore.offset_fallback",
+              "level": "warning",
+              "count": 1,
+              "latest_ms": 70
+            }
+          ]
+        }
+      ]
+    },
+    "answer": {
+      "tag": "ui",
+      "value": {
+        "omitted_anomaly_rollups": 0,
+        "anomaly_rollups": [
+          {
+            "domain": "network",
+            "code": "network.anomaly.ws_error",
+            "level": "warning",
+            "count": 1,
+            "latest_ms": 80
+          },
+          {
+            "domain": "network",
+            "code": "network.http_failed",
+            "level": "critical",
+            "count": 1,
+            "latest_ms": 200
+          },
+          {
+            "domain": "transcript",
+            "code": "transcript.viewport_restore.offset_fallback",
+            "level": "warning",
+            "count": 1,
+            "latest_ms": 70
+          }
+        ]
+      }
+    }
+  },
+  {
+    "case": "signal_digest/observations_wait_for_settled_windows_and_legacy_checkpoint_is_not_proof",
+    "command": {
+      "nowMs": 180000000,
+      "facts": [
+        {
+          "tag": "digest",
+          "days": [
+            {
+              "day": 1,
+              "rows": [],
+              "coverage": [
+                {
+                  "source": "ui",
+                  "complete": true,
+                  "traffic": 15,
+                  "issues": []
+                }
+              ],
+              "settled_at_ms": null,
+              "expected_sources": [],
+              "notice": "unread"
+            }
+          ],
+          "triage": [],
+          "policies": [],
+          "builds": {
+            "controller": null,
+            "web": null
+          },
+          "scoped": true
+        }
+      ]
+    },
+    "answer": {
+      "tag": "digest",
+      "value": {
+        "schema": "matrix.signal-digest/v1",
+        "day": 1,
+        "from_ms": 86400000,
+        "to_ms": 172800000,
+        "status": "incomplete_evidence",
+        "coverage_complete": false,
+        "coverage": [
+          {
+            "source": "ui",
+            "complete": true,
+            "traffic": 0,
+            "issues": []
+          },
+          {
+            "source": "settlement",
+            "complete": false,
+            "traffic": 0,
+            "issues": [
+              "settled_inventory_unproven"
+            ]
+          }
+        ],
+        "unknown_code": 0,
+        "client_dropped_records": 0,
+        "client_dropped_total": 0,
+        "client_drop_causes": {},
+        "notice": "unread",
+        "retained_days": 1,
+        "builds": {
+          "controller": null,
+          "web": null
+        },
+        "finding_count": 0,
+        "next_offset": null,
+        "findings": []
+      }
+    }
+  }
+]

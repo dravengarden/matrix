@@ -22,6 +22,7 @@ pub mod automations;
 mod dir_config;
 pub mod experiments;
 pub mod fleet;
+mod session_new;
 mod session_prompt;
 
 const BOOTSTRAP_TIMEOUT: Duration = Duration::from_secs(15);
@@ -262,7 +263,12 @@ enum SessionCommand {
         /// Provider-qualified preset, or an empty string for agent defaults.
         #[arg(long)]
         preset: Option<String>,
+        /// Create through the ordinary product login without a parent.
+        #[arg(long)]
+        top_level: bool,
     },
+    /// Show an independent session under another row, without delegating work.
+    Attach { session: String, parent: String },
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -536,6 +542,7 @@ fn find<'a>(sessions: &'a [SessionMeta], id: &str) -> Result<&'a SessionMeta> {
 
 pub async fn run_session(args: SessionArgs) -> Result<()> {
     let command = match args.command {
+        new @ SessionCommand::New { .. } => return session_new::run(&args.connect, new).await,
         SessionCommand::Prompt(prompt) if prompt.notify => {
             return session_prompt::prompt_notified(prompt).await;
         }
@@ -723,31 +730,19 @@ pub async fn run_session(args: SessionArgs) -> Result<()> {
                 .await?;
             println!("{session}\tdelete requested");
         }
-        SessionCommand::New {
-            provider,
-            cwd,
-            machine,
-            runtime_machine,
-            subscription,
-            dir,
-            preset,
-        } => {
-            let mut body = json!({"provider":provider.unwrap_or_default(),"cwd":cwd,"folder_id":dir,"preset":preset});
-            if let Some(machine) = machine {
-                body["machine_id"] = json!(machine);
-            }
-            if let Some(runtime) = runtime_machine {
-                body["runtime_machine_id"] = json!(runtime);
-            }
-            if let Some(account) = subscription {
-                body["provider_account_id"] = json!(account);
-            }
-            println!(
-                "{}",
-                client
-                    .expect(Method::POST, "/api/sessions", Some(&body))
-                    .await?
+        SessionCommand::New { .. } => unreachable!("handled before product login"),
+        SessionCommand::Attach { session, parent } => {
+            ensure!(
+                crate::managed_calls::valid_id(&session) && !matches!(session.as_str(), "." | ".."),
+                "invalid session id"
             );
+            client
+                .expect(
+                    Method::POST,
+                    &format!("/api/sessions/{session}/sidebar-detach"),
+                    Some(&json!({"parent":parent})),
+                )
+                .await?;
         }
     }
     Ok(())

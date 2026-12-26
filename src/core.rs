@@ -50,6 +50,7 @@ mod hub_actor_evidence;
 mod hub_actor_prompt;
 mod hub_actor_sessions;
 mod hub_config;
+pub mod settings;
 pub use crate::matrix_session_rules::configuration::accepts as config_option_accepts;
 use crate::matrix_session_rules::configuration::reconcile as reconcile_config_preferences;
 pub use hub_actor_evidence::{ActorEvidence, prompt_kind};
@@ -1779,8 +1780,8 @@ struct HubInner {
     auth_parents: Mutex<HashMap<String, AuthParentEntry>>,
     purged_sidebar_continuations:
         Mutex<HashMap<String, crate::matrix_session_rules::parent::Purged>>,
-    /// Internal auth/admin state restored from the durable settings table.
-    settings: Mutex<HashMap<String, serde_json::Value>>,
+    /// Internal service and session settings restored from the durable table.
+    settings: settings::Settings,
     rollover_policy_epoch: std::sync::atomic::AtomicU64,
     admin_cardea_issuer: std::sync::OnceLock<Option<String>>,
     product_permissions: Mutex<product_permissions::Observations>,
@@ -1971,7 +1972,7 @@ impl Hub {
                 residency_store: Mutex::new(None),
                 residency_metrics: session_residency::Metrics::default(),
                 reserved_session_ids: Mutex::new(HashSet::new()),
-                settings: Mutex::new(HashMap::new()),
+                settings: settings::Settings::default(),
                 rollover_policy_epoch: std::sync::atomic::AtomicU64::new(0),
                 context_edits: Mutex::new(HashSet::new()),
                 memory_ceilings: Mutex::default(),
@@ -3349,7 +3350,7 @@ impl Hub {
         self.inner
             .full_settings_snapshots
             .fetch_add(1, Ordering::Relaxed);
-        self.inner.settings.lock().clone()
+        self.inner.settings.snapshot()
     }
 
     /// Count explicit materializations of broad Controller read projections
@@ -3374,8 +3375,7 @@ impl Hub {
     /// Unlike [`Self::setting`] this returns a stored null as it is.
     #[must_use]
     pub fn settings_at<const N: usize>(&self, keys: [&str; N]) -> [Option<serde_json::Value>; N] {
-        let settings = self.inner.settings.lock();
-        keys.map(|key| settings.get(key).cloned())
+        self.inner.settings.read(keys)
     }
 
     /// Restore internal auth/admin state before the HTTP server starts.
@@ -4273,10 +4273,10 @@ mod compaction_usage_tests;
 #[cfg(all(test, feature = "full"))]
 mod session_meta_wire_tests;
 
-#[cfg(test)]
-pub(crate) use runtime_reconciliation::BEFORE_THE_ROW;
 pub(crate) use runtime_reconciliation::normal_turn_completion;
 pub use runtime_reconciliation::{REPEAT_LIMIT, RESTART_DETAIL};
+#[cfg(test)]
+pub(crate) use {dispatch_wait::*, runtime_reconciliation::BEFORE_THE_ROW};
 
 #[cfg(test)]
 #[test]

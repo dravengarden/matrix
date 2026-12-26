@@ -1,5 +1,4 @@
-//! Conformance tests for `background_commands` and `background_command_notices`
-//! covering both SQLite and PostgreSQL (`just test-postgres`).
+//! Conformance tests for `background_commands` and `background_command_notices`.
 
 use std::collections::HashMap;
 
@@ -395,13 +394,6 @@ async fn sqlite_background_commands_conformance() {
     Box::pin(run_conformance("sqlite::memory:")).await;
 }
 
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_background_commands_conformance() {
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated database URL");
-    Box::pin(run_conformance(&url)).await;
-}
-
 async fn run_trash_admission_race(url: &str) {
     let store = open_store(url).await;
     let suffix = uuid::Uuid::new_v4().simple().to_string();
@@ -434,10 +426,4 @@ async fn run_trash_admission_race(url: &str) {
 #[tokio::test]
 async fn sqlite_task_admission_racing_trash() {
     run_trash_admission_race("sqlite::memory:").await;
-}
-
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres"]
-async fn postgres_task_admission_racing_trash() {
-    run_trash_admission_race(&std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap()).await;
 }

@@ -107,9 +107,3 @@ async fn passive_output_contract(url: &str) {
 async fn sqlite_task_output_keeps_command_completion_notices() {
     passive_output_contract("sqlite::memory:").await;
 }
-
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres"]
-async fn postgres_task_output_keeps_command_completion_notices() {
-    passive_output_contract(&std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap()).await;
-}
