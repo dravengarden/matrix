@@ -2,6 +2,7 @@
 //! have no handler.
 mod leases;
 mod reports;
+mod widgets;
 
 use super::*;
 use crate::{

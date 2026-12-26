@@ -47,6 +47,7 @@ pub mod service;
 mod shown;
 mod timers;
 pub mod transfers;
+pub mod widgets;
 
 const PREFIX: &str = "session:";
 /// A client that could not deliver a prompt saves it as a draft, whose message
@@ -92,6 +93,8 @@ pub enum Command {
     Change(Box<changing::Brought>),
     /// The session comes from the Hub, or goes back to it.
     Move(Box<import::Move>),
+    /// After the global widget move, in this session’s own commit.
+    Widget(Box<widgets::Write>),
     /// What work done for the session wants of it.
     Work {
         command: ToSession,
@@ -359,6 +362,7 @@ impl RustActor for SessionActor {
         let id = session(call.actor)?;
         if let ActorInput::Command(
             Command::Decide { .. }
+            | Command::Widget(_)
             | Command::Work { .. }
             | Command::Supervise { .. }
             | Command::Change(_),
@@ -375,6 +379,12 @@ impl RustActor for SessionActor {
             work: inbox::Rows::default(),
             transfer: transfers::Known::default(),
         };
+        if let ActorInput::Command(Command::Widget(write)) = input {
+            write.check(db)?;
+            if let Some(submit) = write.submit() {
+                return self.facts(db, call, &ActorInput::Command(submit));
+            }
+        }
         if let ActorInput::Command(Command::Show) = input {
             known.texts = shown::texts(db, &self.cas, id)?;
         }
@@ -491,6 +501,7 @@ impl RustActor for SessionActor {
             );
         }
         match input {
+            ActorInput::Command(Command::Widget(write)) => self.widget(call, state, *write, known),
             ActorInput::Command(Command::Begin {
                 identity,
                 status,
