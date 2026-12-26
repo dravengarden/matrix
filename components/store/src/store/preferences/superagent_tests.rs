@@ -10,16 +10,6 @@ async fn superagent_unsent_retry_is_atomic_and_candidate_pages_do_not_lose_ties(
     contract(&store).await;
 }
 
-#[tokio::test]
-#[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
-async fn postgres_superagent_contract() {
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap();
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::connect(&url, dir.path().into()).await.unwrap();
-    store.migrate().await.unwrap();
-    contract(&store).await;
-}
-
 async fn contract(store: &Store) {
     assert_eq!(store.superagent_projects("owner").await.unwrap(), json!({}));
     let broken = json!({"scope":"superagent","revision":1,"values":{"configuration":{

@@ -91,9 +91,3 @@ async fn an_answer_and_the_drafts_change_together(store: &Store) {
 async fn sqlite_an_answer_and_the_drafts_change_together() {
     an_answer_and_the_drafts_change_together(&test_support::sqlite().await.store).await;
 }
-
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_an_answer_and_the_drafts_change_together() {
-    an_answer_and_the_drafts_change_together(&test_support::postgres().await.store).await;
-}

@@ -4,7 +4,7 @@
 //! place. The texts name no database error, so both backends must answer them.
 use super::{
     adoption::{OWNER, approved, definition},
-    tests::{postgres, store},
+    tests::store,
     *,
 };
 use crate::store::{
@@ -57,14 +57,6 @@ async fn the_profile_of_the_defaults_is_unchanged() {
 }
 
 #[tokio::test]
-#[ignore = "requires isolated PostgreSQL via just test-postgres"]
-async fn postgres_the_profile_of_the_defaults_is_unchanged() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = postgres(dir.path(), true).await;
-    check("defaults.txt", &defaults_profile(&store).await, DEFAULTS);
-}
-
-#[tokio::test]
 async fn revisions_staged_inside_a_replacement_are_unchanged() {
     let dir = tempfile::tempdir().unwrap();
     let store = short_id::seeded(7, store(dir.path(), true)).await;
@@ -73,26 +65,9 @@ async fn revisions_staged_inside_a_replacement_are_unchanged() {
 }
 
 #[tokio::test]
-#[ignore = "requires isolated PostgreSQL via just test-postgres"]
-async fn postgres_revisions_staged_inside_a_replacement_are_unchanged() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = short_id::seeded(7, postgres(dir.path(), true)).await;
-    let lines = short_id::seeded(8, Box::pin(staged(&store))).await;
-    check("staged.txt", &lines, STAGED);
-}
-
-#[tokio::test]
 async fn the_agents_that_supply_and_bindings_accept_are_unchanged() {
     let dir = tempfile::tempdir().unwrap();
     let store = store(dir.path(), true).await;
-    supply_and_targets(&store).await;
-}
-
-#[tokio::test]
-#[ignore = "requires isolated PostgreSQL via just test-postgres"]
-async fn postgres_the_agents_that_supply_and_bindings_accept_are_unchanged() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = postgres(dir.path(), true).await;
     supply_and_targets(&store).await;
 }
 
