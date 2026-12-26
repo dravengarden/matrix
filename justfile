@@ -1949,6 +1949,6 @@ query-benchmark-check:
     bun x --no-install tsc --ignoreConfig --noEmit --target esnext --module preserve --types bun --allowJs --allowImportingTsExtensions --strict --skipLibCheck tools/query-benchmark_test.ts
     bun test --timeout 60000 tools/query-benchmark_test.ts
 
-# Strict SDK and Pack lane. No Rust build or service is needed.
-check-actors:
-    bash actors/check.sh
+# Offline, unsigned Pack checks. Omit the directory to check every Pack.
+check-actors directory="" stored="":
+    bash actors/check.sh {{quote(directory)}} {{quote(stored)}}
