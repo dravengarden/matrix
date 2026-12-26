@@ -11,6 +11,10 @@
 //! behind a Home fence. Settle::change_main deletes both when Main wins.
 //! When Home wins the old Main rows stay fenced until return replaces them.
 //! No choice runs timers, retries an action or resolves an uncertain result.
+//!
+//! Before enabling writes in Home, give every return its own durable ID,
+//! as the outbox does. A move generation alone cannot distinguish a stale
+//! Main snapshot of a prior return attempt from the final one.
 use std::path::Path;
 
 use super::{
@@ -145,7 +149,10 @@ macro_rules! domain {
             type With = ();
             const AFTER: &'static str = Group::$kind.after();
 
-            fn join(mut kept: Rows, _: Option<&Rows>, _: &()) -> Result<Rows> {
+            fn join(mut kept: Rows, other: Option<&Rows>, _: &()) -> Result<Rows> {
+                if matches!(Group::$kind, Group::Admission) {
+                    rows::protect_admission(&mut kept, other)?;
+                }
                 for &name in Group::$kind.schedules() {
                     kept.get_mut(name)
                         .context("missing schedule table")?
@@ -173,6 +180,9 @@ macro_rules! domain {
             }
 
             async fn change_main(db: &mut sqlx::SqliteConnection, rows: &Rows) -> Result<()> {
+                if matches!(Group::$kind, Group::Admission) {
+                    return rows::persist_protections(db, rows).await;
+                }
                 for &name in Group::$kind.schedules() {
                     ensure!(rows[name].is_empty(), "cannot restore a schedule");
                     sql::query(&format!("DELETE FROM {name}"))

@@ -1,6 +1,8 @@
 //! No projection of a reset into a fresh request. Include every column, including
 //! nullable retry times, identity, authority, attempt counts and uncertain results.
-use anyhow::{Result, ensure};
+use std::collections::BTreeMap;
+
+use anyhow::{Context as _, Result, ensure};
 use serde_json::Value;
 use sqlx::SqliteConnection;
 
@@ -8,7 +10,7 @@ use super::{Group, sql};
 use crate::store::ledger_place::Table;
 
 type Definition = (&'static str, &'static [&'static str]);
-pub(super) type Rows = std::collections::BTreeMap<String, Vec<Value>>;
+pub(super) type Rows = BTreeMap<String, Vec<Value>>;
 
 impl Group {
     pub(super) const fn schedules(self) -> &'static [&'static str] {
@@ -27,7 +29,7 @@ impl Group {
                 "Both reset schedules are withdrawn. Timers stay off. Only the owner can schedule again. Uncertain actions remain uncertain."
             }
             Self::Admission => {
-                "The chosen policy and admission records remain. No reservation is retried or resolved."
+                "The chosen policy keeps reservations, spend, holds, freezes and revocations from both copies. Open operations become uncertain. Overdrawn tool grants are revoked."
             }
         }
     }
@@ -47,7 +49,23 @@ impl Group {
                     for &key in keys {
                         entry.insert(key.into(), row[key].clone());
                     }
-                    for key in ["state", "status", "fire_at_ms", "reset_at_ms"] {
+                    for key in [
+                        "state",
+                        "status",
+                        "fire_at_ms",
+                        "reset_at_ms",
+                        "bound_amount",
+                        "charged_amount",
+                        "limit_amount",
+                        "cost_usd_micros",
+                        "reserved_usd_micros",
+                        "settled_usd_micros",
+                        "held_usd_micros",
+                        "spent_usd_micros",
+                        "cap_usd_micros",
+                        "revoked",
+                        "revoked_at_ms",
+                    ] {
                         if let Some(value) = row.get(key) {
                             entry.insert(key.into(), value.clone());
                         }
@@ -172,4 +190,159 @@ impl Group {
             })
             .collect()
     }
+}
+
+const RESERVATIONS: &str = "p10_reservation_ledger";
+const SPEND: &str = "passive_spend_ledger";
+const HOLDS: &str = "specialized_tool_holds";
+const GRANTS: &str = "specialized_tool_grants";
+const ACCOUNTS: &str = "p10_account_grants";
+const FREEZES: &str = "p10_admission_freezes";
+
+fn protections() -> impl Iterator<Item = Definition> {
+    Group::Admission
+        .definitions()
+        .iter()
+        .copied()
+        .filter(|(name, _)| {
+            matches!(
+                *name,
+                RESERVATIONS | SPEND | HOLDS | GRANTS | ACCOUNTS | FREEZES
+            )
+        })
+}
+
+fn number(row: &Value, field: &str) -> Result<i64> {
+    row[field]
+        .as_i64()
+        .with_context(|| format!("missing {field}"))
+}
+
+// Match the budget calculation in admission_ledger and the two tool grant
+// counters. At equal amounts keep an unresolved obligation ahead of a receipt.
+fn counted(table: &str, row: &Value) -> Result<(i64, bool)> {
+    Ok(match (table, row["state"].as_str()) {
+        (RESERVATIONS, Some("non_dispatch")) | (HOLDS, Some("released")) => (0, false),
+        (RESERVATIONS, Some("final")) => (number(row, "charged_amount")?, false),
+        (RESERVATIONS, _) => (number(row, "bound_amount")?, true),
+        (HOLDS, Some("settled")) => (number(row, "settled_usd_micros")?, false),
+        (HOLDS, _) => (number(row, "reserved_usd_micros")?, true),
+        (SPEND, _) => (row["cost_usd_micros"].as_i64().unwrap_or(-1), false),
+        _ => anyhow::bail!("not an amount table"),
+    })
+}
+
+fn combine(name: &str, kept: &mut Value, other: &Value) -> Result<()> {
+    let replace = match name {
+        RESERVATIONS | HOLDS | SPEND => counted(name, other)? > counted(name, kept)?,
+        ACCOUNTS => kept["revoked_at_ms"].is_null() && !other["revoked_at_ms"].is_null(),
+        GRANTS => kept["revoked"] == 0 && other["revoked"] == 1,
+        FREEZES => kept["state"] != "frozen" && other["state"] == "frozen",
+        _ => unreachable!(),
+    };
+    if replace {
+        kept.clone_from(other);
+    }
+    Ok(())
+}
+
+// The protected tables all have TEXT keys. Preserve SQLite's key order so
+// the shared form can compare the committed Main rows with the joined rows.
+pub(super) fn protect_admission(kept: &mut Rows, other: Option<&Rows>) -> Result<()> {
+    for (name, keys) in protections() {
+        let key = |row: &Value| {
+            keys.iter()
+                .map(|&k| {
+                    row[k]
+                        .as_str()
+                        .map(str::to_owned)
+                        .context("missing admission key")
+                })
+                .collect::<Result<Vec<_>>>()
+        };
+        let entries = kept.get_mut(name).context("missing admission table")?;
+        let mut merged = BTreeMap::new();
+        for row in entries.drain(..) {
+            merged.insert(key(&row)?, row);
+        }
+        for row in other.into_iter().flat_map(|rows| &rows[name]) {
+            let id = key(row)?;
+            if let Some(existing) = merged.get_mut(&id) {
+                combine(name, existing, row)?;
+                continue;
+            }
+            // A choice never grants access from the discarded copy. A tool
+            // grant is also the required parent of its accounting history.
+            if (name == ACCOUNTS && row["revoked_at_ms"].is_null())
+                || (name == FREEZES && row["state"] != "frozen")
+            {
+                continue;
+            }
+            let mut added = row.clone();
+            if name == GRANTS {
+                added["revoked"] = 1.into();
+            }
+            merged.insert(id, added);
+        }
+        for mut row in merged.into_values() {
+            match (name, row["state"].as_str()) {
+                (RESERVATIONS, Some("prepared" | "dispatched")) => row["state"] = "unknown".into(),
+                (HOLDS, Some("held")) => row["state"] = "uncertain".into(),
+                _ => {}
+            }
+            entries.push(row);
+        }
+    }
+    recount(kept)
+}
+
+fn recount(rows: &mut Rows) -> Result<()> {
+    let mut totals = BTreeMap::new();
+    let grant_key = |row: &Value| -> Result<(String, String)> {
+        Ok((
+            row["owner_user_id"]
+                .as_str()
+                .context("missing owner")?
+                .to_owned(),
+            row["grant_id"]
+                .as_str()
+                .context("missing grant")?
+                .to_owned(),
+        ))
+    };
+    for hold in &rows[HOLDS] {
+        let (amount, pending) = counted(HOLDS, hold)?;
+        let (spent, held) = totals.entry(grant_key(hold)?).or_insert((0_i64, 0_i64));
+        let counter = if pending { held } else { spent };
+        *counter = counter.checked_add(amount).context("tool grant overflow")?;
+    }
+    for grant in rows.get_mut(GRANTS).context("missing grants")? {
+        let (spent, held) = totals.remove(&grant_key(grant)?).unwrap_or_default();
+        grant["spent_usd_micros"] = spent.into();
+        grant["held_usd_micros"] = held.into();
+        let total = spent.checked_add(held).context("tool grant overflow")?;
+        if total > number(grant, "cap_usd_micros")? {
+            // Two independent histories can exceed the original cap. SQLite
+            // requires the total to fit. Retire the grant permanently and
+            // leave exactly zero headroom for this accounting record.
+            grant["revoked"] = 1.into();
+            grant["cap_usd_micros"] = total.into();
+        }
+    }
+    ensure!(totals.is_empty(), "tool hold without a grant");
+    Ok(())
+}
+
+pub(super) async fn persist_protections(db: &mut SqliteConnection, rows: &Rows) -> Result<()> {
+    for (name, key) in protections() {
+        Table {
+            name,
+            key,
+            kept: &[],
+            rows: rows[name].clone(),
+        }
+        .upsert(db)
+        .await?;
+    }
+    Ok(())
 }

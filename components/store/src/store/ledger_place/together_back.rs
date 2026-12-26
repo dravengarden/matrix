@@ -29,6 +29,13 @@ pub(in crate::store) struct Table {
     pub rows: Vec<Value>,
 }
 
+impl Table {
+    /// Apply additions and replacements in a shared settlement transaction.
+    pub(in crate::store) async fn upsert(&self, db: &mut sqlx::SqliteConnection) -> Result<()> {
+        put(db, self).await
+    }
+}
+
 /// A domain that goes back together with others.
 pub(in crate::store) trait Back: Domain {
     /// Everything that `clear` empties, the row of the move included.

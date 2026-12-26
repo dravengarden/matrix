@@ -513,3 +513,37 @@ async fn either_choice_counts_the_other_sides_holds() -> Result<()> {
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn merged_holds_above_the_cap_leave_no_usable_grant() -> Result<()> {
+    let group = Group::Admission;
+    for keep in [Keep::Main, Keep::Home] {
+        let start = restored_with(group, DataFile::Main,
+            "UPDATE specialized_tool_grants SET cap_usd_micros=10,spent_usd_micros=0,held_usd_micros=8;
+             UPDATE specialized_tool_holds SET state='held',reserved_usd_micros=8;",
+            "UPDATE specialized_tool_holds SET operation_id='another';
+             UPDATE p10_reservation_ledger SET state='dispatched',bound_amount=50;"
+        ).await?;
+        let report = difference(&start, group).await?;
+        settle(&start, group, keep, report["accept"].as_str().unwrap()).await?;
+        if keep == Keep::Home {
+            group.export(&start.store, &start.ledger).await?;
+        }
+        let rows = start.rows(group).await?;
+        let grant = &rows["specialized_tool_grants"][0];
+        assert_eq!(grant["revoked"], 1);
+        assert_eq!(grant["cap_usd_micros"], 16);
+        assert_eq!(grant["held_usd_micros"], 16);
+        assert_eq!(grant["spent_usd_micros"], 0);
+        assert!(
+            rows["specialized_tool_holds"]
+                .iter()
+                .all(|row| row["state"] == "uncertain")
+        );
+        let reservation = &rows["p10_reservation_ledger"][0];
+        assert_eq!(reservation["bound_amount"], 50);
+        assert_eq!(reservation["state"], "unknown");
+        assert_eq!(Admission::join(rows.clone(), Some(&rows), &())?, rows);
+    }
+    Ok(())
+}
