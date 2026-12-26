@@ -1,0 +1,401 @@
+//! One prompt of a session that an actor owns, written to its worker at most once.
+//!
+//! It is bound to one broker connection and never enters the pending commands, so no
+//! reconnect writes it again. Once the write began, only the answer of the Machine says
+//! what became of the prompt; without one it stays unknown and a person settles it.
+use super::{BROKER_FRAME_SEND_TIMEOUT, CoreCommand, Frame, Ordering, RemoteRuntime, Shared};
+use super::{WorkerState, mpsc, oneshot};
+use crate::provider_account::{ProviderAccountId, native_only};
+use crate::runtime_wire::{CRASHED_WORKER_DRAIN_RUNTIME_PROTOCOL_VERSION, MAX_FRAME_BYTES};
+use anyhow::Context as _;
+use parking_lot::Mutex;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::AtomicU8;
+use std::sync::{Arc, LazyLock};
+use std::time::Duration;
+use tokio::io::AsyncWriteExt as _;
+
+/// A Machine that writes no answer for so long says nothing any more.
+const RECEIPT_TIMEOUT: Duration = Duration::from_secs(60);
+/// Every Machine since then compares the epoch of a prompt with its worker.
+const EPOCH_PROTOCOL: u16 = CRASHED_WORKER_DRAIN_RUNTIME_PROTOCOL_VERSION;
+
+/// The command IDs handed over in this process, whatever became of them. As for the
+/// worker, which keeps the IDs that it took, there is no end to it before the process ends.
+static HANDED_OVER: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
+
+/// Everything is from the ledger, where `command_id` is stored as possibly sent.
+pub struct Handoff {
+    pub session_id: String,
+    /// The binding generation. It is given back with the receipt.
+    pub part: u64,
+    pub worker_epoch: String,
+    pub command_id: String,
+    pub turn_id: String,
+    pub cmid: Option<String>,
+    pub content: Vec<serde_json::Value>,
+    pub provider: String,
+    pub account: ProviderAccountId,
+}
+
+/// The last look. It runs once, on the task of the connection, directly before the write.
+/// Nothing is awaited in between, and no lock of the transport is held.
+pub type FinalGate = Box<dyn FnOnce() -> Result<(), String> + Send>;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// No byte was written and none will be.
+    NotWritten(NotWritten),
+    /// The worker of exactly this epoch took it.
+    Delivered,
+    /// The Machine says that no worker got it.
+    Refused(String),
+    /// Written in part or in full, and nobody said what became of it. It is never sent
+    /// again, and only a person settles it.
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotWritten {
+    NotConnected,
+    /// This worker cannot take a prompt now.
+    Worker(&'static str),
+    /// Nothing of this kind is handed over here.
+    Unsupported(&'static str),
+    /// This command ID was handed over before in this process.
+    Repeated,
+    /// The answer of the gate.
+    Gate(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Settled {
+    pub session_id: String,
+    pub part: u64,
+    pub worker_epoch: String,
+    pub command_id: String,
+    pub outcome: Outcome,
+}
+
+const WAITING: u8 = 0;
+const WRITING: u8 = 1;
+const WITHDRAWN: u8 = 2;
+
+/// Whether the write began. Either the connection or the one who waits decides, once.
+struct Stage(AtomicU8);
+
+impl Stage {
+    fn leave(&self, stage: u8) -> bool {
+        let (from, order) = (WAITING, Ordering::AcqRel);
+        (self.0)
+            .compare_exchange(from, stage, order, Ordering::Acquire)
+            .is_ok()
+    }
+}
+
+/// Tells the one who waits what became of the prompt, also when it is dropped.
+struct Reply {
+    stage: Arc<Stage>,
+    told: Option<oneshot::Sender<Outcome>>,
+}
+
+impl Reply {
+    fn tell(mut self, outcome: Outcome) {
+        if let Some(told) = self.told.take() {
+            let _ = told.send(outcome);
+        }
+    }
+}
+
+impl Drop for Reply {
+    fn drop(&mut self) {
+        if let Some(told) = self.told.take() {
+            let _ = told.send(if self.stage.0.load(Ordering::Acquire) == WRITING {
+                Outcome::Unknown
+            } else {
+                Outcome::NotWritten(NotWritten::NotConnected)
+            });
+        }
+    }
+}
+
+struct Waiting {
+    prompt: Handoff,
+    echo_artifacts: bool,
+    gate: FinalGate,
+    reply: Reply,
+}
+
+struct Open {
+    session_id: String,
+    reply: Reply,
+}
+
+#[derive(Default)]
+pub(super) struct Channel(Mutex<Live>);
+
+#[derive(Default)]
+struct Live {
+    tx: Option<mpsc::Sender<Waiting>>,
+    /// What was written, or began to be, without an answer so far, by command ID.
+    open: HashMap<String, Open>,
+}
+
+impl Channel {
+    /// Whether the answer belongs to a handoff. One that comes too late, or for
+    /// another session, settles nothing.
+    pub(super) fn ack(&self, session: &str, id: &str, accepted: bool, why: Option<&str>) -> bool {
+        let answered = {
+            let mut live = self.0.lock();
+            let mine = live.open.get(id).is_some_and(|it| it.session_id == session);
+            if mine { live.open.remove(id) } else { None }
+        };
+        let Some(answered) = answered else {
+            return HANDED_OVER.lock().contains(id);
+        };
+        answered.reply.tell(match why {
+            _ if accepted => Outcome::Delivered,
+            // Any other refusal may be about a copy.
+            Some(why) if why.starts_with("unhanded:") => Outcome::Refused(why.to_owned()),
+            _ => Outcome::Unknown,
+        });
+        true
+    }
+}
+
+/// The handoffs of one connection. What it did not begin to write when it ends is not
+/// written by another one, and what it wrote without an answer is unknown.
+pub(super) struct Attached {
+    shared: Arc<Shared>,
+    waiting: mpsc::Receiver<Waiting>,
+}
+
+/// One prompt that its connection took from the queue.
+pub(super) struct Taken(Waiting);
+
+impl Attached {
+    pub(super) fn new(shared: &Arc<Shared>) -> Self {
+        let (tx, waiting) = mpsc::channel(64);
+        *shared.handoff.0.lock() = Live {
+            tx: Some(tx),
+            open: HashMap::new(),
+        };
+        Self {
+            shared: Arc::clone(shared),
+            waiting,
+        }
+    }
+
+    pub(super) async fn next(&mut self) -> Option<Taken> {
+        self.waiting.recv().await.map(Taken)
+    }
+}
+
+impl Drop for Attached {
+    fn drop(&mut self) {
+        // The replies speak when they are dropped, after the lock.
+        let live = std::mem::take(&mut *self.shared.handoff.0.lock());
+        drop(live);
+    }
+}
+
+/// Look a last time and write. An error ends the connection.
+pub(super) async fn write<W: tokio::io::AsyncWrite + Unpin + Send>(
+    shared: &Shared,
+    writer: &mut W,
+    Taken(waiting): Taken,
+) -> anyhow::Result<()> {
+    let Waiting {
+        prompt,
+        echo_artifacts,
+        gate,
+        reply,
+    } = waiting;
+    let (session_id, id) = (prompt.session_id.clone(), prompt.command_id.clone());
+    let frame = match ready(shared, &prompt).and_then(|()| encoded(prompt, echo_artifacts)) {
+        Ok(frame) => frame,
+        Err(why) => {
+            reply.tell(Outcome::NotWritten(why));
+            return Ok(());
+        }
+    };
+    // From here to the first byte nothing is awaited.
+    if let Err(why) = gate() {
+        reply.tell(Outcome::NotWritten(NotWritten::Gate(why)));
+        return Ok(());
+    }
+    if !reply.stage.leave(WRITING) {
+        return Ok(());
+    }
+    let open = Open { session_id, reply };
+    shared.handoff.0.lock().open.insert(id, open);
+    tokio::time::timeout(BROKER_FRAME_SEND_TIMEOUT, async {
+        writer.write_all(&frame).await?;
+        writer.flush().await
+    })
+    .await
+    .context("Machine broker prompt write timed out")??;
+    Ok(())
+}
+
+/// What the transport itself knows about the worker. It does not ask the Hub.
+fn ready(shared: &Shared, prompt: &Handoff) -> Result<(), NotWritten> {
+    let session = &prompt.session_id;
+    if shared.shutdown.load(Ordering::Acquire) || !shared.connected.load(Ordering::Acquire) {
+        return Err(NotWritten::NotConnected);
+    }
+    if shared.protocol.load(Ordering::Acquire) < EPOCH_PROTOCOL {
+        return Err(NotWritten::Unsupported("the Machine is too old"));
+    }
+    supported(&prompt.provider, &prompt.account)?;
+    (shared.account_admission.lock())
+        .check(shared.machine_protocol, &prompt.provider, &prompt.account)
+        .map_err(NotWritten::Unsupported)?;
+    let worker = shared.workers.lock().get(session).cloned();
+    let worker = worker
+        .filter(|it| it.worker_epoch == prompt.worker_epoch && it.has_connected_owner())
+        .ok_or(NotWritten::Worker("the worker is not there"))?;
+    let busy = |why| Err(NotWritten::Worker(why));
+    if !matches!(worker.state, WorkerState::Running | WorkerState::Busy) {
+        return busy("the worker does not run");
+    }
+    if worker.drain_requested || worker.crashed_drain_active {
+        return busy("the worker is about to end");
+    }
+    if worker.uncertain_effect.is_some() {
+        return busy("the effect of a tool is unknown");
+    }
+    let Some(launch) = &worker.launch else {
+        return busy("the launch of the worker is unknown");
+    };
+    if launch.provider != prompt.provider || launch.provider_account_id != prompt.account {
+        return busy("the worker has another account");
+    }
+    // One lock at a time.
+    let resetting = shared.resetting.lock().contains(session);
+    let starting = shared.config_startups.lock().contains(session);
+    let recovering = shared.recovery_fences.lock().contains_key(session);
+    if resetting || starting || recovering {
+        return busy("the worker is being replaced");
+    }
+    let pending = (shared.pending.lock().values()).any(|it| it.session_id() == Some(session));
+    let open = (shared.handoff.0.lock().open.values()).any(|it| it.session_id == *session);
+    if pending || open || worker.pending_prompt_count > 0 {
+        return busy("another command is on its way");
+    }
+    Ok(())
+}
+
+/// The credential of a named account is leased around the write, which is not done here.
+fn supported(provider: &str, account: &ProviderAccountId) -> Result<(), NotWritten> {
+    if native_only(provider)
+        || crate::provider_account::NO_DEFAULT_ACCOUNT_PROVIDERS.contains(&provider)
+    {
+        return Err(NotWritten::Unsupported("this provider is not handed over"));
+    }
+    if !account.is_default() {
+        return Err(NotWritten::Unsupported(
+            "named accounts are not handed over",
+        ));
+    }
+    Ok(())
+}
+
+fn encoded(prompt: Handoff, echo_artifacts: bool) -> Result<Vec<u8>, NotWritten> {
+    const UNFIT: NotWritten = NotWritten::Unsupported("the prompt does not fit into a frame");
+    let command = CoreCommand::Prompt {
+        session_id: prompt.session_id,
+        command_id: prompt.command_id,
+        turn_id: prompt.turn_id,
+        content: prompt.content,
+        cmid: prompt.cmid,
+        trace: None,
+        echo_artifacts,
+        observe_subagents: true,
+        expected_worker_epoch: Some(prompt.worker_epoch),
+        acknowledged_uncertain_sequence: None,
+    };
+    let payload = serde_json::to_vec(&Frame::CoreCommand { command }).map_err(|_| UNFIT)?;
+    let length = u32::try_from(payload.len()).map_err(|_| UNFIT)?;
+    if payload.len() > MAX_FRAME_BYTES {
+        return Err(UNFIT);
+    }
+    Ok([&length.to_be_bytes()[..], &payload].concat())
+}
+
+/// Dropping it before the write withdraws the prompt.
+#[must_use]
+pub struct Awaiting {
+    settled: Settled,
+    stage: Arc<Stage>,
+    told: Option<oneshot::Receiver<Outcome>>,
+}
+
+impl Awaiting {
+    pub async fn outcome(mut self) -> Settled {
+        if let Some(told) = self.told.take() {
+            self.settled.outcome = match tokio::time::timeout(RECEIPT_TIMEOUT, told).await {
+                Ok(Ok(outcome)) => outcome,
+                _ if self.stage.leave(WITHDRAWN) => Outcome::NotWritten(NotWritten::NotConnected),
+                _ => Outcome::Unknown,
+            };
+        }
+        self.settled.clone()
+    }
+}
+
+impl Drop for Awaiting {
+    fn drop(&mut self) {
+        self.stage.leave(WITHDRAWN);
+    }
+}
+
+impl RemoteRuntime {
+    /// Hand one prompt to the worker of exactly this epoch, on the present connection.
+    /// This never waits for a connection and never starts or replaces a worker.
+    ///
+    /// The owner of the session must not change before the outcome is known.
+    pub fn hand_off(&self, prompt: Handoff, gate: FinalGate) -> Awaiting {
+        let stage = Arc::new(Stage(AtomicU8::new(WAITING)));
+        let (told, outcome) = oneshot::channel();
+        let awaiting = Awaiting {
+            settled: Settled {
+                session_id: prompt.session_id.clone(),
+                part: prompt.part,
+                worker_epoch: prompt.worker_epoch.clone(),
+                command_id: prompt.command_id.clone(),
+                outcome: Outcome::Unknown,
+            },
+            stage: Arc::clone(&stage),
+            told: Some(outcome),
+        };
+        let reply = Reply {
+            stage,
+            told: Some(told),
+        };
+        if !HANDED_OVER.lock().insert(prompt.command_id.clone()) {
+            reply.tell(Outcome::NotWritten(NotWritten::Repeated));
+            return awaiting;
+        }
+        if let Err(why) = supported(&prompt.provider, &prompt.account) {
+            reply.tell(Outcome::NotWritten(why));
+            return awaiting;
+        }
+        let echo_artifacts = self.shared.hub.store_prompt_images(&prompt.content);
+        let waiting = Waiting {
+            prompt,
+            echo_artifacts,
+            gate,
+            reply,
+        };
+        // Without a connection, or with a full queue, the reply says so as it is dropped.
+        let tx = self.shared.handoff.0.lock().tx.clone();
+        if let Some(tx) = tx {
+            drop(tx.try_send(waiting));
+        }
+        awaiting
+    }
+}
+
+#[cfg(test)]
+mod tests;

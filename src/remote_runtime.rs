@@ -10,6 +10,7 @@
 
 pub mod btw;
 mod custody;
+pub mod handoff;
 mod inventory;
 mod snapshot;
 use declarations::{resend_declaration, snapshot_satisfies_ensure, update_declaration};
@@ -152,6 +153,7 @@ impl RemoteBootstrap {
 
 pub struct Shared {
     btw: btw::Channel,
+    handoff: handoff::Channel,
     socket: PathBuf,
     /// The authenticated Machine behind this connection. Sessions route to a
     /// runtime only through `meta.machine_id`, so no frame from it may speak
@@ -448,6 +450,7 @@ impl RemoteRuntime {
                 projection_fence: Mutex::new(false),
                 teardown_notice_wake: Mutex::new(None),
                 btw: btw::Channel::default(),
+                handoff: handoff::Channel::default(),
                 wrap_up: wrap_up::WrapUpState::default(),
             }),
             notify_rx: Mutex::new(Some(notify_rx)),
@@ -561,6 +564,7 @@ impl RemoteRuntime {
                 projection_fence: Mutex::new(false),
                 teardown_notice_wake: Mutex::new(None),
                 btw: btw::Channel::default(),
+                handoff: handoff::Channel::default(),
                 wrap_up: wrap_up::WrapUpState::default(),
             }),
             notify_rx: Mutex::new(Some(notify_rx)),
@@ -2120,6 +2124,7 @@ async fn connected(
     pump_observation::observe_phase!(pump, "send_pending", send_pending(shared, &mut writer))?;
     let mut heartbeat = tokio::time::interval(Duration::from_secs(10));
     let mut btw = btw::Attached::new(shared);
+    let mut handoffs = handoff::Attached::new(shared);
     let mut reload_waits = interrupted_reload::Waits::default();
     let mut last_broker_frame = tokio::time::Instant::now();
     loop {
@@ -2143,6 +2148,10 @@ async fn connected(
                 {
                     write_broker_frame(&mut writer, &Frame::CoreCommand { command }).await?;
                 }
+            }
+            Some(taken) = handoffs.next() => {
+                pump_observation::observe_phase!(pump, "drain_ready_ingress", inventory::drain_ready_ingress(shared, &mut writer))?;
+                handoff::write(shared, &mut writer, taken).await?;
             }
             notified = notify_rx.recv() => {
                 if shared.shutdown.load(Ordering::Acquire) {
@@ -2665,6 +2674,9 @@ async fn handle_frame<W: tokio::io::AsyncWrite + Unpin + Send>(
                 .btw
                 .ack(&shared.hub, &session_id, &command_id, accepted)
             {
+                return Ok(());
+            }
+            if (shared.handoff).ack(&session_id, &command_id, accepted, reason.as_deref()) {
                 return Ok(());
             }
             let reason = if !accepted
