@@ -15,7 +15,9 @@ use tempfile::tempdir;
 const OLD: &str = r#"{"scope":"about","revision":3,"values":{"machine_order":["old"]}}"#;
 
 fn open(path: &Path) -> Result<HomeWriter> {
-    HomeWriter::open(
+    let origins = crate::file_origin::Origins::default();
+    origins.locate(path.to_owned());
+    HomeWriter::open_observed(
         path,
         10,
         2,
@@ -24,6 +26,7 @@ fn open(path: &Path) -> Result<HomeWriter> {
             deleted: &[],
             revoked: &[],
         },
+        Some(&origins),
     )
 }
 
@@ -57,6 +60,7 @@ fn update(home: &mut HomeWriter, generation: &str) -> Result<String> {
         screen::commit(
             tx,
             "one",
+            "update",
             generation,
             &change,
             Authority::default(),
@@ -69,8 +73,8 @@ fn update(home: &mut HomeWriter, generation: &str) -> Result<String> {
 fn screen_move_fences_scope_and_returns_the_latest_document() -> Result<()> {
     let root = tempdir()?;
     let mut home = seed(root.path())?;
-    let first = home.core(|tx| screen::forward(tx, "one", None))?;
-    let empty = home.core(|tx| screen::forward(tx, "two", None))?;
+    let first = home.core(|tx| screen::forward(tx, "one", "forward", None))?;
+    let empty = home.core(|tx| screen::forward(tx, "two", "forward", None))?;
     assert_eq!(screen::read(&home.db, "one", &first)?.as_deref(), Some(OLD));
     assert!(screen::read(&home.db, "two", &first).is_err());
     assert!(screen::read(&home.db, "two", &empty)?.is_none());
@@ -99,6 +103,7 @@ fn screen_move_fences_scope_and_returns_the_latest_document() -> Result<()> {
         home.core(|tx| screen::commit(
             tx,
             "one",
+            "invalid",
             &first,
             &change,
             Authority::default(),
@@ -107,19 +112,22 @@ fn screen_move_fences_scope_and_returns_the_latest_document() -> Result<()> {
         .is_err()
     );
     let second = update(&mut home, &first)?;
-    assert!(update(&mut home, &first).is_err());
-    assert!(update(&mut home, &second).is_err());
+    assert_eq!(update(&mut home, &first)?, second);
+    assert_eq!(update(&mut home, &second)?, second);
     let latest = screen::read(&home.db, "one", &second)?;
-    let returned = home.core(|tx| screen::back(tx, "one", &second))?;
+    let returned = home.core(|tx| screen::back(tx, "one", "back", &second))?;
     screen::returned(&home.db, "one", &returned)?;
     assert!(screen::read(&home.db, "one", &second).is_err());
     let facts = rows::facts(&home.db, "one", "about", Some("known"))?;
     assert!(facts.known_operation);
     assert_eq!(facts.document, latest);
-    assert!(home.core(|tx| screen::forward(tx, "one", None)).is_err());
-    let next = home.core(|tx| screen::forward(tx, "one", Some(&returned)))?;
+    assert!(
+        home.core(|tx| screen::forward(tx, "one", "another", None))
+            .is_err()
+    );
+    let next = home.core(|tx| screen::forward(tx, "one", "again", Some(&returned)))?;
     assert_eq!(screen::read(&home.db, "one", &next)?, latest);
-    let gone = home.core(|tx| screen::back(tx, "two", &empty))?;
+    let gone = home.core(|tx| screen::back(tx, "two", "back", &empty))?;
     screen::returned(&home.db, "two", &gone)?;
     assert!(
         rows::facts(&home.db, "two", "about", None)?
@@ -129,104 +137,125 @@ fn screen_move_fences_scope_and_returns_the_latest_document() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
-async fn old_copy_and_unmarked_empty_ledger_cannot_claim_a_generation() -> Result<()> {
-    use crate::store::{Keep, Store};
-    let dir = tempdir()?;
-    let url = format!("sqlite://{}/main.sqlite?mode=rwc", dir.path().display());
-    let main = Store::connect(&url, dir.path().join("artifacts")).await?;
-    main.migrate().await?;
-    let root = tempdir()?;
-    let old = tempdir()?;
-    let mut home = seed(root.path())?;
-    let first = home.core(|tx| screen::forward(tx, "one", None))?;
-    let empty = home.core(|tx| screen::forward(tx, "two", None))?;
-    home.checkpoints()
-        .backup()?
-        .vacuum_into(&old.path().join("home.sqlite3"))?;
-    let second = update(&mut home, &first)?;
-    let returned = home.core(|tx| screen::back(tx, "one", &second))?;
-    screen::witness::save(&main, &returned).await?;
-    drop(main);
-    assert!(open(old.path()).is_err());
-    let mut stale = HomeWriter::open(
-        old.path(),
+fn restored(path: &Path, epoch_floor: i64) -> Result<HomeWriter> {
+    let origins = crate::file_origin::Origins::default();
+    origins.locate(path.to_owned());
+    HomeWriter::open_observed(
+        path,
         10,
         2,
-        Startup::Restore {
-            epoch_floor: home.epoch()?,
-        },
+        Startup::Restore { epoch_floor },
         RecoveryEvidence {
             deleted: &[],
             revoked: &[],
         },
+        Some(&origins),
+    )
+}
+
+fn other_document() -> Collection<'static> {
+    Collection {
+        component: "screen-preferences",
+        owner: "one",
+        document: "another",
+        shape: "v1",
+        validate: |_, _, _| Ok(()),
+    }
+}
+
+#[test]
+fn older_home_is_readable_but_only_the_reviewed_document_can_change() -> Result<()> {
+    let root = tempdir()?;
+    let old = tempdir()?;
+    let again = tempdir()?;
+    let mut home = seed(root.path())?;
+    let first = home.core(|tx| screen::forward(tx, "one", "forward", None))?;
+    let empty = home.core(|tx| screen::forward(tx, "two", "forward", None))?;
+    let other = other_document();
+    let another = home.core(|tx| other.import(tx, None, &[]))?;
+    home.checkpoints()
+        .backup()?
+        .vacuum_into(&old.path().join("home.sqlite3"))?;
+    let second = update(&mut home, &first)?;
+    let newer = screen::inspect(&home.db, "one")?;
+    assert_eq!(newer.generation, second);
+    home.core(|tx| screen::back(tx, "one", "back", &second))?;
+    assert!(open(old.path()).is_err());
+    let unopened = Connection::open_with_flags(
+        old.path().join("home.sqlite3"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )?;
-    let main = Store::connect(&url, dir.path().join("artifacts")).await?;
-    let mut retained = screen::witness::read(&main).await?;
+    assert!(screen::inspect(&unopened, "one")?.in_doubt);
+    drop(unopened);
+    let mut stale = restored(old.path(), home.epoch()?)?;
     let changes = stale.db.total_changes();
-    let head = screen::inspect(&stale.db, "one", retained.as_deref())?;
-    assert_eq!(head.generation, first);
-    assert!(head.active);
-    assert_eq!(head.relation, Relation::BehindOrUnknown);
-    assert!(screen::adopt(&stale.db, "one", &mut retained).is_err());
-    // Losing a receipt and restoring a backup must not look alike, even
-    // when both the retained and restored generations were active.
-    let mut newer = Some(second.clone());
-    assert!(screen::adopt(&stale.db, "one", &mut newer).is_err());
-    assert_eq!(newer.as_deref(), Some(second.as_str()));
-    assert_eq!(retained.as_deref(), Some(returned.as_str()));
-    assert!(stale.core(|tx| screen::back(tx, "one", &returned)).is_err());
-    assert!(screen::read(&stale.db, "one", &second).is_err());
-    assert!(screen::returned(&stale.db, "one", &returned).is_err());
-    assert!(
-        stale
-            .core(|tx| screen::restore(tx, "one", &second))
-            .is_err()
-    );
-    let (shown, accept) = screen::doubt(&stale.db, "one", retained.as_deref())?.unwrap();
-    assert_eq!(shown, head);
-    // A change to Main, or selecting a different owner, invalidates review.
-    assert!(screen::settle(&stale.db, "one", &mut newer, Keep::Home, &accept).is_err());
-    assert_eq!(newer.as_deref(), Some(second.as_str()));
-    assert!(screen::settle(&stale.db, "two", &mut retained, Keep::Home, &accept).is_err());
-    screen::settle(&stale.db, "one", &mut retained, Keep::Main, &accept)?;
-    assert_eq!(retained.as_deref(), Some(returned.as_str()));
-    assert!(screen::adopt(&stale.db, "one", &mut retained).is_err());
-    let mut settled = screen::witness::read(&main).await?;
-    screen::settle(&stale.db, "one", &mut settled, Keep::Home, &accept)?;
-    assert_eq!(settled.as_deref(), Some(first.as_str()));
-    screen::witness::save(&main, settled.as_deref().unwrap()).await?;
-    let mut settled = screen::witness::read(&main).await?;
-    assert!(screen::doubt(&stale.db, "one", settled.as_deref())?.is_none());
+    let shown = screen::inspect(&stale.db, "one")?;
+    assert!(shown.active && shown.in_doubt);
+    assert_eq!(shown.generation, first);
     assert_eq!(
-        screen::adopt(&stale.db, "one", &mut settled)?.relation,
-        Relation::Same
-    );
-    assert_eq!(stale.db.total_changes(), changes);
-    let accepted = settled.as_deref().unwrap();
-    assert_eq!(
-        screen::read(&stale.db, "one", accepted)?.as_deref(),
+        screen::read(&stale.db, "one", &first)?.as_deref(),
         Some(OLD)
     );
-    let updated = update(&mut stale, accepted)?;
-    assert!(screen::settle(&stale.db, "one", &mut retained, Keep::Home, &accept).is_err());
-    assert!(screen::read(&stale.db, "one", accepted).is_err());
-    assert!(stale.core(|tx| screen::back(tx, "one", accepted)).is_err());
-    assert!(screen::adopt(&stale.db, "one", &mut retained).is_err());
-    assert_eq!(retained.as_deref(), Some(returned.as_str()));
-    let back = stale.core(|tx| screen::back(tx, "one", &updated))?;
-    screen::returned(&stale.db, "one", &back)?;
+    assert!(screen::read(&stale.db, "one", &second).is_err());
+    assert_eq!(stale.db.total_changes(), changes);
+    assert!(update(&mut stale, &first).is_err());
+    assert!(stale.core(|tx| screen::restore(tx, "one", &first)).is_err());
+    assert!(
+        stale
+            .core(|tx| screen::back(tx, "one", "back", &first))
+            .is_err()
+    );
+    assert!(stale.core(|tx| screen::accept(tx, "one", &newer)).is_err());
+    assert!(stale.core(|tx| screen::accept(tx, "two", &shown)).is_err());
+    assert!(stale.core(|tx| other.accept(tx, &shown)).is_err());
+    stale
+        .checkpoints()
+        .backup()?
+        .vacuum_into(&again.path().join("home.sqlite3"))?;
+    let mut repeated = restored(again.path(), stale.epoch()?)?;
+    assert!(
+        repeated
+            .core(|tx| screen::accept(tx, "one", &shown))
+            .is_err()
+    );
+    let mut wrong = screen::inspect(&stale.db, "one")?;
+    wrong.generation = second;
+    assert!(stale.core(|tx| screen::accept(tx, "one", &wrong)).is_err());
+    stale.core(|tx| screen::accept(tx, "one", &shown))?;
+    assert!(!screen::inspect(&stale.db, "one")?.in_doubt);
+    let next = update(&mut stale, &first)?;
+    assert!(stale.core(|tx| screen::accept(tx, "one", &shown)).is_err());
+    let returned = stale.core(|tx| screen::back(tx, "one", "back", &next))?;
+    screen::returned(&stale.db, "one", &returned)?;
     assert!(
         rows::facts(&stale.db, "one", "about", None)?
             .document
             .unwrap()
             .contains("new")
     );
+    assert!(screen::inspect(&stale.db, "two")?.in_doubt);
+    assert!(screen::read(&stale.db, "two", &empty)?.is_none());
+    assert!(
+        stale
+            .core(|tx| screen::back(tx, "two", "back", &empty))
+            .is_err()
+    );
+    assert!(other.inspect(&stale.db)?.in_doubt);
+    assert!(other.read(&stale.db, &another)?.is_empty());
+    assert!(
+        stale
+            .core(|tx| other.put(tx, &another, "a", 0, "1"))
+            .is_err()
+    );
     stale
         .db
         .execute("DELETE FROM core_records_heads WHERE owner='two'", [])?;
     assert!(screen::read(&stale.db, "two", &empty).is_err());
-    assert!(stale.core(|tx| screen::forward(tx, "two", None)).is_err());
+    assert!(
+        stale
+            .core(|tx| screen::forward(tx, "two", "new", None))
+            .is_err()
+    );
     Ok(())
 }
 
@@ -234,7 +263,7 @@ async fn old_copy_and_unmarked_empty_ledger_cannot_claim_a_generation() -> Resul
 fn recover_missing_and_damaged_rows_after_restart_but_never_guess_history() -> Result<()> {
     let root = tempdir()?;
     let mut home = seed(root.path())?;
-    let first = home.core(|tx| screen::forward(tx, "one", None))?;
+    let first = home.core(|tx| screen::forward(tx, "one", "forward", None))?;
     let generation = update(&mut home, &first)?;
     let latest = screen::read(&home.db, "one", &generation)?;
     for damage in [
@@ -246,7 +275,7 @@ fn recover_missing_and_damaged_rows_after_restart_but_never_guess_history() -> R
         home = open(root.path())?;
         assert!(screen::read(&home.db, "one", &generation).is_err());
         assert!(
-            home.core(|tx| screen::back(tx, "one", &generation))
+            home.core(|tx| screen::back(tx, "one", "back", &generation))
                 .is_err()
         );
         home.core(|tx| screen::restore(tx, "one", &generation))?;
@@ -269,6 +298,7 @@ fn indexed_revisions_shape_versions_and_limits() -> Result<()> {
     let mut home = seed(root.path())?;
     let collection = Collection {
         component: "test",
+        document: "items",
         owner: "one",
         shape: "v2",
         validate: |shape, _, _| {
@@ -338,8 +368,8 @@ fn records_crash_child() -> Result<()> {
         action => {
             home.core(|tx| {
                 match action {
-                    "forward" => screen::forward(tx, "one", None)?,
-                    "back" => screen::back(tx, "one", &generation)?,
+                    "forward" => screen::forward(tx, "one", "forward", None)?,
+                    "back" => screen::back(tx, "one", "back", &generation)?,
                     _ => anyhow::bail!("unexpected action"),
                 };
                 faults::hit("before-commit")
@@ -373,6 +403,7 @@ fn interrupted_move_and_return_are_atomic_at_each_write() -> Result<()> {
             "core_records_rows",
             "core_records_history",
             "core_records_heads",
+            "core_records_operations",
             "core_preferences_documents",
             "before-commit",
         ] {
@@ -382,7 +413,7 @@ fn interrupted_move_and_return_are_atomic_at_each_write() -> Result<()> {
             let root = tempdir()?;
             let mut home = seed(root.path())?;
             let generation = if action == "back" {
-                let first = home.core(|tx| screen::forward(tx, "one", None))?;
+                let first = home.core(|tx| screen::forward(tx, "one", "forward", None))?;
                 Some(update(&mut home, &first)?)
             } else {
                 None
@@ -398,120 +429,89 @@ fn interrupted_move_and_return_are_atomic_at_each_write() -> Result<()> {
             );
             if let Some(id) = generation {
                 assert!(screen::read(&home.db, "one", &id)?.unwrap().contains("new"));
-                home.core(|tx| screen::back(tx, "one", &id))?;
+                home.core(|tx| screen::back(tx, "one", "back", &id))?;
             } else {
-                home.core(|tx| screen::forward(tx, "one", None))?;
+                home.core(|tx| screen::forward(tx, "one", "forward", None))?;
             }
         }
     }
     Ok(())
 }
 
-#[tokio::test]
-async fn lost_receipt_after_each_commit_resumes_without_repeating_the_operation() -> Result<()> {
+#[test]
+fn lost_answer_after_each_commit_replays_the_result_without_another_write() -> Result<()> {
     let root = tempdir()?;
     drop(seed(root.path())?);
-    let dir = tempdir()?;
-    let url = format!("sqlite://{}/main.sqlite?mode=rwc", dir.path().display());
-    let main = crate::store::Store::connect(&url, dir.path().join("artifacts")).await?;
-    main.migrate().await?;
+    let mut before: Option<String> = None;
     for action in ["forward", "commit", "back"] {
-        let before = screen::witness::read(&main).await?;
         kill(root.path(), action, before.as_deref(), "after-commit")?;
-        let mut retained = screen::witness::read(&main).await?;
-        assert_eq!(retained, before);
         let mut home = open(root.path())?;
         let changes = home.db.total_changes();
-        let head = screen::inspect(&home.db, "one", retained.as_deref())?;
-        assert_eq!(head.relation, Relation::Ahead);
+        let head = screen::inspect(&home.db, "one")?;
         assert_eq!(head.active, action != "back");
-        assert_eq!(screen::adopt(&home.db, "one", &mut retained)?, head);
-        assert_eq!(
-            screen::inspect(&home.db, "one", retained.as_deref())?.relation,
-            Relation::Same
-        );
+        assert!(!head.in_doubt);
+        let repeated = match action {
+            "forward" => home.core(|tx| screen::forward(tx, "one", "forward", None))?,
+            "commit" => update(&mut home, &head.generation)?,
+            _ => home.core(|tx| screen::back(tx, "one", "back", &head.generation))?,
+        };
+        assert_eq!(repeated, head.generation);
         assert_eq!(home.db.total_changes(), changes);
-        let id = retained.as_deref().unwrap();
-        screen::witness::save(&main, id).await?;
-        if action == "back" {
-            screen::returned(&home.db, "one", id)?;
-            let latest = rows::facts(&home.db, "one", "about", None)?.document;
-            assert!(latest.as_ref().unwrap().contains("new"));
-            let again = home.core(|tx| screen::forward(tx, "one", Some(id)))?;
-            assert_eq!(screen::read(&home.db, "one", &again)?, latest);
-        } else {
-            let body = screen::read(&home.db, "one", id)?.unwrap();
+        if head.active {
+            let body = screen::read(&home.db, "one", &repeated)?.unwrap();
             let value: Value = serde_json::from_str(&body)?;
             assert_eq!(value["revision"], if action == "forward" { 3 } else { 4 });
-            assert_eq!(
-                value["values"]["machine_order"][0],
-                if action == "forward" { "old" } else { "new" }
+        } else {
+            screen::returned(&home.db, "one", &repeated)?;
+            assert!(
+                rows::facts(&home.db, "one", "about", None)?
+                    .document
+                    .unwrap()
+                    .contains("new")
             );
         }
+        before = Some(repeated);
     }
     Ok(())
 }
 
 #[test]
-fn adoption_requires_exactly_one_verified_step() -> Result<()> {
+fn changed_content_conflicts_and_later_changes_do_not_replace_receipts() -> Result<()> {
     let root = tempdir()?;
     let mut home = seed(root.path())?;
-    let first = home.core(|tx| screen::forward(tx, "one", None))?;
-    let other = home.core(|tx| screen::forward(tx, "two", None))?;
-    let second = update(&mut home, &first)?;
-    let returned = home.core(|tx| screen::back(tx, "one", &second))?;
+    let first = home.core(|tx| screen::forward(tx, "one", "forward", None))?;
+    let result = update(&mut home, &first)?;
+    let returned = home.core(|tx| screen::back(tx, "one", "back", &result))?;
+    let change = PreferenceChange {
+        scope: "about".into(),
+        expected_revision: 3,
+        changes: json!({"machine_order":["other"]}),
+    };
+    let proposal = json!({"scope":"about","revision":4,"values":change.changes});
     let changes = home.db.total_changes();
-    for unknown in [None, Some(other.as_str()), Some(first.as_str())] {
-        // The first generation is a real ancestor, but two receipts behind.
-        let mut witness = unknown.map(str::to_owned);
-        assert_eq!(
-            screen::inspect(&home.db, "one", unknown)?.relation,
-            Relation::BehindOrUnknown
-        );
-        assert!(screen::adopt(&home.db, "one", &mut witness).is_err());
-        assert_eq!(witness.as_deref(), unknown);
-    }
+    let err = home
+        .core(|tx| {
+            screen::commit(
+                tx,
+                "one",
+                "update",
+                &first,
+                &change,
+                Authority::default(),
+                &proposal,
+            )
+        })
+        .unwrap_err();
+    assert!(err.to_string().contains("operation conflict"));
+    assert_eq!(update(&mut home, &first)?, result);
+    assert_eq!(screen::inspect(&home.db, "one")?.generation, returned);
     assert_eq!(home.db.total_changes(), changes);
-    assert_eq!(
-        screen::inspect(&home.db, "one", Some(&second))?.relation,
-        Relation::Ahead
-    );
-    let (_, accept) = screen::doubt(&home.db, "one", None)?.unwrap();
-    screen::settle(
-        &home.db,
-        "one",
-        &mut witness,
-        crate::store::Keep::Home,
-        &accept,
-    )?;
-    let chosen = screen::adopt(&home.db, "one", &mut witness)?;
-    assert_eq!(chosen.relation, Relation::Same);
-    assert!(!chosen.active);
-    screen::returned(&home.db, "one", witness.as_deref().unwrap())?;
-    let again = home.core(|tx| screen::forward(tx, "one", Some(&returned)))?;
-    for older in [None, Some(first.as_str()), Some(second.as_str())] {
-        assert_eq!(
-            screen::inspect(&home.db, "one", older)?.relation,
-            Relation::BehindOrUnknown
-        );
-    }
-    assert_eq!(
-        screen::inspect(&home.db, "one", Some(&returned))?.relation,
-        Relation::Ahead
-    );
-    // Substituting the caller's witness as the immediate link invalidates the head.
+    let again = home.core(|tx| screen::forward(tx, "one", "again", Some(&returned)))?;
     home.db.execute(
         "UPDATE core_records_history SET previous=? WHERE generation=?",
-        [&second, &again],
+        [&result, &again],
     )?;
-    let mut witness = Some(second.clone());
-    assert!(screen::adopt(&home.db, "one", &mut witness).is_err());
-    assert_eq!(witness, Some(second));
-    home.db.execute(
-        "UPDATE core_records_history SET previous=NULL WHERE generation=?",
-        [&again],
-    )?;
-    assert!(screen::inspect(&home.db, "one", None).is_err());
+    assert!(screen::inspect(&home.db, "one").is_err());
     Ok(())
 }
 
@@ -520,15 +520,24 @@ fn adoption_requires_exactly_one_verified_step() -> Result<()> {
 fn first_screen_proposal_and_shape_pin() -> Result<()> {
     let root = tempdir()?;
     let mut home = seed(root.path())?;
-    let empty = home.core(|tx| screen::forward(tx, "two", None))?;
+    let empty = home.core(|tx| screen::forward(tx, "two", "forward", None))?;
     let command = PreferenceChange {
         scope: "about".into(),
         expected_revision: 0,
         changes: json!({"usage_order":["a"]}),
     };
     let proposal = json!({"scope":"about","revision":1,"values":{"usage_order":["a"],"usage_top_bar_hidden":[],"usage_windows":[],"machine_order":[]}});
-    let generation = home
-        .core(|tx| screen::commit(tx, "two", &empty, &command, Authority::default(), &proposal))?;
+    let generation = home.core(|tx| {
+        screen::commit(
+            tx,
+            "two",
+            "update",
+            &empty,
+            &command,
+            Authority::default(),
+            &proposal,
+        )
+    })?;
     let body = screen::read(&home.db, "two", &generation)?.unwrap();
     assert_eq!(serde_json::from_str::<Value>(&body)?, proposal);
     let shape: String = home.db.query_row(
@@ -550,7 +559,7 @@ fn first_screen_proposal_and_shape_pin() -> Result<()> {
 }
 
 #[test]
-fn unlinked_history_survives_upgrade_without_claiming_first_import() -> Result<()> {
+fn unlinked_history_survives_upgrade() -> Result<()> {
     struct Original;
     impl CoreTables for Original {
         const NAME: &'static str = Tables::NAME;
@@ -578,14 +587,7 @@ fn unlinked_history_survives_upgrade_without_claiming_first_import() -> Result<(
         Ok(())
     })?;
     home.install_core::<Tables>()?;
-    assert_eq!(
-        screen::inspect(&home.db, "one", None)?.relation,
-        Relation::BehindOrUnknown
-    );
-    assert_eq!(
-        screen::inspect(&home.db, "one", Some(&id))?.relation,
-        Relation::Same
-    );
+    assert_eq!(screen::inspect(&home.db, "one")?.generation, id);
     assert!(screen::read(&home.db, "one", &id)?.is_none());
     Ok(())
 }

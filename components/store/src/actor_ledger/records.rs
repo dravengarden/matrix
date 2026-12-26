@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 mod recovery;
-pub use recovery::{Head, Relation};
+pub use recovery::Head;
 
 pub struct Tables;
 
@@ -32,6 +32,13 @@ impl CoreTables for Tables {
     ", "
         ALTER TABLE core_records_history ADD COLUMN previous TEXT;
         ALTER TABLE core_records_history ADD COLUMN active INTEGER CHECK(active IN (0,1));
+    ", "
+        ALTER TABLE core_records_heads ADD COLUMN restored INTEGER;
+        CREATE TABLE core_records_operations(
+            component TEXT NOT NULL, owner TEXT NOT NULL, operation TEXT NOT NULL,
+            request TEXT NOT NULL, generation TEXT NOT NULL,
+            PRIMARY KEY(component,owner,operation)
+        ) STRICT;
     "];
 }
 
@@ -49,6 +56,8 @@ pub struct Row {
 pub struct Collection<'a> {
     pub component: &'static str,
     pub owner: &'a str,
+    /// The empty name selects the component's original single document.
+    pub document: &'a str,
     pub shape: &'static str,
     pub validate: fn(&str, i64, &Value) -> Result<()>,
 }
@@ -72,14 +81,26 @@ fn bounded(value: &Value, depth: usize) -> bool {
 }
 
 impl Collection<'_> {
-    fn check(&self, rows: &[Row]) -> Result<()> {
+    // Keep the original single-document keys and digests. Component names
+    // cannot contain the separator, so named documents cannot alias them.
+    fn namespace(&self) -> Result<String> {
         ensure!(
             !self.component.is_empty()
-                && !self.owner.is_empty()
+                && !self.component.contains(':')
                 && self.component.len() <= 200
+                && self.document.len() <= 200
+                && !self.owner.is_empty()
                 && self.owner.len() <= 200,
             "invalid binding"
         );
+        Ok(if self.document.is_empty() {
+            self.component.to_owned()
+        } else {
+            format!("{}:{}", self.component, self.document)
+        })
+    }
+
+    fn check(&self, rows: &[Row]) -> Result<()> {
         ensure!(rows.len() <= MAX_ROWS, "too many records");
         let mut remaining = MAX_BYTES;
         for row in rows {
@@ -105,7 +126,7 @@ impl Collection<'_> {
             "SELECT key,revision,shape,body FROM core_records_rows
             WHERE component=? AND owner=? ORDER BY revision,key LIMIT 257",
         )?;
-        let mut cursor = stmt.query([self.component, self.owner])?;
+        let mut cursor = stmt.query(params![self.namespace()?, self.owner])?;
         let mut rows = Vec::new();
         let mut remaining = MAX_BYTES;
         while let Some(r) = cursor.next()? {
@@ -123,7 +144,7 @@ impl Collection<'_> {
     }
 
     /// Read in revision order with a stable key tie break. A missing head,
-    /// missing row or older ledger is an error even for an empty collection.
+    /// missing row or stale generation is an error even for an empty collection.
     pub fn read(&self, db: &Connection, generation: &str) -> Result<Vec<Row>> {
         let rows = self.snapshot(db, generation, true)?;
         ensure!(rows == self.indexed(db)?, "records need repair");
@@ -134,7 +155,7 @@ impl Collection<'_> {
         tx.execute(
             "INSERT INTO core_records_rows VALUES(?,?,?,?,?,?)",
             params![
-                self.component,
+                self.namespace()?,
                 self.owner,
                 row.key,
                 row.revision,
@@ -148,7 +169,7 @@ impl Collection<'_> {
     fn clear(&self, tx: &CoreTx<'_, Tables>) -> Result<()> {
         tx.execute(
             "DELETE FROM core_records_rows WHERE component=? AND owner=?",
-            [self.component, self.owner],
+            params![self.namespace()?, self.owner],
         )?;
         Ok(())
     }
@@ -169,7 +190,7 @@ impl Collection<'_> {
         tx.execute(
             "INSERT INTO core_records_history VALUES(?,?,?,?,?,?,?)",
             params![
-                self.component,
+                self.namespace()?,
                 self.owner,
                 generation,
                 nonce,
@@ -179,25 +200,26 @@ impl Collection<'_> {
             ],
         )?;
         tx.execute(
-            "INSERT INTO core_records_heads VALUES(?,?,?,?) ON CONFLICT(component,owner)
+            "INSERT INTO core_records_heads(component,owner,active,generation) VALUES(?,?,?,?) ON CONFLICT(component,owner)
                     DO UPDATE SET active=excluded.active,generation=excluded.generation",
-            params![self.component, self.owner, active, generation],
+            params![self.namespace()?, self.owner, active, generation],
         )?;
         Ok(generation)
     }
 
     /// Explicit first import (None), or a new move after a verified return.
-    pub fn import(
+    fn import(
         &self,
         tx: &CoreTx<'_, Tables>,
         previous: Option<&str>,
         rows: &[Row],
     ) -> Result<String> {
+        self.writable(tx)?;
         if let Some(generation) = previous {
             self.returned(tx, generation)?;
         } else {
             ensure!(tx.query_row("SELECT 1 FROM core_records_heads WHERE component=?1 AND owner=?2 UNION ALL SELECT 1 FROM core_records_history WHERE component=?1 AND owner=?2",
-                [self.component,self.owner], |_| Ok(())).optional()?.is_none(), "records already initialized");
+                params![self.namespace()?,self.owner], |_| Ok(())).optional()?.is_none(), "records already initialized");
         }
         ensure!(self.indexed(tx)?.is_empty(), "unexpected records");
         self.check(rows)?;
@@ -208,7 +230,7 @@ impl Collection<'_> {
     }
 
     /// Compare both the collection generation and the individual row revision.
-    pub fn put(
+    fn put(
         &self,
         tx: &CoreTx<'_, Tables>,
         generation: &str,
@@ -216,6 +238,7 @@ impl Collection<'_> {
         expected: i64,
         body: &str,
     ) -> Result<String> {
+        self.writable(tx)?;
         let rows = self.read(tx, generation)?;
         let old = rows.iter().find(|r| r.key == key);
         ensure!(
@@ -234,7 +257,7 @@ impl Collection<'_> {
             "INSERT INTO core_records_rows VALUES(?,?,?,?,?,?) ON CONFLICT(component,owner,key)
             DO UPDATE SET revision=excluded.revision,shape=excluded.shape,body=excluded.body",
             params![
-                self.component,
+                self.namespace()?,
                 self.owner,
                 row.key,
                 row.revision,
@@ -247,6 +270,7 @@ impl Collection<'_> {
 
     /// Rebuild the projection only from its authenticated current snapshot.
     pub fn restore(&self, tx: &CoreTx<'_, Tables>, generation: &str) -> Result<()> {
+        self.writable(tx)?;
         let rows = self.snapshot(tx, generation, true)?;
         self.clear(tx)?;
         for row in &rows {
@@ -257,7 +281,8 @@ impl Collection<'_> {
     }
 
     /// The caller writes these rows to the previous store in this same commit.
-    pub fn export(&self, tx: &CoreTx<'_, Tables>, generation: &str) -> Result<(String, Vec<Row>)> {
+    fn export(&self, tx: &CoreTx<'_, Tables>, generation: &str) -> Result<(String, Vec<Row>)> {
+        self.writable(tx)?;
         let rows = self.read(tx, generation)?;
         self.clear(tx)?;
         Ok((self.mark(tx, false, Some(generation))?, rows))
@@ -269,6 +294,28 @@ impl Collection<'_> {
             "unexpected returned rows"
         );
         Ok(())
+    }
+}
+
+/// Available only for an operation that has no receipt yet. Consuming
+/// this handle binds one mutation to that operation and its transaction.
+pub struct Change<'a, 'db, 'owner> {
+    collection: &'a Collection<'owner>,
+    tx: &'a CoreTx<'db, Tables>,
+}
+
+impl Change<'_, '_, '_> {
+    pub fn import(self, previous: Option<&str>, rows: &[Row]) -> Result<String> {
+        self.collection.import(self.tx, previous, rows)
+    }
+
+    pub fn put(self, generation: &str, key: &str, expected: i64, body: &str) -> Result<String> {
+        self.collection
+            .put(self.tx, generation, key, expected, body)
+    }
+
+    pub fn export(self, generation: &str) -> Result<(String, Vec<Row>)> {
+        self.collection.export(self.tx, generation)
     }
 }
 

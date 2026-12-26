@@ -1,32 +1,36 @@
-//! The retained generation can lag a successful ledger commit. Only a
-//! verified direct predecessor proves that exactly one receipt was missed.
-use super::{Collection, Connection, MAX_BYTES, Row};
-use anyhow::{Result, ensure};
+//! Inspect the current document and handle retries entirely inside Home.
+use super::{Change, Collection, Connection, CoreTx, MAX_BYTES, Row, Tables};
+use crate::file_origin::{has_table, ledger_restored_since, recorded_restore};
+use anyhow::{Context as _, Result, ensure};
 use rusqlite::{OptionalExtension, params};
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum Relation {
-    Same,
-    /// Exactly one step ahead, including a first import without a witness.
-    Ahead,
-    BehindOrUnknown,
-}
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Head {
     pub generation: String,
-    /// False after the collection was returned to its previous writer.
     pub active: bool,
-    pub relation: Relation,
+    pub in_doubt: bool,
+    /// Review is valid only for this restore, even if another copy
+    /// happens to contain the same generation.
+    restored: Option<i64>,
 }
 
 struct Version {
     nonce: String,
     encoded: String,
     previous: Option<String>,
-    // NULL identifies the original, unlinked snapshots. They do not
-    // establish that a generation was the first import.
+    // NULL identifies the original, unlinked snapshots.
     active: Option<bool>,
+}
+
+// An unopened backup can still contain the last accepted epoch. Use
+// the Home observer's file check as well as its durable epoch.
+fn in_doubt(db: &Connection, accepted: Option<i64>) -> Result<bool> {
+    let dir = db
+        .path()
+        .map(std::path::Path::new)
+        .and_then(std::path::Path::parent)
+        .context("records require a Home ledger")?;
+    Ok(!has_table(db, "file_restores")? || ledger_restored_since(db, dir, accepted)?)
 }
 
 impl Collection<'_> {
@@ -38,7 +42,7 @@ impl Collection<'_> {
         previous: Option<&str>,
     ) -> Result<String> {
         Ok(crate::digest::hex_sha256(&serde_json::to_vec(&(
-            self.component,
+            self.namespace()?,
             self.owner,
             active,
             nonce,
@@ -50,7 +54,7 @@ impl Collection<'_> {
     fn current(&self, db: &Connection) -> Result<(String, bool)> {
         Ok(db.query_row(
             "SELECT generation,active FROM core_records_heads WHERE component=? AND owner=?",
-            [self.component, self.owner],
+            params![self.namespace()?, self.owner],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?)
     }
@@ -60,7 +64,7 @@ impl Collection<'_> {
             .query_row(
                 "SELECT nonce,snapshot,previous,active FROM core_records_history
              WHERE component=? AND owner=? AND generation=? AND length(CAST(snapshot AS BLOB))<=?",
-                params![self.component, self.owner, generation, 3 * MAX_BYTES],
+                params![self.namespace()?, self.owner, generation, 3 * MAX_BYTES],
                 |r| {
                     Ok(Version {
                         nonce: r.get(0)?,
@@ -73,12 +77,7 @@ impl Collection<'_> {
             .optional()?)
     }
 
-    fn verified_head(
-        &self,
-        db: &Connection,
-        generation: &str,
-        active: bool,
-    ) -> Result<(Vec<Row>, Version)> {
+    fn verified_head(&self, db: &Connection, generation: &str, active: bool) -> Result<Vec<Row>> {
         let version = self
             .version(db, generation)?
             .ok_or_else(|| anyhow::anyhow!("missing record history"))?;
@@ -96,7 +95,7 @@ impl Collection<'_> {
                 "unlinked generation with predecessor"
             );
             crate::digest::hex_sha256(&serde_json::to_vec(&(
-                self.component,
+                self.namespace()?,
                 self.owner,
                 active,
                 &version.nonce,
@@ -107,7 +106,7 @@ impl Collection<'_> {
         let rows: Vec<Row> = serde_json::from_str(&version.encoded)?;
         self.check(&rows)?;
         ensure!(active || rows.is_empty(), "unexpected returned rows");
-        Ok((rows, version))
+        Ok(rows)
     }
 
     pub(super) fn snapshot(
@@ -121,47 +120,108 @@ impl Collection<'_> {
             current == generation && mode == active,
             "record generation or owner changed"
         );
-        let (rows, _) = self.verified_head(db, generation, active)?;
-        Ok(rows)
+        self.verified_head(db, generation, active)
     }
 
-    /// Verify the durable head without rewriting the projection. A damaged
-    /// projection can subsequently be rebuilt with restore.
-    pub fn inspect(&self, db: &Connection, retained: Option<&str>) -> Result<Head> {
-        let (generation, active) = self.current(db)?;
-        let (_, version) = self.verified_head(db, &generation, active)?;
-        let relation = if retained == Some(generation.as_str()) {
-            Relation::Same
-        } else if version.active.is_some()
-            && version.previous.as_deref() == retained
-            && (retained.is_some() || active)
-        {
-            // Only the immediate link is evidence of a single lost receipt.
-            // With no witness, require a linked-format first import.
-            Relation::Ahead
-        } else {
-            Relation::BehindOrUnknown
-        };
+    fn accepted(&self, db: &Connection) -> Result<Option<i64>> {
+        Ok(db
+            .query_row(
+                "SELECT restored FROM core_records_heads WHERE component=? AND owner=?",
+                params![self.namespace()?, self.owner],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten())
+    }
+
+    pub(super) fn writable(&self, db: &Connection) -> Result<()> {
         ensure!(
-            self.current(db)?.0 == generation,
-            "head changed during inspection"
+            !in_doubt(db, self.accepted(db)?),
+            "restored records require review"
         );
+        Ok(())
+    }
+
+    fn head(&self, db: &Connection) -> Result<Head> {
+        let (generation, active) = self.current(db)?;
+        self.verified_head(db, &generation, active)?;
+        let restored = recorded_restore(db)?;
         Ok(Head {
             generation,
             active,
-            relation,
+            in_doubt: in_doubt(db, self.accepted(db)?)?,
+            restored,
         })
     }
 
-    /// Catch up a missed receipt without choosing a side after a restore.
-    /// The host persists the witness before resuming. For any other gap, the witness must come from shared settlement instead.
-    pub fn adopt(&self, db: &Connection, retained: &mut Option<String>) -> Result<Head> {
-        let head = self.inspect(db, retained.as_deref())?;
+    /// The head, history and shared restore mark must come from one snapshot.
+    pub fn inspect(&self, db: &Connection) -> Result<Head> {
+        if db.is_autocommit() {
+            self.head(&*db.unchecked_transaction()?)
+        } else {
+            self.head(db)
+        }
+    }
+
+    /// Called only on explicit confirmation of the displayed head.
+    pub fn accept(&self, tx: &CoreTx<'_, Tables>, shown: &Head) -> Result<()> {
         ensure!(
-            head.relation != Relation::BehindOrUnknown,
-            "record generation requires shared settlement"
+            shown.in_doubt && self.head(tx)? == *shown && !in_doubt(tx, shown.restored)?,
+            "record review changed"
         );
-        *retained = Some(head.generation.clone());
-        Ok(head)
+        ensure!(
+            tx.execute(
+                "UPDATE core_records_heads SET restored=?
+            WHERE component=? AND owner=? AND generation=?",
+                params![
+                    shown.restored,
+                    self.namespace()?,
+                    self.owner,
+                    shown.generation
+                ]
+            )? == 1,
+            "record head changed"
+        );
+        Ok(())
+    }
+
+    /// Check the receipt before checking the original revision. A replay
+    /// returns the original answer even if the document has since moved on.
+    pub fn change(
+        &self,
+        tx: &CoreTx<'_, Tables>,
+        operation: &str,
+        request: &impl serde::Serialize,
+        apply: impl FnOnce(Change<'_, '_, '_>) -> Result<String>,
+    ) -> Result<String> {
+        ensure!(
+            !operation.trim().is_empty() && operation.len() <= 200,
+            "invalid record operation"
+        );
+        let namespace = self.namespace()?;
+        let digest = crate::digest::hex_sha256(&serde_json::to_vec(request)?);
+        let saved: Option<(String, String)> = tx
+            .query_row(
+                "SELECT request,generation FROM core_records_operations
+             WHERE component=? AND owner=? AND operation=?",
+                params![namespace, self.owner, operation],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        if let Some((prior, result)) = saved {
+            ensure!(prior == digest, "record operation conflict");
+            return Ok(result);
+        }
+        self.writable(tx)?;
+        let result = apply(Change {
+            collection: self,
+            tx,
+        })?;
+        ensure!(self.current(tx)?.0 == result, "unexpected record result");
+        tx.execute(
+            "INSERT INTO core_records_operations VALUES(?,?,?,?,?)",
+            params![namespace, self.owner, operation, digest, result],
+        )?;
+        Ok(result)
     }
 }

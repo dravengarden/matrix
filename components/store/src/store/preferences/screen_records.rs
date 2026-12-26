@@ -1,5 +1,5 @@
 //! Dark binding only. The host supplies the authenticated owner, the command
-//! and the generation retained outside a restorable ledger. No route installs
+//! and the operation ID. No route installs
 //! these tables or moves a document.
 use super::{
     PreferenceChange, Preferences,
@@ -8,9 +8,8 @@ use super::{
 };
 use crate::actor_ledger::{
     Connection, CoreTx,
-    records::{Collection, Head, Relation, Row, Tables},
+    records::{Collection, Head, Row, Tables},
 };
-use crate::store::{Keep, ledger_place::Both};
 use anyhow::{Result, ensure};
 use serde_json::Value;
 
@@ -40,6 +39,7 @@ fn binding(owner: &str) -> Collection<'_> {
     Collection {
         component: "screen-preferences",
         owner,
+        document: "", // The original single document of screen-preferences.
         shape: SHAPE,
         validate,
     }
@@ -67,20 +67,27 @@ fn fence(tx: &CoreTx<'_, PreferenceTables>) -> Result<()> {
 }
 
 /// Explicit migration after preferences import. The first move alone takes None.
-pub fn forward(tx: &CoreTx<'_, Tables>, owner: &str, previous: Option<&str>) -> Result<String> {
-    let document = rows::facts(tx, owner, KEY, None)?.document;
-    let mut initial = Vec::new();
-    if let Some(body) = document {
-        let revision = serde_json::from_str::<Preferences>(&body)?.revision;
-        initial.push(Row {
-            key: KEY.into(),
-            revision,
-            shape: SHAPE.into(),
-            body,
-        });
-    }
-    fence(&tx.of())?;
-    binding(owner).import(tx, previous, &initial)
+pub fn forward(
+    tx: &CoreTx<'_, Tables>,
+    owner: &str,
+    operation: &str,
+    previous: Option<&str>,
+) -> Result<String> {
+    binding(owner).change(tx, operation, &"forward", |write| {
+        let document = rows::facts(tx, owner, KEY, None)?.document;
+        let mut initial = Vec::new();
+        if let Some(body) = document {
+            let revision = serde_json::from_str::<Preferences>(&body)?.revision;
+            initial.push(Row {
+                key: KEY.into(),
+                revision,
+                shape: SHAPE.into(),
+                body,
+            });
+        }
+        fence(&tx.of())?;
+        write.import(previous, &initial)
+    })
 }
 
 fn document(mut rows: Vec<Row>) -> Result<Option<String>> {
@@ -97,37 +104,45 @@ pub fn read(db: &Connection, owner: &str, generation: &str) -> Result<Option<Str
 }
 
 /// Only a proposal for the exact authorized patch may replace this record.
-/// The surrounding operation remains responsible for receipts and audit.
+/// The receipt and row share the enclosing Core transaction. The generation
+/// is a host precondition on a new write. A retry may have looked it up again.
 pub fn commit(
     tx: &CoreTx<'_, Tables>,
     owner: &str,
+    operation: &str,
     generation: &str,
     change: &PreferenceChange,
     authority: Authority,
     proposal: &Value,
 ) -> Result<String> {
-    ensure!(
-        change.scope == KEY && change.expected_revision < (1_i64 << 53) - 1,
-        "not a screen change"
-    );
-    let current = read(tx, owner, generation)?;
-    let Decided::Store {
-        next,
-        privileged: false,
-    } = rules::decide(current.as_deref(), change, authority)?
-    else {
-        anyhow::bail!("screen change refused");
-    };
-    ensure!(
-        *proposal == serde_json::to_value(next)?,
-        "proposal does not match command"
-    );
-    binding(owner).put(
+    binding(owner).change(
         tx,
-        generation,
-        KEY,
-        change.expected_revision,
-        &serde_json::to_string(proposal)?,
+        operation,
+        &("commit", change, authority, proposal),
+        |write| {
+            ensure!(
+                change.scope == KEY && change.expected_revision < (1_i64 << 53) - 1,
+                "not a screen change"
+            );
+            let current = read(tx, owner, generation)?;
+            let Decided::Store {
+                next,
+                privileged: false,
+            } = rules::decide(current.as_deref(), change, authority)?
+            else {
+                anyhow::bail!("screen change refused");
+            };
+            ensure!(
+                *proposal == serde_json::to_value(next)?,
+                "proposal does not match command"
+            );
+            write.put(
+                generation,
+                KEY,
+                change.expected_revision,
+                &serde_json::to_string(proposal)?,
+            )
+        },
     )
 }
 
@@ -136,20 +151,27 @@ pub fn restore(tx: &CoreTx<'_, Tables>, owner: &str, generation: &str) -> Result
 }
 
 /// The old copy stays fenced until export retires the head in this transaction.
-pub fn back(tx: &CoreTx<'_, Tables>, owner: &str, generation: &str) -> Result<String> {
-    let original = rows::facts(tx, owner, KEY, None)?.document;
-    let (returned, rows) = binding(owner).export(tx, generation)?;
-    let latest = document(rows)?;
-    if let Some(body) = &latest {
-        rows::store_document(&tx.of(), owner, KEY, body)?;
-    } else {
-        ensure!(original.is_none(), "unexpected source document");
-    }
-    ensure!(
-        rows::facts(tx, owner, KEY, None)?.document == latest,
-        "screen return mismatch"
-    );
-    Ok(returned)
+pub fn back(
+    tx: &CoreTx<'_, Tables>,
+    owner: &str,
+    operation: &str,
+    generation: &str,
+) -> Result<String> {
+    binding(owner).change(tx, operation, &"back", |write| {
+        let original = rows::facts(tx, owner, KEY, None)?.document;
+        let (returned, rows) = write.export(generation)?;
+        let latest = document(rows)?;
+        if let Some(body) = &latest {
+            rows::store_document(&tx.of(), owner, KEY, body)?;
+        } else {
+            ensure!(original.is_none(), "unexpected source document");
+        }
+        ensure!(
+            rows::facts(tx, owner, KEY, None)?.document == latest,
+            "screen return mismatch"
+        );
+        Ok(returned)
+    })
 }
 
 /// Verify the inactive generation before resuming the previous writer.
@@ -157,81 +179,10 @@ pub fn returned(db: &Connection, owner: &str, generation: &str) -> Result<()> {
     binding(owner).returned(db, generation)
 }
 
-/// Compare the retained witness with the verified ledger head, without writes.
-pub fn inspect(db: &Connection, owner: &str, retained: Option<&str>) -> Result<Head> {
-    binding(owner).inspect(db, retained)
+pub fn inspect(db: &Connection, owner: &str) -> Result<Head> {
+    binding(owner).inspect(db)
 }
 
-/// Update only the host's witness. The Pack cannot choose a generation.
-pub fn adopt(db: &Connection, owner: &str, retained: &mut Option<String>) -> Result<Head> {
-    binding(owner).adopt(db, retained)
-}
-
-// Both documents are already in Home. Main keeps only the generation.
-// Use the same evidence and selection as whole domains, without moving
-// documents, consuming an operation or releasing an unrelated owner's fence.
-fn sides(
-    db: &Connection,
-    owner: &str,
-    retained: Option<&str>,
-    head: &Head,
-) -> Result<Both<(String, Option<String>)>> {
-    ensure!(
-        head.relation == Relation::BehindOrUnknown,
-        "no record generation in doubt"
-    );
-    Ok(Both::generations(
-        binding(owner).component,
-        owner,
-        retained,
-        &head.generation,
-        crate::file_origin::recorded_restore(db)?,
-    ))
-}
-
-/// The verified generation and the shared acceptance token for this exact pair.
-pub fn doubt(
-    db: &Connection,
-    owner: &str,
-    retained: Option<&str>,
-) -> Result<Option<(Head, String)>> {
-    let head = inspect(db, owner, retained)?;
-    if head.relation != Relation::BehindOrUnknown {
-        return Ok(None);
-    }
-    let accept = sides(db, owner, retained, &head)?.accept()?;
-    Ok(Some((head, accept)))
-}
-
-/// The host holds its witness exclusively and persists it before resuming.
-/// Keeping Main retains the hold until a matching ledger is supplied.
-/// Keeping Home accepts only the exact generation shown at review.
-pub fn settle(
-    db: &Connection,
-    owner: &str,
-    retained: &mut Option<String>,
-    keep: Keep,
-    accept: &str,
-) -> Result<()> {
-    let head = inspect(db, owner, retained.as_deref())?;
-    let both = sides(db, owner, retained.as_deref(), &head)?;
-    let (chosen, _) = both.selected(keep, accept)?;
-    retained.clone_from(&chosen.1);
-    Ok(())
-}
-
-#[cfg(test)]
-pub(crate) mod witness {
-    use crate::store::Store;
-    use anyhow::Result;
-
-    // Test the host boundary with the existing Main mark storage. No live
-    // writer is registered for the pilot.
-    const NAME: &str = "records:screen-preferences:one";
-    pub(crate) async fn save(store: &Store, generation: &str) -> Result<()> {
-        store.set_mark(NAME, Some(generation)).await
-    }
-    pub(crate) async fn read(store: &Store) -> Result<Option<String>> {
-        store.mark(NAME).await
-    }
+pub fn accept(tx: &CoreTx<'_, Tables>, owner: &str, shown: &Head) -> Result<()> {
+    binding(owner).accept(tx, shown)
 }
