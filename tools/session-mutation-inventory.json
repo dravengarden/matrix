@@ -895,9 +895,6 @@
     "call:remove_web_push_subscription": 2,
     "call:upsert_web_push_subscription": 1
   },
-  "components/server-runtime/src/server/notifications/place.rs": {
-    "call:note_notifications_moved": 1
-  },
   "components/server-runtime/src/server/peer_notices.rs": {
     "call:note_superseded_startup_failures": 1,
     "call:submit_peer_notice": 1
@@ -2788,6 +2785,11 @@
     "store_write:UpdateTitle": 2,
     "store_write:UpsertWakeup": 1
   },
+  "src/core/absent_turns.rs": {
+    "call:record_restart_interruption_at": 1,
+    "call:set_status_if_revision": 1,
+    "ordering:sessions": 2
+  },
   "src/core/activity_preview.rs": {
     "ordering:sessions": 1
   },
@@ -3569,7 +3571,6 @@
     "call:record_session_error": 2,
     "call:set_status": 1,
     "call:settle_cancelled_return": 2,
-    "call:settle_restart_interruption": 1,
     "call:take_pending_echo_for_undelivered": 2,
     "call:withdraw_echoed_draft": 1,
     "ordering:pending_commit_lock": 1

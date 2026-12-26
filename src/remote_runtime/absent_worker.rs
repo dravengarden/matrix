@@ -2,6 +2,7 @@
 use std::sync::atomic::Ordering;
 
 use super::{CoreCommand, RemoteRuntime, Shared};
+use crate::core::Status;
 use crate::runtime_wire::WorkerState;
 
 impl RemoteRuntime {
@@ -32,8 +33,19 @@ impl RemoteRuntime {
     }
 }
 
-/// The turn that was stopped meanwhile came back with its worker.
-pub(super) fn stop_again(shared: &Shared, session_id: &str) {
+/// The status that a worker reports. If it still has a turn that was stopped
+/// without it, it hears of the stop now.
+pub(super) fn project_reported(
+    shared: &Shared,
+    session_id: &str,
+    status: Status,
+    detail: Option<String>,
+) {
+    let stopped = status == Status::Busy && shared.hub.stopped_without_worker(session_id);
+    super::snapshot::project_status(shared, session_id, status, detail);
+    if !stopped {
+        return;
+    }
     let value = shared.command_counter.fetch_add(1, Ordering::Relaxed);
     let command_id = format!("cancel-{}-{value}", std::process::id());
     let command = CoreCommand::Cancel {
