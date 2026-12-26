@@ -255,6 +255,8 @@ fn the_statements_on_receipts_are_in_known_files() {
             "lost_sign_ins.rs",
             // Reads the marks of moved work.
             "moved.rs",
+            // The image collector fence reads only the image move mark.
+            "movement.rs",
             // The catalog's tests, which read and break its own marks.
             "orders.rs",
             "place_tests.rs",
