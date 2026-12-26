@@ -237,6 +237,14 @@ impl<T: Ports> Direct<T> {
         let cas = self.ledger.cas().clone();
         let ports = self.transport.clone();
         let check = flight.clone();
+        let after = here.clone();
+        let sent = flight.clone();
+        let stopped: handoff::StopCheck = Box::new(move || {
+            after.rows_now(|tx, session| {
+                ensure!(session == sent.expected.session, "foreign stop");
+                sent.stopped(tx)
+            })
+        });
         let (report, mut verdict) = oneshot::channel();
         // Runs on the connection task. Neither the start permit nor the
         // connection's protected write crosses an await after admission.
@@ -270,7 +278,11 @@ impl<T: Ports> Direct<T> {
                 Err(Err(refusal)) => Err(refusal.reason),
             }
         });
-        let settled = self.transport.connection().hand_off(prompt, gate).await;
+        let settled = self
+            .transport
+            .connection()
+            .hand_off(prompt, gate, stopped)
+            .await;
         let e = &flight.expected;
         ensure!(
             settled.command_id == flight.command_id

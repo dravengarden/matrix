@@ -218,6 +218,26 @@ impl Flight {
         Ok(())
     }
 
+    /// A Stop committed between the last read and the write belongs only
+    /// to this prompt. It does not change the outcome of its delivery.
+    pub fn stopped(&self, db: &Connection) -> Result<bool> {
+        check_owner(db, &self.prompt, self.expected.part)?;
+        let bytes: Vec<u8> = db.query_row(
+            "SELECT state FROM actors WHERE actor=? AND owner_scope=?",
+            (&self.request.actor, &self.request.owner_scope),
+            |row| row.get(0),
+        )?;
+        let mut envelope: Value = serde_json::from_slice(&bytes)?;
+        let state = super::super::super::load(envelope.get_mut("state").map(Value::take))?;
+        Ok(state.sent.is_some_and(|sent| {
+            sent.epoch == self.prompt.epoch
+                && sent.item.id == self.prompt.item
+                && sent.item.cmid == self.prompt.cmid
+                && !sent.over
+                && (state.stop_asked || sent.cancelled)
+        }))
+    }
+
     pub fn settle(&self, tx: &Connection, reply: &EffectReply) -> Result<()> {
         check_owner(tx, &self.prompt, self.expected.part)?;
         let outcome = match reply.outcome {

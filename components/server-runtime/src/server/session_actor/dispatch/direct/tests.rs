@@ -263,6 +263,7 @@ enum Mode {
     ClearAtGate,
     OutdatedAtGate,
     StopAtGate,
+    StopAfterGate,
     CancelAtGate,
     HoldAtGate,
     OwnerAtGate,
@@ -413,7 +414,12 @@ impl Ports for Fake {
 }
 
 impl Transport for Fake {
-    fn hand_off(&self, prompt: Handoff, gate: FinalGate) -> impl Future<Output = Settled> + Send {
+    fn hand_off(
+        &self,
+        prompt: Handoff,
+        gate: FinalGate,
+        stopped: super::handoff::StopCheck,
+    ) -> impl Future<Output = Settled> + Send {
         let (mode, ledger, path, ownership) = (
             self.mode,
             self.ledger.clone(),
@@ -493,6 +499,19 @@ impl Transport for Fake {
                     Err(reason) => Outcome::NotWritten(NotWritten::Gate(reason)),
                     Ok(()) => {
                         hit("admitted").unwrap();
+                        if mode == Mode::StopAfterGate {
+                            ledger
+                                .write_async(WriteClass::Control, |home| {
+                                    let mut state = submitted();
+                                    state.status = Status::Busy;
+                                    let state =
+                                        decide(&state, Command::AskStop { by: Origin::Owner });
+                                    assert!(state.stop_asked);
+                                    commit_state(home, &state, "stop-after-gate", 1, &[])
+                                })
+                                .await
+                                .unwrap();
+                        }
                         let mut file = OpenOptions::new()
                             .create(true)
                             .append(true)
@@ -501,8 +520,12 @@ impl Transport for Fake {
                         writeln!(file, "{}", prompt.command_id).unwrap();
                         file.sync_all().unwrap();
                         hit("written").unwrap();
+                        if stopped().unwrap() {
+                            writeln!(file, "cancel {} {}", prompt.worker_epoch, prompt.turn_id)
+                                .unwrap();
+                        }
                         match mode {
-                            Mode::Lost => Outcome::Unknown,
+                            Mode::Lost | Mode::StopAfterGate => Outcome::Unknown,
                             Mode::Refused => Outcome::Refused("worker refused".into()),
                             _ => Outcome::Delivered,
                         }
@@ -840,6 +863,20 @@ async fn repeated_is_uncertain_and_only_a_definite_refusal_returns() -> Result<(
             let reply = send(&d).await;
             if mode == Mode::Repeated {
                 assert!(reply.is_err());
+                let access = PromptAccess::acquire(Some(&d.store), &d.ledger, "s", 1, true).await;
+                assert!(
+                    !access
+                        .here
+                        .rows(|db, session| Sends::available(
+                            db,
+                            session,
+                            "another",
+                            Some("new"),
+                            NEW_ID,
+                            true
+                        ))
+                        .await?
+                );
             } else {
                 let reply = reply?;
                 assert_eq!(reply.outcome, EffectOutcome::NotApplied);
@@ -1309,5 +1346,19 @@ async fn unknown_command_holds_the_session_after_reconnect_and_restart() -> Resu
             format!("handoff:{ID}\n")
         );
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn stop_committed_after_gate_follows_the_prompt_even_without_an_answer() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path();
+    let d = handler(seed(path, false)?, path, Mode::StopAfterGate).await;
+    assert!(send(&d).await.is_err());
+    assert!(send(&d).await.is_err());
+    assert_eq!(
+        fs::read_to_string(path.join("frames"))?,
+        format!("handoff:{ID}\ncancel worker {ID}\n")
+    );
     Ok(())
 }

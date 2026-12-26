@@ -37,14 +37,24 @@ pub struct Refusal {
 }
 
 pub trait Transport: Send + Sync {
-    fn hand_off(&self, prompt: Handoff, gate: FinalGate) -> impl Future<Output = Settled> + Send;
+    fn hand_off(
+        &self,
+        prompt: Handoff,
+        gate: FinalGate,
+        stopped: super::handoff::StopCheck,
+    ) -> impl Future<Output = Settled> + Send;
 }
 
 impl Transport for RemoteRuntime {
-    fn hand_off(&self, prompt: Handoff, gate: FinalGate) -> impl Future<Output = Settled> + Send {
+    fn hand_off(
+        &self,
+        prompt: Handoff,
+        gate: FinalGate,
+        stopped: super::handoff::StopCheck,
+    ) -> impl Future<Output = Settled> + Send {
         // The connection checks the worker itself. In particular the gate
         // can consult worker state during admission without re-entering a lock.
-        RemoteRuntime::hand_off(self, prompt, gate).outcome()
+        RemoteRuntime::hand_off_with_stop(self, prompt, gate, stopped).outcome()
     }
 }
 

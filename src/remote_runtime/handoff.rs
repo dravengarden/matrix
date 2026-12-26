@@ -127,7 +127,12 @@ impl Drop for Reply {
     }
 }
 
+/// Re-read committed Stop after flushing the prompt and before processing
+/// any answer. A read failure leaves delivery uncertain.
+pub type StopCheck = Box<dyn FnOnce() -> anyhow::Result<bool> + Send>;
+
 struct Waiting {
+    stopped: StopCheck,
     prompt: Handoff,
     echo_artifacts: bool,
     gate: FinalGate,
@@ -151,6 +156,8 @@ pub(super) struct Channel {
 #[derive(Default)]
 struct Live {
     tx: Option<mpsc::Sender<Waiting>>,
+    // The broker can target a cancellation only after TurnStarted.
+    stops: HashMap<String, (String, crate::runtime_wire::DeliveryTarget)>,
     /// What was written, or began to be, without an answer so far, by session. A session
     /// has one at a time.
     open: HashMap<String, (String, Open)>,
@@ -169,6 +176,31 @@ impl Live {
 }
 
 impl Channel {
+    /// Never queue a cancel across connections or address a session alone.
+    pub(super) fn take_stop(
+        &self,
+        session: &str,
+        epoch: &str,
+        turn: &str,
+        id: &str,
+    ) -> Option<Frame> {
+        let mut live = self.live.lock();
+        let (expected, target) = live.stops.get(session)?;
+        if expected != id || target.worker_epoch != epoch || target.turn_id != turn {
+            return None;
+        }
+        let (_, target) = live.stops.remove(session)?;
+        let command_id = format!("cancel-{id}");
+        Some(Frame::CoreCommand {
+            command: CoreCommand::CancelTurn {
+                session_id: session.to_owned(),
+                cmid: command_id.clone(),
+                command_id,
+                target,
+            },
+        })
+    }
+
     /// Whether the answer belongs to a handoff of this runtime. One that comes too late
     /// settles nothing. Any other is for the Hub.
     pub(super) fn ack(&self, session: &str, id: &str, accepted: bool, why: Option<&str>) -> bool {
@@ -214,7 +246,7 @@ impl Attached {
         let (tx, waiting) = mpsc::channel(64);
         *shared.handoff.live.lock() = Live {
             tx: Some(tx),
-            open: HashMap::new(),
+            ..Live::default()
         };
         Self {
             shared: Arc::clone(shared),
@@ -242,6 +274,7 @@ pub(super) async fn write<W: tokio::io::AsyncWrite + Unpin + Send>(
     Taken(waiting): Taken,
 ) -> anyhow::Result<()> {
     let Waiting {
+        stopped,
         prompt,
         echo_artifacts,
         gate,
@@ -249,6 +282,10 @@ pub(super) async fn write<W: tokio::io::AsyncWrite + Unpin + Send>(
         deadline,
     } = waiting;
     let (session_id, id) = (prompt.session_id.clone(), prompt.command_id.clone());
+    let target = crate::runtime_wire::DeliveryTarget {
+        worker_epoch: prompt.worker_epoch.clone(),
+        turn_id: prompt.turn_id.clone(),
+    };
     let frame = match ready(shared, &prompt).and_then(|()| encoded(prompt, echo_artifacts)) {
         Ok(frame) => frame,
         Err(why) => {
@@ -270,13 +307,30 @@ pub(super) async fn write<W: tokio::io::AsyncWrite + Unpin + Send>(
     }
     (shared.handoff.written.lock()).insert((session_id.clone(), id.clone()));
     let open = Open { reply, deadline };
-    (shared.handoff.live.lock().open).insert(session_id, (id, open));
+    (shared.handoff.live.lock().open).insert(session_id.clone(), (id.clone(), open));
     tokio::time::timeout(BROKER_FRAME_SEND_TIMEOUT, async {
         writer.write_all(&frame).await?;
         writer.flush().await
     })
     .await
     .context("Machine broker prompt write timed out")??;
+    match stopped() {
+        Ok(true) => {
+            shared
+                .handoff
+                .live
+                .lock()
+                .stops
+                .insert(session_id, (id, target));
+        }
+        Ok(false) => {}
+        Err(error) => {
+            tracing::warn!(%error, "cannot verify Stop after writing prompt");
+            // Only this session loses its answer. Dropping a writing reply yields Unknown.
+            let open = shared.handoff.live.lock().open.remove(&session_id);
+            drop(open);
+        }
+    }
     Ok(())
 }
 
@@ -403,6 +457,15 @@ impl RemoteRuntime {
     ///
     /// The owner of the session must not change before the outcome is known.
     pub fn hand_off(&self, prompt: Handoff, gate: FinalGate) -> Awaiting {
+        self.hand_off_with_stop(prompt, gate, Box::new(|| Ok(false)))
+    }
+
+    pub fn hand_off_with_stop(
+        &self,
+        prompt: Handoff,
+        gate: FinalGate,
+        stopped: StopCheck,
+    ) -> Awaiting {
         let deadline = Instant::now() + LIMIT;
         let stage = Arc::new(Stage(AtomicU8::new(WAITING)));
         let (told, outcome) = oneshot::channel();
@@ -437,6 +500,7 @@ impl RemoteRuntime {
         }
         let echo_artifacts = self.shared.hub.store_prompt_images(&prompt.content);
         let waiting = Waiting {
+            stopped,
             prompt,
             echo_artifacts,
             gate,

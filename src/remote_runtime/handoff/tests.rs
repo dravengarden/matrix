@@ -496,3 +496,46 @@ async fn an_answer_to_the_hub_reaches_the_hub() {
     handle_frame(shared, own, &mut Vec::new()).await.unwrap();
     assert!(shared.pending.lock().contains_key("handoff:other-1"));
 }
+
+#[tokio::test]
+async fn only_the_matching_turn_start_gets_the_post_gate_cancel_once() {
+    let runtime = runtime();
+    let mut line = Attached::new(&runtime.shared);
+    let awaiting =
+        runtime.hand_off_with_stop(prompt("s", "stopped"), open_gate(), Box::new(|| Ok(true)));
+    let mut wire = Vec::new();
+    write(&runtime.shared, &mut wire, line.next().await.unwrap())
+        .await
+        .unwrap();
+    let id = "handoff:stopped";
+    let turn = "turn-stopped";
+    let channel = &runtime.shared.handoff;
+    assert!(channel.take_stop("s", "other", turn, id).is_none());
+    assert!(channel.take_stop("s", "epoch-1", "other", id).is_none());
+    assert!(channel.take_stop("s", "epoch-1", turn, "other").is_none());
+    handle_frame(
+        &runtime.shared,
+        Frame::WorkerEvent {
+            agent_no: None,
+            session_id: "s".into(),
+            worker_epoch: "epoch-1".into(),
+            runtime_seq: 1,
+            event: super::super::RuntimeEvent::TurnStarted {
+                turn_id: turn.into(),
+                command_id: id.into(),
+            },
+            diagnostics: Vec::new(),
+        },
+        &mut wire,
+    )
+    .await
+    .unwrap();
+    let mut reader = wire.as_slice();
+    assert_eq!(next_prompt(&mut reader).await.as_deref(), Some("stopped"));
+    assert!(matches!(read_frame(&mut reader).await.unwrap(),
+        Some(Frame::CoreCommand { command: CoreCommand::CancelTurn {session_id, target, ..} })
+        if session_id == "s" && target.worker_epoch == "epoch-1" && target.turn_id == turn));
+    assert!(channel.take_stop("s", "epoch-1", turn, id).is_none());
+    drop(line);
+    assert_eq!(awaiting.outcome().await.outcome, Outcome::Unknown);
+}
