@@ -27,6 +27,7 @@ use crate::{
 mod backend;
 mod deliveries;
 mod epoch_record;
+pub use epoch_record::start_without_main;
 mod local_actor;
 pub mod startup;
 /// A Home with the real Automation Pack.

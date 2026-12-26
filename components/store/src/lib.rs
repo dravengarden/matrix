@@ -48,6 +48,8 @@ pub mod file_origin;
 #[cfg(any(feature = "full", feature = "machine-host"))]
 pub mod first_party_sources;
 #[cfg(feature = "full")]
+pub mod home_start;
+#[cfg(feature = "full")]
 pub mod ledger_format;
 #[cfg(any(feature = "full", feature = "machine-host"))]
 pub mod managed_calls;

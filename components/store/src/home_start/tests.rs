@@ -1,0 +1,373 @@
+use super::*;
+use crate::{
+    actor_ledger::{RecoveryEvidence, Startup},
+    file_origin::{DataFile, Origins, SNAPSHOT_ID, WITNESS, start_witness::Stamp},
+    store::preferences::faults::KILL_AT,
+};
+use std::{os::unix::process::ExitStatusExt as _, process::Command};
+
+struct Sample;
+impl CoreTables for Sample {
+    const NAME: &'static str = "sample";
+    const STEPS: &'static [&'static str] = &["CREATE TABLE core_sample_moved(
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1),generation TEXT NOT NULL) STRICT;
+    INSERT INTO core_sample_moved VALUES(1,'first');"];
+}
+
+fn compared() -> BTreeMap<String, String> {
+    BTreeMap::from([("sample".into(), "first".into())])
+}
+
+fn observe(home: &Home<'_>, initial: bool) -> Result<Origins> {
+    let origins = Origins::default();
+    origins.locate(home.dir.into());
+    if initial {
+        origins.observe_main(&home.dir.join("main.sqlite"));
+    }
+    let mut auth = Connection::open(home.auth)?;
+    if initial {
+        auth.execute_batch(
+            "CREATE TABLE auth_file(id INTEGER PRIMARY KEY,format INTEGER,move_id TEXT NOT NULL);
+        INSERT INTO auth_file VALUES(1,1,'auth');",
+        )?;
+    }
+    let tx = auth.transaction()?;
+    let observation = origins.observe_auth(&tx, initial)?;
+    tx.commit()?;
+    origins.committed(DataFile::Auth, observation);
+    Ok(origins)
+}
+
+fn setup(home: &Home<'_>) -> Result<HomeWriter> {
+    fs::create_dir(home.dir)?;
+    fs::write(
+        home.floor,
+        format!(r#"{{"schema":1,"readerSchema":{HOME_START}}}"#),
+    )?;
+    let origins = observe(home, true)?;
+    let mut writer = HomeWriter::open_observed(
+        home.dir,
+        10,
+        1024,
+        Startup::Live,
+        RecoveryEvidence {
+            deleted: &[],
+            revoked: &[],
+        },
+        Some(&origins),
+    )?;
+    writer.install_core::<Sample>()?;
+    Ok(writer)
+}
+
+macro_rules! fixture {
+    ($root:expr) => {
+        Home {
+            dir: &$root.join("home"),
+            id: "test",
+            floor: &$root.join("floor"),
+            auth: &$root.join("auth.sqlite3"),
+            domains: &["sample"],
+        }
+    };
+}
+
+impl Home<'_> {
+    fn decision(&self) -> Decision {
+        self.inspect_as(Some(1), false, HOME_START)
+    }
+    fn close(&self, writer: &mut HomeWriter) -> Result<()> {
+        self.seal_as(writer, 1, "one", &compared(), &[HOME_START])
+    }
+    fn plan(&self) -> Recovery {
+        let Decision::Open(plan) = self.decision() else {
+            panic!("admission failed")
+        };
+        plan
+    }
+}
+
+#[test]
+fn decision_cases() {
+    let stamp = Stamp {
+        count: 3,
+        run: "a".into(),
+        restored: 2,
+    };
+    let files = Files {
+        main: stamp.clone(),
+        auth: stamp.clone(),
+        ledger: stamp,
+        auth_move: "auth".into(),
+    };
+    let valid = Evidence {
+        record: Record {
+            home: "test".into(),
+            generation: "one".into(),
+            minimum: HOME_START,
+            epoch: 4,
+            moves: compared(),
+            files: files.clone(),
+        },
+        pinned: true,
+        floor: HOME_START,
+        reader: HOME_START,
+        ledger_reader: HOME_START,
+        epoch: 5,
+        recorded_epoch: 5,
+        files,
+        moved: compared(),
+    };
+    let decide = |e| rules::decide("test", false, false, Some(e));
+    assert!(matches!(decide(&valid), Decision::Open(_)));
+    type Change = fn(&mut Evidence);
+    let cases: &[(&str, Change)] = &[
+        ("identity", |e| e.record.home.clear()),
+        ("no generation", |e| e.record.generation.clear()),
+        ("missing pin", |e| e.pinned = false),
+        ("old host", |e| e.floor -= 1),
+        ("old ledger", |e| e.ledger_reader -= 1),
+        ("old release", |e| e.reader -= 1),
+        ("other generation", |e| {
+            e.moved.get_mut("sample").unwrap().push('2')
+        }),
+        ("incomplete", |e| e.moved.clear()),
+        ("empty", |e| {
+            e.moved.clear();
+            e.record.moves.clear()
+        }),
+        ("older pair", |e| {
+            e.epoch = 1;
+            e.recorded_epoch = 1
+        }),
+        ("older epoch", |e| e.recorded_epoch -= 1),
+        ("older file", |e| e.files.ledger.count -= 1),
+        ("older restore", |e| e.files.auth.restored -= 1),
+        ("same count different run", |e| e.files.ledger.run.push('b')),
+        ("other auth", |e| e.files.auth_move.clear()),
+        ("Main reopened", |e| e.files.main.count += 1),
+    ];
+    for (name, change) in cases {
+        let mut changed = valid.clone();
+        change(&mut changed);
+        assert!(matches!(decide(&changed), Decision::Stop(_)), "{name}");
+    }
+    for (request, empty) in [(false, false), (false, true), (true, false), (true, true)] {
+        assert_eq!(
+            rules::decide("test", request, empty, None) == Decision::Fresh,
+            request && empty
+        );
+    }
+}
+
+#[test]
+fn closure_and_return_reject_stale_copies() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let home = fixture!(temp.path());
+    fs::create_dir(home.dir)?;
+    assert_eq!(home.inspect_as(None, true, HOME_START), Decision::Fresh);
+    assert!(matches!(home.decision(), Decision::Stop(_)));
+    fs::remove_dir(home.dir)?;
+    let mut writer = setup(&home)?;
+    assert!(matches!(
+        home.inspect_as(None, true, HOME_START),
+        Decision::Stop(_)
+    ));
+    assert!(home.seal(&mut writer, 1, "one", &compared()).is_err());
+    assert!(
+        home.seal_as(&mut writer, 1, "one", &BTreeMap::new(), &[HOME_START])
+            .is_err()
+    );
+    let main = home.dir.join("main.sqlite");
+    let old = temp.path().join("old");
+    fs::rename(&main, &old)?;
+    home.close(&mut writer)?;
+    home.plan();
+    assert!(!main.exists());
+    assert!(matches!(home.inspect(Some(1), false), Decision::Stop(_)));
+    assert!(matches!(
+        home.inspect_as(None, false, HOME_START),
+        Decision::Stop(_)
+    ));
+    let ledger = home.dir.join("home.sqlite3");
+    let snapshot = temp.path().join("snapshot");
+    drop(writer);
+    fs::copy(&ledger, &snapshot)?;
+    let mut writer = HomeWriter::open_before_start(home.dir, 1024)?;
+    assert!(
+        home.withdraw_as(&mut writer, "wrong", &[HOME_START])
+            .is_err()
+    );
+    home.withdraw_as(&mut writer, "one", &[HOME_START])?;
+    assert!(home.close(&mut writer).is_err());
+    assert!(matches!(home.decision(), Decision::Stop(_)));
+    home.seal_as(&mut writer, 1, "two", &compared(), &[HOME_START])?;
+    assert_eq!(home.plan().generation, "two");
+    drop(writer);
+    fs::copy(old, main)?;
+    fs::copy(snapshot, ledger)?;
+    assert!(matches!(home.decision(), Decision::Stop(_)));
+    Ok(())
+}
+
+const JOURNAL: Journal<'static> = Journal {
+    controller: &["session:b", "session:a"],
+    deleted: &["a", "c"],
+    revoked: &[("device", 5)],
+};
+
+fn restore(home: &Home<'_>) -> Result<()> {
+    Connection::open(home.auth)?.pragma_update(None, "application_id", SNAPSHOT_ID)?;
+    assert!(matches!(home.decision(), Decision::Stop(_)));
+    observe(home, false)?;
+    Ok(())
+}
+
+#[test]
+fn restored_access_and_machine_history_precede_jobs() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let home = fixture!(temp.path());
+    let mut writer = setup(&home)?;
+    home.close(&mut writer)?;
+    let stale = home.plan();
+    restore(&home)?;
+    assert!(
+        stale
+            .before_jobs(&home, &mut writer, &JOURNAL, |_| panic!())
+            .is_err()
+    );
+    let plan = home.plan();
+    let epochs = plan.epochs;
+    assert!(epochs.auth > 0);
+    assert!(
+        plan.before_jobs(&home, &mut writer, &JOURNAL, |step| {
+            ensure!(step != Step::ReconcileRestores(epochs), "interrupted");
+            Ok(())
+        })
+        .is_err()
+    );
+    for expected in [
+        vec![
+            Step::HoldRemoteSessions,
+            Step::EndAdminAccess(epochs),
+            Step::ReconcileRestores(epochs),
+        ],
+        vec![Step::HoldRemoteSessions],
+    ] {
+        let mut seen = vec![];
+        plan.before_jobs(&home, &mut writer, &JOURNAL, |step| {
+            seen.push(step);
+            Ok(())
+        })?;
+        assert_eq!(seen, expected);
+    }
+    let db = database(&home.dir.join("home.sqlite3"))?;
+    let ids: String = db.query_row(
+        "SELECT group_concat(actor,',' ORDER BY actor) FROM deleted",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(ids, "session:a,session:b,session:c");
+    assert_eq!(
+        db.query_row(
+            "SELECT generation FROM revoked WHERE device='device'",
+            [],
+            |row| row.get::<_, i64>(0)
+        )?,
+        5
+    );
+    fs::remove_file(home.dir.join(WITNESS))?;
+    assert!(matches!(home.decision(), Decision::Stop(_)));
+    Ok(())
+}
+
+const DIR: &str = "MATRIX_TEST_PROOF_DIR";
+
+#[test]
+#[ignore = "subprocess of kill_boundaries"]
+fn child() -> Result<()> {
+    let Some(root) = std::env::var_os(DIR) else {
+        return Ok(());
+    };
+    let home = fixture!(Path::new(&root));
+    let mut writer = setup(&home)?;
+    home.close(&mut writer)?;
+    restore(&home)?;
+    home.plan()
+        .before_jobs(&home, &mut writer, &JOURNAL, |_| Ok(()))?;
+    home.withdraw_as(&mut writer, "one", &[HOME_START])
+}
+
+#[test]
+fn kill_boundaries() -> Result<()> {
+    for (stage, points) in [
+        (
+            "seal",
+            &[
+                "proof installed",
+                "before proof commit",
+                "after proof commit",
+                "proof published",
+            ][..],
+        ),
+        (
+            "recovery",
+            &[
+                "sessions held",
+                "journals replayed",
+                "admin access ended",
+                "restores reconciled",
+                "before recovery commit",
+                "after recovery commit",
+            ][..],
+        ),
+        (
+            "return",
+            &[
+                "before withdrawing pin",
+                "after withdrawing pin",
+                "before withdrawal commit",
+                "after withdrawal commit",
+            ][..],
+        ),
+    ] {
+        for &point in points {
+            let temp = tempfile::tempdir()?;
+            let home = fixture!(temp.path());
+            let test = format!("{}::child", module_path!().split_once("::").unwrap().1);
+            let status = Command::new(std::env::current_exe()?)
+                .args([&test, "--exact", "--ignored"])
+                .env(DIR, temp.path())
+                .env(KILL_AT, point)
+                .status()?;
+            assert_eq!(status.signal(), Some(9), "{point}");
+            let open = stage == "recovery"
+                || matches!(point, "proof published" | "before withdrawing pin");
+            assert_eq!(
+                matches!(home.decision(), Decision::Open(_)),
+                open,
+                "{point}"
+            );
+            let mut writer = HomeWriter::open_before_start(home.dir, 1024)?;
+            if stage == "return" {
+                if !open {
+                    assert!(home.close(&mut writer).is_err());
+                }
+                home.withdraw_as(&mut writer, "one", &[HOME_START])?;
+                assert!(matches!(home.decision(), Decision::Stop(_)));
+            } else {
+                home.close(&mut writer)?;
+                let mut ended = false;
+                home.plan()
+                    .before_jobs(&home, &mut writer, &JOURNAL, |step| {
+                        ended |= matches!(step, Step::EndAdminAccess(_));
+                        Ok(())
+                    })?;
+                if stage == "recovery" {
+                    assert_eq!(ended, point != "after recovery commit", "{point}");
+                }
+            }
+        }
+    }
+    Ok(())
+}

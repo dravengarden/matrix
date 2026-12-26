@@ -32,6 +32,8 @@ pub const SNAPSHOT_ID: i64 = 0x4d48_534e;
 /// this file refuses that record when it has a field more, so a rollback would
 /// not start.
 pub const WITNESS: &str = "file-witness.json";
+
+pub(crate) mod start_witness;
 /// Around the random part of the name while a witness is being written.
 const PARTIAL: (&str, &str) = (".file-witness-", ".tmp");
 const SCHEMA: &str = "dravengarden.matrix.file-witness/v1";

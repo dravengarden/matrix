@@ -24,6 +24,17 @@ struct Record {
     epoch: i64,
 }
 
+/// Offline admission under the Controller lock. Open authorizes recovery only.
+pub fn start_without_main(
+    home: &cowboy::home_start::Home<'_>,
+    fresh: bool,
+) -> cowboy::home_start::Decision {
+    match read(home.dir, home.id) {
+        Ok(epoch) => home.inspect(epoch, fresh),
+        Err(_) => cowboy::home_start::Decision::Stop("invalid Home epoch record"),
+    }
+}
+
 fn read(dir: &Path, home_id: &str) -> Result<Option<i64>> {
     let file = match secure_open()?.open(dir.join(RECORD)) {
         Ok(file) => file,

@@ -62,6 +62,8 @@ pub const GUARD: u32 = 14;
 /// these kinds completely gives it the number `READER + 1`, and raises `READER`
 /// to it. No number is kept for a kind before that.
 pub const PROVISIONAL: u32 = 1001;
+/// Completed moves and the minimum reader for starting without the main Store.
+pub const HOME_START: u32 = 1036;
 /// What users have seen of their sessions' tasks is in the ledger.
 pub const ACKNOWLEDGEMENTS: u32 = 1001;
 /// Notices, watches, background commands, browsers, calls with their approvals, and
@@ -92,6 +94,7 @@ const KINDS: &[u32] = &[
     ACKNOWLEDGEMENTS,
     WORK,
     WIDGETS,
+    HOME_START,
 ];
 
 /// The newest format this release reads.
