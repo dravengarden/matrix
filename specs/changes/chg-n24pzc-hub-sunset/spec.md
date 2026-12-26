@@ -1910,8 +1910,9 @@ may repeat. The entry goes last.
   no start, reload, update, hibernation or login recovery. Finding out sends nothing. It
   waits for what the Machine reports.
 
-To check before that table is written: whether a Machine can bring back an earlier process
-with its old epoch. Then `ended` needs the report that the process is gone.
+A Machine never brings an earlier process back: after a failed launch it starts a new one
+with a new epoch, and it has only one at a time for a session. So a newer connected epoch
+is enough to end the one before.
 
 **Switching one session.** The ledger keeps `core_session_parts(session, place,
 generation)`, also after a return. Place is `main`, `actor` or `leaving`. The mark in the
