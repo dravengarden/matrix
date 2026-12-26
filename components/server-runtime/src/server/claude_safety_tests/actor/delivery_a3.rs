@@ -206,7 +206,7 @@ async fn delivery_a3_restart_before_the_echo_is_heard_sends_nothing_again() {
         let machine = Machine::default();
         let (actors, told) = accepted(directory.path(), &machine, sent).await;
         let before = (actors, told);
-        let mut actors = echoed_unheard(directory.path(), &machine, sent, before).await;
+        let mut actors = echoed_unheard(directory.path(), &machine, sent, before, false).await;
         let item = state(&actors.host, "s").sent.unwrap().item.id;
         actors.hub.reconnect(&machine).await;
         let mut evidence = Evidence::after(LIMIT);
@@ -249,21 +249,13 @@ async fn delivery_a3_late_echo_after_a_restart_takes_the_draft_that_nobody_chang
             let directory = tempfile::tempdir().unwrap();
             let machine = Machine::default();
             let before = accepted_alone(directory.path(), &machine, sent).await;
-            let mut actors = echoed_unheard(directory.path(), &machine, sent, before).await;
-            machine.part_worker("s");
-            actors.hub.reconnect(&machine).await;
+            let actors = echoed_unheard(directory.path(), &machine, sent, before, true).await;
             // As after the grace of a start: the Machine is there, the worker is not.
-            until("the turn is given up", || {
-                let router = &actors.hub.state().runtime_router;
-                let settled = |id: &str| {
-                    let runtime = router.runtime(id);
-                    runtime.is_some_and(|runtime| runtime.inventory_settled())
-                };
-                let hub = actors.hub.hub();
-                hub.finalize_settled_runtime_reconciliation(settled);
-                hub.status("s") == Some(crate::core::Status::Interrupted)
-            })
-            .await;
+            assert_eq!(
+                actors.hub.hub().status("s"),
+                Some(crate::core::Status::Interrupted),
+                "{case}"
+            );
             let mut evidence = Evidence::after(LIMIT);
             look_for(&actors, &mut evidence, LIMIT / 2).await;
             assert_eq!(kept(&actors), [], "{case}: too early");
@@ -295,12 +287,13 @@ async fn delivery_a3_late_echo_after_a_restart_takes_the_draft_that_nobody_chang
 }
 
 /// The agent shows the prompt while nobody listens, and the Controller ends. The next
-/// one is not connected yet.
+/// one hears of no event yet, and of no worker if it `parted`.
 async fn echoed_unheard(
     directory: &Path,
     machine: &Machine,
     sent: Sent,
     (mut actors, told): (Actors, Told),
+    parted: bool,
 ) -> Actors {
     listen(&mut actors, told);
     until("everything is heard", || machine.unread("s") == 0).await;
@@ -310,6 +303,9 @@ async fn echoed_unheard(
     assert_eq!(machine.unread("s"), 1, "nobody has heard the echo");
     assert!(!actors.hub.hub().is_cmid_already_echoed("s", sent.id()));
     actors.end(End::Crash).await;
+    if parted {
+        machine.part_worker("s");
+    }
     machine.drop_replays(usize::MAX);
     let (mut actors, told) = shown_apart(directory, machine, &Gate::default()).await;
     let store = actors.hub.store();
