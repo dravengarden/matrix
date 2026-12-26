@@ -9,6 +9,10 @@ rather than applying a patch made against an older directory. Old branches
 can merge the move commit with Git rename detection enabled (merge -Xfind-renames).
 """
 import argparse
+import contextlib
+import re
+import shutil
+import tempfile
 import hashlib
 import subprocess
 import tomllib
@@ -239,7 +243,7 @@ def separate():
 
 
 def check():
-    require(not (SRC / OLD).exists(), "old implementation still present")
+    require(not (SRC / OLD / "ledger.rs").exists(), "old implementation still present")
     require((OUT / OLD / "mod.rs").is_file(), "missing implementation")
     for directory in (DEST, STORE, Path(".")):
         tomllib.loads((directory / "Cargo.toml").read_text())
@@ -248,6 +252,78 @@ def check():
     subprocess.run(["sha256sum", "--check", "../ledger/schema.sha256"], cwd=OUT / OLD, check=True)
     require(len((OUT / "ledger/api.txt").read_text().splitlines()) <= 300, "review ledger API")
     print("SQL", hashes(OUT / OLD))
+
+
+def host_records():
+    # These tests import the preference domain and must keep the original
+    # test binary, including the crash child's exact module path.
+    engine = OUT / OLD
+    if not (engine / "records.rs").exists():
+        return
+    require((engine / "records/tests.rs").is_file(), "review new record layout")
+    replace(engine / "mod.rs", "pub mod records;\n", "")
+    retained = SRC / OLD
+    retained.mkdir()
+    (engine / "records.rs").rename(retained / "records.rs")
+    (engine / "records").rename(retained / "records")
+    test = retained / "records/tests.rs"
+    text = test.read_text().replace("use super::*;", "use super::*;\nuse crate::actor_ledger::LedgerReads as _;")
+    text = re.sub(r"&?(home|stale)\s*\.db\b(?!\()", r"\1.db()", text)
+    test.write_text(text)
+    (retained / "mod.rs").write_text("pub use matrix_ledger::actor_ledger::*;\npub mod records;\n")
+    replace(SRC / "lib.rs", "pub use matrix_ledger::actor_ledger;", "pub mod actor_ledger;")
+
+
+def transform():
+    OUT.mkdir(parents=True)
+    for part in (OLD, "ledger"):
+        (SRC / part).rename(OUT / part)
+    manifests()
+    inventories()
+    separate()
+    host_records()
+    replace(OUT / "ledger/README.md", "components/store/src/ledger/", "components/ledger/src/ledger/")
+    subprocess.run(["rustfmt", "--edition", "2024", str(OUT / "lib.rs")], check=True)
+    files = [SRC / "lib.rs", SRC / "ledger/mod.rs", SRC / "ledger_format.rs",
+             *(SRC / "store" / name for name in (
+                 "ledger_place.rs", "ledger_place/together_back.rs", "runtime_incidents/with_rows.rs",
+                 "transcripts.rs"))]
+    if (SRC / OLD).exists():
+        files.append(SRC / OLD / "records/tests.rs")
+    subprocess.run(["rustfmt", "--edition", "2024", "--config", "skip_children=true", *files],
+                   check=True)
+
+
+def stage():
+    # Match all edit anchors and check the complete result before touching
+    # the worktree. Do not copy build output, ignored files or other work.
+    paths = ["Cargo.toml", "Cargo.lock", "justfile", "flake.nix", "tools/check-module-layers.ts",
+             "tools/*.json", str(STORE / "Cargo.toml"), str(SRC / OLD), str(SRC / "ledger")]
+    paths.extend(str(SRC / path) for path in (
+        "digest.rs", "lib.rs", "ledger_format.rs", "ledger_registration.rs", "file_origin.rs",
+        "store/ledger_place.rs", "store/ledger_place/together_back.rs", "store/transcripts.rs",
+        "store/runtime_incidents/with_rows.rs"))
+    original = {Path(p) for p in git("ls-files", "-z", "--", *paths).split("\0") if p}
+    before = hashes(SRC / OLD)
+    scratch = subprocess.check_output(["bash", "tools/gate-tmpdir.sh"], text=True).strip()
+    with tempfile.TemporaryDirectory(dir=scratch) as directory:
+        root = Path(directory)
+        for path in original:
+            require(not path.is_symlink(), f"review symlink {path}")
+            (root / path).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, root / path)
+        with contextlib.chdir(root):
+            transform()
+            require(hashes(OUT / OLD) == before, "SQL changed")
+            check()
+        require(not git("status", "--porcelain"), "worktree changed during dry run")
+        result = {p.relative_to(root) for p in root.rglob("*") if p.is_file()}
+        for path in sorted(result):
+            if path not in original or path.read_bytes() != (root / path).read_bytes():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(root / path, path)
+        for path in sorted(original - result):
+            path.unlink()
 
 
 def main():
@@ -261,22 +337,7 @@ def main():
     require(Path(".git").is_file() and Path(".git").read_text().startswith("gitdir:"),
             "use a linked worktree")
     require(git("branch", "--show-current") not in ("main", "master"), "use a trial branch")
-    before = hashes(SRC / OLD)
-    OUT.mkdir(parents=True)
-    for part in (OLD, "ledger"):
-        (SRC / part).rename(OUT / part)
-    manifests()
-    inventories()
-    separate()
-    replace(OUT / "ledger/README.md", "components/store/src/ledger/", "components/ledger/src/ledger/")
-    subprocess.run(["rustfmt", "--edition", "2024", str(OUT / "lib.rs")], check=True)
-    subprocess.run(["rustfmt", "--edition", "2024", "--config", "skip_children=true",
-                    str(SRC / "lib.rs"), str(SRC / "ledger/mod.rs"), str(SRC / "ledger_format.rs"),
-                    *(str(SRC / "store" / name) for name in (
-                        "ledger_place.rs", "ledger_place/together_back.rs", "runtime_incidents/with_rows.rs",
-                        "transcripts.rs"))], check=True)
-    require(hashes(OUT / OLD) == before, "SQL changed")
-    check()
+    stage()
 
 
 if __name__ == "__main__":
