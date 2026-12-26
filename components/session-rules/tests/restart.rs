@@ -117,6 +117,14 @@ fn only_an_open_turn_waits_for_its_end() {
 }
 
 #[test]
+fn only_a_normal_end_ends_the_stop_of_an_interrupted_session() {
+    for status in STATUSES {
+        assert!(ends_stop(status, true));
+        assert_eq!(ends_stop(status, false), status != Status::Interrupted);
+    }
+}
+
+#[test]
 fn only_the_last_turns_own_end_finishes_it() {
     use LastTurn::{Finished, Open, Stopped};
     use Trace::{Busy, Cleared, Ended, Other, Prompt};

@@ -3263,7 +3263,7 @@
     "call:set_status_if_revision": 1,
     "call:settle_restart": 4,
     "call:settle_restart_interruption": 1,
-    "ordering:sessions": 5,
+    "ordering:sessions": 6,
     "setting:SESSION_STOP_ASKED_PREFIX": 1
   },
   "src/core/session_agent_advance.rs": {

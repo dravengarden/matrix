@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
+use parking_lot::Mutex;
 use tokio::time::Instant;
 
 use super::rule_inputs::{rule_now, rule_status};
@@ -22,6 +23,13 @@ fn stop_asked_key(session_id: &str) -> String {
     )
 }
 
+#[cfg(test)]
+thread_local! {
+    /// What a test does between the look at a turn and the row about it.
+    pub(crate) static BEFORE_THE_ROW: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// How long a reported worker may repeat its events before its turn is judged
 /// without them. It counts from the first report, also over a lost connection.
 pub const REPEAT_LIMIT: Duration = Duration::from_secs(15);
@@ -37,7 +45,15 @@ pub(super) struct Repeats {
 }
 
 /// The restored turns that wait for their worker, and then for its events.
-pub(super) type Waiting = HashMap<String, Option<Repeats>>;
+type Waiting = HashMap<String, Option<Repeats>>;
+
+#[derive(Default)]
+pub(super) struct Restored {
+    pub(super) waiting: Mutex<Waiting>,
+    /// Held while a turn is judged: from the look at it to the row about it, and
+    /// while its wait begins or its end arrives.
+    judging: Mutex<()>,
+}
 
 type Decided = Outcome<restart::State, restart::Event, restart::Effect>;
 
@@ -127,7 +143,7 @@ impl Hub {
         let after = decided.state;
         s.lifecycle_epoch = after.revision;
         if before.awaiting && !after.awaiting {
-            self.inner.runtime_reconciliation.lock().remove(id);
+            self.inner.runtime_reconciliation.waiting.lock().remove(id);
         }
         if after.cut_off != before.cut_off {
             let mut cut_off = self.inner.restart_interrupted.lock();
@@ -243,6 +259,7 @@ impl Hub {
         let pending: Vec<String> = self
             .inner
             .runtime_reconciliation
+            .waiting
             .lock()
             .keys()
             .cloned()
@@ -253,44 +270,45 @@ impl Hub {
                 // Its history decides whether the turn ended, or its actor.
                 continue;
             }
-            if self.awaits_repeats(&id) {
-                if self.end_late_repeats(&id) {
-                    interrupted.push(id);
-                }
-                continue;
+            let machine = |s: &Session| s.meta.machine_id.clone();
+            let machine = self.inner.sessions.lock().get(&id).map(machine);
+            let settled = machine.is_none_or(|machine| machine_settled(&machine));
+            if self.end_wait(&id, settled) {
+                interrupted.push(id);
             }
-            let placement = self.inner.sessions.lock().get(&id).map(|session| {
-                (
-                    session.meta.status,
-                    session.meta.machine_id.clone(),
-                    session.lifecycle_epoch,
-                )
-            });
-            let Some((status, machine_id, revision)) = placement else {
-                self.inner.runtime_reconciliation.lock().remove(&id);
-                continue;
-            };
-            let grace_over = restart::Command::GraceOver {
-                settled: status != Status::Busy || machine_settled(&machine_id),
-            };
-            // A snapshot claims the pending entry and advances the revision
-            // before projecting its state. The conditional write loses to it.
-            let state = self.restart_state(&id, status, revision);
-            let decided = settled(restart::Restart::decide(&state, grace_over, rule_now()));
-            for effect in decided.effects {
-                match effect {
-                    restart::Effect::Judge { then, revision } => {
-                        let revision = (Status::Busy, revision);
-                        let then = hub_status(then);
-                        if self.reconcile_missing_turn_at(&id, then, revision, RESTART_DETAIL) {
-                            interrupted.push(id.clone());
-                        }
-                    }
-                    restart::Effect::EndWait => {
-                        self.inner.runtime_reconciliation.lock().remove(&id);
-                    }
-                    restart::Effect::Resume { .. } => {}
+        }
+        interrupted
+    }
+
+    /// The time to wait for a worker is over if the Machine is `settled`; a
+    /// worker that has reported meanwhile gets the time for its events.
+    /// Returns whether the session is now interrupted.
+    fn end_wait(&self, id: &str, settled: bool) -> bool {
+        let _judging = self.inner.runtime_reconciliation.judging.lock();
+        if self.awaits_repeats(id) {
+            return self.judge_late(id);
+        }
+        let state = (self.inner.sessions.lock().get(id))
+            .map(|s| self.restart_state(id, s.meta.status, s.lifecycle_epoch));
+        let Some(state) = state else {
+            self.inner.runtime_reconciliation.waiting.lock().remove(id);
+            return false;
+        };
+        let settled = settled || state.status != rule_status(Status::Busy);
+        let grace_over = restart::Command::GraceOver { settled };
+        let over = restart::Restart::decide(&state, grace_over, rule_now());
+        let mut interrupted = false;
+        for effect in crate::matrix_session_rules::settled(over).effects {
+            match effect {
+                restart::Effect::Judge { then, revision } => {
+                    let (then, revision) = (hub_status(then), (Status::Busy, revision));
+                    interrupted =
+                        self.reconcile_missing_turn_at(id, then, revision, RESTART_DETAIL);
                 }
+                restart::Effect::EndWait => {
+                    self.inner.runtime_reconciliation.waiting.lock().remove(id);
+                }
+                restart::Effect::Resume { .. } => {}
             }
         }
         interrupted
@@ -301,6 +319,7 @@ impl Hub {
     pub fn session_runtime_reconciliation_pending(&self, session_id: &str) -> bool {
         self.inner
             .runtime_reconciliation
+            .waiting
             .lock()
             .contains_key(session_id)
     }
@@ -308,7 +327,7 @@ impl Hub {
     /// Whether restored Busy sessions still await their Machine's snapshots.
     #[must_use]
     pub fn runtime_reconciliation_pending(&self) -> bool {
-        !self.inner.runtime_reconciliation.lock().is_empty()
+        !self.inner.runtime_reconciliation.waiting.lock().is_empty()
     }
 }
 
@@ -334,6 +353,10 @@ impl Hub {
         revision: (Status, u64),
         (over, cut_off): (Verdict, &str),
     ) -> bool {
+        #[cfg(test)]
+        if let Some(meanwhile) = BEFORE_THE_ROW.take() {
+            meanwhile();
+        }
         let detail = match over {
             Verdict::Finished => {
                 self.set_status_if_revision(id, Some(revision), completed_status, None);
@@ -372,6 +395,7 @@ impl Hub {
         let repeats =
             repeats && matches!(worker.state, WorkerState::Running | WorkerState::Draining);
         let repeats = repeats.then_some(reported);
+        let _judging = self.inner.runtime_reconciliation.judging.lock();
         self.worker_seen(&worker.session_id, has_turn, repeats, None);
         true
     }
@@ -380,6 +404,7 @@ impl Hub {
     /// `ended` is an end that has just arrived; without one the history tells,
     /// which may no longer hold the prompt of a long turn. Returns whether the
     /// session is now interrupted.
+    /// The caller holds [`Restored::judging`].
     fn worker_seen(
         &self,
         id: &str,
@@ -390,7 +415,7 @@ impl Hub {
         let decided = {
             let mut sessions = self.inner.sessions.lock();
             let Some(session) = sessions.get_mut(id) else {
-                self.inner.runtime_reconciliation.lock().remove(id);
+                self.inner.runtime_reconciliation.waiting.lock().remove(id);
                 return false;
             };
             let wait = !has_turn
@@ -423,7 +448,7 @@ impl Hub {
 
     /// Whether the time for them is not over yet.
     fn wait_for_repeats(&self, id: &str, mut repeats: Repeats) -> bool {
-        let mut waiting = self.inner.runtime_reconciliation.lock();
+        let mut waiting = self.inner.runtime_reconciliation.waiting.lock();
         let Some(slot) = waiting.get_mut(id) else {
             return false;
         };
@@ -440,15 +465,19 @@ impl Hub {
     #[must_use]
     pub fn awaits_repeats(&self, id: &str) -> bool {
         matches!(
-            self.inner.runtime_reconciliation.lock().get(id),
+            self.inner.runtime_reconciliation.waiting.lock().get(id),
             Some(Some(_))
         )
     }
 
     /// The worker's events up to this one are in the history.
     pub fn repeated_up_to(&self, id: &str, worker_epoch: &str, seq: u64) {
+        if !self.awaits_repeats(id) {
+            return;
+        }
+        let _judging = self.inner.runtime_reconciliation.judging.lock();
         let all = matches!(
-            self.inner.runtime_reconciliation.lock().get(id),
+            self.inner.runtime_reconciliation.waiting.lock().get(id),
             Some(Some(repeats)) if repeats.worker_epoch == worker_epoch && repeats.last_seq <= seq
         );
         if all {
@@ -459,8 +488,13 @@ impl Hub {
     /// Judge the turn without the missing events once their time is over.
     /// Returns whether the session is now interrupted.
     pub fn end_late_repeats(&self, id: &str) -> bool {
+        let _judging = self.inner.runtime_reconciliation.judging.lock();
+        self.judge_late(id)
+    }
+
+    fn judge_late(&self, id: &str) -> bool {
         let late = matches!(
-            self.inner.runtime_reconciliation.lock().get(id),
+            self.inner.runtime_reconciliation.waiting.lock().get(id),
             Some(Some(repeats)) if repeats.since.elapsed() >= REPEAT_LIMIT
         );
         late && self.worker_seen(id, false, None, None)
@@ -468,6 +502,7 @@ impl Hub {
 
     /// The restored turn's own end arrived.
     pub fn restored_turn_ended(&self, id: &str, normal: bool) {
+        let _judging = self.inner.runtime_reconciliation.judging.lock();
         if self.awaits_repeats(id) {
             let ended = if normal {
                 LastTurn::Finished
@@ -514,7 +549,11 @@ impl Hub {
         };
         if status != Status::Busy && self.awaits_repeats(session_id) {
             // What comes next is another turn.
-            self.inner.runtime_reconciliation.lock().remove(session_id);
+            self.inner
+                .runtime_reconciliation
+                .waiting
+                .lock()
+                .remove(session_id);
         }
         self.settle_restart(session_id, s, changed);
         if status == Status::Starting && s.meta.status != Status::Starting {

@@ -270,6 +270,14 @@ pub fn cut_off(status: Status, by: Interruption, stop_asked: bool) -> bool {
     status == Status::Interrupted && by == Interruption::Restart && !stop_asked
 }
 
+/// Whether the end of a turn is also the end of a stop that somebody asked for.
+/// In an interrupted session it is only the late answer to that stop: what came
+/// back undelivered still waits for a person.
+#[must_use]
+pub fn ends_stop(status: Status, normal: bool) -> bool {
+    normal || status != Status::Interrupted
+}
+
 /// Whether a stop reason means that the agent finished on its own.
 #[must_use]
 pub fn ended_normally(stop_reason: &str) -> bool {

@@ -2098,7 +2098,9 @@ The actor copies these parts:
 3. The stop that somebody asked for (`session_stop_asked:` in the Hub). It is
    noted before the worker is told, and the stop never waits for the Store. It
    ends when that turn ends, a prompt of a person leaves, a person retries or
-   resumes, or the session starts again. A stop command of the actor sets it in
+   resumes, or the session starts again. A cancelled end that arrives after the
+   interruption is only the answer to the stop and does not end it
+   (`restart::ends_stop`). A stop command of the actor sets it in
    its own turn; if that commit fails, the stop still goes to the worker. Import
    carries it.
 4. The reason `wait_reason::STOPPED`, of the kind `stopped`.
