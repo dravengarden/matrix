@@ -44,6 +44,12 @@ pub mod workspace_extensions;
 pub mod zed_session;
 
 #[cfg(test)]
+mod code_file_policy_tests;
+
+#[cfg(test)]
+mod code_tree_cache_tests;
+
+#[cfg(test)]
 mod workspace_code_context_tests;
 
 #[cfg(test)]

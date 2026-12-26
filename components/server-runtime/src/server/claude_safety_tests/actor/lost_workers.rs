@@ -249,7 +249,7 @@ async fn look_until(actors: &Actors, evidence: &mut Evidence, expected: &[(Kind,
     assert!(expected.is_empty() || judged > 0, "{explained}");
 }
 
-async fn edit(actors: &Actors) {
+pub(super) async fn edit(actors: &Actors) {
     let edit = Rule::EditDraft {
         id: state(&actors.host, "s").drafts[0].id.clone(),
         text: crate::matrix_session_rules::session::Text::Given,
@@ -259,14 +259,14 @@ async fn edit(actors: &Actors) {
 }
 
 /// Storing the draft takes so long that nobody waits for it any more, and the echo
-/// comes meanwhile.
+/// comes meanwhile. Its word is behind the draft, so a person can still be faster.
 #[tokio::test]
 async fn an_echo_before_the_draft_is_stored_takes_it_back() {
     for claude in [true, false] {
         for edited in [false, true] {
             let directory = tempfile::tempdir().unwrap();
             let machine = Machine::default();
-            let (mut actors, told, mut evidence) =
+            let (mut actors, mut told, mut evidence) =
                 working_unheard(directory.path(), &machine, claude).await;
             actors.hub.disconnect();
             machine.part_worker("s");
@@ -286,12 +286,26 @@ async fn an_echo_before_the_draft_is_stored_takes_it_back() {
             machine.rejoin_worker("s");
             machine.echo("s", "a", "a");
             until_echoed(&actors).await;
-            assert_eq!(kept(&actors), []);
-            listen(&mut actors, told);
-            until_kept(&actors, &[(Kind::Recovery, Some("a".to_owned()))]).await;
+            // One after the other, because the draft is there for a moment only.
+            let mut order = vec![kept(&actors)];
+            while told.bring_one().await {
+                let now = kept(&actors);
+                if order.last() != Some(&now) {
+                    order.push(now);
+                }
+                if edited && order.len() == 2 {
+                    break;
+                }
+            }
+            let draft = vec![(Kind::Recovery, Some("a".to_owned()))];
+            let mut wanted = vec![Vec::new(), draft];
             if edited {
                 edit(&actors).await;
+            } else {
+                wanted.push(Vec::new());
             }
+            assert_eq!(order, wanted, "claude {claude}, edited {edited}");
+            listen(&mut actors, told);
             let better = vec![(Kind::Recovery, Some("better".to_owned()))];
             let expected = if edited { better } else { Vec::new() };
             look_until(&actors, &mut evidence, &expected).await;

@@ -385,6 +385,26 @@ async fn a_reminder_is_told_and_taken_back() {
     assert_eq!(case.leases(), 1);
 }
 
+/// The daily digest is written as its sender does it, and once more because the sender
+/// stopped before it noted that.
+#[tokio::test]
+async fn the_daily_digest_reaches_a_session_with_an_actor_once() {
+    let case = Case::new().await;
+    let hub = &case.state().hub;
+    // As every start does.
+    hub.set_residency_store(case.store().clone());
+    let cmid = format!("{}signal-digest:d1", crate::agent_model::PEER_NOTICE_PREFIX);
+    for _ in 0..2 {
+        let commit = recovery::begin_confirmed_notice(hub, ACTOR).await;
+        let row = recovery::write_confirmed_notice(hub, &commit, None, &cmid, TEXT).await;
+        assert_eq!(row.unwrap(), "");
+        drop(commit);
+        recovery::wake_confirmed_notice(hub, ACTOR, "");
+        case.next_process().await;
+        assert_eq!(case.queued(), std::slice::from_ref(&cmid));
+    }
+}
+
 /// The new session has an actor. Its lease comes first, and the end is told there.
 #[tokio::test]
 async fn a_watch_moves_to_an_actor_that_takes_over() {

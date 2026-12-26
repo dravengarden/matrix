@@ -145,7 +145,16 @@ async fn serve_as(dir: &Path, machine: &Machine, moves: bool, actors: bool) -> H
 
 /// The life of one Controller.
 pub(super) fn process<T>(life: impl Future<Output = T>) -> T {
-    let mut runtime = tokio::runtime::Builder::new_multi_thread();
+    run_on(tokio::runtime::Builder::new_multi_thread(), life)
+}
+
+/// Tokio supports a controlled clock only on a current-thread runtime.
+/// Keep real sockets, blocking store threads and the same shutdown boundary.
+fn observed_process<T>(life: impl Future<Output = T>) -> T {
+    run_on(tokio::runtime::Builder::new_current_thread(), life)
+}
+
+fn run_on<T>(mut runtime: tokio::runtime::Builder, life: impl Future<Output = T>) -> T {
     let runtime = runtime.enable_all().build().unwrap();
     let left = runtime.block_on(Box::pin(life));
     runtime.shutdown_timeout(Duration::from_secs(10));

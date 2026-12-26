@@ -280,6 +280,25 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Reports<B, E> {
         }
     }
 
+    /// Bring the next one alone. False when there is none.
+    #[cfg(test)]
+    pub async fn bring_one(&mut self) -> bool {
+        while let Ok(report) = self.heard.try_recv() {
+            self.hear(report);
+        }
+        let mut waiting = std::mem::take(&mut self.waiting);
+        let next = waiting.iter_mut().find(|(_, all)| !all.reports.is_empty());
+        let found = next.is_some();
+        if let Some((session, all)) = next {
+            let mut one = Backlog::default();
+            one.reports.extend(all.reports.pop_front());
+            self.bring_to(session, &mut one).await;
+            assert!(one.reports.is_empty(), "{session} takes no reports");
+        }
+        self.waiting = waiting;
+        found
+    }
+
     /// Until the Controller stops. What was seen before is still offered once.
     pub async fn run(mut self, mut shutdown: watch::Receiver<bool>) {
         let mut next = None;

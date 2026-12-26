@@ -53,6 +53,7 @@ pub mod service;
 mod shown;
 mod timers;
 pub mod transfers;
+pub mod widgets;
 
 use entry::Entry;
 
@@ -100,6 +101,8 @@ pub enum Command {
     Change(Box<changing::Brought>),
     /// The session comes from the Hub, or goes back to it.
     Move(Box<import::Move>),
+    /// After the global widget move, in this session’s own commit.
+    Widget(Box<widgets::Write>),
     /// What work done for the session wants of it.
     Work {
         command: ToSession,
@@ -155,6 +158,7 @@ pub struct Known {
     /// None while the Hub decides about this session.
     generation: Option<u64>,
     messages: Vec<String>,
+    widget_at: Option<i64>,
     /// The request was taken before, and whether it waits.
     request: Option<bool>,
     /// Of every item, if the command asks for them.
@@ -429,6 +433,13 @@ fn session(actor: &str) -> Result<&str> {
     id.context("not a session")
 }
 
+/// The message ID, if this session has or had a command or a prompt under it.
+fn ever_used(db: &Connection, session: &str, cmid: &str) -> Result<Option<String>> {
+    let taken = rows::command(db, session, ClientId::Message(cmid))?.is_some()
+        || rows::used(db, session, cmid, Use::Ever)?;
+    Ok(taken.then(|| cmid.to_owned()))
+}
+
 impl RustActor for SessionActor {
     const COMPONENT: &'static str = "session";
     const PREFIX: &'static str = PREFIX;
@@ -447,6 +458,7 @@ impl RustActor for SessionActor {
         let id = session(call.actor)?;
         if let ActorInput::Command(
             Command::Decide { .. }
+            | Command::Widget(_)
             | Command::Work { .. }
             | Command::Supervise { .. }
             | Command::Change(_),
@@ -459,6 +471,7 @@ impl RustActor for SessionActor {
             prompts_held: prompts_held(db, &self.payer(id))?,
             brings_hold: false,
             messages: Vec::new(),
+            widget_at: None,
             request: None,
             texts: shown::Texts::new(),
             ended: false,
@@ -467,6 +480,20 @@ impl RustActor for SessionActor {
             work: inbox::Rows::default(),
             transfer: transfers::Known::default(),
         };
+        if let ActorInput::Command(Command::Widget(write)) = input {
+            write.check(db)?;
+            // Clear advances the generation without reading any of the old documents.
+            if !matches!(write.action, widgets::Action::Clear) {
+                crate::store::session_widgets::home::check_documents(db, &self.cas, id)?;
+            }
+            if let widgets::Action::Deliver { cmid, .. } = &write.action {
+                // Submit and a saved recovery draft claim the same original ID.
+                known.messages.extend(ever_used(db, id, cmid)?);
+                let record = crate::store::session_widgets::home::interaction(db, id, cmid)?
+                    .context("missing widget click")?;
+                known.widget_at = Some(record.created_at_ms);
+            }
+        }
         if let ActorInput::Command(Command::Show) = input {
             known.texts = shown::texts(db, &self.cas, id)?;
         }
@@ -474,21 +501,15 @@ impl RustActor for SessionActor {
             brought.look(db, id, &mut known, |from| self.payer(from))?;
         }
         if let ActorInput::Command(Command::Supervise { cmid, .. }) = input {
-            let taken = rows::command(db, id, ClientId::Message(cmid))?.is_some()
-                || rows::used(db, id, cmid, Use::Ever)?;
-            known.messages.extend(taken.then(|| cmid.clone()));
+            known.messages.extend(ever_used(db, id, cmid)?);
         }
         if let Some(cmid) = inbox::wakes_as(id, input) {
-            let taken = rows::command(db, id, ClientId::Message(&cmid))?.is_some()
-                || rows::used(db, id, &cmid, Use::Ever)?;
-            known.messages.extend(taken.then_some(cmid));
+            known.messages.extend(ever_used(db, id, &cmid)?);
         }
         if let Some(command) = inbox::asked(input)? {
             known.work = inbox::Rows::read(db, id, &command)?;
             if let Some(notice) = &inbox::told(&command) {
-                let taken = rows::command(db, id, ClientId::Message(notice))?.is_some()
-                    || rows::used(db, id, notice, Use::Ever)?;
-                known.messages.extend(taken.then(|| notice.clone()));
+                known.messages.extend(ever_used(db, id, notice)?);
             }
         }
         let ActorInput::Command(Command::Decide {
@@ -507,9 +528,7 @@ impl RustActor for SessionActor {
         match rule {
             Rule::AddDraft { new, .. } => {
                 if let Some(cmid) = saved(new) {
-                    let taken = rows::command(db, id, ClientId::Message(cmid))?.is_some()
-                        || rows::used(db, id, cmid, Use::Ever)?;
-                    known.messages.extend(taken.then(|| cmid.to_owned()));
+                    known.messages.extend(ever_used(db, id, cmid)?);
                 }
             }
             Rule::Submit { new, .. }
@@ -526,15 +545,11 @@ impl RustActor for SessionActor {
                 }
             }
             Rule::Steer { operation, .. } | Rule::HoldDelivery { operation } => {
-                let taken = rows::command(db, id, ClientId::Message(operation))?.is_some()
-                    || rows::used(db, id, operation, Use::Ever)?;
-                known.messages.extend(taken.then(|| operation.clone()));
+                known.messages.extend(ever_used(db, id, operation)?);
             }
             Rule::Inherited { new, .. } => {
                 if let Some(cmid) = &new.cmid {
-                    let taken = rows::command(db, id, ClientId::Message(cmid))?.is_some()
-                        || rows::used(db, id, cmid, Use::Ever)?;
-                    known.messages.extend(taken.then(|| cmid.clone()));
+                    known.messages.extend(ever_used(db, id, cmid)?);
                 }
             }
             // The draft's own ID is in the state, which is not at hand here.
@@ -601,6 +616,7 @@ impl RustActor for SessionActor {
             );
         }
         match input {
+            ActorInput::Command(Command::Widget(write)) => self.widget(call, state, *write, known),
             ActorInput::Command(Command::Begin {
                 identity,
                 status,
@@ -807,7 +823,7 @@ async fn asked<B: PoolBackend, E: ActorPackExecutor>(
 }
 
 /// Who asks. What names nobody counts as the host's.
-fn source(command: &Command) -> Source {
+pub(super) fn source(command: &Command) -> Source {
     let Command::Decide { rule, .. } = command else {
         return Source::Host;
     };
@@ -883,7 +899,7 @@ pub(super) fn read_projection(
     Ok((view(id, Some(generation), &state), rows))
 }
 
-fn load(state: Option<Value>) -> Result<State> {
+pub(super) fn load(state: Option<Value>) -> Result<State> {
     let state = state.context("the session has no state")?;
     Ok(snapshot::decode::<Session>(&serde_json::to_vec(&state)?)?)
 }
@@ -965,6 +981,11 @@ struct Turn<'a> {
 impl Turn<'_> {
     /// What the rules cannot know: the message IDs of the attempts.
     fn may_be(&self, rule: &Rule) -> Result<()> {
+        if let Rule::SendDraft { id, by, .. } = rule
+            && id.starts_with(widgets::HELD)
+        {
+            ensure!(by.is_owner(), Refused(Refusal::Controlled));
+        }
         // Only the Controller names a message as a notice, or as that of a call.
         let own_words = match rule {
             Rule::Submit { managed: true, .. } => false,

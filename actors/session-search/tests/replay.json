@@ -1,0 +1,69 @@
+{
+  "actorId": "session-search:sample",
+  "initialState": null,
+  "turns": [
+    {
+      "nowMs": 1,
+      "opId": "page",
+      "input": {
+        "facts": [
+          {
+            "tag": "search",
+            "args": {
+              "query": "hi"
+            },
+            "events": [
+              {
+                "seq": 4,
+                "revision": "a",
+                "strings": [
+                  {
+                    "parts": [
+                      "text"
+                    ],
+                    "text": "HI"
+                  }
+                ]
+              }
+            ],
+            "start": true,
+            "source": "memory"
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "search",
+            "value": {
+              "matches": [
+                {
+                  "seq": 4,
+                  "path": "/text",
+                  "text": "HI",
+                  "offset": 0,
+                  "revision": "a"
+                }
+              ],
+              "scanned": 1,
+              "next_before": null,
+              "reached_start": true,
+              "source": "memory"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 2,
+      "opId": "bad",
+      "input": {
+        "facts": [
+          {}
+        ]
+      },
+      "expect": "refuse"
+    }
+  ]
+}

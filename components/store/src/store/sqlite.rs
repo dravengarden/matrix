@@ -32,6 +32,7 @@ pub(super) struct SqliteStorage {
     pub(super) seeded: bool,
     pub(super) database_path: Option<std::path::PathBuf>,
     pub(super) _observe_lifeline: Option<std::sync::Arc<()>>,
+    pub(super) usage: std::sync::Arc<parking_lot::RwLock<super::usage::home::access::Access>>,
     pub(super) auth: std::sync::Arc<super::auth::place::AuthPlace>,
 }
 
@@ -645,6 +646,7 @@ impl SqliteStorage {
             #[cfg(any(test, feature = "test-support"))]
             seeded,
             database_path,
+            usage: std::sync::Arc::default(),
             auth: std::sync::Arc::default(),
         })
     }
@@ -1052,7 +1054,7 @@ impl SqliteStorage {
         highwaters: &HashMap<String, u64>,
         anchors: &[crate::transcript_anchors::AnchorWrite],
         occurrences: &[crate::task_notifications::Occurrence],
-    ) -> Result<()> {
+    ) -> Result<Vec<super::turn_cache_facts::ReadyFact>> {
         let mut prepared = Vec::with_capacity(events.len());
         for envelope in events {
             let mut payload = crate::persistence::persisted_event_payload(envelope)
@@ -1129,7 +1131,7 @@ impl SqliteStorage {
         }
         super::managed_calls::project_events_sqlite(&mut transaction, events, now_ms(), None)
             .await?;
-        super::turn_cache_facts::project_events_sqlite(
+        let ready = super::turn_cache_facts::ready_events_sqlite(
             &mut transaction,
             events,
             &newly_inserted_turn_ends,
@@ -1138,7 +1140,7 @@ impl SqliteStorage {
         sql::commit(transaction)
             .await
             .context("commit SQLite event batch")?;
-        Ok(())
+        Ok(ready)
     }
 
     pub(super) fn artifact_path(&self, name: &str) -> Option<std::path::PathBuf> {
@@ -1493,7 +1495,7 @@ impl SqliteStorage {
             .collect::<Vec<_>>();
 
         let provider_records = load_diagnostic_provider_usage_records(
-            &self.pool,
+            &self.usage_pool()?,
             filter.since_ms.saturating_sub(30 * 60 * 1_000),
             filter.until_ms,
         )
@@ -1671,14 +1673,15 @@ impl SqliteStorage {
         else {
             return Ok(None);
         };
+        let pool = self.usage_pool()?;
         let Some(record) =
-            usage_rows::load_event(&self.pool, (machine_id, producer_id, sequence)).await?
+            usage_rows::load_event(&pool, (machine_id, producer_id, sequence)).await?
         else {
             return Ok(None);
         };
-        let previous = usage_rows::load_previous_event(&self.pool, &record).await?;
+        let previous = usage_rows::load_previous_event(&pool, &record).await?;
         let intervening_provider_errors = if let Some(previous) = &previous {
-            usage_rows::count_errors_between(&self.pool, previous, &record).await?
+            usage_rows::count_errors_between(&pool, previous, &record).await?
         } else {
             0
         };
@@ -1845,13 +1848,21 @@ mod event_batch_tests {
         ];
         let intent = Occurrence::permission("s", 8);
         for next in [132, 12] {
-            db.upsert_event_batch(
-                &events,
-                &HashMap::from([("s".into(), next)]),
-                &anchors,
-                std::slice::from_ref(&intent),
-            )
-            .await?;
+            let ready = db
+                .upsert_event_batch(
+                    &events,
+                    &HashMap::from([("s".into(), next)]),
+                    &anchors,
+                    std::slice::from_ref(&intent),
+                )
+                .await?;
+            let facts: Vec<_> = ready
+                .iter()
+                .map(crate::store::turn_cache_facts::ReadyFact::told)
+                .collect();
+            // One per event: the fact of a repeated turn is written again.
+            let turn = |seq| (seq, "end_turn");
+            assert_eq!(facts, [turn(130), turn(131), turn(131)]);
         }
         let actual: Vec<(i64, String)> =
             sql::query_as("SELECT seq,payload FROM events ORDER BY seq")
@@ -1879,15 +1890,6 @@ mod event_batch_tests {
                 intent.category.delay_ms(),
                 intent.category.ttl_ms()
             )]
-        );
-        let facts: Vec<(i64, String)> = sql::query_as(
-            "SELECT turn_end_seq,stop_reason FROM turn_cache_facts ORDER BY turn_end_seq",
-        )
-        .fetch_all(&db.pool)
-        .await?;
-        assert_eq!(
-            facts,
-            vec![(130, "end_turn".into()), (131, "end_turn".into())]
         );
         Ok(())
     }

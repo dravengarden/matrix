@@ -15,6 +15,7 @@ use actor::{Command, Effect, Origin, Text};
 use tokio::sync::mpsc;
 
 mod changes;
+mod unshown;
 
 const S: &str = "s";
 const RUNS: u64 = 5_000;
@@ -924,6 +925,39 @@ impl Pair {
         }
     }
 
+    /// The worker has the prompt. If the agent shows it, both sides hear so here: the
+    /// Hub by the echo, and the actor before or after it hears that the prompt arrived.
+    fn arrives(&mut self, req: DispatchReq, shows: bool) -> Option<String> {
+        let sent = self.state.sent.as_ref().map(|sent| &sent.item);
+        let named = sent.map(|item| item.cmid.clone().unwrap_or_else(|| item.id.clone()));
+        let shown = named.filter(|_| shows).map(|cmid| {
+            let update = serde_json::json!({"sessionUpdate": "user_message_chunk",
+                "content": {"type": "text", "text": req.text}});
+            (self.hub).push_tagged(S, Event::Update { update }, req.cmid.clone());
+            Command::Shown { cmid, origin: None }
+        });
+        let epoch = req.ownership.epoch();
+        drop(req);
+        // As `finish_dispatch_outcome`.
+        self.hub.clear_resource_wait_unless_held(S);
+        let arrived = Command::Delivered {
+            epoch,
+            from_seq: None,
+        };
+        // The contract (`Command::Shown`): "While the prompt still leaves this only says
+        // that it arrived, so it is said again after that." Before the arrival the echo can
+        // be that of an earlier attempt, so the actor keeps the text. `Hub::repeat_echo`
+        // says it again, and so does this. What both sides are compared by is unchanged;
+        // `unshown` has the case without the second word.
+        let early = shown.clone().filter(|_| self.count % 2 == 0);
+        let said = [early, Some(arrived), shown].into_iter().flatten();
+        let left: Vec<_> = said
+            .filter_map(|command| self.actor(command, None))
+            .collect();
+        assert!(left.len() < 2, "one prompt that arrived sent two");
+        left.into_iter().next()
+    }
+
     /// The prompt on its way arrives, or comes back.
     fn outcome(&mut self, dice: &mut Dice) -> Option<String> {
         let req = self.leaving.take()?;
@@ -933,16 +967,7 @@ impl Pair {
         let sent = self.state.sent.as_ref().map(|sent| sent.item.id.as_str());
         let open = self.state.editing.as_ref().map(|open| open.id.as_str());
         if (open.is_some() && open == sent) || dice.roll(3) > 0 {
-            drop(req);
-            // As `finish_dispatch_outcome`.
-            self.hub.clear_resource_wait_unless_held(S);
-            return self.actor(
-                Command::Delivered {
-                    epoch,
-                    from_seq: None,
-                },
-                None,
-            );
+            return self.arrives(req, true);
         }
         // By the actor's own ID: that of a fired draft differs from the Hub's.
         let returned = self.state.sent.as_ref();

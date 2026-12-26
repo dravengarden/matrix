@@ -28,7 +28,7 @@ Source: `components/server-plugins/src/server/lifecycle.rs`,
 `src/local_operator/converge.rs`.
 
 - Verified-by: `test:components/server-plugins/src/server/plugin_uninstall/tests.rs::foreign_or_incomplete_confirmation_does_not_consume_the_owner_preview`
-- Verified-by: `test:components/server-runtime/src/server/provider_uninstall_tests.rs::only_an_in_flight_turn_requires_active_uninstall_confirmation`
+- Verified-by: `test:components/server-auth/src/server/provider_uninstall_tests.rs::only_an_in_flight_turn_requires_active_uninstall_confirmation`
 - Verified-by: `test:web/src/providerManagementOwners.test.ts::uninstall confirmation requires a current unexpired plan and explicit active-session consent`
 - Verified-by: `test:components/store/src/store/plugin_operations/tests.rs::sqlite_plugin_uninstall_transaction_contract`
 

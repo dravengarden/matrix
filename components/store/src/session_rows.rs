@@ -9,7 +9,9 @@ use crate::actor_ledger::{Connection, CoreTables, CoreTx, LocalCas, ObjectRef};
 
 mod gate;
 pub mod history;
+mod purge;
 pub use gate::Gate;
+pub(crate) use purge::{disown, forget};
 
 /// A larger text is an Object, so the ledger file stays small.
 const LARGE: usize = 4 * 1024;
@@ -116,6 +118,8 @@ impl CoreTables for SessionTables {
             PRIMARY KEY(session_id, notice_id)
         ) STRICT;
     ",
+        "CREATE INDEX core_session_requests_by_id
+         ON core_session_commands(id, session_id) WHERE kind='request';",
     ];
 }
 

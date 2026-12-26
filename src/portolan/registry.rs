@@ -1,3 +1,4 @@
+use super::tables::TABLES;
 use crate::config::{Reload, Scope};
 use std::{collections::BTreeMap, sync::LazyLock};
 
@@ -144,10 +145,6 @@ fn documents(map: &mut Registry) {
         }
     }
 }
-pub(super) const TABLES: [(&str, &str); 2] = [
-    ("sqlite", include_str!("sqlite.txt")),
-    ("evals_sqlite", include_str!("evals_sqlite.txt")),
-];
 fn card_fields(map: &mut Registry) {
     for kind in super::cards::KINDS {
         for (field, ty) in kind.facts {

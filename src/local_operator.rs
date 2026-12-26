@@ -312,7 +312,7 @@ enum OperatorCommand {
         #[arg(long, env = "MATRIX_HOME_ADMISSION_CONFIG")]
         home_admission_config: PathBuf,
         /// The URL of the main Store, if it is not the one in the data directory.
-        #[arg(long, env = crate::config::compat::env_name("MATRIX_DATABASE_URL", "COWBOY_DATABASE_URL"))]
+        #[arg(long, env = crate::serve_args::database_url_name())]
         database_url: Option<String>,
         /// Write their full texts to this new file, which only this account can read.
         #[arg(long)]
@@ -329,13 +329,16 @@ enum OperatorCommand {
     },
     /// Show what the main Store and the ledger have of a session that a start
     /// left out because they contradict each other. With --keep, settle it:
-    /// nothing is deleted or sent, and it comes back at the next start.
+    /// nothing is sent, and it comes back at the next start. Nothing is deleted
+    /// either, except with `deleted`.
     HeldSession {
         #[arg(long)]
         session: String,
         /// `hub` for the rows of the main Store, whose queue then waits for you,
-        /// or `actor` for the ledger.
-        #[arg(long, value_parser = ["hub", "actor"])]
+        /// or `actor` for the ledger. `deleted` if the ledger has deleted it for good
+        /// and it stays so: its rows here go, its worktree and native
+        /// conversations stay.
+        #[arg(long, value_parser = ["hub", "actor", "deleted"])]
         keep: Option<String>,
     },
     /// Show why no session sends anything: the ledger with their actors is gone.

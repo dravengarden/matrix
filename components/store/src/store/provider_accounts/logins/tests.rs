@@ -6,6 +6,8 @@ use super::*;
 use crate::store::observed_sql as sql;
 use crate::store::provider_accounts::{Change, Mutation, MutationResult};
 mod native_revision_tests;
+#[cfg(test)]
+mod session_lock_tests;
 
 #[tokio::test]
 async fn login_discovery_is_owner_scoped_paged_and_never_falls_back_to_old_generations() {

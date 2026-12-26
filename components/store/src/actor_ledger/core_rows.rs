@@ -112,6 +112,11 @@ impl<'a, D: CoreTables> CoreTx<'a, D> {
         }
     }
 
+    /// To read an Object that a row refers to.
+    pub(crate) const fn cas(&self) -> &'a LocalCas {
+        self.cas
+    }
+
     /// Keep `object` for as long as `holder` refers to it. `holder` names a
     /// row in the domain's own tables.
     pub fn hold(&self, holder: &str, object: ObjectRef) -> Result<()> {
@@ -144,15 +149,19 @@ impl<'a, D: CoreTables> CoreTx<'a, D> {
 
     /// Drop every Object `holder` keeps. The bytes stay for the grace period.
     pub fn release(&self, holder: &str) -> Result<()> {
-        let digests: Vec<String> = self
-            .db
+        Self::release_in(self.db, holder)
+    }
+
+    /// Also used in a shared return transaction, before it clears the domain.
+    pub(crate) fn release_in(db: &Connection, holder: &str) -> Result<()> {
+        let digests: Vec<String> = db
             .prepare_cached(
                 "DELETE FROM core_objects WHERE domain=? AND holder=? RETURNING digest",
             )?
             .query_map([D::NAME, holder], |row| row.get(0))?
             .collect::<Result<_, _>>()?;
         for digest in digests {
-            history::unrefer(self.db, &digest)?;
+            history::unrefer(db, &digest)?;
         }
         Ok(())
     }
@@ -235,8 +244,7 @@ impl<'a, D: CoreTables> CoreTx<'a, D> {
 }
 
 impl HomeWriter {
-    /// Create or extend the tables of `D`. Call at each start, before use.
-    pub fn install_core<D: CoreTables>(&mut self) -> Result<()> {
+    pub(crate) fn validate_core_domain<D: CoreTables>() -> Result<()> {
         ensure!(
             !D::NAME.is_empty()
                 && D::NAME
@@ -244,6 +252,12 @@ impl HomeWriter {
                     .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_'),
             "invalid Core domain"
         );
+        Ok(())
+    }
+
+    /// Create or extend the tables of `D`. Call at each start, before use.
+    pub fn install_core<D: CoreTables>(&mut self) -> Result<()> {
+        Self::validate_core_domain::<D>()?;
         let tx = self.immediate()?;
         let done: usize = tx
             .query_row(

@@ -74,9 +74,12 @@ async fn with_actor(host: &Host) {
             .await
             .unwrap()
     );
-    let epoch = real::held(host).sent.unwrap().epoch;
+    let sent = real::held(host).sent.unwrap();
+    let (epoch, cmid) = (sent.epoch, sent.item.cmid.unwrap_or(sent.item.id));
     let over = Rule::Over { epoch: Some(epoch) };
+    let shown = Rule::Shown { cmid, origin: None };
     assert!(real::does(host, "sent", left(epoch), None).await.unwrap());
+    assert!(real::does(host, "shown", shown, None).await.unwrap());
     assert!(real::does(host, "over", over, None).await.unwrap());
     settle(host).await.unwrap();
     host.ledger()

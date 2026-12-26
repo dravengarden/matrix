@@ -191,8 +191,9 @@ pub enum NativeConversationPurgeClaim {
 
 /// Snapshot of a session's native conversation scope captured before
 /// `DELETE FROM sessions` cascades its child rows.
-#[derive(Debug, Clone)]
-pub(in crate::store) struct PurgedSessionNativeScope {
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PurgedSessionNativeScope {
     pub agent_no: i32,
     pub machine_id: String,
     pub provider_id: String,
@@ -250,7 +251,10 @@ pub(super) fn uuid_advisory_lock_key(native_conversation_id: &str) -> i64 {
     ])
 }
 
-pub(super) fn supports_native_conversation_purge(provider_id: &str, account_id: &str) -> bool {
+pub(in crate::store) fn supports_native_conversation_purge(
+    provider_id: &str,
+    account_id: &str,
+) -> bool {
     provider_id == "antigravity" && !account_id.is_empty() && account_id != "default"
 }
 
