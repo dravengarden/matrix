@@ -1,0 +1,7 @@
+name = "upgrade-overview"
+language = "typescript"
+prefix = "upgrade-overview:"
+spec = "chg-swqe90"
+capabilities = ["read"]
+receives = []
+hot_update = false
