@@ -335,3 +335,45 @@ async fn a_stream_is_stored_while_a_backup_stops_background_work() -> Result<()>
     assert_eq!(ledger.collect_orphans()?, 0, "now the row keeps it");
     Ok(())
 }
+
+#[tokio::test]
+async fn a_write_that_must_not_wait_is_alone_or_refused() -> Result<()> {
+    let dir = tempdir()?;
+    let ledger = ledger(dir.path())?;
+    let ran = Arc::new(AtomicUsize::new(0));
+    let now = |body: &'static str| {
+        let ran = ran.clone();
+        ledger.core_now::<Rows, _>(move |tx| {
+            ran.fetch_add(1, Ordering::SeqCst);
+            tx.execute(
+                "INSERT INTO core_rows_log(body) VALUES(?)",
+                [body.as_bytes()],
+            )?;
+            anyhow::ensure!(body != "refused", "refused");
+            Ok(body)
+        })
+    };
+    // The writer can still be busy with the end of the write before.
+    let idle = async |body| {
+        loop {
+            match now(body).await {
+                Err(error) if error.is::<LedgerBusy>() => tokio::task::yield_now().await,
+                result => return result,
+            }
+        }
+    };
+    assert_eq!(idle("a").await?, "a");
+    assert_eq!(bodies(&ledger)?, "a", "durable once it returns");
+    assert_eq!(idle("refused").await.unwrap_err().to_string(), "refused");
+    assert_eq!(bodies(&ledger)?, "a");
+
+    // The writer works, and nothing waits.
+    let (release, holding) = hold(&ledger)?;
+    assert_eq!(ledger.waiting(), 0);
+    assert!(now("-").await.unwrap_err().is::<LedgerBusy>());
+    drop(release);
+    holding.join().unwrap()?;
+    assert_eq!(ran.load(Ordering::SeqCst), 2, "a refused one never ran");
+    assert_eq!(bodies(&ledger)?, "a");
+    Ok(())
+}
