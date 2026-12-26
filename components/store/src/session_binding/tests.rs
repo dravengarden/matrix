@@ -2,7 +2,7 @@ use serde_json::json;
 
 use super::{
     Binding, Change, Login, Outcome, Release, Stored, fork_is_settled,
-    workers::{Epoch, Seen, Workers},
+    workers::{Epoch, Fit, Seen, Workers},
 };
 
 fn release(version: &str) -> Release {
@@ -66,12 +66,12 @@ fn a_reported_native_id_makes_a_prepared_operation_stale() {
 #[test]
 fn a_cleared_worker_gets_nothing_until_an_admitted_prompt_replaces_it() {
     let mut workers = Workers::default();
-    assert_eq!(workers.connected("one", true), Seen::Current);
+    assert_eq!(workers.connected("one", Fit::Yes), Seen::Current);
     workers.clear();
     assert_eq!(workers.current(), None);
     // However often the Machine reports it, and whether or not its launch fits.
-    for fits in [true, false, true] {
-        let seen = workers.connected("one", fits);
+    for fit in [Fit::Yes, Fit::No, Fit::Untold] {
+        let seen = workers.connected("one", fit);
         assert_eq!(seen, Seen::Replaceable);
         assert!(!seen.takes_prompts() && !seen.output_counts());
         assert!(!seen.replaced_by(false));
@@ -79,29 +79,39 @@ fn a_cleared_worker_gets_nothing_until_an_admitted_prompt_replaces_it() {
         assert_eq!(workers.get("one"), Some(Epoch::Cleared));
     }
 
-    let seen = workers.connected("two", true);
+    let seen = workers.connected("two", Fit::Yes);
     assert!(seen.takes_prompts() && seen.output_counts());
     assert!(!seen.replaced_by(true));
     assert_eq!(workers.current(), Some("two"));
     // Now it is an epoch that is over, and stays that when the next one is cleared.
-    assert_eq!(workers.connected("one", true), Seen::Held);
+    assert_eq!(workers.connected("one", Fit::Yes), Seen::Held);
     workers.clear();
-    assert_eq!(workers.connected("one", true), Seen::Held);
-    assert_eq!(workers.connected("two", true), Seen::Replaceable);
+    assert_eq!(workers.connected("one", Fit::Yes), Seen::Held);
+    assert_eq!(workers.connected("two", Fit::Yes), Seen::Replaceable);
 }
 
 #[test]
 fn an_epoch_that_is_over_never_becomes_current_again() {
     let mut workers = Workers::default();
-    assert_eq!(workers.connected("one", false), Seen::Unknown);
+    assert_eq!(workers.connected("one", Fit::No), Seen::Unknown);
     assert_eq!(workers, Workers::default());
-    workers.connected("one", true);
-    workers.connected("two", true);
+    workers.connected("one", Fit::Yes);
+    workers.connected("two", Fit::Yes);
     let before = workers.clone();
-    let seen = workers.connected("one", true);
+    let seen = workers.connected("one", Fit::Yes);
     assert_eq!(seen, Seen::Held);
     assert!(!seen.takes_prompts() && !seen.output_counts() && !seen.replaced_by(true));
     assert_eq!(workers, before);
+}
+
+#[test]
+fn a_known_worker_that_no_longer_fits_gets_nothing() {
+    let mut workers = Workers::default();
+    workers.connected("one", Fit::Yes);
+    assert_eq!(workers.connected("one", Fit::Untold), Seen::Current);
+    let seen = workers.connected("one", Fit::No);
+    assert_eq!(seen, Seen::Outdated);
+    assert!(!seen.takes_prompts() && !seen.output_counts() && !seen.replaced_by(true));
 }
 
 #[test]
