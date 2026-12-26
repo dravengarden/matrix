@@ -1,0 +1,207 @@
+use super::{moving::*, *};
+use crate::actor_ledger::{HomeWriter, RecoveryEvidence, Startup};
+use crate::session_rows::SessionTables;
+use serde_json::json;
+
+const AT: At<'static> = At {
+    session: "s",
+    owner: 1,
+    generation: "next",
+};
+const FIRST: At<'static> = At {
+    generation: "first",
+    ..AT
+};
+
+fn writer(dir: &std::path::Path) -> HomeWriter {
+    let mut writer = HomeWriter::open(
+        dir,
+        10,
+        1024,
+        Startup::Live,
+        RecoveryEvidence {
+            deleted: &[],
+            revoked: &[],
+        },
+    )
+    .unwrap();
+    writer.install_core::<SessionTables>().unwrap();
+    writer.install_core::<Tables>().unwrap();
+    writer
+}
+
+fn main_db(path: &std::path::Path) -> Result<Connection> {
+    let db = Connection::open(path)?;
+    db.execute_batch("CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT NOT NULL CHECK(json_valid(value)));
+        INSERT INTO settings VALUES('session_context:s','{\"revision\":1,\"applied_revision\":1,\"extra\":2}');
+        INSERT INTO settings VALUES('session_fork:s','{\"source_session_id\":\"a\",\"source_agent_session_id\":\"thread\",\"operation\":\"fork\",\"state\":\"forked\"}');")?;
+    Ok(db)
+}
+
+fn commit<T>(db: &mut Connection, f: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
+    let tx = db.transaction()?;
+    let answer = f(&tx)?;
+    tx.commit()?;
+    Ok(answer)
+}
+
+use rusqlite::Transaction;
+
+fn initialize(w: &mut HomeWriter) -> Result<()> {
+    w.core::<SessionTables, _>(|tx| {
+        session_rows::take(tx, "s")?;
+        seed(tx, FIRST)
+    })
+}
+
+fn recover(w: &mut HomeWriter, main: &mut Connection) -> Result<Place> {
+    w.core::<SessionTables, _>(|tx| recover_home(tx, main, "s"))?;
+    w.core::<SessionTables, _>(|home| commit(main, |tx| recover_main(tx, home, "s")))
+}
+
+#[test]
+fn every_commit_of_a_move_and_return_survives_a_restart() -> Result<()> {
+    for stop in 0..=8 {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("main.db");
+        {
+            let mut w = writer(dir.path());
+            let mut main = main_db(&path)?;
+            initialize(&mut w)?;
+            if stop >= 1 {
+                commit(&mut main, |tx| begin(tx, AT, "first"))?;
+            }
+            if stop >= 2 {
+                w.core::<SessionTables, _>(|tx| import(tx, &main, AT))?;
+            }
+            if stop >= 3 {
+                assert_eq!(recover(&mut w, &mut main)?, Place::Actor);
+            }
+            if stop >= 4 {
+                w.core::<SessionTables, _>(|tx| {
+                    let rows = AT.read(tx)?;
+                    assert_eq!(rows.fork()?.unwrap().state, ForkState::Forked);
+                    let mut context = rows.context()?;
+                    context.revision = 2;
+                    context.applied_revision = 2;
+                    AT.change(tx, &rows, &context)?;
+                    assert!(AT.change(tx, &rows, &context).is_err());
+                    Ok(())
+                })?;
+            }
+            if stop >= 5 {
+                w.core::<SessionTables, _>(|tx| leave(tx, AT))?;
+            }
+            if stop >= 6 {
+                w.core::<SessionTables, _>(|db| commit(&mut main, |tx| put_back(tx, db, AT)))?;
+            }
+            if stop >= 7 {
+                w.core::<SessionTables, _>(|tx| finish_return(tx, &main, AT))?;
+            }
+            if stop >= 8 {
+                assert_eq!(recover(&mut w, &mut main)?, Place::Main);
+            }
+        }
+        let mut main = Connection::open(&path)?;
+        let mut w = writer(dir.path());
+        for _ in 0..2 {
+            let place = recover(&mut w, &mut main)?;
+            let expected = if (2..7).contains(&stop) {
+                Place::Actor
+            } else {
+                Place::Main
+            };
+            assert_eq!(place, expected, "step {stop}");
+            let rows = if place == Place::Actor {
+                w.core::<SessionTables, _>(|tx| AT.read(tx))?
+            } else {
+                main_rows(&main, "s")?
+            };
+            assert_eq!(rows.context()?.revision, if stop >= 4 { 2 } else { 1 });
+            assert_eq!(rows.fork()?.unwrap().operation, "fork");
+            assert_eq!(
+                decode::<Value>(rows.context.as_deref())?.unwrap()["extra"],
+                2
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn empty_payload_still_needs_a_generation_and_an_old_store_is_refused() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut w = writer(dir.path());
+    let mut main = main_db(&dir.path().join("main"))?;
+    main.execute("DELETE FROM settings", [])?;
+    let mut old = main_db(&dir.path().join("old"))?;
+    initialize(&mut w)?;
+    commit(&mut main, |tx| begin(tx, AT, "first"))?;
+    assert!(
+        w.core::<SessionTables, _>(|tx| take(tx, &main, AT, dir.path()))
+            .is_err()
+    );
+    w.core::<SessionTables, _>(|tx| import(tx, &main, AT))?;
+    assert!(recover(&mut w, &mut old).is_err());
+    assert_eq!(recover(&mut w, &mut main)?, Place::Actor);
+    w.core::<SessionTables, _>(|tx| {
+        assert_eq!(AT.read(tx)?, Rows::default());
+        assert!(FIRST.read(tx).is_err());
+        assert!(At { owner: 2, ..AT }.read(tx).is_err());
+        leave(tx, AT)
+    })?;
+    w.core::<SessionTables, _>(|db| commit(&mut main, |tx| put_back(tx, db, AT)))?;
+    w.core::<SessionTables, _>(|tx| finish_return(tx, &main, AT))?;
+    assert!(recover(&mut w, &mut old).is_err());
+    assert_eq!(recover(&mut w, &mut main)?, Place::Main);
+    let again = At {
+        generation: "third",
+        ..AT
+    };
+    commit(&mut main, |tx| begin(tx, again, "next"))?;
+    w.core::<SessionTables, _>(|tx| import(tx, &main, again))?;
+    assert_eq!(recover(&mut w, &mut main)?, Place::Actor);
+    w.core::<SessionTables, _>(|tx| {
+        tx.execute("DELETE FROM core_session_context_rows", [])?;
+        Ok(())
+    })?;
+    assert!(recover(&mut w, &mut main).is_err());
+    Ok(())
+}
+
+#[test]
+fn fence_covers_renames_and_unsettled_receipts_never_move() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut w = writer(dir.path());
+    let mut main = main_db(&dir.path().join("main"))?;
+    initialize(&mut w)?;
+    main.execute("DELETE FROM settings WHERE key='session_fork:s'", [])?;
+    main.execute("INSERT INTO settings VALUES('other','null')", [])?;
+    for value in [
+        json!({"revision":1}),
+        json!({"revision":0,"delivery":{
+        "operation":"op","fingerprint":"x","session_id":"s","state":"unknown"}}),
+        json!({}),
+    ] {
+        main.execute(
+            "UPDATE settings SET value=? WHERE key='session_context:s'",
+            [value.to_string()],
+        )?;
+        commit(&mut main, |tx| begin(tx, AT, "first"))?;
+        for sql in [
+            "INSERT INTO settings VALUES('session_fork:s','null')",
+            "DELETE FROM settings WHERE key='session_context:s'",
+            "UPDATE settings SET value='null' WHERE key='session_context:s'",
+            "UPDATE settings SET key='session_fork:s' WHERE key='other'",
+            "UPDATE settings SET key='out' WHERE key='session_context:s'",
+        ] {
+            assert!(main.execute(sql, []).is_err(), "{sql}");
+        }
+        assert!(
+            w.core::<SessionTables, _>(|tx| import(tx, &main, AT))
+                .is_err()
+        );
+        assert_eq!(recover(&mut w, &mut main)?, Place::Main);
+    }
+    Ok(())
+}

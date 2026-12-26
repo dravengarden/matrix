@@ -481,30 +481,39 @@ pub fn read(hub: &crate::core::Hub, id: &str) -> Result<Context, String> {
                 .map_err(|_| "Session context is unreadable; no agent was changed".to_owned())
         },
     )?;
-    if context.applied_revision > context.revision
-        || validate_sources(&context.sources).is_err()
-        || context.delivery.as_ref().is_some_and(|delivery| {
-            !matches!(
-                delivery.state.as_str(),
-                "preparing" | "accepted" | "failed" | "unknown" | "cancelled"
-            )
-        })
-    {
-        return Err(
-            "Session context has an invalid revision or receipt; no agent was changed".into(),
-        );
-    }
+    context.validate()?;
     Ok(context)
 }
 
-pub fn pending(hub: &crate::core::Hub, id: &str) -> bool {
-    read(hub, id).map_or(true, |context| {
-        context.revision != context.applied_revision
-            || context
+impl Context {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.applied_revision > self.revision
+            || validate_sources(&self.sources).is_err()
+            || self.delivery.as_ref().is_some_and(|delivery| {
+                !matches!(
+                    delivery.state.as_str(),
+                    "preparing" | "accepted" | "failed" | "unknown" | "cancelled"
+                )
+            })
+        {
+            return Err(
+                "Session context has an invalid revision or receipt; no agent was changed".into(),
+            );
+        }
+        Ok(())
+    }
+
+    pub fn pending(&self) -> bool {
+        self.revision != self.applied_revision
+            || self
                 .delivery
                 .as_ref()
                 .is_some_and(|delivery| matches!(delivery.state.as_str(), "preparing" | "unknown"))
-    })
+    }
+}
+
+pub fn pending(hub: &crate::core::Hub, id: &str) -> bool {
+    read(hub, id).map_or(true, |context| context.pending())
 }
 
 /// Queue admission uses the same fence as dispatch, without reading sessions
