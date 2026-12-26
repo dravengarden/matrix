@@ -814,3 +814,55 @@ fn trash_reservation_preserves_bulk_and_scheduled_drafts() {
     );
     drop(reservation);
 }
+
+fn shown(hub: &Hub) -> Option<String> {
+    hub.session_info("s").unwrap().meta.resource_wait
+}
+
+/// The store could not record it: a person sends it, whoever else asks.
+#[test]
+fn a_prompt_that_was_not_recorded_leaves_only_for_a_person() {
+    let hub = session_with_queue("s");
+    hub.keep_for_person("s", "cmid-1");
+    for revive in [false, true] {
+        let decided = hub.drain_decision_for("s", revive, false);
+        assert_eq!(decided, Some(DrainDecision::AwaitsRetry));
+    }
+    let decided = hub.drain_decision_for("s", false, true);
+    assert_eq!(decided, Some(DrainDecision::Dispatch));
+    assert_eq!(hub.head_for_person("s"), Some(true));
+}
+
+/// Another prompt that a person puts first goes, and what ends its wait leaves the
+/// other one where it is, with its reason.
+#[test]
+fn a_prompt_that_was_not_recorded_stays_while_another_one_goes() {
+    let hub = session_with_queue("s");
+    let person = crate::prompt_origin::RequestCaller::Person;
+    hub.submit("s", "second".into(), vec![], Some("cmid-2".into()), &person);
+    hub.keep_for_person("s", "cmid-1");
+    let ids = {
+        let sessions = hub.inner.sessions.lock();
+        let rows = sessions["s"].queue.iter().map(|row| row.id.clone());
+        rows.rev().collect::<Vec<_>>()
+    };
+    hub.reorder_queue("s", &ids);
+    assert_eq!(hub.head_for_person("s"), Some(false));
+    let decided = hub.drain_decision_for("s", false, false);
+    assert_eq!(decided, Some(DrainDecision::Dispatch));
+    hub.wait_for_dispatch("s", "no memory", None);
+    assert!(hub.clear_resource_wait_unless_held("s"));
+    assert_eq!(shown(&hub).as_deref(), Some(wait_reason::NOT_STORED));
+    // The other one is gone.
+    assert!(hub.remove_queued("s", &ids[0]));
+    let decided = hub.drain_decision_for("s", false, false);
+    assert_eq!(decided, Some(DrainDecision::AwaitsRetry));
+    assert!(!hub.clear_idle_resource_wait("s"));
+    // Its reason goes with it, whatever else is queued.
+    hub.submit("s", "third".into(), vec![], Some("cmid-3".into()), &person);
+    assert!(hub.remove_queued("s", &ids[1]));
+    assert!(hub.clear_idle_resource_wait("s"));
+    assert_eq!(shown(&hub), None);
+    let decided = hub.drain_decision_for("s", false, false);
+    assert_eq!(decided, Some(DrainDecision::Dispatch));
+}

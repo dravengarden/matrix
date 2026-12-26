@@ -26,6 +26,7 @@ enum Command {
     Send(String),
     /// Whoever hears this says it back.
     Echo(String),
+    SendAs(String),
     Remind(i64),
     Panic,
 }
@@ -100,6 +101,15 @@ impl RustActor for Tally {
                     effect_id: format!("tally/{}/send", call.op_id),
                     class: EffectClass::Unverifiable,
                     payload: json!({"kind": kind}),
+                });
+                decision
+            }
+            ActorInput::Command(Command::SendAs(effect_id)) => {
+                let mut decision = add(total, 1);
+                decision.effects.push(NewEffect {
+                    effect_id,
+                    class: EffectClass::Unverifiable,
+                    payload: json!({}),
                 });
                 decision
             }
@@ -481,6 +491,31 @@ async fn a_rust_actor_needs_no_pack() -> Result<()> {
         ask(&host, "tally:a", "1", json!({"add":1})).await?.reply,
         Some(json!(1))
     );
+    host.shutdown().await?;
+    Ok(())
+}
+
+/// Packs may use every effect ID that `names` does not list.
+#[tokio::test]
+async fn a_rust_actor_uses_listed_effect_ids_only() -> Result<()> {
+    let dir = tempdir()?;
+    let host = tally(dir.path()).await?;
+    let send = |id: &str| json!({"sendAs": id});
+    for (n, id) in ["other/1", "tally", "swarm-1:start", " tally/1", ""]
+        .into_iter()
+        .enumerate()
+    {
+        let said = ask(&host, "tally:a", &format!("no-{n}"), send(id)).await;
+        let error = said.err().expect(id).to_string();
+        assert_eq!(error, "`names` does not list this effect ID", "{id}");
+    }
+    // Nothing of such a turn stays.
+    for table in ["effects", "core_tally_rows", "log"] {
+        let rows = host.scalar(&format!("SELECT count(*) FROM {table}"));
+        assert_eq!(rows, 0, "{table}");
+    }
+    ask(&host, "tally:a", "yes", send("tally/1")).await?;
+    assert_eq!(host.scalar("SELECT count(*) FROM effects"), 1);
     host.shutdown().await?;
     Ok(())
 }

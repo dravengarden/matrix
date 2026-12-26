@@ -30,6 +30,7 @@ mod births;
 mod held;
 mod held_change;
 mod prompts;
+mod restored;
 mod settled;
 mod widgets;
 

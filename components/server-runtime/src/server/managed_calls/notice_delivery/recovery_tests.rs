@@ -168,14 +168,6 @@ pub(super) fn set_parent(hub: &Hub, parent: &str, status: &str) {
     }
 }
 
-/// What was recorded for each case, by the names in the case.
-pub(super) fn recorded(table: &str) -> HashMap<&str, &str> {
-    table
-        .lines()
-        .filter_map(|line| line.split_once(": "))
-        .collect()
-}
-
 #[tokio::test]
 async fn recovery_of_a_call_notice_decides_as_recorded() {
     let (store, root) = setup_store("recorded-calls").await;

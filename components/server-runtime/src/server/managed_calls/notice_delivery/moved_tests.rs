@@ -1,5 +1,5 @@
-//! A start that finds open notices: the import and the recovery on the actors,
-//! against what is recorded for the main Store.
+//! A start whose notices are in the Home ledger: only copies of them are left in the
+//! queues of the Hub.
 use std::{
     path::Path,
     sync::{Arc, atomic::AtomicUsize},
@@ -9,10 +9,7 @@ use std::{
 use anyhow::Result;
 use serde_json::json;
 
-use super::recovery_tests::{
-    CALL_NOTICES, PEER_NOTICES, call_cases, call_ids, own, peer_cases, peer_ids, queue_row, queued,
-    recorded, set_parent, stored, user_chunk,
-};
+use super::recovery_tests::{own, queue_row, user_chunk};
 use super::tests::{TestController, admit_and_complete_call, insert_parent, setup_store};
 use super::*;
 use crate::{
@@ -23,14 +20,8 @@ use crate::{
     core::Event,
     ledger_format,
     prompt_origin::DeliveryOrigin,
-    server::{
-        notice_actor::{Because, Command},
-        startup_tasks::reconcile_runtimes,
-    },
-    store::{
-        notices::{ledger as rows, start::NoticeHold},
-        preferences::faults::failing_at,
-    },
+    server::startup_tasks::reconcile_runtimes,
+    store::notices::{ledger as rows, start::NoticeHold},
 };
 
 /// The Home of a start, which gets the notices.
@@ -55,7 +46,7 @@ impl Home {
     async fn import(&self, store: &Store, hold: &NoticeHold) -> Result<()> {
         let path = self.dir.path();
         store
-            .move_notices_for_test(hold, path, self.host.ledger(), &floor(path))
+            .move_with_open_for_test(hold, path, self.host.ledger(), &floor(path))
             .await
     }
 
@@ -90,249 +81,9 @@ fn floor(dir: &Path) -> std::path::PathBuf {
     dir.join("floor.json")
 }
 
-/// The number behind `name=`.
-fn count(line: &str, name: &str) -> usize {
-    let value = line.split(&format!("{name}=")).nth(1).unwrap();
-    value.split(' ').next().unwrap().parse().unwrap()
-}
-
 /// Nothing goes to an agent through the Hub any more.
 fn hub_is_quiet(ctrl: &mut TestController) {
     assert!(ctrl.dispatch_rx.try_recv().is_err());
-}
-
-/// The old rows still say that some were handed over. Nobody looks at them.
-async fn actors_decide(hub: &Hub, store: &Store) {
-    let later = now_ms() + 3_600_000;
-    let decided = unanswered::settle_unanswered(hub, store, later, |_| false);
-    assert_eq!(decided.await, 0);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn imported_call_notices_are_recovered_as_recorded() -> Result<()> {
-    let recorded = recorded(CALL_NOTICES);
-    for crash in [
-        None,
-        Some("before the ledger commit"),
-        Some("after the ledger commit"),
-    ] {
-        let (store, root) = setup_store("moved-calls").await;
-        let hold = store.hold_notices()?;
-        let cases = call_cases(&store).await;
-        let mut ctrl = TestController::start(&store).await;
-        for (index, (.., parent, _)) in cases.iter().enumerate() {
-            set_parent(&ctrl.hub, &call_ids(index).0, parent);
-        }
-        // Whatever drains now meets the hold.
-        while ctrl.dispatch_rx.try_recv().is_ok() {}
-        let home = Home::open(&store).await?;
-        let moved = match crash {
-            Some(point) => failing_at(point, home.import(&store, &hold)).await,
-            None => home.import(&store, &hold).await,
-        };
-        let stays = crash == Some("before the ledger commit");
-        assert_eq!(moved.is_err(), stays, "{moved:?}");
-        assert_eq!(store.notices_tell_themselves().await?, !stays);
-        home.sends_nothing();
-        drop(hold);
-        if stays {
-            // The recovery of today goes on with the old rows.
-            recover_in(&ctrl.hub, &store).await;
-            for (index, (events, state, parent, copy)) in cases.iter().enumerate() {
-                let (session, id) = call_ids(index);
-                let state = if *state == "owned" { "claimed" } else { state };
-                let case = format!("{events} {state} {parent} {copy}");
-                let (end, _) = recorded[case.as_str()].split_once(' ').unwrap();
-                // Without the place of an echo no start looks at it again.
-                let end = if state == "unknown" {
-                    "Unknown/turn_unconfirmed@-"
-                } else {
-                    end
-                };
-                assert_eq!(stored(&store, &session, &id).await, end, "{case}");
-            }
-            settle(&home.host).await?;
-            home.sends_nothing();
-            ctrl.stop().await;
-            let _ = std::fs::remove_dir_all(&root);
-            continue;
-        }
-
-        // The second one is a start after a crash between a decision and the queue.
-        for start in 0..2 {
-            assert!(!recover_in(&ctrl.hub, &store).await);
-            settle(&home.host).await?;
-            hub_is_quiet(&mut ctrl);
-            actors_decide(&ctrl.hub, &store).await;
-            for (index, case) in cases.iter().enumerate() {
-                let (events, state, parent, copy) = case;
-                let (session, id) = call_ids(index);
-                let case = format!("{events} {state} {parent} {copy}");
-                assert_eq!(queued(&ctrl.hub, &session, &id), 0, "{crash:?} {case}");
-                let told = home.told(&session);
-                assert!(told.iter().all(|(notice, _)| *notice == id));
-                let was = recorded[case.as_str()];
-                let (end, _) = was.split_once(' ').unwrap();
-                let sent = count(was, "queue") + count(was, "sent");
-                match *state {
-                    // No start has a claim of its own before the import, so this
-                    // is one that the last Controller lost.
-                    "owned" => {
-                        let lost = format!("{events} claimed {parent} {copy}");
-                        let (end, _) = recorded[lost.as_str()].split_once(' ').unwrap();
-                        assert_eq!(home.stored(&session, &id), end, "{case}");
-                        assert!(told.is_empty(), "{case}");
-                    }
-                    // Settled. Only the actor's own read of the transcript can
-                    // still change it, see `the_rules_settle_the_notices_as_the_main_store_does`.
-                    "unknown" => {
-                        let end = "Unknown/turn_unconfirmed@-";
-                        assert_eq!(home.stored(&session, &id), end, "{case}");
-                        assert!(told.is_empty(), "{case}");
-                    }
-                    _ => {
-                        assert_eq!(home.stored(&session, &id), end, "{case}");
-                        let again = usize::from(end == "Enqueued/-@-" && sent > 0);
-                        assert_eq!(told.len(), again, "{case}: {told:?}");
-                    }
-                }
-            }
-            if start == 0 {
-                for (index, (.., copy)) in cases.iter().enumerate() {
-                    let (session, id) = call_ids(index);
-                    if *copy == "queued" {
-                        let row = queue_row(&id, &DeliveryOrigin::cowboy("managed_call"));
-                        store.update_pending(&session, &[row], &[]).await?;
-                    }
-                }
-                ctrl.stop().await;
-                ctrl = TestController::start(&store).await;
-                for (index, (.., parent, _)) in cases.iter().enumerate() {
-                    set_parent(&ctrl.hub, &call_ids(index).0, parent);
-                }
-                while ctrl.dispatch_rx.try_recv().is_ok() {}
-            }
-        }
-        ctrl.stop().await;
-        let _ = std::fs::remove_dir_all(&root);
-    }
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn imported_peer_notices_are_recovered_as_recorded() -> Result<()> {
-    let recorded = recorded(PEER_NOTICES);
-    let (store, root) = setup_store("moved-peers").await;
-    let hold = store.hold_notices()?;
-    let cases = peer_cases(&store, &["never", "sent", "returned"]).await;
-    let mut ctrl = TestController::start(&store).await;
-    for (index, (kind, ..)) in cases.iter().enumerate() {
-        ctrl.hub.set_paused(&peer_ids(index, kind).0, true);
-    }
-    let home = Home::open(&store).await?;
-    home.import(&store, &hold).await?;
-    home.sends_nothing();
-    drop(hold);
-    for _ in 0..2 {
-        // The ID of a client's message is not free, so those wait for a person.
-        assert!(recover_in(&ctrl.hub, &store).await);
-        settle(&home.host).await?;
-        hub_is_quiet(&mut ctrl);
-        for (index, (kind, dispatch, flight, copy)) in cases.iter().enumerate() {
-            let (session, id) = peer_ids(index, kind);
-            let case = format!("{kind} {dispatch} {flight} {copy}");
-            let was = recorded[case.as_str()];
-            let (end, _) = was.split_once(' ').unwrap();
-            let now = home.stored(&session, &id);
-            assert_eq!(now.split('@').next(), Some(end), "{case}");
-            let foreign = ["client", "both"].contains(copy);
-            let again = !foreign && end == "Enqueued/-" && count(was, "old") > 0;
-            assert_eq!(home.told(&session).len(), usize::from(again), "{case}");
-            if *copy == "client" {
-                assert_eq!(queued(&ctrl.hub, &session, &id), 1, "{case}");
-            } else if !foreign {
-                let left = usize::from(*copy == "ours" && !again);
-                assert_eq!(queued(&ctrl.hub, &session, &id), left, "{case}");
-            }
-        }
-    }
-    ctrl.stop().await;
-
-    let (store, other) = setup_store("moved-peers-client").await;
-    let hold = store.hold_notices()?;
-    peer_cases(&store, &["client"]).await;
-    let home = Home::open(&store).await?;
-    let refused = home.import(&store, &hold).await.unwrap_err();
-    assert!(format!("{refused:#}").contains("a message of a client has its ID"));
-    assert!(!store.notices_tell_themselves().await?);
-    for root in [root, other] {
-        let _ = std::fs::remove_dir_all(&root);
-    }
-    Ok(())
-}
-
-/// An unsent notice of each other kind, and the claimed one of a workflow. All rows
-/// of their work are left out.
-const OTHERS: &str = "
-    PRAGMA foreign_keys=OFF;
-    INSERT INTO background_command_notices(completion_id,command_id,parent_session_id,
-        clear_generation,state,notice_text,created_at_ms,updated_at_ms)
-    VALUES ('bg-command-notice:c','c','p',0,'enqueued','command',30,30);
-    INSERT INTO workflow_notices(completion_id,workflow_id,parent_session_id,
-        clear_generation,state,notice_text,created_at_ms,updated_at_ms)
-    VALUES ('workflow-notice:w','w','p',0,'enqueued','workflow',20,20);
-    INSERT INTO workflow_notices(completion_id,workflow_id,parent_session_id,
-        clear_generation,state,notice_text,dispatch_started_at_ms,created_at_ms,updated_at_ms)
-    VALUES ('workflow-notice:lost','lost','p',0,'enqueued','lost',5,5,5);
-    INSERT INTO approval_notices(completion_id,approval_id,parent_session_id,outcome,
-        clear_generation,state,notice_text,created_at_ms,updated_at_ms)
-    VALUES ('approval-notice:x','x','p','declined',0,'enqueued','approval',10,10);
-    PRAGMA foreign_keys=ON;";
-
-/// They keep their IDs and their order: first as they stand in the queue, then by
-/// age. One that a worker may have is not told again, however old it is.
-#[tokio::test]
-async fn unsent_notices_keep_their_order_and_uncertain_ones_are_never_told() -> Result<()> {
-    let (store, root) = setup_store("moved-order").await;
-    insert_parent(&store, "p", "exited").await;
-    store.execute_for_test(OTHERS).await?;
-    admit_and_complete_call(&store, "p", "one", 40).await;
-    let row = queue_row(
-        "bg-command-notice:c",
-        &DeliveryOrigin::cowboy("background_command"),
-    );
-    store.update_pending("p", &[row], &[]).await?;
-    let hold = store.hold_notices()?;
-    let mut ctrl = TestController::start(&store).await;
-    ctrl.hub.set_paused("p", true);
-    let home = Home::open(&store).await?;
-    home.import(&store, &hold).await?;
-    drop(hold);
-    assert!(!recover_in(&ctrl.hub, &store).await);
-    settle(&home.host).await?;
-    hub_is_quiet(&mut ctrl);
-    let told = home.told("p");
-    let ids: Vec<_> = told.iter().map(|(id, _)| id.as_str()).collect();
-    assert_eq!(
-        ids,
-        [
-            "bg-command-notice:c",
-            "approval-notice:x",
-            "workflow-notice:w",
-            "call-notice:one",
-        ]
-    );
-    assert_eq!(told[0].1, "command");
-    assert!(told[3].1.contains("one"), "{}", told[3].1);
-    let lost = "workflow-notice:lost";
-    assert_eq!(
-        home.stored("p", lost),
-        "Unknown/dispatch_unconfirmed@-",
-        "it waits for its echo or a person"
-    );
-    ctrl.stop().await;
-    let _ = std::fs::remove_dir_all(&root);
-    Ok(())
 }
 
 /// The queue of "p" and its drafts: ID, message ID, text.
@@ -350,8 +101,8 @@ fn in_hub(hub: &Hub) -> (Rows, Rows) {
 }
 
 /// The copies of moved notices leave the queue, and the messages of the owner around
-/// them stay as they are, in the Hub and in the main Store. The unsent one is told once
-/// by its actor and the uncertain one never, also after a crash before the recovery.
+/// them stay as they are, in the Hub and in the main Store. Nobody is told by that,
+/// also after a crash before the recovery.
 #[tokio::test]
 async fn only_the_copies_of_moved_notices_leave_a_queue() -> Result<()> {
     const COPIES: [&str; 2] = ["call-notice:unsent", "call-notice:lost"];
@@ -389,21 +140,20 @@ async fn only_the_copies_of_moved_notices_leave_a_queue() -> Result<()> {
             ctrl = TestController::start(&store).await;
             ctrl.hub.set_paused("p", true);
         }
-        // Until the recovery has decided, a copy only waits.
+        // Its actor has the notice, so the dispatcher never sends a copy.
         for id in COPIES {
             let gate = before_notice_dispatch_in(&ctrl.hub, Some(&store), "p", Some(id)).await;
-            assert!(matches!(gate, DispatchGate::Requeue(_)), "{id}: {gate:?}");
+            assert_eq!(gate, DispatchGate::DropDuplicate, "{id}");
         }
         for _ in 0..2 {
             assert!(!recover_in(&ctrl.hub, &store).await);
             settle(&home.host).await?;
             hub_is_quiet(&mut ctrl);
             assert_eq!(in_hub(&ctrl.hub), left);
-            let told = home.told("p");
-            let told: Vec<_> = told.iter().map(|(id, _)| id.as_str()).collect();
-            assert_eq!(told, [COPIES[0]]);
-            let lost = home.stored("p", COPIES[1]);
-            assert_eq!(lost, "Unknown/dispatch_unconfirmed@-");
+            assert!(home.told("p").is_empty());
+            for id in COPIES {
+                assert_eq!(home.stored("p", id), "Enqueued/-@-");
+            }
         }
         // A copy that shows up later is dropped by the dispatcher, and what is not a
         // copy goes on.
@@ -452,49 +202,7 @@ async fn a_copy_that_is_held_goes_with_a_later_recovery() -> Result<()> {
     assert_eq!(in_hub(&ctrl.hub).0, rows(&[]));
     hub_is_quiet(&mut ctrl);
     assert!(home.told("p").is_empty());
-    assert_eq!(home.stored("p", lost), "Unknown/dispatch_unconfirmed@-");
-    ctrl.stop().await;
-    let _ = std::fs::remove_dir_all(&root);
-    Ok(())
-}
-
-/// A result that is read between the import and the recovery.
-#[tokio::test]
-async fn a_notice_read_before_the_recovery_is_not_told() -> Result<()> {
-    let (store, root) = setup_store("moved-read").await;
-    insert_parent(&store, "p", "exited").await;
-    for id in ["unsent", "lost"] {
-        admit_and_complete_call(&store, "p", id, 1_000).await;
-    }
-    let lost = "call-notice:lost";
-    store
-        .begin_call_notice_dispatch("p", lost, "cmd", 2_000)
-        .await?;
-    let hold = store.hold_notices()?;
-    let ctrl = TestController::start(&store).await;
-    let home = Home::open(&store).await?;
-    home.import(&store, &hold).await?;
-    drop(hold);
-    let actors = Decides(Arc::clone(&home.host), AtomicUsize::new(1_000));
-    for id in ["unsent", "lost"] {
-        let read = Command::Untell {
-            notice: format!("call-notice:{id}"),
-            subject: id.into(),
-            because: Because::Read,
-        };
-        actors.give("p", &read).await?;
-    }
-    settle(&home.host).await?;
-    assert_eq!(
-        home.stored("p", "call-notice:unsent"),
-        "Consumed/result_read@-"
-    );
-    // The session has never heard of this one and would say that it did not leave.
     assert_eq!(home.stored("p", lost), "Enqueued/-@-");
-    assert!(!recover_in(&ctrl.hub, &store).await);
-    settle(&home.host).await?;
-    assert_eq!(home.stored("p", lost), "Consumed/result_read@-");
-    assert!(home.told("p").is_empty());
     ctrl.stop().await;
     let _ = std::fs::remove_dir_all(&root);
     Ok(())
@@ -580,10 +288,11 @@ async fn turn_is_judged(ctrl: &TestController, store: &Store) {
     assert!(!ctrl.hub.runtime_reconciliation_pending());
 }
 
-/// The order of a start: the notices are in the Home before the end of a turn that
-/// was cut off can settle one, however long the Home takes to open.
+/// The order of a start: nothing settles a notice before the move is decided, however
+/// long the Home takes to open. These are open, so they stay, and the main Store goes on
+/// as if nobody had asked for the move.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_home_that_opens_slowly_gets_the_notices_first() -> Result<()> {
+async fn a_home_that_opens_slowly_holds_the_notices_until_the_move_is_decided() -> Result<()> {
     // Without a move nothing waits, and the main Store settles its own.
     let (store, root) = setup_store("slow-home-main").await;
     working(&store).await;
@@ -618,30 +327,24 @@ async fn a_home_that_opens_slowly_gets_the_notices_first() -> Result<()> {
     assert!(matches!(gate, DispatchGate::Requeue(_)), "{gate:?}");
 
     let home = Home::open(&store).await?;
-    home.import(&store, &hold).await?;
+    let path = home.dir.path();
+    let refused = store
+        .move_notices_for_test(&hold, path, home.host.ledger(), &floor(path))
+        .await;
+    let refused = format!("{:#}", refused.unwrap_err());
+    assert!(refused.contains("is not over"), "{refused}");
     home.sends_nothing();
-    assert_eq!(home.stored("p", "call-notice:arrived"), "Accepted/-@7");
     assert!(ctrl.hub.runtime_reconciliation_pending());
     drop(hold);
     judged.await?;
-    // The end of the turn is stored although the old rows cannot change any more.
     turn_is_judged(&ctrl, &store).await;
-    let accepted = (NoticeDeliveryState::Accepted, None);
-    assert_eq!(main_store(&store, "arrived").await, accepted);
-
-    assert!(!recover_in(&ctrl.hub, &store).await);
-    settle(&home.host).await?;
+    let stopped = Some("worker_stopped".to_owned());
+    assert_eq!(
+        main_store(&store, "arrived").await,
+        (NoticeDeliveryState::Unknown, stopped)
+    );
+    home.sends_nothing();
     hub_is_quiet(&mut ctrl);
-    for (id, end) in [
-        ("arrived", "Unknown/turn_unconfirmed@7"),
-        ("lost", "Unknown/dispatch_unconfirmed@-"),
-        ("unsent", "Enqueued/-@-"),
-    ] {
-        assert_eq!(home.stored("p", &format!("call-notice:{id}")), end);
-    }
-    let told = home.told("p");
-    assert_eq!(told.len(), 1);
-    assert_eq!(told[0].0, "call-notice:unsent");
     ctrl.stop().await;
     let _ = std::fs::remove_dir_all(&root);
     Ok(())

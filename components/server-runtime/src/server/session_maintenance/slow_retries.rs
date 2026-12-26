@@ -1,4 +1,5 @@
-//! The slow retry of a notice that waits at a session actor after a lasting refusal.
+//! The slow retry of a notice that waits at a session actor after a lasting refusal, and
+//! of any prompt there that the store could not record.
 //!
 //! Only a prompt that certainly did not leave comes back to the queue of an actor, so
 //! one more try cannot send it twice. Maintenance leaves such a head alone; once an hour
@@ -6,7 +7,7 @@
 //! [`TRIES`] of them it waits until something else lets its queue go on. Nothing is
 //! stored: a new Controller begins again, with a whole wait.
 //!
-//! Never for a session of Claude: the Hub does not repeat a refusal of the dispatcher by
+//! Never for a session of Claude or of another protected Provider: the Hub does not repeat a refusal of the dispatcher by
 //! itself, and no new way may start a worker or send a prompt there.
 use std::{
     collections::HashMap,
@@ -33,7 +34,7 @@ struct Slow {
 pub(super) struct SlowRetries(parking_lot::Mutex<HashMap<String, HashMap<String, Slow>>>);
 
 impl SlowRetries {
-    /// Let the refused notices whose wait is over take part in this round. A gate that
+    /// Let the refused prompts whose wait is over take part in this round. A gate that
     /// holds one does not use up its try.
     pub(super) fn begin_round(
         &self,
@@ -58,7 +59,7 @@ impl SlowRetries {
                 head.refused
                     && !head.requested
                     && !head.awaits_target
-                    && notice
+                    && (notice || head.not_stored())
                     && may_retry(session)
             }) else {
                 continue;

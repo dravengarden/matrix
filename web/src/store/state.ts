@@ -65,6 +65,7 @@ export const rt = {
   trashedSessions: [],
   trashFolders: EMPTY_SESSION_FOLDERS,
   workspaceOrder: [],
+  sidebarUnavailable: { folders: false, order: false },
   mobileReviewStates: {},
   mobileReviewReady: new Set(),
   deletingSessionIds: new Set(),

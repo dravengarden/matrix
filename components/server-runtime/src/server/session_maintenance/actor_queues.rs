@@ -9,6 +9,7 @@ use super::*;
 use crate::{
     core::SessionMeta,
     matrix_session_rules::{Status as RuleStatus, queue::Drain, request},
+    supervisor::p10::EgressVendor,
 };
 
 /// The first prompt in the queue of an actor.
@@ -81,6 +82,11 @@ impl ActorHead {
         }
     }
 
+    /// It came back because the store took no record of it, so it certainly did not leave.
+    pub(super) fn not_stored(&self) -> bool {
+        self.refused && self.reason.as_deref() == Some(wait_reason::NOT_STORED)
+    }
+
     /// Who wants it to leave. The queue of an actor does not say who that was.
     pub(super) fn asked(&self) -> crate::core::Asked {
         crate::core::Asked::of(self.cmid.as_deref(), None)
@@ -151,20 +157,37 @@ pub(super) fn restore_waits(hub: &Hub, sessions: &[SessionMeta], heads: &Heads) 
     }
 }
 
-/// Show why an automatic prompt stays after the session failed again. That can
-/// last: the report that would end it may be lost with a process. Only shown, and
-/// no wait on record, so it changes nothing about what leaves.
-pub(super) fn show_failed_again(hub: &Hub, sessions: &[SessionMeta], heads: &Heads) {
+/// Why the head stays until a person sends it, or for long.
+fn stays_for(head: &ActorHead) -> Option<&'static str> {
+    if head.failed_again {
+        Some(wait_reason::FAILED_AGAIN)
+    } else if head.not_stored() {
+        Some(wait_reason::NOT_STORED)
+    } else {
+        None
+    }
+}
+
+/// Show why an automatic prompt stays after the session failed again, or why a prompt
+/// stays that could not be recorded. That can last: the report that would end the first
+/// may be lost with a process. Only shown, and no wait on record, so it changes nothing
+/// about what leaves.
+pub(super) fn show_what_stays(hub: &Hub, sessions: &[SessionMeta], heads: &Heads) {
     for (session, head) in heads {
-        let held = head.as_ref().is_some_and(|head| head.failed_again);
+        let held = head.as_ref().and_then(stays_for);
         let known = sessions.iter().any(|meta| meta.id == *session);
         let Some(info) = hub.session_info(session).filter(|_| known) else {
             continue;
         };
-        let shown = info.meta.resource_wait.as_deref() == Some(wait_reason::FAILED_AGAIN);
-        if held && !shown {
-            hub.set_resource_wait(session, Some(wait_reason::FAILED_AGAIN.to_owned()));
-        } else if shown && !held {
+        let shown =
+            info.meta.resource_wait.as_deref().filter(|shown| {
+                [wait_reason::FAILED_AGAIN, wait_reason::NOT_STORED].contains(shown)
+            });
+        if let Some(held) = held {
+            if shown != Some(held) {
+                hub.set_resource_wait(session, Some(held.to_owned()));
+            }
+        } else if shown.is_some() {
             let reason = waiting(hub, session).map(|(_, reason)| reason);
             hub.set_resource_wait(session, reason);
         }
@@ -180,10 +203,10 @@ pub(super) fn show_prompts_held(hub: &Hub, heads: &Heads) {
     }
 }
 
-/// One that is not known here may be of Claude.
+/// Not for a protected Provider. One that is not known here may be of Claude.
 fn retries_slowly(sessions: &[SessionMeta], id: &str) -> bool {
     let meta = sessions.iter().find(|meta| meta.id == id);
-    meta.is_some_and(|meta| meta.provider != "claude-code")
+    meta.is_some_and(|meta| EgressVendor::from_provider(&meta.provider) == EgressVendor::Ordinary)
 }
 
 /// Where the queues of actors come from, once there are any.
@@ -273,5 +296,28 @@ impl Source {
             }
             (self.slow).offered(&drain, sent.unwrap_or(false), Instant::now());
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn no_protected_provider_is_tried_again_by_itself() {
+    let meta = |provider: &str| {
+        let value = serde_json::json!({
+            "id": provider, "provider": provider, "cwd": "/tmp", "title": "t",
+            "status": "exited", "origin": "web",
+        });
+        serde_json::from_value::<SessionMeta>(value).unwrap()
+    };
+    let known = ["claude-code", "antigravity", "matrix-pi-anthropic", "codex"].map(meta);
+    let tried = |id| retries_slowly(&known, id);
+    assert!(tried("codex"));
+    for id in [
+        "claude-code",
+        "antigravity",
+        "matrix-pi-anthropic",
+        "unknown",
+    ] {
+        assert!(!tried(id), "{id}");
     }
 }

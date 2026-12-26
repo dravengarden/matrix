@@ -588,6 +588,20 @@ fn a_task_speaks_for_itself() {
     assert!(!may("task:bg-1", &untell("bg-1", "bg-2")));
     assert!(!may("session:bg-1", &untell("bg-1", "bg-1")));
     assert!(!may("task:bg-1", &Command::Forget));
+    let ending = |kind, id: &str| Command::Tell {
+        notice: completion_id_for_bg_command("bg-1"),
+        subject: "bg-1".into(),
+        text: "x".into(),
+        source: NoticeSource::BackgroundCommand,
+        clear_generation: 0,
+        ends: Some(Work {
+            kind,
+            id: id.into(),
+        }),
+    };
+    assert!(may("task:bg-1", &ending(WorkKind::Command, "bg-1")));
+    assert!(!may("task:bg-1", &ending(WorkKind::Command, "other")));
+    assert!(!may("task:bg-1", &ending(WorkKind::Call, "bg-1")));
 }
 
 #[test]

@@ -24,11 +24,13 @@ fn visible_provider_offer<'a>(
     })
 }
 
-/// Why the last start of an exited session was refused. It is the detail of
-/// its last status, so it is stored with it, and ends with the next one. It is
-/// shown only: no wait is recorded, which maintenance would retry.
+/// Why the last start of an exited session was refused, or why a starting one
+/// waits for a person. It is the detail of its last status, so it is stored with
+/// it, and ends with the next one. It is shown only: no wait is recorded, which
+/// maintenance would retry.
 fn refused_start(session: &Session) -> Option<&str> {
-    if session.meta.status != Status::Exited {
+    let status = session.meta.status;
+    if !matches!(status, Status::Exited | Status::Starting) {
         return None;
     }
     let last = session
@@ -40,7 +42,9 @@ fn refused_start(session: &Session) -> Option<&str> {
             _ => None,
         });
     match last {
-        Some((Status::Exited, Some(detail))) if wait_reason::refused_start(detail) => Some(detail),
+        Some((last, Some(detail))) if last == status && wait_reason::refused_start(detail) => {
+            Some(detail)
+        }
         _ => None,
     }
 }
@@ -114,6 +118,15 @@ fn build_session_list(
 }
 
 impl Hub {
+    /// Say that the start of this session waits for a person, and why. It goes on
+    /// waiting; nothing if the session changed since `seen`, or says so already.
+    pub(crate) fn say_start_waits(&self, id: &str, seen: Option<(Status, u64)>, why: &str) {
+        let said = |session: &Session| refused_start(session) == Some(why);
+        if !self.inner.sessions.lock().get(id).is_some_and(said) {
+            self.set_status_if_revision(id, seen, Status::Starting, Some(why.to_owned()));
+        }
+    }
+
     fn with_ordered_session_read<R>(
         &self,
         read: impl FnOnce(
@@ -311,7 +324,7 @@ impl Hub {
                 })
                 .map(|(s, e)| (s.clone(), e.version, e.seen.iter().cloned().collect()))
                 .collect();
-            for state in ["folders", "workspace-order"] {
+            for state in ["folders", "workspace-order", "sidebar-unavailable"] {
                 if !other_states.iter().any(|(s, _, _)| s == state) {
                     let version = reg.get(state).map_or(0, |e| e.version);
                     other_states.push((state.to_owned(), version, Vec::new()));

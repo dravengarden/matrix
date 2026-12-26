@@ -668,6 +668,48 @@ fn folders_sync_is_arbitrated_idempotent_and_seeded_on_resync() {
 }
 
 #[test]
+fn a_lost_sidebar_order_takes_no_new_one_and_says_so() {
+    let unavailable = |messages: Vec<super::Outbound>| {
+        let mut found = messages.into_iter().filter_map(|message| match message {
+            super::Outbound::SyncPatch { state, value, .. } if state == "sidebar-unavailable" => {
+                Some(value)
+            }
+            _ => None,
+        });
+        let value = found.next().expect("every connection is told");
+        assert!(found.next().is_none());
+        value
+    };
+    let hub = hub_with_session("s");
+    let order = |state: &str, keys: serde_json::Value| {
+        let id = format!("{state}-{keys}");
+        hub.sync_apply(state, id, "reorder", &serde_json::json!({"order": keys}))
+    };
+    order("order", serde_json::json!(["s"])).unwrap();
+    order("workspace-order", serde_json::json!(["session:s"])).unwrap();
+    let nothing = serde_json::json!({"folders": false, "order": false});
+    assert_eq!(unavailable(hub.sync_resync()), nothing);
+
+    hub.lose_orders("no ledger".into());
+    for (state, keys) in [
+        ("order", serde_json::json!([])),
+        ("workspace-order", serde_json::json!(["draft:d"])),
+    ] {
+        let before = hub.sync_value(state);
+        assert_eq!(
+            order(state, keys).unwrap_err(),
+            "The sidebar order was not saved, because it cannot be read now: no ledger"
+        );
+        assert_eq!(hub.sync_value(state), before);
+    }
+    let only_order = serde_json::json!({"folders": false, "order": true});
+    assert_eq!(unavailable(hub.sync_resync()), only_order);
+    hub.lose_folders("no ledger".into());
+    let both = serde_json::json!({"folders": true, "order": true});
+    assert_eq!(unavailable(hub.sync_resync()), both);
+}
+
+#[test]
 fn mobile_review_sync_rejects_escaping_paths() {
     let hub = hub_with_session("mobile-invalid");
     let error = hub

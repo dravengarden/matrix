@@ -1,6 +1,7 @@
 //! The wakeup that the agent asked for. That it behaves like that of the Hub is
 //! what `session_actor_tests` compares; here is what that comparison leaves out.
 
+use matrix_session_rules::request::NOT_STORED;
 use matrix_session_rules::schedule::MAX_UNATTENDED;
 use matrix_session_rules::session::{
     Command, Context, Effect, Event, Facts, Identity, Input, Item, Kind, New, Origin, Refusal,
@@ -221,6 +222,24 @@ fn an_edited_wakeup_keeps_its_message_id() {
         (Some("wake-2000"), Kind::Timer)
     );
     assert_eq!(row.origin, Some(Origin::Owner));
+}
+
+/// Of the lasting refusals only this one says why the prompt stays. It sends nothing.
+#[test]
+fn a_prompt_that_was_not_recorded_keeps_its_reason() {
+    let fired = decide(&session(Identity::default()), due("w", AT)).state;
+    for (reason, kept) in [(NOT_STORED, Some(NOT_STORED)), ("no such model", None)] {
+        let returned = Command::Returned {
+            epoch: 1,
+            keeps_request: true,
+            passes: false,
+            reason: Some(reason.into()),
+        };
+        let back = decide(&fired, returned);
+        let head = back.state.returned_head().unwrap();
+        assert_eq!((head.passes, head.reason.as_deref()), (false, kept));
+        assert!(back.effects.is_empty());
+    }
 }
 
 fn submit(id: &str, kind: Kind, by: Origin) -> Command {
