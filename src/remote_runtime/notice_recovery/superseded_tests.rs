@@ -139,7 +139,7 @@ impl World {
 
     /// The first worker shows the notice in the transcript.
     fn is_shown(&self) {
-        let origin = crate::prompt_origin::DeliveryOrigin::cowboy("managed_call");
+        let origin = crate::prompt_origin::DeliveryOrigin::controller("managed_call".to_owned());
         // As a dispatch does it: only then the echo belongs to the notice.
         (self.hub).record_prompt_dispatch("s", NOTICE.into(), origin.clone(), origin, 1);
         let content = serde_json::json!({"type": "text", "text": "done"});
