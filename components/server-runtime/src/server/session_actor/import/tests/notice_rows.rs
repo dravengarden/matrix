@@ -164,18 +164,31 @@ impl Desk {
     }
 
     /// The Controller is gone, and a new one opens the same files.
-    async fn restarted(self) -> Self {
+    pub(super) async fn restarted(self) -> Self {
         self.stop.send_replace(true);
         drop(self.hub);
         self.writer.await.unwrap();
         drop((self.router, self.host, self.store));
         let store = store(self.dir.path()).await;
-        // The ledger knows the operations from before.
-        let ops = self.ops;
-        Self {
-            ops,
+        store.runs_session_actors();
+        let home = self.dir.path().join("home");
+        store.settle_session_marks(Some(home), None).await.unwrap();
+        let desk = Self {
+            // The ledger knows the operations from before.
+            ops: self.ops,
             ..Self::open(store, self.dir).await
-        }
+        };
+        let hub = &desk.hub;
+        restore_hub_from_store(&desk.store, hub).await.unwrap();
+        let reports = Reports::new(Arc::clone(&desk.host), SCOPE.to_owned(), hub.clone());
+        reports.show_all().unwrap();
+        let awaited = hub.awaited_actors();
+        let there = awaited.iter().filter(|(_, there)| *there);
+        hub.admit_left_out(there.map(|(session, _)| session.as_str()));
+        desk.flushed().await;
+        let runtime = RemoteRuntime::for_test(hub.clone(), vec![worker(S, "running")]);
+        desk.router.install("local".into(), runtime);
+        desk
     }
 }
 
@@ -208,6 +221,7 @@ async fn delivery_a4_projection_follows_a_late_proved_return() {
         let follower = Follower::default();
         let epoch = desk.unconfirmed(&follower).await;
         if came_back {
+            // Its turn seemed over, and nobody has seen it in the transcript.
             let arrived = Rule::Delivered {
                 epoch,
                 from_seq: None,
@@ -215,23 +229,8 @@ async fn delivery_a4_projection_follows_a_late_proved_return() {
             desk.give(arrived, None).await.unwrap();
             let over = Rule::Over { epoch: Some(epoch) };
             desk.give(over, None).await.unwrap();
-            let back = Rule::CameBack {
-                epoch,
-                new: New {
-                    id: NOTICE.into(),
-                    cmid: Some(NOTICE.into()),
-                    kind: Kind::Notice,
-                    text: Given::Given,
-                },
-                origin: None,
-                by: None,
-                parked: false,
-                stored: None,
-            };
-            desk.give(back, Some(TEXT)).await.unwrap();
-        } else {
-            desk.returned(epoch).await;
         }
+        desk.returned(epoch).await;
         assert_eq!(desk.actor_row().state, "waiting");
         // The look for notices that wait does not find it.
         assert!(desk.store.waiting_notices(S).await.unwrap().is_empty());

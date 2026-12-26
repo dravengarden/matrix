@@ -59,6 +59,7 @@ mod notice_rows;
 mod providers;
 mod trash;
 mod trial;
+mod unshown;
 mod wakeups;
 
 const S: &str = "sess-1";

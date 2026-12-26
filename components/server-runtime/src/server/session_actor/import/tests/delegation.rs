@@ -18,7 +18,7 @@ fn guided() -> Seed {
 }
 
 impl Desk {
-    fn echo(&self, cmid: Option<&str>, text: &str) {
+    pub(super) fn echo(&self, cmid: Option<&str>, text: &str) {
         let content = json!({"type": "text", "text": text});
         let update = json!({"sessionUpdate": "user_message_chunk", "content": content});
         let cmid = cmid.map(str::to_owned);

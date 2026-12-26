@@ -7,7 +7,9 @@ use crate::{
     matrix_session_rules::{
         Now, Rules as _, Status,
         request::{FOR_PERSON_FIELD, NOT_STORED, TARGET_REASON},
-        session::{Command as Rule, Context, Facts, Input, PauseReason, Session, Stage, State},
+        session::{
+            Command as Rule, Context, Facts, Input, PauseReason, Sent, Session, Stage, State,
+        },
         trash,
     },
     model::{QueuedMessage, settings_keys as keys},
@@ -20,18 +22,20 @@ use crate::{
 pub fn refusals(state: &State) -> Vec<Refusal> {
     let uncertain = |state: &State| {
         let sent = state.sent.as_ref();
-        sent.is_some_and(|sent| sent.stage == Stage::Unconfirmed && !sent.over)
+        let unconfirmed = |sent: &Sent| sent.stage == Stage::Unconfirmed && !sent.over;
+        state.unshown() || sent.is_some_and(unconfirmed)
     };
     let running = matches!(state.status, Status::Starting | Status::Busy);
     let checks = [
         (running || state.flight.turn.is_some(), "turn"),
-        // It may arrive any moment. One that nobody can confirm goes as a draft.
+        // It may arrive any moment. One that nobody can confirm goes as a draft, and so
+        // does one whose turn is over while nobody has seen it in the transcript.
         (
             state.sent.is_some() && !uncertain(state),
             "prompt_in_flight",
         ),
         (
-            state.sent.is_none() && !state.flight.free(),
+            (state.sent.is_none() || state.unshown()) && !state.flight.free(),
             "prompt_in_flight",
         ),
         (state.reserved_by.is_some(), "reserved"),
@@ -55,13 +59,14 @@ pub fn refusals(state: &State) -> Vec<Refusal> {
 }
 
 /// What still waits in a session. A return would take it along, but a session of the
-/// delivery trial has to be empty first.
+/// delivery trial has to be empty first. Only a prompt that nobody has seen after its
+/// turn may go: as a draft with its full text, which every release can show.
 #[must_use]
 pub fn waiting(state: &State) -> Vec<Refusal> {
     let checks = [
         (!state.queue.is_empty(), "queue"),
         (!state.drafts.is_empty(), "drafts"),
-        (state.sent.is_some(), "prompt_in_flight"),
+        (state.sent.is_some() && !state.unshown(), "prompt_in_flight"),
         (state.wakeup.is_some(), "wakeup"),
         (!state.deferred.is_empty(), "draft_due"),
         (state.editing.is_some(), "editing"),
@@ -78,7 +83,7 @@ pub fn holds_prompts(held: bool) -> Option<Refusal> {
     held.then_some(Refusal::Hub("automatic_prompts_held"))
 }
 
-/// An unconfirmed prompt becomes a draft that only a person can send. The rules
+/// An unconfirmed or unshown prompt becomes a draft that only a person can send. The rules
 /// do it, as if a search had found nothing.
 fn park(session: &str, generation: u64, state: &State, now_ms: i64) -> Result<State> {
     let Some(sent) = &state.sent else {
@@ -234,8 +239,15 @@ pub fn export(sides: &Sides<'_>, now_ms: i64) -> Result<Back> {
             });
     let settings = settings.collect();
     let all: Vec<_> = queue.iter().chain(&drafts).collect();
-    let dispatches = stored_back::dispatches(sides.records, stored, &all, sides.echoes)
+    let mut dispatches = stored_back::dispatches(sides.records, stored, &all, sides.echoes)
         .context("the records of its prompts")?;
+    // Its row in the ledger may say that it arrived, but its text is a draft now. The
+    // Hub must neither wait for its echo nor make another draft of it.
+    let parked = sides.state.sent.as_ref();
+    if let Some(cmid) = parked.and_then(|sent| sent.item.cmid.as_ref()) {
+        let its = dispatches.iter_mut().filter(|one| one.cmid == *cmid);
+        its.for_each(|one| one.retired = true);
+    }
     let wakeup = state.wakeup.as_ref().map(|held| {
         let text = sides.texts.get(&held.id).context("a wakeup has no text")?;
         anyhow::Ok((held.at_ms, text.text.clone()))

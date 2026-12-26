@@ -323,6 +323,36 @@ async fn delivery_a4_guard_brings_back_only_an_empty_session() {
     desk.end().await;
 }
 
+/// Only a prompt that nobody has seen after its turn goes along, as a draft. For that the
+/// trial may be closed or over.
+#[tokio::test]
+async fn delivery_a4_guard_brings_back_an_unshown_prompt_as_a_draft() {
+    for ended in [false, true] {
+        let mut desk = Desk::idle().await;
+        let mut trial = desk.approved(&[S]).await;
+        desk.moves().to_actor_in_trial(S, &trial).await.unwrap();
+        assert!(!desk.repeats("p").await);
+        if ended {
+            trial.end("a person ended it");
+        } else {
+            trial = Trial::closed();
+        }
+        let error = desk.moves().to_hub_in_trial(S, &trial).await.unwrap_err();
+        assert_eq!(reasons(&error), ["prompt_in_flight"]);
+        desk.is_over().await;
+        assert!(!desk.repeats("behind").await);
+        let error = desk.moves().to_hub_in_trial(S, &trial).await.unwrap_err();
+        assert_eq!(reasons(&error), ["queue"]);
+        desk.give(Rule::ClearQueue, None).await.unwrap();
+        desk.moves().to_hub_in_trial(S, &trial).await.unwrap();
+        let drafts = desk.main().await.drafts().unwrap();
+        assert_eq!(drafts.len(), 1);
+        assert_eq!(drafts[0].text, "again");
+        assert_eq!(desk.sent(), 1);
+        desk.end().await;
+    }
+}
+
 #[tokio::test]
 async fn delivery_a4_guard_lets_in_only_plain_words_of_the_owner() {
     let desk = Desk::idle().await;
