@@ -29,7 +29,7 @@ class Rehearsal(unittest.TestCase):
                 db.executescript(f"""
                     PRAGMA application_id={tool['SNAPSHOT_ID']};
                     CREATE TABLE snapshot_origin(id TEXT,taken_at_ms INTEGER);
-                    INSERT INTO snapshot_origin VALUES ('same', 1000);
+                    INSERT INTO snapshot_origin VALUES ('20260101T000000Z', 1767225600000);
                     CREATE TABLE sessions(id INTEGER PRIMARY KEY, value);
                     INSERT INTO sessions VALUES(1,'private'),(3,'unchanged');
                     CREATE TABLE private_table(private_column);
@@ -53,6 +53,85 @@ class Rehearsal(unittest.TestCase):
             self.rejected()
             self.assertEqual(path.read_bytes(), before)
             self.change(key, f"PRAGMA application_id={tool['SNAPSHOT_ID']}")
+
+    def test_daily_backup_has_one_stamp_but_separate_copy_times(self):
+        self.change("MAIN", "UPDATE snapshot_origin SET taken_at_ms=1767225600123")
+        self.change("HOME", "UPDATE snapshot_origin SET taken_at_ms=1767225780123")
+        tool["seed"](self.source, self.dest)
+        with tool["reader"](self.dest / tool["HOME"]) as db:
+            self.assertEqual(tool["origin"](db), ("20260101T000000Z", 1767225780123))
+
+    def test_unproven_pair(self):
+        for sql in ("UPDATE snapshot_origin SET id='bad'",
+                    "UPDATE snapshot_origin SET id='20260101T000001Z'",
+                    "UPDATE snapshot_origin SET id='20260101T000000Z', taken_at_ms=1767225599999",
+                    "UPDATE snapshot_origin SET taken_at_ms=1767230101000",
+                    "UPDATE snapshot_origin SET taken_at_ms=1767225600000"):
+            self.change("MAIN", "UPDATE snapshot_origin SET taken_at_ms=1767225600100")
+            self.change("HOME", sql)
+            self.rejected()
+
+    def test_invalid_shared_run_id(self):
+        for name in ("MAIN", "HOME"):
+            self.change(name, "UPDATE snapshot_origin SET id='not a run'")
+        self.rejected()
+
+    def test_real_dependencies(self):
+        order = tool["ORDER"]
+        for earlier, later in [("library", "catalog"), ("catalog", "portolan"),
+                               ("machines", "usage"), ("preferences", "screens"),
+                               ("transcripts-codex", "sessions-codex")]:
+            self.assertLess(order.index(earlier), order.index(later))
+
+    def test_added_settings_prefixes_are_public(self):
+        self.change("MAIN", """CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT);
+            INSERT INTO settings VALUES ('session_ledger:session:removed','private'),
+                                        ('session_ledger:session:existing','private');""")
+        tool["seed"](self.source, self.dest)
+        self.change("MAIN", """DELETE FROM settings WHERE key LIKE '%removed';
+            UPDATE settings SET value='edited';
+            INSERT INTO settings VALUES ('session_ledger:session:private','private'),
+                ('transcript_ledger:session:private','private'),
+                ('transcript_ledger:session:private2','private'),
+                ('private_prefix:private','private');""")
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            tool["compare"](self.dest / tool["MAIN"], self.source / tool["MAIN"],
+                            "back", "main", {"settings", "key", "value"})
+        self.assertNotIn("private", output.getvalue())
+        event = json.loads(output.getvalue().splitlines()[0])
+        self.assertEqual(event["added_by_prefix"], {"session_ledger:session:": 1,
+                         "transcript_ledger:session:": 2, "other": 1})
+
+    def worker_report(self, reply):
+        worker = self.root / "child"
+        worker.write_text(f"""#!{sys.executable}
+from pathlib import Path
+import time
+Path(".ack").write_text({reply!r})
+Path(".ack").rename(".done")
+time.sleep(20)
+""")
+        worker.chmod(0o700)
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            tool["step"](self.dest, worker, "older", "births")
+        return json.loads(output.getvalue())
+
+    def test_peak_is_from_the_running_worker(self):
+        # A small child must not inherit the controller's high-water mark.
+        held = bytearray(48 << 20)
+        report = self.worker_report("main")
+        self.assertGreater(report["peak_kib"], 0)
+        self.assertLess(report["peak_kib"], len(held) // 1024)
+
+    def test_only_known_refusals_leave_worker(self):
+        for reason in ("Home ledger missing or replaced", "account registry must move first",
+                       "a watch is still open"):
+            report = self.worker_report(reason)
+            self.assertEqual(report["result"], "refused")
+            self.assertEqual(report["reason"], reason)
+        self.assertNotIn("private", str(self.worker_report("a watch is still open private")))
 
     def test_mismatched(self):
         self.change("HOME", "UPDATE snapshot_origin SET id='another'")
