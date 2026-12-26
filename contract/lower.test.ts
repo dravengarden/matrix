@@ -2,7 +2,7 @@ import { test } from "bun:test";
 import { assertEquals } from "../tools/test-assert.ts";
 import { build } from "./build.ts";
 import { lower } from "./lower.ts";
-import { generate } from "./generate.ts";
+import { generate, modules } from "./generate.ts";
 
 function rejects(source: string): void {
   try {
@@ -69,4 +69,28 @@ test("bound names, nodes and bytes independently", () => {
   const fields = Array.from({ length: 256 }, (_, i) => "a" + i + ":V;").join("");
   rejects(root + Array.from({ length: 32 }, (_, i) => "model A" + i + "{" + fields + "}").join(""));
   rejects(root + " ".repeat(262144));
+});
+
+test("large contracts keep generated modules within the actor file limit", () => {
+  const fields = Array.from({ length: 100 }, (_, i) => "model Row" + i + " { label: Label; }").join(
+    "\n",
+  );
+  const d = lower(
+    "namespace Large; alias Label = Text<80>; " + fields + " model Contract { command: Row99; }",
+  );
+  const files = modules(d);
+  assertEquals(files.size > 1, true);
+  assertEquals(files.has("contract.generated.ts"), true);
+  for (const text of files.values()) assertEquals(text.split("\n").length <= 800, true);
+});
+
+test("finite numbers are exclusive to a view answer, even through aliases", () => {
+  const defs = "alias N = Finite; alias Ns = List<N, 2>; model Answer { values: Ns; } ";
+  const view = "model Contract { command: Command; }";
+  lower("namespace Demo; " + defs + "model Command {} " + view);
+  rejects(defs + "model Command { facts: Ns; }" + view);
+  rejects(defs + "model Command {} model Contract {command: Command; state: Answer;}");
+  rejects(defs + "model Command {} model Contract {command: Command; effects: Ns;}");
+  rejects(defs + "model Command {} model Message { value: N; }" + view);
+  rejects("alias N = Finite; model Command {}" + view);
 });
