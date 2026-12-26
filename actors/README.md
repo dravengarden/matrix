@@ -38,9 +38,9 @@ Rust toolchain or private SDK.
 
 ```sh
 # Apple silicon
-nix develop ./actors -c bash actors/dev.sh actors/pack-example > mac.json
+nix develop ./actors -c bash -c 'bash actors/dev.sh actors/pack-example > mac.json'
 # Linux
-nix develop -c bash actors/dev.sh actors/pack-example > linux.json
+nix develop -c bash -c 'bash actors/dev.sh actors/pack-example > linux.json'
 ```
 
 Replace the example directory with the actor you changed. An optional
@@ -56,7 +56,8 @@ generated-file check, stored-row preflight, bundle, health check and replay.
 Stored rows test reader compatibility. The recorded commands, clock and
 expected state and events come from `tests/replay.json`. The driver replays
 the unsigned artifact again to capture every response, including refusals.
-Diagnostics and exclusions go to stderr. Keep stdout outside the checkout
+The inner redirect keeps the Linux shell banner out of the receipt.
+Keep receipts outside the checkout
 or remove the local receipts after comparison.
 
 On the same commit with identical fixtures, require both commands to exit
