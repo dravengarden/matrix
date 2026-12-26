@@ -484,9 +484,13 @@ fn single_move_and_every_session_must_be_proven() -> Result<()> {
     let moves = home.move_generations()?;
     assert_eq!(moves["receipts"], "installed:123");
     let main = Connection::open(home.main)?;
-    main.execute("INSERT INTO sessions VALUES('test')", [])?;
+    main.execute("INSERT INTO sessions VALUES('test'),('second')", [])?;
+    main.execute("INSERT INTO settings VALUES('session_ledger:session:second','broken')", [])?;
     let seal = |writer: &mut HomeWriter| home.seal_as(writer, 1, "one", &moves, &[HOME_START]);
-    assert!(seal(&mut writer).is_err());
+    assert!(seal(&mut writer).unwrap_err().to_string().contains("2 sessions still in Main"));
+    main.execute("DELETE FROM sessions WHERE id='second'", [])?;
+    main.execute("DELETE FROM settings", [])?;
+    assert!(seal(&mut writer).unwrap_err().to_string().contains("1 sessions still in Main"));
     writer.core::<crate::session_rows::SessionTables, _>(|tx| {
         crate::session_rows::take(tx, "test")
     })?;

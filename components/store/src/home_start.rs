@@ -193,11 +193,9 @@ fn owners(db: &Connection) -> Result<BTreeMap<String, u64>> {
         let id: String = row.get(0)?;
         let owner: String = row.get(1)?;
         let generation: u64 = row.get(2)?;
-        ensure!(
-            owner == "actor" && generation > 0 && !id.is_empty(),
-            "unsettled session"
-        );
-        all.insert(id, generation);
+        // Keep unsettled owners visible while counting all unmatched Main rows.
+        let settled = owner == "actor" && !id.is_empty();
+        all.insert(id, if settled { generation } else { 0 });
     }
     Ok(all)
 }
@@ -206,6 +204,7 @@ fn owners(db: &Connection) -> Result<BTreeMap<String, u64>> {
 /// retire a session named by the proof.
 fn sessions_match(db: &Connection, expected: &BTreeMap<String, u64>) -> Result<bool> {
     let current = owners(db)?;
+    if current.values().any(|&g| g == 0) { return Ok(false); }
     let mut deleted = db.prepare("SELECT EXISTS(SELECT 1 FROM deleted WHERE actor=?)")?;
     for (id, generation) in expected {
         if current.get(id) != Some(generation)

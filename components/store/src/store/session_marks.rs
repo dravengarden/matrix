@@ -537,26 +537,30 @@ impl Store {
 
 /// Last read of Main before closure. Start from the sessions themselves:
 /// a session still in the Hub need not have a mark or a ledger row.
-pub(crate) fn closure_sessions(db: &Connection) -> Result<BTreeMap<String, u64>> {
+pub(crate) fn closure_sessions(
+    db: &Connection,
+    owners: &BTreeMap<String, u64>,
+) -> Result<(BTreeMap<String, u64>, usize)> {
     let mut query = db.prepare(
         "SELECT s.id, m.value FROM sessions AS s
         LEFT JOIN settings AS m ON m.key=?1 || s.id",
     )?;
     let mut rows = query.query([MARK])?;
     let mut moved = BTreeMap::new();
+    let mut remaining = 0;
     while let Some(row) = rows.next()? {
         let id: String = row.get(0)?;
         let text: Option<String> = row.get(1)?;
-        let mark: Mark = serde_json::from_str(&text.context("session without a move")?)?;
-        let Mark::Moved { generation } = mark else {
-            bail!("session move not complete")
-        };
-        ensure!(
-            !id.is_empty() && generation > 0 && moved.insert(id, generation).is_none(),
-            "invalid session generation"
-        );
+        match text.as_deref().and_then(|s| serde_json::from_str(s).ok()) {
+            Some(Mark::Moved { generation })
+                if !id.is_empty() && generation > 0 && owners.get(&id) == Some(&generation) =>
+            {
+                ensure!(moved.insert(id, generation).is_none(), "duplicate session");
+            }
+            _ => remaining += 1,
+        }
     }
-    Ok(moved)
+    Ok((moved, remaining))
 }
 
 #[cfg(test)]

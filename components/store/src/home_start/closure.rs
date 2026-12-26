@@ -55,9 +55,11 @@ impl Home<'_> {
             let main = database(self.main)?;
             let main = main.unchecked_transaction()?;
             crate::file_origin::start_witness::verify_main(self.dir, &main, &files.main)?;
-            let sessions = crate::store::session_marks::closure_sessions(&main)?;
+            let actors = owners(tx)?;
+            let (sessions, remaining) = crate::store::session_marks::closure_sessions(&main, &actors)?;
+            ensure!(remaining == 0, "{remaining} sessions still in Main or without a matching actor");
             ensure!(
-                owners(tx)? == sessions,
+                actors == sessions,
                 "Main and Home disagree on sessions"
             );
             let new = Record {
