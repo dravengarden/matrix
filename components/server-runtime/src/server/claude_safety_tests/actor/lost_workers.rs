@@ -1,7 +1,7 @@
 //! The same for a session with an actor: a prompt that a worker accepted and never
 //! showed, and a late echo.
 use super::{
-    evidence::{listen, look, settle, shown, text, until},
+    evidence::{listen, look, nothing_in_the_hub, settle, shown, text, until},
     renamed::take,
     *,
 };
@@ -303,7 +303,8 @@ async fn a_late_echo_under_the_id_of_the_attempt_takes_back_the_draft() {
 }
 
 /// The Hub makes no draft of a notice that an actor sent. The actor does, with the whole
-/// text, when the connection is there again or after a restart.
+/// text: after a restart, or when its lane has waited its four minutes for the answer.
+/// Here the lane waits five seconds.
 #[tokio::test]
 async fn a_notice_that_was_lost_with_its_connection_is_a_draft_of_the_actor() {
     use super::super::login::MACHINE;
@@ -314,7 +315,15 @@ async fn a_notice_that_was_lost_with_its_connection_is_a_draft_of_the_actor() {
     for restart in [false, true] {
         let directory = tempfile::tempdir().unwrap();
         let machine = Machine::default();
-        let mut actors = begun(directory.path(), &machine).await;
+        let (mut actors, told) = shown(directory.path(), &machine).await;
+        actors.stop_effects().await;
+        actors.stop = watch::channel(false).0;
+        let soon = Duration::from_secs(5);
+        actors.run_with(handler(&actors.hub, &actors.host).with_patience(soon));
+        actors.add_session("s").await;
+        (actors.hub.hub()).mark_session("s", crate::core::SessionMark::Moved);
+        maintain(&actors);
+        listen(&mut actors, told);
         settle(&actors).await;
         machine.lose_prompts(true);
         give(&actors.host, "s", "tell", &tell(NOTICE)).await;
@@ -343,7 +352,10 @@ async fn a_notice_that_was_lost_with_its_connection_is_a_draft_of_the_actor() {
         let draft = (Kind::Recovery, Some(format!("text of {NOTICE}")));
         assert_eq!(kept(&actors), [draft], "restart {restart}");
         assert!(state(&actors.host, "s").queue.is_empty());
-        assert_not_in_the_hub(&actors, "s", &format!("text of {NOTICE}"));
+        // A person sees this one draft, and the Hub has none of its own.
+        let seen = actors.hub.seen("s", &format!("text of {NOTICE}"));
+        assert_eq!(seen, (0, 1, 0), "restart {restart}");
+        nothing_in_the_hub(&actors).await;
         assert!(machine.settled().await.is_empty(), "sent again");
         actors.end(End::Release).await;
     }

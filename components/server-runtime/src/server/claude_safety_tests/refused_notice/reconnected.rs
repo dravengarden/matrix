@@ -1,32 +1,31 @@
 //! A notice was written, and its connection ended before anybody answered for it. Its
 //! stored record is all that is left. This process looks at it after the next connection.
 
+use std::sync::Arc;
+
 use super::*;
+use crate::core::HandoffOwner;
 use crate::remote_runtime::RemoteRuntime;
-use crate::remote_runtime::notice_recovery::{Left, recover_notices_of_connection};
-use crate::server::startup_tasks::lost_handoffs::echoed;
+use crate::server::delivery_checks::{after_reconnect, something_left};
 
 const OTHER: &str = "other";
 
 /// One round for the connection of now.
-async fn round(controller: &HubController) -> Left {
+async fn round(controller: &HubController) -> Option<Duration> {
     let runtime = controller.state().runtime_router.runtime(MACHINE).unwrap();
     round_on(controller, &runtime).await
 }
 
-async fn round_on(controller: &HubController, runtime: &RemoteRuntime) -> Left {
+async fn round_on(controller: &HubController, runtime: &Arc<RemoteRuntime>) -> Option<Duration> {
     let (hub, store) = (controller.hub(), controller.store());
-    let shown = |session: String, cmid: String| {
-        let store = store.clone();
-        async move { echoed(Some(&store), &session, &cmid).await }
-    };
-    recover_notices_of_connection(&hub, &store, runtime, MACHINE, shown).await
+    let nobody_asks = |_: &crate::core::SessionMeta| HandoffOwner::Unknown;
+    after_reconnect(&hub, Some(&store), runtime, MACHINE, nobody_asks).await
 }
 
 /// Until nothing is left.
 async fn rounds(controller: &HubController) {
     for _ in 0..200 {
-        if round(controller).await == Left::Nothing {
+        if round(controller).await.is_none() {
             return;
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
@@ -135,10 +134,10 @@ async fn a_flapping_connection_makes_no_draft_of_a_notice_that_its_worker_has() 
     for _ in 0..3 {
         controller.reconnect(&machine).await;
         for _ in 0..5 {
-            assert_ne!(round(&controller).await, Left::More);
+            round(&controller).await;
             assert_eq!(kept(&controller, S).1.len(), 0);
         }
-        assert_eq!(round(&controller).await, Left::Waits);
+        assert!(round(&controller).await.is_some());
         assert!(kept(&controller, S).2);
     }
     machine.send_held(S);
@@ -248,7 +247,7 @@ async fn a_notice_waits_as_long_as_its_machine_is_away() {
     let runtime = controller.state().runtime_router.runtime(MACHINE).unwrap();
     controller.disconnect();
     for _ in 0..3 {
-        assert_eq!(round_on(&controller, &runtime).await, Left::Waits);
+        assert!(round_on(&controller, &runtime).await.is_some());
         assert_eq!(kept(&controller, S), (0, Vec::new(), true));
     }
     controller.reconnect(&machine).await;
@@ -269,11 +268,11 @@ async fn a_notice_that_ended_with_its_worker_is_one_draft_without_a_new_connecti
     .await;
     machine.settled().await;
     // As long as the worker is there, it is not lost.
-    assert_eq!(round(&controller).await, Left::Nothing);
+    assert_eq!(round(&controller).await, None);
     assert_eq!(kept(&controller, S), (0, Vec::new(), true));
     let before = asked(&machine);
     let hub = controller.hub();
-    let (connections, heard) = (machine.connections(), hub.notice_left());
+    let (connections, heard) = (machine.connections(), something_left(&hub));
     machine.crash_worker(S);
     tokio::time::timeout(Duration::from_secs(20), heard)
         .await

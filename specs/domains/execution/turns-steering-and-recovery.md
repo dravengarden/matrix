@@ -251,6 +251,25 @@ that was cut off by a lost Machine connection also gives its draft up when the
 agent shows it later. Until a person decides, the draft says that the prompt may
 already be running.
 
+A completion notice has a delivery ledger, but the ledger shows its text to nobody.
+So the same holds for a notice that was handed over and never answered: after a
+start, after each new connection of its Machine, and when the worker that had
+accepted it ends while the connection stays. It is in the transcript, or it waits
+elsewhere under its own identity, or it becomes one draft with its whole text, which
+only a person sends. Nothing is decided before the Machine has reported its workers
+and the session's worker has repeated its events. No time limit replaces that: a
+notice that has to wait longer is in the log once, with the reason. What other
+sessions wait for does not delay it. No worker is started or woken for this. When the
+agent shows the notice after all, the same Controller process removes the unchanged
+draft.
+
+The notice of an actor is not in question here. Its actor keeps the text and ends the
+wait the same way, with a draft in its own list. After a lost connection it first waits
+up to four minutes for the answer. Known gap: a session can have a notice
+of an actor before it counts as the actor's. Until it does, that text is in no list and
+only the log names it. While any notice still waits for an answer, no list shows it
+either.
+
 A fired wakeup is deleted in the transaction that stores its prompt. The
 prompt's id names the scheduled time, so a replay finds the first prompt.
 A superseded generation neither fires nor deletes the newer wakeup.
@@ -368,6 +387,14 @@ Source: `src/core/hub_in_flight.rs`, `src/core/dispatch_wait.rs`,
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::a_late_echo_takes_an_unchanged_draft_away`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/lost_workers.rs::a_prompt_whose_worker_is_gone_is_a_draft_or_in_the_transcript`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/lost_workers.rs::a_late_echo_takes_back_the_draft_that_nobody_changed`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/refused_notice/reconnected.rs::a_notice_that_was_lost_with_its_connection_is_one_draft`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/refused_notice/reconnected.rs::a_flapping_connection_makes_no_draft_of_a_notice_that_its_worker_has`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/refused_notice/reconnected.rs::a_late_echo_takes_the_draft_of_a_notice_back`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/refused_notice/reconnected.rs::a_busy_session_does_not_delay_the_notice_of_another`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/refused_notice/reconnected.rs::a_notice_waits_as_long_as_its_machine_is_away`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/refused_notice/reconnected.rs::a_notice_that_ended_with_its_worker_is_one_draft_without_a_new_connection`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/actor/lost_workers.rs::a_notice_that_was_lost_with_its_connection_is_a_draft_of_the_actor`
+- Verified-by: `test:src/remote_runtime/notice_recovery/unanswered_tests.rs::delivery_a1_x1_a_notice_without_an_answer_becomes_one_draft_after_a_restart`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/actor/lost_workers.rs::a_prompt_whose_worker_is_gone_becomes_one_draft_unless_the_agent_showed_it`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/actor/lost_workers.rs::a_late_echo_takes_back_the_draft_that_nobody_changed`
 - Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests/lost_handoffs.rs::an_echoed_prompt_of_a_cold_session_becomes_no_draft`

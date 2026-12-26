@@ -2,6 +2,7 @@
 //! record is the only place that says so. Once the Machine has told what it has, each is
 //! in the transcript or becomes a draft. None is sent from here.
 use std::future::Future;
+use std::time::Duration;
 
 use super::teardown::finish_parked_notice;
 use super::{NoticeDeliveryState, is_runtime_ledger_notice_cmid, strip_prompt_preamble_and_text};
@@ -34,10 +35,11 @@ struct Handoff {
     actor_attempt: Option<String>,
 }
 
-/// The actor of a session has the text of its notice in its ledger, and
-/// `session_actor::evidence` ends the wait: the transcript shows the notice, or it becomes
-/// a draft in the list of the actor. That looks only at sessions that are the actor's by
-/// now. In any other the notice waits, and the log says so.
+/// The actor of a session has the text of its notice in its ledger. Its wait ends when the
+/// Machine answers, after the patience of its lane (four minutes, see `session_actor::dispatch`)
+/// or after a restart. Then `session_actor::evidence` finds the notice in the transcript,
+/// or the actor's own list of drafts gets it. That looks only at sessions that are the
+/// actor's by now. In any other the notice waits, and the log says so.
 const OF_ACTOR: &str = "an actor sent it, and the session is not the actor's yet";
 
 pub(super) fn records(hub: &Hub, session: &str) -> Vec<PersistedInFlightRow> {
@@ -73,7 +75,7 @@ where
                 continue;
             }
             if handoff.actor_attempt.is_some() {
-                tell_once(hub, &session.id, &row.command_id, OF_ACTOR);
+                ask_again(hub, &session.id, &row.command_id, OF_ACTOR);
                 continue;
             }
             let decided = || {
@@ -90,10 +92,14 @@ where
     done
 }
 
-fn tell_once(hub: &Hub, session: &str, command: &str, why: &str) {
-    if hub.tells_first(session, command) {
+/// The wait is in the log once, and each look at it comes later than the one before.
+fn ask_again(hub: &Hub, session: &str, command: &str, why: &str) -> Duration {
+    let waited = hub.has_waited(session, command);
+    if waited.is_none() {
         tracing::warn!(session, command, why, "a notice without an answer waits");
     }
+    let wait = waited.unwrap_or_default() / 2;
+    wait.clamp(Duration::from_secs(1), Duration::from_secs(60))
 }
 
 /// What is left of the notices of one connection.
@@ -102,8 +108,8 @@ pub enum Left {
     Nothing,
     /// The round was full. The next one can begin at once.
     More,
-    /// Somebody may still answer, or the Store did not.
-    Waits,
+    /// Somebody may still answer, or the Store did not. Look again after this time.
+    Waits(Duration),
 }
 
 /// One round decides about so many. The rest is for the next.
@@ -130,7 +136,8 @@ where
 {
     let mut sessions = hub.session_list();
     sessions.retain(|session| session.machine_id == machine);
-    let (mut asked, mut more, mut waits) = (0_usize, 0_usize, false);
+    let (mut asked, mut more) = (0_usize, 0_usize);
+    let mut waits: Option<Duration> = None;
     for SessionMeta { id: session, .. } in sessions {
         for row in records(hub, &session) {
             let Ok(handoff) = serde_json::from_value::<Handoff>(row.prompt.clone()) else {
@@ -166,8 +173,8 @@ where
                 Ok(())
             };
             if let Err(why) = decided() {
-                waits = true;
-                tell_once(hub, &session, &command, why);
+                let wait = ask_again(hub, &session, &command, why);
+                waits = Some(waits.map_or(wait, |other| other.min(wait)));
                 continue;
             }
             if asked == ROUND {
@@ -177,7 +184,11 @@ where
             asked += 1;
             let notice = (command.clone(), cmid, handoff.content.clone());
             let decided = || decided().is_ok();
-            waits |= !settle(hub, store, &session, notice, &echoed, decided).await;
+            if !settle(hub, store, &session, notice, &echoed, decided).await {
+                let why = "the Store did not answer, or somebody else has it now";
+                let wait = ask_again(hub, &session, &command, why);
+                waits = Some(waits.map_or(wait, |other| other.min(wait)));
+            }
         }
     }
     if more > 0 {
@@ -188,7 +199,7 @@ where
         );
         return Left::More;
     }
-    if waits { Left::Waits } else { Left::Nothing }
+    waits.map_or(Left::Nothing, Left::Waits)
 }
 
 /// Whether the text of the notice is somewhere else than in the record of `command`. Any

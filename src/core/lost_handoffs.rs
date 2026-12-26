@@ -67,8 +67,8 @@ pub(super) struct Left {
     more: tokio::sync::Notify,
     /// The same for a notice.
     notices: tokio::sync::Notify,
-    /// Those of notices whose wait is in the log.
-    told: parking_lot::Mutex<std::collections::HashSet<(String, String)>>,
+    /// Those of notices whose wait is in the log, and since when.
+    told: parking_lot::Mutex<std::collections::HashMap<(String, String), std::time::Instant>>,
 }
 
 #[derive(serde::Deserialize)]
@@ -174,10 +174,17 @@ impl Hub {
         self.inner.left_handoffs.notices.notified().await;
     }
 
-    /// Whether nobody has said yet that the notice of this command waits.
-    pub(crate) fn tells_first(&self, session_id: &str, command_id: &str) -> bool {
+    /// How long the notice of this command has been known to wait. None: not before now.
+    pub(crate) fn has_waited(
+        &self,
+        session_id: &str,
+        command_id: &str,
+    ) -> Option<std::time::Duration> {
         let key = (session_id.to_owned(), command_id.to_owned());
-        self.inner.left_handoffs.told.lock().insert(key)
+        let mut told = self.inner.left_handoffs.told.lock();
+        let since = told.get(&key).map(std::time::Instant::elapsed);
+        told.entry(key).or_insert_with(std::time::Instant::now);
+        since
     }
 
     /// The notice of this command no longer waits.

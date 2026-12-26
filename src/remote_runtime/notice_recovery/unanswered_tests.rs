@@ -446,6 +446,10 @@ async fn delivery_a1_x1_the_same_text_of_another_notice_does_not_count() {
     }
 }
 
+fn waits(left: Left) -> bool {
+    matches!(left, Left::Waits(_))
+}
+
 /// A connection whose Machine has reported these workers.
 fn connection(hub: &Hub, workers: Vec<crate::runtime_wire::WorkerSnapshot>) -> Arc<RemoteRuntime> {
     let runtime = RemoteRuntime::for_test(hub.clone(), workers);
@@ -517,11 +521,11 @@ async fn what_a_worker_has_not_repeated_yet_may_be_the_answer() {
     worker.last_runtime_seq = 9;
     let runtime = connection(&start.hub, vec![worker.clone()]);
     for _ in 0..2 {
-        assert_eq!(start.round(&store, &runtime).await, Left::Waits);
+        assert!(waits(start.round(&store, &runtime).await));
         assert!(start.drafts().is_empty() && start.record());
     }
     // It was said once, not in every round.
-    assert!(!start.hub.tells_first(S, "cmd-1"));
+    assert!(start.hub.has_waited(S, "cmd-1").is_some());
     let key = (S.to_owned(), worker.worker_epoch);
     runtime.shared.highwaters.lock().advance(key, 9);
     assert_eq!(start.round(&store, &runtime).await, Left::Nothing);
@@ -540,9 +544,9 @@ async fn a_notice_that_an_actor_sent_gets_no_draft_in_a_session_of_the_hub() {
     assert!(!start.hub.is_actor_session(S));
     let runtime = connection(&start.hub, Vec::new());
     assert!(start.recover(&store, gone, Ok(false)).await);
-    assert_eq!(start.round(&store, &runtime).await, Left::Waits);
+    assert!(waits(start.round(&store, &runtime).await));
     assert!(start.drafts().is_empty() && start.record());
     assert_eq!(state(&store).await, before);
     // The log has it.
-    assert!(!start.hub.tells_first(S, "cmd-1"));
+    assert!(start.hub.has_waited(S, "cmd-1").is_some());
 }
