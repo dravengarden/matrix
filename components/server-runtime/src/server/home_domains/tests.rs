@@ -499,6 +499,13 @@ async fn only_what_this_release_writes_can_move() {
     let dir = tempfile::tempdir().unwrap();
     let server = seeded(dir.path()).await;
     let answers = server.answers().await;
+    // Without the floor nothing moves, whatever this release writes.
+    set_floor(dir.path(), ledger_format::PREFERENCES);
+    for domain in DOMAINS {
+        let moved = server.domains.move_to(domain, Target::Home).await.unwrap();
+        assert_eq!(moved.unwrap_err().to_string(), REFUSED);
+    }
+    set_floor(dir.path(), newest());
     let status = server.domains.status().await.unwrap();
     assert_eq!(status["floor"], newest());
     for (domain, name) in Domain::ALL.into_iter().zip([
@@ -545,9 +552,9 @@ async fn only_what_this_release_writes_can_move() {
     assert_eq!(asked.unwrap().unwrap_err().to_string(), REFUSED);
     let status = server.domains.status().await.unwrap();
     assert_eq!(status["domains"]["work"], work, "nothing is asked");
-    // Without the floor nothing moves, whatever this release writes.
+    // The way back does not need the floor.
     set_floor(dir.path(), ledger_format::PREFERENCES);
-    for domain in DOMAINS {
+    for domain in BACK {
         let back = server.domains.move_to(domain, Target::Main).await;
         back.unwrap().unwrap();
         let moved = server.domains.move_to(domain, Target::Home).await.unwrap();
