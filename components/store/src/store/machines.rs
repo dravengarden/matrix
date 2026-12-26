@@ -333,3 +333,15 @@ impl Store {
         dispatch_storage!(self, revoke_machine(machine_id))
     }
 }
+
+#[cfg(test)]
+impl super::Store {
+    pub(super) async fn drill_machines(
+        &self,
+        home: &std::path::Path,
+        ledger: &crate::actor_ledger::Ledger,
+        floor: &std::path::Path,
+    ) -> anyhow::Result<()> {
+        self.move_machines(home, ledger, floor).await
+    }
+}
