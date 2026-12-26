@@ -90,16 +90,15 @@
   "components/server-accounts/src/server/provider_accounts/retirement.rs": {
     "call:settle_retired_intake_registrations": 1
   },
+  "components/server-accounts/src/server/provider_accounts/child_cleanup.rs": {
+    "call:delete_session": 3,
+    "call:reserve_execution_maintenance": 1,
+    "call:set_closing": 2
+  },
   "components/server-accounts/src/server/provider_accounts/revocation.rs": {
-    "call:delete_session": 4,
     "call:mark_subagent_failed_confirmed": 1,
     "call:mark_subagent_stopping": 2,
-    "call:mark_workflow_target_cleanup_confirmed": 1,
-    "call:mark_workflows_cancelling_for_account": 1,
-    "call:record_provider_account_agent_stop": 1,
-    "call:set_closing": 2,
-    "call:settle_workflow_terminal": 1,
-    "call:update_workflow_agent_cleanup_flags": 1
+    "call:record_provider_account_agent_stop": 1
   },
   "components/server-accounts/src/server/provider_accounts/revocation/native.rs": {
     "call:record_native_logout_completion": 1
@@ -671,10 +670,10 @@
   },
   "components/server-runtime/src/server/execution/sessions.rs": {
     "call:commit_execution_binding": 1,
-    "call:delete_session": 7,
+    "call:delete_session": 3,
     "call:mark_all_subagents_stopping_for_parent": 1,
-    "call:reserve_execution_maintenance": 2,
-    "call:set_closing": 4,
+    "call:reserve_execution_maintenance": 1,
+    "call:set_closing": 2,
     "call:set_status": 3
   },
   "components/server-runtime/src/server/experiments_api.rs": {
