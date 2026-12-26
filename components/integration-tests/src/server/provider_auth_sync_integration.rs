@@ -45,13 +45,12 @@ async fn real_sealed_replicas_preserve_replay_and_generation_advance() {
         "x86_64".into(),
     )
     .unwrap();
-    let source: cowboy_provider_sdk::StandardProviderSource =
-        serde_json::from_str(include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../plugins/grok/provider.json"
-        )))
-        .unwrap();
-    let package = cowboy_provider_sdk::build_package(source.compile().unwrap()).unwrap();
+    let source: provider_sdk::StandardProviderSource = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../plugins/grok/provider.json"
+    )))
+    .unwrap();
+    let package = provider_sdk::build_package(source.compile().unwrap()).unwrap();
     let bundle = PortableCredentialBundle {
         portable_schema: package.manifest.authentication.portable_schema.clone(),
         method_id: "xai-account".into(),
