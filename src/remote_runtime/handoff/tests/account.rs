@@ -1,4 +1,5 @@
 //! Prompts of a named account, which is held from the last look to the end of the write.
+use super::super::super::custody::tests::package;
 use super::super::super::native_admission::tests::{OWNER, fixture_store, meta, persist};
 use super::*;
 use crate::{
@@ -46,10 +47,7 @@ impl Named {
         let account = created.account_id;
         persist(&store, &meta("codex", &account, 1)).await.unwrap();
         let auth = Arc::new(ProviderAuthService::open(&root.path().join("auth")).unwrap());
-        let source = include_str!("../../../../plugins/codex/provider.json");
-        let source: cowboy_provider_sdk::StandardProviderSource =
-            serde_json::from_str(source).unwrap();
-        let package = cowboy_provider_sdk::build_package(source.compile().unwrap()).unwrap();
+        let package = package(include_str!("../../../../plugins/codex/provider.json"));
         let bundle = crate::machine_protocol::PortableCredentialBundle {
             portable_schema: "codex-auth-v1".into(),
             method_id: "api-key".into(),

@@ -89,8 +89,16 @@ pub(super) fn notify_retired_session(shared: &Shared, sid: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+    use cowboy_provider_sdk::{ProviderPackage, StandardProviderSource, build_package};
+
+    /// From the description of a Provider.
+    pub(in crate::remote_runtime) fn package(description: &str) -> ProviderPackage {
+        let source: StandardProviderSource = serde_json::from_str(description).unwrap();
+        build_package(source.compile().unwrap()).unwrap()
+    }
+
     #[tokio::test]
     async fn custody_notice_only_ends_the_matching_machine_account_and_agent() {
         use crate::provider_account::ProviderAccountId;
@@ -103,11 +111,9 @@ mod tests {
         meta.machine_id = "ovh".into();
         meta.provider_account_id = account.clone();
         meta.provider = provider.into();
-        let source: cowboy_provider_sdk::StandardProviderSource = serde_json::from_str(
-            include_str!("../../plugins/matrix-pi-anthropic/provider.json"),
-        )
-        .unwrap();
-        let package = cowboy_provider_sdk::build_package(source.compile().unwrap()).unwrap();
+        let package = package(include_str!(
+            "../../plugins/matrix-pi-anthropic/provider.json"
+        ));
         meta.provider_behavior = Some(package.manifest.runtime.behavior);
         meta.provider_version = "fixture".into();
         meta.provider_generation_digest = format!("sha256:{}", "1".repeat(64));
