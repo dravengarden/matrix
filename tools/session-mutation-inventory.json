@@ -1525,6 +1525,13 @@
   "components/store/src/provider_service/supply.rs": {
     "call:reserve_pi_dispatch": 1
   },
+  "components/store/src/session_binding.rs": {
+    "setting:SESSION_CLEARED_NATIVE_PREFIX": 1,
+    "setting:SESSION_MCP_BINDINGS_PREFIX": 1,
+    "setting:SESSION_PROVIDER_AUTH_RECOVERY_PREFIX": 1,
+    "setting:SESSION_PROVIDER_RELOAD_ROLLBACK_PREFIX": 1,
+    "setting:SESSION_PROVIDER_UPDATE_WHEN_IDLE_PREFIX": 1
+  },
   "components/store/src/session_folders.rs": {
     "ordering:folders": 1
   },
@@ -2294,6 +2301,13 @@
     "sql:insert_into:settings": 2,
     "sql:update:sessions": 4,
     "sql:update:settings": 2
+  },
+  "components/store/src/store/provider_reload/binding.rs": {
+    "setting:SESSION_CLEARED_NATIVE_PREFIX": 1,
+    "setting:SESSION_MCP_BINDINGS_PREFIX": 1,
+    "setting:SESSION_PROVIDER_AUTH_RECOVERY_PREFIX": 1,
+    "setting:SESSION_PROVIDER_RELOAD_ROLLBACK_PREFIX": 1,
+    "setting:SESSION_PROVIDER_UPDATE_WHEN_IDLE_PREFIX": 1
   },
   "components/store/src/store/push_subscriptions.rs": {
     "call:apply_push": 1,
