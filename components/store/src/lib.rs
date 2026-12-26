@@ -94,6 +94,8 @@ pub mod session_agent_key;
 #[cfg(feature = "full")]
 pub mod session_binding;
 #[cfg(feature = "full")]
+pub mod session_details;
+#[cfg(feature = "full")]
 pub mod session_folders;
 #[cfg(feature = "full")]
 pub mod session_import;
