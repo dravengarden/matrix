@@ -96,7 +96,7 @@ model Summary {
  plugins_outdated: Time; plugins_missing: Time; plugins_extra: Time; components_attention: Time; blocked: Time; draining: Time; requires_reconciliation: Time;
 }
 model Omitted { plugins: Time; components: Time; operations: Time; trailing_sessions: Time; machines: Time; catalog_plugins: Time; }
-alias Schema = "cowboy.upgrade-overview/v1";
+alias Schema = "matrix.upgrade-overview/v1";
 model Answer {
  schema: Schema; generated_at_ms: Time; service: Service; summary: Summary; machines: Machines; catalog_plugins?: Catalog;
  operations?: Operations; unresolved_operations: Operations; trailing_sessions: Trailing; resolved_query: Query;

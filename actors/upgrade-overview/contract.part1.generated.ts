@@ -18,10 +18,10 @@ export function decodeAdmission(raw: unknown): T_Admission | Refusal {
   return raw === "ready" || raw === "incompatible" || raw === "no_target" ? raw : refusal;
 }
 
-export type T_Schema = "cowboy.upgrade-overview/v1";
+export type T_Schema = "matrix.upgrade-overview/v1";
 
 export function decodeSchema(raw: unknown): T_Schema | Refusal {
-  return raw === "cowboy.upgrade-overview/v1" ? raw : refusal;
+  return raw === "matrix.upgrade-overview/v1" ? raw : refusal;
 }
 
 export type T_Time = number & { readonly [brand]: "UpgradeOverview.Time" };

@@ -317,7 +317,7 @@
           ./contracts/actor-sdk-v1/session-supervisor-pack/session-supervisor.pack.json
           ./contracts/actor-sdk-v1/swarm/swarm.pack.json
           # Fixed view trust inputs. Editable TypeScript rules stay outside the host.
-          ./actors/upgrade-overview/e5de43ae577596f669da66e05a6613c07201d7078d708df2c0d6822ba7ee9bb2.json
+          ./actors/upgrade-overview/b2605104855db445654270e06524234acae2e9a109361e3fbc8c20a009dfe44d.json
           ./actors/upgrade-overview/tests/replay.json
           ./tools/pack-gate/view-release.sh
           ./contracts/code-buffer-client.fixture.json

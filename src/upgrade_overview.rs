@@ -31,6 +31,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod view;
 
+const OVERVIEW_SCHEMA: &str = "cowboy.upgrade-overview/v1";
 pub const COMPACT_BYTES: usize = 10_240;
 
 /// Only the authenticated transport constructs this scope. A product Owner
@@ -1158,7 +1159,7 @@ impl OverviewSnapshot {
         };
         apply_filters(&mut snapshot, query);
         let mut view = OverviewView {
-            schema: "cowboy.upgrade-overview/v1",
+            schema: OVERVIEW_SCHEMA,
             generated_at_ms: snapshot.generated_at_ms,
             service: snapshot.service,
             summary,

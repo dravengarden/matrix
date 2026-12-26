@@ -108,7 +108,7 @@ impl Contract {
     pub(super) fn parse(bytes: &[u8]) -> Result<Self, Unavailable> {
         require(bytes.len() <= 256 * 1024)?;
         let descriptor: Descriptor =
-            serde_json::from_value(super::wire::parse(bytes)?).map_err(|_| Unavailable)?;
+            serde_json::from_value(super::wire::parse(bytes)?).map_err(Unavailable::report)?;
         let types = descriptor.types;
         require(descriptor.version == 1 && name(&descriptor.namespace) && types.len() <= 1024)?;
         require(matches!(types.get("Contract"), Some(Shape::Object{fields})

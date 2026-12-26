@@ -27,6 +27,17 @@ impl std::fmt::Display for Unavailable {
 
 impl std::error::Error for Unavailable {}
 
+impl Unavailable {
+    fn report<E>(error: E) -> Self {
+        // Log the failing boundary, never the fact, worker text or error payload.
+        tracing::debug!(
+            kind = std::any::type_name_of_val(&error),
+            "view unavailable"
+        );
+        Self
+    }
+}
+
 /// Trusted Rust readers project public fields and attach the actual owner
 /// from storage. Never serialize the row itself, only the checked projection.
 pub struct Fact {
@@ -59,7 +70,7 @@ impl View {
         let contract = contract::Contract::parse(descriptor)?;
         let worker = timeout(DEADLINE, worker::Worker::prepare(binary, module, memory_mb))
             .await
-            .map_err(|_| Unavailable)??;
+            .map_err(Unavailable::report)??;
         Ok(Self {
             contract,
             worker,
@@ -79,7 +90,7 @@ impl View {
         if user.trim().is_empty() {
             return Err(Unavailable);
         }
-        let _slot = view.slots.try_acquire().map_err(|_| Unavailable)?;
+        let _slot = view.slots.try_acquire().map_err(Unavailable::report)?;
         timeout(DEADLINE, async {
             let rows = read(user).await?;
             let body = view
@@ -89,7 +100,7 @@ impl View {
             view.contract.answer(&bytes)
         })
         .await
-        .map_err(|_| Unavailable)?
+        .map_err(Unavailable::report)?
     }
 }
 
@@ -107,7 +118,7 @@ impl contract::Contract {
         self.check("Command", &command)?;
         let mut body = vec![0; BODY];
         let mut buffer = body.as_mut_slice();
-        serde_json::to_writer(&mut buffer, &command).map_err(|_| Unavailable)?;
+        serde_json::to_writer(&mut buffer, &command).map_err(Unavailable::report)?;
         let written = BODY - buffer.len();
         body.truncate(written);
         Ok(body)

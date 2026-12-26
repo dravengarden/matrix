@@ -39,7 +39,7 @@ impl Profile {
         ensure!(self.root.is_absolute(), "missing operator directory");
         let bytes = fs::read(self.root.join("release.pub"))?;
         let key = PublicKey::from_bytes(KeyAlg::Ed25519MlDsa65, &bytes)
-            .map_err(|_| anyhow::anyhow!("invalid view public key"))?;
+            .map_err(|error| anyhow::anyhow!("invalid view public key: {error:?}"))?;
         Ok(self.policy(key))
     }
 
@@ -77,7 +77,7 @@ impl Profile {
         );
         let policy = self.policy(
             PublicKey::from_bytes(signer.alg(), signer.public_key())
-                .map_err(|_| anyhow::anyhow!("invalid signer"))?,
+                .map_err(|error| anyhow::anyhow!("invalid signer: {error:?}"))?,
         );
         ensure!((1..=MAX_NUMBER).contains(&number), "invalid release number");
         let release = Release {
@@ -230,7 +230,7 @@ mod tests {
         Profile {
             component: "upgrade-overview",
             descriptor: include_bytes!(
-                "../../../../actors/upgrade-overview/e5de43ae577596f669da66e05a6613c07201d7078d708df2c0d6822ba7ee9bb2.json"
+                "../../../../actors/upgrade-overview/b2605104855db445654270e06524234acae2e9a109361e3fbc8c20a009dfe44d.json"
             ),
             sample: include_str!("../../../../actors/upgrade-overview/tests/replay.json"),
             root,

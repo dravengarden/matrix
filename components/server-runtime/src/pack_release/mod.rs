@@ -59,7 +59,7 @@ impl Policy {
     fn verify(&self, release: &Release) -> Result<Verified> {
         ensure!(release.artifact.len() <= MAX_ARTIFACT, "artifact too large");
         let signed = verify_jws(&release.signature, TYPE, std::slice::from_ref(&self.key))
-            .map_err(|_| anyhow::anyhow!("invalid release signature"))?;
+            .map_err(|error| anyhow::anyhow!("invalid release signature: {error:?}"))?;
         let claims: Claims = serde_json::from_slice(&signed)?;
         ensure!(
             (1..=MAX_NUMBER).contains(&claims.number),

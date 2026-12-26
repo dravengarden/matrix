@@ -278,7 +278,7 @@ function project(f: T_Fact) {
     trailing_sessions: sessions.total - sessions.items.length,
   };
   const result = {
-    schema: "cowboy.upgrade-overview/v1",
+    schema: "matrix.upgrade-overview/v1",
     generated_at_ms: f.generated_at_ms,
     service,
     summary,

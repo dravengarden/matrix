@@ -15,10 +15,10 @@ checkout, environment or argument list. Save standard error in the release
 log. Transfer standard output only on success.
 
 ```sh
-cowboy-controller view-release build 42 > release-42.json
+"$controller" view-release build 42 > release-42.json
 ```
 
-Use the installed, fully gated binary in its pinned Nix environment. The
+Set `controller` to the installed, fully gated Controller binary in its pinned Nix environment. The
 service owns a dedicated clone, authenticated origin, tool paths, scratch
 space and a protected local ref `refs/matrix/view-host` at the approved full
 host revision on main. Provision the pinned actor dependencies once with
@@ -63,10 +63,10 @@ used by the running Controller and operator. Keep the host and artifact
 receipts together. The operator runs each command separately.
 
 ```sh
-cowboy-controller view-release init "$service" 0 < baseline.json
-cowboy-controller view-release status "$service"
-cowboy-controller view-release switch "$service" 1 < release-42.json
-cowboy-controller view-release rollback "$service" 2
+"$controller" view-release init "$service" 0 < baseline.json
+"$controller" view-release status "$service"
+"$controller" view-release switch "$service" 1 < release-42.json
+"$controller" view-release rollback "$service" 2
 ```
 
 Each write needs the current selection generation from the previous JSON

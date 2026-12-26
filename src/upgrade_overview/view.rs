@@ -3,6 +3,16 @@ use super::*;
 use serde_json::{Value, json};
 
 impl OverviewSnapshot {
+    /// The internal descriptor is distinct from the existing HTTP wire name.
+    pub fn public_answer(mut answer: Value) -> Result<Value> {
+        ensure!(
+            answer["schema"] == "matrix.upgrade-overview/v1",
+            "unexpected view schema"
+        );
+        answer["schema"] = json!(OVERVIEW_SCHEMA);
+        Ok(answer)
+    }
+
     pub fn attach_history(
         &mut self,
         installs: Vec<InstallOperation>,
@@ -195,7 +205,7 @@ mod tests {
         );
         assert_eq!(
             snapshot.project(&query, unresolved, &fences).unwrap(),
-            turn["expect"]["events"][0]
+            OverviewSnapshot::public_answer(turn["expect"]["events"][0].clone()).unwrap()
         );
     }
 

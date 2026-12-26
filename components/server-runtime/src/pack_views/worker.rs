@@ -35,10 +35,10 @@ impl Worker {
         }
         let binary = tokio::fs::canonicalize(binary)
             .await
-            .map_err(|_| Unavailable)?;
+            .map_err(Unavailable::report)?;
         let probe = SystemMultithreadProbe::new(&binary)
             .await
-            .map_err(|_| Unavailable)?;
+            .map_err(Unavailable::report)?;
         let digest = crate::digest::hex_sha256(module.as_bytes());
         let generation = Arc::new(PoolGenerationSpec {
             generation_id: digest.clone(),
@@ -53,7 +53,7 @@ impl Worker {
         let frozen = probe
             .compile_module(module, memory_mb)
             .await
-            .map_err(|_| Unavailable)?;
+            .map_err(Unavailable::report)?;
         Ok(Self {
             binary,
             generation,
@@ -64,7 +64,7 @@ impl Worker {
     pub(super) async fn run(&self, body: &[u8]) -> Result<Vec<u8>, Unavailable> {
         let probe = SystemMultithreadProbe::new(&self.binary)
             .await
-            .map_err(|_| Unavailable)?;
+            .map_err(Unavailable::report)?;
         let instance = PoolInstance {
             generation: self.generation.clone(),
             color: PoolColor::Blue,
@@ -75,21 +75,21 @@ impl Worker {
                 generation: &self.generation,
                 max_memory_mb: MAX_MEMORY_MB,
             })
-            .map_err(|_| Unavailable)?;
+            .map_err(Unavailable::report)?;
         let key = self.generation.bundle_cas_digest.clone();
         let spawner = SystemWorkerdSpawner::new(probe, [(key, self.frozen.clone())].into());
         spawner
             .spawn_candidate(&instance, &command)
             .await
-            .map_err(|_| Unavailable)?;
+            .map_err(Unavailable::report)?;
         spawner
             .preflight_health(&instance)
             .await
-            .map_err(|_| Unavailable)?;
+            .map_err(Unavailable::report)?;
         let mut stream = spawner
             .connect_instance(&instance)
             .await
-            .map_err(|_| Unavailable)?;
+            .map_err(Unavailable::report)?;
         let head = format!(
             "POST /view HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n\
              Content-Length: {}\r\nConnection: close\r\n\r\n",
@@ -98,8 +98,8 @@ impl Worker {
         stream
             .write_all(head.as_bytes())
             .await
-            .map_err(|_| Unavailable)?;
-        stream.write_all(body).await.map_err(|_| Unavailable)?;
+            .map_err(Unavailable::report)?;
+        stream.write_all(body).await.map_err(Unavailable::report)?;
         response(stream).await
     }
 }
@@ -113,10 +113,10 @@ pub(super) async fn response(stream: impl AsyncRead + Unpin) -> Result<Vec<u8>, 
         if head.len() == 16384 {
             return Err(Unavailable);
         }
-        head.push(reader.read_u8().await.map_err(|_| Unavailable)?);
+        head.push(reader.read_u8().await.map_err(Unavailable::report)?);
     }
     let mut lines = std::str::from_utf8(&head[..head.len() - 4])
-        .map_err(|_| Unavailable)?
+        .map_err(Unavailable::report)?
         .split("\r\n");
     if !lines.next().is_some_and(|s| s.starts_with("HTTP/1.1 200 ")) {
         return Err(Unavailable);
@@ -125,14 +125,15 @@ pub(super) async fn response(stream: impl AsyncRead + Unpin) -> Result<Vec<u8>, 
     let mut close = false;
     for line in lines {
         let (name, value) = line.split_once(':').ok_or(Unavailable)?;
-        let name = axum::http::HeaderName::from_bytes(name.as_bytes()).map_err(|_| Unavailable)?;
-        axum::http::HeaderValue::from_str(value).map_err(|_| Unavailable)?;
+        let name =
+            axum::http::HeaderName::from_bytes(name.as_bytes()).map_err(Unavailable::report)?;
+        axum::http::HeaderValue::from_str(value).map_err(Unavailable::report)?;
         let value = value.trim();
         match name.as_str() {
             "transfer-encoding" | "content-encoding" => return Err(Unavailable),
             "connection" if !close && value.eq_ignore_ascii_case("close") => close = true,
             "content-length" if length.is_none() && value.bytes().all(|c| c.is_ascii_digit()) => {
-                let size = value.parse::<usize>().map_err(|_| Unavailable)?;
+                let size = value.parse::<usize>().map_err(Unavailable::report)?;
                 if size > BODY {
                     return Err(Unavailable);
                 }
@@ -150,7 +151,7 @@ pub(super) async fn response(stream: impl AsyncRead + Unpin) -> Result<Vec<u8>, 
         .take(length.unwrap_or(BODY + 1) as u64)
         .read_to_end(&mut body)
         .await
-        .map_err(|_| Unavailable)?;
+        .map_err(Unavailable::report)?;
     if body.len() > BODY || length.is_some_and(|size| size != body.len()) {
         return Err(Unavailable);
     }

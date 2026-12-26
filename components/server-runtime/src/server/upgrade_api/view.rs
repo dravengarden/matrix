@@ -13,7 +13,7 @@ use std::{path::Path, sync::Arc, time::Duration};
 use tokio::sync::Semaphore;
 
 const DESCRIPTOR: &[u8] = include_bytes!(
-    "../../../../../actors/upgrade-overview/e5de43ae577596f669da66e05a6613c07201d7078d708df2c0d6822ba7ee9bb2.json"
+    "../../../../../actors/upgrade-overview/b2605104855db445654270e06524234acae2e9a109361e3fbc8c20a009dfe44d.json"
 );
 const SAMPLE: &str = include_str!("../../../../../actors/upgrade-overview/tests/replay.json");
 const BUILD: &str = include_str!("../../../../../tools/pack-gate/view-release.sh");
@@ -67,11 +67,21 @@ async fn answer(
 ) -> Result<Value> {
     let fact = fact.ok_or_else(|| anyhow::anyhow!("no current inventory"))?;
     let _slot = SLOTS.try_acquire()?;
-    tokio::time::timeout(
+    let value = tokio::time::timeout(
         Duration::from_secs(10),
         profile(&config).answer(principal, fact),
     )
-    .await?
+    .await??;
+    super::OverviewSnapshot::public_answer(value)
+}
+
+fn unavailable(error: anyhow::Error) -> &'static str {
+    // Do not include private data from the worker, request or journal.
+    tracing::warn!(
+        causes = error.chain().count(),
+        "upgrade overview projection unavailable"
+    );
+    "upgrade overview evidence unavailable"
 }
 
 pub(super) async fn project(
@@ -81,11 +91,9 @@ pub(super) async fn project(
     original: impl FnOnce() -> Result<Value>,
 ) -> Result<Value, &'static str> {
     if config.get(&UPGRADE_VIEW_MODE) == "serve" {
-        return answer(config, principal, fact)
-            .await
-            .map_err(|_| "upgrade overview evidence unavailable");
+        return answer(config, principal, fact).await.map_err(unavailable);
     }
-    let rust = original().map_err(|_| "upgrade overview evidence unavailable")?;
+    let rust = original().map_err(unavailable)?;
     // Acquire before retaining any request data in a background task.
     if let Ok(slot) = SHADOW.try_acquire() {
         let expected = rust.clone();
