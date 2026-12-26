@@ -27,6 +27,8 @@ use crate::{
     ledger_format,
 };
 
+mod fences;
+use fences::guards;
 mod fits;
 mod together_back;
 pub(in crate::store) use together_back::{Back, Table, with};
@@ -521,25 +523,6 @@ fn moved_table(name: &str) -> String {
 /// Whether this ledger has the domain. False too if the tables are missing.
 pub(in crate::store) fn has<D: Domain>(db: &Connection) -> Result<bool> {
     Ok(says(db, &moved_table(D::NAME))? == Some(true))
-}
-
-/// The triggers of `fence_moved`.
-fn guards<D: Domain>(tables: &[&str], changes: &[&str]) -> Vec<String> {
-    let guard = |(table, change): (&str, &str)| {
-        format!(
-            "CREATE TRIGGER IF NOT EXISTS {table}_moved_{} BEFORE {change} ON {table} \
-             WHEN EXISTS(SELECT 1 FROM agent_api_operations \
-                 WHERE owner_user_id='{MARKS}' AND parent_session_id='' \
-                 AND operation_id='{name}') \
-             BEGIN SELECT RAISE(ABORT,'{name} have moved to the Home ledger'); END",
-            change.to_lowercase(),
-            name = D::NAME
-        )
-    };
-    let all = tables
-        .iter()
-        .flat_map(|table| changes.iter().map(move |change| (*table, *change)));
-    all.map(guard).collect()
 }
 
 /// Every change, for `GUARDED` tables.

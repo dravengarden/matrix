@@ -96,14 +96,18 @@ impl Host {
     }
 
     fn fenced(&self, fenced: bool) {
-        for table in TABLES {
-            let values = match table {
-                "subagent_events" => "'a','new',1,1,'e',1,'{}',1",
-                "session_worker_task_observations" => "'a','new','k','o',1,1,'[]',0",
-                _ => panic!("missing write fixture for {table}"),
-            };
+        let fixtures = [
+            ("subagent_events", "'a','new',1,1,'e',1,'{}',1"),
+            (
+                "session_worker_task_observations",
+                "'a','new','k','o',1,1,'[]',0",
+            ),
+        ];
+        assert_eq!(fixtures.map(|(table, _)| table), TABLES);
+        for (table, values) in fixtures {
             for change in [
                 format!("INSERT INTO {table} VALUES({values})"),
+                format!("UPDATE {table} SET session_id='a' WHERE session_id='a'"),
                 format!("UPDATE {table} SET session_id='b' WHERE session_id='a'"),
                 format!("UPDATE {table} SET session_id='a' WHERE session_id='b'"),
                 format!("DELETE FROM {table} WHERE session_id='a'"),
@@ -192,10 +196,6 @@ const DIR: &str = "MATRIX_TEST_OBSERVATIONS";
 async fn child() {
     let dir = PathBuf::from(std::env::var_os(DIR).unwrap());
     let host = Host::open(&dir).await;
-    if let Ok(expected) = std::fs::read_to_string(dir.join("keep")) {
-        host.keep_main(&expected).await.unwrap();
-        return;
-    }
     host.transfer(if dir.join("back").exists() {
         Main
     } else {
@@ -238,10 +238,28 @@ async fn crash_at_each_observation_commit_boundary() {
                     .unwrap();
                 std::fs::write(dir.path().join("back"), "").unwrap();
             }
+            if back && point == "after fences" {
+                // A return must install its own guards even on an older Store.
+                for name in trigger_names() {
+                    host.db
+                        .execute(&format!("DROP TRIGGER {name}"), [])
+                        .unwrap();
+                }
+            }
             let rows = host.read().await.unwrap().unwrap_or(original);
             drop(host);
             kill_child(dir.path(), point);
             let host = Host::open(dir.path()).await;
+            if point == "after fences" {
+                for name in trigger_names() {
+                    let exists: bool = host.db.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name=?)",
+                        [&name], |r| r.get(0),
+                    ).unwrap();
+                    assert!(exists, "missing {name} before the mark");
+                }
+                assert_eq!(host.store.mark(&key("a")).await.unwrap().is_some(), back);
+            }
             if matches!(
                 point,
                 "after the mark"
@@ -250,14 +268,11 @@ async fn crash_at_each_observation_commit_boundary() {
                     | "after the ledger commit"
             ) {
                 host.fenced(true);
-                for delete in [
-                    "DELETE FROM sessions WHERE id='a'",
-                    "DELETE FROM subagent_events WHERE session_id='a'",
-                    "DELETE FROM session_worker_task_observations WHERE session_id='a'",
-                ] {
-                    let tx = host.db.unchecked_transaction().unwrap();
-                    assert!(tx.execute(delete, []).is_err(), "{point}: {delete}");
-                }
+                assert!(
+                    host.db
+                        .execute("DELETE FROM sessions WHERE id='a'", [])
+                        .is_err()
+                );
                 let other = tempfile::tempdir().unwrap();
                 let foreign = Host::open(other.path()).await;
                 assert!(
@@ -346,119 +361,10 @@ async fn purge_needs_a_receipt_and_retries_after_either_commit() {
     }
 }
 
-#[tokio::test]
-async fn restored_parent_requires_an_explicit_recorded_generation_choice() {
-    use crate::store::preferences::faults::failing_at;
-    let dir = tempfile::tempdir().unwrap();
-    let host = Host::new(dir.path()).await;
-    let file = dir.path().join("older.sqlite");
-    host.db
-        .execute("VACUUM INTO ?", [file.to_str().unwrap()])
-        .unwrap();
-    let old = open_store(&file).await;
-    host.db
-        .execute(
-            "UPDATE subagent_events SET ts_ms=123 WHERE session_id='a'",
-            [],
-        )
-        .unwrap();
-    host.transfer(Home).await;
-    let generation = host
-        .store
-        .observation_home_generation(&host.ledger, "a")
-        .await
-        .unwrap();
-    host.transfer(Main).await;
-    host.transfer(Home).await;
-    let chosen = old
-        .observation_home_generation(&host.ledger, "a")
-        .await
-        .unwrap();
-    let read = || old.observation_snapshot(&host.ledger, "a");
-    let choose = || old.accept_observation_home(&host.ledger, "a", &chosen);
-    assert!(read().await.is_err());
-    assert!(
-        old.accept_observation_home(&host.ledger, "a", &generation)
-            .await
-            .is_err()
-    );
-    assert!(
-        old.accept_observation_home(&host.ledger, "b", &chosen)
-            .await
-            .is_err()
-    );
-    assert!(
-        failing_at("after recording observation decision", choose())
-            .await
-            .is_err()
-    );
-    assert!(read().await.is_err());
-    assert_eq!(old.mark(&decision_key("a")).await.unwrap(), None);
-    choose().await.unwrap();
-    let record = old.mark(&decision_key("a")).await.unwrap().unwrap();
-    let decision: serde_json::Value = serde_json::from_str(&record).unwrap();
-    assert_eq!(decision["chosen"], format!("home:{chosen}"));
-    assert!(decision["previous"].is_null());
-    assert!(decision["at_ms"].as_i64().unwrap() > 0);
-    assert_eq!(read().await.unwrap(), host.read().await.unwrap());
-    choose().await.unwrap();
-    assert_eq!(old.mark(&decision_key("a")).await.unwrap(), Some(record));
-    let restored = Connection::open(file).unwrap();
-    assert!(
-        restored
-            .execute(
-                "UPDATE subagent_events SET ts_ms=0 WHERE session_id='a'",
-                []
-            )
-            .is_err()
-    );
-    assert_eq!(
-        restored
-            .execute(
-                "UPDATE subagent_events SET ts_ms=0 WHERE session_id='b'",
-                []
-            )
-            .unwrap(),
-        1
-    );
-}
-
-#[tokio::test]
-async fn recorded_main_choice_only_resumes_with_the_exact_store_mark() {
-    let dir = tempfile::tempdir().unwrap();
-    let host = Host::new(dir.path()).await;
-    host.transfer(Home).await;
-    let older = dir.path().join("older.sqlite");
-    host.db
-        .execute("VACUUM INTO ?", [older.to_str().unwrap()])
-        .unwrap();
-    host.transfer(Main).await;
-    host.transfer(Home).await;
-    let previous = host.store.mark(&key("a")).await.unwrap().unwrap();
-    let chosen = format!("main:{}", uuid::Uuid::new_v4().simple());
-    let decision =
-        serde_json::json!({"previous":previous,"ledger":null,"chosen":chosen,"at_ms":123});
-    // The ledger committed a choice. A different restored Store must not
-    // inherit it, even when it has identical observations for this parent.
-    host.ledger
-        .core::<Observations, _>(WriteClass::Control, move |tx| {
-            clear_rows(tx, "a")?;
-            tx.execute(
-                "UPDATE core_observations_moved SET mark=? WHERE session_id='a'",
-                [&chosen],
-            )?;
-            tx.execute(
-                "INSERT INTO core_observations_pending VALUES('a',?)",
-                [format!("keep:{decision}")],
-            )?;
-            Ok(())
-        })
-        .await
-        .unwrap();
-    let other = open_store(&older).await;
-    assert!(other.observation_snapshot(&host.ledger, "a").await.is_err());
-    assert_eq!(other.mark(&decision_key("a")).await.unwrap(), None);
-    assert_eq!(host.read().await.unwrap(), None);
+fn trigger_names() -> impl Iterator<Item = String> {
+    TABLES.into_iter().flat_map(|table| {
+        ["insert", "update", "delete"].map(move |change| format!("{table}_observations_{change}"))
+    })
 }
 
 fn kill_child(dir: &Path, point: &str) {
@@ -474,25 +380,11 @@ fn kill_child(dir: &Path, point: &str) {
 }
 
 impl Host {
-    async fn keep_main(&self, expected: &str) -> Result<()> {
-        self.store
-            .keep_observation_main(&self.ledger, &self.floor, "a", expected, &[OBSERVATIONS])
-            .await
-    }
-
-    async fn main_mark(&self) -> String {
-        self.store
-            .observation_main_mark("a")
-            .await
-            .unwrap()
-            .unwrap()
-    }
-
     async fn restored_ledger(dir: &Path, moved: bool) -> (Self, Option<String>) {
         let host = Self::new(dir).await;
         let prior = if moved {
             host.transfer(Home).await;
-            Some(host.main_mark().await)
+            host.store.mark(&key("a")).await.unwrap()
         } else {
             None
         };
@@ -521,111 +413,34 @@ impl Host {
             prior,
         )
     }
-
-    async fn assert_chosen(&self, previous: &str, prior: Option<String>, rows: Rows) {
-        assert_eq!(self.read().await.unwrap(), None);
-        assert_eq!(self.main().await, rows);
-        self.fenced(false);
-        let chosen = self.main_mark().await;
-        assert!(chosen.starts_with("main:"));
-        assert_ne!(generation(&chosen).unwrap(), generation(previous).unwrap());
-        let record = self.store.mark(&decision_key("a")).await.unwrap().unwrap();
-        let decision: serde_json::Value = serde_json::from_str(&record).unwrap();
-        assert_eq!(decision["previous"], previous);
-        assert_eq!(decision["ledger"], serde_json::json!(prior));
-        assert_eq!(decision["chosen"], chosen);
-        assert_eq!(
-            witness(&self.ledger, "a").await.unwrap(),
-            Witness {
-                owner: Some(chosen),
-                pending: None
-            }
-        );
-        assert_eq!(
-            self.ledger.read(|db| Rows::home(db, "a")).unwrap(),
-            Rows::default()
-        );
-        self.keep_main(previous).await.unwrap();
-        assert_eq!(
-            self.store.mark(&decision_key("a")).await.unwrap(),
-            Some(record)
-        );
-        self.transfer(Home).await;
-        assert_eq!(self.read().await.unwrap(), Some(rows));
-    }
 }
 
 #[tokio::test]
-async fn explicit_main_choice_after_restoring_a_pre_move_or_older_home() {
+async fn restored_ledger_mismatch_waits_for_shared_settlement() {
     for moved in [false, true] {
         let dir = tempfile::tempdir().unwrap();
         let (host, prior) = Host::restored_ledger(dir.path(), moved).await;
-        let rows = host.main().await;
-        let previous = host.main_mark().await;
+        let main = host.store.mark(&key("a")).await.unwrap();
         assert!(host.read().await.is_err());
+        for to in [Main, Home] {
+            assert!(
+                host.store
+                    .transfer_observations(&host.ledger, &host.floor, "a", to, &[OBSERVATIONS],)
+                    .await
+                    .is_err()
+            );
+        }
+        host.fenced(true);
+        host.db
+            .execute_batch("PRAGMA foreign_keys=ON; DELETE FROM sessions WHERE id='a'")
+            .unwrap();
         assert!(
             host.store
-                .accept_observation_main(&host.ledger, &host.floor, "a", &previous)
+                .forget_purged_observations(&host.ledger, "a")
                 .await
                 .is_err()
         );
-        let wrong = format!("home:{}", uuid::Uuid::new_v4().simple());
-        assert!(host.keep_main(&wrong).await.is_err());
-        assert_eq!(host.main_mark().await, previous);
+        assert_eq!(host.store.mark(&key("a")).await.unwrap(), main);
         assert_eq!(witness(&host.ledger, "a").await.unwrap().owner, prior);
-        assert_eq!(host.store.mark(&decision_key("a")).await.unwrap(), None);
-        host.keep_main(&previous).await.unwrap();
-        host.assert_chosen(&previous, prior, rows).await;
-    }
-}
-
-#[tokio::test]
-async fn killed_main_choice_resumes_on_read_or_confirmed_purge() {
-    for purged in [false, true] {
-        for point in [
-            "after keeping Main in ledger",
-            "after keeping Main in Store",
-        ] {
-            let dir = tempfile::tempdir().unwrap();
-            let (host, prior) = Host::restored_ledger(dir.path(), purged).await;
-            let previous = host.main_mark().await;
-            let rows = host.main().await;
-            if purged {
-                host.db
-                    .execute_batch("PRAGMA foreign_keys=ON; DELETE FROM sessions WHERE id='a'")
-                    .unwrap();
-                assert!(
-                    host.store
-                        .forget_purged_observations(&host.ledger, "a")
-                        .await
-                        .is_err()
-                );
-            }
-            std::fs::write(dir.path().join("keep"), &previous).unwrap();
-            drop(host);
-            kill_child(dir.path(), point);
-            let host = Host::open(dir.path()).await;
-            if purged {
-                host.store
-                    .forget_purged_observations(&host.ledger, "a")
-                    .await
-                    .unwrap();
-                assert_eq!(host.main().await, Rows::default());
-                assert_eq!(host.store.mark(&key("a")).await.unwrap(), None);
-                assert_eq!(
-                    witness(&host.ledger, "a").await.unwrap(),
-                    Witness {
-                        owner: None,
-                        pending: None
-                    }
-                );
-                assert_eq!(
-                    host.ledger.read(|db| Rows::home(db, "a")).unwrap(),
-                    Rows::default()
-                );
-            } else {
-                host.assert_chosen(&previous, prior, rows).await;
-            }
-        }
     }
 }
