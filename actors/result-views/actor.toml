@@ -1,0 +1,7 @@
+name = "result-views"
+language = "typescript"
+prefix = "result-views:"
+spec = "chg-swqe90"
+capabilities = ["read"]
+receives = []
+hot_update = false

@@ -261,3 +261,6 @@ mod tests {
         assert_eq!(offset_only["range"]["next"], 1000);
     }
 }
+
+#[cfg(test)]
+mod view_cases;

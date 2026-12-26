@@ -1,0 +1,58 @@
+{
+  "actorId": "result-views:sample",
+  "initialState": null,
+  "turns": [
+    {
+      "nowMs": 1,
+      "opId": "page",
+      "input": {
+        "facts": [
+          {
+            "parts": [
+              {
+                "tag": "text",
+                "value": "abc"
+              }
+            ],
+            "args": {
+              "chars": 2
+            }
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "result",
+            "fields": [
+              {
+                "key": "text",
+                "json": "\"ab\""
+              },
+              {
+                "key": "range",
+                "json": "{\"offset\":0,\"next\":2,\"total\":3}"
+              }
+            ],
+            "range": {
+              "offset": 0,
+              "next": 2,
+              "total": 3
+            }
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 2,
+      "opId": "bad",
+      "input": {
+        "facts": [
+          {}
+        ]
+      },
+      "expect": "refuse"
+    }
+  ]
+}
