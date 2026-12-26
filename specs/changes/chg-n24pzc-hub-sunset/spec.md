@@ -1867,6 +1867,82 @@ a ledger that stays silent for more than a minute.
   Hub. A missing row in `sessions` is no proof of a purge: the main Store may be an
   older backup than the ledger. No ledger row is deleted for that reason.
 
+#### Purge in the ledger
+
+The three commits below are built (`store/session_lineage/moved_purge.rs`), with
+SQLite only. Nothing calls them yet: a deletion still brings the session back to the
+Hub first. That stays until a session can have its details and its binding in the ledger.
+
+| Commit | What it does | After a crash behind it |
+| --- | --- | --- |
+| 0. Main Store, stays open | Takes the write lock. The session was deleted, its time is over, no work keeps it, and its mark says "moved" | Nothing has happened |
+| 1. Ledger. **This decides** | Compares the generation. Removes the rows of the session, and writes `core_purge_sessions` with what the main Store has to record: the worktree, and for each agent the native conversations with Machine, Provider and account. The owner entry stays | The Hub does not get the session, and no clean-up touches it. The start goes on with 2 |
+| 2. Main Store, the same transaction | Lifts the fence, deletes the row, and records worktree and conversations as commit 1 named them. The trigger notes the purge | The start does 3 |
+| 3. Ledger | Removes the owner entry and marks the purge as done | - |
+
+- **Evidence.** After the move the row of a session in the main Store is old. Its
+  `execution_binding` can name a worktree of an earlier time. So commit 2 reads nothing
+  from it. Whatever is not certain in commit 1, such as a binding that cannot be read,
+  refuses the purge there, before anything is gone. If commit 1 names no worktree,
+  commit 2 notes that too: then nothing is removed, whatever older receipts say.
+- **Older copies.** Commit 2 needs the generation of the mark and the exact time of the
+  deletion that commit 1 saw. A main Store without them is another copy: nothing is
+  removed, the purge stays open, and the log says why. The row of a finished purge stays
+  for good. Commit 1 gives each purge an ID, and commit 2 stores it as a receipt
+  (`session_ledger:purged:<session>`). Only this receipt says that the main Store has done
+  its part. The note `session_purges` does not: a copy can have purged the session on its
+  own, from rows that name another worktree. So only two states of the main Store fit to a
+  purge: the very session with the mark of its move, or the receipt and nothing else. In
+  any other, also when it never knew the session, the start holds the ID, and nothing
+  sends, purges or cleans up until a person decides. An older ledger gives a purged
+  session to an actor that the main Store does not know; that is held as well.
+- **The answer of a person** is `matrix operator held-session --session <id> --keep deleted`;
+  `hub` and `actor` are refused for a purged session. One commit removes the rows here,
+  writes the receipt and records that no worktree may go. Neither a worktree nor a
+  conversation at the Provider follows, because it is not certain which are meant. Open
+  work of the session refuses it. Later starts do not ask again.
+- **Clean-up of worktrees.** While a session has a mark of any kind, its worktree stays.
+  This is no longer only a matter of the ledger's purge: before, a session that the start had
+  put aside could lose the worktree that its old row names.
+- **`worktree_deletions` and `native_conversation_purges` stay in the main Store** until
+  the last session has moved. They are only written in the commit that deletes a session
+  there, so a second place before that would need a commit between two databases. Then
+  each moves once and completely, with generation and fence, as the work does.
+- **`session_duplicate_receipts`** is marked in commit 2 as today. It moves with the birth
+  of forks, which writes it.
+- **`session_experiment_assignments`** is written by the registration of a session and goes
+  with its row. It moves completely after the last session, like the worktrees.
+
+- **The end of the actor** is in commit 1 too, without a last turn. The caller reads the
+  state and its revision first. Commit 1 refuses if the revision is another one, or if
+  something of the actor is open: a delivery to it, also one that is set aside, a message
+  that nobody has taken, an effect without a result, or a draft on its way. Its wakes and
+  its history go. It cannot be created again. Commit 1 never waits for the ledger, because
+  the main Store is locked: a busy ledger refuses, and a later sweep tries again.
+
+- **At rest.** Before commit 0 the caller asks `Moves::at_rest`
+  (`session_actor/import/at_rest.rs`), which gives the revision for commit 1. The state has
+  to name the same time in the Trash as the row. Nothing may be open that also keeps a
+  session from going back to the Hub, and no prompt may be on its way, also none that
+  nobody can confirm. The Hub does not show the session, its Machine is connected, and
+  no worker or command of it is left.
+
+Still open: `library` as the owner of the operation. An actor also has to hear of the end of
+its worker after the deletion, and an unconfirmed prompt has to be settled before it; until
+then such a session is not purged.
+
+- Verified-by: `test:components/store/src/store/session_lineage/moved_purge_tests.rs::a_purge_records_what_the_ledger_says_and_not_the_old_rows`
+- Verified-by: `test:components/store/src/actor_ledger/tests/end_actor.rs::an_actor_ends_only_as_it_was_looked_at_and_never_comes_back`
+- Verified-by: `test:components/store/src/actor_ledger/tests/end_actor.rs::an_actor_with_open_work_does_not_end`
+- Verified-by: `test:components/store/src/actor_ledger/tests/end_actor.rs::an_effect_without_a_result_keeps_its_actor`
+- Verified-by: `test:components/store/src/store/session_lineage/moved_purge_tests.rs::a_kill_at_any_step_purges_all_of_it_or_nothing`
+- Verified-by: `test:components/store/src/store/session_lineage/moved_purge_tests.rs::a_purge_of_another_copy_is_no_receipt`
+- Verified-by: `test:components/store/src/store/session_lineage/moved_purge_tests.rs::a_person_can_say_once_that_a_session_stays_deleted`
+- Verified-by: `test:components/server-runtime/src/server/session_actor/import/tests/at_rest.rs::a_deleted_session_at_rest_is_purged_with_its_actor`
+- Verified-by: `test:components/store/src/store/session_lineage/moved_purge_tests.rs::an_older_main_store_gives_nothing_away`
+- Verified-by: `test:components/server-runtime/src/server/session_trash/worktree_cleanup.rs::a_purge_in_the_ledger_gives_only_the_worktree_that_it_names`
+- Verified-by: `test:components/server-runtime/src/server/session_trash/worktree_cleanup.rs::a_worktree_stays_while_its_session_has_a_mark`
+
 #### Work leases, notices and rounds
 
 Agreed with the calls track; the types are in

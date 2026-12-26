@@ -170,3 +170,25 @@ test("only the two moved-table updates on the ledger transaction stay out of Mai
     );
   }
 });
+
+test("only the ledger session purge loop stays out of Main", async () => {
+  const path = "components/store/src/session_rows/purge.rs";
+  const source = await Bun.file(path).text();
+  const sql = "DELETE FROM {table} WHERE session_id=?";
+  const writes = (text: string) =>
+    mainAccess(path, text, stripRustTests(rustCode(text)).code).filter(
+      (edge) => edge.write && edge.sql === sql,
+    ).length;
+  assert.equal(writes(source), 0);
+  for (const changed of [
+    source.replace("core_session_prompts", "sessions"),
+    source.replace("tx: &Tx", "tx: &MainTx"),
+    source.replace("super::{Tx,", "super::{MainTx as Tx,"),
+    source.replace('session_id=?"),', 'session_id=?", table="sessions"),'),
+    source.replace("tx.execute(", "db.execute("),
+    source.replace("in TABLES", "in OTHER"),
+    source + `\nfn another() { tx.execute(&format!("${sql}"), [session])?; }`,
+  ]) {
+    assert.equal(writes(changed), 1);
+  }
+});

@@ -363,6 +363,29 @@ function ledgerMoveUpdate(site: Site, code: string, start: number, end: number):
   );
 }
 
+// The purge decision passes a SessionTables CoreTx. Only the fixed ledger
+// loop is exempt. A different target, executor or call site needs review.
+function ledgerSessionDelete(site: Site, source: string, code: string, start: number): boolean {
+  if (
+    site.path !== "components/store/src/session_rows/purge.rs" ||
+    site.fn !== "forget" ||
+    site.sql !== "DELETE FROM {table} WHERE session_id=?"
+  )
+    return false;
+  if (!code.includes("use super::{Tx, drop_item, item_ids};")) return false;
+  const tables = code.lastIndexOf("const TABLES:", start);
+  const body = code.lastIndexOf("fn ", start);
+  if (tables < 0 || tables >= body) return false;
+  const declaration = source.slice(tables, source.indexOf("];", tables) + 2).replace(/\s+/g, " ");
+  return (
+    source.slice(start).startsWith('"DELETE FROM {table} WHERE session_id=?"),') &&
+    declaration ===
+      'const TABLES: [&str; 5] = [ "core_session_prompts", "core_session_commands", "core_session_transfers", "core_session_leases", "core_session_notices", ];' &&
+    code.slice(body, start).replace(/\s+/g, " ") ===
+      "fn forget(tx: &Tx<'_>, session: &str) -> Result<()> { for item in item_ids(tx, session)? { drop_item(tx, session, &item)?; } for table in TABLES { tx.execute( &format!("
+  );
+}
+
 // rustCode leaves the delimiters of raw and ordinary strings at their original
 // offsets, with the contents and all comments blank. Test items are blank too.
 export function mainAccess(path: string, source: string, code: string): Access[] {
@@ -402,6 +425,7 @@ export function mainAccess(path: string, source: string, code: string): Access[]
       .replace(/\\"/g, '"')
       .replace(/\\[nrt]/g, " ");
     const here = site(m.index, text);
+    if (ledgerSessionDelete(here, source, code, m.index)) continue;
     if (ledgerMoveUpdate(here, code, m.index, m.index + m[0].length)) continue;
     if (/\b(?:PostgresStorage|PgConnection)\b|_(?:pg|postgres)$/.test(here.fn)) continue;
     if (

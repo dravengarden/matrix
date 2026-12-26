@@ -234,7 +234,7 @@ fn a_held_session_is_settled_only_with_a_side() {
     let session = ["held-session", "--session", "a"];
     let path = "sessions/a/held".to_owned();
     assert_eq!(request(&session), Some((get.clone(), path.clone(), None)));
-    for side in ["hub", "actor"] {
+    for side in ["hub", "actor", "deleted"] {
         let args = [&session[..], &["--keep", side]].concat();
         let body = Some(json!({"keep": side}));
         assert_eq!(request(&args), Some((post.clone(), path.clone(), body)));
