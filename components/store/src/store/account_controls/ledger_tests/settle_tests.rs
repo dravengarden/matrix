@@ -632,7 +632,7 @@ async fn holds_return_keeps_both_blocks_through_the_commit() {
                 );
                 assert!(!free_in_main(&other, FREE).await);
                 seen.store(true, Ordering::SeqCst);
-            })
+            });
         });
     };
     meanwhile_at("after the main commit", check, store.return_holds())

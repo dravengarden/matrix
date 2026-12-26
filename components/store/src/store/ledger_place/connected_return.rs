@@ -60,10 +60,12 @@ impl Store {
         self.connect_domain::<D>(ledger).await
     }
 
-    pub(in crate::store) async fn return_connected<D: ConnectedReturn>(&self) -> Result<()> {
-        let mut place = D::place(self).source.write().await;
+    async fn return_source<D: ConnectedReturn>(
+        &self,
+        source: &Source,
+    ) -> Result<(Arc<Home>, Ledger, String, &'static str)> {
         let mark = self.moved_mark::<D>().await?.context(ANOTHER_MOVE)?;
-        let (home, step) = match &*place {
+        let (home, step) = match source {
             Source::Home(home) => (Arc::clone(home), MOVED),
             Source::Lost(reason) if &**reason == PENDING => {
                 let generation = mark.strip_prefix("protecting:").context(ANOTHER_MOVE)?;
@@ -89,9 +91,15 @@ impl Store {
             .clone()
             .filter(|g| !g.is_empty())
             .context(ANOTHER_MOVE)?;
+        ensure!(mark == move_mark(step, &generation), "{ANOTHER_MOVE}");
+        Ok((home, ledger, generation, step))
+    }
+
+    pub(in crate::store) async fn return_connected<D: ConnectedReturn>(&self) -> Result<()> {
+        let mut place = D::place(self).source.write().await;
+        let (home, ledger, generation, step) = self.return_source::<D>(&place).await?;
         let path = home.path.clone();
         let mut expected = move_mark(step, &generation);
-        ensure!(mark == expected, "{ANOTHER_MOVE}");
         *place = Source::Lost(NOT_NOTED.into());
         self.fence::<D>().await?;
         let directory = path.clone();
