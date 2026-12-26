@@ -1,7 +1,8 @@
 //! The wait of a prompt that came back without having reached a worker. Session
 //! maintenance sends it again; nothing else does while its session has none.
 use super::settings_keys::SESSION_RESOURCE_WAIT_PREFIX;
-use super::{Hub, next_wait};
+use super::{Hub, QueuedMessage, Session, next_wait};
+use crate::agent_model::Status;
 
 /// The Machine that runs the session's worker is not connected.
 pub const MACHINE_CONNECTION_WAIT: &str = "waiting for Machine connection";
@@ -27,11 +28,28 @@ impl Hub {
     /// The current row of the prompt the wait names, while it leads the queue.
     /// Requeueing gives a prompt a new row.
     pub fn returned_row_at_head(&self, session: &str) -> Option<String> {
-        let wait = self.setting(&format!("{SESSION_RESOURCE_WAIT_PREFIX}{session}"))?;
-        let returned = wait.get(RETURNED)?.as_str()?;
         self.inspect_session(session, |s| {
-            let head = s.queue.first()?;
-            (head.cmid.as_deref() == Some(returned)).then(|| head.id.clone())
+            self.returned_head(s).map(|head| head.id.clone())
         })?
+    }
+
+    fn returned_head<'a>(&self, s: &'a Session) -> Option<&'a QueuedMessage> {
+        let wait = self.setting(&format!("{SESSION_RESOURCE_WAIT_PREFIX}{}", s.meta.id))?;
+        let returned = wait.get(RETURNED)?.as_str()?;
+        let head = s.queue.first()?;
+        (head.cmid.as_deref() == Some(returned)).then_some(head)
+    }
+
+    /// Whether the head is an automatic prompt that came back, and more than a
+    /// restart interrupted the session: only a person sends it. The return of
+    /// its execution Machine outweighs that, but not a stop. A drain asks this
+    /// under the lock that takes the head, because whoever began the drain
+    /// looked at the session earlier. An actor has the same rule.
+    pub(super) fn waits_for_a_person(&self, s: &Session) -> bool {
+        s.meta.status == Status::Interrupted
+            && !s.explicit_head()
+            && !self.cut_off_by_restart(s)
+            && (!s.explicit.awaits_target() || self.is_stop_asked(&s.meta.id))
+            && self.returned_head(s).is_some()
     }
 }

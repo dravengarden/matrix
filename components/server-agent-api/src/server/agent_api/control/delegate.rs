@@ -56,6 +56,20 @@ pub(super) struct Delegate {
     _owner_requested: Option<bool>,
 }
 
+pub(super) fn execution_workspace(parent: &SessionMeta) -> Option<String> {
+    parent
+        .execution_binding
+        .as_ref()
+        .and_then(|binding| {
+            if binding.is_colocated() {
+                binding.colocated().map(|colocated| colocated.workspace.id)
+            } else {
+                binding.decode().ok().map(|binding| binding.workspace.id)
+            }
+        })
+        .or_else(|| parent.workspace_id.clone())
+}
+
 fn identifier(value: &str) -> bool {
     (1..=64).contains(&value.len())
         && value
@@ -224,18 +238,8 @@ impl Delegate {
         }
         let own_machine = execution_machine(parent).ok_or("machine_scope_denied")?;
         let machine = request.machine_id.as_deref().unwrap_or(&own_machine);
-        let bound_workspace = parent.execution_binding.as_ref().and_then(|binding| {
-            if binding.is_colocated() {
-                binding.colocated().map(|colocated| colocated.workspace.id)
-            } else {
-                binding.decode().ok().map(|binding| binding.workspace.id)
-            }
-        });
-        let cwd = request
-            .cwd
-            .as_deref()
-            .or(bound_workspace.as_deref())
-            .or(parent.workspace_id.as_deref());
+        let bound_workspace = execution_workspace(parent);
+        let cwd = request.cwd.as_deref().or(bound_workspace.as_deref());
         let paths = if request.owns.is_empty() {
             "as stated below".into()
         } else {
@@ -804,17 +808,8 @@ pub(super) async fn default_preset(
     if target != own_machine && !state.colocated_machines.contains(&own_machine) {
         return Err("machine_scope_denied".into());
     }
-    let bound_workspace = parent.execution_binding.as_ref().and_then(|binding| {
-        if binding.is_colocated() {
-            binding.colocated().map(|colocated| colocated.workspace.id)
-        } else {
-            binding.decode().ok().map(|binding| binding.workspace.id)
-        }
-    });
-    let cwd = input["cwd"]
-        .as_str()
-        .or(bound_workspace.as_deref())
-        .or(parent.workspace_id.as_deref());
+    let bound_workspace = execution_workspace(parent);
+    let cwd = input["cwd"].as_str().or(bound_workspace.as_deref());
     let requested_runtime = request.runtime_machine_id.as_deref();
     first_runnable_standard(&config, |row| {
         let probe = json!({"body":{"provider":row.provider,"machine_id":target,"cwd":cwd}});

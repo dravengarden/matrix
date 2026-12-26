@@ -190,7 +190,9 @@ element, and opening or closing an ordinary Desktop layer does not write
 an inherited property on the document root. While the Mobile
 Sessions list is closed, no progress ring in it runs, and no row except its
 drag grip has its own `touch-action`. iOS WebKit rebuilds the touch region of
-the whole list whenever something in it repaints.
+the whole list whenever something in it repaints. The closed list mounts only
+the session rows that opening it shows, whatever the number of sessions; the
+open list never shows a gap for a row that is not mounted yet.
 
 - Verified-by: `test:web/src/transcriptScrollPerf.test.ts::[PERF-CI-11] detached viewport does not observe backfill rows`
 - Verified-by: `test:web/src/ui/workbench/forcedLayoutReads.test.ts::[PERF-CI-13] holding the dock's left edge never forces a layout`
@@ -208,6 +210,7 @@ the whole list whenever something in it repaints.
 - Verified-by: `test:web/src/appendOnlyStyles.test.tsx::[PERF-CI-17] the product root applies it before any styled element`
 - Verified-by: `test:web/src/desktop/desktopLayerFocusStore.test.ts::[PERF-CI-17] opening ordinary layers leaves the root z-index property alone`
 - Verified-by: `test:tests/visual/closed-sessions.spec.ts::a closed Sessions list costs the page nothing`
+- Verified-by: `test:tests/visual/closed-list-rows.spec.ts::the closed Sessions list mounts only the rows that opening it shows`
 
 ### req-7n4c2k: One session switch commits its result once
 

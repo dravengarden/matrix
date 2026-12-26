@@ -204,6 +204,7 @@ impl Hub {
                 }
                 session::Event::AutomaticPromptsWait => self.tell_automatic_hold(session_id, true),
                 session::Event::TimersMissed => self.tell_kept(session_id, true, false),
+                session::Event::WakeupRetired => self.tell_wakeup_retired(session_id),
                 session::Event::AutomaticKept => self.tell_kept(session_id, false, true),
                 session::Event::Cancelled { cmid } => self.report_cancelled(session_id, cmid),
                 session::Event::CancelUncertain { cmid } => {

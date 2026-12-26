@@ -8,7 +8,9 @@ use serde_json::Value;
 
 use matrix_codeact_runtime::bluegreen_pool::PoolBackend;
 
-use crate::actor_ledger::{Connection, EffectClass, LocalCas, TransitionPriority};
+use crate::actor_ledger::{
+    Connection, EffectClass, LocalCas, PromptPayer, Source, TransitionPriority, prompts_held,
+};
 use crate::actor_runtime::{
     ActorCall, ActorInput, ActorPackExecutor, ActorRuntimeHost, AfterCommit, Decision, NewEffect,
     RustActor, Turn as HostTurn,
@@ -151,6 +153,10 @@ pub struct Known {
     request: Option<bool>,
     /// Of every item, if the command asks for them.
     texts: shown::Texts,
+    /// See [`Facts::prompts_held`].
+    prompts_held: bool,
+    /// A change of the agent brings prompts that are held where they come from.
+    brings_hold: bool,
     /// For [`Rule::CameBack`], see [`rows::ended`].
     ended: bool,
     work: inbox::Rows,
@@ -180,6 +186,12 @@ impl SessionActor {
     pub fn shown_in(self, hub: Hub) -> Self {
         let hub = Some(hub);
         Self { hub, ..self }
+    }
+
+    /// Who pays for the automatic prompts of this session.
+    fn payer(&self, id: &str) -> PromptPayer {
+        let account = self.hub.as_ref().and_then(|hub| hub.session_account(id));
+        PromptPayer::new(format!("{PREFIX}{id}"), account)
     }
 
     /// The main Store must say that the session has moved. Until then a restart
@@ -232,6 +244,7 @@ impl SessionActor {
             supervision: Some(supervision),
             asked: None,
             by_message: false,
+            unstarted: false,
         };
         let new = New {
             id: cmid.clone(),
@@ -246,6 +259,7 @@ impl SessionActor {
                 unread,
                 context,
                 known: known.messages,
+                prompts_held: known.prompts_held,
             },
             command: Rule::Supervise { new, by, pair },
         };
@@ -368,6 +382,8 @@ impl RustActor for SessionActor {
         }
         let mut known = Known {
             generation: rows::generation(db, id)?,
+            prompts_held: prompts_held(db, &self.payer(id))?,
+            brings_hold: false,
             messages: Vec::new(),
             request: None,
             texts: shown::Texts::new(),
@@ -379,7 +395,7 @@ impl RustActor for SessionActor {
             known.texts = shown::texts(db, &self.cas, id)?;
         }
         if let ActorInput::Command(Command::Change(brought)) = input {
-            brought.look(db, id, &mut known)?;
+            brought.look(db, id, &mut known, |from| self.payer(from))?;
         }
         if let ActorInput::Command(Command::Supervise { cmid, .. }) = input {
             let taken = rows::command(db, id, ClientId::Message(cmid))?.is_some()
@@ -532,6 +548,7 @@ impl RustActor for SessionActor {
                     supervision: None,
                     asked: None,
                     by_message: false,
+                    unstarted: false,
                     id,
                     generation: known.generation.context("the Hub has this session")?,
                     now_ms: call.now_ms,
@@ -571,6 +588,7 @@ impl RustActor for SessionActor {
                         unread,
                         context,
                         known: known.messages,
+                        prompts_held: known.prompts_held,
                     },
                     command: rule,
                 };
@@ -587,6 +605,7 @@ impl RustActor for SessionActor {
                     supervision: None,
                     asked: Some(command.clone()),
                     by_message: false,
+                    unstarted: false,
                     id,
                     generation: known.generation.context("the Hub has this session")?,
                     now_ms: call.now_ms,
@@ -599,6 +618,7 @@ impl RustActor for SessionActor {
                         unread,
                         context,
                         known: known.messages,
+                        prompts_held: known.prompts_held,
                     },
                     command: rule,
                 };
@@ -692,6 +712,32 @@ async fn asked<B: PoolBackend, E: ActorPackExecutor>(
     .await
 }
 
+/// Who asks. What names nobody counts as the host's.
+fn source(command: &Command) -> Source {
+    let Command::Decide { rule, .. } = command else {
+        return Source::Host;
+    };
+    match rule {
+        Rule::Submit { by, .. }
+        | Rule::SubmitFirst { by, .. }
+        | Rule::EditQueued { by, .. }
+        | Rule::SendNow { by, .. }
+        | Rule::QueuedToDraft { by, .. }
+        | Rule::AddDraft { by, .. }
+        | Rule::EditDraft { by, .. }
+        | Rule::ScheduleDraft { by, .. }
+        | Rule::SendDraft { by, .. }
+        | Rule::SendAllDrafts { by }
+        | Rule::WrapUp { by, .. }
+        | Rule::ReplaceTurn { by, .. } => match by {
+            Origin::Owner => Source::Person,
+            Origin::Peer { .. } => Source::Agent,
+            Origin::Automation | Origin::Controller { .. } => Source::Host,
+        },
+        _ => Source::Host,
+    }
+}
+
 async fn turn<B: PoolBackend, E: ActorPackExecutor>(
     host: &ActorRuntimeHost<B, E>,
     scope: &str,
@@ -704,6 +750,7 @@ async fn turn<B: PoolBackend, E: ActorPackExecutor>(
         actor: &format!("{PREFIX}{session}"),
         component: Some("session"),
         delivery: None,
+        source: source(command),
         owner_scope: scope,
         origin: AdmissionOrigin::LocalLoopback,
         home_epoch: host.ledger().epoch(),
@@ -757,6 +804,8 @@ enum Change {
         item: String,
     },
     Leaves {
+        /// Who pays, unless it is a person's.
+        payer: Option<PromptPayer>,
         epoch: u64,
         item: String,
         cmid: Option<String>,
@@ -768,6 +817,8 @@ enum Change {
         epoch: u64,
         stage: rows::Stage,
         turn: Option<String>,
+        /// Whoever paid gets the point back.
+        free: bool,
     },
     Message {
         id: String,
@@ -813,6 +864,8 @@ struct Turn<'a> {
     /// which hears by message.
     asked: Option<ToSession>,
     by_message: bool,
+    /// The prompt that comes back started no worker either.
+    unstarted: bool,
 }
 
 impl Turn<'_> {
@@ -996,6 +1049,7 @@ impl Turn<'_> {
             epoch,
             stage,
             turn: None,
+            free: false,
         }));
         // It is taken only once the wakeup is a prompt.
         let became = |cmid: &String| {
@@ -1063,7 +1117,9 @@ impl Turn<'_> {
             bail!("no prompt")
         };
         let effect_id = prompt_effect(self.id, self.generation, epoch);
+        let persons = [origin.as_ref(), Some(&by)].map(|it| it.is_some_and(Origin::is_owner));
         let row = Change::Leaves {
+            payer: (persons != [true; 2]).then(|| self.actor.payer(self.id)),
             epoch,
             item: id.clone(),
             cmid: cmid.clone(),
@@ -1120,6 +1176,7 @@ impl Turn<'_> {
             epoch: before.epoch,
             stage,
             turn,
+            free: self.unstarted && stage == rows::Stage::Returned,
         });
     }
 
@@ -1142,6 +1199,7 @@ impl Turn<'_> {
                         Change::Put { item, body } => rows::put_item(tx, &id, &item, body)?,
                         Change::Drop { item } => rows::drop_item(tx, &id, &item)?,
                         Change::Leaves {
+                            payer,
                             epoch,
                             item,
                             cmid,
@@ -1157,9 +1215,22 @@ impl Turn<'_> {
                                 effect_id: &effect_id,
                             };
                             rows::prompt_leaves(tx, key(epoch), &prompt, at_ms)?;
+                            if let Some(payer) = payer {
+                                tx.pay_prompt(&effect_id, &payer)?;
+                            }
                         }
-                        Change::Prompt { epoch, stage, turn } => {
+                        Change::Prompt {
+                            epoch,
+                            stage,
+                            turn,
+                            free,
+                        } => {
                             rows::set_prompt(tx, key(epoch), stage, turn.as_deref(), at_ms)?;
+                            let open = [rows::Stage::Leaving, rows::Stage::Unconfirmed];
+                            if !open.contains(&stage) {
+                                let effect = prompt_effect(&id, generation, epoch);
+                                tx.prompt_ended(&effect, free)?;
+                            }
                         }
                         Change::Message { id: message } => {
                             rows::set_command(tx, &id, ClientId::Message(&message), false, at_ms)?;
