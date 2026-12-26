@@ -190,6 +190,17 @@ impl Hub {
         }
     }
 
+    /// Forget what is known about the commands of a session that have no record any more.
+    /// These are its records now. The settings are still locked.
+    pub(super) fn forget_ended_handoffs(&self, session_id: &str, rows: &[PersistedInFlightRow]) {
+        let stays = |(session, command): &(String, String)| {
+            session != session_id || rows.iter().any(|row| row.command_id == *command)
+        };
+        let left = &self.inner.left_handoffs;
+        left.told.lock().retain(|key, _| stays(key));
+        left.commands.lock().retain(stays);
+    }
+
     /// Load settings, with the in-flight records among them.
     pub(super) fn extend_settings(
         &self,
@@ -223,6 +234,7 @@ impl Hub {
             if rows.is_empty() {
                 self.inner.left_handoffs.open.lock().remove(session_id);
             }
+            self.forget_ended_handoffs(session_id, &rows);
             rows
         };
         if there == Some(true) {
@@ -249,6 +261,13 @@ impl Hub {
             reasons.push(why);
         }
         (waited, known)
+    }
+
+    /// How many commands something is noted about.
+    #[cfg(test)]
+    pub(crate) fn known_handoffs(&self) -> usize {
+        let left = &self.inner.left_handoffs;
+        left.told.lock().len() + left.commands.lock().len()
     }
 
     /// The notice of this command no longer waits.

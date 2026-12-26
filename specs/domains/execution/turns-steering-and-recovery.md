@@ -287,10 +287,11 @@ its Machine is connected, a notice that has to wait is in the log once for each 
 It does not hold up the start, and neither what other sessions wait for nor a notice
 that fails again and again delays the others. Each round looks at a fixed number of
 records, however many sessions there are. A message with the ID of a notice that came
-from somebody else does not show the notice, and what is not clear waits. No worker is
-started or woken for this. When the
-agent shows the notice after all, the same Controller process removes the unchanged
-draft. The draft says for as long as it exists, also after a restart, that the agent may
+from somebody else does not show the notice, and what is not clear waits. The recovery
+of an execution cannot wait: there it becomes a draft. No worker is started or woken for
+this. When the agent shows the notice after all, the same Controller process removes the
+unchanged draft. After another restart the draft stays also then, until a person removes
+it. The draft says for as long as it exists, also after a restart, that the agent may
 already have it. Sending all drafts at once leaves it out.
 
 The notice of an actor is not in question here. Its actor keeps the text and ends the

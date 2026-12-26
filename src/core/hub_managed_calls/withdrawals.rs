@@ -5,9 +5,10 @@ use super::types::{DeferredPendingFlush, affected_row_ids, apply_withdrawal_to_l
 use super::*;
 use crate::core::hub_queue::LateCancel;
 
-/// Whether the transcript has the prompt `cmid`, or may have it.
+/// Whether the transcript has the prompt `cmid`. Where nobody can ask again, one that is
+/// not clear counts as not shown: a draft too many says so, and a text that is gone does not.
 fn is_shown(s: &Session, cmid: &str) -> bool {
-    shows(s, cmid) != Some(false)
+    shows(s, cmid) == Some(true)
 }
 
 /// The rule of `Store::shows_notice` for what this process has in memory: a message that
@@ -60,6 +61,17 @@ impl Hub {
         session_id: &str,
         prompts: &[(String, String, Vec<serde_json::Value>, String)],
     ) -> Option<(PendingRecoveryPark, StoreAckRx)> {
+        self.preview_park(session_id, prompts, false)
+    }
+
+    /// `asks_again`: nothing is stored while the transcript of one is not clear. That is
+    /// decided under the same lock as the draft.
+    fn preview_park(
+        &self,
+        session_id: &str,
+        prompts: &[(String, String, Vec<serde_json::Value>, String)],
+        asks_again: bool,
+    ) -> Option<(PendingRecoveryPark, StoreAckRx)> {
         if prompts.is_empty() {
             return None;
         }
@@ -94,6 +106,9 @@ impl Hub {
                 || is_elsewhere(s, &self.inner.notice_claims.lock(), &key, command)
             {
                 continue;
+            }
+            if asks_again && shows(s, cid).is_none() {
+                return None;
             }
             let draft = QueuedMessage {
                 // The same after a restart, so that nothing makes it twice.
@@ -685,6 +700,17 @@ impl Hub {
         true
     }
 
+    /// The echo of this prompt was seen, and its row is no longer in memory.
+    #[cfg(test)]
+    pub(crate) fn forget_echo_row(&self, session_id: &str, cmid: &str) {
+        let mut sessions = self.inner.sessions.lock();
+        let s = sessions.get_mut(session_id).unwrap();
+        flight::remember(&mut s.dispatched_cmids, cmid, 1);
+        for sent in &mut s.dispatched_cmids {
+            sent.echoed |= sent.cmid == cmid;
+        }
+    }
+
     /// Whether the transcript of this process shows a notice. None: not clear.
     pub(crate) fn shows_notice(&self, session_id: &str, cmid: &str) -> Option<bool> {
         self.inspect_session(session_id, |s| shows(s, cmid))
@@ -694,8 +720,8 @@ impl Hub {
     /// Keep the notice of `command` as a draft, in one write with the end of its delivery.
     /// Until that write is stored the claim stays, so the notice is not lost with this
     /// process, and nothing shows a draft that the Store does not have. True: a draft was
-    /// made. False: it is shown, queued or claimed again. None: nothing was stored, or this
-    /// is no longer `decided` when its turn comes.
+    /// made. False: it is shown, queued or claimed again. None: nothing was stored, because the
+    /// transcript is not clear or this is no longer `decided` when its turn comes.
     pub(crate) async fn park_notice_durably(
         &self,
         session_id: &str,
@@ -704,11 +730,11 @@ impl Hub {
     ) -> Option<bool> {
         // A return to the queue or a withdrawal that is being stored ends before this.
         let _guard = self.pending_commit_lock(session_id).await;
-        if !decided() || self.shows_notice(session_id, &notice.3).is_none() {
+        if !decided() {
             return None;
         }
         let (mut preview, stored) =
-            self.preview_park_recovery_notices(session_id, std::slice::from_ref(notice))?;
+            self.preview_park(session_id, std::slice::from_ref(notice), true)?;
         if !matches!(stored.await, Ok(Ok(true))) {
             self.abort_park_recovery_notices(&mut preview);
             return None;

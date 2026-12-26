@@ -841,3 +841,63 @@ async fn a_message_of_somebody_else_does_not_show_a_notice() {
         assert!(!start.record());
     }
 }
+
+/// Its echo was seen, but the row is gone from memory: nobody knows whose it was.
+#[tokio::test]
+async fn a_notice_that_is_not_clear_in_memory_keeps_its_record() {
+    let directory = tempfile::tempdir().unwrap();
+    let (start, store) = first(directory.path()).await;
+    let before = state(&store).await;
+    start.hub.forget_echo_row(S, NOTICE);
+    assert_eq!(start.hub.shows_notice(S, NOTICE), None);
+    assert!(!start.recover(&store, Ok(false)).await);
+    assert!(start.drafts().is_empty() && start.record());
+    assert_eq!(state(&store).await, before);
+}
+
+/// The recovery of an execution goes on at once and cannot ask again. So the text becomes
+/// a draft, which says that the agent may have it.
+#[tokio::test]
+async fn an_execution_recovery_keeps_a_notice_that_is_not_clear_as_a_draft() {
+    let directory = tempfile::tempdir().unwrap();
+    let (start, _store) = first(directory.path()).await;
+    start.hub.forget_echo_row(S, NOTICE);
+    let notice = (
+        "cmd-1".to_owned(),
+        "the whole notice".to_owned(),
+        Vec::new(),
+        NOTICE.to_owned(),
+    );
+    let (mut preview, stored) = (start.hub)
+        .preview_park_recovery_notices(S, std::slice::from_ref(&notice))
+        .unwrap();
+    assert!(matches!(stored.await, Ok(Ok(true))));
+    start.hub.commit_park_recovery_notices(&mut preview);
+    let (_, drafts) = start.hub.queue_and_drafts(S, |_| true).unwrap();
+    assert_eq!(drafts.len(), 1);
+    assert_eq!(drafts[0].id, "recovery-notice-cmd-1");
+    assert_eq!(start.drafts(), ["the whole notice"]);
+}
+
+/// The agent answers after all, and the record goes the ordinary way.
+#[tokio::test]
+async fn nothing_is_kept_about_a_notice_whose_record_is_gone() {
+    let directory = tempfile::tempdir().unwrap();
+    let (start, store) = first(directory.path()).await;
+    let (hub, why) = (&start.hub, "its worker repeats what it did");
+    let mut worker = snapshot(S);
+    worker.state = crate::runtime_wire::WorkerState::Running;
+    worker.current_turn_id = None;
+    worker.last_runtime_seq = 9;
+    let runtime = connection(hub, vec![worker]);
+    assert!(waits(start.round(&store, &runtime).await));
+    assert_eq!(hub.known_handoffs(), 1);
+    let command_id = "cmd-1".to_owned();
+    let retired = crate::store::InFlightPromptMutation::RetireCommand { command_id };
+    hub.mutate_in_flight_prompts(S, retired);
+    assert_eq!(hub.known_handoffs(), 0);
+    // A look that had begun before notes its wait too late. The next one clears that.
+    hub.has_waited(S, "cmd-1", why);
+    assert!(!start.record());
+    assert_eq!(hub.known_handoffs(), 0);
+}
