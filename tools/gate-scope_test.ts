@@ -398,6 +398,8 @@ test("the gate leaves out exactly the suites it names, and records only a full o
   );
   assert.match(full.end, /^GATE END: full gate passed, .*; recorded in .*; nothing skipped$/);
   assert.equal(full.recorded, true);
+  assert.ok(full.called.includes("just control-plane-check"));
+  assert.ok(full.called.includes("just test-support"));
   const left = full.called.filter((call) => !web.called.includes(call));
   assert.deepEqual(
     web.called.filter((call) => !full.called.includes(call)),

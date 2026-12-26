@@ -273,9 +273,11 @@ site-check:
     bun test ./site/build_test.ts
     just build-site
 
+shellfmt-test:
+    cd web/shellfmt-wasm && go test -count=1 ./...
+
 # Rebuild the project-owned browser bridge around mvdan/sh's core parser.
-shellfmt-wasm:
-    cd web/shellfmt-wasm && go test ./...
+shellfmt-wasm: shellfmt-test
     cd web/shellfmt-wasm && GOOS=js GOARCH=wasm go build -trimpath -ldflags="-s -w" -o ../public/shellfmt.wasm .
     chmod 0644 web/public/shellfmt.wasm
     rm -f web/public/wasm_exec.js
@@ -979,18 +981,19 @@ provider-build-check:
 composition-generate:
     bun tools/generate-composition-contract.ts --write
 
-composition-check:
+edge-worker-check:
+    bun x --no-install tsc -p apps/matrix-edge-worker/tsconfig.json
+    bun test ./apps/matrix-edge-worker/src/routing.test.ts
+
+composition-check: edge-worker-check
     bun x --no-install biome format tools/generate-composition-contract.ts tools/generate-composition-contract_test.ts tools/composition-link-conformance.ts contracts apps/matrix-edge-worker
     if [ "${MATRIX_CHECK_DEDUPE:-0}" != "1" ]; then bun run typecheck; fi
-    bun x --no-install tsc -p apps/matrix-edge-worker/tsconfig.json
     bun test --timeout 60000 ./tools/generate-composition-contract_test.ts
     bun tools/generate-composition-contract.ts
-    bun test ./contracts/composition.test.ts ./contracts/composition-check.test.ts ./contracts/widget-v1.test.ts ./contracts/actor-sdk-v1/actor-sdk-v1.test.ts ./contracts/actor-sdk-v1/provider-packs/provider-packs.test.ts ./contracts/actor-sdk-v1/session-supervisor-pack/session-supervisor.test.ts ./contracts/actor-sdk-v1/session-supervisor-pack/strategy.test.ts ./contracts/actor-sdk-v1/session-supervisor-pack/top-arbiter.test.ts ./tools/replay-supervisor-strategy_test.ts ./contracts/actor-sdk-v1/automation/automation.test.ts ./contracts/actor-sdk-v1/swarm/swarm.test.ts ./apps/matrix-edge-worker/src/routing.test.ts
+    bun test ./contracts/composition.test.ts ./contracts/composition-check.test.ts ./contracts/widget-v1.test.ts ./contracts/actor-sdk-v1/actor-sdk-v1.test.ts ./contracts/actor-sdk-v1/provider-packs/provider-packs.test.ts ./contracts/actor-sdk-v1/session-supervisor-pack/session-supervisor.test.ts ./contracts/actor-sdk-v1/session-supervisor-pack/strategy.test.ts ./contracts/actor-sdk-v1/session-supervisor-pack/top-arbiter.test.ts ./tools/replay-supervisor-strategy_test.ts ./contracts/actor-sdk-v1/automation/automation.test.ts ./contracts/actor-sdk-v1/swarm/swarm.test.ts
     if [ "${MATRIX_CHECK_DEDUPE:-0}" != "1" ]; then {{rust_test_env}} cargo test {{rust_test_args}} composition::; fi
     cowboy="$(just test-graph-bin matrix)" && bun tools/composition-link-conformance.ts "$cowboy"
 
-# Prototype of the cloud control plane. Not in `check`: it has dependencies of its
-# own (the Workers runtime), which the hermetic build does not provide yet.
 control-plane-check:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -1260,6 +1263,11 @@ evals-stats-oracle:
     {{rust_test_env}} cargo nextest run --locked --target-dir target/evals-stats-oracle -p matrix-evals-stats oracle
 
 test: test-rust zed-test test-web
+
+test-support: shellfmt-test
+    bun test --timeout 60000 ./tools/codex-storage-hygiene_test.ts ./tools/context-rollover-report_test.ts ./tools/desktop-perf-react-hook_test.ts ./tools/test-assert_test.ts ./tools/vendor-runtime-artifacts_test.ts ./components/state-sync/hydration.test.ts
+    bun test --timeout 60000 ./components/provider-runtime/*.test.ts
+    node --test components/provider-runtime/packages/claude-agent-acp/launch.test.mjs
 
 test-web:
     cd web && bun run test
@@ -1536,6 +1544,8 @@ check-gate: toolchain-check
     background zed-check "$cargo_js"
     background provider-runtime-scripts
     background test-web
+    background control-plane-check
+    background test-support
     background build-web
     if ((!serial)); then background dependencies; fi
     # The MCP relay is a Cargo workspace of its own (plugins/claude-code/relay).
