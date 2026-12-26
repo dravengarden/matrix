@@ -2,11 +2,12 @@
 //! the actor `task:<id>`. Nothing in production uses this yet.
 use anyhow::{Result, bail, ensure};
 use rusqlite::params;
+use serde_json::json;
 
 use super::{
     StorageBackend, Store,
     background_commands::BackgroundCommandRecord as Record,
-    ledger_place::{Domain, Place},
+    ledger_place::{Back, Domain, Place, Table, with},
     notices::start::Said,
     observed_sql as sql,
 };
@@ -69,7 +70,9 @@ impl CoreTables for TaskTables {
         -- Present once this ledger, and not the main Store, has the tasks.
         CREATE TABLE core_tasks_moved(
             singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-            at_ms INTEGER NOT NULL
+            at_ms INTEGER NOT NULL,
+            -- Of the move that brought them, as in the mark of the main Store.
+            generation TEXT NOT NULL DEFAULT ''
         ) STRICT;
     "];
 }
@@ -94,6 +97,8 @@ pub struct Rows {
 
 impl Domain for TaskTables {
     const FORMAT: u32 = ledger_format::WORK;
+    const REPEATS: bool = true;
+    const TOGETHER: &'static [&'static str] = &crate::store::notices::moving::WORK;
     type Rows = Rows;
 
     fn place(store: &Store) -> &Place<Self> {
@@ -162,8 +167,80 @@ impl Domain for TaskTables {
         for receipt in &rows.receipts {
             browsers::keep(tx, receipt)?;
         }
-        tx.execute("INSERT INTO core_tasks_moved VALUES(1,?)", params![at_ms])?;
+        tx.execute(
+            "INSERT INTO core_tasks_moved(singleton,at_ms) VALUES(1,?)",
+            params![at_ms],
+        )?;
         Ok(())
+    }
+}
+
+impl Back for TaskTables {
+    const TABLES: &'static [&'static str] = &[
+        "core_tasks_commands",
+        "core_tasks_browsers",
+        "core_tasks_receipts",
+        "core_tasks_moved",
+    ];
+
+    fn for_main(db: &Connection) -> Result<Rows> {
+        let mut rows = Self::read(db)?;
+        for entry in &mut rows.commands {
+            let id = &entry.record.command_id;
+            ensure!(
+                !entry.record.state.is_active(),
+                "the command {id} is not over"
+            );
+            ensure!(
+                entry.told || entry.unheard.is_none(),
+                "nobody has heard yet that the command {id} did not start"
+            );
+            // What the main Store says of each that is over.
+            entry.asked = true;
+            entry.starting = false;
+            entry.unheard = None;
+        }
+        Ok(rows)
+    }
+
+    fn tables(rows: &Rows) -> Result<Vec<Table>> {
+        let commands = rows.commands.iter();
+        let commands = commands.map(|entry| serde_json::to_value(&entry.record));
+        let browsers = rows.browsers.iter();
+        let browsers =
+            browsers.map(|(owner, browser)| with(browser, &json!({"owner_user_id": owner})));
+        let receipts = rows.receipts.iter().map(|receipt| {
+            json!({
+                "owner_user_id": receipt.owner,
+                "operation_id": receipt.operation,
+                "request_hash": receipt.request_hash,
+                "result": receipt.result,
+                "created_ms": receipt.created_ms,
+            })
+        });
+        let table = |name, key, rows| Table {
+            name,
+            key,
+            kept: &[],
+            rows,
+        };
+        Ok(vec![
+            table(
+                "background_commands",
+                &["command_id"],
+                commands.collect::<Result<_, _>>()?,
+            ),
+            table(
+                "standalone_browsers",
+                &["owner_user_id", "browser_id"],
+                browsers.collect::<Result<_>>()?,
+            ),
+            table(
+                "standalone_browser_operations",
+                &["owner_user_id", "operation_id"],
+                receipts.collect(),
+            ),
+        ])
     }
 }
 

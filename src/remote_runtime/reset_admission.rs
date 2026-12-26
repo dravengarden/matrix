@@ -1393,13 +1393,15 @@ fn finalize_cancelled_reset(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::{Frame, Hub, RemoteRuntime, read_frame, send_pending};
     use super::*;
 
     async fn wire(runtime: &RemoteRuntime) -> Vec<CoreCommand> {
         let mut bytes = Vec::new();
-        send_pending(&runtime.shared, &mut bytes).await.unwrap();
+        Box::pin(send_pending(&runtime.shared, &mut bytes))
+            .await
+            .unwrap();
         let mut input = bytes.as_slice();
         let mut commands = Vec::new();
         while let Some(Frame::CoreCommand { command }) = read_frame(&mut input).await.unwrap() {
@@ -1999,7 +2001,7 @@ mod tests {
         );
     }
 
-    fn named_reload_fixture(
+    pub(crate) fn named_reload_fixture(
         id: &str,
         store_sink: Option<crate::core::StoreSink>,
     ) -> (

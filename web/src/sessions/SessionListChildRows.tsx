@@ -138,7 +138,6 @@ export function SessionChildFoldBadge({
           cursor: "pointer",
           userSelect: "none",
           whiteSpace: "nowrap",
-          touchAction: "manipulation",
           ...palette,
           "&:hover": {
             bgcolor:

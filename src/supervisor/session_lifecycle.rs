@@ -190,8 +190,12 @@ impl Supervisor {
         }
         let runtime = self.runtime_for_session(session_id)?;
         let session = self.start_session(session_id)?;
+        // First of all, as for another release: nothing may take the session for
+        // one that nobody starts.
+        let reload_fence = runtime.begin_reload_fence(session_id);
         self.hub.set_status(session_id, Status::Starting, None);
         runtime.reset(session);
+        reload_fence.disarm();
         Ok(())
     }
 

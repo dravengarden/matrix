@@ -159,5 +159,8 @@ proptest! {
         let phase = if stopped { Phase::StopAttempted } else { Phase::BeforeStopAttempt };
         let undo = [Undo::Idle, Undo::InFlight, Undo::Uncertain][undo];
         prop_assert!(!(fences_pin(phase, undo) && recovers_after_restart(phase, undo, restored)));
+        // Without its connection, only a stop that left needs time.
+        prop_assert_eq!(stop_is_lost(phase, undo, false), !fences_pin(phase, undo));
+        prop_assert_eq!(stop_is_lost(phase, undo, true), undo == Undo::Idle);
     }
 }

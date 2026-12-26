@@ -1,7 +1,7 @@
 //! Turns over HTTP, for the tests of this crate only. In a release the Controller
 //! gives every command itself.
 use super::*;
-use crate::actor_ledger::is_reserved;
+use crate::actor_ledger::{Source, is_reserved};
 
 pub(super) fn routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
     Router::new()
@@ -84,6 +84,7 @@ async fn turn(ingress: Ingress, body: Result<Json<TurnPayload>, JsonRejection>) 
                 actor: &payload.actor,
                 component: payload.component_id.as_deref(),
                 delivery: None,
+                source: Source::Host,
                 owner_scope: &owner_scope,
                 op_id: &payload.op_id,
                 origin: origin.borrowed(),
