@@ -882,6 +882,17 @@ async fn return_after_choosing_home_archives_sessions_unknown_to_older_main() ->
     assert_eq!(intent["marker"], item.marker);
     let choice = h.store.last_choice::<Outbox>().await?.unwrap();
     let before = PathBuf::from(choice["both_sides"].as_str().unwrap());
+
+    // No writable evidence directory: even the otherwise valid rows stay Home.
+    let copies = before.parent().unwrap();
+    let saved = path.join("saved");
+    std::fs::rename(copies, &saved)?;
+    std::fs::write(copies, b"unavailable")?;
+    assert!(h.move_to(DomainPlace::Main).await.is_err());
+    assert_eq!(h.locate().await?, DomainPlace::Home);
+    assert!(h.ledger.read(Outbox::read)? == original);
+    std::fs::remove_file(copies)?;
+    std::fs::rename(&saved, copies)?;
     h.move_to(DomainPlace::Main).await?;
     drop(h);
 
@@ -897,10 +908,14 @@ async fn return_after_choosing_home_archives_sessions_unknown_to_older_main() ->
     let rows = Outbox::read_main(&h.store).await?;
     assert_eq!(rows.intents.len(), 1);
     assert_eq!(rows.intents[0]["dedupe_key"], occurrence(1).dedupe_key);
-    let copy = std::fs::read_dir(before.parent().unwrap())?
+    let copy = std::fs::read_dir(copies)?
         .filter_map(|file| file.ok().map(|f| f.path()))
         .find(|file| file != &before)
         .context("missing return evidence")?;
+    assert_eq!(
+        std::os::unix::fs::PermissionsExt::mode(&copy.metadata()?.permissions()) & 0o777,
+        0o600
+    );
     let evidence: serde_json::Value = serde_json::from_slice(&std::fs::read(copy)?)?;
     assert_eq!(evidence["loses"]["intents"], json!([item.dedupe_key]));
     assert_eq!(evidence["loses"]["receipts"], json!(["second"]));
