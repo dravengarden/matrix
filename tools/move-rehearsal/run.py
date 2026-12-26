@@ -22,7 +22,7 @@ HOME = Path("ledger/home.sqlite3")
 SNAPSHOT_ID = 0x4D48534E
 # The two directions share the very same plan. Keep the provider groups separate.
 ORDER = """
-translations preferences catalog placement acknowledgements auth library orders
+translations preferences screens catalog placement acknowledgements auth library orders
 experiments pins incidents resets receipts notifications
 transcripts-codex sessions-codex transcripts-antigravity sessions-antigravity
 transcripts-other sessions-other transcripts-claude sessions-claude
@@ -32,7 +32,7 @@ machines usage registry holds journals supply portolan admission images
 RUNTIME = {"placement", *[s for s in ORDER if s.startswith("sessions-")]}
 ONE_WAY = set("translations preferences acknowledgements auth orders notifications machines holds".split())
 ABSENT = "registry session-details worker-binding prompt-handoff eval-sources turn-cache-facts".split()
-LATER = set("context observations assignments proofs duplicates resets widgets usage journals admission images".split())
+LATER = set("screens context observations assignments proofs duplicates resets widgets usage journals admission images".split())
 
 
 def report(**record):

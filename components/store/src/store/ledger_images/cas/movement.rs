@@ -541,3 +541,16 @@ impl ImageReader {
         }
     }
 }
+
+#[cfg(test)]
+impl ImageReader {
+    pub(in crate::store) async fn drill(
+        store: &Store,
+        ledger: &Ledger,
+        home: &Path,
+        floor: &Path,
+        to_home: bool,
+    ) -> Result<()> {
+        Self::change(store, ledger, home, floor, to_home, &[IMAGES]).await
+    }
+}

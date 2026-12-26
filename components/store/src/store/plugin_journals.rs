@@ -294,3 +294,17 @@ async fn export(store: &Store, ledger: &Ledger, writes: &[u32]) -> Result<()> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+pub(super) async fn drill(
+    store: &Store,
+    ledger: &Ledger,
+    floor: &Path,
+    action: &str,
+) -> Result<()> {
+    match action {
+        "forward" => import(store, ledger, floor, &[PLUGIN_JOURNALS]).await,
+        "back" => export(store, ledger, &[PLUGIN_JOURNALS]).await,
+        _ => Ok(()),
+    }
+}

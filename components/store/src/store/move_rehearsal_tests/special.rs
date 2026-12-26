@@ -30,7 +30,7 @@ impl preferences::source::PreferenceCommands for Offline {
 }
 
 impl Trial {
-    async fn special(&self, name: &str) -> Answer {
+    pub(super) async fn special(&self, name: &str) -> Answer {
         let (s, home, ledger, floor) =
             (&self.store, &self.step.home, &self.ledger, &self.step.floor);
         let forward = self.step.action == "forward";
@@ -133,7 +133,7 @@ impl Trial {
                 }
             }
             _ if name.starts_with("transcripts-") => return self.transcripts(&name[12..]).await,
-            _ => return Ok("unsupported"),
+            _ => return self.group(name).await,
         };
         Ok(match (was_home, forward) {
             (true, true) => "already",

@@ -536,3 +536,24 @@ impl Group {
         }
     }
 }
+
+#[cfg(test)]
+impl Group {
+    pub(super) async fn drill(
+        self,
+        store: &Store,
+        ledger: &Ledger,
+        home: &Path,
+        floor: &Path,
+        action: &str,
+    ) -> Result<()> {
+        match action {
+            "forward" => {
+                self.import(store, ledger, home, floor, &[QUOTA_ADMISSION])
+                    .await
+            }
+            "back" => self.export(store, ledger).await,
+            _ => Ok(()),
+        }
+    }
+}

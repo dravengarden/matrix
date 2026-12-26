@@ -26,8 +26,8 @@ use crate::actor_ledger::{DEFAULT_WAL_CAP_FRAMES, HomeWriter, Ledger, RecoveryEv
 use anyhow::{Context as _, Result};
 use std::{path::Path, sync::Arc};
 
-mod special;
 mod group;
+mod special;
 
 type Answer = Result<&'static str>;
 

@@ -254,3 +254,23 @@ impl Store {
         }
     }
 }
+
+#[cfg(test)]
+impl Store {
+    pub(in crate::store) async fn drill_usage(
+        &self,
+        home: &Path,
+        ledger: &Ledger,
+        floor: &Path,
+        action: &str,
+    ) -> Result<DomainPlace> {
+        self.moved.write_usage();
+        let place = self.locate_usage(home, ledger).await?;
+        match (place, action) {
+            (DomainPlace::Main, "forward") => self.move_usage(home, ledger, floor).await?,
+            (DomainPlace::Home, "back") => self.return_usage(home, ledger).await?,
+            _ => {}
+        }
+        Ok(place)
+    }
+}
