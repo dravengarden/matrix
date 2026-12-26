@@ -1013,13 +1013,15 @@ async fn kept_texts_of_a_purged_session_go_only_by_the_word_of_a_person() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_answer_of_a_removal_names_what_it_does_not_reach() {
     let (effect, message) = ("text of an effect", "text of a message");
+    // Long enough for pages of its own. A short one is written over by chance.
+    let long = format!("{effect} ").repeat(2_000);
     let open_work = format!(
         r#"INSERT INTO actor_components VALUES('session:{S}','matrix.session');
            INSERT INTO log(receipt,actor,revision,state) VALUES(901,'session:{S}',7,x'');
            INSERT INTO log(receipt,actor,revision,state) VALUES(902,'session:{OTHER}',7,x'');
            INSERT INTO budget VALUES(1,2,0);
            INSERT INTO effects(effect_id,receipt,class,payload,day,cost)
-               VALUES('e1',901,1,CAST('{{"kind":"prompt","text":"{effect}"}}' AS BLOB),1,2);
+               VALUES('e1',901,1,CAST('{{"kind":"prompt","text":"{long}"}}' AS BLOB),1,2);
            INSERT INTO deliveries(epoch,kind,receipt,recipient,payload,at_ms,due_at_ms,parked)
                SELECT epoch,'message',902,'session:{S}',
                    CAST('{{"text":"{message}"}}' AS BLOB),0,0,0 FROM home;"#
@@ -1049,7 +1051,7 @@ async fn the_answer_of_a_removal_names_what_it_does_not_reach() {
     for text in [effect, message] {
         assert!(!has("main.sqlite", text), "{text}");
     }
-    assert!(!has("home/home.sqlite3", effect));
+    assert!(!has("home/home.sqlite3", effect), "it is overwritten");
     assert!(has("home/home.sqlite3", message), "its sender has it");
 }
 
