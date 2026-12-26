@@ -1,6 +1,8 @@
 //! Offline transfer with a single parent. No provider, Hub or live startup calls
 //! this module. The caller must stop the parent's writers for the whole move.
-//! A different generation in either database requires operator reconciliation.
+//! The ledger owner changes with the rows. A pending target pairs a transient
+//! main mark with exactly one transfer, even when both sets of rows are empty.
+//! After a restart the reader releases the fence to the committed owner.
 use std::path::Path;
 
 use anyhow::{Result, bail, ensure};
@@ -23,7 +25,8 @@ struct Observations;
 
 impl CoreTables for Observations {
     const NAME: &'static str = "observations";
-    const STEPS: &'static [&'static str] = &["
+    const STEPS: &'static [&'static str] = &[
+        "
         CREATE TABLE core_observations_moved(
             session_id TEXT PRIMARY KEY, mark TEXT NOT NULL
         ) STRICT;
@@ -46,7 +49,13 @@ impl CoreTables for Observations {
             observations_json TEXT NOT NULL, worker_exited INTEGER NOT NULL,
             PRIMARY KEY(session_id,worker_incarnation,source_kind,owner_acp_session_id)
         ) STRICT, WITHOUT ROWID;
-    "];
+    ",
+        "
+        CREATE TABLE core_observations_pending(
+            session_id TEXT PRIMARY KEY, target TEXT NOT NULL
+        ) STRICT;
+    ",
+    ];
 }
 
 // Keep the original JSON text, including fields this release does not know.
@@ -175,20 +184,107 @@ fn home_mark(db: &Connection, id: &str) -> Result<Option<String>> {
         .optional()?)
 }
 
-fn at_home(mark: Option<&str>) -> Result<bool> {
-    let Some(mark) = mark else { return Ok(false) };
+// Offline moves and recovery of the same two databases must not interleave.
+// Cross-process exclusion is provided by the exclusive Home startup.
+static OFFLINE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+fn generation(mark: &str) -> Result<&str> {
     let Some((place, generation)) = mark.split_once(':') else {
         bail!("missing observation generation")
     };
     ensure!(
-        uuid::Uuid::parse_str(generation).is_ok(),
+        matches!(place, "home" | "main") && uuid::Uuid::parse_str(generation).is_ok(),
         "invalid observation generation"
     );
-    match place {
-        "home" => Ok(true),
-        "main" => Ok(false),
-        _ => bail!("unfinished observation move"),
+    Ok(generation)
+}
+
+fn in_home(mark: Option<&str>) -> bool {
+    mark.is_some_and(|m| m.starts_with("home:"))
+}
+
+fn transient(target: &str) -> Result<String> {
+    let phase = if in_home(Some(target)) {
+        "moving"
+    } else {
+        "returning"
+    };
+    Ok(format!("{phase}:{}", generation(target)?))
+}
+
+#[derive(Debug, PartialEq)]
+struct Witness {
+    owner: Option<String>,
+    pending: Option<String>,
+}
+
+impl Witness {
+    fn read(db: &Connection, id: &str) -> Result<Self> {
+        let owner = home_mark(db, id)?;
+        if let Some(mark) = &owner {
+            generation(mark)?;
+        }
+        let pending = if ledger_format::has_table(db, "core_observations_pending")? {
+            db.query_row(
+                "SELECT target FROM core_observations_pending WHERE session_id=?",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?
+        } else {
+            None
+        };
+        Ok(Self { owner, pending })
     }
+
+    fn check(&self, main: Option<&str>) -> Result<()> {
+        let stable = main == self.owner.as_deref();
+        if let Some(target) = &self.pending {
+            let changing = transient(target)?;
+            // Prior to the commit the other side still owns the rows. A
+            // completed transfer has the target mark, down to its generation.
+            ensure!(
+                self.owner.as_deref() == Some(target)
+                    || (in_home(self.owner.as_deref()) != in_home(Some(target))),
+                "unexpected observation owner"
+            );
+            ensure!(
+                stable || main == Some(&changing),
+                "observation generations disagree"
+            );
+        } else {
+            ensure!(stable, "observation generations disagree");
+        }
+        Ok(())
+    }
+}
+
+async fn witness(ledger: &Ledger, id: &str) -> Result<Witness> {
+    let (ledger, id) = (ledger.clone(), id.to_owned());
+    tokio::task::spawn_blocking(move || {
+        ledger.read(|db| {
+            let tx = db.unchecked_transaction()?;
+            Witness::read(&tx, &id)
+        })
+    })
+    .await?
+}
+
+async fn finish(ledger: &Ledger, id: &str, expected: Witness) -> Result<()> {
+    let session = id.to_owned();
+    ledger
+        .core::<Observations, _>(WriteClass::Control, move |tx| {
+            ensure!(
+                Witness::read(tx, &session)? == expected,
+                "observation witness changed"
+            );
+            tx.execute(
+                "DELETE FROM core_observations_pending WHERE session_id=?",
+                [&session],
+            )?;
+            Ok(())
+        })
+        .await
 }
 
 fn step(_point: &str) -> Result<()> {
@@ -205,25 +301,51 @@ impl Store {
         Ok(&db.pool)
     }
 
-    /// Read the whole offline snapshot. None means the main Store still owns it.
+    /// Recover at an exclusive start and read the authoritative offline snapshot.
+    /// None means the main Store owns it.
     ///
     /// # Errors
-    /// Refuses a partial move, a missing witness or a restored older Store.
+    /// Refuses an unpaired generation or a restored older Store.
     pub async fn observation_snapshot(&self, ledger: &Ledger, id: &str) -> Result<Option<Rows>> {
+        let _guard = OFFLINE.lock().await;
+        self.observation_source(ledger, id)
+            .await
+            .map(|(_, rows)| rows)
+    }
+
+    async fn observation_source(
+        &self,
+        ledger: &Ledger,
+        id: &str,
+    ) -> Result<(Option<String>, Option<Rows>)> {
         self.observation_pool()?;
-        let mark = self.mark(&key(id)).await?;
+        let main = self.mark(&key(id)).await?;
+        let mut seen = witness(ledger, id).await?;
+        if seen.pending.is_some() {
+            // Serialize with any commit submitted by a cancelled caller.
+            let session = id.to_owned();
+            seen = ledger
+                .core::<Observations, _>(WriteClass::Control, move |tx| Witness::read(tx, &session))
+                .await?;
+        }
+        seen.check(main.as_deref())?;
+        let owner = seen.owner.clone();
+        if seen.pending.is_some() {
+            if main != owner {
+                self.mark_observations(id, main.as_deref(), owner.as_deref(), None)
+                    .await?;
+            }
+            finish(ledger, id, seen).await?;
+        }
+        if !in_home(owner.as_deref()) {
+            return Ok((owner, None));
+        }
         let (ledger, id) = (ledger.clone(), id.to_owned());
         tokio::task::spawn_blocking(move || {
             ledger.read(|db| {
                 let tx = db.unchecked_transaction()?;
-                ensure!(
-                    home_mark(&tx, &id)? == mark,
-                    "observation generations disagree"
-                );
-                if at_home(mark.as_deref())? {
-                    return Ok(Some(Rows::home(&tx, &id)?));
-                }
-                Ok(None)
+                ensure!(home_mark(&tx, &id)? == owner, "observation owner changed");
+                Ok((owner, Some(Rows::home(&tx, &id)?)))
             })
         })
         .await?
@@ -272,7 +394,7 @@ impl Store {
     ///
     /// # Errors
     /// Refuses until a writer release and its rollback floor permit this format.
-    /// An interrupted transfer with unmatched marks needs operator inspection.
+    /// Recovery accepts only a transfer witnessed by this ledger.
     pub async fn move_observations(
         &self,
         ledger: &Ledger,
@@ -297,8 +419,8 @@ impl Store {
             "rollback_release_unverified"
         );
         let pool = self.observation_pool()?;
-        let previous = self.mark(&key(id)).await?;
-        let snapshot = self.observation_snapshot(ledger, id).await?;
+        let _guard = OFFLINE.lock().await;
+        let (previous, snapshot) = self.observation_source(ledger, id).await?;
         let forward = to == Destination::Home;
         if snapshot.is_some() == forward {
             return Ok(());
@@ -306,13 +428,32 @@ impl Store {
         let install = ledger.clone();
         tokio::task::spawn_blocking(move || install.install_core::<Observations>()).await??;
         self.fence_observations().await?;
+        step("after fences")?;
+        let place = if forward { "home" } else { "main" };
+        let target = format!("{place}:{}", uuid::Uuid::new_v4().simple());
+        let mark = transient(&target)?;
+        let (session, path) = (id.to_owned(), floor.to_owned());
+        let prepare = Witness {
+            owner: previous.clone(),
+            pending: None,
+        };
+        let next = target.clone();
+        ledger
+            .core::<Observations, _>(WriteClass::Control, move |tx| {
+                ensure!(
+                    Witness::read(tx, &session)? == prepare,
+                    "observation generation changed"
+                );
+                ledger_format::mark_as(tx, &path, OBSERVATIONS, writes)?;
+                tx.execute(
+                    "INSERT INTO core_observations_pending VALUES(?,?)",
+                    params![session, next],
+                )?;
+                step("inside preparation")
+            })
+            .await?;
         step("before the mark")?;
-        let generation = uuid::Uuid::new_v4().simple().to_string();
-        let home = format!("home:{generation}");
-        let returning = format!("returning:{generation}");
-        let main = format!("main:{generation}");
-        let mark = if forward { &home } else { &returning };
-        self.mark_observations(id, previous.as_deref(), mark, snapshot.as_ref())
+        self.mark_observations(id, previous.as_deref(), Some(&mark), snapshot.as_ref())
             .await?;
         step("after the mark")?;
         let rows = match snapshot {
@@ -321,11 +462,15 @@ impl Store {
         };
         step("before the ledger commit")?;
         let (session, floor) = (id.to_owned(), floor.to_owned());
-        let target = if forward { home } else { main.clone() };
+        let expected = Witness {
+            owner: previous,
+            pending: Some(target.clone()),
+        };
+        let committed = target.clone();
         ledger
             .core::<Observations, _>(WriteClass::Control, move |tx| {
                 ensure!(
-                    home_mark(tx, &session)? == previous,
+                    Witness::read(tx, &session)? == expected,
                     "observation generation changed"
                 );
                 ledger_format::mark_as(tx, &floor, OBSERVATIONS, writes)?;
@@ -349,26 +494,32 @@ impl Store {
                 tx.execute(
                     "INSERT INTO core_observations_moved VALUES(?,?)
                 ON CONFLICT(session_id) DO UPDATE SET mark=excluded.mark",
-                    params![session, target],
+                    params![session, committed],
                 )?;
                 Ok(())
             })
             .await?;
         step("after the ledger commit")?;
-        if !forward {
-            // Do not admit main writers until the ledger has relinquished its rows.
-            self.mark_observations(id, Some(&returning), &main, None)
-                .await?;
-            step("after releasing the fence")?;
-        }
-        Ok(())
+        self.mark_observations(id, Some(&mark), Some(&target), None)
+            .await?;
+        step("after releasing the fence")?;
+        finish(
+            ledger,
+            id,
+            Witness {
+                owner: Some(target.clone()),
+                pending: Some(target),
+            },
+        )
+        .await?;
+        step("after clearing preparation")
     }
 
     async fn mark_observations(
         &self,
         id: &str,
         expected: Option<&str>,
-        mark: &str,
+        mark: Option<&str>,
         restore: Option<&Rows>,
     ) -> Result<()> {
         let mut tx = sql::immediate(self.observation_pool()?, "observations::mark").await?;
@@ -387,7 +538,7 @@ impl Store {
             .fetch_one(&mut *tx)
             .await?;
         ensure!(exists, "missing observation parent");
-        if let Some(rows) = restore {
+        if restore.is_some() || mark.is_none() {
             // Only this transaction sees the fence open.
             sql::query(
                 "DELETE FROM agent_api_operations
@@ -397,15 +548,20 @@ impl Store {
             .bind(&name)
             .execute(&mut *tx)
             .await?;
+        }
+        if let Some(rows) = restore {
             rows.restore(&mut tx, id).await?;
             step("after restoring rows")?;
         }
-        sql::query(PUT_MARK)
-            .bind(MARKS)
-            .bind(name)
-            .bind(mark)
-            .execute(&mut *tx)
-            .await?;
+        if let Some(mark) = mark {
+            sql::query(PUT_MARK)
+                .bind(MARKS)
+                .bind(name)
+                .bind(mark)
+                .execute(&mut *tx)
+                .await?;
+        }
+        step("inside main commit")?;
         sql::commit(tx).await?;
         Ok(())
     }

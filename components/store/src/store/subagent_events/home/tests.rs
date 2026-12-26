@@ -193,24 +193,37 @@ async fn crash_at_each_observation_commit_boundary() {
     let (_, module) = module_path!().split_once("::").unwrap();
     for back in [false, true] {
         for point in [
+            "after fences",
+            "inside preparation",
             "before the mark",
+            "inside main commit",
             "after restoring rows",
             "after the mark",
             "before the ledger commit",
             "between ledger rows and mark",
             "after the ledger commit",
             "after releasing the fence",
+            "after clearing preparation",
         ] {
-            if !back && matches!(point, "after restoring rows" | "after releasing the fence") {
+            if !back && point == "after restoring rows" {
                 continue;
             }
             let dir = tempfile::tempdir().unwrap();
             let host = Host::new(dir.path()).await;
-            let rows = host.main().await;
+            let original = host.main().await;
             if back {
                 host.transfer(Home).await;
+                host.ledger
+                    .core::<Observations, _>(WriteClass::Control, |tx| {
+                        tx.execute("UPDATE core_observations_tasks SET source_rev=77", [])?;
+                        tx.execute("UPDATE core_observations_events SET ts_ms=91", [])?;
+                        Ok(())
+                    })
+                    .await
+                    .unwrap();
                 std::fs::write(dir.path().join("back"), "").unwrap();
             }
+            let rows = host.read().await.unwrap().unwrap_or(original);
             drop(host);
             let status = std::process::Command::new(std::env::current_exe().unwrap())
                 .args([&format!("{module}::child"), "--exact", "--ignored"])
@@ -221,26 +234,34 @@ async fn crash_at_each_observation_commit_boundary() {
                 .unwrap();
             assert_eq!(status.signal(), Some(9), "{point}: {status}");
             let host = Host::open(dir.path()).await;
-            assert_eq!(host.main().await, rows);
-            let snapshot = host.read().await;
-            match point {
-                "before the mark" | "after restoring rows" => {
-                    host.fenced(back);
-                    assert_eq!(snapshot.unwrap(), back.then_some(rows));
-                }
-                "after the ledger commit" if !back => {
-                    host.fenced(true);
-                    assert_eq!(snapshot.unwrap(), Some(rows));
-                }
-                "after releasing the fence" => {
-                    host.fenced(false);
-                    assert_eq!(snapshot.unwrap(), None);
-                }
-                _ => {
-                    host.fenced(true);
-                    assert!(snapshot.is_err(), "{point}");
-                }
+            let committed = matches!(
+                point,
+                "after the ledger commit"
+                    | "after releasing the fence"
+                    | "after clearing preparation"
+            );
+            let home = committed != back;
+            let snapshot = host.read().await.unwrap();
+            assert_eq!(snapshot.as_ref(), home.then_some(&rows), "{point}");
+            host.fenced(home);
+            if !home {
+                assert_eq!(host.main().await, rows);
             }
+            let to = if back { Main } else { Home };
+            host.transfer(to).await;
+            host.transfer(to).await;
+            assert_eq!(
+                host.read().await.unwrap().as_ref(),
+                (!back).then_some(&rows)
+            );
+            if back {
+                assert_eq!(host.main().await, rows);
+                assert_eq!(
+                    host.ledger.read(|db| Rows::home(db, "a")).unwrap(),
+                    Rows::default()
+                );
+            }
+            assert!(witness(&host.ledger, "a").await.unwrap().pending.is_none());
         }
     }
 }
