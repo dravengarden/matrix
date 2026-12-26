@@ -10,9 +10,8 @@ use crate::{
     actor_runtime::{ActorPackExecutor, ActorRuntimeHost, Turn},
     core::{ActorFacts, SessionMeta},
     home_admission::AdmissionOrigin,
-    matrix_session_rules::session::{Command as Rule, Kind, New, Origin, State, Text as Given},
+    matrix_session_rules::session::{Command as Rule, Origin, State},
     server::{
-        external_intake::dispatch_id_for,
         session_actor::{self, Command, Reply, Text},
         session_maintenance::actor_queues::{ActorDrain, ActorHead},
     },
@@ -60,25 +59,7 @@ impl Stamp {
     }
 }
 
-// The actor has inserted its own request row and effect in this transaction.
-// If the context held the prompt, do not leave an automatic prompt queued.
-// A changed correlation route must not claim the same incident.
-fn check_intake(db: &Connection, receipt: i64, target: &str, key: &str) -> Result<()> {
-    let sent: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM effects WHERE receipt=?)",
-        [receipt],
-        |row| row.get(0),
-    )?;
-    ensure!(sent, "trigger did not leave immediately");
-    let elsewhere: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM core_session_commands
-         WHERE kind='request' AND id=? AND session_id<>?)",
-        (key, target),
-        |row| row.get(0),
-    )?;
-    ensure!(!elsewhere, "trigger already handled elsewhere");
-    Ok(())
-}
+pub(in crate::server) mod intake;
 
 pub(in crate::server) struct View<'a> {
     ledger: &'a crate::actor_ledger::Ledger,
@@ -172,8 +153,12 @@ impl<'a> Member<'a> {
             generation,
             revision,
         };
-        let account = (meta.provider.clone(), meta.provider_account_id.as_str().to_owned());
-        let payer = crate::actor_ledger::PromptPayer::new(format!("session:{}", meta.id), Some(account));
+        let account = (
+            meta.provider.clone(),
+            meta.provider_account_id.as_str().to_owned(),
+        );
+        let payer =
+            crate::actor_ledger::PromptPayer::new(format!("session:{}", meta.id), Some(account));
         let head = session_actor::queue::projected_head(db, &state, &facts.context, &payer)?;
         Ok(View {
             head,
@@ -312,13 +297,18 @@ impl<B: PoolBackend, E: ActorPackExecutor> Sessions<'_, B, E> {
             ensure!(
                 target.revision.checked_add(1) == Some(receipt.revision)
                     && session_rows::generation(db, &target.id)? == Some(target.generation),
-                "target changed"
+                session_actor::Refused(crate::matrix_session_rules::session::Refusal::NotCurrent)
             );
             if let Some(peer) = peer {
                 peer.check(db, &scope)?;
             }
             if let Some(key) = intake {
-                check_intake(db, receipt.id, &target.id, &key)?;
+                // A different target may have committed since the read. Roll
+                // back our rows and any effect together in that case.
+                ensure!(
+                    !intake::elsewhere(db, &target.id, &key)?,
+                    "trigger already handled elsewhere"
+                );
             }
             Ok(())
         });
@@ -328,40 +318,6 @@ impl<B: PoolBackend, E: ActorPackExecutor> Sessions<'_, B, E> {
             .map(serde_json::from_value)
             .transpose()
             .map_err(Into::into)
-    }
-
-    /// Only the existing intake path supplies prompts. Never revive or force
-    /// through a pause, or use another operation after an uncertain outcome.
-    pub async fn intake(
-        &self,
-        target: View<'_>,
-        correlation: &str,
-        key: &str,
-        text: String,
-    ) -> Result<Option<Reply>> {
-        ensure!(
-            !key.trim().is_empty() && target.active(correlation) && rules::idle(&target),
-            "trigger held"
-        );
-        let id = &target.meta.id;
-        let cmid = format!("intake:{}", dispatch_id_for(key, id));
-        let request = format!("intake/{}", crate::admin::hex_sha256(key.as_bytes()));
-        let op = format!("client/submit/{cmid}");
-        let hash = crate::admin::hex_sha256(format!("{id}/{op}").as_bytes());
-        let rule = Rule::Submit {
-            new: New {
-                id: format!("i{}", &hash[..24]),
-                cmid: Some(cmid),
-                kind: Kind::Prompt,
-                text: Given::Given,
-            },
-            by: Origin::Automation,
-            origin: Some(Origin::Automation),
-            front: false,
-            managed: false,
-        };
-        let command = target.decide(rule, Some(text), Some(request.clone()));
-        self.commit(target, None, &op, command, Some(request)).await
     }
 
     pub async fn supervise(

@@ -147,7 +147,8 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Queues<B, E> {
                 Ok(state) => {
                     let payer = PromptPayer::new(actor, hub.session_account(&session));
                     let context = hub.actor_facts(&session).context;
-                    host.ledger().read(|db| projected_head(db, &state, &context, &payer))?
+                    host.ledger()
+                        .read(|db| projected_head(db, &state, &context, &payer))?
                 }
                 Err(error) => {
                     tracing::error!(session, %error, "a session actor cannot be read");

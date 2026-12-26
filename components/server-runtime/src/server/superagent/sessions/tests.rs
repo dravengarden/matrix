@@ -1,5 +1,5 @@
 //! The fixture installs the session actor without its optional Hub.
-use super::*;
+use super::{intake::Intake, *};
 use crate::{
     actor_ledger::{Authority, EffectOutcome},
     actor_runtime::{
@@ -8,7 +8,7 @@ use crate::{
     },
     matrix_session_rules::{
         Status,
-        session::{Context, Identity, Settings},
+        session::{Context, Identity, Kind, New, Settings, Text as Given},
         stop,
     },
     server::session_actor::SessionActor,
@@ -211,12 +211,13 @@ async fn trigger_actor_stop_invalidates_intake_and_a_reserved_drain() -> Result<
     let current = sessions.read(member(&a))?;
     assert!(current.head().unwrap().stop_asked);
     assert!(sessions.resume(current, &head, false).await.is_err());
-    assert!(
+    assert_eq!(
         sessions
             .intake(before, "incident", "key", "test".into())
-            .await
-            .is_err()
+            .await,
+        Intake::Refused
     );
+    assert_eq!(fire(&host, "a").await?, Intake::Refused);
     assert_eq!(host.scalar("SELECT count(*) FROM effects"), 0);
     command(&host, "a", "manual", decide(Rule::StopOver)).await?;
     let result = sessions
@@ -253,13 +254,13 @@ async fn trigger_actor_settlement_correlation_expiry_and_promotion() -> Result<(
     Ok(())
 }
 
-async fn fire(host: &Host, id: &str) -> Result<Option<Reply>> {
+async fn fire(host: &Host, id: &str) -> Result<Intake> {
     let sessions = api(host);
     let a = meta(id);
     let view = sessions.read(member(&a))?;
-    sessions
+    Ok(sessions
         .intake(view, "incident", "same key", "test".into())
-        .await
+        .await)
 }
 
 async fn deliver(host: &Host, path: &Path) -> Result<()> {
@@ -330,8 +331,8 @@ async fn trigger_actor_one_effect_across_process_loss_and_rerouting() -> Result<
         assert_eq!(count(), 1);
         // The first target is still occupied. Even another eligible session
         // must not accept a repeat of the same incident after losing the reply.
-        assert!(fire(&host, "a").await.is_err());
-        assert!(fire(&host, "b").await.is_err());
+        assert_eq!(fire(&host, "a").await?, Intake::Repeated);
+        assert_eq!(fire(&host, "b").await?, Intake::HandledElsewhere);
         assert_eq!(count(), 1);
         assert_eq!(
             host.scalar("SELECT count(*) FROM core_session_commands WHERE session_id='b'"),
@@ -358,7 +359,11 @@ async fn trigger_actor_one_effect_across_process_loss_and_rerouting() -> Result<
 fn status(to: Status) -> Command {
     decide(Rule::StatusChanged {
         to,
-        reason: if to == Status::Exited { stop::Reason::Hibernated } else { stop::Reason::Other },
+        reason: if to == Status::Exited {
+            stop::Reason::Hibernated
+        } else {
+            stop::Reason::Other
+        },
         by_restart: false,
     })
 }
@@ -368,93 +373,134 @@ async fn trigger_actor_review_follow_up_from_a_busy_coordinator() -> Result<()> 
     let dir = tempfile::tempdir()?;
     let host = setup(dir.path()).await?;
     let sessions = api(&host);
-    let (mut a,b) = (meta("a"),meta("b"));
-    fire(&host,"a").await?;
-    command(&host,"a","busy",status(Status::Busy)).await?;
+    let (mut a, b) = (meta("a"), meta("b"));
+    fire(&host, "a").await?;
+    command(&host, "a", "busy", status(Status::Busy)).await?;
     a.status = crate::core::Status::Busy;
     let context = DispatchContext {
-        owner:"owner".into(), coordinator:"a".into(), worker:"b".into(),
-        revision:1,evidence:"turn".into(),follow_up:true,
+        owner: "owner".into(),
+        coordinator: "a".into(),
+        worker: "b".into(),
+        revision: 1,
+        evidence: "turn".into(),
+        follow_up: true,
     };
-    let mut coordinator=member(&a);
-    coordinator.facts.open=false;
-    let (target, peer)=sessions.pair(member(&b),coordinator,&context)?;
+    let mut coordinator = member(&a);
+    coordinator.facts.open = false;
+    let (target, peer) = sessions.pair(member(&b), coordinator, &context)?;
     assert!(!peer.state.flight.free());
-    let Some(Reply::Done{sent:Some(epoch),..})=sessions.supervise(target,peer,context.clone(),"follow","continue".into()).await? else {panic!("expected follow-up")};
-    let cmid=format!("{PROMPT_PREFIX}follow");
-    assert!(sessions.current(member(&b),epoch,Some(&cmid),Some((member(&a),&context)))?);
+    let Some(Reply::Done {
+        sent: Some(epoch), ..
+    }) = sessions
+        .supervise(target, peer, context.clone(), "follow", "continue".into())
+        .await?
+    else {
+        panic!("expected follow-up")
+    };
+    let cmid = format!("{PROMPT_PREFIX}follow");
+    assert!(sessions.current(member(&b), epoch, Some(&cmid), Some((member(&a), &context)))?);
     host.shutdown().await?;
     Ok(())
 }
 
 #[tokio::test]
 async fn trigger_actor_review_busy_and_paused_queue_alerts() -> Result<()> {
-    let dir=tempfile::tempdir()?;
-    let host=setup(dir.path()).await?;
-    let sessions=api(&host);
-    command(&host,"a","busy",status(Status::Busy)).await?;
-    command(&host,"b","pause",decide(Rule::Pause{on:true})).await?;
-    for id in ["a","b"] {
-        let row=meta(id);
-        let mut input=member(&row);
-        input.facts.open=false;
-        let answer=sessions.intake(sessions.read(input)?,"incident",id,"alert".into()).await?;
-        assert!(matches!(answer,Some(Reply::Done{sent:None,..})));
-        assert_eq!(sessions.read(member(&row))?.state.queue.len(),1);
+    let dir = tempfile::tempdir()?;
+    let host = setup(dir.path()).await?;
+    let sessions = api(&host);
+    command(&host, "a", "busy", status(Status::Busy)).await?;
+    command(&host, "b", "pause", decide(Rule::Pause { on: true })).await?;
+    for id in ["a", "b"] {
+        let row = meta(id);
+        for key in [id.to_owned(), format!("{id}-second")] {
+            for expected in [Intake::Accepted { sent: None }, Intake::Repeated] {
+                let mut input = member(&row);
+                input.facts.open = false;
+                let answer = sessions
+                    .intake(sessions.read(input)?, "incident", &key, "alert".into())
+                    .await;
+                assert_eq!(answer, expected);
+            }
+        }
+        assert_eq!(sessions.read(member(&row))?.state.queue.len(), 2);
     }
-    assert_eq!(host.scalar("SELECT count(*) FROM effects"),0);
+    assert_eq!(host.scalar("SELECT count(*) FROM effects"), 0);
     host.shutdown().await?;
     Ok(())
 }
 
 #[tokio::test]
 async fn trigger_actor_review_hibernated_session_takes_alert() -> Result<()> {
-    let dir=tempfile::tempdir()?;
-    let host=setup(dir.path()).await?;
-    command(&host,"a","sleep",status(Status::Exited)).await?;
-    let answer=fire(&host,"a").await?;
-    assert!(matches!(answer,Some(Reply::Done{sent:Some(_),..})));
-    assert_eq!(host.scalar("SELECT count(*) FROM effects"),1);
+    let dir = tempfile::tempdir()?;
+    let host = setup(dir.path()).await?;
+    command(&host, "a", "sleep", status(Status::Exited)).await?;
+    let answer = fire(&host, "a").await?;
+    assert!(matches!(answer, Intake::Accepted { sent: Some(_) }));
+    assert_eq!(host.scalar("SELECT count(*) FROM effects"), 1);
     host.shutdown().await?;
     Ok(())
 }
 
 #[tokio::test]
 async fn trigger_actor_review_lost_answer_while_running() -> Result<()> {
-    let dir=tempfile::tempdir()?;
-    let host=setup(dir.path()).await?;
-    fire(&host,"a").await?;
-    let answer=fire(&host,"a").await?;
-    assert!(matches!(answer,Some(Reply::Repeated{..})));
-    assert_eq!(host.scalar("SELECT count(*) FROM effects"),1);
+    let dir = tempfile::tempdir()?;
+    let host = setup(dir.path()).await?;
+    fire(&host, "a").await?;
+    let answer = fire(&host, "a").await?;
+    assert_eq!(answer, Intake::Repeated);
+    assert_eq!(host.scalar("SELECT count(*) FROM effects"), 1);
     host.shutdown().await?;
     Ok(())
 }
 
 #[tokio::test]
 async fn trigger_actor_review_interrupted_explicit_and_machine_retries() -> Result<()> {
-    let dir=tempfile::tempdir()?;
-    let host=setup(dir.path()).await?;
-    let sessions=api(&host);
-    for id in ["a","b"] {
-        let row=meta(id);
-        let submit=sessions.read(member(&row))?.decide(Rule::Submit {
-            new:New{id:"item".into(),cmid:Some("queued".into()),kind:Kind::Prompt,text:Given::Given},
-            by:Origin::Owner,origin:Some(Origin::Owner),front:false,managed:false,
-        }, Some("queued".into()),None);
-        command(&host,id,"submit",submit).await?;
-        let epoch=sessions.read(member(&row))?.state.sent.unwrap().epoch;
-        let explicit=id=="a";
-        command(&host,id,"back",decide(Rule::Returned{
-            epoch,keeps_request:explicit,passes:true,
-            reason:(!explicit).then(||crate::matrix_session_rules::request::TARGET_REASON.to_owned())
-        })).await?;
-        command(&host,id,"interrupt",status(Status::Interrupted)).await?;
-        let view=sessions.read(member(&row))?;
-        let head=view.head().unwrap();
-        assert_eq!((head.requested, head.awaits_target,head.cut_off),(explicit,!explicit,false));
-        let sent=sessions.resume(view,&head,true).await?;
-        assert!(matches!(sent,Some(Reply::Done{sent:Some(_),..})));
+    let dir = tempfile::tempdir()?;
+    let host = setup(dir.path()).await?;
+    let sessions = api(&host);
+    for id in ["a", "b"] {
+        let row = meta(id);
+        let submit = sessions.read(member(&row))?.decide(
+            Rule::Submit {
+                new: New {
+                    id: "item".into(),
+                    cmid: Some("queued".into()),
+                    kind: Kind::Prompt,
+                    text: Given::Given,
+                },
+                by: Origin::Owner,
+                origin: Some(Origin::Owner),
+                front: false,
+                managed: false,
+            },
+            Some("queued".into()),
+            None,
+        );
+        command(&host, id, "submit", submit).await?;
+        let epoch = sessions.read(member(&row))?.state.sent.unwrap().epoch;
+        let explicit = id == "a";
+        command(
+            &host,
+            id,
+            "back",
+            decide(Rule::Returned {
+                epoch,
+                keeps_request: explicit,
+                passes: true,
+                reason: (!explicit)
+                    .then(|| crate::matrix_session_rules::request::TARGET_REASON.to_owned()),
+            }),
+        )
+        .await?;
+        command(&host, id, "interrupt", status(Status::Interrupted)).await?;
+        let view = sessions.read(member(&row))?;
+        let head = view.head().unwrap();
+        assert_eq!(
+            (head.requested, head.awaits_target, head.cut_off),
+            (explicit, !explicit, false)
+        );
+        let sent = sessions.resume(view, &head, true).await?;
+        assert!(matches!(sent, Some(Reply::Done { sent: Some(_), .. })));
     }
     host.shutdown().await?;
     Ok(())
@@ -462,12 +508,78 @@ async fn trigger_actor_review_interrupted_explicit_and_machine_retries() -> Resu
 
 #[tokio::test]
 async fn trigger_actor_review_elsewhere_lookup_uses_index() -> Result<()> {
-    let dir=tempfile::tempdir()?;
-    let host=setup(dir.path()).await?;
-    let plan:String=host.ledger().read(|db|Ok(db.query_row(
-        "EXPLAIN QUERY PLAN SELECT 1 FROM core_session_commands WHERE kind='request' AND id=? AND session_id<>?",
-        ("intake/key","a"),|row|row.get(3))?))?;
-    assert!(plan.contains("SEARCH"),"{plan}");
+    let dir = tempfile::tempdir()?;
+    let host = setup(dir.path()).await?;
+    let plan: String = host.ledger().read(|db| {
+        Ok(db.query_row(
+            &format!("EXPLAIN QUERY PLAN {}", intake::ELSEWHERE),
+            ("intake/key", "a"),
+            |row| row.get(3),
+        )?)
+    })?;
+    assert!(
+        plan.contains("SEARCH") && plan.contains("core_session_requests_by_id"),
+        "{plan}"
+    );
+    host.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn trigger_actor_review_two_targets_race_for_one_request() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let host = setup(dir.path()).await?;
+    let (a, b) = tokio::join!(fire(&host, "a"), fire(&host, "b"));
+    use Intake::{Accepted, HandledElsewhere};
+    assert!(matches!(
+        (a?, b?),
+        (Accepted { sent: Some(_) }, HandledElsewhere)
+            | (HandledElsewhere, Accepted { sent: Some(_) })
+    ));
+    assert_eq!(host.scalar("SELECT count(*) FROM effects"), 1);
+    assert_eq!(
+        host.scalar("SELECT count(*) FROM core_session_commands WHERE kind='request'"),
+        1
+    );
+    host.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn trigger_actor_review_message_without_an_intake_operation() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let host = setup(dir.path()).await?;
+    let row = meta("a");
+    let sessions = api(&host);
+    // Only the original message is known. Neither a request ID nor the
+    // short-lived intake operation is available to answer the repeat.
+    let cmid = format!(
+        "intake:{}",
+        crate::server::external_intake::dispatch_id_for("same key", "a")
+    );
+    let submit = sessions.read(member(&row))?.decide(
+        Rule::Submit {
+            new: New {
+                id: "alert".into(),
+                cmid: Some(cmid),
+                kind: Kind::Prompt,
+                text: Given::Given,
+            },
+            by: Origin::Automation,
+            origin: Some(Origin::Automation),
+            front: false,
+            managed: false,
+        },
+        Some("test".into()),
+        None,
+    );
+    command(&host, "a", "original", submit).await?;
+    assert_eq!(fire(&host, "a").await?, Intake::Repeated);
+    assert_eq!(host.scalar("SELECT count(*) FROM effects"), 1);
+    assert_eq!(
+        host.scalar("SELECT count(*) FROM seen_ops WHERE op_id LIKE 'session/a/client/submit/%'"),
+        0
+    );
     host.shutdown().await?;
     Ok(())
 }
