@@ -28,9 +28,9 @@ mod colocated_publication;
 mod context_rollover;
 mod dispatch_wait;
 use context_rollover::BoundaryEvents as _;
-pub use dispatch_wait::MACHINE_CONNECTION_WAIT;
 mod experiments;
 mod mcp_launch;
+pub use {dispatch_wait::MACHINE_CONNECTION_WAIT, mcp_launch::McpLaunchResolver};
 mod review_defaults;
 mod rule_inputs;
 pub mod wait_reason;
@@ -1764,7 +1764,7 @@ impl SessionFanout {
 
 struct HubInner {
     runtime_restrictions: Mutex<Arc<crate::project_placement::RuntimeRestrictions>>,
-    mcp_launch: Mutex<Option<std::sync::Arc<mcp_launch::Resolver>>>,
+    mcp_launch: McpLaunchResolver,
     sessions: Mutex<HashMap<String, Session>>,
     residency_store: Mutex<Option<crate::store::Store>>,
     residency_metrics: session_residency::Metrics,
@@ -1965,7 +1965,7 @@ impl Hub {
         Self {
             inner: std::sync::Arc::new(HubInner {
                 runtime_restrictions: Mutex::default(),
-                mcp_launch: Mutex::new(None),
+                mcp_launch: McpLaunchResolver::default(),
                 sessions: Mutex::new(HashMap::new()),
                 residency_store: Mutex::new(None),
                 residency_metrics: session_residency::Metrics::default(),

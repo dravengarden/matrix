@@ -883,9 +883,6 @@
   "components/server-runtime/src/server/mcp_bindings/generations.rs": {
     "ordering:sessions": 1
   },
-  "components/server-runtime/src/server/mcp_bindings/launch.rs": {
-    "call:set_mcp_launch_resolver": 1
-  },
   "components/server-runtime/src/server/mcp_bindings/relay.rs": {
     "ordering:sessions": 4
   },

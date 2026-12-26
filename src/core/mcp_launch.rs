@@ -27,3 +27,10 @@ impl McpLaunchResolver {
         resolver(session)
     }
 }
+
+impl super::Hub {
+    #[must_use]
+    pub fn mcp_launch(&self) -> &McpLaunchResolver {
+        &self.inner.mcp_launch
+    }
+}
