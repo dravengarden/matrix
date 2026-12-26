@@ -2624,6 +2624,13 @@
     "sql:update:provider_account_registries": 1,
     "sql:update:provider_accounts": 1
   },
+  "components/store/src/store/swarm_workers/mod.rs": {
+    "call:move_domain": 1,
+    "call:move_workers": 1
+  },
+  "components/store/src/store/swarm_workers/rules.rs": {
+    "call:stop_target": 1
+  },
   "components/store/src/store/task_notifications.rs": {
     "call:record_occurrence_inserted": 1
   },
