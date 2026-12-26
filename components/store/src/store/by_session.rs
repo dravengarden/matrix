@@ -137,6 +137,41 @@ pub struct Stay<'a> {
 }
 
 impl Stay<'_> {
+    /// An index can identify a destination before we have a session handle.
+    /// Select only its ID. The caller must still resolve ownership with
+    /// side_of and read the receipt through the resulting handle.
+    async fn indexed_session<D: SessionDomain>(
+        &self,
+        table: &'static str,
+        query: &'static str,
+        key: [String; 2],
+    ) -> Result<Option<String>> {
+        let ledger = self.store.by_session::<D>()?.0.clone();
+        let home = self
+            .store
+            .moved
+            .directory
+            .get()
+            .context("the Home is not open")?
+            .clone();
+        spawn_blocking(move || {
+            ledger.read(|db| {
+                let tx = db.unchecked_transaction()?;
+                // Even a miss must come from the current file. Per-session
+                // restore epochs are checked on the matching handles below.
+                ensure!(
+                    !ledger_restored_since(&tx, &home, recorded_restore(&tx)?)?,
+                    "{OLDER_COPY}"
+                );
+                if !has_table(&tx, table)? {
+                    return Ok(None);
+                }
+                Ok(tx.query_row(query, key, |row| row.get(0)).optional()?)
+            })
+        })
+        .await?
+    }
+
     /// The rows in the ledger, or `None` if the main Store has the session.
     ///
     /// # Errors

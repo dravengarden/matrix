@@ -150,6 +150,44 @@ async fn record_restore(ledger: &Ledger) -> Result<()> {
 }
 
 #[tokio::test]
+async fn doubt_holds_only_fork_keys_of_that_destination_on_either_side() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path();
+    let (store, _ledger) = start(dir).await;
+    for id in ["a", "b"] {
+        fill(&CASE, &store, id).await;
+        (CASE.ends)(&store, id).await?;
+        move_there::<ContextTables>(&store, dir, id, true).await?;
+    }
+    // Model different receipts on the two sides of a restore. Main
+    // still knows operation "a", while Home knows "other" for that ID.
+    {
+        let stay = store.sessions_stay().await;
+        let here = stay.side_of::<ContextTables>("a").await?.unwrap();
+        here.change(|tx, id| {
+            tx.execute(
+                "UPDATE core_session_context_rows SET fork=json_set(fork,'$.operation','other')
+                 WHERE session=?",
+                [id],
+            )?;
+            Ok(())
+        })
+        .await?;
+    }
+    store.change_mark::<ContextTables>("a", Some(DOUBT)).await?;
+    let stay = store.sessions_stay().await;
+    let (id, receipt) = stay.moved_fork("source", "b").await?.unwrap();
+    assert_eq!(id, "b");
+    assert_eq!(value(&receipt.fork)?["operation"], "b");
+    assert!(stay.moved_fork("source", "missing").await?.is_none());
+    assert!(stay.moved_fork("another-source", "a").await?.is_none());
+    for op in ["a", "other"] {
+        assert!(stay.moved_fork("source", op).await.is_err());
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_new_session_after_a_restore_can_move_restart_and_return() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let dir = tmp.path();

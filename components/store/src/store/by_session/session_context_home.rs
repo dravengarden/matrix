@@ -224,36 +224,57 @@ impl Stay<'_> {
         Ok(self.side_of::<ContextTables>(session).await?.map(Here))
     }
 
-    /// A fork receipt belongs to its destination. Enumerate just placement
-    /// metadata, then ask each destination's handle for its own receipt.
-    /// A doubtful destination must never look like permission to retry.
+    /// A restored destination may have different fork keys in Main and
+    /// Home. Only a match on either side can put this lookup in doubt.
     pub async fn moved_fork(
         &self,
         source: &str,
         operation: &str,
     ) -> Result<Option<(String, Stored)>> {
-        for id in self.store.known_sessions::<ContextTables>().await? {
-            let Some(here) = self.session_context(&id).await? else {
-                continue;
-            };
-            let (from, op) = (source.to_owned(), operation.to_owned());
-            let found = here
-                .0
-                .rows(move |db, session| {
-                    let query = "SELECT EXISTS(SELECT 1 FROM core_session_context_rows
-                    WHERE session=? AND fork IS NOT NULL
-                    AND json_extract(fork,'$.source_session_id')=?
-                    AND json_extract(fork,'$.operation')=?)";
-                    let same: bool =
-                        db.query_row(query, params![session, from, op], |row| row.get(0))?;
-                    same.then(|| ContextTables::read(db, session)).transpose()
-                })
-                .await?;
-            if let Some(rows) = found {
-                return Ok(Some((id, rows)));
+        let (_, pool) = self.store.by_session::<ContextTables>()?;
+        let main = "SELECT substr(key,14) FROM settings WHERE key GLOB 'session_fork:*'
+            AND CASE WHEN json_valid(value) THEN
+                json_extract(value,'$.source_session_id')=$1 AND json_extract(value,'$.operation')=$2
+            END";
+        let candidates: Vec<String> = sql::query_scalar(main)
+            .bind(source)
+            .bind(operation)
+            .fetch_all(pool)
+            .await?;
+        let query = "SELECT session FROM core_session_context_rows
+            INDEXED BY core_session_context_operations WHERE fork IS NOT NULL
+            AND json_extract(fork,'$.source_session_id')=?
+            AND json_extract(fork,'$.operation')=?";
+        let home = self
+            .indexed_session::<ContextTables>(
+                "core_session_context_rows",
+                query,
+                [source.to_owned(), operation.to_owned()],
+            )
+            .await?;
+
+        // Resolve all matching Main copies before returning a Home hit.
+        // Main-owned receipts are read by the Main caller.
+        for id in candidates {
+            if home.as_ref() != Some(&id) {
+                ensure!(
+                    self.session_context(&id).await?.is_none() && home.is_none(),
+                    "fork destinations disagree"
+                );
             }
         }
-        Ok(None)
+        let Some(id) = home else { return Ok(None) };
+        let here = self
+            .session_context(&id)
+            .await?
+            .context("fork destination is not here")?;
+        let rows = here.rows().await?;
+        let receipt = value(&rows.fork)?;
+        ensure!(
+            receipt["source_session_id"] == source && receipt["operation"] == operation,
+            "fork changed"
+        );
+        Ok(Some((id, rows)))
     }
 }
 
