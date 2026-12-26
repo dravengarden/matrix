@@ -42,7 +42,7 @@ with the reviewed commit and artifact.
 
 On a local test origin with warm dependencies the isolated checks and
 independent rebuild took 2.026 seconds. A separate test with a throwaway
-key took 45 ms to sign and verify a sample. These measurements exclude
+key took 1.54 ms on the final focused run to sign and verify a sample. These measurements exclude
 production network latency. Use the build receipt's `elapsed_ms` for the
 whole command on the signing service.
 
