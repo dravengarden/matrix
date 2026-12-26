@@ -6,9 +6,9 @@
 //! witness after a return. An empty ledger alone never releases a mark.
 //!
 //! Acknowledgement records only the observed epochs. After a disagreement
-//! the shared Settle::join withdraws both reset schedules from the chosen
-//! snapshot, including Home. withdraw_resets_after_restore cannot delete
-//! behind a Home fence. Settle::change_main deletes both when Main wins.
+//! the shared `Settle::join` withdraws both reset schedules from the chosen
+//! snapshot, including Home. `withdraw_resets_after_restore` cannot delete
+//! behind a Home fence. `Settle::change_main` deletes both when Main wins.
 //! When Home wins the old Main rows stay fenced until return replaces them.
 //! No choice runs timers, retries an action or resolves an uncertain result.
 //!
@@ -141,7 +141,9 @@ macro_rules! domain {
                     ),
                     [text, digest],
                 )?;
-                checkpoint("inside the ledger commit")
+                #[cfg(test)]
+                checkpoint("inside the ledger commit")?;
+                Ok(())
             }
         }
 
@@ -227,11 +229,8 @@ fn generation(db: &Connection, table: &str) -> Result<Option<String>> {
     Ok(Some(value))
 }
 
-fn checkpoint(_point: &str) -> Result<()> {
-    #[cfg(test)]
-    super::preferences::faults::hit(_point)?;
-    Ok(())
-}
+#[cfg(test)]
+use super::preferences::faults::hit as checkpoint;
 
 fn observed(store: &Store) -> Result<(Option<i64>, Option<i64>)> {
     ensure!(
@@ -321,23 +320,20 @@ async fn locate<D: Back<Rows = Rows>>(store: &Store, ledger: &Ledger) -> Result<
     }
     store.connect_domain::<D>(ledger).await?;
     let stay = store.stay::<D>().await?;
-    match stay.home() {
-        Some(home) => {
-            let rows = home
-                .read::<D, _>(move |db| {
-                    ensure!(
-                        moved.is_some() && generation(db, D::TABLES[0])? == moved,
-                        "ledger disagreement"
-                    );
-                    D::read(db)
-                })
-                .await?;
-            Ok(Location::Home(rows))
-        }
-        None => {
-            ensure!(moved.is_none(), "missing domain");
-            Ok(Location::Main)
-        }
+    if let Some(home) = stay.home() {
+        let rows = home
+            .read::<D, _>(move |db| {
+                ensure!(
+                    moved.is_some() && generation(db, D::TABLES[0])? == moved,
+                    "ledger disagreement"
+                );
+                D::read(db)
+            })
+            .await?;
+        Ok(Location::Home(rows))
+    } else {
+        ensure!(moved.is_none(), "missing domain");
+        Ok(Location::Main)
     }
 }
 
@@ -354,6 +350,7 @@ async fn move_rows<D: Back<Rows = Rows>>(
         "already moved"
     );
     let leaving = store.leave::<D>(ledger).await?.context("already moved")?;
+    #[cfg(test)]
     checkpoint("after fences")?;
     store
         .move_together(vec![leaving], home, ledger, floor, writes, None)
@@ -368,6 +365,7 @@ async fn give_back<D: Back<Rows = Rows>>(store: &Store, ledger: &Ledger) -> Resu
     // Older copies may lack some triggers. Reinstate all three before
     // publishing even the first witness of the return.
     let returning = store.go_back::<D>().await?;
+    #[cfg(test)]
     checkpoint("after return fences")?;
     let mark = store
         .moved_mark::<D>()
@@ -377,6 +375,7 @@ async fn give_back<D: Back<Rows = Rows>>(store: &Store, ledger: &Ledger) -> Resu
     // A witness by itself never passes the reader. Only the matching
     // ledger decision AND the main commit of the shared return do.
     store.set_mark(&witness::<D>(), Some(&came)).await?;
+    #[cfg(test)]
     checkpoint("after return witness")?;
     let last = Box::new(move |db: &Connection| {
         ensure!(
@@ -390,7 +389,9 @@ async fn give_back<D: Back<Rows = Rows>>(store: &Store, ledger: &Ledger) -> Resu
             ),
             [came],
         )?;
-        checkpoint("inside the ledger commit")
+        #[cfg(test)]
+        checkpoint("inside the ledger commit")?;
+        Ok(())
     });
     store.return_together(vec![returning], ledger, last).await
 }

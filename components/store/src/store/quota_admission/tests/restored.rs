@@ -75,8 +75,8 @@ async fn restored_with(group: Group, older: DataFile, before: &str, after: &str)
     let db = Connection::open(dir.path().join("main"))?;
     Ok(Start {
         dir,
-        db,
         store,
+        db,
         ledger,
     })
 }
@@ -359,7 +359,12 @@ async fn kill(group: Group, keep: Keep, point: &str) -> Result<()> {
         db: Connection::open(dir.path().join("main"))?,
         dir,
     };
-    if point != "after the found mark" {
+    if point == "after the found mark" {
+        assert!(matches!(
+            group.locate(&start.store, &start.ledger).await?,
+            Location::Home(_)
+        ));
+    } else {
         assert!(group.locate(&start.store, &start.ledger).await.is_err());
         let report = difference(&start, group).await?;
         assert_eq!(report["last_choice"]["keep"], serde_json::to_value(keep)?);
@@ -379,11 +384,6 @@ async fn kill(group: Group, keep: Keep, point: &str) -> Result<()> {
             ));
         }
         settle(&start, group, keep, report["accept"].as_str().unwrap()).await?;
-    } else {
-        assert!(matches!(
-            group.locate(&start.store, &start.ledger).await?,
-            Location::Home(_)
-        ));
     }
     check(&start, group, keep, "newer").await
 }
