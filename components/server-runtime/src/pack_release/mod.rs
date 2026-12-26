@@ -28,6 +28,7 @@ const MAX_ARTIFACT: usize = 1024 * 1024;
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Claims {
+    issuance: [u8; 16],
     component: String,
     contract: String,
     commit: String,
@@ -52,6 +53,17 @@ struct Policy {
     floor: u64,
     memory_mb: u32,
     allow_read: bool,
+}
+
+impl Claims {
+    fn authorization(&self, key: &[u8]) -> Result<[u8; 32]> {
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        hash.update(TYPE.as_bytes());
+        hash.update(Sha256::digest(key));
+        hash.update(serde_json::to_vec(self)?);
+        Ok(hash.finalize().into())
+    }
 }
 
 struct Verified {

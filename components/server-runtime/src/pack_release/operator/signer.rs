@@ -39,7 +39,7 @@ fn request(input: impl Read) -> Result<String> {
 // The same-host Controller is trusted for call custody. The signer checks
 // both verdicts, then compares the locked second response before issuance.
 fn remote_review(dir: &Path, commit: &str) -> Result<Review> {
-    Lease::connect(dir, commit)?.finish(0)
+    Lease::connect(dir, commit)?.finish()
 }
 
 #[cfg(test)]
@@ -154,13 +154,14 @@ impl Profile {
             number,
             built,
             review.votes.each_ref().map(|v| v.call.clone()),
+            |_, digest| lease.authorize(number, digest),
         )?;
         ensure!(review.commit == commit, "unexpected revision");
         let receipt = json!({"number":number,"review":review,"component":self.component,
             "contract":hex_sha256(self.descriptor),"artifact":hex_sha256(release.artifact.as_bytes()),
             "gate":built.lines().next(),"release":release});
         durable(dir, &format!("signed-{number}"), &receipt)?;
-        lease.finish(number)?;
+
         eprintln!(
             "{}",
             json!({"action":"signed","number":number,"commit":commit,"tree":review.tree,"calls":[review.votes[0].call,review.votes[1].call],"artifact":receipt["artifact"]})
@@ -326,7 +327,7 @@ impl Attempt {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::tests::{fixture, sample};
     use super::*;
     use rand::{RngCore, rngs::OsRng};
@@ -507,7 +508,11 @@ mod tests {
                 call: provider,
                 provider,
                 preset: "signed",
-                model: if provider=="codex"{"gpt-6.3-astra"}else{"opus"},
+                model: if provider == "codex" {
+                    "gpt-6.3-astra"
+                } else {
+                    "opus"
+                },
                 revision: &"d".repeat(64),
             })?;
             let reply = json!({"review_complete":true,"summary":"checked","findings":[],"verdict":"approve"});
@@ -516,7 +521,7 @@ mod tests {
         Ok(())
     }
 
-    fn approval() -> Value {
+    pub(in crate::pack_release::operator) fn approval() -> Value {
         let dir = tempfile::tempdir().unwrap();
         seed_reviews(dir.path(), 2).unwrap();
         serde_json::to_value(local_review(dir.path(), &"a".repeat(40)).unwrap()).unwrap()
@@ -582,7 +587,7 @@ mod tests {
         };
         fs::create_dir(root.join("controller"))?;
         seed_reviews(&root.join("controller"), 2)?;
-        service.review = |dir, id| test_lease(dir, id)?.finish(0);
+        service.review = |dir, id| test_lease(dir, id)?.finish();
         refuse(&service, "delivery_failed")?;
         assert!(root.join("signed-1").exists());
         assert!(local_review(&root.join("controller"), &id).is_err());
@@ -645,7 +650,7 @@ mod tests {
         fs::create_dir(&controller)?;
         seed_reviews(&controller, 2)?;
         let mut service = fake(root);
-        service.review = |dir, id| test_lease(dir, id)?.finish(0);
+        service.review = |dir, id| test_lease(dir, id)?.finish();
         service.build = |_, _| {
             Ok(std::process::Output {
                 status: std::process::ExitStatus::from_raw(0),
@@ -666,6 +671,7 @@ mod tests {
         profile.sign_with(&service, id.as_bytes(), &mut output)?;
         let release: Release = serde_json::from_slice(&output)?;
         let checked = profile.installed()?.verify(&release)?;
+        profile.authorized(&checked.claims)?;
         assert_eq!(checked.claims.commit, id);
         assert_eq!(checked.claims.calls, ["codex", "claude-code"]);
         assert!(!root.join("reviews.json").exists());
@@ -700,6 +706,42 @@ mod tests {
         assert_eq!(reserve(root, &next)?, 2);
         next.commit = "e".repeat(40);
         assert_eq!(reserve(root, &next)?, 3);
+        Ok(())
+    }
+    #[test]
+    fn signer_review_4_expired_handover_has_no_publishable_receipt() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let profile = sample(root.into());
+        let mut seed = [0; SEED_LEN];
+        OsRng.fill_bytes(&mut seed);
+        let key = SigningKey::from_seed(&seed);
+        fs::write(root.join("release.pub"), key.public_key())?;
+        let review: Review = serde_json::from_value(approval())?;
+        let mut service = fake(root);
+        service.lease = |_, id| {
+            use std::os::unix::net::UnixStream;
+            let (client, mut controller) = UnixStream::pair()?;
+            let data = serde_json::to_vec(&approval())?;
+            controller.write_all(&(u32::try_from(data.len())?).to_be_bytes())?;
+            controller.write_all(&data)?;
+            let lease = Lease::request(client, id)?;
+            drop(controller);
+            Ok(lease)
+        };
+        assert!(
+            profile
+                .issue(&service, &review, &fixture(&profile, 1), &key)
+                .is_err()
+        );
+        if root.join("signed-1").exists() {
+            let receipt: Value = serde_json::from_slice(&fs::read(root.join("signed-1"))?)?;
+            let release: Release = serde_json::from_value(receipt["release"].clone())?;
+            assert!(
+                profile.installed()?.verify(&release).is_err(),
+                "valid signed receipt survived disconnect"
+            );
+        }
         Ok(())
     }
 }

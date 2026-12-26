@@ -78,7 +78,22 @@ impl Profile {
         number: u64,
         built: &str,
     ) -> Result<(Release, String)> {
-        self.sign_reviewed(signer, number, built, ["first".into(), "second".into()])
+        self.sign_reviewed(
+            signer,
+            number,
+            built,
+            ["first".into(), "second".into()],
+            |claims, hash| {
+                let dir = self.root.join("controller");
+                fs::create_dir_all(&dir)?;
+                crate::view_review::Journal::open(&dir)?.fixture_issuance(
+                    &claims.commit,
+                    claims.number,
+                    claims.calls.clone(),
+                    hash,
+                )
+            },
+        )
     }
 
     fn sign_reviewed(
@@ -87,9 +102,11 @@ impl Profile {
         number: u64,
         built: &str,
         calls: [String; 2],
+        authorize: impl FnOnce(&Claims, [u8; 32]) -> Result<()>,
     ) -> Result<(Release, String)> {
         let (commit, artifact) = self.checked_gate(built)?;
         let claims = Claims {
+            issuance: rand::random(),
             commit: commit.into(),
             calls,
             component: self.component.into(),
@@ -103,12 +120,30 @@ impl Profile {
                 .map_err(|error| anyhow::anyhow!("invalid signer: {error:?}"))?,
         );
         ensure!((1..=MAX_NUMBER).contains(&number), "invalid release number");
+        authorize(&claims, claims.authorization(signer.public_key().as_ref())?)?;
         let release = Release {
             artifact: artifact.into(),
             signature: sign_jws(signer, TYPE, &serde_json::to_vec(&claims)?, &rand::random()),
         };
         policy.admit(&policy.verify(&release)?)?;
         Ok((release, commit.into()))
+    }
+
+    fn authorized(&self, claims: &Claims) -> Result<()> {
+        #[cfg(not(test))]
+        let dir = {
+            crate::local_operator::review::host_policy()?;
+            PathBuf::from(crate::local_operator::review::ROOT)
+        };
+        #[cfg(test)]
+        let dir = self.root.join("controller");
+        crate::view_review::Journal::require_issuance(
+            &dir,
+            &claims.commit,
+            claims.number,
+            &claims.calls,
+            claims.authorization(&fs::read(&self.public_key)?)?,
+        )
     }
 
     pub(crate) fn operate(
@@ -203,13 +238,15 @@ impl Profile {
             inspect: action == "status",
             runtime: tokio::runtime::Runtime::new()?,
         };
-        let read = || -> Result<Release> {
+        let read = |policy: &Policy| -> Result<Release> {
             let mut input = Vec::new();
             stream
                 .take(2 * MAX_ARTIFACT as u64 + 1)
                 .read_to_end(&mut input)?;
             ensure!(input.len() <= 2 * MAX_ARTIFACT, "release too large");
-            Ok(serde_json::from_slice(&input)?)
+            let release: Release = serde_json::from_slice(&input)?;
+            self.authorized(&policy.verify(&release)?.claims)?;
+            Ok(release)
         };
         let publish = |audit: &mut history::Attempt, claims: &Claims| -> Result<()> {
             if matches!(action, "init" | "switch") {
@@ -224,7 +261,7 @@ impl Profile {
         };
         let home = if action == "init" {
             ensure!(expected == Some(0), "initial generation must be zero");
-            let input = read()?;
+            let input = read(&policy)?;
             audit.stage = "verification";
             audit.candidate(&input, &policy.verify(&input)?.claims, 1)?;
             audit.stage = "preflight";
@@ -242,7 +279,7 @@ impl Profile {
                 );
                 audit.stage = "verification";
                 let change = match action {
-                    "switch" => Change::Forward(read()?),
+                    "switch" => Change::Forward(read(&home.policy)?),
                     "rollback" => Change::Previous,
                     "baseline" => Change::Baseline,
                     _ => anyhow::bail!("unknown view command"),

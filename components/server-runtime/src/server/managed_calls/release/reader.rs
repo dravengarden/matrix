@@ -1,4 +1,4 @@
-//! The local signer receives both bound verdicts. Only a release number returns.
+//! The local signer receives both bound verdicts. Issuance binds the number and the exact signed payload.
 use super::*;
 use crate::{server::AppState, view_review::Review};
 use std::{
@@ -87,13 +87,22 @@ fn exchange(dir: &Path, peer: UnixStream, review: &Review) -> Result<()> {
         "changed review"
     );
     let data = serde_json::to_vec(review)?;
+    let started = std::time::Instant::now();
     stream.write_all(&u32::try_from(data.len())?.to_be_bytes())?;
     stream.write_all(&data)?;
     let mut bytes = [0; 8];
     stream.read_exact(&mut bytes)?;
     let number = u64::from_be_bytes(bytes);
     if number > 0 {
-        journal.signed(review, number)?;
+        let mut digest = [0; 32];
+        stream.read_exact(&mut digest)?;
+        ensure!(
+            started.elapsed() < Duration::from_secs(5),
+            "expired review handover"
+        );
+        journal.signed(review, number, digest)?;
+        stream.write_all(&digest)?;
+        return Ok(());
     }
     stream.write_all(b"ok")?;
     Ok(())
@@ -159,8 +168,10 @@ pub fn start(state: &Arc<AppState>) {
                         })
                         .await?;
                         if record.input_revision.as_ref() != Some(&vote.revision)
-                            || record.configuration.as_ref().and_then(|c| c.get("model")) != Some(&vote.model)
-                            || record.provider != vote.provider || record.preset.as_ref() != Some(&vote.preset)
+                            || record.configuration.as_ref().and_then(|c| c.get("model"))
+                                != Some(&vote.model)
+                            || record.provider != vote.provider
+                            || record.preset.as_ref() != Some(&vote.preset)
                             || record.provider_account_id.as_ref().map(|a| a.as_str())
                                 != Some(vote.account.as_str())
                             || record.result.as_ref().and_then(|r| r["text"].as_str())

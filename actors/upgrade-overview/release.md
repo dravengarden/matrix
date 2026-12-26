@@ -16,10 +16,15 @@ The dark Controller path accepts
 It fetches the pinned remote itself and checks main and ancestry. Each
 operation starts one fresh read-only call. A second operation for that
 commit can take the second slot only after the first approval. Automatic
-selection excludes the first family for that slot. A missing family,
+selection excludes the first model vendor for that slot. A missing vendor,
 missing answer, reused call, changed document or refusal blocks signing.
 
-The two approvals must have different provider families. For any one
+Only the dedicated action sets the persisted release marker. An ordinary
+`release_commit` label has no release meaning. The Controller filters the
+pinned presets by model vendor, then checks the dispatched model against
+that preset and records both model and vendor. Claude through either
+adapter counts as Anthropic. Unknown models cannot qualify. The signer
+rechecks both models and requires different vendors. For any one
 writer at least one reviewer is independent. Git attribution and the
 requesting session cannot establish authorship. Both calls use the same
 fixed prompt and document digest. They receive both versions of the rules
@@ -37,7 +42,7 @@ calls and unpublished claims remain pending until recovery or operator reset.
 Before resetting, stop admission and confirm outstanding reviewers have ended.
 The reset settles remaining starts as lost and starts a fresh counting period.
 The signer waits for all pending calls. Cut or malformed answers become
-refusals with the available text presented as a finding requiring an answer. A signed release begins a new counting
+refusals with the available text presented as a finding requiring an answer. Durable issuance authorization begins a new counting
 period. The reset records the time, effective UID, login UID when available
 and reason. The root operator runs `"$controller" view-review-reset "why the calls were abandoned"`
 after stopping new reviews and confirming all earlier calls have ended. The
@@ -59,7 +64,7 @@ printf %s "$commit" | socat -t 180 STDIO UNIX-CONNECT:/run/matrix-view-sign.sock
 
 A refused or interrupted job may return no bytes. Only use a complete
 release verified by the receiving operator. The signer checks both Controller
-approvals, provider families, distinct call IDs, prompt and document
+approvals, model vendors, distinct call IDs, prompt and document
 digests, findings, commit, tree and approved base. It checks the journal
 again under lock before issuing the release.
 It compares its own main tip, tree and host ref to the approvals before tests.
@@ -92,9 +97,15 @@ The signer checks the socket owner and parent before connecting.
 The Controller reconciles unfinished calls, checks both stored records and
 sends the complete approval pair. The signer checks the pair independently.
 It releases the lock during build, then asks again and compares under lock.
-After saving the signed receipt it returns the number over that connection.
-The Controller records the boundary and acknowledges it before the signer
-returns bytes. A failed acknowledgement requires inspection of both journals.
+The signer reserves a number and chooses a fresh issuance ID. It submits
+the number and a digest binding the public key, signature type and exact
+claims including that ID. Within the five-second handover the Controller
+checks the pair under the journal lock and durably records the digest,
+commit, number and call IDs before acknowledging. Only then can the signer
+sign or save a signed receipt. A disconnect can consume the authorization
+without producing a release. Inspect both journals before proceeding.
+Init and forward switch require the exact Controller record. Older
+number-only records do not qualify. Keep this journal across upgrades.
 The signer never writes the Controller journal directly.
 
 `/etc/matrix/view-signer.toml` sets the same `approved_base`, the dedicated
@@ -173,14 +184,16 @@ supply a baseline. It runs `just check-actors actors/upgrade-overview`,
 including typecheck, typed lint, Rust comparison cases, generation check,
 health and replay. A second sandbox rebuilds without importing the worker.
 The signer checks the gate receipt against the exact rebuilt bytes and
-signs the component, contract digest, artifact digest, number, full commit and both review call IDs.
+signs the issuance ID, component, contract digest, artifact digest, number, full commit and both review call IDs.
 
 **Why the Rust gate can be reused.** These two source files are outside the
 Controller build inputs. The host, its sandbox, the query and user checks,
 the descriptor, generated readers, test cases, preflight and ceilings are
 unchanged. The worker only gets scoped facts and can return a bounded answer.
-It has no bindings, effects, state or outbound network. A bad rule can still
-misreport evidence, so comparison and review matter. Any other tree change,
+It has no bindings, effects, state or outbound network. Rust compares the complete rows against its built-in projection from
+the same snapshot. Display order can change within each collection.
+Changing evidence, moving a row to another parent, omitting or duplicating
+rows or changing handoff targets causes a visible fallback. Any other tree change,
 including a test, manifest, dependency, generated file, worker, second view,
 Rust, web UI, host policy or tool change, leaves this route. Run the full
 gate and install the reviewed host before advancing its protected ref.
@@ -270,7 +283,10 @@ reason and result. A refusal before verification may have no candidate.
 If the outcome is missing or uncertain, check selection before proceeding.
 Keep these records through rollback. The API and dashboard identify the
 release number and full commit from the same snapshot as the answer.
-Off and shadow identify the built-in Rust rules.
+Off preserves the original response and page without attribution.
+Shadow identifies the built-in Rust rules. Agent diagnostics and automation
+always use the original built-in projection, even during serve. Inventory
+collection is part of the cache key for both stored and in-flight reads.
 
  The examples assume a new Home. `baseline` in place of `rollback`
 selects the initial version. After a lost response inspect `status` and match
@@ -307,7 +323,7 @@ host with its signed version. Both returns must work without Rust.
 
 1. Leave the Rust reader, scope, redaction, admission and cursor authority in
    place. Under the one-time authorization use the mode command with `shadow`. Signed-in
-   product requests see Rust while a bounded background comparison runs
+   dashboard requests see Rust while a bounded background comparison runs
    on the same cached fleet, history page, offers, unresolved rows and fences.
    The admin-cookie path stays in Rust.
 2. For at least three days compare counts of `match`, `different`, `busy`
@@ -319,11 +335,9 @@ host with its signed version. Both returns must work without Rust.
 3. Once comparison passes under that authorization, set the mode to `serve`.
    With both slots occupied, another reader gets HTTP 429 and
    `Retry-After: 2`. The dashboard shows **Busy · press Refresh** and keeps
-   any previous snapshot visible. A failed view returns HTTP 503 with no stored response. The dashboard
-   clears previous evidence and shows **Could not read upgrade evidence**
-   with **Upgrade evidence unavailable (HTTP 503).** Use Refresh after
-   recovery. Roll back the selection or set the mode to `off` to use Rust.
-4. Only after the live switch is proven, retire the old projection in a
-   separate reviewed Rust commit. Preserve scope, redaction and authoritative
-   facts. Account for the remaining admin caller before removing Rust.
-   Treat Signals as a separate release decision.
+   any previous snapshot visible. If the worker, policy or answer fails,
+   the dashboard shows the built-in projection with a visible warning.
+   Use Refresh after recovery or return to off. If Rust cannot read or
+   project the underlying facts either, the request can still fail.
+4. Retain the built-in projection for Agent diagnostics, fallback and
+   evidence checks. Treat Signals as a separate release decision.

@@ -11,9 +11,11 @@ workers and disposable Homes.
 For one component the host supplies the public key, target, contract digest,
 minimum release number and resource ceiling. The JWS type is
 `matrix-view-release-v1+jws`. Its closed payload binds the component, contract
-digest, full commit, both review call IDs, positive safe integer release number and lowercase SHA-256 digest of
+digest, fresh issuance ID, full commit, both review call IDs, positive safe integer release number and lowercase SHA-256 digest of
 the exact `actor-pack/v1` file. Changing whitespace changes that digest.
 The worker generation is the digest of the module source.
+The operator checks the Controller's durable authorization for that exact
+issuance, signing key and claims before init or forward switch.
 
 The only grant is `read` for a stateless view. There are no skill or MCP
 bindings. Every change must fit the current memory ceiling. A forward

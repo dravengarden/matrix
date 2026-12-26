@@ -178,3 +178,39 @@ fn view_release_audit_unfinished_at_every_publication_step() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn signer_review_4_init_and_switch_require_exact_issuance() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (profile, key) = setup(dir.path())?;
+    let built = fixture(&profile, 2);
+    let valid = profile.sign_for_gate(&key, 2, &built)?.0;
+    let unrecorded = profile
+        .sign_reviewed(
+            &key,
+            2,
+            &built,
+            ["first".into(), "second".into()],
+            |_, _| Ok(()),
+        )?
+        .0;
+    let policy = profile.installed()?;
+    profile.authorized(&policy.verify(&valid)?.claims)?;
+    assert!(
+        profile
+            .authorized(&policy.verify(&unrecorded)?.claims)
+            .is_err()
+    );
+    let bytes = serde_json::to_vec(&unrecorded)?;
+    for (action, generation) in [("init", 0), ("switch", 1)] {
+        let error = profile
+            .command(action, Some(generation), &bytes[..])
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("no Controller authorization"),
+            "{error:#}"
+        );
+    }
+    profile.command("switch", Some(1), &serde_json::to_vec(&valid)?[..])?;
+    Ok(())
+}

@@ -146,8 +146,8 @@ fn review_record_release_resets_budget_but_keeps_last_twenty_and_archives_all() 
         accept(&mut j, 2 * n + 1, "codex")?;
         accept(&mut j, 2 * n + 1, "claude-code")?;
         let review = j.review(&id(2 * n + 1))?;
-        j.signed(&review, n as u64)?;
-        assert!(j.signed(&review, n as u64).is_err());
+        j.signed(&review, n as u64, [1; 32])?;
+        assert!(j.signed(&review, n as u64, [1; 32]).is_err());
     }
     let j = Journal::open(temp.path())?;
     let doc: Value = serde_json::from_str(&j.document("{}")?)?;
@@ -329,7 +329,7 @@ fn review_record_known_refusal_and_operator_reset_settle_lost_starts() -> Result
         accept(&mut j, 2, "claude-code")?;
         assert!(j.pending().is_empty());
         let review = j.review(&id(2))?;
-        j.signed(&review, 1)?;
+        j.signed(&review, 1, [1; 32])?;
         begin(&mut j, 3, "codex")?;
         assert_eq!(j.pending().len(), 1);
         j.reset("operator checked unfinished calls")?;
@@ -344,7 +344,7 @@ fn review_record_known_refusal_and_operator_reset_settle_lost_starts() -> Result
     accept(&mut j, 4, "codex")?;
     accept(&mut j, 4, "claude-code")?;
     let review = j.review(&id(4))?;
-    j.signed(&review, 2)
+    j.signed(&review, 2, [2; 32])
 }
 
 #[test]

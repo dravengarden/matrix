@@ -123,6 +123,10 @@ enum Boundary {
     Signed {
         commit: String,
         number: u64,
+        #[serde(default)]
+        issuance: Option<[u8; 32]>,
+        #[serde(default)]
+        calls: Option<[String; 2]>,
     },
     Manual {
         reason: String,
@@ -535,17 +539,66 @@ impl<'a> Journal<'a> {
         Ok(review)
     }
 
-    pub fn signed(&mut self, review: &Review, number: u64) -> Result<()> {
+    pub(crate) fn signed(
+        &mut self,
+        review: &Review,
+        number: u64,
+        issuance: [u8; 32],
+    ) -> Result<()> {
         ensure!(
-            self.review(&review.commit)? == *review && number > 0,
+            self.for_signing(&review.commit)? == *review && number > 0,
             "stale release"
         );
+        self.record_issuance(
+            &review.commit,
+            number,
+            review.votes.each_ref().map(|v| v.call.clone()),
+            issuance,
+        )
+    }
+
+    fn record_issuance(
+        &mut self,
+        commit: &str,
+        number: u64,
+        calls: [String; 2],
+        issuance: [u8; 32],
+    ) -> Result<()> {
         self.history.since = self.history.refusals.len();
         self.history.boundaries.push(Boundary::Signed {
-            commit: review.commit.clone(),
+            commit: commit.into(),
             number,
+            calls: Some(calls),
+            issuance: Some(issuance),
         });
         self.save()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture_issuance(
+        &mut self,
+        commit: &str,
+        number: u64,
+        calls: [String; 2],
+        issuance: [u8; 32],
+    ) -> Result<()> {
+        self.record_issuance(commit, number, calls, issuance)
+    }
+
+    /// Root only reads the Controller's existing files. Old number-only
+    /// boundaries remain readable, but cannot authorize new publication.
+    pub(crate) fn require_issuance(
+        dir: &Path,
+        commit: &str,
+        number: u64,
+        calls: &[String; 2],
+        issuance: [u8; 32],
+    ) -> Result<()> {
+        let lock = fs::File::open(dir.join("reviews.lock"))?;
+        lock.lock_shared()?;
+        let history: History = serde_json::from_slice(&fs::read(dir.join("reviews.json"))?)?;
+        ensure!(history.boundaries.iter().any(|b|matches!(b,Boundary::Signed{commit:c,number:n,calls:Some(ids),issuance:Some(d)} if c==commit && *n==number && ids==calls && *d==issuance)),"no Controller authorization for this issuance");
+        Ok(())
     }
 
     fn reset(&mut self, reason: &str) -> Result<()> {

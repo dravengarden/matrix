@@ -17,6 +17,7 @@ use std::{
 pub(super) struct Lease {
     pub review: Review,
     peer: UnixStream,
+    started: std::time::Instant,
 }
 
 impl Lease {
@@ -42,6 +43,7 @@ impl Lease {
     }
 
     pub fn request(mut peer: UnixStream, commit: &str) -> Result<Self> {
+        let started = std::time::Instant::now();
         let timeout = Some(Duration::from_secs(5));
         peer.set_read_timeout(timeout)?;
         peer.set_write_timeout(timeout)?;
@@ -53,14 +55,47 @@ impl Lease {
         let mut buf = vec![0; len];
         peer.read_exact(&mut buf)?;
         let review = serde_json::from_slice(&buf)?;
-        Ok(Self { review, peer })
+        Ok(Self {
+            review,
+            peer,
+            started,
+        })
     }
 
-    pub fn finish(mut self, number: u64) -> Result<Review> {
+    pub fn authorize(mut self, number: u64, digest: [u8; 32]) -> Result<()> {
+        ensure!(number > 0, "missing release number");
+        self.peer.write_all(&number.to_be_bytes())?;
+        self.peer.write_all(&digest)?;
+        let mut ack = [0; 32];
+        self.peer.read_exact(&mut ack)?;
+        ensure!(
+            self.started.elapsed() < Duration::from_secs(5) && ack == digest,
+            "issuance was not acknowledged"
+        );
+        Ok(())
+    }
+
+    pub fn finish(mut self) -> Result<Review> {
+        let number = 0u64;
         self.peer.write_all(&number.to_be_bytes())?;
         let mut ack = [0; 2];
         self.peer.read_exact(&mut ack)?;
         ensure!(ack == *b"ok", "review acknowledgement missing");
         Ok(self.review)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn signer_review_4_late_acknowledgement_is_not_authority() -> Result<()> {
+    let (peer, mut controller) = UnixStream::pair()?;
+    let review = serde_json::from_value(super::signer::tests::approval())?;
+    let lease = Lease {
+        review,
+        peer,
+        started: std::time::Instant::now() - Duration::from_secs(6),
+    };
+    controller.write_all(&[1; 32])?;
+    assert!(lease.authorize(1, [1; 32]).is_err());
+    Ok(())
 }
