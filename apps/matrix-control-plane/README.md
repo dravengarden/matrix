@@ -49,7 +49,8 @@ Home                                       Cloudflare
   while the cloud is reachable. After a start of the host it is one minute more.
 - Only the end that Matrix gives closes the episode, never the absence of an alarm. One
   exception: Matrix forgets a `writer_stuck` when it is started again. It is ended here when
-  `writer_works` says that the new process has committed a change. A restart alone ends nothing. `attempts`
+  `writer_works` says that the new process has committed a change and the list was written
+  after the one that reported the stall. An undated list cannot prove recovery. `attempts`
   and `failed_turns` have no end: their text says that a person closes the episode.
 - No list for 10 minutes while Matrix is healthy: **P2 `alarms_unreadable`**. It ends after 5
   good minutes. "No list" means missing, older than 3 minutes, or that Matrix cannot read its
@@ -58,6 +59,9 @@ Home                                       Cloudflare
 - Presence comes first. Nothing in the list can make a Home look silent.
 - Alarms carry closed words and numbers. They stay stored until the receiver accepts
   them; waits grow from 30 seconds to 10 minutes. "resolved" waits for "opened".
+  A resolution that arrives first carries the original opening details. Both notifications
+  enter the same transaction in opening order. Only resolved incidents with nothing in the
+  outbox are eligible for cleanup after 90 days.
   P1 goes first. Each alarm keeps the receiver of its time: another `receiver` is for new alarms only, so
   what Hermes is owed still goes to Hermes. Leave its URL and token in place until then.
 - Hermes sends the beginning of a P1 or P2 incident to the phone and as an email. Its end
@@ -96,6 +100,7 @@ Home                                       Cloudflare
   {
     "complete": true,
     "writer_works": true,
+    "written_at_ms": 1767225600000,
     "more": 0,
     "broken": 0,
     "entries": [
@@ -115,6 +120,8 @@ Home                                       Cloudflare
   }
   ```
 
+  `written_at_ms` is the time on the Home when Matrix wrote the list. Older reporters omit
+  it. Retrying with a corrected report clock never changes the time of the list.
   Only words, numbers, times and that UUID pass, first in the reporter and then here. `alias`
   is a row number of the Home. A word that is not known here is told as unknown, an unknown
   `kind` as P2. The most urgent come first; `more` counts those that did not fit.
@@ -122,8 +129,9 @@ Home                                       Cloudflare
   `matrix.control-plane.report.v1\n/v1/report\n` and the exact body; `r||s`, base64url.
 - 200 `{"accepted":true,"state":…,"alarms":{"v":1,"stored":[{"incident":…,"state":…}]}}`.
   `alarms` in the answer says that this Worker takes them. The reporter sends none before it has
-  seen that, and stops after a 401 or 413. So Worker and reporter can be released in any order,
-  and going back to an older Worker costs one report. There is never an additional request. 409 with `reason`: `clock` (more than 5 minutes off,
+  seen that, and stops after a 401 or 413. If the reporter cannot save the first positive
+  answer, it sends the list immediately in a second report marked incomplete. Matrix
+  keeps offering unconfirmed alarms. 409 with `reason`: `clock` (more than 5 minutes off,
   with `now_ms`) or `replay` (`seq` not higher, with `last_seq`); the reporter corrects
   itself and tries again. 401 for everything that is not signed by the named node.
 - 429: more than 10 verified reports of one node, or 60 requests of one address, in a minute
@@ -203,7 +211,27 @@ The output of wrangler is not shown, because it contains settings. An error give
 and Cloudflare's error codes. Ctrl-C stops wrangler first, and then all temporary files go.
 
 No `workers.dev` address, no preview addresses, no D1, KV, R2 or queue. Workers Logs
-keep changes of state and errors, not requests.
+keep changes of state, errors and the cron drain check. They omit requests.
+
+### Roll back to a Worker without Matrix alarms
+
+The original Worker understands only four health reasons. It cannot deliver queued Matrix
+alarms or `alarms_unreadable`. Mapping either to a health failure would mislead the owner.
+Keep the current Worker, its receiver and the same SQLite object until delivery is complete.
+
+1. On every Home, run `systemctl stop matrix-reporter.timer`. Wait for
+   `systemctl show matrix-reporter.service -p ActiveState --value` to show `inactive` or
+   `failed` on each. Leave Matrix running. It keeps alarms owed locally.
+2. In Workers Logs for `matrix-control-plane`, find a **new** five-minute cron entry after
+   the last reporter finished. Require `{"event":"alarm_outbox","drained":true}`.
+   A missing entry or `false` blocks rollback, including when a send is awaiting retry.
+   Restore the receiver and wait for acceptance. Never clear the outbox. If the pause
+   approaches the 15-minute silence threshold, resume the timers and defer rollback.
+3. With reports still paused, use the Deploy procedure above from the approved older
+   revision, retaining the Fleet binding, object and receiver. Start each timer with
+   `systemctl start matrix-reporter.timer` and confirm a healthy report. Also restart
+   timers if rollback is abandoned. The older Worker monitors presence only. Restore the
+   alarm-capable Worker before expecting new Matrix alarms to leave the Home.
 
 ### The Home
 

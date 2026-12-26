@@ -629,7 +629,9 @@ test("alarm review: missing receipt directory cannot silence the first alarm", a
   await mkdir(join(files.directory, "stored"));
   expect((await report()).code).toBe(0);
   expect((await report()).code).toBe(0);
-  expect(await files.stored()).toMatchObject({ stored: [{ incident: alarm.incident, state: "opened" }] });
+  expect(await files.stored()).toMatchObject({
+    stored: [{ incident: alarm.incident, state: "opened" }],
+  });
   expect(cloud.told).toHaveLength(1);
 }, 30_000);
 
