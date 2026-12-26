@@ -66,7 +66,7 @@ pub trait ActorQueues: Send + Sync {
 }
 
 impl ActorHead {
-    pub(super) const fn goes(&self, waits: bool) -> bool {
+    pub(in crate::server) const fn goes(&self, waits: bool) -> bool {
         if self.requested {
             self.after_wait
         } else if self.refused {
@@ -88,7 +88,7 @@ impl ActorHead {
         crate::core::Asked::of(self.cmid.as_deref(), None)
     }
 
-    pub(super) fn drain(&self, session: &str, waits: bool) -> ActorDrain {
+    pub(in crate::server) fn drain(&self, session: &str, waits: bool) -> ActorDrain {
         ActorDrain {
             session: session.to_owned(),
             row: self.row.clone(),

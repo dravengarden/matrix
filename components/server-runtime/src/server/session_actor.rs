@@ -723,7 +723,7 @@ const fn done() -> Reply {
     }
 }
 
-fn load(state: Option<Value>) -> Result<State> {
+pub(super) fn load(state: Option<Value>) -> Result<State> {
     let state = state.context("the session has no state")?;
     Ok(snapshot::decode::<Session>(&serde_json::to_vec(&state)?)?)
 }
