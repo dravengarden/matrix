@@ -1,7 +1,7 @@
 //! Stable column order, with exact SQL text values (including JSON payloads)
 //! carried as strings. Nothing here parses a descriptor or an approval.
 use super::{Set, StorageBackend, Store, hex_sha256, sql};
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context as _, Result, bail, ensure};
 use rusqlite::Connection;
 use std::collections::BTreeMap;
 
@@ -46,8 +46,24 @@ pub(super) const PORTOLAN: &[Table] = &[
 /// encoded as JSON arrays in the column order above.
 pub type Rows = BTreeMap<String, Vec<String>>;
 
-pub(super) fn pair<D: Set>(main: &Rows, ledger: &Rows) -> Result<String> {
-    Ok(hex_sha256(&serde_json::to_vec(&(D::NAME, main, ledger))?))
+pub(super) fn counts(rows: &Rows) -> serde_json::Value {
+    rows.iter()
+        .map(|(name, values)| (name.clone(), values.len()))
+        .collect()
+}
+
+pub(super) fn losses(joined: &Rows, sides: &[&Rows]) -> serde_json::Value {
+    joined
+        .iter()
+        .map(|(name, kept)| {
+            let lost = sides
+                .iter()
+                .flat_map(|side| &side[name])
+                .filter(|row| kept.binary_search(row).is_err())
+                .collect::<std::collections::BTreeSet<_>>();
+            (name.clone(), lost.len())
+        })
+        .collect()
 }
 
 async fn collect<D: Set>(db: &mut sqlx::SqliteConnection) -> Result<Rows> {
@@ -118,35 +134,60 @@ pub(super) fn write<D: Set>(db: &Connection, rows: &Rows, at_ms: i64) -> Result<
     Ok(())
 }
 
-/// Explicit choice of the ledger over a restored main copy. The mark is
-/// absent only inside the transaction, so no other writer can pass the fence.
-pub(super) async fn restore<D: Set>(
+/// A normal return leaves the frozen rows alone. Only a recorded choice of this
+/// generation of Home can replace a different, older main copy.
+pub(super) async fn write_main<D: Set + super::Settle<Rows = Rows>>(
     store: &Store,
     rows: &Rows,
-    generation: &str,
-    accept: &str,
 ) -> Result<()> {
     use crate::store::ledger_place::{DROP_MARK, MARKS, PUT_MARK};
 
+    if main::<D>(store).await? == *rows {
+        return Ok(());
+    }
+    let choice = store
+        .last_choice::<D>()
+        .await?
+        .context("no recorded Home choice")?;
+    let generation = choice["generation"]
+        .as_str()
+        .context("no chosen generation")?;
+    let mark = format!("moved:{generation}");
+    ensure!(
+        choice["keep"] == "home"
+            && store.moved_mark::<D>().await?.as_deref() == Some(mark.as_str()),
+        "different Home generation"
+    );
     let StorageBackend::Sqlite(db) = &store.backend else {
         bail!("a Home requires SQLite")
     };
-    let mut tx = sql::immediate(&db.pool, "supply::home::restore").await?;
-    sql::query("PRAGMA defer_foreign_keys=ON")
-        .execute(&mut *tx)
-        .await?;
-    ensure!(
-        pair::<D>(&collect::<D>(&mut tx).await?, rows)? == accept,
-        "choice expired"
-    );
-    sql::query(DROP_MARK)
+    let mut tx = sql::immediate(&db.pool, "supply::home::write_main").await?;
+    let drop_mark = format!("{DROP_MARK} AND request_hash=$3");
+    let changed = sql::query(&drop_mark)
         .bind(MARKS)
         .bind(D::NAME)
+        .bind(&mark)
         .execute(&mut *tx)
+        .await?;
+    ensure!(changed.rows_affected() == 1, "the move mark changed");
+    D::change_main(&mut tx, rows).await?;
+    sql::query(PUT_MARK)
+        .bind(MARKS)
+        .bind(D::NAME)
+        .bind(mark)
+        .execute(&mut *tx)
+        .await?;
+    sql::commit(tx).await?;
+    Ok(())
+}
+
+pub(super) async fn replace<D: Set>(db: &mut sqlx::SqliteConnection, rows: &Rows) -> Result<()> {
+    sql::query("PRAGMA defer_foreign_keys=ON")
+        .execute(&mut *db)
         .await?;
     for &Table(table, _) in D::TABLES.iter().rev() {
         sql::query(&format!("DELETE FROM {table}"))
-            .execute(&mut *tx)
+            .execute(&mut *db)
             .await?;
     }
     for &Table(table, columns) in D::TABLES {
@@ -158,19 +199,9 @@ pub(super) async fn restore<D: Set>(
             .join(",");
         let insert = format!("INSERT INTO {table}({columns}) SELECT {values}");
         for cells in &rows[table] {
-            sql::query(&insert).bind(cells).execute(&mut *tx).await?;
+            sql::query(&insert).bind(cells).execute(&mut *db).await?;
         }
     }
-    ensure!(
-        collect::<D>(&mut tx).await? == *rows,
-        "restored rows differ"
-    );
-    sql::query(PUT_MARK)
-        .bind(MARKS)
-        .bind(D::NAME)
-        .bind(format!("moved:{generation}"))
-        .execute(&mut *tx)
-        .await?;
-    sql::commit(tx).await?;
+    ensure!(collect::<D>(db).await? == *rows, "restored rows differ");
     Ok(())
 }

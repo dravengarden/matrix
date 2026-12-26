@@ -27,7 +27,7 @@ const DATA: &str = "
 struct Registry;
 
 impl CoreTables for Registry {
-    const NAME: &'static str = Supply::AFTER;
+    const NAME: &'static str = Supply::PREDECESSOR;
     const STEPS: &'static [&'static str] = &[
         "CREATE TABLE core_account_registry_moved(singleton INTEGER PRIMARY KEY, generation TEXT NOT NULL) STRICT;",
     ];
@@ -88,7 +88,7 @@ impl Host {
                     .await
                     .unwrap();
                 self.store
-                    .set_mark(Supply::AFTER, Some("moved:reg"))
+                    .set_mark(Supply::PREDECESSOR, Some("moved:reg"))
                     .await
                     .unwrap();
             }
@@ -142,8 +142,8 @@ async fn both_moves_are_dark_and_require_their_own_predecessor_in_both_stores() 
         );
         assert!(host.send(part).await.is_err());
         let name = match part {
-            Collection::Supply => Supply::AFTER,
-            Collection::Portolan => Portolan::AFTER,
+            Collection::Supply => Supply::PREDECESSOR,
+            Collection::Portolan => Portolan::PREDECESSOR,
         };
         host.prepare(part).await;
         let mark = host.store.mark(name).await.unwrap().unwrap();
@@ -179,6 +179,40 @@ async fn catalog_must_settle_its_debt_first() {
 }
 
 #[tokio::test]
+async fn portolan_returns_after_catalog_has_already_returned() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(dir.path()).await;
+    let part = Collection::Portolan;
+    host.db().execute_batch(DATA).unwrap();
+    host.prepare(part).await;
+    host.send(part).await.unwrap();
+    let expected = host.read(part).await;
+    Box::pin(host.store.return_catalog(&host.ledger))
+        .await
+        .unwrap();
+    assert_eq!(host.store.catalog_domain_place().await, DomainPlace::Main);
+    assert_eq!(host.locate(part).await.unwrap(), DomainPlace::Home);
+    assert_eq!(host.read(part).await, expected);
+    host.back(part).await;
+    assert_eq!(host.locate(part).await.unwrap(), DomainPlace::Main);
+    assert_eq!(host.read(part).await, expected);
+    assert!(host.send(part).await.is_err());
+}
+
+fn assert_guarded(db: &Connection, rows: &Rows) {
+    for name in rows.keys() {
+        for query in [
+            format!("INSERT INTO {name} SELECT * FROM {name}"),
+            format!("UPDATE {name} SET rowid=rowid"),
+            format!("DELETE FROM {name}"),
+        ] {
+            let error = db.execute(&query, []).unwrap_err();
+            assert!(error.to_string().contains("have moved"), "{query}: {error}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn all_nine_tables_are_fenced_and_a_session_still_purges() {
     let dir = tempfile::tempdir().unwrap();
     let host = Host::open(dir.path()).await;
@@ -194,16 +228,7 @@ async fn all_nine_tables_are_fenced_and_a_session_still_purges() {
         assert!(rows.values().all(|r| r.len() == 1));
         host.send(part).await.unwrap();
         assert_eq!(host.read(part).await, rows);
-        for name in rows.keys() {
-            for query in [
-                format!("INSERT INTO {name} SELECT * FROM {name}"),
-                format!("UPDATE {name} SET rowid=rowid"),
-                format!("DELETE FROM {name}"),
-            ] {
-                let error = host.db().execute(&query, []).unwrap_err();
-                assert!(error.to_string().contains("have moved"), "{query}: {error}");
-            }
-        }
+        assert_guarded(&host.db(), &rows);
         before.push((part, rows));
     }
     host.store.delete_session("trash").await.unwrap();
@@ -221,34 +246,39 @@ async fn all_nine_tables_are_fenced_and_a_session_still_purges() {
         .unwrap();
 }
 
+async fn older_main(root: &Path, part: Collection) -> (PathBuf, Rows, Rows) {
+    let host = Host::open(root).await;
+    host.db().execute_batch(DATA).unwrap();
+    host.prepare(part).await;
+    host.locate(part).await.unwrap();
+    let old = host.read(part).await;
+    let backup = root.join("older.sqlite");
+    host.db()
+        .execute("VACUUM INTO ?", [backup.to_str().unwrap()])
+        .unwrap();
+    host.db()
+        .execute_batch(
+            "UPDATE models SET payload='new'; UPDATE portolan_outbox SET commit_oid='new'",
+        )
+        .unwrap();
+    host.send(part).await.unwrap();
+    let new = host.read(part).await;
+    assert_ne!(old, new);
+    drop(host);
+    // Open the actual earlier backup with the ledger that has the move.
+    let restored = root.join("restored");
+    std::fs::create_dir(&restored).unwrap();
+    std::fs::rename(backup, restored.join("main.sqlite")).unwrap();
+    std::fs::rename(root.join("home"), restored.join("home")).unwrap();
+    (restored, old, new)
+}
+
 #[tokio::test]
 async fn an_older_main_copy_requires_a_fresh_explicit_choice() {
     for part in BOTH {
-        for keep in [DomainPlace::Home, DomainPlace::Main] {
+        for keep in [Keep::Home, Keep::Main] {
             let dir = tempfile::tempdir().unwrap();
-            let host = Host::open(dir.path()).await;
-            host.db().execute_batch(DATA).unwrap();
-            host.prepare(part).await;
-            host.locate(part).await.unwrap();
-            let old = host.read(part).await;
-            let backup = dir.path().join("older.sqlite");
-            host.db()
-                .execute("VACUUM INTO ?", [backup.to_str().unwrap()])
-                .unwrap();
-            host.db()
-                .execute_batch(
-                    "UPDATE models SET payload='new'; UPDATE portolan_outbox SET commit_oid='new'",
-                )
-                .unwrap();
-            host.send(part).await.unwrap();
-            let new = host.read(part).await;
-            assert_ne!(old, new);
-            drop(host);
-            // Open the actual earlier backup with the ledger that has the move.
-            let restored = dir.path().join("restored");
-            std::fs::create_dir(&restored).unwrap();
-            std::fs::rename(backup, restored.join("main.sqlite")).unwrap();
-            std::fs::rename(dir.path().join("home"), restored.join("home")).unwrap();
+            let (restored, old, new) = older_main(dir.path(), part).await;
             let host = Host::open(&restored).await;
             assert!(host.locate(part).await.is_err());
             assert!(part.read(&host.store).await.is_err());
@@ -257,20 +287,33 @@ async fn an_older_main_copy_requires_a_fresh_explicit_choice() {
                     .await
                     .is_err()
             );
-            assert!(
-                part.settle(&host.store, &host.ledger, keep, "stale")
-                    .await
-                    .is_err()
-            );
-            let token = part.difference(&host.store).await.unwrap();
-            part.settle(&host.store, &host.ledger, keep, &token)
-                .await
-                .unwrap();
-            assert_eq!(host.locate(part).await.unwrap(), keep);
-            assert_eq!(
-                host.read(part).await,
-                if keep == DomainPlace::Main { old } else { new }
-            );
+            assert_guarded(&host.db(), &old);
+            assert!(part.connect(&host.store, &host.ledger).await.is_err());
+            let shown = part.doubt(&host.store).await.unwrap().unwrap();
+            let token = shown["accept"].as_str().unwrap();
+            let table = if part == Collection::Supply {
+                "models"
+            } else {
+                "portolan_outbox"
+            };
+            assert_eq!(shown["main"]["loses"][table], 1);
+            assert_eq!(shown["home"]["loses"][table], 1);
+            assert!(part.settle(&host.store, keep, "stale").await.is_err());
+            part.settle(&host.store, keep, token).await.unwrap();
+            assert!(part.doubt(&host.store).await.unwrap().is_none());
+            let expected = if keep == Keep::Main { old } else { new };
+            drop(host);
+            let host = Host::open(&restored).await;
+            let place = host.locate(part).await.unwrap();
+            assert_eq!(host.read(part).await, expected);
+            if keep == Keep::Home {
+                assert_eq!(place, DomainPlace::Home);
+                assert_guarded(&host.db(), &expected);
+                host.back(part).await;
+                assert_eq!(host.read(part).await, expected);
+            } else {
+                assert_eq!(place, DomainPlace::Main);
+            }
         }
     }
 }
@@ -292,11 +335,61 @@ async fn empty_ledger_without_this_generation_is_not_a_completed_return() {
             .await
             .unwrap();
         assert!(host.locate(part).await.is_err());
-        let token = part.difference(&host.store).await.unwrap();
-        part.settle(&host.store, &host.ledger, DomainPlace::Main, &token)
-            .await
-            .unwrap();
+        let shown = part.doubt(&host.store).await.unwrap().unwrap();
+        assert!(shown["home"].is_null());
+        let token = shown["accept"].as_str().unwrap();
+        part.settle(&host.store, Keep::Main, token).await.unwrap();
         assert_eq!(host.locate(part).await.unwrap(), DomainPlace::Main);
+    }
+}
+
+fn kill(root: &Path, point: &str) {
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let status = Command::new(std::env::current_exe().unwrap())
+        .args([
+            &format!("{module}::child"),
+            "--exact",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env(DIR, root)
+        .env(KILL_AT, point)
+        .status()
+        .unwrap();
+    assert_eq!(status.signal(), Some(9), "{point}: {status}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn killed_choices_leave_the_tables_guarded_until_resolved() {
+    for part in BOTH {
+        for (keep, point) in [
+            (Keep::Main, "after the choice is noted"),
+            (Keep::Main, "before the settled rows"),
+            (Keep::Main, "after the settled rows"),
+            (Keep::Main, "after the ledger commit"),
+            (Keep::Home, "after the choice is noted"),
+            (Keep::Home, "after the ledger commit"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let (root, old, new) = older_main(dir.path(), part).await;
+            if part == Collection::Supply {
+                std::fs::write(root.join("supply"), []).unwrap();
+            }
+            std::fs::write(root.join("choice"), serde_json::to_vec(&keep).unwrap()).unwrap();
+            kill(&root, point);
+            let host = Host::open(&root).await;
+            assert!(host.locate(part).await.is_err());
+            assert_guarded(&host.db(), &old);
+            assert!(part.connect(&host.store, &host.ledger).await.is_err());
+            let shown = part.doubt(&host.store).await.unwrap().unwrap();
+            assert_eq!(shown["last_choice"]["keep"], serde_json::json!(keep));
+            let token = shown["accept"].as_str().unwrap();
+            part.settle(&host.store, keep, token).await.unwrap();
+            assert_eq!(
+                host.read(part).await,
+                if keep == Keep::Main { old } else { new }
+            );
+        }
     }
 }
 
@@ -313,6 +406,20 @@ async fn child() {
         Collection::Portolan
     };
     let host = Host::open(root).await;
+    if let Ok(choice) = std::fs::read(root.join("choice")) {
+        let keep = if choice == br#""main""# {
+            Keep::Main
+        } else {
+            Keep::Home
+        };
+        assert!(host.locate(part).await.is_err());
+        assert!(part.connect(&host.store, &host.ledger).await.is_err());
+        let shown = part.doubt(&host.store).await.unwrap().unwrap();
+        part.settle(&host.store, keep, shown["accept"].as_str().unwrap())
+            .await
+            .unwrap();
+        return;
+    }
     match host.locate(part).await.unwrap() {
         DomainPlace::Main => host.send(part).await.unwrap(),
         DomainPlace::Home => host.back(part).await,
@@ -322,7 +429,6 @@ async fn child() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn killed_moves_resume() {
-    let (_, module) = module_path!().split_once("::").unwrap();
     for part in BOTH {
         for back in [false, true] {
             let mut points = vec![
@@ -359,22 +465,7 @@ async fn killed_moves_resume() {
                     host.send(part).await.unwrap();
                 }
                 drop(host);
-                let status = Command::new(std::env::current_exe().unwrap())
-                    .args([
-                        &format!("{module}::child"),
-                        "--exact",
-                        "--ignored",
-                        "--nocapture",
-                    ])
-                    .env(DIR, dir.path())
-                    .env(KILL_AT, point)
-                    .status()
-                    .unwrap();
-                assert_eq!(
-                    status.signal(),
-                    Some(9),
-                    "{part:?} {back} {point}: {status}"
-                );
+                kill(dir.path(), point);
                 let host = Host::open(dir.path()).await;
                 let place = host.locate(part).await.unwrap();
                 assert_eq!(
