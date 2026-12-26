@@ -274,3 +274,61 @@ test("Hermes says what became of the work, and when a person has to close the ep
   expect(events[3]).toMatchObject({ severity: "warning" });
   expect(events[3]?.body).toEndWith("Nothing was stopped.");
 });
+
+test("alarm review: an end first still delivers the opening before the end after restart", async () => {
+  const fleet = new Simulation();
+  const entry = newEntry(1);
+  const end = { ...entry, state: "resolved" as const, at: new Date(fleet.now).toISOString() };
+  fleet.answer = "retry";
+  expect(fleet.report("home-1", { alarms: listed(end) })).toEqual(
+    accepted("healthy", [{ incident: entry.incident, state: "resolved" }]),
+  );
+  await fleet.pass(MINUTE);
+  fleet.restart();
+  fleet.answer = "accepted";
+  await fleet.runWith(5, "home-1", listed(entry, end));
+  expect(fleet.told).toMatchObject([
+    { incident: entry.incident, state: "opened", at: entry.opened_at, counts: { pending: entry.pending } },
+    { incident: entry.incident, state: "resolved", at: end.at },
+  ]);
+});
+
+test("alarm review: stale writer health cannot end a newer incident even with a fresh sequence", async () => {
+  const fleet = new Simulation();
+  const start = fleet.now;
+  const stuck = newEntry(1, { kind: "writer_stuck", reason: "writer_stuck" });
+  const sample = (written_at_ms: number, ...entries: ReturnType<typeof newEntry>[]) =>
+    parseReport(JSON.stringify(newReport("home-1", fleet.now, {
+      alarms: { ...listed(...entries), writer_works: entries.length === 0, written_at_ms },
+    })))?.alarms ?? null;
+  await fleet.runWith(1, "home-1", sample(start, stuck));
+  fleet.restart();
+  // The stale sample was written after the stall began but before it was detected.
+  await fleet.runWith(1, "home-1", sample(start - 1));
+  await fleet.runWith(1, "home-1", sample(start));
+  await fleet.runWith(1, "home-1", listed());
+  expect(fleet.summary).toEqual(["home-1 writer_stuck opened"]);
+  await fleet.runWith(1, "home-1", sample(start + 1));
+  expect(fleet.summary).toEqual(["home-1 writer_stuck opened", "home-1 writer_stuck resolved"]);
+});
+
+test("alarm review: ninety days retire only finished episodes with nothing owed", async () => {
+  const fleet = new Simulation();
+  const open = newEntry(1);
+  const finished = newEntry(2);
+  const owed = newEntry(3);
+  const end = (entry: typeof open) => ({ ...entry, state: "resolved" as const });
+  await fleet.runWith(1, "home-1", listed(open, finished, end(finished)));
+  fleet.answer = "retry";
+  await fleet.runWith(1, "home-1", listed(owed, end(owed)));
+  fleet.now += 91 * 24 * 60 * MINUTE;
+  fleet.restart();
+  await fleet.runWith(1, "home-1", listed(newEntry(4)));
+  fleet.answer = "accepted";
+  await fleet.runWith(12, "home-1", listed(open, finished, owed, end(owed)));
+  const states = (entry: typeof open) =>
+    fleet.told.filter((alarm) => alarm.incident === entry.incident).map((alarm) => alarm.state);
+  expect(states(open)).toEqual(["opened"]);
+  expect(states(owed)).toEqual(["opened", "resolved"]);
+  expect(states(finished)).toEqual(["opened", "resolved", "opened"]);
+});

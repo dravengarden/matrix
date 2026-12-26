@@ -114,6 +114,13 @@ class Cloud implements AsyncDisposable {
     );
   }
 
+  async drained(): Promise<unknown> {
+    const objects = await this.#runtime.getDurableObjectNamespace("FLEET");
+    const response = await objects.get(objects.idFromName("fleet")).fetch("https://meter/drained");
+    const result: unknown = await response.json();
+    return isFields(result) ? result["drained"] : null;
+  }
+
   async meter(): Promise<Meter> {
     const objects = await this.#runtime.getDurableObjectNamespace("FLEET");
     const response = await objects.get(objects.idFromName("fleet")).fetch("https://meter/");
@@ -599,3 +606,45 @@ test("an answer of Hermes that is too long is not read to its end and accepts no
   await Bun.sleep(300);
   expect((await cloud.meter()).owed).toBe(1);
 }, 20_000);
+
+test("alarm review: missing receipt directory cannot silence the first alarm", async () => {
+  await using cloud = new Cloud("broken-receipts", {
+    timing: { ...times, late_ms: MINUTE, silent_ms: 2 * MINUTE },
+  });
+  await using matrix = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: () => new globalThis.Response(""),
+  });
+  const files = await AlarmFiles.make("broken-receipts-files");
+  await rm(join(files.directory, "stored"), { recursive: true });
+  const alarm = newEntry(1);
+  await files.owe([alarm]);
+  const { origin } = await cloud.url();
+  const report = () => runReporter(origin, matrix.url.href, 0, files.directory);
+  expect((await report()).code).toBe(1);
+  await cloud.until(() => cloud.told.length > 0);
+  expect(cloud.titles).toEqual(["Automatic work waits: home-1"]);
+  expect((await report()).code).toBe(1);
+  await mkdir(join(files.directory, "stored"));
+  expect((await report()).code).toBe(0);
+  expect((await report()).code).toBe(0);
+  expect(await files.stored()).toMatchObject({ stored: [{ incident: alarm.incident, state: "opened" }] });
+  expect(cloud.told).toHaveLength(1);
+}, 30_000);
+
+test("alarm review: rollback check stays negative until the older Worker can take over", async () => {
+  await using cloud = new Cloud("drain", {
+    meter: true,
+    timing: { ...times, late_ms: MINUTE, silent_ms: 2 * MINUTE },
+  });
+  cloud.hermes = "down";
+  const entry = newEntry(1, { kind: "domain_unavailable", reason: "holds_unavailable" });
+  await cloud.report("home-1", { alarms: listed(entry, { ...entry, state: "resolved" }) });
+  await cloud.until(() => cloud.attempts > 0);
+  await cloud.restart();
+  expect(await cloud.drained()).toBe(false);
+  cloud.hermes = "up";
+  await cloud.until(() => cloud.told.length === 2);
+  expect(await cloud.drained()).toBe(true);
+}, 30_000);
