@@ -156,7 +156,7 @@ macro_rules! collection {
 
             fn copy(rows: &Rows) -> Result<serde_json::Value> {
                 if rows.contains_key("portolan_approvals") {
-                    Ok(Self::facts(rows))
+                    rows::portolan_copy(rows)
                 } else {
                     Ok(serde_json::to_value(rows)?)
                 }
