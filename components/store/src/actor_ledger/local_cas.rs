@@ -83,10 +83,29 @@ impl LocalCas {
     }
 
     pub fn read(&self, digest: &str) -> Result<Vec<u8>> {
+        self.verified(digest)?
+            .ok_or_else(|| anyhow::anyhow!("CAS digest mismatch"))
+    }
+
+    fn verified(&self, digest: &str) -> Result<Option<Vec<u8>>> {
         let mut data = Vec::new();
         self.object(digest)?.read_to_end(&mut data)?;
-        ensure!(hex_sha256(&data) == digest, "CAS digest mismatch");
-        Ok(data)
+        Ok((hex_sha256(&data) == digest).then_some(data))
+    }
+
+    /// Only an absent file or a digest mismatch counts as a lost Object.
+    pub(crate) fn read_for_restore(&self, digest: &str) -> Result<Option<Vec<u8>>> {
+        match self.verified(digest) {
+            Err(error)
+                if error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|e| e.kind() == ErrorKind::NotFound) =>
+            {
+                ensure!(self.root.metadata()?.is_dir(), "invalid CAS directory");
+                Ok(None)
+            }
+            result => result,
+        }
     }
 
     pub fn stage(&self, bytes: &[u8]) -> Result<ObjectRef> {

@@ -9,7 +9,8 @@ use crate::store::ledger_place::{Keep, Settle};
 fn describe(data: &Data) -> Value {
     let documents = data.documents.iter().map(|row| {
         json!({"session": row.session_id, "widget": row.widget_id, "revision": row.revision,
-            "state_version": row.state_version, "cleared": row.cleared, "closed": row.closed})
+            "lost": row.lost_object.is_some(), "state_version": row.state_version,
+            "cleared": row.cleared, "closed": row.closed})
     });
     let clicks = data.clicks.iter().map(|row| {
         json!({"session": row.session_id, "widget": row.widget_id, "cmid": row.cmid,
@@ -23,11 +24,13 @@ impl Settle for WidgetTables {
     type With = ();
 
     const AFTER: &'static str = concat!(
-        "The chosen widgets and decisions remain. Delivery of pending clicks is uncertain. ",
+        "The chosen widgets and decisions remain. Lost documents become closed notices. ",
+        "Delivery of pending clicks is uncertain. ",
         "Matrix will not send them automatically. Check the conversation before sending a new prompt."
     );
 
     fn join(mut kept: Rows, _other: Option<&Rows>, (): &()) -> Result<Rows> {
+        kept.close_lost();
         for click in &mut kept.data.clicks {
             click.delivery_settled = true;
         }

@@ -535,3 +535,63 @@ async fn choosing_home_preserves_large_documents_without_replaying_clicks() -> R
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn a_lost_widget_object_does_not_block_either_choice_or_return() -> Result<()> {
+    use crate::store::Keep;
+    for keep in [Some(Keep::Home), Some(Keep::Main), None] {
+        for damaged in [false, true] {
+            let dir = tempfile::tempdir()?;
+            let h = Host::open(dir.path()).await?;
+            h.seed().await?;
+            let copy = dir.path().join("older.sqlite");
+            h.db.execute("VACUUM INTO ?", [copy.to_str().unwrap()])?;
+            let old = store(&copy).await?;
+            h.take().await?;
+            let digest: String = h.ledger.read(|db| {
+                Ok(db.query_row(
+                    "SELECT object FROM core_widgets_documents WHERE widget_id='one'",
+                    [],
+                    |row| row.get(0),
+                )?)
+            })?;
+            let path = h.home.join("objects").join(digest);
+            if damaged {
+                std::fs::write(&path, b"damaged")?;
+            } else {
+                std::fs::remove_file(&path)?;
+            }
+            let Some(keep) = keep else {
+                h.back().await?;
+                let widget = h.store.session_widget("a", "one").await?.unwrap();
+                assert!(widget.closed);
+                assert_eq!(widget.document["title"], "Widget document lost");
+                continue;
+            };
+            assert!(old.locate_widgets(&h.home, &h.ledger).await.is_err());
+            let form = old.widgets_doubt().await?.context("no restore choice")?;
+            let docs = form["home"]["rows"]["documents"].as_array().unwrap();
+            assert_eq!(docs.iter().filter(|doc| doc["lost"] == true).count(), 1);
+            assert!(
+                docs.iter()
+                    .any(|doc| doc["widget"] == "one" && doc["lost"] == true)
+            );
+            assert_eq!(path.exists(), damaged);
+            let accept = form["accept"].as_str().context("no acceptance token")?;
+            old.settle_widgets(keep, accept).await?;
+            if keep == Keep::Home {
+                old.return_widgets(&h.ledger).await?;
+            }
+            let widget = old.session_widget("a", "one").await?.unwrap();
+            if keep == Keep::Home {
+                assert!(widget.closed);
+                assert_eq!(widget.document["title"], "Widget document lost");
+            } else {
+                assert_eq!(widget.document, json!("a".repeat(5000)));
+            }
+            assert!(old.widget_interaction("a", "c").await?.is_some());
+            assert!(old.widget_interaction("a", "d").await?.is_some());
+        }
+    }
+    Ok(())
+}

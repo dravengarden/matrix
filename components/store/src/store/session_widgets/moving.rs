@@ -18,7 +18,7 @@ use crate::{
     session_rows::Body,
     store::{
         StorageBackend, Store,
-        ledger_place::{Back, Domain, DomainPlace, Place, Table, may_move},
+        ledger_place::{Back, Domain, DomainPlace, Place, Table, has, may_move},
         observed_sql as sql,
         session_lineage::purge_list::SessionRows,
     },
@@ -48,6 +48,10 @@ struct Document {
     closed: bool,
     cleared: bool,
     document: String,
+    // Bind the review and its saved copy to the lost Object, never a SQL column.
+    #[sqlx(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lost_object: Option<String>,
     created_at_ms: i64,
     updated_at_ms: i64,
 }
@@ -106,6 +110,23 @@ enum DocumentObject {
     Held(String),
 }
 
+impl Rows {
+    // Keep the handle and click history. A closed, inline notice cannot be clicked.
+    fn close_lost(&mut self) {
+        for doc in &mut self.data.documents {
+            if doc.lost_object.take().is_some() {
+                doc.closed = true;
+                doc.document = serde_json::json!({
+                    "schema": super::interactions::DOCUMENT_SCHEMA,
+                    "title": "Widget document lost",
+                    "root": {"type": "text", "text": "The stored document is missing or damaged."}
+                })
+                .to_string();
+            }
+        }
+    }
+}
+
 impl PartialEq for Rows {
     fn eq(&self, other: &Self) -> bool {
         self.data == other.data
@@ -152,6 +173,12 @@ impl Domain for WidgetTables {
         // A person may inspect Main without an open ledger.
         let ledger = Self::place(store).opened();
         tokio::task::spawn_blocking(move || {
+            // Staging Main during a choice could recreate a lost Home Object
+            // or fail on damaged bytes before a person can inspect either side.
+            let ledger = match ledger {
+                Some(open) if open.read(has::<Self>)? => None,
+                other => other,
+            };
             let mut objects = Vec::new();
             for doc in &documents {
                 serde_json::from_str::<Value>(&doc.document)?;
@@ -200,11 +227,18 @@ impl Domain for WidgetTables {
         let mut objects = Vec::new();
         while let Some(r) = rows.next()? {
             let object = r.get::<_, Option<String>>(8)?;
-            let document = match &object {
-                Some(digest) => String::from_utf8(cas.read(digest)?)?,
-                None => r.get(7)?,
+            let (document, held, lost_object) = match object {
+                Some(digest) => match cas.read_for_restore(&digest)? {
+                    Some(bytes) => (
+                        String::from_utf8(bytes)?,
+                        Some(DocumentObject::Held(digest)),
+                        None,
+                    ),
+                    None => (String::new(), None, Some(digest)),
+                },
+                None => (r.get(7)?, None, None),
             };
-            objects.push(object.map(DocumentObject::Held));
+            objects.push(held);
             documents.push(Document {
                 session_id: r.get(0)?,
                 widget_id: r.get(1)?,
@@ -214,6 +248,7 @@ impl Domain for WidgetTables {
                 closed: r.get(5)?,
                 cleared: r.get(6)?,
                 document,
+                lost_object,
                 created_at_ms: r.get(9)?,
                 updated_at_ms: r.get(10)?,
             });
@@ -348,7 +383,9 @@ impl Back for WidgetTables {
     ];
 
     fn for_main(db: &Connection) -> Result<Rows> {
-        Self::read(db)
+        let mut rows = Self::read(db)?;
+        rows.close_lost();
+        Ok(rows)
     }
 
     fn release(tx: &CoreTx<'_, Self>) -> Result<()> {
