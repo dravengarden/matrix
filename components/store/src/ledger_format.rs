@@ -85,6 +85,12 @@ pub const AUTH: u32 = 1015;
 /// the restores dealt with.
 pub const HOLDS: u32 = 1016;
 /// Provisional. Direct delivery records for actor-owned sessions.
+/// Before adding this to WRITES, test that withdrawing a prompt or notice
+/// during preparation returns it as unstarted and writes no frame. Check that
+/// the text remains readable after a lost answer or a written refusal.
+/// When wiring the sender, decide what brings back a missing worker and test
+/// how the session waits for it. "worker is not current" does not set
+/// awaits_target, which requires request::TARGET_REASON.
 pub const PROMPT_SENDS: u32 = 1039;
 /// Frozen Supply and Portolan rows, each with its own move generation.
 pub const SUPPLY_PORTOLAN: u32 = 1030;
