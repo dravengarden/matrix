@@ -87,9 +87,13 @@ fn host_toml_at<T: serde::de::DeserializeOwned>(
     root: &Path,
     owner: u32,
 ) -> Result<Option<T>> {
-    if !trusted_path(path, root, owner)? {
-        return Ok(None);
+    // A host may not expose this optional policy directory at all. Only
+    // judge ownership after lookup, and never follow a dangling final link.
+    match std::fs::symlink_metadata(path) {
+        Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::NotADirectory) => return Ok(None),
+        other => { other?; }
     }
+    ensure!(trusted_path(path, root, owner)?, "host policy disappeared");
     ensure!(path.is_file(), "expected host file");
     Ok(Some(toml::from_str(&std::fs::read_to_string(path)?)?))
 }
@@ -103,12 +107,19 @@ fn view_release_host_file_and_parents_must_be_root_controlled() -> Result<()> {
     // Model a root-owned tree with this test UID, without elevating privileges.
     let read = || host_toml_at::<toml::Table>(&path, dir.path(), uid());
     assert!(read()?.is_none());
+    let chmod =
+        |path: &Path, mode| std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
+    // A host without a policy may already have a shared or closed directory.
+    chmod(dir.path(), 0o777)?;
+    assert!(read()?.is_none());
+    assert!(read_host_toml::<toml::Table>(&path)?.is_none());
+    chmod(dir.path(), 0o000)?;
+    assert!(read()?.is_none());
+    chmod(dir.path(), 0o700)?;
     std::fs::write(
         &path,
         "mode = 'serve'\npublic_key = '/pin'\nrelease_dir = '/release'\nworkerd = '/worker'\nfloor = 4",
     )?;
-    let chmod =
-        |path: &Path, mode| std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
     chmod(&path, 0o644)?;
     let policy = read()?.unwrap();
     assert_eq!(policy["mode"].as_str(), Some("serve"));

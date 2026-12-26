@@ -270,8 +270,8 @@ export function UpgradesDashboardView({
             <Text role="caption" tone="secondary" truncate>
               {c.read.status === "busy"
                 ? c.report
-                  ? "Busy · retry in 2s · previous snapshot"
-                  : "Busy · retry in 2s"
+                  ? "Busy · press Refresh · previous snapshot"
+                  : "Busy · press Refresh"
                 : loading
                   ? c.report
                     ? "Refreshing · showing previous snapshot"
