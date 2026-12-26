@@ -2,7 +2,10 @@
 use serde_json::Value;
 
 use super::*;
-use crate::store::ledger_place::Keep;
+use crate::store::ledger_place::{
+    Keep,
+    choice_tests::{Restored, a_choice_always_works},
+};
 
 const FILE: &str = "main.sqlite3";
 const ANOTHER_KEY: &str = "ssh-ed25519 Z2FtbWE=";
@@ -242,4 +245,28 @@ async fn an_older_ledger_of_the_same_move_brings_no_machine_back() {
     assert!(store.machine_public_key("alpha").await.is_err());
     assert!(connect(&store, "alpha", "two").await.is_err());
     assert!(store.machines_doubt().await.unwrap().is_some());
+}
+
+/// A Machine is revoked and a token used in the ledger only.
+const RESTORED: Restored<MachineTables> = Restored {
+    main: |store| {
+        Box::pin(async {
+            machines(store).await;
+            Ok(())
+        })
+    },
+    later: |tx| {
+        tx.execute_batch(
+            "UPDATE core_machines_rows SET status='offline', connection_epoch=NULL,
+                 reconnect_deadline_at_ms=NULL, revoked_at_ms=updated_at_ms WHERE id='alpha';
+             UPDATE core_machines_tokens SET used_at_ms=created_at_ms;",
+        )?;
+        Ok(())
+    },
+    with: || (),
+};
+
+#[tokio::test]
+async fn a_person_can_always_choose_one_side_of_the_machines() {
+    a_choice_always_works(&RESTORED).await;
 }

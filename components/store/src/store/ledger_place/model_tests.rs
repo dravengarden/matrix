@@ -1,18 +1,18 @@
 //! A small domain with rows of sessions, as an example: it moves, a purge of a session goes
 //! through on both sides, and after a restore a person chooses. The marked parts are what a
 //! domain writes.
-use std::path::Path;
-
 use rusqlite::params;
 use serde_json::{Value, json};
 
-use super::*;
+use super::{
+    choice_tests::{Restored, a_choice_always_works, move_out, restored, settle, start},
+    *,
+};
 use crate::{
-    actor_ledger::{HomeWriter, RecoveryEvidence, Startup},
     session_rows::{self, SessionTables},
     store::{
-        fixtures::session, preferences::faults::failing_at,
-        session_lineage::purge_list::SessionRows,
+        fixtures::session,
+        session_lineage::purge_list::{self, SessionRows},
     },
 };
 
@@ -26,7 +26,7 @@ impl CoreTables for ModelTables {
         CREATE TABLE core_model_tickets(
             session_id TEXT PRIMARY KEY,
             used INTEGER NOT NULL,
-            running INTEGER NOT NULL
+            state INTEGER NOT NULL
         ) STRICT;
         CREATE TABLE core_model_moved(
             singleton INTEGER PRIMARY KEY CHECK(singleton=1),
@@ -36,8 +36,14 @@ impl CoreTables for ModelTables {
     "];
 }
 
-/// Session, used, running. A used ticket never becomes unused.
-type Ticket = (String, bool, bool);
+/// Session, used, state. A used ticket never becomes unused.
+type Ticket = (String, bool, i64);
+
+const IDLE: i64 = 0;
+/// Its use has begun. Only the process that did so can end it.
+const BEGUN: i64 = 1;
+/// Nobody knows how its use ended. A person decides, and nothing repeats it.
+const UNCERTAIN: i64 = 2;
 
 impl Domain for ModelTables {
     // It has no format of its own, because no host ever moves it.
@@ -56,20 +62,20 @@ impl Domain for ModelTables {
         let StorageBackend::Sqlite(db) = &store.backend else {
             bail!("only a SQLite Store has a ledger")
         };
-        let rows = "SELECT session_id,used,running FROM model_tickets ORDER BY session_id";
+        let rows = "SELECT session_id,used,state FROM model_tickets ORDER BY session_id";
         Ok(sql::query_as(rows).fetch_all(&db.pool).await?)
     }
 
     fn read(db: &Connection) -> Result<Vec<Ticket>> {
-        let rows = "SELECT session_id,used,running FROM core_model_tickets ORDER BY session_id";
+        let rows = "SELECT session_id,used,state FROM core_model_tickets ORDER BY session_id";
         let mut rows = db.prepare(rows)?;
         let rows = rows.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
     fn write(tx: &CoreTx<'_, Self>, rows: &Vec<Ticket>, at_ms: i64) -> Result<()> {
-        for (session, used, running) in rows {
-            let row = params![session, used, running];
+        for (session, used, state) in rows {
+            let row = params![session, used, state];
             tx.execute("INSERT INTO core_model_tickets VALUES(?,?,?)", row)?;
         }
         let moved = "INSERT INTO core_model_moved(singleton,at_ms) VALUES(1,?)";
@@ -79,18 +85,27 @@ impl Domain for ModelTables {
 }
 
 impl Settle for ModelTables {
-    type With = ();
+    /// Whether a ticket is in use now, in this process or at a Machine.
+    type With = bool;
 
-    const AFTER: &'static str = "A ticket that either side knows as used stays used.";
+    const AFTER: &'static str = "A ticket that either side knows as used stays used. One \
+         whose use has begun is uncertain afterwards.";
 
-    fn join(mut kept: Vec<Ticket>, other: Option<&Vec<Ticket>>, (): &()) -> Result<Vec<Ticket>> {
-        let other = other.map_or(&[][..], Vec::as_slice);
+    fn join(
+        mut kept: Vec<Ticket>,
+        other: Option<&Vec<Ticket>>,
+        runs: &bool,
+    ) -> Result<Vec<Ticket>> {
         ensure!(
-            !kept.iter().chain(other).any(|(.., running)| *running),
-            "a ticket is in use, so nobody can choose yet"
+            !runs,
+            "a ticket is in use; choose again once that has ended"
         );
-        for (session, used, _) in &mut kept {
+        let other = other.map_or(&[][..], Vec::as_slice);
+        for (session, used, state) in &mut kept {
             *used |= other.iter().any(|(id, used, _)| id == session && *used);
+            if *state == BEGUN {
+                *state = UNCERTAIN;
+            }
         }
         Ok(kept)
     }
@@ -100,15 +115,15 @@ impl Settle for ModelTables {
     }
 
     fn loses(joined: &Vec<Ticket>, sides: &[&Vec<Ticket>]) -> Value {
-        let gone = sides.iter().flat_map(|side| side.iter());
-        let gone = gone.filter(|(id, ..)| joined.iter().all(|(own, ..)| own != id));
-        json!({"tickets_of": gone.map(|(id, ..)| id).collect::<Vec<_>>()})
+        let rows = sides.iter().flat_map(|side| side.iter());
+        let gone = rows.filter(|row| !joined.contains(row));
+        json!({"tickets": gone.collect::<Vec<_>>()})
     }
 
     async fn change_main(db: &mut sqlx::SqliteConnection, rows: &Vec<Ticket>) -> Result<()> {
-        for (session, used, _) in rows {
-            let change = "UPDATE model_tickets SET used=$2 WHERE session_id=$1";
-            let change = sql::query(change).bind(session).bind(used);
+        for (session, used, state) in rows {
+            let change = "UPDATE model_tickets SET used=$2, state=$3 WHERE session_id=$1";
+            let change = sql::query(change).bind(session).bind(used).bind(state);
             change.execute(&mut *db).await?;
         }
         Ok(())
@@ -134,61 +149,44 @@ impl SessionRows for ModelTables {
     }
 }
 
-impl Store {
-    async fn move_model(&self, home: &Path, ledger: &Ledger, floor: &Path) -> Result<()> {
-        // The rest is refused once the mark is there, and only while it moves this too.
-        self.fence_deletions::<ModelTables>(ModelTables::GUARDED)
-            .await?;
-        self.fence_moved::<ModelTables>(ModelTables::GUARDED, &["INSERT", "UPDATE"])
-            .await?;
-        const WRITES: &[u32] = &[ModelTables::FORMAT];
-        self.move_domain::<ModelTables>(home, ledger, floor, WRITES)
-            .await
-    }
-}
-
 // ---- Tests ----
 
-/// The next process.
-async fn start(dir: &Path) -> (Store, Ledger) {
-    let url = format!("sqlite://{}/main.sqlite?mode=rwc", dir.display());
-    let store = Store::connect(&url, dir.join("artifacts")).await.unwrap();
-    store.migrate().await.unwrap();
-    store
-        .execute_for_test(
-            "CREATE TABLE IF NOT EXISTS model_tickets(
-                 session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
-                 used INTEGER NOT NULL, running INTEGER NOT NULL)",
-        )
-        .await
-        .unwrap();
-    let home = dir.join("home");
-    std::fs::create_dir_all(&home).unwrap();
-    let located = store.locate_domain::<ModelTables>(Some(home.clone()));
-    located.await.unwrap();
-    let evidence = RecoveryEvidence {
-        deleted: &[],
-        revoked: &[],
-    };
-    let writer = HomeWriter::open(&home, 10, 1 << 20, Startup::Live, evidence).unwrap();
-    let ledger = Ledger::start(writer);
-    ledger.install_core::<SessionTables>().unwrap();
-    let _ = store.connect_domain::<ModelTables>(&ledger).await;
-    (store, ledger)
+/// The main table of the model, which no migration makes.
+async fn tables(store: &Store) -> Result<()> {
+    let table = "CREATE TABLE IF NOT EXISTS model_tickets(
+        session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+        used INTEGER NOT NULL, state INTEGER NOT NULL)";
+    store.execute_for_test(table).await?;
+    Ok(())
 }
 
-async fn ticket(store: &Store, id: &str) {
-    store.insert_session(&session(id)).await.unwrap();
-    let row = format!("INSERT INTO model_tickets VALUES('{id}',0,0)");
-    store.execute_for_test(&row).await.unwrap();
+async fn ticket(store: &Store, id: &str, state: i64) -> Result<()> {
+    store.insert_session(&session(id)).await?;
+    let row = format!("INSERT INTO model_tickets VALUES('{id}',0,{state})");
+    store.execute_for_test(&row).await?;
+    Ok(())
 }
 
-async fn move_out(dir: &Path, store: &Store, ledger: &Ledger) {
-    let floor = dir.join("floor");
-    let text = json!({"schema": 1, "readerSchema": ModelTables::FORMAT}).to_string();
-    std::fs::write(&floor, text).unwrap();
-    let home = dir.join("home");
-    store.move_model(&home, ledger, &floor).await.unwrap();
+/// The use of `a` has begun in the main Store, and has ended in the ledger.
+const RESTORED: Restored<ModelTables> = Restored {
+    main: |store| {
+        Box::pin(async {
+            tables(store).await?;
+            ticket(store, "a", BEGUN).await?;
+            ticket(store, "b", IDLE).await
+        })
+    },
+    later: |tx| {
+        let ended = "UPDATE core_model_tickets SET used=1, state=0 WHERE session_id='a'";
+        tx.execute(ended, [])?;
+        Ok(())
+    },
+    with: || false,
+};
+
+#[tokio::test]
+async fn a_person_can_always_choose_one_side() {
+    a_choice_always_works(&RESTORED).await;
 }
 
 async fn write(ledger: &Ledger, statement: &'static str) {
@@ -196,151 +194,32 @@ async fn write(ledger: &Ledger, statement: &'static str) {
     ledger.core(WriteClass::Control, write).await.unwrap();
 }
 
-fn kept(ledger: &Ledger) -> Vec<Ticket> {
-    ledger.read(ModelTables::read).unwrap()
+fn kept(ledger: &Ledger) -> Vec<String> {
+    let rows = ledger.read(ModelTables::read).unwrap().into_iter();
+    rows.map(|(id, ..)| id).collect()
 }
 
-async fn place(store: &Store) -> DomainPlace {
-    store.place_of::<ModelTables>().await
-}
-
-fn put(from: &Path, to: &Path) {
-    // Another file, so that a connection that is not closed yet cannot touch the copy.
-    for more in ["", "-wal", "-shm"] {
-        let _ = std::fs::remove_file(format!("{}{more}", to.display()));
-    }
-    std::fs::copy(from, to).unwrap();
-}
-
-/// A main Store from before the move. Since then `a` was used, which only the ledger
-/// knows, and `b` was used in the older main Store.
-async fn restored(dir: &Path) {
-    let (store, ledger) = start(dir).await;
-    ticket(&store, "a").await;
-    ticket(&store, "b").await;
-    let before = dir.join("before.sqlite");
-    let copy = format!("VACUUM INTO '{}'", before.display());
-    store.execute_for_test(&copy).await.unwrap();
-    move_out(dir, &store, &ledger).await;
-    write(
-        &ledger,
-        "UPDATE core_model_tickets SET used=1 WHERE session_id='a'",
-    )
-    .await;
-    drop((store, ledger));
-    // Before it is put back: its file is not open anywhere.
-    let db = Connection::open(&before).unwrap();
-    let used = "UPDATE model_tickets SET used=1 WHERE session_id='b'";
-    db.execute(used, []).unwrap();
-    drop(db);
-    put(&before, &dir.join("main.sqlite"));
-}
-
-async fn doubt(store: &Store) -> Option<Value> {
-    store.doubt::<ModelTables>(&()).await.unwrap()
-}
-
-async fn settle(store: &Store, keep: Keep) -> Result<Value> {
-    let shown = doubt(store).await.context("nothing is in doubt")?;
-    let accept = shown["accept"].as_str().unwrap();
-    store.settle::<ModelTables>(keep, accept, &()).await?;
-    Ok(shown)
-}
-
-/// After a choice every start knows the place, no used ticket is unused, and a purge works.
-async fn all_is_well(dir: &Path, keep: Keep) {
-    let (store, ledger) = start(dir).await;
-    assert!(doubt(&store).await.is_none());
-    let used = vec![("a".into(), true, false), ("b".into(), true, false)];
-    if keep == Keep::Main {
-        assert_eq!(place(&store).await, DomainPlace::Main);
-        assert_eq!(ModelTables::read_main(&store).await.unwrap(), used);
-        assert!(!ledger.read(has::<ModelTables>).unwrap());
-    } else {
-        assert_eq!(place(&store).await, DomainPlace::Home);
-        assert_eq!(kept(&ledger), used);
-    }
-    let refused = store.execute_for_test("UPDATE model_tickets SET used=0");
-    assert_eq!(refused.await.is_err(), keep == Keep::Home);
-    store.delete_session("a").await.unwrap();
-    assert_eq!(store.purge_deleted(-1).await.unwrap(), 1);
-    store.forget_purged_session_rows().await.unwrap();
-    assert!(!kept(&ledger).iter().any(|(id, ..)| id == "a"));
-}
-
+/// `accept` covers what a person does not see, and a choice waits for work that goes on.
 #[tokio::test]
-async fn a_person_chooses_a_side_and_the_choice_is_noted() {
-    for keep in [Keep::Main, Keep::Home] {
-        let dir = tempfile::tempdir().unwrap();
-        let dir = dir.path();
-        restored(dir).await;
-        let (store, ledger) = start(dir).await;
-        assert_eq!(place(&store).await, DomainPlace::Lost);
-        assert!(store.stay::<ModelTables>().await.is_err());
-        let blind = store.settle::<ModelTables>(keep, "blind", &()).await;
-        assert!(blind.is_err());
-        assert!(store.last_choice::<ModelTables>().await.unwrap().is_none());
-
-        let shown = settle(&store, keep).await.unwrap();
-        let choice = store.last_choice::<ModelTables>().await.unwrap().unwrap();
-        assert_eq!(choice["keep"], json!(keep));
-        assert_eq!(choice["accept"], shown["accept"]);
-        assert!(!choice["generation"].as_str().unwrap().is_empty());
-        // Nothing is left to choose.
-        assert!(settle(&store, keep).await.is_err());
-        drop((store, ledger));
-        all_is_well(dir, keep).await;
-    }
-}
-
-#[tokio::test]
-async fn nobody_chooses_while_something_runs() {
+async fn a_choice_is_refused_after_a_change_and_during_work() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
-    restored(dir).await;
-    let (store, ledger) = start(dir).await;
-    write(
-        &ledger,
-        "UPDATE core_model_tickets SET running=1 WHERE session_id='a'",
-    )
-    .await;
-    let before = (doubt(&store).await, kept(&ledger));
+    restored(dir, &RESTORED).await;
+    let (store, ledger) = start::<ModelTables>(dir).await;
+    let shown = store.doubt::<ModelTables>(&true).await.unwrap().unwrap();
+    assert!(shown["main"]["refused"].is_string() && shown["home"]["refused"].is_string());
+    let accept = shown["accept"].as_str().unwrap();
     for keep in [Keep::Main, Keep::Home] {
-        assert!(settle(&store, keep).await.is_err());
+        let busy = store.settle::<ModelTables>(keep, accept, &true).await;
+        assert!(busy.unwrap_err().to_string().contains("in use"));
     }
-    assert_eq!((doubt(&store).await, kept(&ledger)), before);
-    write(&ledger, "UPDATE core_model_tickets SET running=0").await;
-    settle(&store, Keep::Home).await.unwrap();
-    drop((store, ledger));
-    all_is_well(dir, Keep::Home).await;
-}
-
-#[tokio::test]
-async fn a_choice_that_breaks_off_is_made_again() {
-    for (keep, point) in [
-        (Keep::Main, "after the choice is noted"),
-        (Keep::Main, "before the settled rows"),
-        (Keep::Main, "after the settled rows"),
-        (Keep::Main, "after the ledger commit"),
-        (Keep::Home, "after the choice is noted"),
-        (Keep::Home, "after the ledger commit"),
-        (Keep::Home, "between the found mark and its guards"),
-    ] {
-        let dir = tempfile::tempdir().unwrap();
-        let dir = dir.path();
-        restored(dir).await;
-        let (store, ledger) = start(dir).await;
-        let broken = failing_at(point, settle(&store, keep)).await;
-        assert!(broken.is_err(), "{point}");
-        assert!(store.stay::<ModelTables>().await.is_err(), "{point}");
-        drop((store, ledger));
-        let (store, ledger) = start(dir).await;
-        assert_eq!(place(&store).await, DomainPlace::Lost, "{point}");
-        let shown = settle(&store, keep).await.unwrap();
-        assert_eq!(shown["last_choice"]["keep"], json!(keep), "{point}");
-        drop((store, ledger));
-        all_is_well(dir, keep).await;
+    write(&ledger, "UPDATE core_model_tickets SET used=1").await;
+    for keep in [Keep::Main, Keep::Home] {
+        let old = store.settle::<ModelTables>(keep, accept, &false).await;
+        assert!(old.unwrap_err().to_string().contains("have changed"));
     }
+    assert!(store.last_choice::<ModelTables>().await.unwrap().is_none());
+    assert!(!dir.join("home/before-choices").exists());
 }
 
 /// The main Store commits its part of a purge first. Whatever ends the process then, the
@@ -349,43 +228,63 @@ async fn a_choice_that_breaks_off_is_made_again() {
 async fn a_purge_goes_through_after_the_move() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
-    let (store, ledger) = start(dir).await;
+    let (store, ledger) = start::<ModelTables>(dir).await;
+    ledger.install_core::<SessionTables>().unwrap();
+    tables(&store).await.unwrap();
     for id in ["a", "b", "c"] {
-        ticket(&store, id).await;
+        ticket(&store, id, IDLE).await.unwrap();
     }
-    store
-        .fence_deletions::<ModelTables>(ModelTables::GUARDED)
-        .await
-        .unwrap();
-    store
-        .set_moved_mark::<ModelTables>(Some(MOVING))
-        .await
-        .unwrap();
     store.delete_session("a").await.unwrap();
+    let fenced = store.fence_deletions::<ModelTables>(ModelTables::GUARDED);
+    fenced.await.unwrap();
+    let mark = store.set_moved_mark::<ModelTables>(Some(MOVING));
+    mark.await.unwrap();
     // While both stores have the rows, the purge waits.
     let _ = store.purge_deleted(-1).await;
     assert_eq!(ModelTables::read_main(&store).await.unwrap().len(), 3);
     store.set_moved_mark::<ModelTables>(None).await.unwrap();
-    move_out(dir, &store, &ledger).await;
+    move_out::<ModelTables>(dir, &store, &ledger).await;
+    let old = store.execute_for_test("UPDATE model_tickets SET used=0");
+    assert!(old.await.is_err());
 
     assert_eq!(store.purge_deleted(-1).await.unwrap(), 1);
     assert_eq!(kept(&ledger).len(), 3);
     drop((store, ledger));
-    let (store, ledger) = start(dir).await;
+    let (store, ledger) = start::<ModelTables>(dir).await;
     assert_eq!(store.forget_purged_session_rows().await.unwrap(), 1);
     assert_eq!(store.forget_purged_session_rows().await.unwrap(), 0);
-    let left = kept(&ledger);
-    let left: Vec<_> = left.iter().map(|(id, ..)| id.as_str()).collect();
-    assert_eq!(left, ["b", "c"]);
+    assert_eq!(kept(&ledger), ["b", "c"]);
 
     // In the commit that decides, for a session that its actor has.
-    let decide = |tx: &CoreTx<'_, SessionTables>| {
-        crate::store::session_lineage::purge_list::forget(tx, "b")?;
-        anyhow::bail!("not decided")
-    };
-    let decided: Result<()> = ledger.core(WriteClass::Control, decide).await;
-    assert!(decided.is_err());
-    assert_eq!(kept(&ledger).len(), 2);
+    for decided in [false, true] {
+        let decide = move |tx: &CoreTx<'_, SessionTables>| {
+            purge_list::forget(tx, "b")?;
+            ensure!(decided, "not decided");
+            Ok(())
+        };
+        let done = ledger.core(WriteClass::Control, decide).await;
+        assert_eq!(done.is_ok(), decided);
+        assert_eq!(kept(&ledger).contains(&"b".to_owned()), !decided);
+    }
+}
+
+/// A start that finds the ledger's rows with an older main Store guards the old ones, and
+/// the purge of a session still goes through.
+#[tokio::test]
+async fn a_purge_goes_through_after_a_choice() {
+    for keep in [Keep::Main, Keep::Home] {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        restored(dir, &RESTORED).await;
+        let (store, ledger) = start::<ModelTables>(dir).await;
+        ledger.install_core::<SessionTables>().unwrap();
+        settle::<ModelTables>(&store, keep, &false).await.unwrap();
+        store.delete_session("a").await.unwrap();
+        assert_eq!(store.purge_deleted(-1).await.unwrap(), 1);
+        store.forget_purged_session_rows().await.unwrap();
+        assert_eq!(ModelTables::read_main(&store).await.unwrap().len(), 1);
+        assert!(!kept(&ledger).contains(&"a".to_owned()));
+    }
 }
 
 /// A session can be missing because the main Store is an older copy, or purged only in
@@ -394,18 +293,16 @@ async fn a_purge_goes_through_after_the_move() {
 async fn rows_stay_without_a_purge_and_with_an_actor() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
-    let (store, ledger) = start(dir).await;
-    ticket(&store, "a").await;
-    move_out(dir, &store, &ledger).await;
-    write(
-        &ledger,
-        "INSERT INTO core_model_tickets VALUES('unknown',0,0),('owned',0,0)",
-    )
-    .await;
+    let (store, ledger) = start::<ModelTables>(dir).await;
+    ledger.install_core::<SessionTables>().unwrap();
+    tables(&store).await.unwrap();
+    move_out::<ModelTables>(dir, &store, &ledger).await;
+    let rows = "INSERT INTO core_model_tickets VALUES('unknown',0,0),('owned',0,0)";
+    write(&ledger, rows).await;
     let take = |tx: &CoreTx<'_, SessionTables>| session_rows::take(tx, "owned");
     ledger.core(WriteClass::Control, take).await.unwrap();
     let note = "INSERT INTO session_purges(session_id,purged_at_ms) VALUES('owned',1)";
     store.execute_for_test(note).await.unwrap();
     assert_eq!(store.forget_purged_session_rows().await.unwrap(), 0);
-    assert_eq!(kept(&ledger).len(), 3);
+    assert_eq!(kept(&ledger).len(), 2);
 }

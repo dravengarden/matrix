@@ -7,7 +7,11 @@ use crate::{
     actor_ledger::{HomeWriter, RecoveryEvidence, Startup},
     file_origin::{Origins, SNAPSHOT_ID},
     provider_account::AccountFenceAction,
-    store::ledger_place::{Keep, has},
+    store::ledger_place::{
+        Keep, Settle,
+        choice_tests::{Restored, a_choice_always_works},
+        has,
+    },
 };
 
 /// The owner blocks it in the main Store and releases it in the ledger.
@@ -505,4 +509,20 @@ async fn another_ledger_in_its_place_opens_no_account() {
     assert!(connected.is_err());
     all_closed(&store, "with the open Home").await;
     assert_eq!(store.holds_place().await, DomainPlace::Lost);
+}
+
+/// The owner has blocked an account in the ledger only.
+const BLOCKED_LATER: Restored<HoldTables> = Restored {
+    main: |store| Box::pin(set(store, FREE, Open)),
+    later: |tx| {
+        let blocked = "UPDATE core_holds_controls SET state='blocked', revision=revision+1";
+        tx.execute(blocked, [])?;
+        Ok(())
+    },
+    with: <<HoldTables as Settle>::With>::none,
+};
+
+#[tokio::test]
+async fn a_person_can_always_choose_one_side_of_the_holds() {
+    a_choice_always_works(&BLOCKED_LATER).await;
 }

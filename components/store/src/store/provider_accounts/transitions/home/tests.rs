@@ -9,7 +9,11 @@ use crate::{
     actor_ledger::{HomeWriter, Ledger, RecoveryEvidence, Startup},
     store::{
         DomainPlace,
-        ledger_place::{Keep, has},
+        ledger_place::{
+            Keep,
+            choice_tests::{Restored, a_choice_always_works},
+            has,
+        },
         preferences::faults::failing_at,
     },
 };
@@ -325,4 +329,25 @@ async fn a_choice_keeps_one_unfinished_transition_and_names_the_other() {
     let accept = shown["accept"].as_str().unwrap();
     store.settle_sign_ins(Keep::Main, accept).await.unwrap();
     assert_eq!(rows(&store).await.transitions.len(), 1);
+}
+
+/// A transition is bound in the main Store, and has ended in the ledger.
+const RESTORED: Restored<SignInTables> = Restored {
+    main: |store| {
+        Box::pin(async {
+            fill(store).await;
+            Ok(())
+        })
+    },
+    later: |tx| {
+        let ended = "UPDATE core_sign_ins_transitions SET finished=1 WHERE operation_id='bound'";
+        assert_eq!(tx.execute(ended, [])?, 1);
+        Ok(())
+    },
+    with: || (),
+};
+
+#[tokio::test]
+async fn a_person_can_always_choose_one_side() {
+    a_choice_always_works(&RESTORED).await;
 }

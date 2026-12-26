@@ -28,7 +28,7 @@ fn guards<D: Domain>(tables: &[&str], changes: &[&str]) -> Vec<String> {
 const CHANGES: [&str; 3] = ["INSERT", "UPDATE", "DELETE"];
 
 /// Those that `GUARDED` tables refuse once the rows have left.
-fn refused<D: Domain>() -> &'static [&'static str] {
+pub(super) fn refused<D: Domain>() -> &'static [&'static str] {
     if D::WITH_SESSION {
         &CHANGES[..2]
     } else {
