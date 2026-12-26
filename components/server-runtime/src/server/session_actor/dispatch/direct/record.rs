@@ -1,14 +1,12 @@
 //! A send is a permanent witness, including after a return and another move.
 //! An uncertain row has no programmatic transition back to sendable.
-use super::super::{
-    ACCOUNT_REFUSED, EffectOutcome, FROM_SEQ, LocalCas, NoticeState, PASSES, inbox, not_applied,
-};
+use super::super::{EffectOutcome, LocalCas, NoticeState, inbox};
 use super::{
-    Command, Connection, CoreTables, EffectReply, EffectRequest, Frame, Prompt, Stage, binding,
+    Connection, CoreTables, EffectReply, EffectRequest, Expected, Prompt, Stage, Text, binding,
     rows,
 };
 use anyhow::{Context as _, Result, ensure};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 pub(super) struct Sends;
 impl CoreTables for Sends {
@@ -16,6 +14,7 @@ impl CoreTables for Sends {
     const STEPS: &'static [&'static str] = &["
         CREATE TABLE core_delivery_sends(
             effect TEXT PRIMARY KEY,
+            command_id TEXT NOT NULL UNIQUE,
             session TEXT NOT NULL,
             owner INTEGER NOT NULL,
             epoch INTEGER NOT NULL,
@@ -25,8 +24,8 @@ impl CoreTables for Sends {
             revision INTEGER NOT NULL,
             worker TEXT NOT NULL,
             outcome TEXT NOT NULL CHECK(outcome IN ('unknown','refused','delivered')),
-            from_seq INTEGER,
-            CHECK((outcome='delivered')=(from_seq IS NOT NULL)),
+            result TEXT,
+            CHECK((outcome='unknown')=(result IS NULL)),
             UNIQUE(session,owner,epoch)
         ) STRICT;
         CREATE UNIQUE INDEX core_delivery_item ON core_delivery_sends(session,item)
@@ -39,36 +38,30 @@ impl CoreTables for Sends {
 pub(super) struct Flight {
     pub request: EffectRequest,
     pub prompt: Prompt,
-    pub command: Command,
+    pub expected: Expected,
+    pub command_id: String,
 }
 
 pub(super) enum Prepared {
     Known(EffectReply),
-    New(Box<Frame>),
-}
-
-pub(super) fn reply(seq: Option<u64>) -> EffectReply {
-    match seq {
-        Some(seq) => EffectReply {
-            outcome: EffectOutcome::Applied,
-            actual_minor: 0,
-            result: json!({FROM_SEQ:seq}),
-        },
-        None => not_applied(
-            json!({ "reason":"direct admission refused", PASSES:true, ACCOUNT_REFUSED:true }),
-        ),
-    }
+    New(Box<Flight>, Text),
 }
 
 impl Flight {
-    pub fn prepare(&self, db: &Connection, cas: &LocalCas) -> Result<Prepared> {
-        let p = &self.prompt;
+    pub fn load(
+        db: &Connection,
+        cas: &LocalCas,
+        request: EffectRequest,
+        prompt: Prompt,
+        prefix: &str,
+    ) -> Result<Prepared> {
+        let p = &prompt;
         let mut previous = db.prepare(
-            "SELECT outcome,from_seq FROM core_delivery_sends
+            "SELECT outcome,result FROM core_delivery_sends
              WHERE effect=? AND session=? AND owner=? AND epoch=? AND item=? AND cmid IS ?",
         )?;
         let mut found = previous.query((
-            &self.command.effect,
+            &request.effect_id,
             &p.session,
             p.generation,
             p.epoch,
@@ -78,23 +71,47 @@ impl Flight {
         if let Some(row) = found.next()? {
             let outcome: String = row.get(0)?;
             ensure!(outcome != "unknown", "only a person may resolve this send");
-            return Ok(Prepared::Known(reply(row.get(1)?)));
+            let result: String = row.get(1)?;
+            return Ok(Prepared::Known(EffectReply {
+                outcome: if outcome == "delivered" {
+                    EffectOutcome::Applied
+                } else {
+                    EffectOutcome::NotApplied
+                },
+                actual_minor: 0,
+                result: serde_json::from_str(&result)?,
+            }));
         }
-        self.check(db)?;
-        let json = rows::item(db, cas, &p.session, &p.item)?.context("missing prompt body")?;
-        Ok(Prepared::New(Box::new(Frame {
-            command: self.command.clone(),
-            body: serde_json::from_str(&json)?,
-            cmid: p.cmid.clone(),
-            requested: p.requested,
-            origin: p.origin.clone(),
-            by: p.by.clone(),
-        })))
+        let part = binding::part(db, &p.session)?;
+        let (stored, _) = binding::read(db, &p.session)?.context("no binding")?;
+        let workers = binding::workers(db, &p.session)?;
+        let expected = Expected {
+            session: p.session.clone(),
+            owner: p.generation,
+            part: part.generation,
+            binding: stored.revision,
+            worker: workers.current().context("no current worker")?.to_owned(),
+            prompt: p.epoch,
+        };
+        let command_id = format!("{prefix}{}", request.effect_id);
+        let flight = Self {
+            request,
+            prompt,
+            expected,
+            command_id,
+        };
+        flight.check(db)?;
+        let p = &flight.prompt;
+        let body = rows::item(db, cas, &p.session, &p.item)?.context("missing prompt body")?;
+        Ok(Prepared::New(
+            Box::new(flight),
+            serde_json::from_str(&body)?,
+        ))
     }
 
     pub fn check(&self, db: &Connection) -> Result<()> {
         let p = &self.prompt;
-        let target = &self.command.target;
+        let target = &self.expected;
         binding::check(db, &p.session, target.part)?;
         ensure!(
             rows::generation(db, &p.session)? == Some(p.generation),
@@ -108,7 +125,7 @@ impl Flight {
             "worker is not current"
         );
         let (stored, _) = binding::read(db, &p.session)?.context("missing binding")?;
-        ensure!(stored.revision == target.revision, "worker binding changed");
+        ensure!(stored.revision == target.binding, "worker binding changed");
         let r = &self.request;
         let (payload,state): (Vec<u8>,Vec<u8>) = db.query_row(
             "SELECT e.payload,a.state FROM effects e JOIN log l USING(receipt)
@@ -168,46 +185,52 @@ impl Flight {
 
     pub fn insert(&self, tx: &Connection) -> Result<()> {
         let p = &self.prompt;
-        let t = &self.command.target;
+        let t = &self.expected;
         tx.execute(
-            "INSERT INTO core_delivery_sends VALUES(?,?,?,?,?,?,?,?,?,'unknown',NULL)",
+            "INSERT INTO core_delivery_sends VALUES(?,?,?,?,?,?,?,?,?,?,'unknown',NULL)",
             (
-                &self.command.effect,
+                &self.request.effect_id,
+                &self.command_id,
                 &p.session,
                 p.generation,
                 p.epoch,
                 &p.item,
                 &p.cmid,
                 t.part,
-                t.revision,
+                t.binding,
                 &t.worker,
             ),
         )?;
         Ok(())
     }
 
-    pub fn settle(&self, tx: &Connection, seq: Option<u64>) -> Result<()> {
-        let t = &self.command.target;
-        let outcome = if seq.is_some() {
-            "delivered"
-        } else {
-            "refused"
+    pub fn pending(&self, db: &Connection) -> Result<()> {
+        self.check(db)?;
+        let t = &self.expected;
+        let pending: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM core_delivery_sends WHERE effect=? AND command_id=?
+             AND part=? AND revision=? AND worker=? AND outcome='unknown')",
+            (
+                &self.request.effect_id,
+                &self.command_id,
+                t.part,
+                t.binding,
+                &t.worker,
+            ),
+            |r| r.get(0),
+        )?;
+        ensure!(pending, "direct command no longer pending");
+        Ok(())
+    }
+
+    pub fn settle(&self, tx: &Connection, reply: &EffectReply) -> Result<()> {
+        let outcome = match reply.outcome {
+            EffectOutcome::Applied => "delivered",
+            EffectOutcome::NotApplied => "refused",
+            _ => anyhow::bail!("uncertain outcome"),
         };
-        ensure!(
-            tx.execute(
-                "UPDATE core_delivery_sends SET outcome=?,from_seq=?
-            WHERE effect=? AND part=? AND revision=? AND worker=? AND outcome='unknown'",
-                (
-                    outcome,
-                    seq,
-                    &self.command.effect,
-                    t.part,
-                    t.revision,
-                    &t.worker
-                )
-            )? == 1,
-            "send already settled"
-        );
+        ensure!(tx.execute("UPDATE core_delivery_sends SET outcome=?,result=? WHERE command_id=? AND effect=? AND outcome='unknown'",
+            (outcome,serde_json::to_string(&reply.result)?,&self.command_id,&self.request.effect_id))?==1,"send already settled");
         Ok(())
     }
 }

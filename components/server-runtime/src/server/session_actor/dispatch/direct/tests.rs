@@ -7,7 +7,7 @@ use std::{
 
 use crate::session_binding::{Binding, Release};
 
-use super::super::{EffectOutcome, FROM_SEQ, Item};
+use super::super::{EffectOutcome, FROM_SEQ, Item, Origin};
 use super::*;
 use crate::{
     actor_ledger::{
@@ -194,10 +194,23 @@ enum Mode {
     WrongReceipt,
     Lost,
     Claude,
-    ClearDuringAdmission,
+    Named,
+    NamedAtPrepare,
+    ForeignAdmission,
+    Repeated,
+    Refused,
+    Timeout,
+    Policy,
+    ClearAtGate,
+    ChangeDuringAdmission(&'static str),
 }
 
+use crate::provider_account::ProviderAccountId;
+use tokio::sync::RwLock;
+
 struct Fake {
+    ownership: Arc<RwLock<()>>,
+    starts: AtomicUsize,
     ledger: Ledger,
     path: PathBuf,
     permits: Arc<Semaphore>,
@@ -205,66 +218,208 @@ struct Fake {
     mode: Mode,
 }
 
-impl Transport for Fake {
-    type Admission = ();
+struct Prepared(ProviderAccountId);
+impl ports::Identity for Prepared {
+    fn session(&self) -> &str {
+        "s"
+    }
+    fn provider(&self) -> &str {
+        "codex"
+    }
+    fn account(&self) -> &ProviderAccountId {
+        &self.0
+    }
+}
+
+struct Start(std::rc::Rc<Expected>);
+impl Admitted for Start {
+    fn is_for(&self, session: &str, prompt: u64, worker: &str) -> bool {
+        self.0.session == session && self.0.prompt == prompt && self.0.worker == worker
+    }
+}
+struct Pending(BoxFuture<'static, Settled>);
+impl Awaiting for Pending {
+    async fn outcome(self) -> Settled {
+        self.0.await
+    }
+}
+
+fn no(reason: &str, account: bool) -> Refusal {
+    Refusal {
+        reason: reason.into(),
+        account,
+        passes: true,
+        unknown: None,
+    }
+}
+
+fn named() -> ProviderAccountId {
+    ProviderAccountId::try_from("00000000-0000-0000-0000-000000000001".to_owned()).unwrap()
+}
+
+impl Ports for Fake {
+    type SessionIdentity = Prepared;
+    type AdmittedPrompt = Start;
+    type Awaiting = Pending;
+    const ID_PREFIX: &'static str = "test-direct/";
     fn places(&self) -> Arc<Semaphore> {
         self.permits.clone()
     }
-    fn target(&self, _: &str) -> Option<Target> {
+    fn ownership(&self, _: &str) -> Arc<RwLock<()>> {
+        self.ownership.clone()
+    }
+    fn line(&self, _: &str) -> Option<Line> {
         let provider = if self.mode == Mode::Claude {
             "claude-code"
         } else {
             "codex"
         };
-        Some(Target {
-            line: Line {
-                provider: provider.into(),
-                account: "a".into(),
-            },
-            part: 1,
-            revision: 1,
-            worker: "worker".into(),
+        let account = if self.mode == Mode::Named {
+            named()
+        } else {
+            ProviderAccountId::default()
+        };
+        Some(Line {
+            provider: provider.into(),
+            account: account.as_str().into(),
         })
     }
-    fn admit<'a>(&'a self, frame: &'a Frame) -> BoxFuture<'a, Result<Option<()>>> {
-        Box::pin(async move {
-            assert_eq!(frame.body.text, "hello");
-            self.admissions.fetch_add(1, Ordering::SeqCst);
-            if self.mode == Mode::ClearDuringAdmission {
-                self.ledger
-                    .core::<rows::SessionTables, _>(WriteClass::Control, |tx| {
-                        tx.execute("UPDATE core_session_workers SET state='cleared'", [])?;
-                        Ok(())
-                    })
-                    .await?;
+    fn from_seq(&self, _: &Connection, _: &str) -> Result<u64> {
+        Ok(7)
+    }
+    async fn prepare(
+        &self,
+        _: &Ledger,
+        _: &LocalCas,
+        expected: Expected,
+    ) -> Result<Prepared, Refusal> {
+        assert_eq!(
+            expected,
+            Expected {
+                session: "s".into(),
+                owner: 1,
+                part: 1,
+                binding: 1,
+                worker: "worker".into(),
+                prompt: 1
             }
-            Ok((self.mode != Mode::Limit).then_some(()))
-        })
+        );
+        self.admissions.fetch_add(1, Ordering::SeqCst);
+        if self.mode == Mode::Limit {
+            return Err(no("limit", true));
+        }
+        if let Mode::ChangeDuringAdmission(sql) = self.mode {
+            self.ledger
+                .core::<rows::SessionTables, _>(WriteClass::Control, move |tx| {
+                    tx.execute(sql, [])?;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+        }
+        Ok(Prepared(if self.mode == Mode::NamedAtPrepare {
+            named()
+        } else {
+            ProviderAccountId::default()
+        }))
     }
-    fn try_write(&self, (): (), frame: Frame) -> Result<Handoff> {
+    async fn admit_dispatch(&self, _: &str) -> Result<(), Refusal> {
+        if self.mode == Mode::Policy {
+            Err(no("policy", false))
+        } else {
+            Ok(())
+        }
+    }
+    fn admit(
+        &self,
+        _: &Connection,
+        _: &LocalCas,
+        expected: &Expected,
+        _: &Prepared,
+    ) -> Result<Start, Refusal> {
         if matches!(self.mode, Mode::Hold | Mode::Spacing) {
-            return Ok(Handoff::Refused);
+            return Err(no("blocked", true));
         }
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.path)?;
-        writeln!(file, "{}", frame.command.effect)?;
-        file.sync_all()?;
-        hit("written")?;
-        let (reply, delivered) = oneshot::channel();
-        let mut command = frame.command;
-        if self.mode == Mode::WrongReceipt {
-            command.target.worker = "other".into();
+        let mut for_prompt = expected.clone();
+        if self.mode == Mode::ForeignAdmission {
+            for_prompt.prompt += 1;
         }
-        if self.mode != Mode::Lost {
-            let _ = reply.send(command);
-        }
-        Ok(Handoff::Written {
-            from_seq: 7,
-            delivered,
-        })
+        self.starts.fetch_add(1, Ordering::SeqCst);
+        Ok(Start(std::rc::Rc::new(for_prompt)))
     }
+    fn hand_off(&self, prompt: Handoff, gate: FinalGate) -> Pending {
+        let (mode, ledger, path, ownership) = (
+            self.mode,
+            self.ledger.clone(),
+            self.path.clone(),
+            self.ownership.clone(),
+        );
+        Pending(Box::pin(async move {
+            assert!(ownership.try_write().is_err());
+            assert_eq!(prompt.command_id, format!("{}{ID}", Fake::ID_PREFIX));
+            assert_eq!(prompt.content[0]["text"], "hello");
+            assert_eq!(prompt.cmid.as_deref(), Some("m"));
+            assert_eq!(prompt.provider, "codex");
+            assert!(prompt.account.is_default());
+            let marked: String = ledger
+                .read(|db| {
+                    Ok(db.query_row(
+                        "SELECT command_id FROM core_delivery_sends WHERE outcome='unknown'",
+                        [],
+                        |row| row.get(0),
+                    )?)
+                })
+                .unwrap();
+            assert_eq!(marked, prompt.command_id);
+            if mode == Mode::ClearAtGate {
+                clear(&ledger).await;
+            }
+            let outcome = match mode {
+                Mode::Repeated => Outcome::NotWritten(NotWritten::Repeated),
+                Mode::Timeout => Outcome::NotWritten(NotWritten::TooLate),
+                _ => match gate() {
+                    Err(reason) => Outcome::NotWritten(NotWritten::Gate(reason)),
+                    Ok(()) => {
+                        hit("admitted").unwrap();
+                        let mut file = OpenOptions::new()
+                            .create(true)
+                            .append(true)
+                            .open(path)
+                            .unwrap();
+                        writeln!(file, "{}", prompt.command_id).unwrap();
+                        file.sync_all().unwrap();
+                        hit("written").unwrap();
+                        match mode {
+                            Mode::Lost => Outcome::Unknown,
+                            Mode::Refused => Outcome::Refused("worker refused".into()),
+                            _ => Outcome::Delivered,
+                        }
+                    }
+                },
+            };
+            Settled {
+                session_id: prompt.session_id,
+                part: prompt.part,
+                worker_epoch: if mode == Mode::WrongReceipt {
+                    "other".into()
+                } else {
+                    prompt.worker_epoch
+                },
+                command_id: prompt.command_id,
+                outcome,
+            }
+        }))
+    }
+}
+
+async fn clear(ledger: &Ledger) {
+    ledger
+        .core::<rows::SessionTables, _>(WriteClass::Control, |tx| {
+            tx.execute("UPDATE core_session_workers SET state='cleared'", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
 }
 
 fn handler(home: HomeWriter, dir: &Path, mode: Mode) -> Direct<Fake> {
@@ -273,6 +428,8 @@ fn handler(home: HomeWriter, dir: &Path, mode: Mode) -> Direct<Fake> {
         ledger: ledger.clone(),
         floor: dir.join("floor"),
         transport: Arc::new(Fake {
+            ownership: Arc::new(RwLock::new(())),
+            starts: AtomicUsize::new(0),
             ledger,
             path: dir.join("frames"),
             permits: Arc::new(Semaphore::new(2)),
@@ -302,15 +459,24 @@ async fn one_frame_even_after_concurrent_claims_and_lost_or_foreign_receipts() -
         } else {
             assert!(a.is_err() && b.is_err() && retry.is_err());
         }
-        assert_eq!(fs::read_to_string(path.join("frames"))?, format!("{ID}\n"));
+        assert_eq!(
+            fs::read_to_string(path.join("frames"))?,
+            format!("{}{ID}\n", Fake::ID_PREFIX)
+        );
     }
     Ok(())
 }
 
 #[tokio::test]
-async fn refuses_claude_and_pause_before_admission_and_rechecks_final_gates() -> Result<()> {
+async fn refuses_claude_named_accounts_and_pause_and_rechecks_final_gates() -> Result<()> {
     for (mode, paused) in [
         (Mode::Claude, false),
+        (Mode::Named, false),
+        (Mode::NamedAtPrepare, false),
+        (Mode::Policy, false),
+        (Mode::ClearAtGate, false),
+        (Mode::Timeout, false),
+        (Mode::ForeignAdmission, false),
         (Mode::Normal, true),
         (Mode::Hold, false),
         (Mode::Spacing, false),
@@ -320,14 +486,23 @@ async fn refuses_claude_and_pause_before_admission_and_rechecks_final_gates() ->
         let path = dir.path();
         let d = handler(seed(path, paused)?, path, mode);
         let result = send(&d).await;
-        if paused || mode == Mode::Claude {
+        if paused {
             assert!(result.is_err());
-            assert_eq!(d.transport.admissions.load(Ordering::SeqCst), 0);
         } else {
-            assert_eq!(result?.outcome, EffectOutcome::NotApplied);
-            assert_eq!(send(&d).await?.outcome, EffectOutcome::NotApplied);
-            assert_eq!(d.transport.admissions.load(Ordering::SeqCst), 1);
+            let reply = result?;
+            assert_eq!(reply.outcome, EffectOutcome::NotApplied);
+            assert_eq!(reply.result[UNSTARTED], true);
+            if matches!(mode, Mode::Hold | Mode::Spacing | Mode::Limit) {
+                assert_eq!(reply.result[ACCOUNT_REFUSED], true);
+                assert_eq!(reply.result[PASSES], true);
+            }
+            assert_eq!(send(&d).await?.result, reply.result);
         }
+        let prepared = !paused && !matches!(mode, Mode::Claude | Mode::Named);
+        assert_eq!(
+            d.transport.admissions.load(Ordering::SeqCst),
+            usize::from(prepared)
+        );
         assert!(!path.join("frames").exists());
     }
     Ok(())
@@ -338,8 +513,6 @@ async fn owner_return_and_retake_stale_binding_and_old_workers_cannot_send() -> 
     for sql in [
         "UPDATE core_session_parts SET place='main'",
         "UPDATE core_session_parts SET place='leaving'",
-        "UPDATE core_session_parts SET generation=2",
-        "UPDATE core_session_bindings SET revision=2",
         "UPDATE core_session_workers SET state='ended'",
         "UPDATE core_session_workers SET state='cleared'",
         "DELETE FROM core_session_workers",
@@ -382,7 +555,8 @@ async fn kills_on_both_sides_of_each_commit_and_write_never_repeat() -> Result<(
     use std::{os::unix::process::ExitStatusExt as _, process};
     let (_, module) = module_path!().split_once("::").unwrap();
     for point in [
-        "prepared", "marking", "marked", "checked", "written", "received", "settling", "settled",
+        "prepared", "marking", "marked", "checked", "admitted", "written", "received", "settling",
+        "settled",
     ] {
         let dir = tempfile::tempdir()?;
         let path = dir.path();
@@ -402,7 +576,10 @@ async fn kills_on_both_sides_of_each_commit_and_write_never_repeat() -> Result<(
         assert_eq!(d.transport.admissions.load(Ordering::SeqCst), 0);
         let written = matches!(point, "written" | "received" | "settling" | "settled");
         if written {
-            assert_eq!(fs::read_to_string(path.join("frames"))?, format!("{ID}\n"));
+            assert_eq!(
+                fs::read_to_string(path.join("frames"))?,
+                format!("{}{ID}\n", Fake::ID_PREFIX)
+            );
         } else {
             assert!(!path.join("frames").exists());
         }
@@ -446,25 +623,59 @@ async fn lost_delivery_survives_return_and_an_older_main_view() -> Result<()> {
         })
         .await?;
     assert!(send(&d).await.is_err());
-    assert_eq!(fs::read_to_string(path.join("frames"))?, format!("{ID}\n"));
+    assert_eq!(
+        fs::read_to_string(path.join("frames"))?,
+        format!("{}{ID}\n", Fake::ID_PREFIX)
+    );
     Ok(())
 }
 
 #[tokio::test]
-async fn clear_during_admission_fences_the_leaving_commit() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let path = dir.path();
-    let d = handler(seed(path, false)?, path, Mode::ClearDuringAdmission);
-    assert!(send(&d).await.is_err());
-    assert_eq!(d.transport.admissions.load(Ordering::SeqCst), 1);
-    assert!(!path.join("frames").exists());
-    let count: i64 = d.ledger.read(|db| {
-        Ok(
-            db.query_row("SELECT count(*) FROM core_delivery_sends", [], |row| {
-                row.get(0)
-            })?,
-        )
-    })?;
-    assert_eq!(count, 0);
+async fn changes_during_admission_fence_the_leaving_commit() -> Result<()> {
+    for sql in [
+        "UPDATE core_session_parts SET generation=2",
+        "UPDATE core_session_bindings SET revision=2",
+        "UPDATE core_session_workers SET state='cleared'",
+        "UPDATE core_session_owners SET generation=2",
+    ] {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path();
+        let d = handler(seed(path, false)?, path, Mode::ChangeDuringAdmission(sql));
+        assert!(send(&d).await.is_err());
+        assert_eq!(d.transport.admissions.load(Ordering::SeqCst), 1);
+        assert!(!path.join("frames").exists());
+        let count: i64 = d.ledger.read(|db| {
+            Ok(
+                db.query_row("SELECT count(*) FROM core_delivery_sends", [], |row| {
+                    row.get(0)
+                })?,
+            )
+        })?;
+        assert_eq!(count, 0);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn repeated_is_uncertain_and_only_a_definite_refusal_returns() -> Result<()> {
+    for mode in [Mode::Repeated, Mode::Refused] {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path();
+        let d = handler(seed(path, false)?, path, mode);
+        for _ in 0..2 {
+            let reply = send(&d).await;
+            if mode == Mode::Repeated {
+                assert!(reply.is_err());
+            } else {
+                assert_eq!(reply?.outcome, EffectOutcome::NotApplied);
+            }
+        }
+        assert_eq!(
+            d.transport.starts.load(Ordering::SeqCst),
+            usize::from(mode == Mode::Refused)
+        );
+        assert_eq!(path.join("frames").exists(), mode == Mode::Refused);
+        assert!(d.transport.ownership.try_write().is_ok());
+    }
     Ok(())
 }

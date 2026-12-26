@@ -7,14 +7,14 @@ use crate::session_binding::rows as binding;
 use tokio::sync::oneshot;
 
 use super::{
-    Arc, BoxFuture, EffectHandler, EffectReply, EffectRequest, KIND, Ledger, Line, Origin,
+    Arc, BoxFuture, EffectHandler, EffectReply, EffectRequest, KIND, Ledger, Line, LocalCas,
     OwnedSemaphorePermit, PREFIX, Prompt, Semaphore, Text, rows,
 };
 use crate::{
     actor_ledger::{Connection, CoreTables, WriteClass},
     ledger_format,
     matrix_session_rules::session::Stage,
-    supervisor::p10::EgressVendor,
+    server::client_commands::build_prompt_blocks,
 };
 use anyhow::{Context as _, Result, bail, ensure};
 
@@ -22,56 +22,14 @@ mod record;
 #[cfg(test)]
 mod tests;
 
-/// From the authenticated connection and its session, never the prompt payload.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Target {
-    pub line: Line,
-    pub part: u64,
-    pub revision: i64,
-    pub worker: String,
-}
+pub mod ports;
+use super::{ACCOUNT_REFUSED, EffectOutcome, FROM_SEQ, PASSES, UNSTARTED, not_applied, refused};
+use ports::*;
+use record::Flight;
+use serde_json::json;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Command {
-    pub session: String,
-    pub owner: u64,
-    pub effect: String,
-    pub target: Target,
-}
-
-pub struct Frame {
-    pub command: Command,
-    pub body: Text,
-    pub cmid: Option<String>,
-    pub requested: bool,
-    pub origin: Option<Origin>,
-    pub by: Origin,
-}
-
-pub enum Handoff {
-    /// Only before writing a byte or passing the frame to another owner.
-    Refused,
-    /// The connection reports the command it actually delivered. Loss of
-    /// that connection is uncertain, even if the same worker comes back.
-    Written {
-        from_seq: u64,
-        delivered: oneshot::Receiver<Command>,
-    },
-}
-
-/// No live implementation. Admission must use the shared dispatch places,
-/// account policy, holds and start budget. It cannot launch or write.
-pub trait Transport: Send + Sync + 'static {
-    type Admission: Send + 'static;
-
-    fn places(&self) -> Arc<Semaphore>;
-    fn target(&self, session: &str) -> Option<Target>;
-    fn admit<'a>(&'a self, frame: &'a Frame) -> BoxFuture<'a, Result<Option<Self::Admission>>>;
-
-    /// Nonblocking. Under the protected write lock compare the exact target,
-    /// recheck all holds, limits and spacing and consume one start at the write.
-    /// Never enqueue for later, reconnect or retry. Ambiguity is an error.
-    fn try_write(&self, admission: Self::Admission, frame: Frame) -> Result<Handoff>;
+fn denial(r: Refusal) -> EffectReply {
+    not_applied(json!({"reason":r.reason, PASSES:r.passes, ACCOUNT_REFUSED:r.account}))
 }
 
 pub struct Direct<T> {
@@ -80,16 +38,7 @@ pub struct Direct<T> {
     transport: Arc<T>,
 }
 
-fn allowed(target: &Target) -> bool {
-    let provider = target.line.provider.trim();
-    !provider.is_empty()
-        && !target.line.account.trim().is_empty()
-        && !target.worker.is_empty()
-        && !provider.to_ascii_lowercase().contains("claude")
-        && EgressVendor::from_provider(provider) != EgressVendor::Anthropic
-}
-
-impl<T: Transport> Direct<T> {
+impl<T: Ports> Direct<T> {
     /// Only after the reader and the session binding schema have shipped.
     pub fn new(ledger: Ledger, floor: PathBuf, transport: Arc<T>) -> Result<Self> {
         ensure!(
@@ -102,6 +51,31 @@ impl<T: Transport> Direct<T> {
             floor,
             transport,
         })
+    }
+
+    async fn prepare(&self, e: &Expected) -> Result<T::SessionIdentity, Refusal> {
+        let unsupported = || Refusal {
+            reason: "direct delivery requires Codex and the default account".into(),
+            passes: false,
+            account: false,
+            unknown: None,
+        };
+        let line = self.transport.line(&e.session).ok_or_else(unsupported)?;
+        if line.provider != "codex"
+            || line.account != crate::provider_account::ProviderAccountId::default().as_str()
+        {
+            return Err(unsupported());
+        }
+        let id = self
+            .transport
+            .prepare(&self.ledger, self.ledger.cas(), e.clone())
+            .await?;
+        if id.session() != e.session || id.provider() != line.provider || !id.account().is_default()
+        {
+            return Err(unsupported());
+        }
+        self.transport.admit_dispatch(&e.session).await?;
+        Ok(id)
     }
 
     async fn send(
@@ -133,106 +107,182 @@ impl<T: Transport> Direct<T> {
                     .is_some_and(|id| id.starts_with(crate::superagent::PROMPT_PREFIX)),
             "supervised prompt needs its own authority"
         );
-        let target = self
+        // The guard also covers cancellation of the pending handoff. A move
+        // must take the same session's exclusive side before changing owners.
+        let _owner = self
             .transport
-            .target(&prompt.session)
-            .context("missing worker authority")?;
-        ensure!(allowed(&target), "provider refused for direct delivery");
-        let command = Command {
-            session: prompt.session.clone(),
-            owner: prompt.generation,
-            effect: request.effect_id.clone(),
-            target,
-        };
-        let flight = Arc::new(record::Flight {
-            request,
-            prompt,
-            command,
-        });
+            .ownership(&prompt.session)
+            .write_owned()
+            .await;
         let ledger = self.ledger.clone();
-        let check = flight.clone();
-        let prepared =
-            tokio::task::spawn_blocking(move || ledger.read(|db| check.prepare(db, ledger.cas())))
-                .await??;
-        let frame = match prepared {
+        let loaded = tokio::task::spawn_blocking(move || {
+            ledger.read(|db| Flight::load(db, ledger.cas(), request, prompt, T::ID_PREFIX))
+        })
+        .await??;
+        let (flight, body) = match loaded {
             record::Prepared::Known(reply) => return Ok(reply),
-            record::Prepared::New(frame) => *frame,
+            record::Prepared::New(flight, body) => (Arc::<Flight>::from(flight), body),
         };
-        let admission = self.transport.admit(&frame).await?;
+        let e = &flight.expected;
+        let prepared = self.prepare(e).await;
+        if let Err(r) = &prepared {
+            ensure!(
+                r.unknown.is_none(),
+                "account evidence unavailable: {}",
+                r.reason
+            );
+        }
+        let blocks = build_prompt_blocks(&body.text, &body.content).context("empty prompt")?;
+        let content = blocks
+            .iter()
+            .map(serde_json::to_value)
+            .collect::<Result<Vec<_>, _>>()?;
         #[cfg(test)]
         tests::hit("prepared")?;
         let mark = flight.clone();
         let floor = self.floor.clone();
-        self.ledger
+        let ports = self.transport.clone();
+        let seq = self
+            .ledger
             .core::<record::Sends, _>(WriteClass::Control, move |tx| {
                 mark.check(tx)?;
                 if !cfg!(test) {
                     ledger_format::mark_in_use(tx, &floor, ledger_format::PROMPT_SENDS)?;
                 }
+                let seq = ports.from_seq(tx, &mark.expected.session)?;
                 mark.insert(tx)?;
                 #[cfg(test)]
                 tests::hit("marking")?;
-                Ok(())
+                Ok(seq)
             })
             .await?;
         #[cfg(test)]
         tests::hit("marked")?;
-
-        let transport = self.transport.clone();
-        let check = flight.clone();
-        let handoff = self
-            .ledger
-            .between_commits(move |db| {
-                let _place = place;
-                let Some(admission) = admission else {
-                    return Ok(Handoff::Refused);
+        let mut reply = match prepared {
+            Err(r) => denial(r),
+            Ok(id) => {
+                let handoff = Handoff {
+                    session_id: e.session.clone(),
+                    part: e.part,
+                    worker_epoch: e.worker.clone(),
+                    command_id: flight.command_id.clone(),
+                    turn_id: flight.request.effect_id.clone(),
+                    cmid: flight.prompt.cmid.clone(),
+                    content,
+                    provider: id.provider().into(),
+                    account: id.account().clone(),
                 };
-                check.check(db)?;
-                let target = transport.target(&frame.command.session);
-                if target.as_ref() != Some(&frame.command.target) {
-                    return Ok(Handoff::Refused);
-                }
-                #[cfg(test)]
-                tests::hit("checked")?;
-                transport.try_write(admission, frame)
-            })
-            .await?;
-        let seq = match handoff {
-            Handoff::Refused => None,
-            Handoff::Written {
-                from_seq,
-                delivered,
-            } => {
-                ensure!(delivered.await? == flight.command, "unmatched delivery");
-                Some(from_seq)
+                self.handoff(flight.clone(), id, handoff, seq).await?
             }
         };
+        drop(place);
+        if reply.outcome == EffectOutcome::NotApplied {
+            reply.result[UNSTARTED] = json!(true);
+        }
         #[cfg(test)]
         tests::hit("received")?;
-        self.ledger
+        let reply = self
+            .ledger
             .core::<record::Sends, _>(WriteClass::Control, move |tx| {
-                flight.settle(tx, seq)?;
+                flight.settle(tx, &reply)?;
                 #[cfg(test)]
                 tests::hit("settling")?;
-                Ok(())
+                Ok(reply)
             })
             .await?;
         #[cfg(test)]
         tests::hit("settled")?;
-        Ok(record::reply(seq))
+        Ok(reply)
+    }
+
+    async fn handoff(
+        &self,
+        flight: Arc<Flight>,
+        prepared: T::SessionIdentity,
+        prompt: Handoff,
+        seq: u64,
+    ) -> Result<EffectReply> {
+        let ledger = self.ledger.clone();
+        let ports = self.transport.clone();
+        let check = flight.clone();
+        let (report, mut verdict) = oneshot::channel();
+        // Runs on the connection task. Neither the start permit nor the
+        // connection's protected write crosses an await after admission.
+        let gate: FinalGate = Box::new(move || {
+            let e = &check.expected;
+            if report.is_closed() {
+                return Err("handoff cancelled".into());
+            }
+            let decision = ledger
+                .read(|db| {
+                    check.pending(db)?;
+                    #[cfg(test)]
+                    tests::hit("checked")?;
+                    match ports.admit(db, ledger.cas(), e, &prepared) {
+                        Ok(start) => {
+                            ensure!(
+                                start.is_for(&e.session, e.prompt, &e.worker),
+                                "wrong admission"
+                            );
+                            Ok(Ok(()))
+                        }
+                        Err(r) => Ok(Err(r)),
+                    }
+                })
+                .map_err(|error| error.to_string())?;
+            let result = decision.as_ref().map(|_| ()).map_err(|r| r.reason.clone());
+            report
+                .send(decision)
+                .map_err(|_| "handoff cancelled".to_owned())?;
+            result
+        });
+        let settled = self.transport.hand_off(prompt, gate).outcome().await;
+        let e = &flight.expected;
+        ensure!(
+            settled.command_id == flight.command_id
+                && settled.session_id == e.session
+                && settled.part == e.part
+                && settled.worker_epoch == e.worker,
+            "unmatched handoff receipt"
+        );
+        match settled.outcome {
+            Outcome::Unknown | Outcome::NotWritten(NotWritten::Repeated) => {
+                bail!("prompt may have left")
+            }
+            Outcome::Delivered | Outcome::Refused(_) => {
+                ensure!(
+                    matches!(verdict.try_recv(), Ok(Ok(()))),
+                    "no matching admission"
+                );
+                if let Outcome::Refused(reason) = settled.outcome {
+                    return Ok(refused(&reason));
+                }
+                Ok(EffectReply {
+                    outcome: EffectOutcome::Applied,
+                    actual_minor: 0,
+                    result: json!({FROM_SEQ:seq}),
+                })
+            }
+            Outcome::NotWritten(NotWritten::Gate(reason)) => match verdict.try_recv() {
+                Ok(Err(r)) => Ok(denial(r)),
+                _ => Ok(refused(&reason)),
+            },
+            Outcome::NotWritten(reason) => Ok(refused(match reason {
+                NotWritten::NotConnected => "worker not connected",
+                NotWritten::Worker(r) | NotWritten::Unsupported(r) => r,
+                NotWritten::TooLate => "handoff expired",
+                NotWritten::Repeated | NotWritten::Gate(_) => unreachable!(),
+            })),
+        }
     }
 }
 
-impl<T: Transport> EffectHandler for Direct<T> {
+impl<T: Ports> EffectHandler for Direct<T> {
     fn session_places(&self) -> Option<Arc<Semaphore>> {
         Some(self.transport.places())
     }
     fn line(&self, request: &EffectRequest) -> Option<Line> {
-        Some(
-            self.transport
-                .target(request.actor.strip_prefix(PREFIX)?)?
-                .line,
-        )
+        self.transport.line(request.actor.strip_prefix(PREFIX)?)
     }
     fn dispatch(&self, _: EffectRequest) -> BoxFuture<'_, Result<EffectReply>> {
         Box::pin(async { bail!("direct delivery requires a lane permit") })
