@@ -270,6 +270,18 @@ async fn witness(ledger: &Ledger, id: &str) -> Result<Witness> {
     .await?
 }
 
+fn clear_rows(db: &Connection, id: &str) -> Result<()> {
+    db.execute(
+        "DELETE FROM core_observations_events WHERE session_id=?",
+        [id],
+    )?;
+    db.execute(
+        "DELETE FROM core_observations_tasks WHERE session_id=?",
+        [id],
+    )?;
+    Ok(())
+}
+
 async fn finish(ledger: &Ledger, id: &str, expected: Witness) -> Result<()> {
     let session = id.to_owned();
     ledger
@@ -318,7 +330,11 @@ impl Store {
         ledger: &Ledger,
         id: &str,
     ) -> Result<(Option<String>, Option<Rows>)> {
-        self.observation_pool()?;
+        let exists: bool = sql::query_scalar("SELECT EXISTS(SELECT 1 FROM sessions WHERE id=$1)")
+            .bind(id)
+            .fetch_one(self.observation_pool()?)
+            .await?;
+        ensure!(exists, "missing observation parent");
         let main = self.mark(&key(id)).await?;
         let mut seen = witness(ledger, id).await?;
         if seen.pending.is_some() {
@@ -356,7 +372,24 @@ impl Store {
     async fn fence_observations(&self) -> Result<()> {
         let pool = self.observation_pool()?;
         let mut tx = sql::immediate(pool, "observations::fence").await?;
+        // A parent can have no old observations to cascade through.
+        sql::query(&format!(
+            "CREATE TRIGGER IF NOT EXISTS sessions_observations_delete
+            BEFORE DELETE ON sessions WHEN EXISTS(SELECT 1 FROM agent_api_operations
+            WHERE owner_user_id='{MARKS}' AND parent_session_id=''
+            AND operation_id='observations:'||OLD.id
+            AND (request_hash GLOB 'moving:*' OR request_hash GLOB 'returning:*'))
+            BEGIN SELECT RAISE(ABORT,'observations are moving'); END"
+        ))
+        .execute(&mut *tx)
+        .await?;
         for table in TABLES {
+            // Replace the original unconditional DELETE guard in the same transaction.
+            sql::query(&format!(
+                "DROP TRIGGER IF EXISTS {table}_observations_DELETE"
+            ))
+            .execute(&mut *tx)
+            .await?;
             for (change, parents) in [
                 ("INSERT", "'observations:'||NEW.session_id"),
                 ("DELETE", "'observations:'||OLD.session_id"),
@@ -365,12 +398,17 @@ impl Store {
                     "'observations:'||OLD.session_id,'observations:'||NEW.session_id",
                 ),
             ] {
+                let guard = if change == "DELETE" {
+                    "(request_hash GLOB 'moving:*' OR request_hash GLOB 'returning:*')"
+                } else {
+                    "substr(request_hash,1,5)<>'main:'"
+                };
                 sql::query(&format!(
                     "CREATE TRIGGER IF NOT EXISTS {table}_observations_{change}
                      BEFORE {change} ON {table}
                      WHEN EXISTS(SELECT 1 FROM agent_api_operations
                          WHERE owner_user_id='{MARKS}' AND parent_session_id=''
-                         AND operation_id IN ({parents}) AND substr(request_hash,1,5)<>'main:')
+                         AND operation_id IN ({parents}) AND {guard})
                      BEGIN SELECT RAISE(ABORT,'observations have moved'); END"
                 ))
                 .execute(&mut *tx)
@@ -481,14 +519,7 @@ impl Store {
                         Rows::home(tx, &session)? == rows,
                         "observations changed during return"
                     );
-                    tx.execute(
-                        "DELETE FROM core_observations_events WHERE session_id=?",
-                        [&session],
-                    )?;
-                    tx.execute(
-                        "DELETE FROM core_observations_tasks WHERE session_id=?",
-                        [&session],
-                    )?;
+                    clear_rows(tx, &session)?;
                 }
                 step("between ledger rows and mark")?;
                 tx.execute(
@@ -564,5 +595,88 @@ impl Store {
         step("inside main commit")?;
         sql::commit(tx).await?;
         Ok(())
+    }
+}
+
+impl Store {
+    /// Forget one parent's observations after the main purge commits, before
+    /// retiring its transcript notes. Repeat on restart until both stores agree.
+    ///
+    /// # Errors
+    /// Absence without the durable session purge receipt never permits deletion.
+    pub async fn forget_purged_observations(&self, ledger: &Ledger, id: &str) -> Result<()> {
+        let _guard = OFFLINE.lock().await;
+        let mut tx = sql::immediate(self.observation_pool()?, "observations::purge").await?;
+        let presence: (bool, bool) = sql::query_as(crate::store::session_presence::LOOK)
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?;
+        ensure!(
+            presence == (false, true),
+            "no confirmed observation parent purge"
+        );
+        let name = key(id);
+        let main: Option<String> = sql::query_scalar(
+            "SELECT request_hash FROM agent_api_operations
+            WHERE owner_user_id=$1 AND parent_session_id='' AND operation_id=$2",
+        )
+        .bind(MARKS)
+        .bind(&name)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let seen = witness(ledger, id).await?;
+        if main.is_none() && seen.owner.is_none() && seen.pending.is_none() {
+            return Ok(());
+        }
+        let pending = if let Some(prior) = seen
+            .pending
+            .as_deref()
+            .and_then(|s| s.strip_prefix("purged:"))
+        {
+            ensure!(
+                seen.owner.is_none() && main.as_deref().is_none_or(|m| m == prior),
+                "observation purge generations disagree"
+            );
+            seen
+        } else {
+            seen.check(main.as_deref())?;
+            ensure!(main == seen.owner, "observation transfer still in progress");
+            let session = id.to_owned();
+            let receipt = format!("purged:{}", main.as_deref().unwrap_or(""));
+            ledger
+                .core::<Observations, _>(WriteClass::Control, move |db| {
+                    ensure!(
+                        Witness::read(db, &session)? == seen,
+                        "observation witness changed"
+                    );
+                    clear_rows(db, &session)?;
+                    db.execute(
+                        "DELETE FROM core_observations_moved WHERE session_id=?",
+                        [&session],
+                    )?;
+                    // Until main drops its mark, a different empty ledger is not proof.
+                    db.execute(
+                        "INSERT OR REPLACE INTO core_observations_pending VALUES(?,?)",
+                        params![session, receipt],
+                    )?;
+                    Ok(Witness {
+                        owner: None,
+                        pending: Some(receipt),
+                    })
+                })
+                .await?
+        };
+        step("after observation purge")?;
+        sql::query(
+            "DELETE FROM agent_api_operations
+            WHERE owner_user_id=$1 AND parent_session_id='' AND operation_id=$2",
+        )
+        .bind(MARKS)
+        .bind(name)
+        .execute(&mut *tx)
+        .await?;
+        sql::commit(tx).await?;
+        step("after purge mark removal")?;
+        finish(ledger, id, pending).await
     }
 }

@@ -104,7 +104,11 @@ impl Host {
         ] {
             let tx = self.db.unchecked_transaction().unwrap();
             let result = tx.execute(change, []);
-            assert_eq!(result.is_err(), fenced, "{change}: {result:?}");
+            assert_eq!(
+                result.is_err(),
+                fenced && !change.starts_with("DELETE"),
+                "{change}: {result:?}"
+            );
         }
         for table in TABLES {
             let tx = self.db.unchecked_transaction().unwrap();
@@ -263,5 +267,52 @@ async fn crash_at_each_observation_commit_boundary() {
             }
             assert!(witness(&host.ledger, "a").await.unwrap().pending.is_none());
         }
+    }
+}
+
+#[tokio::test]
+async fn purge_needs_a_receipt_and_retries_after_either_commit() {
+    use crate::store::preferences::faults::failing_at;
+    for point in ["after observation purge", "after purge mark removal"] {
+        let dir = tempfile::tempdir().unwrap();
+        let host = Host::new(dir.path()).await;
+        host.transfer(Home).await;
+        let purge = || host.store.forget_purged_observations(&host.ledger, "a");
+        assert!(purge().await.is_err());
+        host.db
+            .execute_batch("PRAGMA foreign_keys=ON; DELETE FROM sessions WHERE id='a'")
+            .unwrap();
+        assert_eq!(host.main().await, Rows::default());
+        let at: i64 = host
+            .db
+            .query_row(
+                "DELETE FROM session_purges WHERE session_id='a' RETURNING purged_at_ms",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(purge().await.is_err());
+        assert_ne!(
+            host.ledger.read(|db| Rows::home(db, "a")).unwrap(),
+            Rows::default()
+        );
+        host.db
+            .execute("INSERT INTO session_purges VALUES('a',?)", [at])
+            .unwrap();
+        assert!(failing_at(point, purge()).await.is_err());
+        purge().await.unwrap();
+        purge().await.unwrap();
+        assert_eq!(host.store.mark(&key("a")).await.unwrap(), None);
+        assert_eq!(
+            witness(&host.ledger, "a").await.unwrap(),
+            Witness {
+                owner: None,
+                pending: None
+            }
+        );
+        assert_eq!(
+            host.ledger.read(|db| Rows::home(db, "a")).unwrap(),
+            Rows::default()
+        );
     }
 }
