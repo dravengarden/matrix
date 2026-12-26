@@ -6,6 +6,7 @@
 //! A server module that starts using another base module adds it here.
 #![recursion_limit = "256"]
 
+pub mod pack_views;
 #[cfg(unix)]
 pub use cowboy::local_operator;
 #[cfg(test)]
@@ -35,7 +36,6 @@ pub mod actor_runtime;
 pub mod agent_api;
 pub mod deploy_activator;
 pub mod home_admission;
-pub mod pack_views;
 pub mod rich_packs;
 pub mod server;
 pub mod widgets;
