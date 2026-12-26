@@ -18,6 +18,8 @@ use crate::store::NoticeDeliveryState;
 mod epoch;
 #[cfg(test)]
 mod of_actors_tests;
+#[cfg(test)]
+mod superseded_tests;
 mod teardown;
 use teardown::{aborted_for_actor, strip_prompt_preamble_and_text};
 pub(super) use teardown::{
@@ -80,6 +82,27 @@ pub(super) fn clear_acked_command(shared: &Shared, command_id: &str) {
     shared.fenced_commands.lock().remove(command_id);
 }
 
+/// The worker of this notice was replaced while the Machine still had to answer. Only
+/// a refusal that says so proves that the notice reached no worker.
+fn refusal_proves_nothing(shared: &Shared, command_id: &str, reason: Option<&str>) -> bool {
+    if reason.is_some_and(|reason| reason.starts_with("unhanded:")) {
+        return false;
+    }
+    let Some(command) = shared.pending.lock().get(command_id).cloned() else {
+        return false;
+    };
+    let CoreCommand::Prompt {
+        session_id,
+        cmid: Some(cmid),
+        ..
+    } = &command
+    else {
+        return false;
+    };
+    is_runtime_ledger_notice_cmid(cmid)
+        && replacement_worker_superseded_epoch(shared, session_id, &command).is_some()
+}
+
 /// Validate session ownership, park-if-ambiguous, remove from `pending`, clear
 /// steering waiters + tracking sets, and reconcile idle guard ONLY if a live
 /// replacement worker epoch superseded the prompt's bound epoch.
@@ -92,6 +115,7 @@ pub(super) fn take_acked_command(
     reason: Option<&str>,
 ) -> Option<(Option<CoreCommand>, bool)> {
     let was_retransmitted = shared.retransmitted_sends.lock().contains(command_id);
+    let unproven = !accepted && refusal_proves_nothing(shared, command_id, reason);
     let ambiguous_entry = {
         let pending = shared.pending.lock();
         if pending.get(command_id).is_some_and(|command| {
@@ -104,7 +128,8 @@ pub(super) fn take_acked_command(
         }
         let cmd = pending.get(command_id);
         let version = pending.version(command_id);
-        if !accepted && is_ambiguous_prompt_rejection(cmd, was_retransmitted, reason) {
+        if !accepted && (unproven || is_ambiguous_prompt_rejection(cmd, was_retransmitted, reason))
+        {
             version.and_then(|v| cmd.cloned().map(|c| (v, c)))
         } else {
             None

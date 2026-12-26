@@ -102,16 +102,19 @@ async fn leaves_once(controller: &HubController, machine: &Machine) {
 }
 
 async fn a_lasting_refusal(worker: Worker) {
+    a_lasting_refusal_by(&Machine::default(), worker).await;
+}
+
+async fn a_lasting_refusal_by(machine: &Machine, worker: Worker) {
     let directory = tempfile::tempdir().unwrap();
-    let machine = Machine::default();
-    let controller = refused(directory.path(), &machine, worker).await;
+    let controller = refused(directory.path(), machine, worker).await;
     let started = machine.launches();
-    let settings = count(&machine, "set_config_option");
+    let settings = count(machine, "set_config_option");
     tokio::time::sleep(Duration::from_secs(12)).await;
 
     let tries = machine.refused_at(NOTICE);
     let launches = machine.launches();
-    let settings = count(&machine, "set_config_option") - settings;
+    let settings = count(machine, "set_config_option") - settings;
     let said = format!(
         "{worker:?}: {} tries, {started} then {launches} workers, {settings} settings",
         tries.len()
@@ -127,7 +130,7 @@ async fn a_lasting_refusal(worker: Worker) {
     assert!(launches <= 2, "{said}");
     assert!(settings <= tries.len(), "{said}");
     machine.refuse_prompts(None);
-    leaves_once(&controller, &machine).await;
+    leaves_once(&controller, machine).await;
 }
 
 #[tokio::test]
@@ -143,6 +146,149 @@ async fn a_missing_worker_gets_few_tries() {
 #[tokio::test]
 async fn a_crashed_worker_gets_few_tries() {
     a_lasting_refusal(Worker::Crashed).await;
+}
+
+/// The Machine reports the new worker after the notice was written for the last one, and
+/// before it refuses the notice.
+#[tokio::test]
+async fn a_notice_is_kept_when_its_new_worker_is_reported_before_the_refusal() {
+    let machine = Machine::default();
+    machine.report_with_prompt();
+    a_lasting_refusal_by(&machine, Worker::Crashed).await;
+}
+
+/// The same with a new worker for each try: the count and the waits go on.
+#[tokio::test]
+async fn new_workers_do_not_begin_the_tries_again() {
+    let machine = Machine::default();
+    let refuse = |machine: &Machine| machine.refuse_prompts(Some(REASON));
+    let (_directory, controller) = reported_first(&machine, refuse).await;
+    let end = Instant::now() + Duration::from_secs(13);
+    let mut seen = 0;
+    while Instant::now() < end {
+        if machine.refusals() > seen {
+            seen = machine.refusals();
+            machine.crash_unheard(S);
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    // At 0, 2 and 6 seconds.
+    let tries = machine.refused_at(NOTICE);
+    assert_eq!(tries.len(), 3, "{}", controller.explain().await);
+    assert!(tries[1] - tries[0] >= FIRST_WAIT);
+    assert!(tries[2] - tries[1] >= 2 * FIRST_WAIT);
+    machine.refuse_prompts(None);
+    leaves_once(&controller, &machine).await;
+}
+
+/// Its notice leaves in the same order. `prepare` says how the Machine answers.
+async fn reported_first(
+    machine: &Machine,
+    prepare: impl Fn(&Machine),
+) -> (tempfile::TempDir, HubController) {
+    let directory = tempfile::tempdir().unwrap();
+    let controller = idle(directory.path(), machine).await;
+    machine.report_with_prompt();
+    machine.crash_unheard(S);
+    prepare(machine);
+    let (hub, store) = (controller.hub(), controller.store());
+    crate::server::managed_calls::complete_and_notify(&hub, &store, S, "refused").await;
+    (directory, controller)
+}
+
+fn prompts(machine: &Machine) -> usize {
+    count(machine, "prompt")
+}
+
+/// Whatever drains the queue, no second prompt leaves. The text of the notice is there
+/// `drafts` times for a person.
+async fn nothing_leaves_again(controller: &HubController, machine: &Machine, drafts: usize) {
+    let sent = 2;
+    let hub = controller.hub();
+    for _ in 0..3 {
+        hub.retry_connected_wait(S);
+        hub.retry_resource_wait(S);
+        hub.wake_queued_call_notice(S, NOTICE);
+        machine.settled().await;
+    }
+    assert_eq!(prompts(machine), sent, "{}", controller.explain().await);
+    let (queue, kept) = hub.queue_and_drafts(S, |_| true).unwrap();
+    assert_eq!((queue.len(), kept.len()), (0, drafts));
+    let whole = |draft: &crate::core::QueuedMessage| draft.text.contains("refused");
+    assert!(kept.iter().all(whole), "{kept:?}");
+}
+
+/// The same after Matrix stopped and began again.
+async fn nor_after_a_restart(controller: HubController, directory: &Path, machine: &Machine) {
+    machine.settled().await;
+    controller.end(End::Crash).await;
+    machine.refuse_prompts(None);
+    let controller = HubController::start(directory, machine).await;
+    controller.start_without_gap();
+    nothing_leaves_again(&controller, machine, 1).await;
+}
+
+#[tokio::test]
+async fn an_accepted_notice_of_a_replaced_worker_leaves_once() {
+    let machine = Machine::default();
+    let (_directory, controller) = reported_first(&machine, |_| ()).await;
+    leaves_once(&controller, &machine).await;
+    nothing_leaves_again(&controller, &machine, 0).await;
+}
+
+#[tokio::test]
+async fn an_unclear_refusal_of_a_replaced_worker_is_not_tried_again() {
+    for why in ["delivery_ambiguous: the worker changed", "it did not work"] {
+        let machine = Machine::default();
+        let refuse = |machine: &Machine| machine.refuse_prompts(Some(why));
+        let (directory, controller) = reported_first(&machine, refuse).await;
+        until("the refusal", &controller, || machine.refusals() == 1).await;
+        nothing_leaves_again(&controller, &machine, 1).await;
+        nor_after_a_restart(controller, directory.path(), &machine).await;
+    }
+}
+
+#[tokio::test]
+async fn a_lost_connection_leaves_a_notice_of_a_replaced_worker_unsent() {
+    let machine = Machine::default();
+    let lose = |machine: &Machine| machine.lose_prompts(true);
+    let (directory, mut controller) = reported_first(&machine, lose).await;
+    until("it is lost", &controller, || {
+        machine.lost_prompt().is_some()
+    })
+    .await;
+    machine.lose_prompts(false);
+    controller.reconnect(&machine).await;
+    let (hub, store) = (controller.hub(), controller.store());
+    wake_notices_for_machine(&hub, Some(&store), MACHINE).await;
+    nothing_leaves_again(&controller, &machine, 1).await;
+    nor_after_a_restart(controller, directory.path(), &machine).await;
+}
+
+/// A Machine that never answers does not occupy the session for good, and the notice
+/// stays as a draft: it may have arrived.
+#[tokio::test]
+async fn a_notice_without_an_answer_ends_as_unknown_and_frees_its_session() {
+    let machine = Machine::default();
+    let lose = |machine: &Machine| machine.lose_prompts(true);
+    let (directory, controller) = reported_first(&machine, lose).await;
+    let (hub, store) = (controller.hub(), controller.store());
+    until("it is lost", &controller, || {
+        machine.lost_prompt().is_some()
+    })
+    .await;
+    machine.lose_prompts(false);
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    assert!(hub.session_has_in_flight_prompt(S), "it did not wait");
+    until("the session is free", &controller, || {
+        !hub.session_has_in_flight_prompt(S)
+    })
+    .await;
+    nothing_leaves_again(&controller, &machine, 1).await;
+    let notice = store.call_notice_by_parent_completion_id(S, NOTICE).await;
+    let state = notice.unwrap().expect("its row").state;
+    assert_eq!(state, crate::store::NoticeDeliveryState::Unknown);
+    nor_after_a_restart(controller, directory.path(), &machine).await;
 }
 
 /// Each try finds the worker gone again. No try starts more than one, and no two

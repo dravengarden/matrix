@@ -558,9 +558,8 @@ impl Hub {
             let Some(s) = sessions.get_mut(session_id) else {
                 return;
             };
-            let id = self.next_qid();
-            s.drafts.push(QueuedMessage {
-                id,
+            let draft = QueuedMessage {
+                id: self.next_qid(),
                 text,
                 content,
                 cmid: None,
@@ -568,7 +567,9 @@ impl Hub {
                 origin: Some(crate::prompt_origin::DeliveryOrigin::cowboy("managed_call")),
                 initiator: None,
                 explicit: None,
-            });
+            };
+            self.note_lost_draft(session_id, s, &notice_cid, &draft, false);
+            s.drafts.push(draft);
             let mut claims = self.inner.notice_claims.lock();
             let key = (session_id.to_owned(), notice_cid.clone());
             claims.active.remove(&key);

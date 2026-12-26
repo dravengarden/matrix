@@ -618,12 +618,11 @@ pub(in crate::remote_runtime) fn park_ambiguous_prompt_command(
     } = command
     {
         super::super::prompt_tracking::retire_command(shared, session_id, &command_id);
-        let is_call_notice = cmid.as_deref().is_some_and(is_runtime_ledger_notice_cmid);
-        if is_call_notice {
-            let reason = reason.to_owned();
-            let end = ActorPromptEnd::Unconfirmed { reason };
-            ends_for_actor(shared, session_id, &command_id, end);
-        } else {
+        let notice = cmid.as_deref().is_some_and(is_runtime_ledger_notice_cmid);
+        let end = || ActorPromptEnd::Unconfirmed {
+            reason: reason.to_owned(),
+        };
+        if !(notice && ends_for_actor(shared, session_id, &command_id, end())) {
             let (text, cleaned) =
                 strip_prompt_preamble_and_text(&shared.hub, session_id, cmid.as_deref(), content);
             shared
@@ -711,11 +710,57 @@ pub(in crate::remote_runtime) fn retire_unbound_prompts_after_reset(
     }
 }
 
+/// How long the Machine may take to say what became of a notice whose worker was
+/// replaced. The session is occupied meanwhile.
+const ANSWER_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Whether the Machine still has to answer this notice. It reports a new worker
+/// before it refuses a prompt that was written for the last one, so the report alone
+/// does not say that the notice is lost. After a second send, or on another
+/// connection, no answer would settle the first one.
+fn answer_is_due(shared: &Shared, key: &str, command: &CoreCommand) -> bool {
+    matches!(command, CoreCommand::Prompt { cmid: Some(cmid), .. }
+        if is_runtime_ledger_notice_cmid(cmid))
+        && shared.sent.lock().contains(key)
+        && !shared.retransmitted_sends.lock().contains(key)
+}
+
+/// Without an answer in time the notice may have arrived: only a person sends it again.
+fn end_unanswered_notice(shared: &Arc<Shared>, session: &str, key: String, version: u64) {
+    let (shared, session) = (Arc::downgrade(shared), session.to_owned());
+    tokio::spawn(async move {
+        tokio::time::sleep(ANSWER_LIMIT).await;
+        let Some(shared) = shared.upgrade() else {
+            return;
+        };
+        let waiting = {
+            let pending = shared.pending.lock();
+            let same = pending.version(&key) == Some(version);
+            same.then(|| pending.get(&key).cloned()).flatten()
+        };
+        let Some(command) = waiting else {
+            return;
+        };
+        let worker = shared.workers.lock().get(&session).cloned();
+        let reason = "the Machine did not say whether this notice arrived; retained as draft";
+        park_and_retire_ambiguous_pending(
+            &shared,
+            &session,
+            &key,
+            version,
+            command,
+            reason,
+            worker.as_ref(),
+        );
+    });
+}
+
 /// Park and retire any still-pending (including already-`sent`) prompt whose
 /// bound `expected_worker_epoch` was superseded by a live replacement worker
-/// snapshot while the Machine tunnel stayed connected.
+/// snapshot while the Machine tunnel stayed connected. A notice that the Machine
+/// still has to answer waits for that, for a limited time.
 pub(in crate::remote_runtime) fn retire_superseded_prompts_for_snapshot(
-    shared: &Shared,
+    shared: &Arc<Shared>,
     worker: &WorkerSnapshot,
 ) {
     if !worker.has_connected_owner()
@@ -747,6 +792,10 @@ pub(in crate::remote_runtime) fn retire_superseded_prompts_for_snapshot(
             .collect()
     };
     for (key, version, cmd) in superseded {
+        if answer_is_due(shared, &key, &cmd) {
+            end_unanswered_notice(shared, &worker.session_id, key, version);
+            continue;
+        }
         park_and_retire_ambiguous_pending(
             shared,
             &worker.session_id,
