@@ -13,17 +13,11 @@ type Definition = (&'static str, &'static [&'static str]);
 pub(super) type Rows = BTreeMap<String, Vec<Value>>;
 
 impl Group {
-    pub(super) const fn schedules(self) -> &'static [(&'static str, &'static str)] {
+    pub(super) const fn schedules(self) -> &'static [&'static str] {
         match self {
             Self::Resets => &[
-                (
-                    "provider_account_reset_schedules",
-                    "DELETE FROM provider_account_reset_schedules",
-                ),
-                (
-                    "scheduled_provider_actions",
-                    "DELETE FROM scheduled_provider_actions",
-                ),
+                "provider_account_reset_schedules",
+                "scheduled_provider_actions",
             ],
             Self::Admission => &[],
         }

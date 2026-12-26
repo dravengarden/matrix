@@ -153,7 +153,7 @@ macro_rules! domain {
                 if matches!(Group::$kind, Group::Admission) {
                     rows::protect_admission(&mut kept, other)?;
                 }
-                for &(name, _) in Group::$kind.schedules() {
+                for &name in Group::$kind.schedules() {
                     kept.get_mut(name)
                         .context("missing schedule table")?
                         .clear();
@@ -183,9 +183,11 @@ macro_rules! domain {
                 if matches!(Group::$kind, Group::Admission) {
                     return rows::persist_protections(db, rows).await;
                 }
-                for &(name, delete) in Group::$kind.schedules() {
+                for &name in Group::$kind.schedules() {
                     ensure!(rows[name].is_empty(), "cannot restore a schedule");
-                    sql::query(delete).execute(&mut *db).await?;
+                    sql::query(&format!("DELETE FROM {name}"))
+                        .execute(&mut *db)
+                        .await?;
                 }
                 Ok(())
             }

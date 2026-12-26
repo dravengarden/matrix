@@ -2951,10 +2951,8 @@
     "call:reset_timers_may_run": 1,
     "call:set_mark": 3,
     "call:set_moved_mark": 1,
-    "call:settle_as": 1
-  },
-  "components/store/src/store/quota_admission/rows.rs": {
-    "sql:delete_from:provider_account_reset_schedules": 1
+    "call:settle_as": 1,
+    "main:delete from:{name}:$kind::change_main:ffa3434e8bf04529": 1
   },
   "components/store/src/store/restore/benchmark.rs": {
     "call:insert_session": 1,
