@@ -389,80 +389,79 @@ fn killed_in(dir: &Path, action: &str, point: &str) {
     assert_eq!(status.signal(), Some(9), "{action}, {point}: {status}");
 }
 
-#[test]
-fn a_kill_at_any_step_of_a_change_moves_everything_or_nothing() {
-    let kills = [
-        ("after hold", false),
-        ("after a session is held", false),
-        ("after the plan of a birth", false),
-        ("after the birth mark", false),
-        ("after the new session is prepared", false),
-        ("before take", false),
-        ("after take", true),
-        ("after a session took over", true),
-        ("after ended", true),
-        ("before end", true),
-        ("after end", true),
-        ("after the change ended", true),
-    ];
-    in_pairs(kills, |(point, taken)| {
-        let (directory, machine) = new_one();
-        let dir = directory.path();
-        process(begins(dir, &machine, true));
-        gone(dir);
-        killed_in(dir, "there", point);
-        gone(dir);
-        // What the killed process sent is not known here, and must not matter.
-        for start in 0..2 {
-            process(async {
-                let controller = runs(dir, &machine).await;
-                let hub = controller.hub();
-                let case = format!("{point}, start {start}");
-                assert!(!hub.is_left_out(MOVED), "{case}");
-                nothing_is_open(&controller, &case);
-                let receipt = if taken { "accepted" } else { "failed" };
+session_cases! {
+    a_kill_at_any_step_of_a_change_moves_everything_or_nothing, check_change,
+    after_hold => ("after hold", false),
+    after_a_session_is_held => ("after a session is held", false),
+    after_the_plan_of_a_birth => ("after the plan of a birth", false),
+    after_the_birth_mark => ("after the birth mark", false),
+    after_the_new_session_is_prepared => ("after the new session is prepared", false),
+    before_take => ("before take", false),
+    after_take => ("after take", true),
+    after_a_session_took_over => ("after a session took over", true),
+    after_ended => ("after ended", true),
+    before_end => ("before end", true),
+    after_end => ("after end", true),
+    after_the_change_ended => ("after the change ended", true),
+}
+
+fn check_change(point: &str, taken: bool) {
+    let (directory, machine) = new_one();
+    let dir = directory.path();
+    process(begins(dir, &machine, true));
+    gone(dir);
+    killed_in(dir, "there", point);
+    gone(dir);
+    // What the killed process sent is not known here, and must not matter.
+    for start in 0..2 {
+        observed_process(async {
+            let controller = runs(dir, &machine).await;
+            let hub = controller.hub();
+            let case = format!("{point}, start {start}");
+            assert!(!hub.is_left_out(MOVED), "{case}");
+            nothing_is_open(&controller, &case);
+            let receipt = if taken { "accepted" } else { "failed" };
+            assert_eq!(
+                state_of(&controller, MOVED).as_deref(),
+                Some(receipt),
+                "{case}"
+            );
+            if taken {
                 assert_eq!(
-                    state_of(&controller, MOVED).as_deref(),
-                    Some(receipt),
+                    items(&controller),
+                    [Vec::<String>::new(), Vec::new()],
                     "{case}"
                 );
-                if taken {
+                let id = &created(dir)[0];
+                assert_eq!(
+                    state_of(&controller, id).as_deref(),
+                    Some("accepted"),
+                    "{case}"
+                );
+                let [_, drafts] = items_of(&controller, id);
+                // The message can come back as a draft that only a person sends.
+                let moved: Vec<_> = drafts.iter().filter(|id| *id != FIRST).collect();
+                assert_eq!(moved, ["draft", "waits"], "{case}");
+            } else {
+                assert_eq!(items(&controller), waiting(), "{case}");
+                for id in created(dir) {
                     assert_eq!(
-                        items(&controller),
-                        [Vec::<String>::new(), Vec::new()],
-                        "{case}"
+                        items_of(&controller, &id),
+                        [Vec::<String>::new(), Vec::new()]
                     );
-                    let id = &created(dir)[0];
-                    assert_eq!(
-                        state_of(&controller, id).as_deref(),
-                        Some("accepted"),
-                        "{case}"
-                    );
-                    let [_, drafts] = items_of(&controller, id);
-                    // The message can come back as a draft that only a person sends.
-                    let moved: Vec<_> = drafts.iter().filter(|id| *id != FIRST).collect();
-                    assert_eq!(moved, ["draft", "waits"], "{case}");
-                } else {
-                    assert_eq!(items(&controller), waiting(), "{case}");
-                    for id in created(dir) {
-                        assert_eq!(
-                            items_of(&controller, &id),
-                            [Vec::<String>::new(), Vec::new()]
-                        );
-                    }
                 }
-                assert!(first(&machine) <= 1, "{case}");
-                if !taken {
-                    nothing_leaves(&machine, 0).await;
-                    if start == 1 {
-                        is_free(&controller, MOVED).await;
-                    }
+            }
+            assert!(first(&machine) <= 1, "{case}");
+            if !taken {
+                drive(nothing_leaves(&machine, 0)).await;
+                if start == 1 {
+                    is_free(&controller, MOVED).await;
                 }
-                controller.end(End::Crash).await;
-            });
-            gone(dir);
-        }
-    });
+            }
+            controller.end(End::Crash).await;
+        });
+        gone(dir);
+    }
 }
 
 /// `MOVED` goes on with the work of `OTHER`, which is in the Trash.
@@ -548,62 +547,61 @@ fn a_receipt_that_fails_leaves_no_session_held() {
     }
 }
 
-#[test]
-fn a_kill_at_any_step_of_the_way_back_moves_everything_or_nothing() {
-    let kills = [
-        ("after hold", false),
-        ("after a session is held", false),
-        ("before take", false),
-        ("after take", true),
-        ("after a session took over", true),
-        ("after the receipt was written", true),
-        ("after the first receipt", true),
-        ("after ended", true),
-        ("before end", true),
-        ("after end", true),
-    ];
-    in_pairs(kills, |(point, taken)| {
-        let directory = tempfile::tempdir().unwrap();
-        let (dir, machine) = (directory.path(), Machine::default());
-        process(seeded(dir, &machine));
-        process(prepared(dir, &machine, false));
-        process(async {
+session_cases! {
+    a_kill_at_any_step_of_the_way_back_moves_everything_or_nothing, check_way_back,
+    after_hold => ("after hold", false),
+    after_a_session_is_held => ("after a session is held", false),
+    before_take => ("before take", false),
+    after_take => ("after take", true),
+    after_a_session_took_over => ("after a session took over", true),
+    after_the_receipt_was_written => ("after the receipt was written", true),
+    after_the_first_receipt => ("after the first receipt", true),
+    after_ended => ("after ended", true),
+    before_end => ("before end", true),
+    after_end => ("after end", true),
+}
+
+fn check_way_back(point: &str, taken: bool) {
+    let directory = tempfile::tempdir().unwrap();
+    let (dir, machine) = (directory.path(), Machine::default());
+    process(seeded(dir, &machine));
+    process(prepared(dir, &machine, false));
+    process(async {
+        let controller = runs(dir, &machine).await;
+        goes_on(&controller, dir).await;
+        controller.end(End::Release).await;
+    });
+    gone(dir);
+    killed_in(dir, "back", point);
+    gone(dir);
+    for start in 0..2 {
+        observed_process(async {
             let controller = runs(dir, &machine).await;
-            goes_on(&controller, dir).await;
-            controller.end(End::Release).await;
+            let case = format!("{point}, start {start}");
+            let rows = [OTHER, MOVED].map(|id| items_of(&controller, id));
+            let there = match taken {
+                true => json!([[[], ["draft"]], [[], []]]),
+                false => json!([[[], []], [[FIRST], ["draft"]]]),
+            };
+            assert_eq!(json!(rows), there, "{case}");
+            nothing_is_open(&controller, &case);
+            let receipt = if taken { "cancelled" } else { "accepted" };
+            for id in [OTHER, MOVED] {
+                let state = state_of(&controller, id);
+                assert_eq!(state.as_deref(), Some(receipt), "{id}, {case}");
+            }
+            if start == 1 {
+                let (status, answer) = take_back(&controller).await;
+                assert!(status.is_success(), "{case}: {answer}");
+                assert_eq!(answer["text"], "the first message", "{case}");
+                let [old, new] = seen(&controller).try_into().unwrap();
+                assert_eq!(old, (false, [vec![], vec!["draft".to_owned()]]), "{case}");
+                assert_eq!(new.1, <[Vec<String>; 2]>::default(), "{case}");
+                is_free(&controller, OTHER).await;
+            }
+            drive(nothing_leaves(&machine, 0)).await;
+            controller.end(End::Crash).await;
         });
         gone(dir);
-        killed_in(dir, "back", point);
-        gone(dir);
-        for start in 0..2 {
-            process(async {
-                let controller = runs(dir, &machine).await;
-                let case = format!("{point}, start {start}");
-                let rows = [OTHER, MOVED].map(|id| items_of(&controller, id));
-                let there = match taken {
-                    true => json!([[[], ["draft"]], [[], []]]),
-                    false => json!([[[], []], [[FIRST], ["draft"]]]),
-                };
-                assert_eq!(json!(rows), there, "{case}");
-                nothing_is_open(&controller, &case);
-                let receipt = if taken { "cancelled" } else { "accepted" };
-                for id in [OTHER, MOVED] {
-                    let state = state_of(&controller, id);
-                    assert_eq!(state.as_deref(), Some(receipt), "{id}, {case}");
-                }
-                if start == 1 {
-                    let (status, answer) = take_back(&controller).await;
-                    assert!(status.is_success(), "{case}: {answer}");
-                    assert_eq!(answer["text"], "the first message", "{case}");
-                    let [old, new] = seen(&controller).try_into().unwrap();
-                    assert_eq!(old, (false, [vec![], vec!["draft".to_owned()]]), "{case}");
-                    assert_eq!(new.1, <[Vec<String>; 2]>::default(), "{case}");
-                    is_free(&controller, OTHER).await;
-                }
-                nothing_leaves(&machine, 0).await;
-                controller.end(End::Crash).await;
-            });
-            gone(dir);
-        }
-    });
+    }
 }

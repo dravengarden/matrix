@@ -164,92 +164,100 @@ async fn stored_now(controller: &HubController) {
     assert!(stored.unwrap().unwrap());
 }
 
-#[test]
-fn only_a_person_goes_past_the_pause_of_a_settled_session_alike_in_the_hub() {
-    in_pairs([false, true], |home| {
-        let directory = tempfile::tempdir().unwrap();
-        let (dir, machine) = (directory.path(), Machine::default());
-        signed_in(dir, &machine, true);
-        process(async {
+session_cases! {
+    only_a_person_goes_past_the_pause_of_a_settled_session_alike_in_the_hub, check_pause,
+    hub => (false),
+    actor => (true),
+}
+
+fn check_pause(home: bool) {
+    let directory = tempfile::tempdir().unwrap();
+    let (dir, machine) = (directory.path(), Machine::default());
+    signed_in(dir, &machine, true);
+    observed_process(async {
+        let controller = runs(dir, &machine).await;
+        if home {
+            shifts(&controller, dir, "home").await;
+        }
+        say(&controller, "next").await;
+        stored_now(&controller).await;
+        controller.end(End::Crash).await;
+    });
+    gone(dir);
+    settled(dir, home);
+    // After it was settled, after a restart, and where it moves to from there.
+    for (when, to) in [
+        ("settled", None),
+        ("restarted", Some(!home)),
+        ("moved", Some(home)),
+    ] {
+        observed_process(async {
             let controller = runs(dir, &machine).await;
-            if home {
-                shifts(&controller, dir, "home").await;
+            let case = format!("actor={home}, {when}");
+            drive(programs_get_nothing(&controller, &machine, &case)).await;
+            if let Some(to_home) = to {
+                let to = if to_home { "home" } else { "main" };
+                shifts(&controller, dir, to).await;
+                assert_eq!(controller.hub().is_actor_session(MOVED), to_home);
+                let case = format!("{case}, to {to}");
+                drive(programs_get_nothing(&controller, &machine, &case)).await;
             }
-            say(&controller, "next").await;
             stored_now(&controller).await;
             controller.end(End::Crash).await;
         });
         gone(dir);
-        settled(dir, home);
-        // After it was settled, after a restart, and where it moves to from there.
-        for (when, to) in [
-            ("settled", None),
-            ("restarted", Some(!home)),
-            ("moved", Some(home)),
-        ] {
-            process(async {
-                let controller = runs(dir, &machine).await;
-                let case = format!("actor={home}, {when}");
-                programs_get_nothing(&controller, &machine, &case).await;
-                if let Some(to_home) = to {
-                    let to = if to_home { "home" } else { "main" };
-                    shifts(&controller, dir, to).await;
-                    assert_eq!(controller.hub().is_actor_session(MOVED), to_home);
-                    let case = format!("{case}, to {to}");
-                    programs_get_nothing(&controller, &machine, &case).await;
-                }
-                stored_now(&controller).await;
-                controller.end(End::Crash).await;
-            });
-            gone(dir);
-        }
-        process(async {
-            let controller = runs(dir, &machine).await;
-            assert_eq!(controller.hub().is_actor_session(MOVED), home);
-            // A person sends one, and the others go on waiting for a person.
-            send_now(&controller).await;
-            assert!(machine.wait_for(1).await, "{}", controller.explain().await);
-            assert_eq!(machine.settled().await[0].id, "waits");
-            programs_do_not_touch_the_turn(&controller, &machine).await;
-            machine.echo(MOVED, "waits", "waits");
-            machine.finish(MOVED);
-            idle(&controller, MOVED).await;
-            programs_get_nothing(&controller, &machine, "after one prompt").await;
-            if !home {
-                // The worker is idle, and a message has ended the turn before.
-                let hub = controller.hub();
-                hub.publish_delivery_hold(MOVED, Some("p-10".into()));
-                for caller in programs() {
-                    let text = "instead".to_owned();
-                    let sent = hub.dispatch_interrupt_once(MOVED, "p-10", text, vec![], &caller);
-                    assert!(!sent, "{caller:?}");
-                }
-                hub.publish_delivery_hold(MOVED, None);
-                nothing_leaves(&machine, 1).await;
+    }
+    observed_process(async {
+        let controller = runs(dir, &machine).await;
+        assert_eq!(controller.hub().is_actor_session(MOVED), home);
+        // A person sends one, and the others go on waiting for a person.
+        send_now(&controller).await;
+        assert!(machine.wait_for(1).await, "{}", controller.explain().await);
+        assert_eq!(drive(machine.settled()).await[0].id, "waits");
+        programs_do_not_touch_the_turn(&controller, &machine).await;
+        machine.echo(MOVED, "waits", "waits");
+        machine.finish(MOVED);
+        idle(&controller, MOVED).await;
+        drive(programs_get_nothing(
+            &controller,
+            &machine,
+            "after one prompt",
+        ))
+        .await;
+        if !home {
+            // The worker is idle, and a message has ended the turn before.
+            let hub = controller.hub();
+            hub.publish_delivery_hold(MOVED, Some("p-10".into()));
+            for caller in programs() {
+                let text = "instead".to_owned();
+                let sent = hub.dispatch_interrupt_once(MOVED, "p-10", text, vec![], &caller);
+                assert!(!sent, "{caller:?}");
             }
-            resume(&controller).await;
-            assert!(machine.wait_for(2).await, "{}", controller.explain().await);
-            assert_eq!(machine.settled().await[1].id, "next");
-            machine.echo(MOVED, "next", "next");
-            machine.finish(MOVED);
-            idle(&controller, MOVED).await;
-            // From here on a pause is an ordinary one again.
-            let program = RequestCaller::Automation;
-            let pause = |paused: bool| json!({"type": "set_paused", "paused": paused});
-            assert!(asked(&controller, &program, pause(true)).await);
-            assert!(asked(&controller, &program, pause(false)).await);
-            assert!(!paused(&controller));
-            stored_now(&controller).await;
-            controller.end(End::Release).await;
-        });
-        gone(dir);
-        process(async {
-            let controller = runs(dir, &machine).await;
-            assert!(!paused(&controller), "a person ended it for good");
-            controller.end(End::Release).await;
-        });
-        gone(dir);
+            hub.publish_delivery_hold(MOVED, None);
+            drive(nothing_leaves(&machine, 1)).await;
+        }
+        resume(&controller).await;
+        assert!(machine.wait_for(2).await, "{}", controller.explain().await);
+        assert_eq!(drive(machine.settled()).await[1].id, "next");
+        machine.echo(MOVED, "next", "next");
+        machine.finish(MOVED);
+        idle(&controller, MOVED).await;
+        // From here on a pause is an ordinary one again.
+        let program = RequestCaller::Automation;
+        let pause = |paused: bool| json!({"type": "set_paused", "paused": paused});
+        assert!(asked(&controller, &program, pause(true)).await);
+        assert!(asked(&controller, &program, pause(false)).await);
+        assert!(!paused(&controller));
+        stored_now(&controller).await;
+        controller.end(End::Release).await;
     });
+    gone(dir);
+    observed_process(async {
+        let controller = runs(dir, &machine).await;
+        assert!(!paused(&controller), "a person ended it for good");
+        controller.end(End::Release).await;
+    });
+    gone(dir);
 }
 
 /// A later release may know another reason, and an older one, which knows none, may

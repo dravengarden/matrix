@@ -853,8 +853,8 @@ async fn cut(mut actors: Actors, machine: &Machine, at: At, how: End) {
     machine.set_silent(false);
 }
 
-/// A process ends at each step. The next one sends nothing by itself, and
-/// what may have left never leaves again.
+// A process ends at each step. The next one sends nothing by itself, and
+// what may have left never leaves again.
 prompt_cases! {
     a_prompt_cut_at_any_step_is_never_sent_twice, check_cut,
     stored_crash => (At::Stored, End::Crash, 0, None),
