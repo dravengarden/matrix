@@ -13,6 +13,7 @@ use crate::{
         fixtures::session as example,
         ledger_place::{Keep, choice_tests::unfenced},
         preferences::faults::failing_at,
+        session_lineage::purge_list,
     },
 };
 
@@ -74,11 +75,7 @@ pub(super) async fn kept<D: SessionDomain>(store: &Store, session: &str) -> D::R
     let here = stay.side_of::<D>(session).await.unwrap();
     let (ledger, pool) = store.by_session::<D>().unwrap();
     if let Some(here) = here {
-        let rows = |db: &Connection| {
-            here.check::<D>(db)?;
-            D::read(db, session)
-        };
-        ledger.read(rows).unwrap()
+        here.rows(D::read).await.unwrap()
     } else {
         let there = |db: &Connection| there(db, D::NAME, session);
         assert_eq!(ledger.read(there).unwrap(), None);
@@ -321,4 +318,80 @@ async fn changes_are_refused<D: SessionDomain>(store: &Store, session: &str) {
         let refused = refused.expect_err(&format!("{table} has no row of the session"));
         assert!(refused.to_string().contains("have moved"), "{refused}");
     }
+}
+
+/// Whether `text` uses the ledger beside [`Here`], and is about the part with the tables
+/// `core_<name>_*` and the type `part`.
+fn goes_past_here(text: &str, name: &str, part: &str) -> bool {
+    let code: String = text
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .flat_map(|line| [line, "\n"])
+        .collect();
+    let about = [
+        format!("core_{name}_"),
+        format!("<{part}>"),
+        format!(", {part}>"),
+    ];
+    about.iter().any(|about| code.contains(about))
+        && (code.replace(".read()", "").contains(".read(")
+            || [
+                ".core(",
+                ".core::<",
+                ".of::<",
+                "unchecked_transaction(",
+                "Connection::open",
+            ]
+            .iter()
+            .any(|direct| code.contains(direct)))
+}
+
+/// The rows of a session that has moved have one way in, and it cannot be forgotten.
+#[test]
+fn every_part_reaches_its_rows_through_the_handle() {
+    let rows = "let rows = \"SELECT id FROM core_notes_deliveries\";";
+    for (text, past) in [
+        ("here.rows(all).await", false),
+        ("here.change(end).await", false),
+        ("let notes = here.within(tx)?;", false),
+        ("// ledger.read(all)", false),
+        ("let turn = turn.read().await;", false),
+        ("ledger.read(all)", true),
+        ("ledger\n    .read(\n|db| all(db))", true),
+        ("ledger.core(class, end).await", true),
+        ("ledger.core::<NoteTables, _>(class, end)", true),
+        ("end(&tx.of::<NoteTables>())", true),
+        ("Connection::open_with_flags(path, flags)", true),
+    ] {
+        let of = |text: &str| goes_past_here(text, "notes", "NoteTables");
+        assert_eq!(of(&format!("{rows}\n{text}")), past, "{text}");
+        let named = format!("fn end(tx: &CoreTx<'_, NoteTables>) {{}}\n{text}");
+        assert_eq!(of(&named), past, "{text}");
+        assert!(!of(&format!(
+            "SELECT id FROM core_other_rows\n{}",
+            "ledger.read(all)"
+        )));
+    }
+
+    let mut found = Vec::new();
+    let mut directories = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+    while let Some(directory) = directories.pop() {
+        for entry in std::fs::read_dir(directory).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_string_lossy();
+            if path.is_dir() {
+                directories.push(path);
+            } else if name.ends_with(".rs") && !name.contains("test") {
+                let text = std::fs::read_to_string(&path).unwrap();
+                let parts = purge_list::one_by_one_parts();
+                if parts
+                    .iter()
+                    .any(|(name, part)| goes_past_here(&text, name, part))
+                {
+                    found.push(path);
+                }
+            }
+        }
+    }
+    assert!(found.is_empty(), "use `Here` instead: {found:?}");
 }
