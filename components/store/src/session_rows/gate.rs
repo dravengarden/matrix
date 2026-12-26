@@ -10,7 +10,7 @@ use crate::ledger_format::{self, SESSIONS};
 /// release that cannot read it.
 #[derive(Debug, Clone)]
 pub struct Gate {
-    floor: PathBuf,
+    pub(crate) floor: PathBuf,
     writes: &'static [u32],
 }
 

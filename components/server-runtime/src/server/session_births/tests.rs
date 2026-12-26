@@ -38,7 +38,7 @@ fn registration(kind: &Kind) -> SessionRegistration {
         title: "title".into(),
         origin: SessionOrigin::Api,
         system: matches!(kind, Kind::System { .. }),
-        owner_user_id: None,
+        owner_user_id: matches!(kind, Kind::Experiment { .. }).then(|| "o".into()),
         owner_username: None,
     }
 }
@@ -141,12 +141,21 @@ async fn no_writer_and_no_other_provider_can_reserve_even_an_empty_plan() {
     let home = Home::new().await;
     let store = &home.desk.store;
     let ledger = home.desk.host.ledger();
-    let off = Writer::new(ledger.clone(), home.desk.directory().join("floor"));
+    let off = Writer::new(
+        ledger.clone(),
+        &Gate::new(home.desk.directory().join("floor")),
+    );
     assert!(
         off.claim(store, ID, "codex", "key", json!({}), &plan())
             .await
             .is_err()
     );
+    let mut named = registration(&local());
+    named.provider_account_id = "00000000-0000-0000-0000-000000000001"
+        .to_owned()
+        .try_into()
+        .unwrap();
+    assert!(local().facts(&named, &plan()).is_err());
     for provider in [
         "claude-code",
         "antigravity",
@@ -234,6 +243,19 @@ async fn crash_before_or_after_the_actor_decision_never_adds_a_second_prompt() {
             home.claim(store, &kind, &plan).await.unwrap(),
             Claim::Existing
         );
+        let committed: bool = home
+            .desk
+            .host
+            .ledger()
+            .read(|db| {
+                Ok(db.query_row(
+                    "SELECT committed FROM core_birth_keys WHERE session_id=?",
+                    [ID],
+                    |row| row.get(0),
+                )?)
+            })
+            .unwrap();
+        assert!(committed);
         let state = home.desk.state_of(ID);
         assert_eq!(state.queue.len() + state.drafts.len(), 1);
         assert_eq!(state.queue.is_empty(), point == "before the birth commit");
@@ -349,17 +371,10 @@ async fn only_the_matching_child_work_can_accompany_a_birth_and_it_owns_the_prom
 async fn an_experiment_requires_its_registered_assignment_and_never_redraws() {
     let home = Home::new().await;
     let store = &home.desk.store;
-    let kind = Kind::Experiment {
-        operation: "debug".into(),
-        experiment: "exp".into(),
-        arm: "a".into(),
+    use crate::store::experiments::{
+        DebugPinRequest, EndpointReadiness, ExperimentActorKind, ExperimentPolicyFloors,
+        SessionEnrollmentInput,
     };
-    let plan = plan();
-    home.register(&kind, &plan).await;
-    let mut stored = store.stored_session(ID).await.unwrap().unwrap();
-    let meta = home.desk.hub.session_info(ID).unwrap().meta;
-    let facts = kind.facts(&registration(&kind), &plan).unwrap();
-    assert!(kind::check(store, &mut stored, &meta, facts).await.is_err());
     store
         .execute_for_test(
             "INSERT INTO users(id,username,password_algo,password_hash)
@@ -367,25 +382,58 @@ async fn an_experiment_requires_its_registered_assignment_and_never_redraws() {
         )
         .await
         .unwrap();
-    store
-        .execute_for_test(
-            "INSERT INTO experiments(id,owner_user_id,name,layer,state,
-        spec_sha256,spec_json,created_at_ms,updated_at_ms)
-        VALUES('exp','o','test','prompt','running',hex(zeroblob(32)),'{}',1,1)",
+    let spec = crate::server::experiments_api::tests::sample_cowboy_spec("birth-test");
+    let exp = store
+        .create_experiment(
+            "o",
+            &spec,
+            ExperimentPolicyFloors::default(),
+            ExperimentActorKind::Cli,
+            None,
+            "{}",
+            None,
+            "fixture",
         )
         .await
         .unwrap();
-    store
-        .execute_for_test(
-            "INSERT INTO session_experiment_assignments(session_id,session_created_at_ms,
-        agent_no,experiment_id,experiment_revision,layer,arm_id,assignment_source,
-        exposure_state,resolved_target_json,assigned_at_ms)
-        SELECT id,created_at_ms,1,'exp',1,'prompt','a','debug_pin','assigned_pending','{}',1
-        FROM sessions WHERE id='child'",
-        )
+    let kind = Kind::Experiment {
+        operation: "debug".into(),
+        experiment: exp.id.clone(),
+        arm: "control".into(),
+    };
+    let plan = plan();
+    assert_eq!(
+        home.claim(store, &kind, &plan).await.unwrap(),
+        Claim::Register
+    );
+    home.desk.hub.await_birth(ID, REASON);
+    let mut meta = Hub::prepare_session(registration(&kind));
+    meta.status = Status::Running;
+    let mut input = SessionEnrollmentInput {
+        enabled: true,
+        debug_pin: Some(DebugPinRequest {
+            experiment_id: exp.id,
+            arm_id: "control".into(),
+        }),
+        ..Default::default()
+    };
+    // A failed enrollment must roll back the session too.
+    assert!(
+        store
+            .insert_session_with_enrollment(&meta, Some(&input))
+            .await
+            .is_err()
+    );
+    assert!(store.stored_session(ID).await.unwrap().is_none());
+    input
+        .endpoint_readiness
+        .insert("cowboy_mcp:v1_current".into(), EndpointReadiness::ready());
+    let before = store
+        .insert_session_with_enrollment(&meta, Some(&input))
         .await
         .unwrap();
-    let before = store.list_session_experiment_assignments(ID).await.unwrap();
+    assert_eq!(before.len(), 1);
+    assert!(home.desk.hub.project_persisted_session(meta));
     home.begin(&plan).await.unwrap();
     assert_eq!(
         home.claim(store, &kind, &plan).await.unwrap(),

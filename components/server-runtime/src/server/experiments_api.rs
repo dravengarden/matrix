@@ -1353,7 +1353,7 @@ pub async fn evaluate_running_experiments_once(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::store::experiments::{
         ArmOverrides, ArmRole, ArmSpec, CowboyMcpOverride, EndpointReadiness,
@@ -1362,7 +1362,7 @@ mod tests {
         TargetingSpec,
     };
 
-    fn sample_cowboy_spec(id: &str) -> ExperimentSpec {
+    pub(in crate::server) fn sample_cowboy_spec(id: &str) -> ExperimentSpec {
         ExperimentSpec {
             schema: 1,
             id: id.to_owned(),

@@ -323,6 +323,7 @@ pub(super) fn import_birth(
         .is_ok_and(|bytes| bytes.len() <= snapshot::MAX_BYTES - super::super::RESERVED_BYTES);
     Stays::check((!fits).then_some(Refusal::Hub("too_many_prompts")))?;
     Ok(Import {
+        birth: None,
         generation,
         state,
         texts,

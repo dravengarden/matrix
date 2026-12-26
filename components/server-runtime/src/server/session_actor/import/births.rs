@@ -106,17 +106,18 @@ impl<B: PoolBackend, E: ActorPackExecutor> Moves<'_, B, E> {
             .birth_facts(self.host.ledger(), session, plan)
             .await?;
         let keyed_system = facts.is_some() && status.meta.system;
-        let managed = match facts {
-            Some(facts) => {
-                crate::server::session_births::kind::check(
+        let (managed, birth) = match facts {
+            Some((facts, digest)) => {
+                let managed = crate::server::session_births::kind::check(
                     self.store,
                     &mut stored,
                     &status.meta,
                     facts,
                 )
-                .await?
+                .await?;
+                (managed, Some(digest))
             }
-            None => self.hub.is_managed_child(session),
+            None => (self.hub.is_managed_child(session), None),
         };
         let hub = Leaving::of_a_birth(
             plan.prompt.iter().cloned().collect(),
@@ -136,6 +137,8 @@ impl<B: PoolBackend, E: ActorPackExecutor> Moves<'_, B, E> {
             managed,
             automated: self.hub.is_automation_run(session),
         };
-        build::import_birth(&sides, generation, now_ms(), keyed_system)
+        let mut import = build::import_birth(&sides, generation, now_ms(), keyed_system)?;
+        import.birth = birth;
+        Ok(import)
     }
 }

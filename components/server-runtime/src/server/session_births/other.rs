@@ -8,16 +8,13 @@ use anyhow::{Context as _, Result, ensure};
 pub use super::kind::Kind;
 use super::{AppState, Birth, New, Place, REASON, write_plan};
 use crate::{
-    server::{home_domains::HomeDomains, provider_accounts::registration},
-    store::{
-        experiments::DebugPinRequest,
-        session_marks::births::keyed::{Claim, Writer},
-    },
+    server::provider_accounts::registration,
+    store::{experiments::DebugPinRequest, session_marks::births::keyed::Claim},
 };
 
 pub enum Creation {
     /// Complete the caller's settings and pass this to session_births::finish.
-    Registered(Birth),
+    Registered(Box<Birth>),
     /// Retry the same creation later. Do not start a worker or send.
     Open,
     /// Use the existing session. No setup or initial prompt is owed.
@@ -31,7 +28,6 @@ pub enum Creation {
 /// A refused or uncertain registration must never fall back to the Hub.
 pub async fn create(
     state: &Arc<AppState>,
-    home: &HomeDomains,
     kind: &Kind,
     mut new: New<'_>,
     scheduling: Option<u64>,
@@ -51,8 +47,7 @@ pub async fn create(
         "births are off"
     );
     let births = source.0.get().context("missing actors")?;
-    let (ledger, floor) = home.ledger();
-    let writer = Writer::new(ledger, floor.context("missing reader floor")?);
+    let writer = births.actors.birth_writer(&births.sessions);
     let key = kind.key()?;
     new.message = format!("initial:{id}");
     let mut plan = write_plan(state, &new).map_err(anyhow::Error::msg)?;
@@ -76,7 +71,7 @@ pub async fn create(
         session: id.clone(),
         plan: Some(plan),
     };
-    if let Kind::Experiment {
+    let _pin = if let Kind::Experiment {
         experiment, arm, ..
     } = kind
     {
@@ -87,15 +82,24 @@ pub async fn create(
                 arm_id: arm.clone(),
             },
         );
-    }
+        Some(Pin(&state.hub, id))
+    } else {
+        None
+    };
     let result = if matches!(kind, Kind::Local { .. }) {
         registration::register_local(&state.accounts, registration.clone()).await
     } else {
         registration::register(&state.accounts, registration.clone(), scheduling).await
     };
-    if matches!(kind, Kind::Experiment { .. }) {
-        state.hub.clear_experiment_debug_pin(id);
-    }
     result.map_err(anyhow::Error::msg)?;
-    Ok(Creation::Registered(birth))
+    Ok(Creation::Registered(Box::new(birth)))
+}
+
+// Cancellation while the registration future is waiting must clear a staged pin too.
+struct Pin<'a>(&'a crate::core::Hub, &'a str);
+
+impl Drop for Pin<'_> {
+    fn drop(&mut self) {
+        self.0.clear_experiment_debug_pin(self.1);
+    }
 }

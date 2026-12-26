@@ -21,8 +21,24 @@ impl CoreTables for Keys {
     const STEPS: &'static [&'static str] = &["CREATE TABLE core_birth_keys(
             operation TEXT PRIMARY KEY,
             session_id TEXT NOT NULL UNIQUE,
-            request TEXT NOT NULL
+            request TEXT NOT NULL,
+            committed INTEGER NOT NULL CHECK(committed IN (0,1))
         ) STRICT;"];
+}
+
+/// Record generation one in the same transaction that installs the queue.
+/// This evidence stays even after the session is no longer present.
+///
+/// # Errors
+/// A previously consumed or different reservation aborts the whole turn.
+pub fn seal(tx: &crate::session_rows::Tx<'_>, session: &str, digest: &str) -> Result<()> {
+    let changed = tx.of::<Keys>().execute(
+        "UPDATE core_birth_keys SET committed=1
+         WHERE session_id=? AND request=? AND committed=0",
+        [session, digest],
+    )?;
+    ensure!(changed == 1, "birth reservation unavailable");
+    Ok(())
 }
 
 /// A keyed plan is deliberately unreadable as an ordinary plan by older readers.
@@ -62,10 +78,10 @@ pub struct Writer {
 
 impl Writer {
     #[must_use]
-    pub fn new(ledger: Ledger, floor: PathBuf) -> Self {
+    pub fn new(ledger: Ledger, gate: &crate::session_rows::Gate) -> Self {
         Self {
             ledger,
-            floor,
+            floor: gate.floor.clone(),
             writes: ledger_format::WRITES,
         }
     }
@@ -80,7 +96,7 @@ impl Writer {
         }
     }
 
-    async fn reserve(&self, session: &str, keyed: &Keyed) -> Result<()> {
+    async fn reserve(&self, session: &str, keyed: &Keyed) -> Result<bool> {
         let (writes, floor) = (self.writes, self.floor.clone());
         ensure!(
             writes.contains(&SESSION_BIRTHS),
@@ -96,27 +112,27 @@ impl Writer {
         self.ledger
             .core::<Keys, _>(WriteClass::Control, move |tx| {
                 ledger_format::mark_as(tx, &floor, SESSION_BIRTHS, writes)?;
-                let old: Option<(String, String)> = tx
+                let old: Option<(String, String, bool)> = tx
                     .query_row(
-                        "SELECT session_id,request FROM core_birth_keys WHERE operation=?",
+                        "SELECT session_id,request,committed FROM core_birth_keys WHERE operation=?",
                         [&op],
-                        |row| Ok((row.get(0)?, row.get(1)?)),
+                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                     )
                     .optional()?;
-                if let Some((reserved, request)) = old {
+                if let Some((reserved, request, committed)) = old {
                     ensure!(
                         reserved == id && request == digest,
                         "creation key already bound"
                     );
-                    return Ok(());
+                    return Ok(committed);
                 }
                 let changed = tx.execute(
-                    "INSERT INTO core_birth_keys SELECT ?,?,? WHERE NOT EXISTS
+                    "INSERT INTO core_birth_keys SELECT ?,?,?,0 WHERE NOT EXISTS
                  (SELECT 1 FROM core_session_owners WHERE session_id=?)",
                     params![op, id, digest, id],
                 )?;
                 ensure!(changed == 1, "the ledger already knows this session");
-                Ok(())
+                Ok(false)
             })
             .await
     }
@@ -146,7 +162,7 @@ impl Writer {
             facts,
             plan: plan.clone(),
         };
-        self.reserve(session, &keyed).await?;
+        let committed = self.reserve(session, &keyed).await?;
         #[cfg(any(test, feature = "test-support"))]
         super::faults::hit("after the birth key")?;
         let (owner, generation) = ask(&self.ledger, session).await?;
@@ -156,7 +172,9 @@ impl Writer {
                 .bind(session)
                 .fetch_one(&db.pool)
                 .await?;
+        ensure!(!committed || generation > 0, "birth already consumed");
         if generation > 0 {
+            ensure!(committed, "birth has no matching actor commit");
             ensure!(registered, "the main Store lacks the registered session");
             return match (owner, mark) {
                 (Owner::Actor(n), Some(Mark::Moved { generation: m })) if n == m => {
@@ -202,29 +220,35 @@ impl Store {
         ledger: &Ledger,
         session: &str,
         plan: &Plan,
-    ) -> Result<Option<Value>> {
+    ) -> Result<Option<(Value, String)>> {
         let raw = self.birth_text(session).await?;
         if serde_json::from_str::<Plan>(&raw).is_ok() {
             return Ok(None);
         }
         let keyed: Keyed = serde_json::from_str(&raw)?;
         let digest = keyed.digest()?;
-        let (id, ledger) = (session.to_owned(), ledger.clone());
+        let (id, ledger, request) = (session.to_owned(), ledger.clone(), digest.clone());
         let op = keyed.operation;
-        tokio::task::spawn_blocking(move || ledger.read(|db| {
-            let found: bool = db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM core_birth_keys WHERE operation=? AND session_id=? AND request=?)",
-                params![op, id, digest], |row| row.get(0),
-            )?;
-            ensure!(found, "birth key mismatch");
-            Ok(())
-        })).await?.context("read the birth key")?;
+        tokio::task::spawn_blocking(move || {
+            ledger.read(|db| {
+                let found: bool = db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM core_birth_keys
+                     WHERE operation=? AND session_id=? AND request=? AND committed=0)",
+                    params![op, id, request],
+                    |row| row.get(0),
+                )?;
+                ensure!(found, "birth key mismatch");
+                Ok(())
+            })
+        })
+        .await?
+        .context("read the birth key")?;
         let supplied = serde_json::to_value(plan)?;
         ensure!(
             supplied == serde_json::to_value(&keyed.plan)?
                 || supplied == serde_json::to_value(keyed.plan.interrupted())?,
             "birth plan mismatch"
         );
-        Ok(Some(keyed.facts))
+        Ok(Some((keyed.facts, digest)))
     }
 }

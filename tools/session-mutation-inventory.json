@@ -1111,6 +1111,13 @@
     "call:mark_session": 1,
     "call:record_session_error": 1
   },
+  "components/server-runtime/src/server/session_births/kind.rs": {
+    "setting:SESSION_WORKFLOW_AGENT_IDENTITY_PREFIX": 1
+  },
+  "components/server-runtime/src/server/session_births/other.rs": {
+    "call:clear_experiment_debug_pin": 1,
+    "call:stage_experiment_debug_pin": 1
+  },
   "components/server-runtime/src/server/session_configuration.rs": {
     "call:set_config_preference": 1,
     "call:set_dormant_config_choices": 1,

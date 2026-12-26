@@ -172,7 +172,7 @@ impl Desk {
 
     /// The Store as a second start sees it, with the ledger of this test, until
     /// every session is there. No Machine connects.
-    pub async fn start(&self, copy: &Path) -> Start {
+    pub(super) async fn start(&self, copy: &Path) -> Start {
         self.flushed().await;
         let clock = Instant::now();
         let store = store(copy).await;

@@ -46,6 +46,8 @@ pub(super) struct Facts {
     account: String,
     machine: String,
     cwd: String,
+    binding: Option<crate::execution_environment::ExecutionBinding>,
+    generation: String,
 }
 
 impl Kind {
@@ -87,6 +89,10 @@ impl Kind {
                 registration.machine_id == "local" && registration.execution_binding.is_none(),
                 "not a local session"
             );
+            ensure!(
+                registration.provider_account_id.is_default() || plan.prompt.is_none(),
+                "named_account_requires_enrolled_runtime"
+            );
         }
         ensure!(
             self.work().is_none() || plan.prompt.is_none(),
@@ -98,6 +104,8 @@ impl Kind {
             account: registration.provider_account_id.as_str().to_owned(),
             machine: registration.machine_id.clone(),
             cwd: registration.cwd.clone(),
+            binding: registration.execution_binding.clone(),
+            generation: registration.provider_generation_digest.clone(),
         })?)
     }
 }
@@ -119,7 +127,9 @@ pub(crate) async fn check(
             && facts.owner == meta.owner_user_id
             && facts.account == meta.provider_account_id.as_str()
             && facts.machine == meta.machine_id
-            && facts.cwd == meta.cwd,
+            && facts.cwd == meta.cwd
+            && facts.binding == meta.execution_binding
+            && facts.generation == meta.provider_generation_digest,
         "registration differs from its birth"
     );
     let system = matches!(facts.kind, Kind::System { .. });

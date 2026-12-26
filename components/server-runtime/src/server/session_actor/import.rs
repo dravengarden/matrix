@@ -60,6 +60,9 @@ impl std::error::Error for Stays {}
 pub struct Import {
     /// The number of this move.
     pub generation: u64,
+    /// Only the first commit of a keyed birth consumes its reservation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    birth: Option<String>,
     pub state: State,
     pub texts: Vec<(String, Text)>,
     pub ids: Ids,
@@ -103,6 +106,7 @@ impl SessionActor {
     fn takes(&self, id: &str, now_ms: i64, import: Import) -> Result<Decision<Value, Reply>> {
         let Import {
             generation,
+            birth,
             mut state,
             texts,
             ids,
@@ -136,6 +140,10 @@ impl SessionActor {
         let write: CoreRows = Box::new(move |home, _| {
             home.core::<SessionTables, _>(|tx| {
                 rows::take(tx, &id)?;
+                if let Some(digest) = &birth {
+                    ensure!(generation == 1, "a birth is the first move");
+                    crate::store::session_marks::births::keyed::seal(tx, &id, digest)?;
+                }
                 ensure!(
                     rows::generation(tx, &id)? == Some(generation),
                     "the session has moved in between"
