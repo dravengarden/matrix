@@ -30,7 +30,7 @@ impl preferences::source::PreferenceCommands for Offline {
 }
 
 impl Trial {
-    async fn special(&self, name: &str) -> Answer {
+    pub(super) async fn special(&self, name: &str) -> Answer {
         let (s, home, ledger, floor) =
             (&self.store, &self.step.home, &self.ledger, &self.step.floor);
         let forward = self.step.action == "forward";

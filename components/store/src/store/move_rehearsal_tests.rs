@@ -1,4 +1,4 @@
-//! Workers for tools/move-rehearsal. Only the parent knows the source backup.
+//! Workers for components/store/tests/move-rehearsal. Only the parent knows the source backup.
 use super::{
     DomainPlace, Store,
     account_controls::ledger::HoldTables,
@@ -257,7 +257,7 @@ impl Trial {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "only through tools/move-rehearsal/run.py"]
+#[ignore = "only through components/store/tests/move-rehearsal/run.py"]
 async fn step() -> Result<()> {
     let trial = Trial::start(Step::take()?).await?;
     let result = trial
@@ -288,5 +288,16 @@ async fn move_rehearsal_fixture() -> Result<()> {
     assert_eq!(trial.run().await?, "home");
     trial.step.action = "back".into();
     assert_eq!(trial.run().await?, "main");
+    Ok(())
+}
+
+#[test]
+fn move_rehearsal_controller() -> Result<()> {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/move-rehearsal/test_run.py");
+    let status = std::process::Command::new("python3")
+        .arg("-IB")
+        .arg(script)
+        .status()?;
+    anyhow::ensure!(status.success(), "rehearsal controller tests");
     Ok(())
 }
