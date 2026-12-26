@@ -11,6 +11,16 @@ type Definition = (&'static str, &'static [&'static str]);
 pub(super) type Rows = std::collections::BTreeMap<String, Vec<Value>>;
 
 impl Group {
+    pub(super) const fn schedules(self) -> &'static [&'static str] {
+        match self {
+            Self::Resets => &[
+                "provider_account_reset_schedules",
+                "scheduled_provider_actions",
+            ],
+            Self::Admission => &[],
+        }
+    }
+
     // Parent rows before the rows that reference them.
     pub(super) const fn definitions(self) -> &'static [Definition] {
         match self {
