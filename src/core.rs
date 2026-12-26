@@ -1786,7 +1786,7 @@ struct HubInner {
     /// snapshot after the control plane restarts. Broker registry placeholders
     /// do not settle this set; a bounded server-side grace timer finalizes the
     /// remainder as genuine interruptions.
-    runtime_reconciliation: Mutex<HashSet<String>>,
+    runtime_reconciliation: runtime_reconciliation::Restored,
     lost_drafts: lost_handoffs::Drafts,
     /// Sessions marked Interrupted because their restored turn was absent
     /// from the reconnecting worker's snapshot.
@@ -1979,7 +1979,7 @@ impl Hub {
                 purged_sidebar_continuations: Mutex::new(HashMap::new()),
                 admin_cardea_issuer: Default::default(),
                 product_permissions: Mutex::new(product_permissions::Observations::default()),
-                runtime_reconciliation: Mutex::new(HashSet::new()),
+                runtime_reconciliation: runtime_reconciliation::Restored::default(),
                 lost_drafts: Default::default(),
                 restart_interrupted: Mutex::new(HashMap::new()),
                 config_in_flight: Mutex::new(HashMap::new()),
@@ -2422,7 +2422,7 @@ impl Hub {
                 worker_background::restore_native_thread(&mut meta, runtime);
                 if was_busy {
                     if defer_missing_busy {
-                        self.inner.runtime_reconciliation.lock().insert(id.clone());
+                        (self.inner.runtime_reconciliation.waiting.lock()).insert(id.clone(), None);
                     } else {
                         interrupted.push(id.clone());
                     }
@@ -4269,8 +4269,10 @@ mod compaction_usage_tests;
 #[cfg(all(test, feature = "full"))]
 mod session_meta_wire_tests;
 
-pub use runtime_reconciliation::RESTART_DETAIL;
+#[cfg(test)]
+pub(crate) use runtime_reconciliation::BEFORE_THE_ROW;
 pub(crate) use runtime_reconciliation::normal_turn_completion;
+pub use runtime_reconciliation::{REPEAT_LIMIT, RESTART_DETAIL};
 
 #[cfg(test)]
 #[test]
