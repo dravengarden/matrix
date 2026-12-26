@@ -1,5 +1,7 @@
 //! How prompts leave and what becomes of them.
 
+use serde::{Deserialize, Serialize};
+
 use super::super::{Rules, Status, flight, queue, request, restart, settled, stop};
 use super::items::{CameBack, has_cmid, position};
 use super::{
@@ -7,6 +9,14 @@ use super::{
 };
 
 type Done = Result<(), Refusal>;
+
+/// A recovery draft as it was made, and what its prompt left under.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Untouched {
+    pub id: String,
+    /// Its own message ID and that of the attempt. It left under one of them.
+    pub left_as: Vec<String>,
+}
 
 impl State {
     /// What stands between the session and its next prompt. `unread` is
@@ -782,22 +792,30 @@ impl Turn<'_> {
             by: None,
             ..sent.item
         });
-        self.parked(id);
+        self.parked(id, absent.to_vec());
         Ok(())
     }
 
-    fn parked(&mut self, id: String) {
-        self.s.untouched.push(id.clone());
+    fn parked(&mut self, id: String, left_as: Vec<String>) {
+        let draft = Untouched {
+            id: id.clone(),
+            left_as,
+        };
+        self.s.untouched.push(draft);
         self.events.push(Event::Parked { id });
     }
 
     /// See [`super::Command::Shown`].
-    pub(super) fn shown(&mut self, cmid: &str, origin: &Origin) {
+    pub(super) fn shown(&mut self, cmid: &str, origin: Option<&Origin>) {
         let at = self.s.drafts.iter().position(|item| {
+            let left = |draft: &Untouched| {
+                draft.id == item.id && draft.left_as.iter().any(|left| left == cmid)
+            };
+            // Another prompt can have used its own message ID before.
+            let own = item.cmid.as_deref() != Some(cmid) || item.origin.as_ref() == origin;
             item.kind == Kind::Recovery
-                && item.cmid.as_deref() == Some(cmid)
-                && item.origin.as_ref() == Some(origin)
-                && self.s.untouched.contains(&item.id)
+                && own
+                && self.s.untouched.iter().any(left)
                 && !self.s.is_steered(&item.id)
                 && !self.s.is_held(&item.id)
                 && (self.s.editing.as_ref()).is_none_or(|open| open.id != item.id)
@@ -844,8 +862,9 @@ impl Turn<'_> {
             item.kind = Kind::Recovery;
             item.by = None;
             let id = item.id.clone();
+            let left_as = item.cmid.iter().chain([&id]).cloned().collect();
             self.s.drafts.push(item);
-            self.parked(id);
+            self.parked(id, left_as);
             return Ok(());
         }
         let at = queue::return_position(self.s.queue_facts().head_requested);
@@ -873,6 +892,7 @@ impl Turn<'_> {
         }
         self.put(&new.id);
         let id = new.id.clone();
+        let left_as = new.cmid.iter().cloned().collect();
         self.s.drafts.push(Item {
             id: new.id,
             cmid: new.cmid,
@@ -882,7 +902,7 @@ impl Turn<'_> {
             schedule: None,
             request: None,
         });
-        self.parked(id);
+        self.parked(id, left_as);
     }
 
     /// The turn is over, so its prompt needs no copy any more.

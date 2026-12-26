@@ -446,6 +446,31 @@ pub(super) fn worker_left(shared: &Shared, session_id: &str) {
     shared.hub.worker_left(session_id, waits);
 }
 
+/// The message ID of the prompt that an event shows.
+pub(super) struct Shown(Option<String>);
+
+impl Shown {
+    /// See [`observe_worker_event`].
+    pub(super) fn observe(shared: &Shared, session_id: &str, event: &RuntimeEvent) -> Self {
+        observe_worker_event(shared, session_id, event);
+        let RuntimeEvent::Update { update, cmid } = event else {
+            return Self(None);
+        };
+        let echo = update
+            .get("sessionUpdate")
+            .and_then(serde_json::Value::as_str);
+        let shows = echo == Some("user_message_chunk");
+        Self(cmid.clone().filter(|_| shows))
+    }
+
+    /// After the transcript has it: until then a draft can still be made of it.
+    pub(super) fn withdraw_draft(self, shared: &Shared, session_id: &str) {
+        if let Some(cmid) = self.0 {
+            shared.hub.withdraw_echoed_draft(session_id, &cmid);
+        }
+    }
+}
+
 /// Retire tracked in-flight prompts once the worker confirms delivery via a
 /// matching `user_message_chunk` echo or finishes the turn via `TurnEnded`.
 ///
@@ -486,7 +511,6 @@ pub(super) fn observe_worker_event(shared: &Shared, session_id: &str, event: &Ru
             let of = crate::core::Of::Message(id, None);
             (shared.hub).end_actor_prompt(session_id, of, crate::core::ActorPromptEnd::Delivered);
             shared.in_flight_prompts.lock().retire_cmid(session_id, id);
-            shared.hub.withdraw_echoed_draft(session_id, id);
             shared.hub.mutate_in_flight_prompts(
                 session_id,
                 InFlightPromptMutation::RetireCmid { cmid: id.clone() },

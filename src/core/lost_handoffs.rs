@@ -49,12 +49,13 @@ impl HandoffOwner {
 
 /// A draft as it was made here.
 pub(super) struct Draft {
-    id: String,
-    text: String,
-    content: Vec<serde_json::Value>,
+    pub id: String,
+    pub text: String,
+    pub content: Vec<serde_json::Value>,
 }
 
-/// By session and the client message ID of the prompt.
+/// By session and the message ID under which the prompt left. An entry is made
+/// with its draft, under the lock of the sessions.
 pub(super) type Drafts = parking_lot::Mutex<std::collections::HashMap<(String, String), Draft>>;
 
 /// The commands of prompts that this process handed over, by session, and that
@@ -104,6 +105,19 @@ impl LostHandoff {
     #[must_use]
     pub fn cmid(&self) -> &str {
         &self.handoff.cmid
+    }
+
+    /// Whether this process saw the worker end that had it.
+    #[must_use]
+    pub const fn is_left(&self) -> bool {
+        self.left
+    }
+
+    /// The message IDs under which it can have left.
+    #[must_use]
+    pub fn left_as(&self) -> Vec<String> {
+        let attempt = self.handoff.actor_attempt.iter();
+        attempt.chain([&self.handoff.cmid]).cloned().collect()
     }
 
     /// Whether it is one of these attempts of an actor.
@@ -269,7 +283,7 @@ impl Hub {
             .filter_map(|part| part.get("text")?.as_str())
             .collect::<Vec<_>>()
             .join("\n");
-        self.park_uncertain_prompt(session, text, content, cmid);
+        self.park_recovery_draft(session, text, content, cmid);
         let reason = if left {
             "The agent stopped before it showed this prompt; retained as draft"
         } else {
@@ -278,36 +292,24 @@ impl Hub {
         self.broadcast_error(Some(session.to_owned()), reason.to_owned());
     }
 
-    /// Nobody knows whether the agent has this prompt. It becomes a draft, which
-    /// goes again when the agent shows the prompt after all.
-    pub(crate) fn park_uncertain_prompt(
-        &self,
-        session: &str,
-        text: String,
-        content: Vec<serde_json::Value>,
-        cmid: Option<String>,
-    ) {
-        self.park_recovery_draft(session, text.clone(), content.clone(), cmid.clone());
-        let draft = self.inspect_session(session, |s| {
-            let mut newest = s.drafts.iter().rev();
-            newest
-                .find(|row| row.id.starts_with("recovery-") && row.content == content)
-                .map(|row| row.id.clone())
-        });
-        if let (Some(cmid), Some(id)) = (cmid, draft.flatten()) {
-            let draft = Draft { id, text, content };
-            let key = (session.to_owned(), cmid);
-            self.inner.lost_drafts.lock().insert(key, draft);
-        }
-    }
-
-    /// The worker shows late that it has the prompt: its draft is a duplicate,
-    /// unless the owner changed it. Only the process that made it knows it.
+    /// The transcript shows the prompt now: its draft is a duplicate, unless the
+    /// owner changed it. Only the process that made it knows it.
     pub(crate) fn withdraw_echoed_draft(&self, session: &str, cmid: &str) {
+        if self.is_actor_session(session) {
+            return self.withdraw_shown_draft(session, cmid);
+        }
         let key = (session.to_owned(), cmid.to_owned());
         let made = self.inner.lost_drafts.lock().remove(&key);
         if let Some(draft) = made {
             self.remove_draft_if_unchanged(session, &draft.id, &draft.text, &draft.content);
+        }
+    }
+
+    /// The same for an actor's prompt once its draft is stored: the echo can have
+    /// come before that.
+    pub fn withdraw_echoed_drafts(&self, session: &str, left_as: &[String]) {
+        for cmid in left_as {
+            self.withdraw_echoed_draft(session, cmid);
         }
     }
 

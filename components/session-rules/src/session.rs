@@ -35,6 +35,7 @@ pub use items::{
 pub use leases::{Ask as LeaseAsk, Lease, Stage as LeaseStage};
 pub use notices::{Row as NoticeRow, Told};
 pub use pausing::PauseReason;
+pub use sending::Untouched;
 pub use transfers::{Ask, HeldDraft};
 pub use wakeups::Wakeup;
 pub use wrapping::Refusal as WrapUpRefusal;
@@ -151,7 +152,7 @@ pub struct State {
     pub came_back: Option<CameBack>,
     /// Recovery drafts that nobody has changed. See [`Command::Shown`].
     #[serde(default)]
-    pub untouched: Vec<String>,
+    pub untouched: Vec<Untouched>,
     /// How the session came to be interrupted, while it is.
     #[serde(default)]
     pub interrupted: Option<restart::Interruption>,
@@ -564,11 +565,11 @@ pub enum Command {
         new: New,
         origin: Option<Origin>,
     },
-    /// The agent shows the prompt with this message ID, which left as one of
+    /// The agent shows the prompt that left under this message ID, as one of
     /// `origin`. Its recovery draft goes, unless somebody changed it or holds it.
     Shown {
         cmid: String,
-        origin: Origin,
+        origin: Option<Origin>,
     },
     TurnStarted {
         turn: String,
@@ -905,7 +906,7 @@ impl Turn<'_> {
     fn learns(&mut self, command: Command) {
         match command {
             Command::Inherited { new, origin } => self.inherited(new, origin),
-            Command::Shown { cmid, origin } => self.shown(&cmid, &origin),
+            Command::Shown { cmid, origin } => self.shown(&cmid, origin.as_ref()),
             _ => {}
         }
     }

@@ -174,26 +174,7 @@ impl Hub {
 
     /// The agent shows an uncertain prompt after all.
     fn heard_late(&self, session_id: &str, cmid: &str, sent: Option<&DeliveryOrigin>) {
-        let Some(view) = self.actor_view(session_id) else {
-            return;
-        };
-        // It has become a draft by now.
-        if let Some(sent) = sent
-            && view.untouched.iter().any(|id| id == cmid)
-        {
-            self.report_to_actor(ActorReport {
-                session: session_id.to_owned(),
-                rule: Command::Shown {
-                    cmid: cmid.to_owned(),
-                    origin: origin(sent),
-                },
-                generation: None,
-                quiet: true,
-                late: None,
-                stored: None,
-            });
-        }
-        let Some(way) = view.way else {
+        let Some(way) = self.actor_view(session_id).and_then(|view| view.way) else {
             return;
         };
         let its = is_attempt_cmid(cmid) || sent == Some(&way.origin);
@@ -211,6 +192,27 @@ impl Hub {
                 stored: None,
             });
         }
+    }
+
+    /// The transcript shows the prompt that left under this message ID. If the
+    /// actor made a draft of it, that goes, unless somebody changed it.
+    pub(super) fn withdraw_shown_draft(&self, session_id: &str, cmid: &str) {
+        let view = self.actor_view(session_id);
+        if !view.is_some_and(|view| view.untouched.iter().any(|id| id == cmid)) {
+            return;
+        }
+        let sent = self.prompt_dispatch_record(session_id, cmid);
+        self.report_to_actor(ActorReport {
+            session: session_id.to_owned(),
+            rule: Command::Shown {
+                cmid: cmid.to_owned(),
+                origin: sent.map(|sent| origin(&sent.origin)),
+            },
+            generation: None,
+            quiet: true,
+            late: None,
+            stored: None,
+        });
     }
 
     /// What the worker had is this prompt of the actor, so that the end of its
