@@ -87,6 +87,7 @@ pub(in crate::server) struct View<'a> {
     facts: ActorFacts,
     state: State,
     stamp: Stamp,
+    head: Option<ActorHead>,
 }
 
 impl<'a> Member<'a> {
@@ -171,7 +172,11 @@ impl<'a> Member<'a> {
             generation,
             revision,
         };
+        let account = (meta.provider.clone(), meta.provider_account_id.as_str().to_owned());
+        let payer = crate::actor_ledger::PromptPayer::new(format!("session:{}", meta.id), Some(account));
+        let head = session_actor::queue::projected_head(db, &state, &facts.context, &payer)?;
         Ok(View {
+            head,
             ledger,
             scope,
             meta,
@@ -184,7 +189,7 @@ impl<'a> Member<'a> {
 
 impl View<'_> {
     pub fn head(&self) -> Option<ActorHead> {
-        session_actor::queue::head(&self.state, &self.facts.context)
+        self.head.clone()
     }
 
     pub fn active(&self, key: &str) -> bool {

@@ -104,6 +104,22 @@ fn head(state: &State, facts: (&Context, bool)) -> Option<ActorHead> {
     })
 }
 
+/// The same queue view and prompt holds for maintenance and the dark reader.
+pub(in crate::server) fn projected_head(
+    db: &crate::actor_ledger::Connection,
+    state: &State,
+    context: &Context,
+    payer: &PromptPayer,
+) -> Result<Option<ActorHead>> {
+    let held = prompts_held(db, payer)?;
+    let holds = held.then(|| prompt_holds(db, payer)).transpose()?;
+    let mark = held_mark(holds.iter().flatten().map(|hold| hold.id));
+    Ok(head(state, (context, held)).map(|head| ActorHead {
+        prompts_held_mark: mark,
+        ..head
+    }))
+}
+
 impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Queues<B, E> {
     #[must_use]
     pub const fn new(host: Arc<ActorRuntimeHost<B, E>>, scope: String, hub: Hub) -> Self {
@@ -130,15 +146,8 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Queues<B, E> {
             let first = match load(state) {
                 Ok(state) => {
                     let payer = PromptPayer::new(actor, hub.session_account(&session));
-                    let held = host.ledger().read(|db| prompts_held(db, &payer))?;
-                    let holds = |db: &_| prompt_holds(db, &payer);
-                    let holds = held.then(|| host.ledger().read(holds)).transpose()?;
-                    let mark = held_mark(holds.iter().flatten().map(|hold| hold.id));
-                    let head = head(&state, (&hub.actor_facts(&session).context, held));
-                    head.map(|head| ActorHead {
-                        prompts_held_mark: mark,
-                        ..head
-                    })
+                    let context = hub.actor_facts(&session).context;
+                    host.ledger().read(|db| projected_head(db, &state, &context, &payer))?
                 }
                 Err(error) => {
                     tracing::error!(session, %error, "a session actor cannot be read");
