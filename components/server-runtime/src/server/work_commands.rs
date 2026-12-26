@@ -28,9 +28,8 @@ use crate::{
         },
         notices::{
             handoffs::Handoff,
-            ledger::Open,
             moving::WorkCommands,
-            start::{Followed, NoticeCommands, Page, Said, Verdict},
+            start::{Followed, NoticeCommands, Page, Said},
             watches,
         },
         tasks::{
@@ -183,21 +182,6 @@ impl WorkflowCommands for Actors {
 }
 
 impl NoticeCommands for Actors {
-    fn decide<'a>(&'a self, open: &'a Open, verdict: Verdict) -> Said<'a, bool> {
-        Box::pin(async move {
-            let command = notice_actor::Command::Decide {
-                notice: open.entry.id.clone(),
-                seen: open.entry.notice.clone(),
-                verdict,
-            };
-            match self.give::<NoticeActor>(&open.session, command).await? {
-                notice_actor::Reply::Done => Ok(true),
-                notice_actor::Reply::Stale => Ok(false),
-                other => bail!("nothing is decided by {other:?}"),
-            }
-        })
-    }
-
     fn clear<'a>(&'a self, session: &'a str, generation: u64) -> Said<'a, ()> {
         Box::pin(async move {
             let command = notice_actor::Command::Clear {

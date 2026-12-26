@@ -6,6 +6,7 @@ use serde_json::json;
 
 use super::*;
 use crate::{
+    actor_ledger::WriteClass,
     ledger_format,
     managed_calls::lifecycle::State,
     server::{
@@ -20,6 +21,7 @@ use crate::{
         },
         completion_id_for_call,
         fixtures::{managed_call, managed_call_in, session, workflow},
+        notices::ledger::NoticeTables,
     },
 };
 
@@ -172,7 +174,7 @@ impl Moved {
         let ledger = self.home.service.ledger().await.unwrap();
         let hold = self.store.hold_notices().unwrap();
         self.store
-            .move_notices_for_test(&hold, &state(dir), &ledger, &floor)
+            .move_with_open_for_test(&hold, &state(dir), &ledger, &floor)
             .await
             .unwrap();
     }
@@ -277,6 +279,14 @@ async fn read_clear_and_purge_do_what_they_do_today() {
     drop(main_store(new.path()).await);
     let moved = start(new.path()).await;
     moved.move_all(new.path()).await;
+    // No session is here to give a notice back, so each has done that already.
+    let ledger = moved.home.service.ledger().await.unwrap();
+    let given_back = ledger.core::<NoticeTables, _>(WriteClass::Control, |tx| {
+        let held = "UPDATE core_notices_rows SET moving='\"held\"' WHERE state='enqueued'";
+        Ok(tx.execute(held, [])?)
+    });
+    assert_ne!(given_back.await.unwrap(), 0);
+    drop(ledger);
     moved.connect().await;
     for id in SESSIONS {
         assert_eq!(seen(&moved.store, id).await, seen(&main, id).await);
@@ -321,7 +331,7 @@ async fn read_clear_and_purge_do_what_they_do_today() {
     }
     let ledger = moved.home.service.ledger().await.unwrap();
     ledger
-        .core::<call_rows::CallTables, _>(crate::actor_ledger::WriteClass::Control, |tx| {
+        .core::<call_rows::CallTables, _>(WriteClass::Control, |tx| {
             // As if all of it had ended.
             tx.execute(
                 "UPDATE core_calls_records SET active=0 WHERE parent='b'",

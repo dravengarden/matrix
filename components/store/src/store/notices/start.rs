@@ -6,13 +6,12 @@ use tokio::sync::watch;
 
 use super::{
     handoffs::Handoff,
-    ledger::{self as rows, NoticeTables, Open},
-    rules::{Answers, Notice, Question, Step},
+    ledger::{self as rows, NoticeTables},
+    rules::{Answers, Question, Step},
     watches,
 };
 use crate::{
     actor_ledger::Ledger,
-    ledger_format,
     store::{
         Store,
         ledger_place::{Commands, Place, Places},
@@ -20,16 +19,6 @@ use crate::{
 };
 
 pub type Said<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
-
-/// What the recovery has decided about an open notice.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(tag = "verdict", rename_all = "snake_case")]
-pub enum Verdict {
-    /// The transcript or the lost claim says what became of it. Nothing is sent.
-    Is { notice: Notice },
-    /// No worker ever got it, so the session is told now.
-    Tell { text: String, clear_generation: u64 },
-}
 
 /// Rows of the transcript of a session, for its notices.
 #[derive(Clone, Debug, Default)]
@@ -55,8 +44,6 @@ pub enum Followed {
 
 /// The actors `notices:<session>` in the open Home.
 pub trait NoticeCommands: Send + Sync {
-    /// False if the notice is not as `open` says any more. Nothing changes then.
-    fn decide<'a>(&'a self, open: &'a Open, verdict: Verdict) -> Said<'a, bool>;
     /// The conversation was cleared, and has this generation now.
     fn clear<'a>(&'a self, session: &'a str, generation: u64) -> Said<'a, ()>;
     /// Settle its notices by the next rows of its transcript. Sends nothing.
@@ -156,17 +143,14 @@ impl Store {
         NoticeHold(Arc::clone(&self.moved))
     }
 
-    /// The hold for a start that moves the notices, or finds them in a Home that is
-    /// not open yet. `None`, and nothing waits, as long as this release must not write
-    /// them. `floor` is the host's record of its ledger reader floor.
+    /// The hold for a start that was asked to move the notices, or finds them in a
+    /// Home that is not open yet. Otherwise `None`, and nothing waits. `floor` is the host's record of its ledger reader floor.
     ///
     /// # Errors
     /// Like `hold_notices`.
     pub async fn hold_notices_at_start(&self, floor: Option<&Path>) -> Result<Option<NoticeHold>> {
         let main = matches!(self.notices_tell_themselves().await, Ok(false));
-        let reads = floor.map_or(0, ledger_format::reader_floor);
-        let moves = |format| ledger_format::WRITES.contains(format) && reads >= *format;
-        if main && !ledger_format::NOTICE_WRITERS.iter().all(moves) {
+        if main && !(self.may_move_work(floor) && self.work_is_asked_for().await?) {
             return Ok(None);
         }
         self.hold_notices().map(Some)
@@ -212,16 +196,6 @@ impl Store {
     /// When the Home is not open.
     pub fn notice_commands(&self) -> Result<Arc<dyn NoticeCommands>> {
         self.moved.notices.commands.get()
-    }
-
-    /// The open notices of the last Controller that nobody has decided about.
-    ///
-    /// # Errors
-    /// When the ledger does not have the notices or cannot be read.
-    pub async fn left_notices(&self) -> Result<Vec<Open>> {
-        let stay = self.stay::<NoticeTables>().await?;
-        let home = stay.home().context("the notices are not in the ledger")?;
-        home.read::<NoticeTables, _>(rows::left).await
     }
 
     /// Whether the ledger has this one, and its copy in the Hub is of no use.

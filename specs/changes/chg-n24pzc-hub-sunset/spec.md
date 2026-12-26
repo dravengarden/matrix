@@ -4573,8 +4573,8 @@ for the call.
 
 **The format `WORK` after that.** Decided by the coordinator on 2026-12-24: notices,
 watches, tasks, calls and workflows are one format, because the end of a work and its
-notice are one commit, so no ledger may have only some of them. Until the constants
-are changed, the code has five names for it, `NOTICES` to `WORKFLOWS`.
+notice are one commit, so no ledger may have only some of them. The code has one
+constant for it, `ledger_format::WORK`.
 
 - The move at a start by itself goes away. One explicit command moves all five.
 - The command refuses while any session is in the Hub. It has to check that itself:
@@ -4585,13 +4585,96 @@ are changed, the code has five names for it, `NOTICES` to `WORKFLOWS`.
   cancelled, and a deletion for good takes the approvals back.** Built, as two steps of
   the actor of the approvals. Each step and the row of the call exclude each other, and
   the agent hears once of what a person took back.
-- **The way back is not built.** It is one for all five, an export into the main Store,
-  and has to be decided before this format is written.
+
+**How the work moves.** Decided by the coordinator on 2026-12-25: both ways only while
+nothing is open, and only for a request (`components/store/src/store/notices/asked.rs`).
+
+1. `matrix operator home-domains --domain work --to home` stores a request. It is only
+   on the operator socket of the host; no tool and no API of an agent has it. The socket
+   accepts a request from the host user, as for the moves of sessions. A request only
+   asks for a move. The log records it with its time, and so its withdrawal and each
+   try. It is refused while the Hub has a session, and below the floor of `WORK`. Naming
+   the place where the work is withdraws it.
+2. Without a request nothing moves, also at the first start of a release that can write
+   `WORK`.
+3. A request lasts 24 hours. Each start in that time tries it once, before the first
+   runner, and `home-domains` shows how often, and why nothing moved. It never stops,
+   holds or cancels work. If a start ends during its try, no start tries again by
+   itself; a person asks again.
+4. Open is: a row of the kinds of `WORK` in `session_work`, a browser that is being
+   deleted or cleared, and a lease or a notice of a session that has not ended. One of
+   them is enough.
+5. The check and the move are one step. First the main Store refuses every change of
+   this work, then the check reads it there, and the leases and notices of the sessions
+   are checked in the ledger commit itself. So work that starts meanwhile is refused,
+   or stops the move.
+
+- **Why without open work.** Every session is an actor by then, and may have an open
+  notice already. With nothing open the move carries only what is over, so no notice,
+  lease or start can be repeated by it, in either direction.
+- **How often that is.** Counted live over 14 days: nothing was open for 30 to 42 % of
+  the time, watches included, and on two days for only 3 to 4 %. The range is there
+  because the end of a third of the watches is not recorded. Half of the others lasted
+  20 minutes or less, the longest ten hours. So no way for an open watch is built.
+- **The way back** (`components/store/src/store/ledger_place/together_back.rs`) is asked
+  for with `--to main`. It needs no floor. It is refused like the way there: while one of
+  these is open in the ledger, a push about an end is not taken yet, or a message to or
+  from an actor of this work has not arrived.
+  1. One commit gives the main Store every row of the five. It refuses all other changes
+     of them before and after it. Rows that the ledger removed go. The columns that only
+     the main Store has are kept, or written as the ledger answers for them. The text of a
+     notice that an actor wrote is empty: its session has had it.
+  2. The rows are read again and compared.
+  3. One ledger commit checks again that nothing is open and nothing has changed, and
+     removes all rows. Only this commit decides. Before it the ledger has the work,
+     whatever the main Store contains.
+- **The sessions stay with their actors** on the way back. They find their calls in the
+  main Store, and new work uses its rows with a lease again. So that path stays until
+  Stage 11, which also ends this way back.
+- **Each move there has a generation** (`core_<name>_moved` and the mark in the main
+  Store have the same one). The work can go there and back again and again, so an older
+  copy of either store could look right. If a start finds work in the ledger with another
+  generation than the mark, or without a mark, all of it is unavailable, as without a
+  ledger. The five are judged together before one of them is used, so one mark or one
+  generation that does not fit closes all of the work, and nothing is changed
+  (`ledger_place/fits.rs`). A person then puts back the two stores that belong together. A copy of the
+  same move is not recognized, as with every restored ledger.
+- **No row is deleted while both stores have it.** From the first mark until the end is
+  noted, the main Store refuses each deletion of a row of this work, and of what it
+  belongs to. Otherwise a row could be nowhere after the way back, or come back after the
+  way there. Later a deleted session takes its old rows with it, as before.
+- **The end is noted in one commit** for all five, in either direction. If that fails,
+  this process uses none of them. The next start asks the ledger and notes it.
+- **The ledger keeps its format mark** after the way back. So a release that does not
+  read `WORK` still refuses that ledger.
+- **No open row is taken over.** An earlier import of open notices and watches, for
+  sessions of the Hub, is removed. No release could reach it. The move stops at the
+  first look, before it writes a mark, a trigger or a table. The rows of open calls,
+  commands and workflows can still be copied, as described with their actors, but only
+  tests do that, to get open work into a ledger. `Resume` stays: each start sends it for
+  results that wait in the ledger.
+
+- Verified-by: `test:components/store/src/store/notices/asked_tests.rs::nothing_moves_without_a_request`
+- Verified-by: `test:components/store/src/store/notices/asked_tests.rs::a_request_needs_a_release_a_host_and_no_session_in_the_hub`
+- Verified-by: `test:components/store/src/store/notices/asked_tests.rs::open_work_is_waited_for_and_never_touched`
+- Verified-by: `test:components/store/src/store/notices/asked_tests.rs::a_request_ends_after_a_day_or_when_it_is_withdrawn`
+- Verified-by: `test:components/store/src/store/notices/asked_tests.rs::work_that_starts_meanwhile_is_refused_or_stops_the_move`
+- Verified-by: `test:components/store/src/store/notices/asked_tests.rs::a_killed_start_leaves_the_work_on_one_side`
+- Verified-by: `test:components/store/src/store/notices/back_tests.rs::every_column_comes_back`
+- Verified-by: `test:components/store/src/store/notices/back_tests.rs::what_the_actors_did_comes_back_too`
+- Verified-by: `test:components/store/src/store/notices/back_tests.rs::a_session_with_an_actor_goes_on_after_the_way_back`
+- Verified-by: `test:components/store/src/store/notices/back_tests.rs::open_work_in_the_ledger_refuses_the_way_back`
+- Verified-by: `test:components/store/src/store/notices/back_tests.rs::work_that_starts_during_the_way_back_stops_it_or_is_refused`
+- Verified-by: `test:components/store/src/store/notices/back_tests.rs::a_killed_way_back_leaves_the_work_on_one_side`
+- Verified-by: `test:components/store/src/store/notices/orders_tests.rs::a_copy_from_before_another_move_is_not_taken`
+- Verified-by: `test:components/store/src/store/notices/orders_tests.rs::no_row_is_deleted_during_a_move`
+- Verified-by: `test:components/store/src/store/notices/orders_tests.rs::an_end_that_is_not_noted_leaves_no_half_view`
+- Verified-by: `test:components/store/src/store/notices/orders_tests.rs::one_mark_that_does_not_fit_closes_all_of_the_work`
+- Verified-by: `test:components/server-runtime/src/server/work_commands/tests/startup.rs::a_controller_start_takes_the_work_there_and_back`
 
 ##### The actor `notices:<session>`
 
-Built, and not in use: no Home has it, and no release reads or writes `NOTICES`
-and `WATCHES` yet. The code is `components/server-runtime/src/server/notice_actor.rs`
+Built, and not in use: no Home has it, and no release reads or writes `WORK` yet. The code is `components/server-runtime/src/server/notice_actor.rs`
 with `notice_actor/`, and the rows are `components/store/src/store/notices/`.
 
 It is an actor of its own and not a part of `session:<id>`. The session decides
@@ -4619,18 +4702,18 @@ So the rules of the session stay as they are, and this one can move first.
 
 What moves:
 
-| Format | Moves | Refused while | Afterwards the main Store |
+| Kind | Moves | Refused while | Afterwards the main Store |
 | --- | --- | --- | --- |
-| `NOTICES` | All notices of the five kinds, with every column, each as it is | One cannot be taken over as it is | Takes no new row and no change |
-| `WATCHES` | All watches, open ones and results that wait for others | One has a state that the ledger has no place for | Takes no new row and no change |
+| Notices | All notices of the five kinds, with every column. All are over | One is open, or cannot be taken over as it is | Takes no new row and no change |
+| Watches | None, because one that is over has no row | One is there | Takes no new row and no change |
 
-**One commit for all.** The formats of `ledger_format::NOTICE_WRITERS` move together, in one ledger commit
+**One commit for all.** They move together with the tasks, calls and workflows, in one ledger commit
 (`components/store/src/store/notices/moving.rs`). Either all of them move, or none
 does and the old tables stay in charge. Once the notices are gone, no row of the main
 Store could commit its end any more, because its notice is written in the same commit.
-Nothing is handed over from the main Store to an actor later. Each kind keeps its own
-format number, and one release writes all five. If one of them is not ready, the switch
-waits. No release writes the five formats yet, so the move is always refused today.
+Nothing is handed over from the main Store to an actor later. All have the one format
+`WORK`. If one kind is not ready, the switch waits. No release writes `WORK` yet, so the
+move is always refused today.
 
 The move happens while a Controller starts, before `Coordinator::start`. From then on
 this process may have a call, a command or a watch in hand, and the move is refused.
@@ -4647,55 +4730,22 @@ unavailable, and nothing is taken for new.
 
 - Verified-by: `test:components/store/src/store/notices/moving_tests.rs::a_start_finds_them_where_they_are`
 
-**Open watches move as they are.** What the last Controller had only in memory is gone,
-as today: who still waits in a call, and which reminders are still in a queue. After
-the move each session with a watch gets `Resume`, once somebody has checked that both
-sessions are still the same. A result that waited for others is then told at once, as
-today. Each watch still ends a day after it began. The move is refused for a watch
-that has already ended without a result, a result with another ID (a wave of an old
-release, or a catch-up text), a failed first start that waits for its cleanup, a
-reminder that is not about an idle target, or two watches of the same prompt. Today's
-recovery ends all of these, so the next start can move.
+**The start that moves.** `hold_notices` comes before the dispatcher, the scheduler and
+`spawn_runtime_reconciliation`. While it is held, no notice is claimed, and neither the
+end of a turn that was cut off nor a history that is read again settles one. They wait
+as long as the Home needs to open. The move takes the hold, so it cannot run later.
+Without a hold nothing waits, as today.
 
-- **Differs from today.** Several results of one session that waited arrive as one
-  notice after a restart. Today each is a notice of its own.
-
-**Open notices move at a start.** One ledger commit takes all of them, and the
-import sends nothing. Then the recovery of the same start decides about each open
-one as it does today, but the actor carries it out:
-
-| Main Store | In the ledger | What the recovery does |
-| --- | --- | --- |
-| `enqueued`, never claimed | `unsent` | The actor tells the session, once, under the same ID. First those in the queue of the session, as they stand there, then the others by age |
-| `enqueued` and claimed | `handed_out` | Ends as `dispatch_unconfirmed`, unless its echo is in the transcript. It is never told again |
-| `accepted` | `arrived` | What the transcript says |
-| `consumed`, `unknown` | As it is | Nothing |
-
-- **All or nothing.** The move is refused, and the old tables stay in charge, when
-  one notice is `pending_sync`, has columns that contradict its state, has a prompt
-  with another ID, has no text, belongs to a call that is not over, or shares its ID
-  with a message of a client.
-- **The order of a start.** `hold_notices` comes before the dispatcher, the
-  scheduler and `spawn_runtime_reconciliation`. While it is held, no notice is
-  claimed, and neither the end of a turn that was cut off nor a history that is read
-  again settles one. They wait as long as the Home needs to open. The import takes
-  the hold, so it cannot run later. Without a hold nothing waits, as today.
-- **Copies in the queue of the Hub** cannot be sent any more. The recovery of the
-  start that moves the notices removes each copy, also in the sessions that the Hub
-  keeps, once the actor has decided. A crash before that leaves it to the next start.
-  Nothing else in the queue changes, so the messages behind a copy go on as usual.
-  The Hub gives a session no notice of an actor. So a copy that shows up later, with a
-  prompt that came back or a session from the Trash, is an old one, and the dispatcher
-  drops it. If a hold keeps a copy in the queue, the recovery tries again.
-- **A queued copy without a row** refuses the move, because nobody could decide about
-  it. Today's dispatcher settles it, and a later start moves the notices.
+- **Copies in the queue of the Hub** cannot be sent any more. A start that finds the
+  notices in the ledger removes each copy. Nothing else in the queue changes, so the
+  messages behind a copy go on as usual. A copy that shows up later, with a prompt that
+  came back or a session from the Trash, is an old one, and the dispatcher drops it. If
+  a hold keeps a copy in the queue, the recovery tries again.
 - **The main Store** still takes the events of a transcript. It no longer settles the
   moved notices by them (`Kinds` in `notice_delivery/projection.rs`).
-- A result that is read before the recovery: an unsent notice ends at once, because
-  nobody outside the actor has it. One that was handed out is not asked for, because the session
-  does not know it and would say that it never left.
-- **Differs from today.** An unconfirmed notice stays `dispatch_unconfirmed`. The main
-  Store later calls it `dispatch_irrecoverable`.
+- **Differs from today.** Several results of one session that waited arrive as one
+  notice after a restart. Today each is a notice of its own. An unconfirmed notice stays
+  `dispatch_unconfirmed`. The main Store later calls it `dispatch_irrecoverable`.
 
 **What works after the move.** Calls, tasks, browsers, workflows, watches, notices
 and approvals have one place, the main Store or the ledger, and one move takes all.
@@ -4726,8 +4776,8 @@ This part is built and connected. It changes nothing while the main Store has th
 **How the work changes after the move.** This too is built and changes nothing while
 the main Store has the work.
 
-- **The start holds and moves.** It holds the notices only if this release may move
-  them, or if the Home that is not open yet has them. Otherwise nothing waits. Once the
+- **The start holds and moves.** It holds the notices only if somebody has asked for a
+  move, or if the Home that is not open yet has them. Otherwise nothing waits. Once the
   Home is open, all five kinds move before their first use. If the move is refused or
   fails, all stay in the main Store and the start goes on as today.
 - **Every change goes to the actor:** of a call, a workflow, a background command, a
@@ -4791,7 +4841,7 @@ Before either is switched on:
    `notices:<old>`, and repeat it until the answer is `Done`. This is built, see "When
    the session is replaced". `peer_notices/handoff.rs::relay_notices` still moves the
    notices of the main Store.
-6. For `NOTICES`, a private read-only proof on the live Store that no ID occurs
+6. For the notices, a private read-only proof on the live Store that no ID occurs
    twice in one session, with counts only. In the ledger one key spans the five old
    tables: the notice ID and the delivery ID, each within a session. A duplicate would
    fail the import, which leaves the notices in the main Store.
@@ -4832,21 +4882,13 @@ Before either is switched on:
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices.rs::an_idle_target_is_told_once`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices.rs::a_watch_is_not_lost_on_its_way`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices.rs::a_purge_after_a_move_loses_no_watch`
-- Verified-by: `test:components/store/src/store/notices/ledger_tests.rs::open_notices_move_as_they_are`
-- Verified-by: `test:components/store/src/store/notices/ledger_tests.rs::a_notice_that_does_not_fit_keeps_all_in_the_main_store`
+- Verified-by: `test:components/store/src/store/notices/ledger_tests.rs::an_open_notice_keeps_all_in_the_main_store`
 - Verified-by: `test:components/store/src/store/notices/ledger_tests.rs::notices_are_held_only_before_anything_has_one`
 - Verified-by: `test:components/store/src/store/notices/ledger_tests.rs::a_move_that_fails_leaves_the_main_store_as_it_was`
-- Verified-by: `test:components/server-runtime/src/server/managed_calls/notice_delivery/moved_tests.rs::imported_call_notices_are_recovered_as_recorded`
-- Verified-by: `test:components/server-runtime/src/server/managed_calls/notice_delivery/moved_tests.rs::imported_peer_notices_are_recovered_as_recorded`
-- Verified-by: `test:components/server-runtime/src/server/managed_calls/notice_delivery/moved_tests.rs::unsent_notices_keep_their_order_and_uncertain_ones_are_never_told`
 - Verified-by: `test:components/server-runtime/src/server/managed_calls/notice_delivery/moved_tests.rs::only_the_copies_of_moved_notices_leave_a_queue`
 - Verified-by: `test:components/server-runtime/src/server/managed_calls/notice_delivery/moved_tests.rs::a_copy_that_is_held_goes_with_a_later_recovery`
-- Verified-by: `test:components/store/src/store/notices/moving_tests.rs::a_queued_copy_without_its_row_keeps_everything_where_it_is`
-- Verified-by: `test:components/server-runtime/src/server/managed_calls/notice_delivery/moved_tests.rs::a_notice_read_before_the_recovery_is_not_told`
-- Verified-by: `test:components/server-runtime/src/server/managed_calls/notice_delivery/moved_tests.rs::a_home_that_opens_slowly_gets_the_notices_first`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/notice_delivery/moved_tests.rs::a_home_that_opens_slowly_holds_the_notices_until_the_move_is_decided`
 - Verified-by: `test:components/store/src/store/notices/ledger_tests.rs::settled_notices_move_with_every_column`
-- Verified-by: `test:components/store/src/store/notices/watch_tests.rs::a_watch_moves_as_it_is`
-- Verified-by: `test:components/store/src/store/notices/watch_tests.rs::a_watch_that_the_ledger_cannot_say_does_not_move`
 - Verified-by: `test:components/store/src/store/notices/moving_tests.rs::all_that_writes_notices_moves_in_one_commit`
 - Verified-by: `test:components/store/src/store/notices/moving_tests.rs::one_row_that_does_not_fit_keeps_everything_where_it_is`
 - Verified-by: `test:components/store/src/store/notices/moving_tests.rs::one_format_alone_moves_nothing`
@@ -5003,7 +5045,7 @@ handoff than the withdrawal. Every other `Tell` stays a repeat.
 
 ##### The actor `task:<id>`
 
-Built, and not in use: no Home has it, and no release reads or writes `TASKS`
+Built, and not in use: no Home has it, and no release reads or writes `WORK`
 yet. The code is `components/server-runtime/src/server/task_actor.rs` with
 `task_actor/`, and the rows are `components/store/src/store/tasks.rs` with `tasks/`.
 The ID is that of a background command or of a standalone browser.
@@ -5042,7 +5084,7 @@ The ID is that of a background command or of a standalone browser.
   Machine has confirmed them. The host drives them under the lifecycle lock, as
   today. The start page is claimed once.
 
-What moves with `TASKS`, in the one commit with the notices: all commands, browsers
+What moves of the tasks, in the one commit with the notices: all commands, browsers
 and receipts, open ones too, each as it is. Nothing is started, stopped or asked by
 the move. Afterwards the main Store takes no new row and no change. Rows are still
 deleted with their session.
@@ -5059,7 +5101,7 @@ deleted with their session.
 
 Before it is switched on:
 
-1. Formats `SESSIONS` and `NOTICES`. The session takes `Cleanup` and `End` as
+1. Formats `SESSIONS` and `WORK`. The session takes `Cleanup` and `End` as
    messages. This needs Slice 3 of the session actor.
 2. The handler of `command.start`. It checks the account again right before it
    sends. The account registry stays in the main Store, so a revocation that began
@@ -5084,7 +5126,7 @@ Before it is switched on:
 
 ##### The actor `call:<id>`
 
-Built, and not in use: no Home has it, and no release reads or writes `CALLS`
+Built, and not in use: no Home has it, and no release reads or writes `WORK`
 yet. The code is `components/server-runtime/src/server/call_actor.rs`, the rows are
 `components/store/src/store/managed_calls/ledger.rs`, and the decisions that today's
 code shares are in `managed_calls/rules.rs`.
@@ -5113,7 +5155,7 @@ code shares are in `managed_calls/rules.rs`.
   the revision, readers need no second lookup, and all calls together have about
   13 MB. A result of 1 MiB was tested.
 
-What moves with `CALLS`, in the one commit with the notices: calls, review inputs
+What moves of the calls, in the one commit with the notices: calls, review inputs
 and their sources, with the bytes of their documents, and all approvals with the prompt
 revision of each parent. Afterwards the main Store takes no new row and no change.
 
@@ -5139,7 +5181,7 @@ question goes to the one place that has the calls.
 
 Before it is switched on:
 
-1. `SESSIONS` and `NOTICES`, and the leases of both sessions (Slice 3).
+1. `SESSIONS` and `WORK`, and the leases of both sessions (Slice 3).
    The import of the sessions has to give parent and child of every open call their
    lease, because the import of the calls sends nothing. It leaves out the queued copy
    of a notice only if the ledger has that notice. Otherwise it refuses the session.
@@ -5166,7 +5208,7 @@ Before it is switched on:
 
 ##### The actor `workflow:<id>`
 
-Built, and not in use: no Home has it, and no release reads or writes `WORKFLOWS`
+Built, and not in use: no Home has it, and no release reads or writes `WORK`
 yet. The code is `components/server-runtime/src/server/workflow_actor.rs`, the rows
 are `components/store/src/store/workflows/ledger.rs`, and the decisions of today's SQL
 are in `workflows/rules.rs`. It is a Rust slot and not a Pack, because the rules
@@ -5191,7 +5233,7 @@ already work in Rust and a test can compare them with the statements of today.
 - **Large bodies stay in rows,** not in Objects. The trajectory and the definitions
   have columns of their own that a change does not write again.
 
-What moves with `WORKFLOWS`, in the one commit with the notices: workflows, agents,
+What moves of the workflows, in the one commit with the notices: workflows, agents,
 receipts of requests, and events. Open ones move in the state that they have, and the
 import sends and starts nothing. Whether the last Controller had asked the Machine to
 start one is not known, so each counts as asked. The move is refused if a caller may
@@ -5251,7 +5293,7 @@ and new ones start all the time. So its owner is decided **when it is created an
 never changes**:
 
 1. One release can read and write calls, tasks and watches in the ledger. The
-   floor is set. The format `CALLS` gets its number with that reader.
+   floor is set. The format `WORK` gets its number with that reader.
 2. One ledger commit records "new calls are actors". Before it, a mark in the
    main Store closes the old tables for inserts. The mark is taken under the
    admission lock, so no old admission is under way.
