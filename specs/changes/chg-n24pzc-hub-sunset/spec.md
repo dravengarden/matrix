@@ -5952,6 +5952,8 @@ in the ledger are then those of the session, both with the generation of its las
 - Verified-by: `test:components/store/src/store/by_session/model_tests.rs::a_purge_goes_through_without_a_choice`
 - Verified-by: `test:components/store/src/store/by_session/model_tests.rs::a_session_with_open_work_does_not_move`
 - Verified-by: `test:components/store/src/store/by_session/model_tests.rs::a_host_that_was_restored_once_asks_only_for_what_had_moved`
+- Verified-by: `test:components/store/src/store/by_session/model_tests.rs::one_operation_asks_for_several_parts_while_a_move_waits`
+- Verified-by: `test:components/store/src/store/by_session/model_tests.rs::a_move_replaces_the_fence_of_another_release`
 
 ##### Who decides by a hold and commits in the main Store
 

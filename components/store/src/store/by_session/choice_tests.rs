@@ -70,7 +70,8 @@ pub(super) async fn move_there<D: SessionDomain>(
 
 /// The rows of the side that answers.
 pub(super) async fn kept<D: SessionDomain>(store: &Store, session: &str) -> D::Rows {
-    let (_stay, generation) = store.side_of::<D>(session).await.unwrap();
+    let stay = store.sessions_stay().await;
+    let generation = stay.side_of::<D>(session).await.unwrap();
     let (ledger, pool) = store.by_session::<D>().unwrap();
     if let Some(generation) = generation {
         let rows = |db: &Connection| {
@@ -84,6 +85,11 @@ pub(super) async fn kept<D: SessionDomain>(store: &Store, session: &str) -> D::R
         let mut db = sql::acquire(pool).await.unwrap();
         D::read_main(&mut db, session).await.unwrap()
     }
+}
+
+async fn closed<D: SessionDomain>(store: &Store, session: &str) -> bool {
+    let stay = store.sessions_stay().await;
+    stay.side_of::<D>(session).await.is_err()
 }
 
 const OWN: &str = "own";
@@ -171,7 +177,8 @@ pub(in crate::store) async fn a_session_can_always_be_chosen<D: SessionDomain>(c
         let doubt = doubts.iter().any(|(id, _)| *id == session);
         assert_eq!(doubt, agrees.is_none(), "{name}");
         if let Some(side) = agrees {
-            let (_stay, generation) = store.side_of::<D>(&session).await.unwrap();
+            let stay = store.sessions_stay().await;
+            let generation = stay.side_of::<D>(&session).await.unwrap();
             assert_eq!(generation.is_some(), side == Side::Home, "{name}");
             continue;
         }
@@ -230,7 +237,7 @@ async fn choose<D: SessionDomain>(
     kill: Option<&'static str>,
     with: &D::With,
 ) {
-    assert!(store.side_of::<D>(session).await.is_err(), "{name}");
+    assert!(closed::<D>(store, session).await, "{name}");
     let both = store.both_rows::<D>(session).await.unwrap();
     let shown = store.session_doubt::<D>(session, with).await.unwrap();
     let shown = shown.unwrap();
@@ -260,7 +267,7 @@ async fn choose<D: SessionDomain>(
         assert!(failing_at(kill, settle(accept)).await.is_err(), "{name}");
         // The next start changes nothing about it, and the person chooses again.
         store.recover_sessions::<D>().await.unwrap();
-        assert!(store.side_of::<D>(session).await.is_err(), "{name}");
+        assert!(closed::<D>(store, session).await, "{name}");
         let shown = store.session_doubt::<D>(session, with).await.unwrap();
         let shown = shown.unwrap();
         if kill != KILLS[0] {

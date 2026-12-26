@@ -70,6 +70,8 @@ pub(in crate::store) trait Settle: Domain<Rows: serde::Serialize> {
     /// What a person can still read of both sides after the choice, in a file beside the
     /// ledger. It has to be complete, also what the rows only refer to, but it has no
     /// secret, no key, no token and no digest of one: then it is `facts`.
+    /// Rows of a session without its ID have to be inside the row that names it, or its
+    /// purge does not find them there.
     fn copy(rows: &Self::Rows) -> Result<Value> {
         Ok(serde_json::to_value(rows)?)
     }

@@ -105,36 +105,48 @@ fn read(path: &Path) -> Result<Option<Value>> {
     }
 }
 
-/// The files whose time is over go. Of the others the words that can be a session.
+/// A file, and the words in it that can be a session.
+type Words = (PathBuf, BTreeSet<String>);
+
+/// Remove the file if its time is over.
+fn end_copy(path: &Path, now_ms: i64) -> Result<Option<BTreeSet<String>>> {
+    let Some(copy) = read(path)? else {
+        return Ok(None);
+    };
+    if copy[UNTIL].as_i64().is_none_or(|until| until <= now_ms) {
+        fs::remove_file(path)?;
+        return Ok(None);
+    }
+    let mut found = BTreeSet::new();
+    collect(&copy, &mut found);
+    Ok(Some(found))
+}
+
+/// The files whose time is over go, and the others are returned. So is the last error of
+/// one that cannot be read or removed: it keeps no other file.
 ///
 /// # Errors
-/// When a file cannot be read or removed.
+/// When nobody can say which files there are.
 pub(in crate::store) fn end_copies(
     home: &Path,
     now_ms: i64,
-) -> Result<Vec<(PathBuf, BTreeSet<String>)>> {
+) -> Result<(Vec<Words>, Option<anyhow::Error>)> {
     let directory = home.join(BEFORE);
     let files = match fs::read_dir(&directory) {
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok((Vec::new(), None)),
         files => files?,
     };
-    let (mut stay, mut removed) = (Vec::new(), false);
+    let (mut stay, mut failed) = (Vec::new(), None);
     for file in files {
         let path = file?.path();
-        let Some(copy) = read(&path)? else { continue };
-        if copy[UNTIL].as_i64().is_none_or(|until| until <= now_ms) {
-            fs::remove_file(&path)?;
-            removed = true;
-            continue;
+        match end_copy(&path, now_ms) {
+            Ok(Some(words)) => stay.push((path, words)),
+            Ok(None) => {}
+            Err(error) => failed = Some(error.context(format!("read {}", path.display()))),
         }
-        let mut found = BTreeSet::new();
-        collect(&copy, &mut found);
-        stay.push((path, found));
     }
-    if removed {
-        sync(&directory)?;
-    }
-    Ok(stay)
+    sync(&directory)?;
+    Ok((stay, failed))
 }
 
 /// Remove these sessions from the file. One that is about such a session goes.
@@ -171,7 +183,7 @@ mod tests {
     fn a_purged_session_leaves_every_file_and_each_file_has_an_end() {
         let home = tempfile::tempdir().unwrap();
         let home = home.path();
-        assert!(end_copies(home, 0).unwrap().is_empty());
+        assert!(end_copies(home, 0).unwrap().0.is_empty());
         let copy = json!({
             "at_ms": 5, "domain": "x",
             "main": {
@@ -186,7 +198,8 @@ mod tests {
         let path = write_copy(home, "x", copy).unwrap();
         let of_one = json!({"at_ms": 5, "session": "sess-1", "main": [], "home": [[1]]});
         let of_one = write_copy(home, "y", of_one).unwrap();
-        let found = end_copies(home, 5 + KEPT_MS - 1).unwrap();
+        let (found, failed) = end_copies(home, 5 + KEPT_MS - 1).unwrap();
+        assert!(failed.is_none());
         assert_eq!(found.len(), 2);
         assert!(found.iter().all(|(_, words)| words.contains("sess-1")));
 
@@ -209,8 +222,8 @@ mod tests {
 
         // What a crash has left, or nobody can read.
         fs::write(path.with_extension("new"), "{\"rows\":").unwrap();
-        assert_eq!(end_copies(home, 5 + KEPT_MS - 1).unwrap().len(), 1);
-        assert!(end_copies(home, 5 + KEPT_MS).unwrap().is_empty());
+        assert_eq!(end_copies(home, 5 + KEPT_MS - 1).unwrap().0.len(), 1);
+        assert!(end_copies(home, 5 + KEPT_MS).unwrap().0.is_empty());
         assert!(fs::read_dir(home.join(BEFORE)).unwrap().next().is_none());
     }
 }

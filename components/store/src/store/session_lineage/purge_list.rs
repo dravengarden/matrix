@@ -130,7 +130,12 @@ impl Store {
             // This main Store is perhaps not the one that belongs to the ledger.
             return Ok(0);
         }
-        self.forget_purged_in_copies().await?;
+        let forgotten = self.forget_purged_in_domains().await;
+        // Whatever a person has left between the files keeps no row in the ledger.
+        self.forget_purged_in_copies().await.and(forgotten)
+    }
+
+    async fn forget_purged_in_domains(&self) -> Result<usize> {
         let mut forgotten = 0;
         for domain in DOMAINS {
             let Some((_stay, ledger)) = (domain.open)(self) else {
@@ -183,9 +188,9 @@ impl Store {
             return Ok(());
         };
         let now = chrono::Utc::now().timestamp_millis();
-        let files = spawn_blocking(move || copies::end_copies(&home, now)).await??;
+        let (files, mut failed) = spawn_blocking(move || copies::end_copies(&home, now)).await??;
         if files.is_empty() {
-            return Ok(());
+            return failed.map_or(Ok(()), Err);
         }
         let purged = self.purged_sessions().await?;
         for (path, words) in files {
@@ -194,9 +199,12 @@ impl Store {
             let gone = self.missing_sessions(named.collect()).await?.purged;
             if !gone.is_empty() {
                 let gone = gone.into_iter().collect();
-                spawn_blocking(move || copies::forget_in_copy(&path, &gone)).await??;
+                let forget = move || copies::forget_in_copy(&path, &gone);
+                if let Err(error) = spawn_blocking(forget).await? {
+                    failed = Some(error);
+                }
             }
         }
-        Ok(())
+        failed.map_or(Ok(()), Err)
     }
 }

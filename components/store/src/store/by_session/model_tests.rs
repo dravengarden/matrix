@@ -1,6 +1,9 @@
 //! A small part of which each session moves by itself, as an example. The marked parts are
 //! what an author writes.
-use std::path::{Path, PathBuf};
+use std::{
+    os::unix::fs::PermissionsExt as _,
+    path::{Path, PathBuf},
+};
 
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
@@ -420,9 +423,19 @@ async fn a_purge_goes_through_without_a_choice() {
     );
     let none = store.session_doubt::<NoteTables>("doubt", &false).await;
     assert!(none.unwrap().is_none());
-    store.forget_purged_session_rows().await.unwrap();
+    // Something that a person has left there keeps no row, and no other file.
+    let kept = dir.join("home/before-choices");
+    std::fs::create_dir(kept.join("mine")).unwrap();
+    std::fs::write(kept.join("closed.json"), "{}").unwrap();
+    let mode = std::fs::Permissions::from_mode(0);
+    std::fs::set_permissions(kept.join("closed.json"), mode).unwrap();
+    for _ in 0..2 {
+        assert!(store.forget_purged_session_rows().await.is_err());
+        assert_eq!(files(), 2);
+    }
+    std::fs::remove_dir(kept.join("mine")).unwrap();
+    std::fs::remove_file(kept.join("closed.json")).unwrap();
     assert_eq!(store.forget_purged_session_rows().await.unwrap(), 0);
-    assert_eq!(files(), 0);
     let left = ledger.read(|db| sessions(db, NoteTables::NAME)).unwrap();
     assert_eq!(left, ["stays"]);
     assert_eq!(
@@ -515,6 +528,47 @@ async fn a_host_that_was_restored_once_asks_only_for_what_had_moved() {
     assert_eq!(states(&kept::<NoteTables>(&store, "b").await), [DONE]);
 }
 
+/// An operation asks for several parts, also when a move has begun to wait meanwhile.
+#[tokio::test]
+async fn one_operation_asks_for_several_parts_while_a_move_waits() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let (store, _ledger) = start(dir).await;
+    for session in ["a", "b"] {
+        fill(&CASE, &store, session).await;
+        (CASE.ends)(&store, session).await.unwrap();
+    }
+    let stay = store.sessions_stay().await;
+    let mut moved = Box::pin(move_there::<NoteTables>(&store, dir, "a", true));
+    assert!(futures::poll!(&mut moved).is_pending());
+    for session in ["a", "b"] {
+        assert_eq!(stay.side_of::<NoteTables>(session).await.unwrap(), None);
+    }
+    assert!(futures::poll!(&mut moved).is_pending());
+    drop(stay);
+    moved.await.unwrap();
+    let stay = store.sessions_stay().await;
+    assert!(stay.side_of::<NoteTables>("a").await.unwrap().is_some());
+}
+
+/// Another release can have other SQL for the session of a row.
+#[tokio::test]
+async fn a_move_replaces_the_fence_of_another_release() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let (store, _ledger) = start(dir).await;
+    fill(&CASE, &store, "a").await;
+    (CASE.ends)(&store, "a").await.unwrap();
+    let old = "CREATE TRIGGER note_deliveries_notes_by_session_update \
+         BEFORE UPDATE ON note_deliveries WHEN 0 BEGIN SELECT 1; END";
+    store.execute_for_test(old).await.unwrap();
+    move_there::<NoteTables>(&store, dir, "a", true)
+        .await
+        .unwrap();
+    let change = store.execute_for_test("UPDATE note_deliveries SET state='x'");
+    assert!(change.await.unwrap_err().to_string().contains("have moved"));
+}
+
 /// Open work, an older floor and a missing session refuse, and change nothing.
 #[tokio::test]
 async fn a_session_with_open_work_does_not_move() {
@@ -549,8 +603,8 @@ async fn a_session_with_open_work_does_not_move() {
     ledger.core(WriteClass::Control, later).await.unwrap();
     let refused = move_there::<NoteTables>(&store, dir, "a", false).await;
     assert!(refused.unwrap_err().to_string().contains("is open"));
-    let (_stay, generation) = store.side_of::<NoteTables>("a").await.unwrap();
-    let generation = generation.unwrap();
+    let stay = store.sessions_stay().await;
+    let generation = stay.side_of::<NoteTables>("a").await.unwrap().unwrap();
     ledger
         .read(|db| check::<NoteTables>(db, "a", &generation))
         .unwrap();

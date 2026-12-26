@@ -124,6 +124,36 @@ impl BySession {
     }
 }
 
+/// Every session stays where it is, in all these parts.
+pub(in crate::store) struct Stay<'a> {
+    store: &'a Store,
+    _turn: tokio::sync::RwLockReadGuard<'a, ()>,
+}
+
+impl Stay<'_> {
+    /// The generation of the ledger's rows, or `None` if the main Store has the session.
+    ///
+    /// # Errors
+    /// When the session is in doubt, or a store cannot be read.
+    pub(in crate::store) async fn side_of<D: SessionDomain>(
+        &self,
+        session: &str,
+    ) -> Result<Option<String>> {
+        let (mark, there, side) = self.store.both_marks::<D>(session, false).await?;
+        let ended = |mark: &String| mark.starts_with("home:");
+        ensure!(
+            mark.as_ref().is_none_or(ended),
+            "{} of this session unavailable: its move or a choice did not end",
+            D::NAME
+        );
+        match side {
+            Side::Main => Ok(None),
+            Side::Home => Ok(there.map(|there| there.generation)),
+            Side::Doubt(reason) => bail!("{} of this session lost: {reason}", D::NAME),
+        }
+    }
+}
+
 const MOVING: &str = "moving";
 const HOME: &str = "home";
 const RETURNING: &str = "returning";
@@ -234,7 +264,7 @@ pub(in crate::store) fn forget<D: SessionDomain>(tx: &CoreTx<'_, D>, session: &s
 }
 
 /// The ledger has the session, from the move that the main Store knows. Ask it in each
-/// transaction that reads or changes its rows, with the generation of [`Store::side_of`].
+/// transaction that reads or changes its rows, with the generation of [`Stay::side_of`].
 pub(in crate::store) fn check<D: SessionDomain>(
     db: &Connection,
     session: &str,
@@ -291,13 +321,17 @@ async fn fence<D: SessionDomain>(db: &mut sqlx::SqliteConnection) -> Result<()> 
                 own.join(","),
                 D::NAME
             );
-            let create = format!("CREATE TRIGGER IF NOT EXISTS {text}");
-            sql::query(&create).execute(&mut *db).await?;
             let there =
                 "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='trigger' AND sql=$1)";
-            let there = sql::query_scalar(there).bind(format!("CREATE TRIGGER {text}"));
+            let create = format!("CREATE TRIGGER {text}");
+            let there = sql::query_scalar(there).bind(&create);
             let there: bool = there.fetch_one(&mut *db).await?;
-            ensure!(there, "{} do not move: {table} has another fence", D::NAME);
+            if !there {
+                // That of another release can have the name, with another SQL in `MAIN`.
+                let old = format!("DROP TRIGGER IF EXISTS {named}");
+                sql::query(&old).execute(&mut *db).await?;
+                sql::query(&create).execute(&mut *db).await?;
+            }
         }
     }
     Ok(())
@@ -359,27 +393,13 @@ impl Store {
         Ok(())
     }
 
-    /// Where the session is, and the generation of the ledger's rows. Nobody moves it as
-    /// long as the guard lives.
-    ///
-    /// # Errors
-    /// When the session is in doubt, or a store cannot be read.
-    pub(in crate::store) async fn side_of<D: SessionDomain>(
-        &self,
-        session: &str,
-    ) -> Result<(tokio::sync::RwLockReadGuard<'_, ()>, Option<String>)> {
-        let stay = self.moved.by_session.turn.read().await;
-        let (mark, there, side) = self.both_marks::<D>(session, false).await?;
-        let ended = |mark: &String| mark.starts_with("home:");
-        ensure!(
-            mark.as_ref().is_none_or(ended),
-            "{} of this session unavailable: its move or a choice did not end",
-            D::NAME
-        );
-        match side {
-            Side::Main => Ok((stay, None)),
-            Side::Home => Ok((stay, there.map(|there| there.generation))),
-            Side::Doubt(reason) => bail!("{} of this session lost: {reason}", D::NAME),
+    /// Nobody moves a session, or chooses for one, as long as this lives. Take it once for
+    /// an operation and ask it for every part: a second one in the same task waits for a
+    /// move that waits for the first, for ever.
+    pub(in crate::store) async fn sessions_stay(&self) -> Stay<'_> {
+        Stay {
+            store: self,
+            _turn: self.moved.by_session.turn.read().await,
         }
     }
 
