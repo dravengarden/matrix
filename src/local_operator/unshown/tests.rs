@@ -34,6 +34,7 @@ fn home(sent: &[(&str, Option<(Stage, bool)>, Option<&str>)]) -> tempfile::TempD
             requested: false,
             cancelled: false,
             over,
+            shown: false,
         });
         let state = snapshot::encode::<Session>(&state).unwrap();
         let state: Value = serde_json::from_slice(&state).unwrap();
