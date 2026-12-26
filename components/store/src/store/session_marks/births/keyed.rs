@@ -233,7 +233,9 @@ impl Store {
             ledger.read(|db| {
                 let found: bool = db.query_row(
                     "SELECT EXISTS(SELECT 1 FROM core_birth_keys
-                     WHERE operation=? AND session_id=? AND request=? AND committed=0)",
+                     WHERE operation=? AND session_id=? AND request=?
+                       AND committed=EXISTS(SELECT 1 FROM core_session_owners
+                           WHERE session_id=core_birth_keys.session_id))",
                     params![op, id, request],
                     |row| row.get(0),
                 )?;

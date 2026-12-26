@@ -446,3 +446,20 @@ async fn an_experiment_requires_its_registered_assignment_and_never_redraws() {
     );
     home.end().await;
 }
+
+#[tokio::test]
+async fn a_different_key_cannot_finish_the_mark_after_an_actor_commit() {
+    let home = Home::new().await;
+    let plan = plan();
+    home.register(&local(), &plan).await;
+    let lost = faults::failing_at("after the birth commit", home.begin(&plan)).await;
+    assert!(lost.is_err());
+    let store = &home.desk.store;
+    store.execute_for_test(
+        "UPDATE session_births SET plan=json_set(plan,'$.operation','other') WHERE session_id='child'"
+    ).await.unwrap();
+    assert!(home.begin(&plan).await.is_err());
+    assert!(store.births().await.unwrap().contains_key(ID));
+    assert_eq!(home.desk.state_of(ID).queue.len(), 1);
+    home.end().await;
+}

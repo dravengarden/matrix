@@ -64,6 +64,9 @@ impl<B: PoolBackend, E: ActorPackExecutor> Moves<'_, B, E> {
     /// The actor may have the session. The plan stays until the main Store knows it.
     pub async fn give_birth(&self, session: &str, plan: &Plan, transcripts: &Gate) -> Result<()> {
         let ledger = self.host.ledger();
+        // This also checks a replay that only repairs the mark. In that case
+        // the actor already owns generation one and the closure never runs.
+        let facts = self.store.birth_facts(ledger, session, plan).await?;
         let commit = async |generation| {
             // A start may have written rows of its own.
             self.flushed(session).await?;
@@ -85,7 +88,7 @@ impl<B: PoolBackend, E: ActorPackExecutor> Moves<'_, B, E> {
                 return Err(error);
             }
             aside.to_ledger([]);
-            let import = self.born(session, plan, generation).await?;
+            let import = self.born(session, plan, generation, facts).await?;
             let step = Command::Move(Box::new(Move::Actor(Box::new(import))));
             let op = format!("move/{generation}");
             give(self.host, self.scope, session, (&op, now_ms()), &step).await?;
@@ -94,17 +97,19 @@ impl<B: PoolBackend, E: ActorPackExecutor> Moves<'_, B, E> {
         self.store.give_birth(ledger, session, commit).await
     }
 
-    async fn born(&self, session: &str, plan: &Plan, generation: u64) -> Result<Import> {
+    async fn born(
+        &self,
+        session: &str,
+        plan: &Plan,
+        generation: u64,
+        facts: Option<(Value, String)>,
+    ) -> Result<Import> {
         let stored = self.store.stored_session(session).await?;
         let mut stored = as_stored(stored.context("the session is not registered")?, plan)?;
         let status = self
             .hub
             .session_info(session)
             .context("the Hub does not know it")?;
-        let facts = self
-            .store
-            .birth_facts(self.host.ledger(), session, plan)
-            .await?;
         let keyed_system = facts.is_some() && status.meta.system;
         let (managed, birth) = match facts {
             Some((facts, digest)) => {
@@ -114,7 +119,8 @@ impl<B: PoolBackend, E: ActorPackExecutor> Moves<'_, B, E> {
                     &status.meta,
                     facts,
                 )
-                .await?;
+                .await
+                .context(super::Stays(vec![Refusal::Hub("birth_registration")]))?;
                 (managed, Some(digest))
             }
             None => (self.hub.is_managed_child(session), None),

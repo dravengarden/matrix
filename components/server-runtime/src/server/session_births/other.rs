@@ -47,6 +47,8 @@ pub async fn create(
         "births are off"
     );
     let births = source.0.get().context("missing actors")?;
+    let open = births.open.read().await;
+    ensure!(*open, "actor births stopped");
     let writer = births.actors.birth_writer(&births.sessions);
     let key = kind.key()?;
     new.message = format!("initial:{id}");
