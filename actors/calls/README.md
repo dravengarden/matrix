@@ -52,7 +52,10 @@ answer with the replay. This checks those examples offline and does not
 exercise live dispatch.
 
 To refresh the cases from the repository root, use a successful run of
-all eight focused tests. Keep both output streams in the log.
+all eight focused tests. Keep both output streams in the log. A grouped
+log also works when it includes the successful Rust test output for each
+of the eight names. The recorder checks those results independently of
+unrelated tests in the group.
 
 ```sh
 log=$(mktemp) &&

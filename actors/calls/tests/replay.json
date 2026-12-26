@@ -911,6 +911,1307 @@
         ]
       },
       "expect": "refuse"
+    },
+    {
+      "nowMs": 24,
+      "opId": "rust-display-invalid",
+      "input": {
+        "facts": [
+          {
+            "tag": "display",
+            "call_id": "call-1",
+            "title": "Example",
+            "state": "failed",
+            "review": true,
+            "findings": 0,
+            "error": {
+              "code": "invalid",
+              "detail": "context_unreadable"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "display",
+            "next": "result",
+            "hint": "a files entry does not exist under root on the target machine; pass existing paths relative to root",
+            "notice": "[Matrix] Managed call call-1 (Example) finished: failed, error invalid. Read it with matrix_read: matrix.calls.result(\"call-1\",{offset:0,chars:12000}). A running, failed or partial review is never evidence of a clean review. No agent ran: a files entry does not exist under root on the target machine; pass existing paths relative to root, then start a new call."
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 25,
+      "opId": "rust-display-refusal",
+      "input": {
+        "facts": [
+          {
+            "tag": "display",
+            "call_id": "call-1",
+            "title": "Example",
+            "state": "failed",
+            "review": true,
+            "findings": 0,
+            "error": {
+              "code": "refusal",
+              "detail": "cyber_flag"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "display",
+            "next": "result",
+            "hint": null,
+            "notice": "[Matrix] Managed call call-1 (Example) finished: failed, error refusal. Read it with matrix_read: matrix.calls.result(\"call-1\",{offset:0,chars:12000}). A running, failed or partial review is never evidence of a clean review. The provider's safety filter withheld the result after the work ran; the same input on this provider will likely be refused again. Use another provider (for example provider:\"claude-code\") or narrow the request."
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 26,
+      "opId": "rust-display-review_incomplete",
+      "input": {
+        "facts": [
+          {
+            "tag": "display",
+            "call_id": "call-1",
+            "title": "Example",
+            "state": "failed",
+            "review": true,
+            "findings": 2,
+            "error": {
+              "code": "review_incomplete"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "display",
+            "next": "result",
+            "hint": null,
+            "notice": "[Matrix] Managed call call-1 (Example) finished: failed, error review_incomplete. Read it with matrix_read: matrix.calls.result(\"call-1\",{offset:0,chars:12000}). A running, failed or partial review is never evidence of a clean review. Its result still holds 2 findings: read them with calls.result before deciding whether to continue that child or start a fresh review."
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 27,
+      "opId": "rust-outcome-completed",
+      "input": {
+        "facts": [
+          {
+            "tag": "outcome",
+            "stop": "end_turn",
+            "stopping": true,
+            "cancel_requested": false,
+            "truncated": false,
+            "invalid": false,
+            "incomplete": false
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "outcome",
+            "state": "completed",
+            "error": null
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 28,
+      "opId": "rust-outcome-invalid",
+      "input": {
+        "facts": [
+          {
+            "tag": "outcome",
+            "stop": "done",
+            "stopping": false,
+            "cancel_requested": false,
+            "truncated": false,
+            "invalid": true,
+            "incomplete": false
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "outcome",
+            "state": "failed",
+            "error": {
+              "code": "structured_output_invalid"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 29,
+      "opId": "rust-outcome-limited",
+      "input": {
+        "facts": [
+          {
+            "tag": "outcome",
+            "stop": "maxTokens",
+            "stopping": false,
+            "cancel_requested": false,
+            "truncated": false,
+            "invalid": false,
+            "incomplete": false
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "outcome",
+            "state": "failed",
+            "error": {
+              "code": "max_tokens"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 30,
+      "opId": "rust-outcome-requested",
+      "input": {
+        "facts": [
+          {
+            "tag": "outcome",
+            "stop": "Canceled",
+            "stopping": false,
+            "cancel_requested": true,
+            "truncated": false,
+            "invalid": false,
+            "incomplete": false
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "outcome",
+            "state": "stopping",
+            "error": null
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 31,
+      "opId": "rust-outcome-stopped",
+      "input": {
+        "facts": [
+          {
+            "tag": "outcome",
+            "stop": "cancelled",
+            "stopping": true,
+            "cancel_requested": true,
+            "truncated": false,
+            "invalid": false,
+            "incomplete": false
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "outcome",
+            "state": "cancelled",
+            "error": null
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 32,
+      "opId": "rust-outcome-truncated",
+      "input": {
+        "facts": [
+          {
+            "tag": "outcome",
+            "stop": "done",
+            "stopping": false,
+            "cancel_requested": false,
+            "truncated": true,
+            "invalid": true,
+            "incomplete": false
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "outcome",
+            "state": "failed",
+            "error": {
+              "code": "review_output_truncated"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 33,
+      "opId": "rust-preferences-design",
+      "input": {
+        "facts": [
+          {
+            "tag": "preferences",
+            "purpose": "design_review",
+            "high": true,
+            "standard": true,
+            "conserve": false,
+            "families": [
+              "astra"
+            ],
+            "pool": [
+              {
+                "preset": "astra-6-3-max",
+                "effort": "max",
+                "family": "astra"
+              },
+              {
+                "preset": "astra-6-3-high",
+                "effort": "high",
+                "family": "astra"
+              },
+              {
+                "preset": "astra-6-3-medium",
+                "effort": "medium",
+                "family": "astra"
+              },
+              {
+                "preset": "astra-6-3-low",
+                "effort": "low",
+                "family": "astra"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "preferences",
+            "strategy": "design",
+            "order": [
+              0,
+              1,
+              2,
+              3
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 34,
+      "opId": "rust-preferences-high",
+      "input": {
+        "facts": [
+          {
+            "tag": "preferences",
+            "purpose": "review",
+            "high": true,
+            "standard": true,
+            "conserve": false,
+            "families": [
+              "astra"
+            ],
+            "pool": [
+              {
+                "preset": "astra-6-3-max",
+                "effort": "max",
+                "family": "astra"
+              },
+              {
+                "preset": "astra-6-3-high",
+                "effort": "high",
+                "family": "astra"
+              },
+              {
+                "preset": "astra-6-3-medium",
+                "effort": "medium",
+                "family": "astra"
+              },
+              {
+                "preset": "astra-6-3-low",
+                "effort": "low",
+                "family": "astra"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "preferences",
+            "strategy": "high",
+            "order": [
+              0,
+              1,
+              2,
+              3
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 35,
+      "opId": "rust-preferences-routine",
+      "input": {
+        "facts": [
+          {
+            "tag": "preferences",
+            "purpose": "review",
+            "high": false,
+            "standard": true,
+            "conserve": false,
+            "families": [
+              "astra"
+            ],
+            "pool": [
+              {
+                "preset": "astra-6-3-max",
+                "effort": "max",
+                "family": "astra"
+              },
+              {
+                "preset": "astra-6-3-high",
+                "effort": "high",
+                "family": "astra"
+              },
+              {
+                "preset": "astra-6-3-medium",
+                "effort": "medium",
+                "family": "astra"
+              },
+              {
+                "preset": "astra-6-3-low",
+                "effort": "low",
+                "family": "astra"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "preferences",
+            "strategy": "routine",
+            "order": [
+              2,
+              1,
+              0,
+              3
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 36,
+      "opId": "rust-rank-escalation",
+      "input": {
+        "facts": [
+          {
+            "tag": "rank",
+            "pool": [
+              {
+                "provider": "codex",
+                "preset": "astra-6-3-medium",
+                "target": 0,
+                "own": false,
+                "family": "astra",
+                "effort": "medium"
+              },
+              {
+                "provider": "codex",
+                "preset": "astra-6-3-medium",
+                "target": 0,
+                "own": false,
+                "family": "astra",
+                "effort": "medium"
+              },
+              {
+                "provider": "codex",
+                "preset": "astra-6-3-high",
+                "target": 0,
+                "own": false,
+                "family": "astra",
+                "effort": "high"
+              }
+            ],
+            "delegation": false,
+            "previous": {
+              "family": "astra",
+              "effort": "medium"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "rank",
+            "order": [
+              2
+            ],
+            "binding": 2,
+            "escalate_to": null
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 37,
+      "opId": "rust-rank-initial",
+      "input": {
+        "facts": [
+          {
+            "tag": "rank",
+            "pool": [
+              {
+                "provider": "codex",
+                "preset": "astra-6-3-medium",
+                "target": 0,
+                "own": false,
+                "family": "astra",
+                "effort": "medium"
+              },
+              {
+                "provider": "codex",
+                "preset": "astra-6-3-high",
+                "target": 0,
+                "own": false,
+                "family": "astra",
+                "effort": "high"
+              }
+            ],
+            "delegation": false
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "rank",
+            "order": [
+              0,
+              1
+            ],
+            "binding": 0,
+            "escalate_to": 1
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 38,
+      "opId": "rust-review_line-busy",
+      "input": {
+        "facts": [
+          {
+            "tag": "review_line",
+            "request_id": "example-1",
+            "unknown": false,
+            "code": "concurrency_limit"
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "review_line",
+            "text": "skipped: review budget reached (concurrency_limit)"
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 39,
+      "opId": "rust-review_line-disabled",
+      "input": {
+        "facts": [
+          {
+            "tag": "review_line",
+            "request_id": "example-1",
+            "unknown": false,
+            "code": "calls_disabled"
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "review_line",
+            "text": "skipped: reviews are off for this session (calls_disabled)"
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 40,
+      "opId": "rust-review_line-limit",
+      "input": {
+        "facts": [
+          {
+            "tag": "review_line",
+            "request_id": "example-1",
+            "unknown": false,
+            "code": "call_limit",
+            "used": 3,
+            "limit": 4
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "review_line",
+            "text": "skipped: review budget for this turn reached (call_limit: 3 of 4 calls used; do not retry this turn: the owner's next message, or its creator's first message in each creator turn, resets it, and only the owner can raise it in Tools)"
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 41,
+      "opId": "rust-review_line-limit-missing",
+      "input": {
+        "facts": [
+          {
+            "tag": "review_line",
+            "request_id": "example-1",
+            "unknown": false,
+            "code": "call_limit"
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "review_line",
+            "text": "skipped: review budget for this turn reached (call_limit)"
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 42,
+      "opId": "rust-review_line-other",
+      "input": {
+        "facts": [
+          {
+            "tag": "review_line",
+            "request_id": "example-1",
+            "unknown": false,
+            "code": "other"
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "review_line",
+            "text": "review unavailable: other"
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 43,
+      "opId": "rust-review_line-unknown",
+      "input": {
+        "facts": [
+          {
+            "tag": "review_line",
+            "request_id": "example-1",
+            "unknown": true,
+            "code": "same_agent"
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "review_line",
+            "text": "review outcome unknown; inspect with: matrix call observe example-1"
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 44,
+      "opId": "rust-rounds-routine-0",
+      "input": {
+        "facts": [
+          {
+            "tag": "rounds",
+            "purpose": "review",
+            "task": "work",
+            "child_total": 0,
+            "high": false,
+            "high_max": 3,
+            "reviews": []
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "rounds",
+            "hint": null,
+            "child_total": 0,
+            "child_in_turn": 0,
+            "task_in_turn": 0,
+            "routine_in_turn": 0,
+            "total_in_turn": 0,
+            "last_structured_clean": false,
+            "logged": 0,
+            "budgets": {
+              "routine_per_task": 1,
+              "routine_per_turn": 2,
+              "high_per_task": 3,
+              "total_per_turn": 6
+            }
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 45,
+      "opId": "rust-rounds-routine-1",
+      "input": {
+        "facts": [
+          {
+            "tag": "rounds",
+            "purpose": "review",
+            "task": "work",
+            "child_total": 0,
+            "high": false,
+            "high_max": 3,
+            "reviews": [
+              {
+                "purpose": "review",
+                "task": "work",
+                "child": "example",
+                "high": false,
+                "completed": false,
+                "reused": false
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "rounds",
+            "hint": "routine code reviews are limited to 1 round per task in a turn (already used 1); fix valid findings, verify with tests/gates, and finish instead of running fix-confirmation loops. Only truly critical work (risk:'high' with a concrete reason) may iterate up to 3 rounds while critical/high findings remain, or wait for a new user message asking for another review",
+            "child_total": 0,
+            "child_in_turn": 0,
+            "task_in_turn": 1,
+            "routine_in_turn": 1,
+            "total_in_turn": 1,
+            "last_structured_clean": false,
+            "logged": 1,
+            "budgets": {
+              "routine_per_task": 1,
+              "routine_per_turn": 2,
+              "high_per_task": 3,
+              "total_per_turn": 6
+            }
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 46,
+      "opId": "rust-rounds-routine-2",
+      "input": {
+        "facts": [
+          {
+            "tag": "rounds",
+            "purpose": "review",
+            "task": "work",
+            "child_total": 0,
+            "high": false,
+            "high_max": 3,
+            "reviews": [
+              {
+                "purpose": "review",
+                "task": "work",
+                "child": "example",
+                "high": false,
+                "completed": false,
+                "reused": false
+              },
+              {
+                "purpose": "review",
+                "task": "work",
+                "child": "example",
+                "high": false,
+                "completed": false,
+                "reused": false
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "rounds",
+            "hint": "routine code reviews are limited to 1 round per task in a turn (already used 2); fix valid findings, verify with tests/gates, and finish instead of running fix-confirmation loops. Only truly critical work (risk:'high' with a concrete reason) may iterate up to 3 rounds while critical/high findings remain, or wait for a new user message asking for another review",
+            "child_total": 0,
+            "child_in_turn": 0,
+            "task_in_turn": 2,
+            "routine_in_turn": 2,
+            "total_in_turn": 2,
+            "last_structured_clean": false,
+            "logged": 2,
+            "budgets": {
+              "routine_per_task": 1,
+              "routine_per_turn": 2,
+              "high_per_task": 3,
+              "total_per_turn": 6
+            }
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 47,
+      "opId": "rust-routing-empty",
+      "input": {
+        "facts": [
+          {
+            "tag": "routing",
+            "families": [
+              "astra"
+            ],
+            "conserve": false,
+            "standard": false,
+            "routine": {
+              "pool": []
+            },
+            "high": {
+              "pool": []
+            },
+            "design": {
+              "pool": []
+            },
+            "design_high": {
+              "pool": []
+            },
+            "analysis": {
+              "pool": []
+            },
+            "context_ask": {
+              "pool": []
+            },
+            "evidence": "2026-12-12"
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "evidence": "2026-12-12",
+            "routine": null,
+            "high": null,
+            "design": null,
+            "design_high": null,
+            "cheaper": [],
+            "quota_mode": "normal",
+            "tag": "routing",
+            "automatic": null,
+            "context_ask": null
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 48,
+      "opId": "rust-routing-scoped",
+      "input": {
+        "facts": [
+          {
+            "tag": "routing",
+            "families": [
+              "astra"
+            ],
+            "conserve": false,
+            "standard": false,
+            "routine": {
+              "pool": [
+                {
+                  "preset": "astra-6-3-medium",
+                  "family": "astra",
+                  "effort": "medium",
+                  "cost": "{\"median_tokens\":null,\"public\":{\"input_usd_per_mtok\":8.0,\"output_usd_per_mtok\":40.0,\"note\":\"Public list pricing for gpt-6.3-astra, same as gpt-6.2-astra. OpenAI's announcement (via third-party reports) puts Terminal-Bench cost per task at about $0.68 (low) to $4.40 (max). Replace with model-intel field data.\"}}"
+                },
+                {
+                  "preset": "astra-6-3-low",
+                  "family": "astra",
+                  "effort": "low",
+                  "cost": "{\"median_tokens\":null,\"public\":{\"input_usd_per_mtok\":8.0,\"output_usd_per_mtok\":40.0,\"note\":\"Public list pricing for gpt-6.3-astra, same as gpt-6.2-astra. OpenAI's announcement (via third-party reports) puts Terminal-Bench cost per task at about $0.68 (low) to $4.40 (max). Replace with model-intel field data.\"}}"
+                }
+              ],
+              "choice": "astra-6-3-medium",
+              "priority": 0
+            },
+            "high": {
+              "pool": [
+                {
+                  "preset": "astra-6-3-medium",
+                  "family": "astra",
+                  "effort": "medium",
+                  "cost": "{\"median_tokens\":null,\"public\":{\"input_usd_per_mtok\":8.0,\"output_usd_per_mtok\":40.0,\"note\":\"Public list pricing for gpt-6.3-astra, same as gpt-6.2-astra. OpenAI's announcement (via third-party reports) puts Terminal-Bench cost per task at about $0.68 (low) to $4.40 (max). Replace with model-intel field data.\"}}"
+                },
+                {
+                  "preset": "astra-6-3-max",
+                  "family": "astra",
+                  "effort": "max",
+                  "cost": "{\"median_tokens\":null,\"public\":{\"input_usd_per_mtok\":8.0,\"output_usd_per_mtok\":40.0,\"note\":\"Public list pricing for gpt-6.3-astra, same as gpt-6.2-astra. OpenAI's announcement (via third-party reports) puts Terminal-Bench cost per task at about $0.68 (low) to $4.40 (max). Replace with model-intel field data.\"}}"
+                },
+                {
+                  "preset": "astra-6-3-high",
+                  "family": "astra",
+                  "effort": "high",
+                  "cost": "{\"median_tokens\":null,\"public\":{\"input_usd_per_mtok\":8.0,\"output_usd_per_mtok\":40.0,\"note\":\"Public list pricing for gpt-6.3-astra, same as gpt-6.2-astra. OpenAI's announcement (via third-party reports) puts Terminal-Bench cost per task at about $0.68 (low) to $4.40 (max). Replace with model-intel field data.\"}}"
+                },
+                {
+                  "preset": "astra-6-3-low",
+                  "family": "astra",
+                  "effort": "low",
+                  "cost": "{\"median_tokens\":null,\"public\":{\"input_usd_per_mtok\":8.0,\"output_usd_per_mtok\":40.0,\"note\":\"Public list pricing for gpt-6.3-astra, same as gpt-6.2-astra. OpenAI's announcement (via third-party reports) puts Terminal-Bench cost per task at about $0.68 (low) to $4.40 (max). Replace with model-intel field data.\"}}"
+                }
+              ],
+              "choice": "astra-6-3-medium",
+              "priority": 0
+            },
+            "design": {
+              "pool": [
+                {
+                  "preset": "astra-6-3-medium",
+                  "family": "astra",
+                  "effort": "medium",
+                  "cost": "{\"median_tokens\":null,\"public\":{\"input_usd_per_mtok\":8.0,\"output_usd_per_mtok\":40.0,\"note\":\"Public list pricing for gpt-6.3-astra, same as gpt-6.2-astra. OpenAI's announcement (via third-party reports) puts Terminal-Bench cost per task at about $0.68 (low) to $4.40 (max). Replace with model-intel field data.\"}}"
+                },
+                {
+                  "preset": "astra-6-3-low",
+                  "family": "astra",
+                  "effort": "low",
+                  "cost": "{\"median_tokens\":null,\"public\":{\"input_usd_per_mtok\":8.0,\"output_usd_per_mtok\":40.0,\"note\":\"Public list pricing for gpt-6.3-astra, same as gpt-6.2-astra. OpenAI's announcement (via third-party reports) puts Terminal-Bench cost per task at about $0.68 (low) to $4.40 (max). Replace with model-intel field data.\"}}"
+                }
+              ],
+              "choice": "astra-6-3-medium",
+              "priority": 0
+            },
+            "design_high": {
+              "pool": [
+                {
+                  "preset": "astra-6-3-medium",
+                  "family": "astra",
+                  "effort": "medium",
+                  "cost": "{\"median_tokens\":null,\"public\":{\"input_usd_per_mtok\":8.0,\"output_usd_per_mtok\":40.0,\"note\":\"Public list pricing for gpt-6.3-astra, same as gpt-6.2-astra. OpenAI's announcement (via third-party reports) puts Terminal-Bench cost per task at about $0.68 (low) to $4.40 (max). Replace with model-intel field data.\"}}"
+                },
+                {
+                  "preset": "astra-6-3-max",
+                  "family": "astra",
+                  "effort": "max",
+                  "cost": "{\"median_tokens\":null,\"public\":{\"input_usd_per_mtok\":8.0,\"output_usd_per_mtok\":40.0,\"note\":\"Public list pricing for gpt-6.3-astra, same as gpt-6.2-astra. OpenAI's announcement (via third-party reports) puts Terminal-Bench cost per task at about $0.68 (low) to $4.40 (max). Replace with model-intel field data.\"}}"
+                },
+                {
+                  "preset": "astra-6-3-high",
+                  "family": "astra",
+                  "effort": "high",
+                  "cost": "{\"median_tokens\":null,\"public\":{\"input_usd_per_mtok\":8.0,\"output_usd_per_mtok\":40.0,\"note\":\"Public list pricing for gpt-6.3-astra, same as gpt-6.2-astra. OpenAI's announcement (via third-party reports) puts Terminal-Bench cost per task at about $0.68 (low) to $4.40 (max). Replace with model-intel field data.\"}}"
+                },
+                {
+                  "preset": "astra-6-3-low",
+                  "family": "astra",
+                  "effort": "low",
+                  "cost": "{\"median_tokens\":null,\"public\":{\"input_usd_per_mtok\":8.0,\"output_usd_per_mtok\":40.0,\"note\":\"Public list pricing for gpt-6.3-astra, same as gpt-6.2-astra. OpenAI's announcement (via third-party reports) puts Terminal-Bench cost per task at about $0.68 (low) to $4.40 (max). Replace with model-intel field data.\"}}"
+                }
+              ],
+              "choice": "astra-6-3-medium",
+              "priority": 0
+            },
+            "analysis": {
+              "pool": [
+                {
+                  "preset": "astra-6-3-max",
+                  "family": "astra",
+                  "effort": "max",
+                  "cost": "{\"median_tokens\":null,\"public\":{\"input_usd_per_mtok\":8.0,\"output_usd_per_mtok\":40.0,\"note\":\"Public list pricing for gpt-6.3-astra, same as gpt-6.2-astra. OpenAI's announcement (via third-party reports) puts Terminal-Bench cost per task at about $0.68 (low) to $4.40 (max). Replace with model-intel field data.\"}}"
+                },
+                {
+                  "preset": "astra-6-3-high",
+                  "family": "astra",
+                  "effort": "high",
+                  "cost": "{\"median_tokens\":null,\"public\":{\"input_usd_per_mtok\":8.0,\"output_usd_per_mtok\":40.0,\"note\":\"Public list pricing for gpt-6.3-astra, same as gpt-6.2-astra. OpenAI's announcement (via third-party reports) puts Terminal-Bench cost per task at about $0.68 (low) to $4.40 (max). Replace with model-intel field data.\"}}"
+                },
+                {
+                  "preset": "astra-6-3-medium",
+                  "family": "astra",
+                  "effort": "medium",
+                  "cost": "{\"median_tokens\":null,\"public\":{\"input_usd_per_mtok\":8.0,\"output_usd_per_mtok\":40.0,\"note\":\"Public list pricing for gpt-6.3-astra, same as gpt-6.2-astra. OpenAI's announcement (via third-party reports) puts Terminal-Bench cost per task at about $0.68 (low) to $4.40 (max). Replace with model-intel field data.\"}}"
+                },
+                {
+                  "preset": "astra-6-3-low",
+                  "family": "astra",
+                  "effort": "low",
+                  "cost": "{\"median_tokens\":null,\"public\":{\"input_usd_per_mtok\":8.0,\"output_usd_per_mtok\":40.0,\"note\":\"Public list pricing for gpt-6.3-astra, same as gpt-6.2-astra. OpenAI's announcement (via third-party reports) puts Terminal-Bench cost per task at about $0.68 (low) to $4.40 (max). Replace with model-intel field data.\"}}"
+                }
+              ],
+              "choice": "astra-6-3-medium",
+              "priority": 0
+            },
+            "context_ask": {
+              "pool": [
+                {
+                  "preset": "astra-6-3-max",
+                  "family": "astra",
+                  "effort": "max",
+                  "cost": "{\"median_tokens\":null,\"public\":{\"input_usd_per_mtok\":8.0,\"output_usd_per_mtok\":40.0,\"note\":\"Public list pricing for gpt-6.3-astra, same as gpt-6.2-astra. OpenAI's announcement (via third-party reports) puts Terminal-Bench cost per task at about $0.68 (low) to $4.40 (max). Replace with model-intel field data.\"}}"
+                },
+                {
+                  "preset": "astra-6-3-high",
+                  "family": "astra",
+                  "effort": "high",
+                  "cost": "{\"median_tokens\":null,\"public\":{\"input_usd_per_mtok\":8.0,\"output_usd_per_mtok\":40.0,\"note\":\"Public list pricing for gpt-6.3-astra, same as gpt-6.2-astra. OpenAI's announcement (via third-party reports) puts Terminal-Bench cost per task at about $0.68 (low) to $4.40 (max). Replace with model-intel field data.\"}}"
+                },
+                {
+                  "preset": "astra-6-3-medium",
+                  "family": "astra",
+                  "effort": "medium",
+                  "cost": "{\"median_tokens\":null,\"public\":{\"input_usd_per_mtok\":8.0,\"output_usd_per_mtok\":40.0,\"note\":\"Public list pricing for gpt-6.3-astra, same as gpt-6.2-astra. OpenAI's announcement (via third-party reports) puts Terminal-Bench cost per task at about $0.68 (low) to $4.40 (max). Replace with model-intel field data.\"}}"
+                },
+                {
+                  "preset": "astra-6-3-low",
+                  "family": "astra",
+                  "effort": "low",
+                  "cost": "{\"median_tokens\":null,\"public\":{\"input_usd_per_mtok\":8.0,\"output_usd_per_mtok\":40.0,\"note\":\"Public list pricing for gpt-6.3-astra, same as gpt-6.2-astra. OpenAI's announcement (via third-party reports) puts Terminal-Bench cost per task at about $0.68 (low) to $4.40 (max). Replace with model-intel field data.\"}}"
+                }
+              ],
+              "choice": "astra-6-3-medium",
+              "priority": 0
+            },
+            "evidence": "2026-12-12"
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "evidence": "2026-12-12",
+            "routine": {
+              "preset": "astra-6-3-medium",
+              "cost": "{\"median_tokens\":null,\"public\":{\"input_usd_per_mtok\":8.0,\"output_usd_per_mtok\":40.0,\"note\":\"Public list pricing for gpt-6.3-astra, same as gpt-6.2-astra. OpenAI's announcement (via third-party reports) puts Terminal-Bench cost per task at about $0.68 (low) to $4.40 (max). Replace with model-intel field data.\"}}",
+              "priority": 0
+            },
+            "high": {
+              "preset": "astra-6-3-medium",
+              "cost": "{\"median_tokens\":null,\"public\":{\"input_usd_per_mtok\":8.0,\"output_usd_per_mtok\":40.0,\"note\":\"Public list pricing for gpt-6.3-astra, same as gpt-6.2-astra. OpenAI's announcement (via third-party reports) puts Terminal-Bench cost per task at about $0.68 (low) to $4.40 (max). Replace with model-intel field data.\"}}",
+              "priority": 0
+            },
+            "design": {
+              "preset": "astra-6-3-medium",
+              "cost": "{\"median_tokens\":null,\"public\":{\"input_usd_per_mtok\":8.0,\"output_usd_per_mtok\":40.0,\"note\":\"Public list pricing for gpt-6.3-astra, same as gpt-6.2-astra. OpenAI's announcement (via third-party reports) puts Terminal-Bench cost per task at about $0.68 (low) to $4.40 (max). Replace with model-intel field data.\"}}",
+              "priority": 0
+            },
+            "design_high": {
+              "preset": "astra-6-3-medium",
+              "cost": "{\"median_tokens\":null,\"public\":{\"input_usd_per_mtok\":8.0,\"output_usd_per_mtok\":40.0,\"note\":\"Public list pricing for gpt-6.3-astra, same as gpt-6.2-astra. OpenAI's announcement (via third-party reports) puts Terminal-Bench cost per task at about $0.68 (low) to $4.40 (max). Replace with model-intel field data.\"}}",
+              "priority": 0
+            },
+            "cheaper": [
+              {
+                "preset": "astra-6-3-low",
+                "cost": "{\"median_tokens\":null,\"public\":{\"input_usd_per_mtok\":8.0,\"output_usd_per_mtok\":40.0,\"note\":\"Public list pricing for gpt-6.3-astra, same as gpt-6.2-astra. OpenAI's announcement (via third-party reports) puts Terminal-Bench cost per task at about $0.68 (low) to $4.40 (max). Replace with model-intel field data.\"}}"
+              }
+            ],
+            "quota_mode": "normal",
+            "tag": "routing",
+            "automatic": {
+              "preset": "astra-6-3-medium",
+              "priority": 0,
+              "cost": "{\"median_tokens\":null,\"public\":{\"input_usd_per_mtok\":8.0,\"output_usd_per_mtok\":40.0,\"note\":\"Public list pricing for gpt-6.3-astra, same as gpt-6.2-astra. OpenAI's announcement (via third-party reports) puts Terminal-Bench cost per task at about $0.68 (low) to $4.40 (max). Replace with model-intel field data.\"}}"
+            },
+            "context_ask": {
+              "preset": "astra-6-3-medium",
+              "priority": 0,
+              "cost": "{\"median_tokens\":null,\"public\":{\"input_usd_per_mtok\":8.0,\"output_usd_per_mtok\":40.0,\"note\":\"Public list pricing for gpt-6.3-astra, same as gpt-6.2-astra. OpenAI's announcement (via third-party reports) puts Terminal-Bench cost per task at about $0.68 (low) to $4.40 (max). Replace with model-intel field data.\"}}"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 49,
+      "opId": "rust-tasks-cancelled",
+      "input": {
+        "facts": [
+          {
+            "tag": "tasks",
+            "items": [
+              {
+                "id": "managed_call:sample",
+                "source": "managed_call",
+                "entity": "call",
+                "provider": "sample",
+                "state": "cancelled",
+                "updated": 2,
+                "live": true,
+                "unavailable": false,
+                "exited": false,
+                "delivery": "unknown",
+                "reason": "parent_unavailable"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "tasks",
+            "rows": [
+              {
+                "id": "managed_call:sample",
+                "kind": "call",
+                "title": "sample call",
+                "status": "stopped",
+                "needs_user_action": false,
+                "result_delivery": "undeliverable",
+                "reporting_freshness": "live",
+                "outcome_detail": null
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 50,
+      "opId": "rust-tasks-completed",
+      "input": {
+        "facts": [
+          {
+            "tag": "tasks",
+            "items": [
+              {
+                "id": "managed_call:sample",
+                "source": "managed_call",
+                "entity": "call",
+                "provider": "sample",
+                "state": "completed",
+                "updated": 2,
+                "live": true,
+                "unavailable": false,
+                "exited": false,
+                "delivery": "accepted"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "tasks",
+            "rows": [
+              {
+                "id": "managed_call:sample",
+                "kind": "call",
+                "title": "sample call",
+                "status": "done",
+                "needs_user_action": false,
+                "result_delivery": "delivered",
+                "reporting_freshness": "live",
+                "outcome_detail": null
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 51,
+      "opId": "rust-tasks-disconnected",
+      "input": {
+        "facts": [
+          {
+            "tag": "tasks",
+            "items": [
+              {
+                "id": "direct_native_observed:43fc765875432a8bccea0ce19650dd6e3cacfd242daec9709b3facf01413093a",
+                "source": "direct_native_observed",
+                "entity": "terminal",
+                "title": "Example",
+                "state": "running",
+                "updated": 100,
+                "live": false,
+                "unavailable": false,
+                "exited": false
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "tasks",
+            "rows": [
+              {
+                "id": "direct_native_observed:43fc765875432a8bccea0ce19650dd6e3cacfd242daec9709b3facf01413093a",
+                "kind": "tool",
+                "title": "Example",
+                "status": "running",
+                "needs_user_action": false,
+                "result_delivery": "delivered",
+                "reporting_freshness": "stale",
+                "outcome_detail": null
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 52,
+      "opId": "rust-tasks-exited",
+      "input": {
+        "facts": [
+          {
+            "tag": "tasks",
+            "items": [
+              {
+                "id": "direct_native_observed:43fc765875432a8bccea0ce19650dd6e3cacfd242daec9709b3facf01413093a",
+                "source": "direct_native_observed",
+                "entity": "terminal",
+                "title": "Example",
+                "state": "running",
+                "updated": 100,
+                "live": false,
+                "unavailable": false,
+                "exited": true
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "tasks",
+            "rows": [
+              {
+                "id": "direct_native_observed:43fc765875432a8bccea0ce19650dd6e3cacfd242daec9709b3facf01413093a",
+                "kind": "tool",
+                "title": "Example",
+                "status": "interrupted",
+                "needs_user_action": false,
+                "result_delivery": "delivered",
+                "reporting_freshness": "unreported",
+                "outcome_detail": "ended (exit status unknown)"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 53,
+      "opId": "rust-tasks-unavailable",
+      "input": {
+        "facts": [
+          {
+            "tag": "tasks",
+            "items": [
+              {
+                "id": "direct_native_observed:43fc765875432a8bccea0ce19650dd6e3cacfd242daec9709b3facf01413093a",
+                "source": "direct_native_observed",
+                "entity": "terminal",
+                "title": "Example",
+                "state": "waiting_input",
+                "updated": 100,
+                "live": false,
+                "unavailable": true,
+                "exited": false
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "tasks",
+            "rows": [
+              {
+                "id": "direct_native_observed:43fc765875432a8bccea0ce19650dd6e3cacfd242daec9709b3facf01413093a",
+                "kind": "tool",
+                "title": "Example",
+                "status": "waiting_input",
+                "needs_user_action": false,
+                "result_delivery": "unknown",
+                "reporting_freshness": "stale",
+                "outcome_detail": null
+              }
+            ]
+          }
+        ]
+      }
     }
   ]
 }

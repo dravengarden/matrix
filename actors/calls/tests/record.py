@@ -1,4 +1,4 @@
-"""Refresh only the Rust turns from a successful, uncaptured focused test log."""
+"""Refresh only the Rust turns from successful Rust tests in a focused or grouped log."""
 
 import json
 from pathlib import Path
@@ -46,8 +46,6 @@ def update(path, records):
 if __name__ == "__main__":
     with Path(sys.argv[1]).open() as stream:
         lines = stream.readlines()
-    if not any(line.startswith("focus: passed, 8 tests ") for line in lines):
-        sys.exit("Expected eight successful focused Rust tests.")
     records = collect(lines)
     required = {
         "rank": 2,
@@ -59,6 +57,16 @@ if __name__ == "__main__":
         "rounds": 3,
         "outcome": 6,
     }
+    # Grouped runs also contain unrelated tests. Require a passing result
+    # for each recorder, even if a failing test printed all its vectors.
+    if not any(line.startswith("focus: passed, 8 tests ") for line in lines):
+        results = [
+            (line.split()[0], line.rsplit("::calls_vector_", 1)[1].strip())
+            for line in lines
+            if "::calls_vector_" in line and "] (" in line and ") matrix-" in line
+        ]
+        if sorted(results) != sorted(("PASS", tag) for tag in required):
+            sys.exit("Expected eight successful Calls vector tests.")
     if len(records) != sum(required.values()) or any(
         sum(fact["tag"] == tag for fact, _ in records.values()) != count
         for tag, count in required.items()
