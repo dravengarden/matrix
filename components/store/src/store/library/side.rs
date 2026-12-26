@@ -14,7 +14,7 @@ use rusqlite::Connection;
 use tokio::task::spawn_blocking;
 
 use super::{
-    LibraryCommands, StorageBackend, Store,
+    LibraryCommands, Store,
     documents::{Draft, Named},
     fence::Fence,
     folders,
@@ -159,12 +159,10 @@ impl HomeLibrary {
 }
 
 macro_rules! main {
-    ($store:expr, $db:ident, $body:expr) => {
-        match &$store.backend {
-            StorageBackend::Postgres($db) => $body,
-            StorageBackend::Sqlite($db) => $body,
-        }
-    };
+    ($store:expr, $db:ident, $body:expr) => {{
+        let $db = $store.sqlite();
+        $body
+    }};
 }
 
 impl Side {

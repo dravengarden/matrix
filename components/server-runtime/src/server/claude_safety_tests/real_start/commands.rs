@@ -249,7 +249,8 @@ fn a_deletion_leaves_the_commands_of_a_restored_session() {
             (row.state, row.reason)
         };
         leased::follow_all(state).await;
-        let kept = "dispatch_unconfirmed".to_owned();
+        // It certainly never left. Its text stays as the draft above.
+        let kept = "withdrawn".to_owned();
         assert_eq!(end(&notice).await, (Notice::Unknown, Some(kept)));
 
         // One that still waits when the session is deleted for good.

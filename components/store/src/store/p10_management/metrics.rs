@@ -6,7 +6,7 @@
 //! totals never double-count.
 
 use super::types::{P10BudgetPoolSummary, P10OwnerAdmissionMetrics, valid_id};
-use crate::store::{StorageBackend, Store, observed_sql as sql, preferences::source::Part};
+use crate::store::{Store, observed_sql as sql, preferences::source::Part};
 use anyhow::{Result, ensure};
 use chrono::DateTime;
 use std::collections::BTreeMap;
@@ -38,25 +38,13 @@ struct MetricsSnapshot {
 }
 
 macro_rules! read_snapshot_backend {
-    ($store:expr, $tx:ident, $body:block) => {
-        match &$store.backend {
-            StorageBackend::Postgres(db) => {
-                let mut $tx = sql::begin(&db.pool).await?;
-                sql::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-                    .execute(&mut *$tx)
-                    .await?;
-                let out = { $body };
-                sql::commit($tx).await?;
-                out
-            }
-            StorageBackend::Sqlite(db) => {
-                let mut $tx = sql::begin(&db.pool).await?;
-                let out = { $body };
-                sql::commit($tx).await?;
-                out
-            }
-        }
-    };
+    ($store:expr, $tx:ident, $body:block) => {{
+        let db = $store.sqlite();
+        let mut $tx = sql::begin(&db.pool).await?;
+        let out = { $body };
+        sql::commit($tx).await?;
+        out
+    }};
 }
 
 struct UtcWindows {
@@ -229,10 +217,7 @@ impl Store {
     pub async fn p10_list_active_freeze_scopes(&self) -> Result<Vec<(String, String)>> {
         let q = "SELECT scope, capability FROM p10_admission_freezes \
                  WHERE state = 'frozen' ORDER BY scope ASC, capability ASC";
-        match &self.backend {
-            StorageBackend::Postgres(db) => Ok(sql::query_as(q).fetch_all(&db.pool).await?),
-            StorageBackend::Sqlite(db) => Ok(sql::query_as(q).fetch_all(&db.pool).await?),
-        }
+        Ok(sql::query_as(q).fetch_all(&self.sqlite().pool).await?)
     }
 
     /// Compute owner-only budget and admission summary metrics at the current

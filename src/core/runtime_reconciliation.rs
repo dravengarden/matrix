@@ -69,15 +69,19 @@ const STOPPED_DETAIL: &str =
 impl Hub {
     /// Store that the session is Exited, if it is. Sent under the lock that
     /// every change of the status takes, so a later one is stored after it.
-    pub fn store_exited(&self, session_id: &str) {
+    /// Returns false if the queue to the store has no room: ask again later.
+    #[must_use]
+    pub fn store_exited(&self, session_id: &str) -> bool {
         let sessions = self.inner.sessions.lock();
         let exited = (sessions.get(session_id)).is_some_and(|s| s.meta.status == Status::Exited);
-        if let Some(tx) = self.inner.store_tx.as_ref().filter(|_| exited) {
-            let _ = tx.send(StoreWrite::UpdateStatus {
+        let Some(tx) = self.inner.store_tx.as_ref().filter(|_| exited) else {
+            return true;
+        };
+        tx.has_headroom(0)
+            && tx.send(StoreWrite::UpdateStatus {
                 session_id: session_id.to_owned(),
                 status: Status::Exited,
-            });
-        }
+            })
     }
 }
 

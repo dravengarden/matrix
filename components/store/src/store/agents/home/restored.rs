@@ -12,7 +12,7 @@ use super::rows::{Cell, Domain, StoredRow};
 use crate::{
     actor_ledger::CoreTx,
     store::{
-        StorageBackend, Store,
+        Store,
         agents::home::rows::CatalogTables,
         ledger_place::{ANOTHER_MOVE, Home, Keep, Settle, main},
         observed_sql as sql,
