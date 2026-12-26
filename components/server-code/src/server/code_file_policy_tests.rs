@@ -46,7 +46,7 @@ fn remote_buffer_leases_are_resolved_on_the_session_machine() {
     let remote_root = "/Users/example/.local/state/cowboy-machine/worktrees/session";
     assert_eq!(
         zed_language_target(
-            "macbook-air",
+            "remote-device",
             remote_root,
             "service/workflow/core/webhook_helpers.go",
         ),
@@ -55,7 +55,7 @@ fn remote_buffer_leases_are_resolved_on_the_session_machine() {
             "service/workflow/core/webhook_helpers.go".to_owned(),
         ))
     );
-    assert!(zed_language_target("macbook-air", remote_root, "../outside.go").is_none());
-    assert!(zed_language_target("macbook-air", remote_root, "/etc/passwd").is_none());
-    assert!(zed_language_target("macbook-air", remote_root, "src\\outside.go").is_none());
+    assert!(zed_language_target("remote-device", remote_root, "../outside.go").is_none());
+    assert!(zed_language_target("remote-device", remote_root, "/etc/passwd").is_none());
+    assert!(zed_language_target("remote-device", remote_root, "src\\outside.go").is_none());
 }

@@ -84,6 +84,3 @@ impl Store {
         Ok(Some(binding))
     }
 }
-
-#[cfg(test)]
-mod tests;

@@ -1,0 +1,380 @@
+{
+  "actorId": "attention-display:sample",
+  "initialState": null,
+  "turns": [
+    {
+      "nowMs": 0,
+      "opId": "rust-0",
+      "input": {
+        "facts": [
+          {
+            "tag": "counts",
+            "requests": []
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "counts",
+            "summary": {
+              "approvals": 0,
+              "questions": 0,
+              "other": 0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 0,
+      "opId": "rust-1",
+      "input": {
+        "facts": [
+          {
+            "tag": "counts",
+            "requests": [
+              {
+                "id": "a",
+                "question": false
+              },
+              {
+                "id": "b",
+                "question": true
+              },
+              {
+                "id": "c",
+                "question": null
+              },
+              {
+                "id": "d",
+                "question": true
+              },
+              {
+                "id": "a",
+                "question": null
+              },
+              {
+                "id": "e",
+                "question": false
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "counts",
+            "summary": {
+              "approvals": 1,
+              "questions": 2,
+              "other": 2
+            }
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 0,
+      "opId": "rust-2",
+      "input": {
+        "facts": [
+          {
+            "tag": "describe",
+            "question": false,
+            "options": []
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "describe",
+            "input": {
+              "title": "Permission requested",
+              "summary": "Permission requested",
+              "options": []
+            }
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 0,
+      "opId": "rust-3",
+      "input": {
+        "facts": [
+          {
+            "tag": "describe",
+            "question": true,
+            "options": []
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "describe",
+            "input": {
+              "title": "Question",
+              "summary": "Question",
+              "options": []
+            }
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 0,
+      "opId": "rust-4",
+      "input": {
+        "facts": [
+          {
+            "tag": "describe",
+            "question": false,
+            "options": [
+              {},
+              {
+                "optionId": "q",
+                "name": "one",
+                "kind": "x"
+              },
+              {
+                "optionId": "r",
+                "name": "two"
+              },
+              {
+                "optionId": "",
+                "name": "",
+                "kind": ""
+              }
+            ],
+            "first": {
+              "name": "body",
+              "value": "omitted"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "describe",
+            "input": {
+              "title": "Permission requested",
+              "summary": "Permission requested\nbody",
+              "options": [
+                {
+                  "id": "q",
+                  "label": "one",
+                  "kind": "x"
+                },
+                {
+                  "id": "",
+                  "label": "",
+                  "kind": ""
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 0,
+      "opId": "rust-5",
+      "input": {
+        "facts": [
+          {
+            "tag": "describe",
+            "question": true,
+            "options": [],
+            "title": " 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀",
+            "first": {
+              "name": "description",
+              "value": "🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "describe",
+            "input": {
+              "title": "🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 ",
+              "summary": "🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 🦀 \ndescription: 🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀",
+              "options": []
+            }
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 0,
+      "opId": "rust-6",
+      "input": {
+        "facts": [
+          {
+            "tag": "describe",
+            "question": false,
+            "options": [],
+            "title": " \t　Titlesecond",
+            "first": {
+              "name": "filePath",
+              "value": " \tFile🦀 second"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "describe",
+            "input": {
+              "title": "Title",
+              "summary": "Title\nfilePath: File🦀",
+              "options": []
+            }
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 0,
+      "opId": "rust-7",
+      "input": {
+        "facts": [
+          {
+            "tag": "describe",
+            "question": false,
+            "options": [],
+            "title": "﻿x ignored",
+            "first": {
+              "name": "path ",
+              "value": "omitted"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "describe",
+            "input": {
+              "title": "﻿x",
+              "summary": "﻿x\npath",
+              "options": []
+            }
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 0,
+      "opId": "rust-8",
+      "input": {
+        "facts": [
+          {
+            "tag": "describe",
+            "question": false,
+            "options": [],
+            "title": "\nhi",
+            "first": {
+              "name": "  "
+            }
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "describe",
+            "input": {
+              "title": "",
+              "summary": "",
+              "options": []
+            }
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 0,
+      "opId": "rust-9",
+      "input": {
+        "facts": [
+          {
+            "tag": "describe",
+            "question": false,
+            "options": [],
+            "first": {
+              "name": "command"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "describe",
+            "input": {
+              "title": "Permission requested",
+              "summary": "Permission requested\ncommand",
+              "options": []
+            }
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 0,
+      "opId": "rust-10",
+      "input": {
+        "facts": [
+          {
+            "tag": "describe",
+            "question": false,
+            "options": [],
+            "first": {
+              "name": "cmd",
+              "value": ""
+            }
+          }
+        ]
+      },
+      "expect": {
+        "state": null,
+        "events": [
+          {
+            "tag": "describe",
+            "input": {
+              "title": "Permission requested",
+              "summary": "Permission requested\ncmd: ",
+              "options": []
+            }
+          }
+        ]
+      }
+    },
+    {
+      "nowMs": 0,
+      "opId": "bad",
+      "input": {
+        "unknown": true
+      },
+      "expect": "refuse"
+    }
+  ]
+}

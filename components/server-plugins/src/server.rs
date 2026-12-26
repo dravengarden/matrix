@@ -25,6 +25,9 @@ pub use serde::{Deserialize, Serialize};
 pub use std::collections::HashMap;
 pub use std::sync::Arc;
 
+#[cfg(test)]
+mod provider_install_tests;
+
 pub mod lifecycle;
 pub mod plugin_install;
 pub mod plugin_uninstall;

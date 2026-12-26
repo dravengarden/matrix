@@ -82,7 +82,7 @@ events over a hole.
 - Verified-by: `test:components/server-runtime/src/server/bootstrap_tests.rs::fanout_delta_projection_enforces_seq_visibility_and_legacy_fallback`
 - Verified-by: `test:components/server-runtime/src/server/bootstrap_tests.rs::websocket_bootstrap_contains_only_global_state`
 - Verified-by: `test:components/server-runtime/src/server/bootstrap_tests.rs::focused_bootstrap_does_not_replay_another_session`
-- Verified-by: `test:components/server-runtime/src/server/websocket_send_tests.rs::stalled_websocket_write_times_out_so_the_connection_can_reconcile`
+- Verified-by: `test:components/server-auth/src/server/websocket_send_tests.rs::stalled_websocket_write_times_out_so_the_connection_can_reconcile`
 - Verified-by: `test:web/src/stateSyncLifecycle.test.ts::reconnect and reentrant observers cannot send an optimistic row before its durability barrier`
 - Verified-by: `test:web/src/reconnectBackoff.test.ts::briefly admitted sockets retain exponential reconnect pressure and jitter`
 - Verified-by: `test:web/src/syncStatus.test.ts::an outage earns a notice only after repeated failed reconnects, then stays until recovery`

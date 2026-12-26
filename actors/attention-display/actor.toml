@@ -1,0 +1,7 @@
+name = "attention-display"
+language = "typescript"
+prefix = "attention-display:"
+spec = "chg-swqe90"
+capabilities = ["read"]
+receives = []
+hot_update = false
