@@ -38,6 +38,10 @@ pub(in crate::store) trait Back: Domain {
     fn for_main(db: &Connection) -> Result<Self::Rows>;
     /// The tables, those first that others refer to.
     fn tables(rows: &Self::Rows) -> Result<Vec<Table>>;
+    /// Release references in the same commit that removes the rows.
+    fn release(_tx: &CoreTx<'_, Self>) -> Result<()> {
+        Ok(())
+    }
 }
 
 type Compare = Box<
@@ -72,6 +76,7 @@ fn read_of<D: Back>(db: &Connection) -> Result<(Vec<Table>, Compare, Clear)> {
             "the ledger has other {}",
             D::NAME
         );
+        D::release(&tx)?;
         for table in D::TABLES {
             tx.execute(&format!("DELETE FROM {table}"), [])?;
         }

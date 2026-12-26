@@ -1,6 +1,5 @@
 //! The widgets of a session as rows of the Home ledger. The session's actor
-//! will write them in the commit of its own turn. Nothing outside tests does
-//! yet, and no domain moves them.
+//! writes them in the commit of its own turn after an explicit move.
 //!
 //! The Clear stays a commit of the main Store, which counts it. A widget has the
 //! count from when it was published, and one with a lower count than its session
@@ -23,7 +22,8 @@ pub struct WidgetTables;
 
 impl CoreTables for WidgetTables {
     const NAME: &'static str = "widgets";
-    const STEPS: &'static [&'static str] = &["
+    const STEPS: &'static [&'static str] = &[
+        "
         CREATE TABLE core_widgets_sessions(
             session_id TEXT PRIMARY KEY,
             -- The most Clears that anyone has told of.
@@ -60,12 +60,29 @@ impl CoreTables for WidgetTables {
         ) STRICT;
         CREATE INDEX core_widgets_clicks_widget
             ON core_widgets_clicks(session_id, widget_id, created_at_ms);
-    "];
+    ",
+        "
+        CREATE TABLE core_widgets_moved(
+            singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+            generation TEXT NOT NULL DEFAULT '',
+            at_ms INTEGER NOT NULL
+        ) STRICT;
+        CREATE TABLE core_widgets_returned(
+            singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+            generation TEXT NOT NULL
+        ) STRICT;
+        INSERT INTO core_widgets_returned VALUES(1,'initial:' || lower(hex(randomblob(16))));
+        CREATE TRIGGER core_widgets_return AFTER DELETE ON core_widgets_moved
+        BEGIN
+            INSERT OR REPLACE INTO core_widgets_returned VALUES(1,OLD.generation);
+        END;
+    ",
+    ];
 }
 
 type Tx<'a> = CoreTx<'a, WidgetTables>;
 
-fn holder(session: &str, widget: &str) -> String {
+pub(super) fn holder(session: &str, widget: &str) -> String {
     format!("{}/{session}/{widget}", session.len())
 }
 

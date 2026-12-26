@@ -7,6 +7,7 @@ use crate::store::observed_sql as sql;
 pub mod clears;
 pub mod home;
 pub mod interactions;
+pub mod moving;
 pub mod order;
 pub mod rules;
 #[cfg(any(test, feature = "test-support"))]

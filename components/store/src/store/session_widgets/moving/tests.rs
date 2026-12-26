@@ -1,0 +1,275 @@
+use super::*;
+use crate::{
+    actor_ledger::{HomeWriter, RecoveryEvidence, Startup, WriteClass},
+    store::{fixtures::session, preferences::faults::KILL_AT},
+};
+use std::{os::unix::process::ExitStatusExt as _, path::PathBuf};
+
+struct Host {
+    home: PathBuf,
+    floor: PathBuf,
+    store: Store,
+    db: Connection,
+    ledger: Ledger,
+}
+
+async fn store(file: &Path) -> Result<Store> {
+    let url = format!("sqlite://{}?mode=rwc", file.display());
+    let store = Store::connect(&url, file.with_extension("artifacts")).await?;
+    store.migrate().await?;
+    Ok(store)
+}
+
+impl Host {
+    async fn open(dir: &Path) -> Result<Self> {
+        let home = dir.join("home");
+        std::fs::create_dir_all(&home)?;
+        let floor = dir.join("floor");
+        std::fs::write(
+            &floor,
+            json!({"schema":1,"readerSchema":ledger_format::WIDGETS}).to_string(),
+        )?;
+        let main = dir.join("main.sqlite");
+        let store = store(&main).await?;
+        let db = Connection::open(main)?;
+        let writer = HomeWriter::open(
+            &home,
+            10,
+            1024,
+            Startup::Live,
+            RecoveryEvidence {
+                deleted: &[],
+                revoked: &[],
+            },
+        )?;
+        let ledger = Ledger::start(writer);
+        Ok(Self {
+            home,
+            floor,
+            store,
+            db,
+            ledger,
+        })
+    }
+
+    async fn seed(&self) -> Result<()> {
+        for id in ["a", "b"] {
+            self.store.insert_session(&session(id)).await?;
+        }
+        self.db.execute_batch(
+            r#"
+            INSERT INTO session_widget_clears VALUES('a',3);
+            INSERT INTO session_widgets VALUES
+                ('a','one','w1',1,2,0,0,'{}',0,1),
+                ('a','old','w2',2,3,1,1,'{}',2,4),
+                ('b','old','w1',2,3,1,1,'{}',3,5);
+            INSERT INTO session_widget_interactions VALUES
+                ('a','one','c',1,'n','g','s','[ "yes" ]','yes',0,1,3,0),
+                ('a','old','d',1,'n','g','s','["no"]','no',1,2,NULL,1);
+        "#,
+        )?;
+        self.db.execute(
+            "UPDATE session_widgets SET document=? WHERE widget_id='one'",
+            [json!("a".repeat(5000)).to_string()],
+        )?;
+        Ok(())
+    }
+
+    async fn start(&self) -> Result<DomainPlace> {
+        self.store.locate_widgets(&self.home, &self.ledger).await
+    }
+    async fn take(&self) -> Result<()> {
+        self.store
+            .move_widgets_as(
+                &self.home,
+                &self.ledger,
+                &self.floor,
+                &[ledger_format::WIDGETS],
+            )
+            .await
+    }
+    async fn back(&self) -> Result<()> {
+        self.store.return_widgets(&self.ledger).await
+    }
+
+    async fn change(&self) -> Result<()> {
+        self.ledger
+            .core::<WidgetTables, _>(WriteClass::Control, |tx| {
+                ensure!(home::settle(tx, "a", "c")?, "click disappeared");
+                home::cleared(tx, "a", 4)?;
+                home::forget(tx, "b")
+            })
+            .await
+    }
+}
+
+#[tokio::test]
+async fn widget_round_trip() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let h = Host::open(dir.path()).await?;
+    h.seed().await?;
+    assert!(
+        h.store
+            .move_widgets(&h.home, &h.ledger, &h.floor)
+            .await
+            .is_err()
+    );
+    h.take().await?;
+    for table in TABLES {
+        for stmt in [
+            format!("UPDATE {table} SET session_id=session_id"),
+            format!("DELETE FROM {table}"),
+            format!("INSERT INTO {table} SELECT * FROM {table}"),
+        ] {
+            let error = h.db.execute(&stmt, []).unwrap_err();
+            assert!(
+                error.to_string().contains("widgets have moved"),
+                "{stmt}: {error}"
+            );
+        }
+    }
+    h.ledger.read(|db| {
+        assert_eq!(home::undelivered(db, 0)?.len(), 1);
+        assert!(home::deliverable(db, "a", 3, "c")?);
+        assert!(home::widget(db, h.ledger.cas(), "b", "old")?.is_none());
+        assert_eq!(
+            home::widget(db, h.ledger.cas(), "a", "one")?
+                .unwrap()
+                .document,
+            json!("a".repeat(5000))
+        );
+        assert_eq!(
+            db.query_row(
+                "SELECT count(*) FROM core_objects WHERE domain='widgets'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )?,
+            1
+        );
+        Ok(())
+    })?;
+    h.change().await?;
+    h.back().await?;
+    assert_eq!(h.start().await?, DomainPlace::Main);
+    assert_eq!(
+        h.db.query_row(
+            "SELECT count(*) FROM session_widgets WHERE cleared",
+            [],
+            |r| r.get::<_, i64>(0)
+        )?,
+        2
+    );
+    assert_eq!(
+        h.db.query_row(
+            "SELECT count(*) FROM session_widget_interactions WHERE delivery_settled",
+            [],
+            |r| r.get::<_, i64>(0)
+        )?,
+        2
+    );
+    assert_eq!(
+        h.ledger.read(|db| Ok(db.query_row(
+            "SELECT count(*) FROM core_objects WHERE domain='widgets'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )?))?,
+        0
+    );
+    h.take().await?;
+    assert!(h.ledger.read(|db| home::undelivered(db, 0))?.is_empty());
+    h.back().await
+}
+
+#[tokio::test]
+async fn older_main_cannot_answer_even_after_an_empty_return() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let h = Host::open(dir.path()).await?;
+    h.take().await?;
+    h.back().await?;
+    let copy = dir.path().join("old.sqlite");
+    h.db.execute("VACUUM INTO ?", [copy.to_str().unwrap()])?;
+    let old = store(&copy).await?;
+    h.take().await?;
+    assert!(old.locate_widgets(&h.home, &h.ledger).await.is_err());
+    h.back().await?;
+    assert!(old.locate_widgets(&h.home, &h.ledger).await.is_err());
+    assert_eq!(old.place_of::<WidgetTables>().await, DomainPlace::Lost);
+    Ok(())
+}
+
+const DIR: &str = "MATRIX_TEST_WIDGET_DIR";
+
+#[tokio::test]
+#[ignore = "killed by the crash test"]
+async fn child() -> Result<()> {
+    let Some(dir) = std::env::var_os(DIR) else {
+        return Ok(());
+    };
+    let h = Host::open(Path::new(&dir)).await?;
+    if h.start().await? == DomainPlace::Main {
+        h.take().await
+    } else {
+        h.back().await
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn widget_crashes_on_both_paths() -> Result<()> {
+    for back in [false, true] {
+        let before = if back {
+            vec!["before the main commit", "after the main commit"]
+        } else {
+            vec![
+                "before the mark",
+                "between the first marks",
+                "after the mark",
+            ]
+        };
+        let points = before
+            .into_iter()
+            .chain(["before the ledger commit"])
+            .map(|p| (p, false))
+            .chain(
+                [
+                    "after the ledger commit",
+                    "before the end is noted",
+                    "between the last marks",
+                    "after the end is noted",
+                ]
+                .map(|p| (p, true)),
+            );
+        for (point, committed) in points {
+            let dir = tempfile::tempdir()?;
+            let h = Host::open(dir.path()).await?;
+            h.seed().await?;
+            if back {
+                h.take().await?;
+                h.change().await?;
+            }
+            drop(h);
+            let (_, module) = module_path!().split_once("::").unwrap();
+            let status = std::process::Command::new(std::env::current_exe()?)
+                .args([&format!("{module}::child"), "--exact", "--ignored"])
+                .env(DIR, dir.path())
+                .env(KILL_AT, point)
+                .status()?;
+            assert_eq!(status.signal(), Some(9), "{back} {point} {status}");
+            let h = Host::open(dir.path()).await?;
+            let there = back != committed;
+            assert_eq!(
+                h.start().await? == DomainPlace::Home,
+                there,
+                "{back} {point}"
+            );
+            if there {
+                h.back().await?;
+            }
+            let generation: i64 =
+                h.db.query_row("SELECT generation FROM session_widget_clears", [], |r| {
+                    r.get(0)
+                })?;
+            assert_eq!(generation, if back { 4 } else { 3 });
+        }
+    }
+    Ok(())
+}

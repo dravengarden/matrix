@@ -489,6 +489,7 @@ pub struct Store {
     translations: std::sync::Arc<doc_translation_cache::Place>,
     acknowledgements: std::sync::Arc<task_notifications::acknowledgements::Acknowledgements>,
     incidents: std::sync::Arc<runtime_incidents::Incidents>,
+    widgets: std::sync::Arc<ledger_place::Place<session_widgets::home::WidgetTables>>,
     moved: std::sync::Arc<ledger_place::Places>,
 }
 

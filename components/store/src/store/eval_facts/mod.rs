@@ -292,6 +292,7 @@ impl Store {
             translations: std::sync::Arc::default(),
             acknowledgements: std::sync::Arc::default(),
             incidents: std::sync::Arc::default(),
+            widgets: std::sync::Arc::default(),
             moved: std::sync::Arc::default(),
             advance_policy: std::sync::Arc::default(),
             portolan: std::sync::Arc::default(),

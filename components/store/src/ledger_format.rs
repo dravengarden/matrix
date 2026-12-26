@@ -66,7 +66,7 @@ pub const ACKNOWLEDGEMENTS: u32 = 1001;
 /// Store could commit its end.
 pub const WORK: u32 = 1002;
 /// Widgets are in the ledger. All of them move at once, after the last session.
-pub const WIDGETS: u32 = 1003;
+pub const WIDGETS: u32 = 1022;
 /// Everything that writes notices.
 pub const NOTICE_WRITERS: &[u32] = &[WORK];
 
