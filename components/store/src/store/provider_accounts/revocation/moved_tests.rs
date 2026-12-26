@@ -509,3 +509,23 @@ async fn a_session_whose_agents_are_here_gives_the_same_plan() {
         assert!(stop.await.unwrap().unwrap().retired());
     }
 }
+
+/// A key that an unknown agent may still use is not noted as erased.
+#[tokio::test]
+async fn no_portable_key_is_gone_while_the_agents_of_a_session_are_unknown() {
+    let (_dir, store, account) = main_store().await;
+    let portable = "UPDATE provider_account_registries SET \
+        value=json_set(value,'$.accounts[0].portable_credentials',json('true'))";
+    store.execute_for_test(portable).await.unwrap();
+    mark(&store, OTHER).await;
+    let begun = revoke(&store, &account).await.unwrap();
+    assert!(begun.portable_credentials);
+    assert_eq!(begun.agents_unknown, [OTHER]);
+    let wipe = || store.record_portable_local_wipe(OWNER, "revoke", 1);
+    let refused = wipe().await.unwrap_err();
+    assert_eq!(refused.to_string(), "session_agents_unknown");
+    let known = "UPDATE provider_account_operations SET \
+        result=json_set(result,'$.revocation.agents_unknown',json('[]'))";
+    store.execute_for_test(known).await.unwrap();
+    assert_eq!(wipe().await.unwrap().generation, 1);
+}
