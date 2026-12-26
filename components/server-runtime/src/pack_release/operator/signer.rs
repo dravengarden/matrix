@@ -16,7 +16,7 @@ struct Settings {
     approved_base: String,
 }
 
-fn settings() -> Result<Settings> {
+fn signing_policy() -> Result<Settings> {
     let cfg: Settings = read_host_toml(Path::new(SETTINGS))?.context("signing disabled")?;
     ensure!(
         cfg.enabled && cfg.signer_uid != 0 && cfg.signer_uid == uid() && oid(&cfg.approved_base),
@@ -235,7 +235,7 @@ impl Profile {
     }
 
     pub(crate) fn sign(&self, script: &str) -> Result<()> {
-        let config = settings()?;
+        let config = signing_policy()?;
         let commit = request(std::io::stdin())?;
         require_root_path(Path::new("/var/lib"))?;
         let dir = Path::new(STATE);
@@ -251,7 +251,7 @@ impl Profile {
         let built = Self::checked_build(&commit, &config.approved_base, &review, |r| {
             build(script, r)
         })?;
-        ensure!(settings()? == config, "signing policy changed");
+        ensure!(signing_policy()? == config, "signing policy changed");
         let release = self.issue(dir, &review, &built, &credential()?)?;
         serde_json::to_writer(std::io::stdout().lock(), &release)?;
         Ok(())

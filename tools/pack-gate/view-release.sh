@@ -30,6 +30,10 @@ while IFS= read -r -d '' change; do
 done < "$work/changes"
 mkdir "$work/source"
 git archive "$tip" actors contract contracts tools components/evals-stats/oracle/vectors.json justfile bunfig.toml package.json | tar -xC "$work/source"
+# Archive attributes must never transform the bytes the reviewer read.
+for rule in actors/upgrade-overview/{rules,plugins}.ts; do
+  test "$(git hash-object --no-filters "$work/source/$rule")" = "$(git rev-parse --verify "$tip:$rule")"
+done
 mkdir -p "$work/source"/{actors/node_modules,contract/node_modules,target}
 # Tests may run arbitrary code. No network, checkout writes, secrets, shared
 # target, inherited environment or writable files survive a sandbox.
