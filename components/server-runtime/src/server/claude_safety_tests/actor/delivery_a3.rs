@@ -252,6 +252,18 @@ async fn delivery_a3_late_echo_after_a_restart_takes_the_draft_that_nobody_chang
             let mut actors = echoed_unheard(directory.path(), &machine, sent, before).await;
             machine.part_worker("s");
             actors.hub.reconnect(&machine).await;
+            // As after the grace of a start: the Machine is there, the worker is not.
+            until("the turn is given up", || {
+                let router = &actors.hub.state().runtime_router;
+                let settled = |id: &str| {
+                    let runtime = router.runtime(id);
+                    runtime.is_some_and(|runtime| runtime.inventory_settled())
+                };
+                let hub = actors.hub.hub();
+                hub.finalize_settled_runtime_reconciliation(settled);
+                hub.status("s") == Some(crate::core::Status::Interrupted)
+            })
+            .await;
             let mut evidence = Evidence::after(LIMIT);
             look_for(&actors, &mut evidence, LIMIT / 2).await;
             assert_eq!(kept(&actors), [], "{case}: too early");
