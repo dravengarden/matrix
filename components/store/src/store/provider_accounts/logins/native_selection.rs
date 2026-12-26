@@ -1,5 +1,5 @@
 //! Machine-scoped native login discovery. Results are not launch authority.
-use super::{NativeCompletion, ProviderAccountId, Receipt, Result, StorageBackend, Store};
+use super::{NativeCompletion, ProviderAccountId, Receipt, Result, Store};
 use crate::store::observed_sql as sql;
 use anyhow::ensure;
 
@@ -89,26 +89,15 @@ impl Store {
     ) -> Result<Option<(u64, Option<Receipt>)>> {
         ensure!(!account.is_default(), "named_account_required");
         let query = "SELECT generation FROM provider_native_generations WHERE owner_user_id=$1 AND account_id=$2 AND machine_id=$3";
-        let (latest, receipts) = match &self.backend {
-            StorageBackend::Postgres(db) => (
-                sql::query_scalar::<_, i64>(query)
-                    .bind(owner)
-                    .bind(account.as_str())
-                    .bind(machine)
-                    .fetch_optional(&db.pool)
-                    .await?,
-                self.owner_login_receipts(owner).await?,
-            ),
-            StorageBackend::Sqlite(db) => (
-                sql::query_scalar::<_, i64>(query)
-                    .bind(owner)
-                    .bind(account.as_str())
-                    .bind(machine)
-                    .fetch_optional(&db.pool)
-                    .await?,
-                self.owner_login_receipts(owner).await?,
-            ),
-        };
+        let (latest, receipts) = (
+            sql::query_scalar::<_, i64>(query)
+                .bind(owner)
+                .bind(account.as_str())
+                .bind(machine)
+                .fetch_optional(&self.sqlite().pool)
+                .await?,
+            self.owner_login_receipts(owner).await?,
+        );
         let Some(latest) = latest else {
             return Ok(None);
         };
@@ -124,20 +113,10 @@ impl Store {
     /// Every login receipt of one owner; unreadable rows are skipped.
     pub(super) async fn owner_login_receipts(&self, owner: &str) -> Result<Vec<Receipt>> {
         let query = "SELECT value FROM provider_login_operations WHERE owner_user_id=$1";
-        let values: Vec<String> = match &self.backend {
-            StorageBackend::Postgres(db) => {
-                sql::query_scalar(query)
-                    .bind(owner)
-                    .fetch_all(&db.pool)
-                    .await?
-            }
-            StorageBackend::Sqlite(db) => {
-                sql::query_scalar(query)
-                    .bind(owner)
-                    .fetch_all(&db.pool)
-                    .await?
-            }
-        };
+        let values: Vec<String> = sql::query_scalar(query)
+            .bind(owner)
+            .fetch_all(&self.sqlite().pool)
+            .await?;
         Ok(values
             .iter()
             .filter_map(|value| serde_json::from_str(value).ok())
@@ -165,22 +144,11 @@ impl Store {
         session: &str,
     ) -> Result<Option<(String, NativeCompletion)>> {
         let query = "SELECT provider_account_id,machine_id,provider_auth_generation FROM sessions WHERE id=$1 AND COALESCE(owner_user_id,CASE WHEN required_policy_schema=1 THEN 'local' END)=$2";
-        let row: Option<(String, String, Option<i64>)> = match &self.backend {
-            StorageBackend::Postgres(db) => {
-                sql::query_as(query)
-                    .bind(session)
-                    .bind(owner)
-                    .fetch_optional(&db.pool)
-                    .await?
-            }
-            StorageBackend::Sqlite(db) => {
-                sql::query_as(query)
-                    .bind(session)
-                    .bind(owner)
-                    .fetch_optional(&db.pool)
-                    .await?
-            }
-        };
+        let row: Option<(String, String, Option<i64>)> = sql::query_as(query)
+            .bind(session)
+            .bind(owner)
+            .fetch_optional(&self.sqlite().pool)
+            .await?;
         let Some((account, machine, Some(generation))) = row else {
             return Ok(None);
         };
@@ -202,41 +170,21 @@ impl Store {
         generation: Option<i64>,
     ) -> Result<Option<(String, NativeCompletion)>> {
         ensure!(!account.is_default(), "named_account_required");
-        macro_rules! read {
-            ($db:expr, $account:literal, $machine:literal, $generation:literal) => {{
-                sql::query_as::<_, (String, String)>(concat!(
-                    "SELECT l.operation_id,l.value FROM provider_login_operations l ",
-                    "JOIN provider_native_generations g ON g.owner_user_id=l.owner_user_id ",
-                    "AND g.account_id=",
-                    $account,
-                    " AND g.machine_id=",
-                    $machine,
-                    " AND CAST(COALESCE($4,g.generation) AS TEXT)=",
-                    $generation,
-                    " WHERE g.owner_user_id=$1 AND g.account_id=$2 AND g.machine_id=$3 LIMIT 2"
-                ))
-                .bind(owner)
-                .bind(account.as_str())
-                .bind(machine)
-                .bind(generation)
-                .fetch_all(&$db.pool)
-                .await?
-            }};
-        }
-        let rows = match &self.backend {
-            StorageBackend::Postgres(db) => read!(
-                db,
-                "l.value::jsonb #>> '{input,account_id}'",
-                "l.value::jsonb #>> '{input,machine_id}'",
-                "l.value::jsonb ->> 'native_generation'"
-            ),
-            StorageBackend::Sqlite(db) => read!(
-                db,
-                "json_extract(l.value, '$.input.account_id')",
-                "json_extract(l.value, '$.input.machine_id')",
-                "CAST(json_extract(l.value, '$.native_generation') AS TEXT)"
-            ),
-        };
+        let rows = sql::query_as::<_, (String, String)>(
+            "SELECT l.operation_id,l.value FROM provider_login_operations l \
+            JOIN provider_native_generations g ON g.owner_user_id=l.owner_user_id \
+            AND g.account_id=json_extract(l.value, '$.input.account_id') \
+            AND g.machine_id=json_extract(l.value, '$.input.machine_id') \
+            AND CAST(COALESCE($4,g.generation) AS TEXT)=\
+            CAST(json_extract(l.value, '$.native_generation') AS TEXT) \
+            WHERE g.owner_user_id=$1 AND g.account_id=$2 AND g.machine_id=$3 LIMIT 2",
+        )
+        .bind(owner)
+        .bind(account.as_str())
+        .bind(machine)
+        .bind(generation)
+        .fetch_all(&self.sqlite().pool)
+        .await?;
         ensure!(rows.len() <= 1, "native_generation_ambiguous");
         let Some((operation, value)) = rows.into_iter().next() else {
             return Ok(None);

@@ -1,7 +1,7 @@
 //! Owner-only per-session opt-in storage for `session-supervisor`, persisted
 //! inside `user_preferences` (`scope = "session_supervisor"`) so no Hub state
 //! or schema migration is touched.
-use super::super::{StorageBackend, Store};
+use super::super::Store;
 use super::{
     Preferences, defaults,
     rows::{Command, Reply},
@@ -307,10 +307,7 @@ impl Store {
         let place = self.place().stay().await;
         let home = match &*place {
             Source::Main => {
-                let begin = match &self.backend {
-                    StorageBackend::Postgres(_) => "BEGIN",
-                    StorageBackend::Sqlite(_) => "BEGIN IMMEDIATE",
-                };
+                let begin = "BEGIN IMMEDIATE";
                 return Ok(main!(self, db, {
                     let label = "preferences::session_supervisor";
                     let mut tx = sql::labeled_begin(&db.pool, begin, label).await?;
@@ -394,22 +391,12 @@ impl Store {
             if opted.is_empty() {
                 continue;
             }
-            let live: Vec<String> = match &self.backend {
-                StorageBackend::Postgres(db) => {
-                    sql::query_scalar(
-                        "SELECT id FROM sessions WHERE owner_user_id = $1 AND deleted_at IS NULL",
-                    )
-                    .bind(&owner)
-                    .fetch_all(&db.pool)
-                    .await?
-                }
-                StorageBackend::Sqlite(db) => sql::query_scalar(
-                    "SELECT id FROM sessions WHERE owner_user_id = $1 AND deleted_at_ms IS NULL",
-                )
-                .bind(&owner)
-                .fetch_all(&db.pool)
-                .await?,
-            };
+            let live: Vec<String> = sql::query_scalar(
+                "SELECT id FROM sessions WHERE owner_user_id = $1 AND deleted_at_ms IS NULL",
+            )
+            .bind(&owner)
+            .fetch_all(&self.sqlite().pool)
+            .await?;
             // Name what goes, so a choice made meanwhile stays.
             let sessions = &opted - &live.into_iter().collect();
             let count = sessions.len();

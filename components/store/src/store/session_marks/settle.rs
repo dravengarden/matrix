@@ -22,10 +22,7 @@ use crate::{
         SESSION_RESOURCE_WAIT_PREFIX,
     },
     session_rows::{self, SessionTables},
-    store::{
-        StorageBackend,
-        transcripts::{Find, Order},
-    },
+    store::transcripts::{Find, Order},
 };
 
 /// The key in `settings` of what a person decided; the session ID and the time
@@ -222,9 +219,7 @@ impl Store {
     /// # Errors
     /// When the main Store cannot be read. Then no actor may act.
     pub async fn actors_to_pause(&self) -> Result<Vec<(String, String)>> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            return Ok(Vec::new());
-        };
+        let db = self.sqlite();
         let query = "SELECT substr(key, length($1) + 1), value FROM settings \
                      WHERE substr(key, 1, length($1)) = $1 ORDER BY key";
         let ids = sql::query_as(query).bind(PAUSE).fetch_all(&db.pool);

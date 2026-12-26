@@ -12,8 +12,8 @@ use super::{
 use crate::{
     actor_ledger::{Ledger, WriteClass},
     store::{
-        StorageBackend, Store, agent_api_operations::peer_watches::PeerWatch,
-        managed_calls::kind_table, observed_sql as sql,
+        Store, agent_api_operations::peer_watches::PeerWatch, managed_calls::kind_table,
+        observed_sql as sql,
     },
 };
 
@@ -58,9 +58,7 @@ impl Store {
         ledger: &Ledger,
         floor: &std::path::Path,
     ) -> Result<()> {
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            anyhow::bail!("only a SQLite Store has a ledger")
-        };
+        let db = self.sqlite();
         let watches = self.peer_watches().await?.into_iter().map(begun);
         let watches: Vec<_> = watches.collect::<Result<_>>()?;
         self.execute_for_test("DELETE FROM peer_watches").await?;
