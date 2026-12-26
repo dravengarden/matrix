@@ -112,6 +112,11 @@ impl<'a, D: CoreTables> CoreTx<'a, D> {
         }
     }
 
+    /// To read an Object that a row refers to.
+    pub(crate) const fn cas(&self) -> &'a LocalCas {
+        self.cas
+    }
+
     /// Keep `object` for as long as `holder` refers to it. `holder` names a
     /// row in the domain's own tables.
     pub fn hold(&self, holder: &str, object: ObjectRef) -> Result<()> {

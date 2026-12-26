@@ -7,7 +7,7 @@ use crate::{
     server::session_actor::import::at_rest::{Row, refusals},
     session_folders::FolderActor,
     store::session_lineage::{
-        moved_purge::{AtRest, PurgeTables, Rest, Tx},
+        moved_purge::{PurgeTables, Tx, fixtures},
         worktree_deletions::Evidence,
     },
 };
@@ -35,12 +35,7 @@ impl Desk {
     }
 
     async fn purge(&self, revision: i64) -> Result<bool> {
-        let rest = move |_: &Tx<'_>, _| {
-            Ok(AtRest {
-                rest: Rest::default(),
-                revision,
-            })
-        };
+        let rest = move |_: &Tx<'_>, _| Ok(revision);
         tokio::time::sleep(Duration::from_millis(200)).await;
         self.store.purge_moved(self.host.ledger(), S, 3, rest).await
     }
@@ -76,6 +71,18 @@ async fn deleted() -> Desk {
     desk.sql("UPDATE sessions SET deleted_at_ms=8").await;
     assert_eq!(desk.against().await, ["in_the_hub"]);
     desk.hub.detach_session(S);
+    // It worked in place.
+    let state = |tx: &CoreTx<'_, SessionTables>| {
+        let state = fixtures::State {
+            machine: "local",
+            cwd: "/work",
+            source: "",
+            native: "native",
+        };
+        fixtures::put(tx, S, &state)
+    };
+    ledger.core(WriteClass::Command, state).await.unwrap();
+    desk.store.purges_for_test(&desk.directory());
     desk
 }
 

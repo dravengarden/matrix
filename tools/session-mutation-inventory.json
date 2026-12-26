@@ -295,6 +295,7 @@
   },
   "components/server-runtime/src/server.rs": {
     "call:begin_turn_cache_reconcile": 1,
+    "call:finish_open_purges": 1,
     "call:purge_deleted": 1,
     "call:purge_expired_unpinned_docs": 1,
     "call:purge_provider_usage": 1,
@@ -2828,6 +2829,16 @@
     "main:delete from:provider_account_reset_schedules:Store::withdraw_restored_resets:d06998654d30f582": 1,
     "main:delete from:scheduled_provider_actions:Store::withdraw_restored_resets:07eae519f7ad8ddd": 1
   },
+  "components/store/src/store/retained_settings.rs": {
+    "call:move_domain": 1
+  },
+  "components/store/src/store/retained_settings/recovery.rs": {
+    "main:delete from:settings:Tables::change_main:bc819b6cdd60f722": 1,
+    "main:insert into:settings:Tables::change_main:f004a48e9bd4dad9": 1,
+    "ordering:sessions": 1,
+    "sql:delete_from:settings": 1,
+    "sql:insert_into:settings": 1
+  },
   "components/store/src/store/runtime_incidents.rs": {
     "call:recover_incident_at": 1,
     "call:upsert_incident_at": 1,
@@ -2922,7 +2933,12 @@
   },
   "components/store/src/store/session_lineage/moved_purge.rs": {
     "call:delete_decided_sqlite": 2,
+    "call:finish_purges": 1,
+    "call:purge_format": 1,
+    "call:purge_gate": 2,
     "call:put_sqlite": 1,
+    "call:set_floor": 1,
+    "call:write_formats": 1,
     "sql:insert_into:session_purges": 1,
     "sql:insert_into:settings": 1,
     "main:insert into:session_purges:Store::stay_deleted:a6b20638e7b3dc90": 1,
@@ -3030,6 +3046,7 @@
     "main:delete from:settings:Store::store_hold:62cbfb23bd57ce0d": 1
   },
   "components/store/src/store/session_marks/settle.rs": {
+    "call:purge_again": 1,
     "setting:SESSION_HELD_SENDS_PREFIX": 1,
     "setting:SESSION_PAUSE_REASON_PREFIX": 1,
     "setting:SESSION_QUEUE_PAUSED_PREFIX": 1,
@@ -3379,8 +3396,12 @@
     "call:move_domain": 1,
     "call:move_outbox_as": 1
   },
+  "components/store/src/store/task_notifications/outbox/rows.rs": {
+    "call:take_excluded": 1
+  },
   "components/store/src/store/task_notifications/outbox/settle.rs": {
     "call:insert_missing": 1,
+    "call:take_excluded": 1,
     "ordering:sessions": 1,
     "main:update:notification_intents:Outbox::change_main:aa3f935787d5988a": 1,
     "main:delete from:{table}:Outbox::clear:d682d1eaf2d7e902": 1

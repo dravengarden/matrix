@@ -1,7 +1,7 @@
 use anyhow::Result;
 use serde_json::{Value, json};
 
-use crate::{
+use matrix_store::{
     model::{SessionMeta, settings_keys as keys},
     session_binding::{Binding, COLUMNS, Change, Login, Release, SETTINGS, Target},
     session_import,

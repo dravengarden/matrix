@@ -23,7 +23,7 @@ pub use matrix_store::account_controls;
 #[cfg(feature = "full")]
 pub use matrix_store::actor_ledger;
 #[cfg(feature = "full")]
-pub use matrix_store::file_origin;
+pub use matrix_store::{file_origin, home_start};
 #[cfg(feature = "full")]
 pub mod acp;
 #[cfg(feature = "full")]

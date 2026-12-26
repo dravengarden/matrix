@@ -43,6 +43,7 @@ fn the_statements_on_the_journals_are_in_known_files() {
         "session_work.rs",
         // Only their tests.
         "prompt_dispatches.rs",
+        "session_lineage.rs",
         "upgrade_api.rs",
     ];
     assert_eq!(found, known.map(str::to_owned).into());

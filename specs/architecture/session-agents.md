@@ -83,7 +83,7 @@ including both retention adapters' Controller inputs, and Plugin package
 generation retention, including the catalog retention pass, include every
 agent of every unpurged session.
 
-- Verified-by: test:components/store/src/store/session_lineage/tests.rs::purge_waits_for_uninstall_of_any_agent_provider
+- Verified-by: test:src/store_hub_tests/session_lineage.rs::purge_waits_for_uninstall_of_any_agent_provider
 - Verified-by: test:components/store/src/store/prompt_dispatches.rs::expired_dispatch_purge_waits_for_any_agent_provider_uninstall
 - Verified-by: test:components/store/src/store/auth_generation_retention.rs::retired_agents_pin_their_auth_generation
 - Verified-by: test:components/server-runtime/src/server/background_jobs/auth_retention.rs::named_retention_includes_retired_agent_pins

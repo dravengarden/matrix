@@ -25,9 +25,40 @@ fn lost(kept: &[Value], other: &[Value], keys: &[&str]) -> Vec<Value> {
         .collect()
 }
 
+// Undo SQLite flag encoding only for validation. The private copy keeps
+// the original row, including nulls, integers and the receive timestamp.
+fn validate_evidence(row: &Value) -> Result<()> {
+    ensure!(
+        row["machine_id"]
+            .as_str()
+            .is_some_and(crate::store::valid_machine_id)
+            && row["received_at_ms"].is_i64(),
+        "invalid usage envelope"
+    );
+    let mut wire = row.clone();
+    for name in [
+        "usage_observed",
+        "completed",
+        "streaming",
+        "has_previous_response_id",
+    ] {
+        match wire[name].as_i64() {
+            Some(flag @ (0 | 1)) => wire[name] = Value::Bool(flag == 1),
+            _ if wire[name].is_null() => {}
+            _ => bail!("invalid usage flag"),
+        }
+    }
+    let event: crate::machine_protocol::ProviderUsageEvent =
+        serde_json::from_value(wire).map_err(|error| {
+            // A malformed value can appear verbatim in the decoder's message.
+            anyhow::anyhow!("invalid usage evidence ({:?})", error.classify())
+        })?;
+    super::super::event::validate_provider_usage_event(&event.producer_id, &event)
+}
+
 impl Settle for Usage {
     type With = ();
-    const AFTER: &'static str = "The selected events, producer sequences and execution Machines stay together. The evidence file keeps counts only. This choice acknowledges no batch.";
+    const AFTER: &'static str = "The selected events, producer sequences and execution Machines stay together. Before the choice, a private evidence file keeps all events from both sides for 30 days. Only the selected events count. This choice acknowledges no batch.";
 
     fn join(kept: Rows, _: Option<&Rows>, (): &()) -> Result<Rows> {
         Ok(kept)
@@ -45,9 +76,22 @@ impl Settle for Usage {
         })).collect())
     }
 
-    // Event bodies hold fingerprints. Copies outlive the retention purge.
+    // The shared writer labels the two copies and syncs them before noting
+    // the choice. Do not export execution accounts or arbitrary ledger JSON.
     fn copy(rows: &Rows) -> Result<Value> {
-        Ok(Self::facts(rows))
+        let columns: Vec<_> = PROVIDER_USAGE_COLUMNS.split(',').map(str::trim).collect();
+        for event in &rows.events {
+            let fields = event.as_object().context("invalid usage evidence")?;
+            ensure!(
+                fields.len() == columns.len()
+                    && columns.iter().all(|name| fields.contains_key(*name)),
+                "cannot safely retain a complete usage event"
+            );
+            validate_evidence(event)?;
+        }
+        let mut copy = Self::facts(rows);
+        copy["events"] = serde_json::to_value(&rows.events)?;
+        Ok(copy)
     }
 
     fn change_main(

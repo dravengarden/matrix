@@ -94,6 +94,7 @@ pub use in_flight_prompts::{
     parse_persisted_in_flight_state, persisted_in_flight_key,
 };
 pub use ledger_place::{DomainPlace, Keep, LedgerUnavailable};
+pub(crate) use ledger_place::{confirm_choice, present_choice, write_copy};
 pub mod colocated_binding;
 pub mod colocated_recovery;
 pub mod managed_calls;
@@ -124,6 +125,7 @@ pub use managed_calls::{
 };
 mod card_reads;
 mod creation_receipts;
+pub mod retained_settings;
 pub use creation_receipts::home::ReceiptDomain;
 pub mod operation_probe;
 pub mod portolan;

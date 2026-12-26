@@ -115,11 +115,16 @@ pub const SESSION_CONTEXT: u32 = 1027;
 pub const SUPPLY_PORTOLAN: u32 = 1030;
 /// Provisional account registry snapshot. No release writes this format.
 pub const ACCOUNT_REGISTRY: u32 = 1041;
+/// Completed moves and the minimum reader for starting without the main Store.
+pub const HOME_START: u32 = 1036;
 /// Everything that writes notices.
 pub const NOTICE_WRITERS: &[u32] = &[WORK];
 
 /// Owner-scoped dispatch holds. No release writes this format.
 pub const DISPATCH_HOLDS: u32 = 1034;
+
+/// Offline Controller settings. No released writer.
+pub const RETAINED_SETTINGS: u32 = 1042;
 
 /// Every kind, once.
 const KINDS: &[u32] = &[
@@ -155,7 +160,9 @@ const KINDS: &[u32] = &[
     IMAGES,
     SESSION_CONTEXT,
     SUPPLY_PORTOLAN,
+    RETAINED_SETTINGS,
     ACCOUNT_REGISTRY,
+    HOME_START,
 ];
 
 /// The newest format this release reads.

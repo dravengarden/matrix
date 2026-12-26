@@ -167,14 +167,14 @@ fn state(session: &Session, settings: &HashMap<String, Value>) -> startup::State
 }
 
 impl Hub {
-    /// Its actor alone could say so of a session that has one, and no actor
-    /// retires a session yet.
+    /// An unreadable actor queue counts as a prompt until proven empty.
     pub(super) fn has_startup_prompt(&self, session: &Session) -> bool {
         self.waiting(session).queued != 0
             || !session.dispatched_cmids.is_empty()
             || !session.dispatched_origins.is_empty()
     }
 
+    /// Only the actor could retire an actor session, and none do so yet.
     pub(super) fn can_auto_trash_startup_failure(&self, session: &Session) -> bool {
         !self.is_actor_session(&session.meta.id) && session.can_auto_trash_startup_failure()
     }

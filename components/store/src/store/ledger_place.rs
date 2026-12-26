@@ -32,9 +32,10 @@ mod fences;
 mod fits;
 mod settle;
 mod together_back;
-pub(in crate::store) use copies::write_copy;
+pub(crate) use copies::write_copy;
 pub use settle::Keep;
 pub(in crate::store) use settle::Settle;
+pub(crate) use settle::{confirm_choice, present_choice};
 pub(in crate::store) use together_back::{Back, Table, with};
 
 /// The reserved owner of the marks in `agent_api_operations`, one row for each
@@ -400,6 +401,7 @@ impl<D: Domain> Place<D> {
 
 #[derive(Default)]
 pub(in crate::store) struct Places {
+    pub(super) retained: Place<super::retained_settings::Tables>,
     pub(super) creations: Place<super::session_marks::births::keyed::Keys>,
     pub(super) dispatch_holds: Place<super::supply::dispatch::Holds>,
     pub(super) usage: Place<super::usage::home::Usage>,
@@ -464,6 +466,17 @@ impl Places {
     #[expect(clippy::unused_self, reason = "a test asks a later release")]
     pub(in crate::store) const fn writes(&self) -> &'static [u32] {
         ledger_format::WRITES
+    }
+
+    /// Go on as the first release that writes the rest of a session's state.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(in crate::store) fn write_formats(&self, formats: &'static [u32]) {
+        let _ = self.later.set(formats);
+    }
+
+    #[cfg(test)]
+    pub(super) fn write_retained(&self) {
+        self.later.set(&[ledger_format::RETAINED_SETTINGS]).unwrap();
     }
 
     #[cfg(test)]
