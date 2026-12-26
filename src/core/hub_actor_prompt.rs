@@ -6,7 +6,10 @@ use tokio::sync::oneshot;
 
 use super::*;
 use crate::{
-    matrix_session_rules::{queue, session::Command as Rule},
+    matrix_session_rules::{
+        queue,
+        session::{Command as Rule, Stage},
+    },
     prompt_origin::DeliveryOrigin,
 };
 
@@ -63,6 +66,9 @@ pub enum ActorPromptEnd {
     Dropped,
     /// The same, because its message ID was retired. Its text may be nowhere else.
     Retired,
+    /// Nothing was written for this attempt, because the agent showed an earlier one of
+    /// the same prompt first.
+    Shown,
     /// It may have reached the agent.
     Unconfirmed { reason: String },
 }
@@ -92,6 +98,8 @@ pub(super) struct Travelling {
     pub(super) attempt: String,
     /// The command that carries it, once the Machine's connection has it.
     pub(super) command: Option<String>,
+    /// Who the prompt is from, as the dispatcher notes it.
+    origin: DeliveryOrigin,
     end: oneshot::Sender<ActorPromptEnd>,
 }
 
@@ -216,6 +224,7 @@ impl Hub {
             cmid: cmid.clone(),
             attempt,
             command: None,
+            origin: dispatch_origin.clone(),
             end: sender,
         };
         self.note_attempt(session_id, &travelling);
@@ -291,6 +300,38 @@ impl Hub {
         (prompt.cmid == cmid).then(|| prompt.attempt.clone())
     }
 
+    /// Whether the Machine's connection may take the prompt `cmid` under this command.
+    /// Not when the agent has shown an earlier attempt of it: then this one ends here.
+    /// From a yes on, the command has it. Every prompt of the Hub's own may go.
+    pub(crate) fn may_be_carried(&self, session_id: &str, cmid: &str, command_id: &str) -> bool {
+        if !self.is_actor_session(session_id) {
+            return true;
+        }
+        let arrived = self.actor_view(session_id).and_then(|view| view.way);
+        let arrived = arrived.filter(|way| way.stage == Stage::Delivered);
+        let mut sessions = self.inner.sessions.lock();
+        let mut travelling = self.inner.actor_prompts.lock();
+        let Some(prompt) = travelling.get_mut(session_id) else {
+            drop(travelling);
+            return !self.was_shown(session_id, cmid);
+        };
+        if prompt.cmid != cmid || prompt.command.is_some() {
+            return true;
+        }
+        let shown = arrived.is_some_and(|way| way.sought.contains(&prompt.attempt))
+            || (sessions.get(session_id)).is_some_and(|s| Self::echoed(s, cmid));
+        if !shown {
+            prompt.command = Some(command_id.to_owned());
+            return true;
+        }
+        let ended = travelling.remove(session_id);
+        drop(travelling);
+        if let Some(prompt) = ended {
+            self.let_go(&mut sessions, session_id, prompt, ActorPromptEnd::Shown);
+        }
+        false
+    }
+
     /// The Machine's connection takes the prompt under this command.
     pub(crate) fn carry_actor_prompt(&self, session_id: &str, cmid: &str, command_id: &str) {
         let mut travelling = self.inner.actor_prompts.lock();
@@ -341,26 +382,62 @@ impl Hub {
     pub fn end_actor_prompt(&self, session_id: &str, of: Of<'_>, end: ActorPromptEnd) -> bool {
         let mut sessions = self.inner.sessions.lock();
         let ended = (self.inner.actor_prompts.lock())
-            .extract_if(|session, prompt| session == session_id && of.is(prompt))
+            .extract_if(|session, prompt| {
+                session == session_id && of.is(prompt) && {
+                    // What nothing carries was not written, so the agent shows something
+                    // else under this message ID: an earlier attempt, or another prompt.
+                    let echo = end == ActorPromptEnd::Delivered && prompt.command.is_none();
+                    let s = sessions.get(session_id);
+                    let sent = s.and_then(|s| s.dispatched_origins.get(&prompt.cmid));
+                    let its = sent.is_some_and(|sent| sent.origin == prompt.origin);
+                    !echo || its || is_attempt_cmid(&prompt.cmid)
+                }
+            })
             .next();
         let Some((_, prompt)) = ended else {
             return self.end_late(&mut sessions, session_id, of, &end);
         };
+        let end = match end {
+            ActorPromptEnd::Delivered if prompt.command.is_none() => ActorPromptEnd::Shown,
+            end => end,
+        };
+        self.let_go(&mut sessions, session_id, prompt, end);
+        true
+    }
+
+    /// The prompt is not on its way any more. Its actor hears why, unless nobody listens.
+    fn let_go(
+        &self,
+        sessions: &mut HashMap<String, Session>,
+        session_id: &str,
+        prompt: Travelling,
+        end: ActorPromptEnd,
+    ) {
+        if end == ActorPromptEnd::Shown {
+            self.note_shown(session_id);
+        }
         if end != ActorPromptEnd::Delivered
             && let Some(s) = sessions.get_mut(session_id)
         {
             let owner = flight::Owner::Epoch(prompt.epoch);
             Self::settle_flight(s, flight::Command::Return { owner });
             self.actor_leaves_slot(session_id, prompt.epoch);
-            // The echo of one that may have arrived is still expected.
-            if !matches!(end, ActorPromptEnd::Unconfirmed { .. }) {
+            // The echo of one that may have arrived is still expected, and one that came
+            // is remembered.
+            let echo = matches!(
+                end,
+                ActorPromptEnd::Unconfirmed { .. } | ActorPromptEnd::Shown
+            );
+            if !echo {
                 flight::forget(&mut s.dispatched_cmids, &prompt.cmid, None);
                 hub_dispatch_origin::remove_pending_echo(s, &prompt.cmid);
             }
         }
-        drop(sessions);
         // Nobody listens any more when the wait was dropped.
         let _ = prompt.end.send(end);
-        true
     }
 }
+
+#[cfg(test)]
+#[path = "hub_actor_prompt_tests.rs"]
+mod tests;

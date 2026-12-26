@@ -6,12 +6,15 @@ use super::{
     notices::{NOTICE, tell},
     *,
 };
+use tokio::sync::broadcast;
+
 use crate::{
     matrix_session_rules::work::{Command as ToSession, NoticeSource, Role, Work, WorkKind},
     server::{
         delivery_trial::{NotInTrial, Route},
         session_actor::evidence::Evidence,
     },
+    store::fixtures::SqliteWriteLatch,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -320,6 +323,107 @@ async fn delivery_a3_race_with_another_attempt_changes_nothing() {
         assert_eq!(text(&actors, &way.item).as_deref(), Some("a"));
     }
     assert_eq!(machine.settled().await.len(), 1);
+    actors.end(End::Release).await;
+}
+
+/// Stops inside the second attempt, after its checks began and before it is written.
+struct Held {
+    prompts: Prompts,
+    latch: Arc<Mutex<Option<Arc<SqliteWriteLatch>>>>,
+}
+
+impl EffectHandler for Held {
+    fn session_places(&self) -> Option<Arc<Semaphore>> {
+        self.prompts.session_places()
+    }
+
+    fn line(&self, request: &EffectRequest) -> Option<crate::actor_runtime::Line> {
+        self.prompts.line(request)
+    }
+
+    fn dispatch(&self, request: EffectRequest) -> BoxFuture<'_, anyhow::Result<EffectReply>> {
+        self.prompts.dispatch(request)
+    }
+
+    fn dispatch_from(
+        &self,
+        request: EffectRequest,
+        place: OwnedSemaphorePermit,
+    ) -> BoxFuture<'_, anyhow::Result<EffectReply>> {
+        let latch = self.latch.lock().take();
+        let reply = self.prompts.dispatch_from(request, place);
+        Box::pin(SqliteWriteLatch::scope_optional(latch, reply))
+    }
+}
+
+/// The worker gives the prompt back, and its echo comes while the next attempt is
+/// prepared. That attempt writes nothing, and the queue goes on.
+#[tokio::test]
+async fn delivery_a3_stop_holds_back_a_prompt_that_is_shown_during_its_preparation() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let (mut actors, told) = shown(directory.path(), &machine).await;
+    actors.stop_effects().await;
+    actors.stop = watch::channel(false).0;
+    let armed = Arc::new(Mutex::new(None));
+    actors.run_with(Held {
+        prompts: handler(&actors.hub, &actors.host),
+        latch: Arc::clone(&armed),
+    });
+    listen(&mut actors, told);
+    actors.add_session("s").await;
+    let hub = actors.hub.hub().clone();
+    hub.mark_session("s", crate::core::SessionMark::Moved);
+    maintain(&actors);
+    let mut errors = hub.subscribe();
+    give(&actors.host, "s", "first", &submit("a")).await;
+    assert!(machine.wait_for(1).await, "{}", actors.hub.explain().await);
+    actors.stage("s", Some(Stage::Delivered)).await;
+    let records = || {
+        let stored = hub.setting(&crate::store::persisted_in_flight_key("s"));
+        crate::store::parse_persisted_in_flight_state(stored.as_ref()).prompts
+    };
+    until("everything is heard", || machine.unread("s") == 0).await;
+    let command = records().pop().unwrap().command_id;
+    machine.return_prompt("s", &command, "a", "a");
+    until("it came back", || {
+        records().is_empty() && state(&actors.host, "s").queue.len() == 1
+    })
+    .await;
+    give(&actors.host, "s", "second", &submit("b")).await;
+
+    let latch = SqliteWriteLatch::new("prompt_dispatches::record");
+    *armed.lock() = Some(Arc::clone(&latch));
+    machine.finish("s");
+    let reached = tokio::time::timeout(Duration::from_secs(60), latch.reached());
+    assert!(reached.await.is_ok(), "{}", actors.hub.explain().await);
+    assert_eq!(machine.delivered().len(), 1);
+    machine.echo("s", "a", "a");
+    until("the echo is heard", || {
+        machine.unread("s") == 0 && hub.is_cmid_already_echoed("s", "a")
+    })
+    .await;
+    latch.release();
+
+    assert!(machine.wait_for(2).await, "{}", actors.hub.explain().await);
+    let all = machine.settled().await;
+    let ids: Vec<_> = all.iter().map(|one| one.id.as_str()).collect();
+    assert_eq!(ids, ["a", "b"], "sent again");
+    actors.stage("s", Some(Stage::Delivered)).await;
+    let now = state(&actors.host, "s");
+    assert_eq!((now.queue.len(), now.drafts.len()), (0, 0));
+    assert_eq!(text(&actors, "a"), None);
+    nothing_in_the_hub(&actors).await;
+    loop {
+        match errors.try_recv() {
+            Ok(event) => assert!(
+                !matches!(event.outbound(), crate::core::Outbound::Error { .. }),
+                "{event:?}"
+            ),
+            Err(broadcast::error::TryRecvError::Lagged(_)) => {}
+            Err(_) => break,
+        }
+    }
     actors.end(End::Release).await;
 }
 

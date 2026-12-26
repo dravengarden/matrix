@@ -290,6 +290,12 @@ pub(super) fn admit_and_track_prompt(
     command_id: &str,
     prompt: InFlightPrompt,
 ) -> std::result::Result<(), String> {
+    if let Some(cmid) = &prompt.cmid
+        && !(shared.hub).may_be_carried(session_id, cmid, command_id)
+    {
+        // A wait, so that the dispatcher reports no failure.
+        return Err("Waiting for resources: the agent has this prompt already".to_owned());
+    }
     let prompt_json = serde_json::to_value(&prompt)
         .map_err(|err| format!("failed to encode in-flight prompt: {err}"))?;
     let ack_rx = shared

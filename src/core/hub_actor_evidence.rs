@@ -24,6 +24,8 @@ pub(super) struct Attempt {
     epoch: u64,
     cmid: String,
     name: String,
+    /// See [`ActorPromptEnd::Shown`].
+    shown: bool,
 }
 
 /// A prompt of an actor, as its in-flight record has it.
@@ -74,9 +76,25 @@ impl Hub {
             epoch: prompt.epoch,
             cmid: prompt.cmid.clone(),
             name: prompt.attempt.clone(),
+            shown: false,
         };
         let mut actors = self.inner.actor_sessions.lock();
         actors.last.insert(session_id.to_owned(), attempt);
+    }
+
+    /// See [`ActorPromptEnd::Shown`].
+    pub(super) fn note_shown(&self, session_id: &str) {
+        let mut actors = self.inner.actor_sessions.lock();
+        if let Some(attempt) = actors.last.get_mut(session_id) {
+            attempt.shown = true;
+        }
+    }
+
+    /// Whether the last attempt had this message ID and ended as [`ActorPromptEnd::Shown`].
+    pub(super) fn was_shown(&self, session_id: &str, cmid: &str) -> bool {
+        let actors = self.inner.actor_sessions.lock();
+        let last = actors.last.get(session_id);
+        last.is_some_and(|last| last.shown && last.cmid == cmid)
     }
 
     /// See [`Hub::rename_dispatch`].
@@ -120,7 +138,10 @@ impl Hub {
             // It may have arrived, and the actor thinks so already.
             ActorPromptEnd::Unconfirmed { .. }
             | ActorPromptEnd::Dropped
-            | ActorPromptEnd::Retired => {}
+            | ActorPromptEnd::Retired
+            | ActorPromptEnd::Shown => {}
+            // The dispatcher lets go of an attempt that ended before.
+            ActorPromptEnd::Returned { .. } if self.was_shown(session_id, cmid) => {}
             ActorPromptEnd::Delivered => {
                 let s = sessions.get(session_id);
                 let sent = s.and_then(|s| s.dispatched_origins.get(cmid));
@@ -248,7 +269,7 @@ impl Hub {
         prepared.unwrap_or_else(|| {
             let actors = self.inner.actor_sessions.lock();
             let last = actors.last.get(session_id);
-            last.is_some_and(|last| !way.sought.contains(&last.name))
+            last.is_some_and(|last| last.shown || !way.sought.contains(&last.name))
         })
     }
 
