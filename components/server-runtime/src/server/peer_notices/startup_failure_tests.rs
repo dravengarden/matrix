@@ -194,10 +194,10 @@ async fn pause_auto_delete_survives_restart_and_keeps_unknown_trash_and_alerts()
     let change = crate::store::preferences::PreferenceChange {
         scope: "trash".into(),
         expected_revision: 0,
-        changes: json!({"retention_days": 2}),
+        changes: json!({"retention_days": 37}),
     };
     store
-        .update_preferences(OWNER_ID, "two-days", &change)
+        .update_preferences(OWNER_ID, "longer-retention", &change)
         .await
         .unwrap();
     state.hub.set_session_trigger(
@@ -252,7 +252,12 @@ async fn pause_auto_delete_survives_restart_and_keeps_unknown_trash_and_alerts()
         .unwrap();
     install_hub(&mut fixture, hub, &writer);
     let state = &fixture.state;
-    let deadline = at + 2 * 86_400_000;
+    let stored = store.preferences(OWNER_ID, "trash").await.unwrap();
+    assert_eq!(
+        crate::store::preferences::trash_retention_days(stored.as_ref()),
+        37
+    );
+    let deadline = at + 37 * 86_400_000;
     session_trash::retention_pass(state, deadline - 1).await;
     assert!(state.hub.session_is_trashed("human"));
     assert!(
