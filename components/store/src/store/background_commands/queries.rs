@@ -15,7 +15,7 @@ use super::types::{
 use crate::store::NoticeDeliveryState;
 use crate::store::SqliteStorage;
 use crate::store::account_controls::ReadHold as _;
-use crate::store::provider_accounts::Registry;
+use crate::store::provider_accounts::registry_rows::{RegistryRow, RegistryRows as _};
 
 const BG_COLS: &str = "command_id, session_id, owner_user_id, provider_account_id, \
     target_machine_id, operation_id, args_hash, clear_generation, command_preview, cwd, \
@@ -285,26 +285,13 @@ impl SqliteStorage {
         if provider_account_id.is_empty() {
             return Ok(None);
         }
-        let locked = sql::query(
-            "UPDATE provider_account_registries SET revision = revision \
-                     WHERE owner_user_id = $1",
-        )
-        .bind(owner_user_id)
-        .execute(&mut **tx)
-        .await?;
-        if locked.rows_affected() != 1 {
+        if !tx.lock_registry(owner_user_id).await? {
             return Ok(Some(AdmitBackgroundCommandOutcome::Refused {
                 code: "account_unavailable",
                 message: "provider account registry unavailable".to_owned(),
             }));
         }
-        let raw_registry: String = sql::query_scalar(
-            "SELECT value FROM provider_account_registries WHERE owner_user_id = $1",
-        )
-        .bind(owner_user_id)
-        .fetch_one(&mut **tx)
-        .await?;
-        let registry: Registry = serde_json::from_str(&raw_registry)?;
+        let registry = RegistryRow::found(tx.registry_row(owner_user_id).await?)?.registry()?;
         let active = registry
             .accounts
             .iter()

@@ -16,6 +16,8 @@ use crate::{
 pub enum Doubt {
     Holds,
     Machines,
+    #[cfg(test)]
+    AccountRegistry,
 }
 
 /// What is in doubt now, by domain. Empty while everything is where it should be.
@@ -24,6 +26,8 @@ pub enum Doubt {
 /// When the main Store cannot be read.
 pub async fn shown(store: &Store) -> anyhow::Result<Map<String, Value>> {
     let doubts = [
+        #[cfg(test)]
+        ("account_registry", store.account_registry_doubt().await?),
         ("holds", store.holds_doubt().await?),
         ("machines", store.machines_doubt().await?),
     ];
@@ -56,6 +60,11 @@ pub async fn settle(
     let settled = tokio::spawn(async move {
         match doubt {
             Doubt::Holds => controls::settle_holds(&state.accounts, keep, &accept).await,
+            #[cfg(test)]
+            Doubt::AccountRegistry => {
+                let store = state.store.as_ref().context("no store")?;
+                store.settle_account_registry(keep, &accept).await
+            }
             Doubt::Machines => {
                 let store = state.store.as_ref().context("no store")?;
                 store.settle_machines(keep, &accept).await

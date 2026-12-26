@@ -1,7 +1,7 @@
 //! What both sides had before a person has chosen one, in a file for each choice.
 //!
 //! The files are beside the ledger, in no backup, and only for a person to read. The purge
-//! of a session removes its rows from them too, and each file goes after [`KEPT_MS`].
+//! of a session removes its rows from them too, and ordinary copies expire after [`KEPT_MS`].
 use std::{
     collections::BTreeSet,
     fs,
@@ -40,7 +40,14 @@ pub(in crate::store) fn write_copy(home: &Path, domain: &str, mut copy: Value) -
         _ => {}
     }
     let at_ms = copy["at_ms"].as_i64().context("a copy without its time")?;
-    copy[UNTIL] = at_ms.saturating_add(KEPT_MS).into();
+    // A registry choice or return can leave the only copy of an operation
+    // here. Keep it until explicit removal. Session purges still apply.
+    copy[UNTIL] = if domain == "account_registry" {
+        i64::MAX
+    } else {
+        at_ms.saturating_add(KEPT_MS)
+    }
+    .into();
     let path = directory.join(format!("{domain}-{}.json", uuid::Uuid::new_v4()));
     store(&path, &copy)?;
     sync(&directory)?;

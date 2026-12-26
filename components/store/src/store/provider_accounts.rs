@@ -3,6 +3,7 @@ use super::Store;
 use crate::provider_account::{NativeIdentity, ProviderAccountId};
 use crate::store::observed_sql as sql;
 use anyhow::Result;
+use registry_rows::{RegistryRow, RegistryRows as _};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -12,14 +13,20 @@ pub mod browser_pending_navigations;
 pub mod browser_placements;
 pub mod browser_shares;
 pub mod grants;
+// Only tests exercise transfers while registry callers still use Main.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(in crate::store) mod home;
 pub mod identities;
 pub mod legacy_cards;
 mod legacy_cleanup;
 pub mod logins;
 pub mod portable;
+pub(in crate::store) mod registry_rows;
 pub mod revocation;
 pub mod transitions;
 
+#[cfg(test)]
+mod contract_tests;
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 #[allow(clippy::struct_excessive_bools)] // Independent, versioned admission facts.
@@ -454,14 +461,9 @@ impl Registry {
 
 impl Store {
     pub async fn provider_accounts(&self, owner: &str) -> Result<Registry> {
-        let value = sql::query_scalar::<_, String>(
-            "SELECT value FROM provider_account_registries WHERE owner_user_id=$1",
-        )
-        .bind(owner)
-        .fetch_optional(&self.sqlite().pool)
-        .await?;
-        Ok(value
-            .map(|value| serde_json::from_str(&value))
+        let row = self.account_registry(owner).await?;
+        Ok(row
+            .map(|row| row.registry())
             .transpose()?
             .unwrap_or_default())
     }
@@ -504,17 +506,14 @@ impl Store {
         macro_rules! write { ($db:expr, $cancel:literal, $cancel_grants:literal, $login_account:literal, $grant_account:literal, $capture:path) => {{
             let mut tx = sql::begin(&$db.pool).await?;
             // This write acquires the owner lock before any reads, on both DBs.
-            sql::query("INSERT INTO provider_account_registries (owner_user_id,revision,value) VALUES ($1,0,$2) ON CONFLICT (owner_user_id) DO UPDATE SET revision=provider_account_registries.revision")
-                .bind(owner).bind(serde_json::to_string(&Registry::default())?).execute(&mut *tx).await?;
+            tx.open_registry(owner).await?;
             let old: Option<(String,String)> = sql::query_as("SELECT request_hash,result FROM provider_account_operations WHERE owner_user_id=$1 AND operation_id=$2")
                 .bind(owner).bind(operation).fetch_optional(&mut *tx).await?;
             if let Some((old_hash, result)) = old {
                 return Ok(if old_hash == hash { MutationResult::Applied(serde_json::from_str(&result)?) }
                     else { MutationResult::Invalid("operation_reused") });
             }
-            let value: String = sql::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1")
-                .bind(owner).fetch_one(&mut *tx).await?;
-            let mut registry: Registry = serde_json::from_str(&value)?;
+            let mut registry = RegistryRow::found(tx.registry_row(owner).await?)?.registry()?;
             if registry.revision != input.expected_revision { return Ok(MutationResult::Conflict(registry)); }
             // Replay of the original operation returned above. A new ID must
             // not capture another plan or compete for native logout ownership.
@@ -536,8 +535,7 @@ impl Store {
             if let Change::SetAgentInitiatedUse { id, value } = &input.change {
                 // The metadata row is projected from the signed manifest; the
                 // caller ensures it exists before this write.
-                let updated = sql::query("UPDATE account_metadata SET agent_initiated_use=$1 WHERE owner_user_id=$2 AND account_id=$3")
-                    .bind(value.as_str()).bind(owner).bind(id.as_str()).execute(&mut *tx).await?.rows_affected();
+                let updated = identities::rows::set_agent_use!(&mut *tx, value.as_str(), owner, id.as_str()).rows_affected();
                 if updated != 1 { return Ok(MutationResult::Invalid("account_metadata_unavailable")); }
             }
             let revocation = if matches!(input.change, Change::BeginRevocation { .. }) {
@@ -580,8 +578,7 @@ impl Store {
                 sql::query("DELETE FROM provider_browser_share_members WHERE owner_user_id=$1 AND member=$2")
                     .bind(owner).bind(browser_shares::Member::account(account_id.clone()).encode()).execute(&mut *tx).await?;
             }
-            sql::query("UPDATE provider_account_registries SET revision=$1,value=$2 WHERE owner_user_id=$3")
-                .bind(registry.revision).bind(serde_json::to_string(&registry)?).bind(owner).execute(&mut *tx).await?;
+            tx.save_registry(owner, &registry).await?;
             let receipt = Receipt { registry, account_id, revocation, revocation_completed: false, remote_wipes: BTreeMap::new(), local_wipes: BTreeMap::new(), login_stops: BTreeMap::new(), browser_revocations: BTreeMap::new(), browser_share_id: None, ..Receipt::default() };
             sql::query("INSERT INTO provider_account_operations (owner_user_id,operation_id,request_hash,result) VALUES ($1,$2,$3,$4)")
                 .bind(owner).bind(operation).bind(&hash).bind(serde_json::to_string(&receipt)?).execute(&mut *tx).await?;
