@@ -19,6 +19,26 @@ pub struct Missing {
 }
 
 impl Store {
+    async fn subagents_missing(&self, account: &str) -> Vec<Missing> {
+        let subagents = self.active_or_unconfirmed_subagents_for_account(account);
+        match subagents.await {
+            Ok(subagents) => subagents
+                .into_iter()
+                .map(|one| Missing {
+                    kind: "subagent_end",
+                    target: one.subagent_id,
+                })
+                .collect(),
+            Err(error) => {
+                tracing::warn!(%error, "the subagents of an account are unknown");
+                vec![Missing {
+                    kind: "subagents_unreadable",
+                    target: account.to_owned(),
+                }]
+            }
+        }
+    }
+
     /// Read immutable plan locators and durable historical evidence. Concurrent
     /// progress may make this inventory conservative; it never authorizes work.
     pub async fn provider_revocation_readiness(
@@ -51,45 +71,7 @@ impl Store {
                 .provider_login_receipt(owner, &target.operation_id)
                 .await?
                 .context("login_operation_missing")?;
-            let cleanup_valid =
-                grant_admission::validate_login_cleanup(&receipt, target, &login, operation)
-                    .is_ok();
-            if !cleanup_valid {
-                missing.push(Missing {
-                    kind: "login_cleanup",
-                    target: target.operation_id.clone(),
-                });
-            }
-            // A leader-exit receipt and native logout command success do not
-            // cover descendants. Never silently upgrade those existing proofs.
-            let never_spawned = cleanup_valid
-                && (login.never_dispatched()
-                    || receipt
-                        .login_stops
-                        .get(&target.operation_id)
-                        .is_some_and(|e| {
-                            !e.observation.process_started
-                                && !e.observation.leader_exited
-                                && e.observation.candidate_removed
-                        }));
-            let native_trees_exited = cleanup_valid
-                && login
-                    .native_logout
-                    .as_ref()
-                    .is_some_and(|e| e.observation.process_trees_exited);
-            let portable_tree_exited = cleanup_valid
-                && receipt
-                    .login_stops
-                    .get(&target.operation_id)
-                    .is_some_and(|e| {
-                        e.observation.process_tree_exited && e.observation.leader_exited
-                    });
-            if !never_spawned && !native_trees_exited && !portable_tree_exited {
-                missing.push(Missing {
-                    kind: "login_process_tree_exit",
-                    target: target.operation_id.clone(),
-                });
-            }
+            missing.extend(login_missing(&receipt, target, &login, operation));
         }
         for target in &plan.grants {
             let grant = self
@@ -104,23 +86,7 @@ impl Store {
             );
             missing.extend(grant_missing(&receipt, &grant));
         }
-        let account = receipt.account_id.as_str();
-        match self
-            .active_or_unconfirmed_subagents_for_account(account)
-            .await
-        {
-            Ok(subagents) => missing.extend(subagents.into_iter().map(|one| Missing {
-                kind: "subagent_end",
-                target: one.subagent_id,
-            })),
-            Err(error) => {
-                tracing::warn!(%error, "the subagents of an account are unknown");
-                missing.push(Missing {
-                    kind: "subagents_unreadable",
-                    target: account.to_owned(),
-                });
-            }
-        }
+        missing.extend(self.subagents_missing(receipt.account_id.as_str()).await);
         if !plan.browsers.is_empty() {
             let busy = self.busy_machines(owner, operation, &receipt).await?;
             append_browser_missing(&receipt, plan, &busy, &mut missing);
@@ -144,6 +110,52 @@ impl Store {
             completion_admission: "internal_only",
         })
     }
+}
+
+fn login_missing(
+    receipt: &Receipt,
+    target: &super::OperationTarget,
+    login: &crate::store::provider_accounts::logins::Receipt,
+    operation: &str,
+) -> Vec<Missing> {
+    let mut missing = Vec::new();
+    let cleanup_valid =
+        grant_admission::validate_login_cleanup(receipt, target, login, operation).is_ok();
+    if !cleanup_valid {
+        missing.push(Missing {
+            kind: "login_cleanup",
+            target: target.operation_id.clone(),
+        });
+    }
+    // A leader-exit receipt and native logout command success do not
+    // cover descendants. Never silently upgrade those existing proofs.
+    let never_spawned = cleanup_valid
+        && (login.never_dispatched()
+            || receipt
+                .login_stops
+                .get(&target.operation_id)
+                .is_some_and(|e| {
+                    !e.observation.process_started
+                        && !e.observation.leader_exited
+                        && e.observation.candidate_removed
+                }));
+    let native_trees_exited = cleanup_valid
+        && login
+            .native_logout
+            .as_ref()
+            .is_some_and(|e| e.observation.process_trees_exited);
+    let portable_tree_exited = cleanup_valid
+        && receipt
+            .login_stops
+            .get(&target.operation_id)
+            .is_some_and(|e| e.observation.process_tree_exited && e.observation.leader_exited);
+    if !never_spawned && !native_trees_exited && !portable_tree_exited {
+        missing.push(Missing {
+            kind: "login_process_tree_exit",
+            target: target.operation_id.clone(),
+        });
+    }
+    missing
 }
 
 pub(super) async fn agent_session_missing(
