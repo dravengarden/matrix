@@ -80,6 +80,7 @@ impl Collection<'_> {
             ensure!(
                 !row.key.is_empty()
                     && row.key.len() <= 200
+                    && !row.shape.is_empty()
                     && row.shape.len() <= 64
                     && (0..=MAX_INT).contains(&row.revision)
                     && row.body.len() <= remaining,
@@ -275,3 +276,6 @@ impl Collection<'_> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;
