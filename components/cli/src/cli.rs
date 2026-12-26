@@ -16,6 +16,8 @@ use clap::{Args, Parser, Subcommand};
 #[cfg(feature = "full")]
 pub mod cardea;
 #[cfg(feature = "full")]
+mod machine_owner;
+#[cfg(feature = "full")]
 pub mod model_audit;
 #[cfg(feature = "full")]
 pub mod transcript_check;
@@ -287,6 +289,8 @@ pub struct StoreCopyArgs {
 #[cfg(feature = "full")]
 #[derive(Args)]
 pub struct MachineEnrollArgs {
+    #[command(flatten)]
+    owner: machine_owner::Target,
     #[arg(long, env = crate::config::compat::env_name("MATRIX_DATABASE_URL", "COWBOY_DATABASE_URL"))]
     database_url: Option<String>,
     /// Legacy PostgreSQL-only spelling. Kept for deployed callers while the
@@ -306,6 +310,8 @@ pub struct MachineEnrollArgs {
 #[cfg(feature = "full")]
 #[derive(Args)]
 pub struct MachineRevokeArgs {
+    #[command(flatten)]
+    owner: machine_owner::Target,
     #[arg(long, env = crate::config::compat::env_name("MATRIX_DATABASE_URL", "COWBOY_DATABASE_URL"))]
     database_url: Option<String>,
     /// Legacy PostgreSQL-only spelling. Kept for deployed callers while the
@@ -443,6 +449,17 @@ impl Cli {
             Command::MachineEnroll(args) => enroll_machine(args).await,
             #[cfg(feature = "full")]
             Command::MachineRevoke(args) => {
+                if args.owner.selected()? {
+                    return args
+                        .owner
+                        .send(
+                            &args.data_dir,
+                            crate::store::machine_commands::Command::Revoke {
+                                machine_id: args.machine_id,
+                            },
+                        )
+                        .await;
+                }
                 let database_url =
                     machine_database_url(args.database_url, args.postgres_url, &args.data_dir)?;
                 let store =
@@ -515,6 +532,19 @@ fn machine_database_url(
 
 #[cfg(feature = "full")]
 async fn enroll_machine(args: MachineEnrollArgs) -> anyhow::Result<()> {
+    if args.owner.selected()? {
+        return args
+            .owner
+            .send(
+                &args.data_dir,
+                crate::store::machine_commands::Command::Enroll {
+                    machine_id: args.machine_id,
+                    display_name: args.display_name,
+                    ttl_seconds: args.ttl_seconds,
+                },
+            )
+            .await;
+    }
     let database_url = machine_database_url(args.database_url, args.postgres_url, &args.data_dir)?;
     let store =
         crate::store::Store::connect(&database_url, args.data_dir.join("artifacts")).await?;

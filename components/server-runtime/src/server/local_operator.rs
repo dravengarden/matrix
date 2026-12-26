@@ -756,6 +756,7 @@ fn router(
     boundary: Boundary,
 ) -> Router {
     Router::new()
+        .merge(machine_api::owner_command::local_routes())
         .route("/v1/status", get(status))
         .route("/v1/sessions", get(sessions))
         .route(

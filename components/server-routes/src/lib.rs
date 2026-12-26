@@ -301,6 +301,7 @@ pub fn provider_routes(state: &AppState) -> Router<Arc<AppState>> {
 /// Machine registry, enrollment, connection, Plugin installation and project routes.
 pub fn machine_routes(state: &AppState) -> Router<Arc<AppState>> {
     Router::new()
+        .merge(machine_api::owner_command::routes())
         .merge(
             matrix_server_plugins::server::routes::routes().with_state(Arc::clone(&state.plugins)),
         )

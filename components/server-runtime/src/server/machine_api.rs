@@ -2,6 +2,7 @@
 //! reconciliation, plugins, and the Machine WebSocket upgrade.
 
 use super::*;
+pub mod owner_command;
 
 pub async fn api_machines(State(state): State<Arc<AppState>>) -> Response {
     match state.machine_snapshots.load().await {
