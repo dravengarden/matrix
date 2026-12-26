@@ -17,6 +17,7 @@ pub mod background;
 pub mod clear;
 pub mod configuration;
 pub mod context;
+pub mod delivery_history;
 pub mod epoch;
 pub mod flight;
 pub mod fork;

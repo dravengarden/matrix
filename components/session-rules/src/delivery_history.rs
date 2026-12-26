@@ -1,0 +1,221 @@
+//! Values exchanged with the owner of delivery history. These live outside
+//! the session snapshot. A source class describes provenance only.
+
+use super::work::NoticeSource;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Producer {
+    Person,
+    FirstPrompt,
+    Queued,
+    ScheduledDraft,
+    Wakeup,
+    Transfer,
+    Handover,
+    Child,
+    SupervisedWake,
+    SupervisedFollowUp,
+    Steer,
+    Interrupt,
+    WrapUp,
+    SideQuestion,
+    WidgetClick,
+    Peer,
+    Automation,
+    Notice(NoticeSource),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum View {
+    Waiting,
+    Checking,
+    Kept,
+    Confirmed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Denial {
+    Closed,
+    UnsupportedProducer,
+    NoticeMismatch,
+    Unauthorized,
+    StaleOwner,
+    StaleRevision,
+    Unavailable,
+    InexactTarget,
+    UnsupportedBinding,
+    UnsupportedRelease,
+    Held,
+    ChangedInput,
+    InvalidPage,
+}
+
+/// Stable across ownership transfers. A version identifies the particular text.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Item {
+    pub session: String,
+    pub incarnation: String,
+    pub id: String,
+    pub version: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Body {
+    pub text: String,
+    pub blocks: Vec<serde_json::Value>,
+    pub pins: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Target {
+    pub machine: String,
+    pub worker: String,
+    pub epoch: u64,
+    pub turn: Option<String>,
+}
+
+/// Compare the entire input when looking up an operation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Input {
+    pub producer: Producer,
+    pub source: Option<Item>,
+    pub message_id: Option<String>,
+    pub target: Option<Target>,
+    pub body: Body,
+}
+
+/// The immutable answer to admission. Later observations belong to the history row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Receipt {
+    pub owner: String,
+    pub item: Item,
+    pub operation: String,
+    pub input: Input,
+    pub accepted_revision: u64,
+}
+
+impl Receipt {
+    /// Called after lookup by owner, session incarnation and operation.
+    ///
+    /// # Errors
+    /// A changed request cannot reuse a receipt.
+    pub fn replay(&self, input: &Input) -> Result<&Self, Denial> {
+        if &self.input != input {
+            return Err(Denial::ChangedInput);
+        }
+        Ok(self)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attempt {
+    pub item: Item,
+    pub number: u32,
+    pub command_id: String,
+    pub effect_id: String,
+    pub owner_generation: u64,
+    pub actor_epoch: u64,
+    pub target: Target,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Observation {
+    PossiblySent,
+    NotWritten,
+    ProvedUnused,
+    Acknowledged,
+    WorkerSettled,
+    FullEcho,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Evidence {
+    pub attempt: Attempt,
+    pub observation: Observation,
+    pub revision: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Wording {
+    Original(Body),
+    Reconstructed(Body),
+    Missing,
+    Unreadable { reference: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Entry {
+    pub item: Item,
+    pub accepted_ms: i64,
+    pub source: Option<Item>,
+    pub message_id: Option<String>,
+    pub target: Option<Target>,
+    pub operation: Option<String>,
+    pub producer: Producer,
+    pub wording: Wording,
+    pub view: View,
+    pub reason: String,
+    pub revision: u64,
+    pub due_ms: Option<i64>,
+    pub charged: u32,
+    pub evidence: Vec<Evidence>,
+    pub related: Vec<Item>,
+    pub transcript: Option<String>,
+    /// Offered only for an authorized person viewing a kept personal draft.
+    /// Copying into a new draft requires a duplicate warning and grants no send.
+    pub copy: Option<CopyToDraft>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CopyToDraft {
+    pub original: Item,
+    pub expected_revision: u64,
+}
+
+#[cfg(test)]
+pub mod fixtures {
+    use super::{Body, Input, Item, Producer, Receipt};
+
+    #[must_use]
+    pub fn receipt() -> Receipt {
+        Receipt {
+            owner: "o1".into(),
+            item: Item {
+                session: "s1".into(),
+                incarnation: "i1".into(),
+                id: "item1".into(),
+                version: 1,
+            },
+            operation: "op1".into(),
+            input: Input {
+                producer: Producer::Person,
+                source: None,
+                message_id: Some("m1".into()),
+                target: None,
+                body: Body {
+                    text: "first\nsecond ".into(),
+                    blocks: vec![serde_json::json!({"type":"text","text":"first\nsecond "})],
+                    pins: vec!["object1".into()],
+                },
+            },
+            accepted_revision: 7,
+        }
+    }
+
+    #[test]
+    fn receipt_preserves_original_and_rejects_changed_input() {
+        let original = receipt();
+        let bytes = serde_json::to_vec(&original).unwrap();
+        let read: Receipt = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(read.replay(&original.input), Ok(&original));
+        let mut edited = original.input.clone();
+        edited.body.pins.clear();
+        assert_eq!(read.replay(&edited), Err(super::Denial::ChangedInput));
+    }
+}

@@ -50,6 +50,7 @@ pub mod actor_commands;
 pub mod actor_settings;
 pub mod colocated_preparation;
 pub mod delivery_checks;
+pub mod delivery_history;
 pub mod delivery_trial;
 pub mod send_delivery;
 pub mod session_actor;

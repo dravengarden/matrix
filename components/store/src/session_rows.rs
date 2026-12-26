@@ -8,6 +8,7 @@ use rusqlite::{OptionalExtension as _, params};
 use crate::actor_ledger::{Connection, CoreTables, CoreTx, LocalCas, ObjectRef};
 
 mod gate;
+pub mod history;
 pub use gate::Gate;
 
 /// A larger text is an Object, so the ledger file stays small.

@@ -8,6 +8,8 @@
 use cowboy::{machine_lanes as root_machine_lanes, otlp, plugin_process, ui_logs};
 use matrix_server_runtime::server::*;
 
+pub mod delivery_history;
+
 /// Both forms share the same single-use browser challenge registry.
 pub fn preference_routes() -> Router<Arc<AppState>> {
     Router::new()
