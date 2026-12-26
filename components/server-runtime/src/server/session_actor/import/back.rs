@@ -54,6 +54,25 @@ pub fn refusals(state: &State) -> Vec<Refusal> {
     open.map(|(_, name)| Refusal::Hub(name)).collect()
 }
 
+/// What still waits in a session. A return would take it along, but a session of the
+/// delivery trial has to be empty first.
+#[must_use]
+pub fn waiting(state: &State) -> Vec<Refusal> {
+    let checks = [
+        (!state.queue.is_empty(), "queue"),
+        (!state.drafts.is_empty(), "drafts"),
+        (state.sent.is_some(), "prompt_in_flight"),
+        (state.wakeup.is_some(), "wakeup"),
+        (!state.deferred.is_empty(), "draft_due"),
+        (state.editing.is_some(), "editing"),
+        (state.delivery_hold.is_some(), "delivery_hold"),
+        (state.has_leases(), "work"),
+        (!state.notices.is_empty(), "notice"),
+    ];
+    let waits = checks.into_iter().filter(|(is, _)| *is);
+    waits.map(|(_, name)| Refusal::Hub(name)).collect()
+}
+
 /// The Hub knows no hold of the storm guard. What waits here would leave there.
 pub fn holds_prompts(held: bool) -> Option<Refusal> {
     held.then_some(Refusal::Hub("automatic_prompts_held"))

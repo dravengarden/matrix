@@ -623,6 +623,23 @@
     "call:set_setting": 1,
     "setting:SESSION_CONFIG_REVERT_PREFIX": 1
   },
+  "components/server-runtime/src/server/delivery_trial.rs": {
+    "setting:SESSION_CAPABILITIES_PREFIX": 1,
+    "setting:SESSION_CLEARED_NATIVE_PREFIX": 1,
+    "setting:SESSION_CLEARED_WORKER_PREFIX": 1,
+    "setting:SESSION_DELIVERY_POLICY_PREFIX": 1,
+    "setting:SESSION_HIBERNATED_PREFIX": 1,
+    "setting:SESSION_MCP_BINDINGS_PREFIX": 1,
+    "setting:SESSION_MCP_DEFAULT_PREFIX": 1,
+    "setting:SESSION_REMOVED_PROMPTS_PREFIX": 1,
+    "setting:SESSION_REVIEW_EFFORT_PREFIX": 1,
+    "setting:SESSION_SIDEBAR_DETACHED_PREFIX": 1,
+    "setting:SESSION_STARTUP_HISTORY_PREFIX": 1,
+    "setting:SESSION_TOOLS_PREFIX": 1,
+    "setting:SESSION_TRASH_KEPT_PREFIX": 1,
+    "setting:SESSION_TURN_BUDGET_PREFIX": 1,
+    "setting:SESSION_TURN_GRANTS_PREFIX": 1
+  },
   "components/server-runtime/src/server/doc_translation.rs": {
     "call:clear_doc_translation_cache": 1
   },

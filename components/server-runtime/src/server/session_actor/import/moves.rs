@@ -15,7 +15,10 @@ use crate::{
     prompt_origin::PromptDispatchRecord,
     runtime_router::RuntimeRouter,
     runtime_wire::WorkerState,
-    server::session_actor::{Command, PREFIX, State, give, load, queue::now_ms, shown},
+    server::{
+        delivery_trial::{Moving, NotInTrial, Trial},
+        session_actor::{Command, PREFIX, State, give, load, queue::now_ms, shown},
+    },
     session_import::{self, Back, Echo, StoredSession, back as stored_back},
     session_rows as rows,
     store::Store,
@@ -195,7 +198,27 @@ impl<B: PoolBackend, E: ActorPackExecutor> Moves<'_, B, E> {
     /// [`Stays`], or the ledger did not take it. Only the ledger knows then who
     /// has the session, see [`Self::settle`].
     pub async fn commit(&self, session: &str, fenced: &Fenced, generation: u64) -> Result<()> {
+        self.commit_for(session, fenced, generation, None).await
+    }
+
+    /// The same, and `trial` has to agree as well.
+    pub(super) async fn commit_for(
+        &self,
+        session: &str,
+        fenced: &Fenced,
+        generation: u64,
+        trial: Option<&Moving<'_>>,
+    ) -> Result<()> {
         let import = self.plan(session, fenced, generation).await?;
+        if let Some(trial) = trial {
+            if trial.wants_quiet() {
+                Stays::check(busy(&import.state))?;
+            }
+            // With what the session has now, and not with what was planned.
+            let now = self.stored(session).await?;
+            let fits = trial.fits(self.hub, self.store, &now).await;
+            fits.map_err(outside)?;
+        }
         let step = Command::Move(Box::new(Move::Actor(Box::new(import))));
         let stored = self.stored(session).await?;
         let same = unmarked(stored) == unmarked(fenced.stored.clone())
@@ -225,9 +248,32 @@ impl<B: PoolBackend, E: ActorPackExecutor> Moves<'_, B, E> {
     /// # Errors
     /// [`Stays`] and most others leave the session with the Hub.
     pub async fn to_actor(&self, session: &str) -> Result<()> {
+        self.goes(session, None).await
+    }
+
+    /// The next session of the delivery trial, by its name. This is the only way to an
+    /// actor that the running Controller has.
+    ///
+    /// # Errors
+    /// As [`Self::to_actor`]. [`Stays`] also when the trial does not want it.
+    pub async fn to_actor_in_trial(&self, session: &str, trial: &Trial) -> Result<()> {
+        let moving = trial.begin(session).map_err(|not| outside(not.into()))?;
+        let stored = self.stored(session).await?;
+        let fits = moving.fits(self.hub, self.store, &stored).await;
+        fits.map_err(outside)?;
+        let went = self.goes(session, Some(&moving)).await;
+        let ledger = self.host.ledger();
+        // The ledger decides, whatever the move said.
+        if ledger.read(|db| rows::generation(db, session))?.is_some() {
+            moving.done();
+        }
+        went
+    }
+
+    async fn goes(&self, session: &str, trial: Option<&Moving<'_>>) -> Result<()> {
         let fenced = self.fence(session).await?;
         self.hub.mark_session(session, SessionMark::Moving);
-        let commit = |generation| self.commit(session, &fenced, generation);
+        let commit = |generation| self.commit_for(session, &fenced, generation, trial);
         let ledger = self.host.ledger();
         let done = self.store.move_session(ledger, session, commit).await;
         let moved = self.settle(session)?;
@@ -342,13 +388,36 @@ impl<B: PoolBackend, E: ActorPackExecutor> Moves<'_, B, E> {
         self.hub.returned_from_actor(session, returning);
     }
 
+    /// The way back of a session of the delivery trial, also when the trial is closed or
+    /// has ended. Only an empty one goes.
+    ///
+    /// # Errors
+    /// As [`Self::to_hub`]. [`Stays`] also while anything waits in it.
+    pub async fn to_hub_in_trial(&self, session: &str, trial: &Trial) -> Result<()> {
+        let empty = trial.wants_empty();
+        if empty {
+            Stays::check(back::waiting(&self.state(session)?))?;
+        }
+        // Whatever comes in after this look changes the state, and the commit sees that.
+        self.returns(session, empty).await?;
+        trial.is_back(session);
+        Ok(())
+    }
+
     /// # Errors
     /// The actor still has the session, or nobody may act for it before the next
     /// start.
     pub async fn to_hub(&self, session: &str) -> Result<()> {
+        self.returns(session, false).await
+    }
+
+    async fn returns(&self, session: &str, empty: bool) -> Result<()> {
         let exported = OnceLock::new();
         let export = async {
             let written = self.export(session).await?;
+            if empty {
+                Stays::check(back::waiting(&written.0))?;
+            }
             ensure!(exported.set(written).is_ok(), "the export ran twice");
             Ok(())
         };
@@ -368,6 +437,29 @@ impl<B: PoolBackend, E: ActorPackExecutor> Moves<'_, B, E> {
         self.hub.unmark_session(session);
         Ok(())
     }
+}
+
+/// Why the trial does not want it, as a reason of the session.
+fn outside(error: anyhow::Error) -> anyhow::Error {
+    match error.downcast::<NotInTrial>() {
+        Ok(NotInTrial(reason)) => Stays(vec![Refusal::Hub(reason)]).into(),
+        Err(error) => error,
+    }
+}
+
+/// What a session of the trial must not bring along.
+fn busy(state: &State) -> Vec<Refusal> {
+    let checks = [
+        (state.paused || state.pause_reason.is_some(), "paused"),
+        (state.interrupted.is_some(), "interrupted"),
+        (state.stop.failed || state.stop_asked, "stopped"),
+        (state.restart.is_some(), "automatic_restart"),
+        (state.identity.managed, "managed"),
+        (state.identity.automated, "automation_run"),
+    ];
+    let busy = checks.into_iter().filter(|(is, _)| *is);
+    let busy = busy.map(|(_, name)| Refusal::Hub(name));
+    busy.chain(back::waiting(state)).collect()
 }
 
 /// The mark is written between the two looks.
