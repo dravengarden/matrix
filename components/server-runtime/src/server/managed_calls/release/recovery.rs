@@ -5,7 +5,7 @@ use super::*;
 pub(super) async fn current(state: &crate::server::AppState) -> Result<Journal<'static>> {
     let store = state.store.as_ref().context("store unavailable")?;
     reconcile(Path::new(ROOT), |parent, call| async move {
-        Ok(store.managed_call(&parent, &call).await?)
+        store.managed_call(&parent, &call).await
     })
     .await
 }
