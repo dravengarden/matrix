@@ -1,0 +1,20 @@
+# Ledger boundary
+
+This directory exposes a first, unused facade over the existing writer. Its
+client holds a transaction for one host-selected domain. It can retain or
+release objects in that domain and send checked input in the same commit.
+The host owns the writer, recovery evidence, scope, digest and validator.
+A replay trusts the original digest. Never let a caller choose the digest.
+Keep a backup guard alive until the last referenced object has been copied.
+
+Run `bash components/store/src/ledger/check-api.sh` from the repository root
+in the pinned shell. It compares the SQL file set and hashes and the simplified
+public API from the workspace toolchain. Use `--print` to inspect a proposed
+record. Review additions against the unchanged client in `client.rs`.
+The limit is 300 lines, including automatic trait implementations.
+
+Existing callers still use the original module. Before measuring stability,
+register typed operations for the remaining domain rows, replace cross-domain
+casts and raw readers in the host, and supply storage format and limit data
+from the host. Move implementation files together after the concurrent edits
+land. Preserve the SQL bytes, recovery checks and snapshot pins.
