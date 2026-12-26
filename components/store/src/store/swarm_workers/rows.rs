@@ -2,11 +2,12 @@ use super::*;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
-pub(super) const MAIN: [&str; 4] = [
+pub(super) const MAIN: [&str; 5] = [
     "subagent_sessions",
     "subagent_turns",
     "subagent_notices",
     "swarm_worker_cleanup",
+    "swarm_worker_history",
 ];
 
 /// Only a host opening this dark domain needs the fallback for parents that
@@ -18,6 +19,21 @@ pub(super) async fn prepare(store: &Store) -> Result<()> {
     sql::query(
         "CREATE TABLE IF NOT EXISTS swarm_worker_cleanup(
         identity TEXT PRIMARY KEY, entry TEXT NOT NULL) STRICT",
+    )
+    .execute(&db.pool)
+    .await?;
+    sql::query(
+        "CREATE TABLE IF NOT EXISTS swarm_worker_history(
+        identity TEXT PRIMARY KEY, entry TEXT NOT NULL) STRICT",
+    )
+    .execute(&db.pool)
+    .await?;
+    // History can also belong to a parent missing from an older copy. Only
+    // an actual deletion, never absence alone, purges that parent's text.
+    sql::query(
+        "CREATE TRIGGER IF NOT EXISTS swarm_worker_history_purge
+        AFTER DELETE ON sessions BEGIN DELETE FROM swarm_worker_history
+        WHERE json_extract(entry,'$.parent_session_id')=OLD.id; END",
     )
     .execute(&db.pool)
     .await?;
@@ -60,6 +76,10 @@ impl CoreTables for Workers {
             ON core_swarm_workers_turns(id,json_extract(entry,'$.operation_id'));
     ", "
         CREATE TABLE core_swarm_workers_cleanup(
+            identity TEXT PRIMARY KEY, entry TEXT NOT NULL
+        ) STRICT;
+    ", "
+        CREATE TABLE core_swarm_workers_history(
             identity TEXT PRIMARY KEY, entry TEXT NOT NULL
         ) STRICT;
     "];
@@ -133,6 +153,12 @@ impl Domain for Workers {
         };
         let mut tx = sql::begin(&db.pool).await?;
         let rows = WorkersView {
+            history: sql::query_scalar::<_, String>("SELECT entry FROM swarm_worker_history")
+                .fetch_all(&mut *tx)
+                .await?
+                .iter()
+                .map(|s| decode(s))
+                .collect::<Result<_>>()?,
             detached: sql::query_scalar::<_, String>(
                 "SELECT entry FROM swarm_worker_cleanup ORDER BY identity",
             )
@@ -151,6 +177,9 @@ impl Domain for Workers {
 
     fn read(db: &Connection) -> Result<WorkersView> {
         WorkersView {
+            history: entries(db, "SELECT entry FROM core_swarm_workers_history")?
+                .into_iter()
+                .collect(),
             detached: entries(
                 db,
                 "SELECT entry FROM core_swarm_workers_cleanup ORDER BY identity",
@@ -172,6 +201,12 @@ impl Domain for Workers {
     }
 
     fn write(tx: &CoreTx<'_, Self>, rows: &WorkersView, at_ms: i64) -> Result<()> {
+        for item in &rows.history {
+            tx.execute(
+                "INSERT INTO core_swarm_workers_history VALUES(?,?)",
+                item.stored()?,
+            )?;
+        }
         for s in &rows.detached {
             tx.execute(
                 "INSERT INTO core_swarm_workers_cleanup VALUES(?,?)",
@@ -215,6 +250,7 @@ impl Back for Workers {
         "core_swarm_workers_turns",
         "core_swarm_workers_sessions",
         "core_swarm_workers_cleanup",
+        "core_swarm_workers_history",
         "core_swarm_workers_moved",
     ];
     fn for_main(db: &Connection) -> Result<WorkersView> {
@@ -250,6 +286,19 @@ impl Back for Workers {
                     .map(|s| {
                         let entry = serde_json::to_string(s)?;
                         Ok(serde_json::json!({"identity": recovery::identity(s), "entry": entry}))
+                    })
+                    .collect::<Result<_>>()?,
+            },
+            Table {
+                name: MAIN[4],
+                key: &["identity"],
+                kept: &[],
+                rows: rows
+                    .history
+                    .iter()
+                    .map(|item| {
+                        let [identity, entry] = item.stored()?;
+                        Ok(serde_json::json!({"identity": identity, "entry": entry}))
                     })
                     .collect::<Result<_>>()?,
             },

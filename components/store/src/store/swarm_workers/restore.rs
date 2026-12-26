@@ -7,14 +7,14 @@ use std::collections::BTreeSet;
 
 impl Settle for Workers {
     type With = BTreeSet<String>;
-    const AFTER: &'static str = "Workers held on either side may still be running, even without a parent. They require confirmed cleanup. Unfinished turns have unknown outcomes. Pending notices will not be sent again.";
+    const AFTER: &'static str = "Workers held on either side may still be running, even without a parent. They require confirmed cleanup. Unfinished turns have unknown outcomes. Displaced text remains in read-only worker history. Pending notices will not be sent again.";
 
     fn join(
         kept: WorkersView,
         other: Option<&WorkersView>,
         parents: &Self::With,
     ) -> Result<WorkersView> {
-        recovery::uncertain(kept, other, parents).checked()
+        history::join(kept, other, parents)
     }
 
     fn facts(rows: &WorkersView) -> Value {
@@ -37,6 +37,7 @@ impl Settle for Workers {
             "sessions": sessions.collect::<Vec<_>>(),
             "turns": turns.collect::<Vec<_>>(),
             "notices": notices.collect::<Vec<_>>(),
+            "history_entries": rows.history.len(),
         })
     }
 
@@ -59,6 +60,7 @@ impl Settle for Workers {
                 "possibly_running": joined.all_workers().filter(|s|rules::held(s)).map(|s|(&s.subagent_id,&s.child_session_id)).collect::<Vec<_>>(),
                 "turns": turns.map(|t| (&t.subagent_id, t.turn_seq)).collect::<Vec<_>>(),
                 "notices": notices.map(|n| &n.completion_id).collect::<Vec<_>>(),
+                "preserved_as": "recovered_text",
             })
         });
         json!(lost.collect::<Vec<_>>())
@@ -89,7 +91,9 @@ impl Settle for Workers {
 impl SessionRows for Workers {
     fn sessions(db: &Connection) -> Result<Vec<String>> {
         let query = "SELECT DISTINCT json_extract(entry,'$.parent_session_id')
-                     FROM core_swarm_workers_sessions ORDER BY 1";
+                     FROM core_swarm_workers_sessions
+                     UNION SELECT json_extract(entry,'$.parent_session_id')
+                     FROM core_swarm_workers_history ORDER BY 1";
         let mut stmt = db.prepare(query)?;
         Ok(stmt
             .query_map([], |r| r.get(0))?
@@ -97,6 +101,11 @@ impl SessionRows for Workers {
     }
 
     fn forget(tx: &CoreTx<'_, Self>, session: &str) -> Result<()> {
+        tx.execute(
+            "DELETE FROM core_swarm_workers_history
+                    WHERE json_extract(entry,'$.parent_session_id')=?",
+            [session],
+        )?;
         let query = "SELECT entry FROM core_swarm_workers_sessions
                      WHERE json_extract(entry,'$.parent_session_id')=?";
         let mut stmt = tx.prepare(query)?;

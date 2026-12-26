@@ -17,6 +17,7 @@ use crate::{
 use anyhow::{Context as _, Result, ensure};
 
 mod changes;
+mod history;
 mod recovery;
 mod restore;
 mod rows;
@@ -24,6 +25,7 @@ mod rules;
 #[cfg(test)]
 mod tests;
 
+pub use history::RecoveredText;
 pub use rules::Capacity;
 pub use rules::{Cancellation, Delivery};
 
@@ -51,6 +53,7 @@ pub struct WorkersView {
     notices: Vec<Notice>,
     // Cleanup only. No parent FK, dispatch, prompt or replayable turn.
     detached: Vec<Session>,
+    history: std::collections::BTreeSet<RecoveredText>,
 }
 
 impl Store {

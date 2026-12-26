@@ -682,6 +682,10 @@ async fn choosing_either_store_keeps_workers_missing_from_the_selected_copy() {
         if missing_parent {
             assert_eq!(view.detached.len(), 1);
             assert!(view.turns.is_empty());
+            assert!(
+                view.recovered_text("owner", "parent")
+                    .any(|r| r.text == "prompt")
+            );
         } else {
             assert_eq!(view.turn("w", 1).unwrap().state, SubagentTurnState::Failed);
         }
@@ -758,6 +762,16 @@ async fn one_open_cleanup_does_not_roll_back_another_parents_purge() {
     db.execute("INSERT INTO subagent_notices
         (completion_id,subagent_id,turn_seq,parent_session_id,clear_generation,state,notice_text,created_at_ms,updated_at_ms)
         VALUES(?,'w',1,'parent',0,'consumed','finished',5,5)",[completion_id_for_subagent_turn("w",1)]).unwrap();
+    let history = serde_json::json!({
+        "owner_user_id":"owner","parent_session_id":"parent","worker":"w","turn":1,
+        "operation":"op","field":"report","text":"displaced report",
+    })
+    .to_string();
+    db.execute(
+        "INSERT INTO swarm_worker_history VALUES(?,?)",
+        [crate::digest::hex_sha256(history.as_bytes()), history],
+    )
+    .unwrap();
     let ledger = ledger(dir);
     ledger
         .install_core::<crate::session_rows::SessionTables>()
@@ -790,11 +804,19 @@ async fn one_open_cleanup_does_not_roll_back_another_parents_purge() {
             .total,
         1
     );
+    assert_eq!(store.swarm_workers().await.unwrap().history.len(), 1);
     assert_eq!(store.purge_deleted(-1).await.unwrap(), 2);
     assert_eq!(store.forget_purged_session_rows().await.unwrap(), 2);
     assert_eq!(store.forget_purged_session_rows().await.unwrap(), 0);
     let view = store.swarm_workers().await.unwrap();
     assert!(view.sessions.is_empty() && view.turns.is_empty() && view.notices.is_empty());
+    assert!(view.history.is_empty());
+    let old: i64 = db
+        .query_row("SELECT count(*) FROM swarm_worker_history", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(old, 0);
     assert_eq!(view.detached.len(), 1);
     store.return_swarm_workers().await.unwrap();
     let main = store.swarm_workers().await.unwrap();
@@ -803,4 +825,114 @@ async fn one_open_cleanup_does_not_roll_back_another_parents_purge() {
     assert_eq!(main.capacity("runtime").total, 1);
     move_in(&store, dir, &ledger).await;
     assert_eq!(store.swarm_workers().await.unwrap(), main);
+}
+
+#[tokio::test]
+async fn displaced_worker_results_are_read_only_for_either_restore_choice() {
+    use crate::store::{Keep, ledger_place::Settle};
+    for keep in [Keep::Main, Keep::Home] {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let store = start(dir).await;
+        let db = seed(dir);
+        db.execute_batch(
+            "UPDATE subagent_sessions SET last_report='old summary';
+            UPDATE subagent_turns SET report='old result';",
+        )
+        .unwrap();
+        db.execute("VACUUM INTO ?", [dir.join("older").to_str().unwrap()])
+            .unwrap();
+        let ledger = ledger(dir);
+        move_in(&store, dir, &ledger).await;
+        store.settle_swarm_worker(settle(0)).await.unwrap().unwrap();
+        drop((store, db));
+
+        let restored = open(dir, "older").await;
+        assert!(
+            restored
+                .locate_swarm_workers(Some(dir.join("home")))
+                .await
+                .is_err()
+        );
+        assert!(restored.connect_swarm_workers(&ledger).await.is_err());
+        let shown = restored.swarm_workers_doubt().await.unwrap().unwrap();
+        let token = shown["accept"].as_str().unwrap();
+        restored.settle_swarm_workers(keep, token).await.unwrap();
+        let view = restored.swarm_workers().await.unwrap();
+        let saved = |field: &str, text: &str| {
+            view.recovered_text("owner", "parent")
+                .any(|r| r.worker == "w" && r.field == field && r.text == text)
+        };
+        match keep {
+            Keep::Main => {
+                assert!(saved("report", "done"));
+                assert!(saved("last_report", "done"));
+                assert!(saved("notice_text", "finished"));
+                assert!(view.notices.is_empty());
+                move_in(&restored, dir, &ledger).await;
+            }
+            Keep::Home => {
+                assert!(saved("last_report", "old summary"));
+                assert!(saved("report", "old result"));
+                assert_eq!(view.notices[0].state, NoticeDeliveryState::Unknown);
+            }
+        }
+        assert_eq!(view.recovered_text("other", "parent").count(), 0);
+        assert_eq!(view.recovered_text("owner", "other").count(), 0);
+        assert!(
+            !Workers::copy(&view)
+                .unwrap()
+                .to_string()
+                .contains("old result")
+        );
+        assert!(!step(&restored, "retry", Delivery::Claim).await);
+        assert_eq!(restored.swarm_workers().await.unwrap(), view);
+        restored.return_swarm_workers().await.unwrap();
+        assert_eq!(restored.swarm_workers().await.unwrap(), view);
+        move_in(&restored, dir, &ledger).await;
+        assert_eq!(restored.swarm_workers().await.unwrap(), view);
+    }
+}
+
+#[tokio::test]
+async fn conflicting_turns_and_parentless_text_survive_repeated_choices() {
+    use crate::store::ledger_place::Settle;
+    let dir = tempfile::tempdir().unwrap();
+    let store = start(dir.path()).await;
+    seed(dir.path());
+    move_in(&store, dir.path(), &ledger(dir.path())).await;
+    store.settle_swarm_worker(settle(0)).await.unwrap().unwrap();
+    let original = store.swarm_workers().await.unwrap();
+    for same_sequence in [true, false] {
+        let mut changed = original.clone();
+        changed.sessions[0].last_report = Some("different summary".into());
+        let t = &mut changed.turns[0];
+        if same_sequence {
+            t.operation_id = "other".into();
+        } else {
+            t.turn_seq = 2;
+            changed.notices.clear();
+        }
+        t.report = Some("different result".into());
+        for (kept, other) in [(&original, &changed), (&changed, &original)] {
+            let joined = Workers::join(kept.clone(), Some(other), &parents()).unwrap();
+            let report = other.turns[0].report.as_deref().unwrap();
+            assert!(
+                joined
+                    .recovered_text("owner", "parent")
+                    .any(|r| r.field == "report" && r.text == report)
+            );
+            let detached = Workers::join(joined, Some(other), &Default::default()).unwrap();
+            assert!(detached.turns.is_empty() && detached.notices.is_empty());
+            let history = detached
+                .recovered_text("owner", "parent")
+                .map(|r| r.text.as_str())
+                .collect::<Vec<_>>();
+            for text in ["done", "different summary", "different result", "finished"] {
+                assert!(history.contains(&text), "{text}");
+            }
+            let again = Workers::join(detached.clone(), Some(other), &Default::default()).unwrap();
+            assert_eq!(again.history, detached.history);
+        }
+    }
 }
