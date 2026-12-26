@@ -55,7 +55,9 @@ impl Access {
                     if found != generation {
                         return Err(sqlx::Error::Protocol("wrong usage generation".into()));
                     }
-                    sqlx::raw_sql(&views).execute(db).await?;
+                    for view in views.split_terminator(';') {
+                        sql::query(view).execute(&mut *db).await?;
+                    }
                     Ok(())
                 })
             })

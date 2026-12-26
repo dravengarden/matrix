@@ -94,6 +94,7 @@ mod tests {
         admin::AdminRole, client_auth::DeviceAccessIdentity, product_auth::ProductPrincipal,
         prompt_origin::RequestCaller,
     };
+    use base64::Engine as _;
 
     fn auth(role: AdminRole, caller: RequestCaller) -> Extension<AuthenticatedProductRequest> {
         Extension(AuthenticatedProductRequest {
@@ -147,9 +148,39 @@ mod tests {
             .unwrap();
         let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         let store = fixture.state.store.as_ref().unwrap();
+        let key = base64::engine::general_purpose::STANDARD.encode([9; 32]);
         store
-            .cancel_machine_enrollment(body["token"].as_str().unwrap())
+            .consume_machine_enrollment(
+                body["token"].as_str().unwrap(),
+                &format!("ssh-ed25519 {key}"),
+                &key,
+            )
             .await
             .unwrap();
+        let revoke = |role| {
+            owner(
+                State(fixture.state.clone()),
+                Some(auth(role, RequestCaller::Person)),
+                Json(Command::Revoke {
+                    machine_id: "sample".into(),
+                }),
+            )
+        };
+        assert_eq!(
+            revoke(AdminRole::Operator).await.status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            revoke(AdminRole::Owner).await.status(),
+            StatusCode::NO_CONTENT
+        );
+        assert!(
+            store
+                .list_machines()
+                .await
+                .unwrap()
+                .iter()
+                .any(|machine| machine.id == "sample" && machine.revoked)
+        );
     }
 }

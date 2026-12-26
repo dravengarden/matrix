@@ -63,23 +63,25 @@ impl<'a> Start<'a> {
         Connection::open(self.dir.join("main.sqlite")).unwrap()
     }
 
-    async fn there(&self) {
+    async fn request(&self, target: DomainPlace) {
+        self.store.moved.write_usage();
+        let floor = self.dir.join("floor");
+        self.locate().await;
+        self.store.ask_usage(target, Some(&floor)).await.unwrap();
         self.store
-            .move_usage_as(
-                &self.dir.join("home"),
-                &self.ledger,
-                &self.dir.join("floor"),
-                &[Usage::FORMAT],
-            )
+            .start_usage(&self.dir.join("home"), &self.ledger, Some(&floor))
             .await
             .unwrap();
+        assert_eq!(self.store.usage_place().await, target);
+        assert_eq!(self.store.usage_asked().await.unwrap(), None);
+    }
+
+    async fn there(&self) {
+        self.request(DomainPlace::Home).await;
     }
 
     async fn back(&self) {
-        self.store
-            .return_usage(&self.dir.join("home"), &self.ledger)
-            .await
-            .unwrap();
+        self.request(DomainPlace::Main).await;
     }
 
     async fn locate(&self) -> DomainPlace {
@@ -98,11 +100,7 @@ async fn usage_round_trip_and_epoch() {
     let store = &start.store;
     assert!(
         store
-            .move_usage(
-                &start.dir.join("home"),
-                &start.ledger,
-                &start.dir.join("floor")
-            )
+            .ask_usage(DomainPlace::Home, Some(&start.dir.join("floor")))
             .await
             .is_err()
     );
@@ -144,6 +142,31 @@ async fn usage_round_trip_and_epoch() {
             answer
         );
     }
+    let mut invalid = second.clone();
+    invalid.status = 0;
+    let mut third = second.clone();
+    third.sequence = 3;
+    assert!(
+        store
+            .ingest_provider_usage_for_epoch("sample", "current", &producer, &[third, invalid])
+            .await
+            .is_err()
+    );
+    start
+        .ledger
+        .core::<Usage, _>(WriteClass::Control, |db| {
+            db.execute("UPDATE core_machines_rows SET revoked_at_ms=1", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .ingest_provider_usage_for_epoch("sample", "current", &producer, &[second])
+            .await
+            .unwrap(),
+        None
+    );
     let requests = store
         .usage_requests(("sample", &producer), 0, 10)
         .await
@@ -183,14 +206,17 @@ async fn older_main_cannot_answer_even_after_return() {
         .unwrap();
     start.there().await;
     let old = open(dir.path(), "old").await;
-    for _ in 0..2 {
+    for place in [DomainPlace::Home, DomainPlace::Main] {
+        assert_eq!(start.locate().await, place);
         assert!(
             old.locate_usage(&start.dir.join("home"), &start.ledger)
                 .await
                 .is_err()
         );
         assert!(old.usage_execution_machines().await.is_err());
-        start.back().await;
+        if place == DomainPlace::Home {
+            start.back().await;
+        }
     }
     start.there().await;
     start.back().await;

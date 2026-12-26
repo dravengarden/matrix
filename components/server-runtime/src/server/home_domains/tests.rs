@@ -145,6 +145,7 @@ impl Server {
                 })
                 .await
                 .unwrap(),
+            Domain::Usage => unreachable!("only at start"),
             Domain::Receipts => {
                 let moved = store.move_receipts_for_test(&home, ledger, &floor).await;
                 assert!(moved.unwrap().receipts > 0);

@@ -116,7 +116,7 @@ impl Store {
         Ok(sql::query_scalar(query).fetch_one(&db.pool).await?)
     }
 
-    pub(super) async fn no_session_in_the_hub(&self) -> Result<()> {
+    pub(in crate::store) async fn no_session_in_the_hub(&self) -> Result<()> {
         let hub = self.sessions_in_the_hub().await?;
         ensure!(hub == 0, "{hub} sessions are in the Hub; move them first");
         Ok(())

@@ -353,6 +353,11 @@ impl Places {
         ledger_format::WRITES
     }
 
+    #[cfg(test)]
+    pub(in crate::store) fn write_usage(&self) {
+        let _ = self.later.set(&[ledger_format::USAGE]);
+    }
+
     /// Go on as the first release that writes the work into the ledger.
     #[cfg(any(test, feature = "test-support"))]
     pub(in crate::store) fn write_work(&self) {

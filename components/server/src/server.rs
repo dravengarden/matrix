@@ -1106,6 +1106,12 @@ async fn serve_axum(
     )
     .await?;
     lifetime.connect_ledger(home.as_deref(), &state).await;
+    home_domains::start_usage(
+        state.store.as_ref(),
+        &home_work.0,
+        home.as_deref().map(|opened| &opened.service),
+    )
+    .await?;
     let home_domains = start_home_actors(home.as_deref(), &state, home_work).await;
     let transcript_moves = home_domains.as_ref().and_then(|domains| {
         let (ledger, floor) = domains.ledger();

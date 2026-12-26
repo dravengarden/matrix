@@ -51,7 +51,7 @@ fn check(db: &Connection, mark: Option<&str>, returned: Option<&str>) -> Result<
 
 impl Store {
     /// Resolve both copies before opening any usage reader. No fallback on uncertainty.
-    pub async fn locate_usage(&self, home: &Path, ledger: &Ledger) -> Result<DomainPlace> {
+    pub(super) async fn locate_usage(&self, home: &Path, ledger: &Ledger) -> Result<DomainPlace> {
         let StorageBackend::Sqlite(db) = &self.backend else {
             bail!("usage requires SQLite")
         };
@@ -84,22 +84,8 @@ impl Store {
     }
 
     /// Reserved for the Controller at start, before serving requests.
-    pub async fn move_usage(&self, home: &Path, ledger: &Ledger, floor: &Path) -> Result<()> {
-        self.move_usage_as(home, ledger, floor, self.moved.writes())
-            .await
-    }
-
-    pub(super) async fn move_usage_as(
-        &self,
-        home: &Path,
-        ledger: &Ledger,
-        floor: &Path,
-        writes: &'static [u32],
-    ) -> Result<()> {
-        ensure!(
-            writes.contains(&Usage::FORMAT) && ledger_format::reader_floor(floor) >= Usage::FORMAT,
-            "rollback_release_unverified"
-        );
+    async fn move_usage(&self, home: &Path, ledger: &Ledger, floor: &Path) -> Result<()> {
+        let writes = self.moved.writes();
         if self.locate_usage(home, ledger).await? == DomainPlace::Home {
             return Ok(());
         }
@@ -157,7 +143,7 @@ impl Store {
     }
 
     /// Return to Main at the same stopped boundary as the import.
-    pub async fn return_usage(&self, home: &Path, ledger: &Ledger) -> Result<()> {
+    async fn return_usage(&self, home: &Path, ledger: &Ledger) -> Result<()> {
         if self.locate_usage(home, ledger).await? == DomainPlace::Main {
             return Ok(());
         }
@@ -185,5 +171,70 @@ impl Store {
             .await;
         self.locate_usage(home, ledger).await?;
         result
+    }
+}
+
+const ASKED: &str = "usage.asked";
+
+impl Store {
+    pub async fn usage_place(&self) -> DomainPlace {
+        self.place_of::<Usage>().await
+    }
+
+    pub async fn usage_asked(&self) -> Result<Option<DomainPlace>> {
+        self.mark(ASKED)
+            .await?
+            .map(|text| Ok(serde_json::from_str(&text)?))
+            .transpose()
+    }
+
+    /// Queue one attempt. A crash never causes a second attempt by itself.
+    pub async fn ask_usage(&self, target: DomainPlace, floor: Option<&Path>) -> Result<()> {
+        ensure!(
+            matches!(target, DomainPlace::Main | DomainPlace::Home),
+            "invalid usage target"
+        );
+        ensure!(
+            self.moved.writes().contains(&Usage::FORMAT)
+                && floor.is_some_and(|file| ledger_format::reader_floor(file) >= Usage::FORMAT),
+            "rollback_release_unverified"
+        );
+        let place = self.usage_place().await;
+        ensure!(
+            matches!(place, DomainPlace::Main | DomainPlace::Home),
+            "usage unavailable"
+        );
+        if place == target {
+            return self.set_mark(ASKED, None).await;
+        }
+        self.no_session_in_the_hub().await?;
+        self.set_mark(ASKED, Some(&serde_json::to_string(&target)?))
+            .await
+    }
+
+    /// Called before the Controller starts serving requests.
+    pub async fn start_usage(
+        &self,
+        home: &Path,
+        ledger: &Ledger,
+        floor: Option<&Path>,
+    ) -> Result<()> {
+        self.locate_usage(home, ledger).await?;
+        let Some(target) = self.usage_asked().await? else {
+            return Ok(());
+        };
+        let floor = floor.context("missing usage floor")?;
+        ensure!(
+            self.moved.writes().contains(&Usage::FORMAT)
+                && ledger_format::reader_floor(floor) >= Usage::FORMAT,
+            "rollback_release_unverified"
+        );
+        self.set_mark(ASKED, None).await?;
+        self.no_session_in_the_hub().await?;
+        match target {
+            DomainPlace::Home => self.move_usage(home, ledger, floor).await,
+            DomainPlace::Main => self.return_usage(home, ledger).await,
+            _ => bail!("invalid usage target"),
+        }
     }
 }

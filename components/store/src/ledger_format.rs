@@ -58,6 +58,8 @@ pub const SESSIONS: u32 = 13;
 /// these kinds completely gives it the number `READER + 1`, and raises `READER`
 /// to it. No number is kept for a kind before that.
 pub const PROVISIONAL: u32 = 1001;
+/// Usage events, producer watermarks and execution Machines.
+pub const USAGE: u32 = 1026;
 /// What users have seen of their sessions' tasks is in the ledger.
 pub const ACKNOWLEDGEMENTS: u32 = 1001;
 /// Notices, watches, background commands, browsers, calls with their approvals, and
@@ -67,8 +69,6 @@ pub const ACKNOWLEDGEMENTS: u32 = 1001;
 pub const WORK: u32 = 1002;
 /// Widgets are in the ledger. All of them move at once, after the last session.
 pub const WIDGETS: u32 = 1003;
-/// Usage events, producer watermarks and execution Machines.
-pub const USAGE: u32 = 1026;
 /// Everything that writes notices.
 pub const NOTICE_WRITERS: &[u32] = &[WORK];
 
@@ -86,10 +86,10 @@ const KINDS: &[u32] = &[
     CATALOG,
     INCIDENTS,
     SESSIONS,
+    USAGE,
     ACKNOWLEDGEMENTS,
     WORK,
     WIDGETS,
-    USAGE,
 ];
 
 /// The newest format this release reads.
