@@ -1,6 +1,7 @@
 //! Closed, caller-scoped projection for the stateless worker. Never serialize raw inventory.
 use super::*;
 use serde_json::{Value, json};
+mod references;
 
 impl OverviewSnapshot {
     /// The internal descriptor is distinct from the existing HTTP wire name.
@@ -203,6 +204,11 @@ mod tests {
             snapshot.view_input(&query, &unresolved, &fences).unwrap(),
             turn["input"]["facts"][0]
         );
+        OverviewSnapshot::check_view_references(
+            &turn["input"]["facts"][0],
+            &turn["expect"]["events"][0],
+        )
+        .unwrap();
         assert_eq!(
             snapshot.project(&query, unresolved, &fences).unwrap(),
             OverviewSnapshot::public_answer(turn["expect"]["events"][0].clone()).unwrap()

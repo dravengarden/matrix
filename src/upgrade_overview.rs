@@ -30,6 +30,7 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 mod view;
+const NEXT_HINT: &str = "narrow machines/plugins/layers or use compact=false; repeat history filters with operations_next_cursor";
 
 const OVERVIEW_SCHEMA: &str = "cowboy.upgrade-overview/v1";
 pub const COMPACT_BYTES: usize = 10_240;
@@ -1198,9 +1199,7 @@ impl OverviewSnapshot {
             });
         }
         if view.truncated {
-            view.next_hint = Some(
-                "narrow machines/plugins/layers or use compact=false; repeat history filters with operations_next_cursor",
-            );
+            view.next_hint = Some(NEXT_HINT);
         }
         Ok(serde_json::to_value(view)?)
     }
