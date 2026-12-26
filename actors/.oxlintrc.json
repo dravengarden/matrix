@@ -1,9 +1,18 @@
 {
-  "plugins": ["typescript"],
-  "categories": {"correctness": "error"},
+  "plugins": [
+    "typescript"
+  ],
+  "categories": {
+    "correctness": "error"
+  },
   "rules": {
     "typescript/no-explicit-any": "error",
-    "typescript/consistent-type-assertions": ["error", {"assertionStyle":"never"}],
+    "typescript/consistent-type-assertions": [
+      "error",
+      {
+        "assertionStyle": "never"
+      }
+    ],
     "typescript/no-non-null-assertion": "error",
     "typescript/no-unsafe-assignment": "error",
     "typescript/no-unsafe-call": "error",
@@ -11,13 +20,49 @@
     "typescript/no-unsafe-member-access": "error",
     "typescript/no-unsafe-return": "error",
     "typescript/switch-exhaustiveness-check": "error",
-    "typescript/no-floating-promises": ["error", {"ignoreVoid":false}],
-    "typescript/strict-boolean-expressions": ["error", {"allowNumber":false,"allowString":false,"allowNullableObject":false}],
+    "typescript/no-floating-promises": [
+      "error",
+      {
+        "ignoreVoid": false
+      }
+    ],
+    "typescript/strict-boolean-expressions": [
+      "error",
+      {
+        "allowNumber": false,
+        "allowString": false,
+        "allowNullableObject": false
+      }
+    ],
     "typescript/prefer-readonly": "error",
-    "typescript/array-type": ["error", {"default":"array-simple"}],
-    "no-restricted-globals": ["error","Date","setTimeout","setInterval","queueMicrotask","setImmediate"],
-    "no-restricted-properties": ["error",{"object":"Math","property":"random"}],
-    "no-restricted-syntax": ["error","ThrowStatement","TSPropertySignature[readonly=false]","TSArrayType:not(TSTypeOperator)"],
-    "no-restricted-imports": ["error",{"patterns":["*","!./*","!../*"]}]
-  }
+    "no-restricted-globals": [
+      "error",
+      "Date",
+      "setTimeout",
+      "setInterval",
+      "queueMicrotask",
+      "setImmediate"
+    ],
+    "no-restricted-properties": [
+      "error",
+      {
+        "object": "Math",
+        "property": "random"
+      }
+    ],
+    "no-restricted-imports": [
+      "error",
+      {
+        "patterns": [
+          "*",
+          "!./*",
+          "!../*"
+        ]
+      }
+    ],
+    "actor/pure": "error"
+  },
+  "jsPlugins": [
+    "../contract/actor-rules.mjs"
+  ]
 }
