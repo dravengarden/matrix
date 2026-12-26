@@ -4,6 +4,8 @@ use serde_json::Value;
 use super::*;
 use crate::{
     account_controls::{Control, claude_hold::RESTORED},
+    actor_ledger::{HomeWriter, RecoveryEvidence, Startup},
+    file_origin::{Origins, SNAPSHOT_ID},
     store::ledger_place::{Keep, has},
 };
 
@@ -228,4 +230,91 @@ async fn a_kill_during_a_choice_opens_no_account() {
         }
         all_held(&store).await;
     }
+}
+
+/// A start of the Controller that keeps count of the starts of the ledger.
+async fn start_counted(dir: &Path, startup: Startup) -> (Store, Ledger) {
+    let store = main_store(dir).await;
+    store.locate_holds(Some(home(dir))).await.unwrap();
+    let origins = Origins::default();
+    std::fs::create_dir_all(home(dir)).unwrap();
+    origins.locate(home(dir));
+    let evidence = RecoveryEvidence {
+        deleted: &[],
+        revoked: &[],
+    };
+    let writer =
+        HomeWriter::open_observed(&home(dir), 10, 1 << 20, startup, evidence, Some(&origins));
+    let ledger = Ledger::start(writer.unwrap());
+    let _ = store.connect_holds(&ledger).await;
+    (store, ledger)
+}
+
+/// The generation of the move is the same, but the copy does not know the block.
+#[tokio::test]
+async fn an_older_ledger_of_the_same_move_opens_no_account() {
+    for backup in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let (store, ledger) = start_counted(dir, Startup::Live).await;
+        fill(&store).await;
+        move_out(&store, &ledger, dir).await.unwrap();
+        let old = dir.join("old.sqlite3");
+        let db = rusqlite::Connection::open(database(dir)).unwrap();
+        db.execute("VACUUM INTO ?", [old.to_str().unwrap()])
+            .unwrap();
+        drop(db);
+        drop((store, ledger));
+        let (store, ledger) = start_counted(dir, Startup::Live).await;
+        assert_eq!(store.holds_place().await, DomainPlace::Home, "a start");
+        set(&store, FREE, Blocked).await.unwrap();
+        drop((store, ledger));
+        let mut startup = Startup::Live;
+        if backup {
+            let db = rusqlite::Connection::open(&old).unwrap();
+            db.pragma_update(None, "application_id", SNAPSHOT_ID)
+                .unwrap();
+            startup = Startup::Restore { epoch_floor: 1 };
+        }
+        put(&old, &database(dir));
+
+        // Also before the Home opens, and at each start until a person has chosen.
+        let store = main_store(dir).await;
+        store.locate_holds(Some(home(dir))).await.unwrap();
+        all_closed(&store, "before the Home opens").await;
+        drop(store);
+        drop(start_counted(dir, startup).await);
+        let (store, ledger) = start_counted(dir, Startup::Live).await;
+        all_closed(&store, "the next start").await;
+        settle(&store, Keep::Home).await.unwrap();
+        drop((store, ledger));
+        let (store, _ledger) = start_counted(dir, Startup::Live).await;
+        assert_eq!(store.holds_place().await, DomainPlace::Home, "settled");
+        let free = store.account_control(FREE).await.unwrap().unwrap();
+        assert_eq!(free.reason, RESTORED);
+    }
+}
+
+/// The file is replaced after a start has found the ledger of the move.
+#[tokio::test]
+async fn another_ledger_in_its_place_opens_no_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let (store, ledger) = (main_store(dir).await, open(dir));
+    fill(&store).await;
+    move_out(&store, &ledger, dir).await.unwrap();
+    drop((store, ledger));
+    let store = main_store(dir).await;
+    store.locate_holds(Some(home(dir))).await.unwrap();
+    let free = store.account_control(FREE).await.unwrap().unwrap();
+    assert_eq!(free.state, Open);
+    let db = rusqlite::Connection::open(database(dir)).unwrap();
+    db.execute("UPDATE core_holds_moved SET generation='another'", [])
+        .unwrap();
+    drop(db);
+    all_closed(&store, "before the Home opens").await;
+    let connected = store.connect_holds(&open(dir)).await;
+    assert!(connected.is_err());
+    all_closed(&store, "with the open Home").await;
+    assert_eq!(store.holds_place().await, DomainPlace::Lost);
 }

@@ -178,6 +178,11 @@ impl Settle for HoldTables {
 }
 
 impl Store {
+    /// Whether anybody can say which accounts are held. If not, all are.
+    pub async fn holds_available(&self) -> bool {
+        self.is_available::<HoldTables>().await
+    }
+
     /// What a person has to choose about the holds, `None` while nothing is in doubt.
     /// Works without an open Home.
     ///

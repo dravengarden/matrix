@@ -24,7 +24,7 @@ use super::{
 };
 use crate::{
     actor_ledger::{CoreTables, CoreTx, Ledger, LocalCas, ObjectRef, WriteClass},
-    ledger_format,
+    file_origin, ledger_format,
 };
 
 mod fits;
@@ -67,7 +67,10 @@ pub(in crate::store) trait Domain: CoreTables + Sized {
     /// not in a transaction of another domain. A start that finds the domain anywhere
     /// but there guards them in the commit that writes the mark.
     const GUARDED: &'static [&'static str] = &[];
-    /// What shows a person how to settle it once its place is in doubt.
+    /// What shows a person how to settle it once its place is in doubt. A ledger that was
+    /// put back from a copy lacks what came after it, which can be a hold or a revocation.
+    /// So it also puts such a domain in doubt: `core_<NAME>_moved` has the last restore
+    /// that somebody has dealt with as `restored`.
     const COMMAND: &'static str = "";
     /// Those that only move together with it, and itself. See `fit_together`.
     const TOGETHER: &'static [&'static str] = &[];
@@ -162,6 +165,8 @@ pub(in crate::store) struct Home {
     path: PathBuf,
     /// Until it is set, the rows can only be read.
     ledger: Opened,
+    /// Of the move that brought the domain here, if the domain has them.
+    generation: Option<String>,
 }
 
 /// A ledger that could not be read is tried again at most this often.
@@ -221,6 +226,7 @@ fn rows_of<D: Domain>(store: &Store) -> Read<'_> {
             ensure!(!has::<D>(&tx)?, "the ledger already has {}", D::NAME);
             condition(&tx)?;
             D::write(&tx, &rows, now)?;
+            deal_with_restores::<D>(&tx)?;
             ensure!(D::read(&tx)? == rows, "the imported {} differ", D::NAME);
             ledger_format::mark_as(&tx, floor, D::FORMAT, writes)
         };
@@ -416,6 +422,8 @@ enum Found {
     Empty,
     /// With the generation of the move, if the domain has them.
     Here(Option<String>),
+    /// The same in a copy that was put back, see `COMMAND`.
+    Copy,
 }
 
 /// What the ledger under `home` says of the domain, through the open one if there is
@@ -425,8 +433,13 @@ fn look<D: Domain>(home: &Path, ledger: Option<&Ledger>) -> Result<Option<Found>
         Ok(match says(db, &moved_table(D::NAME))? {
             None => None,
             Some(false) => Some(Found::Empty),
-            Some(true) if D::REPEATS => Some(Found::Here(Some(generation(db, D::NAME)?))),
-            Some(true) => Some(Found::Here(None)),
+            Some(true) if !D::REPEATS => Some(Found::Here(None)),
+            Some(true) => {
+                if !D::COMMAND.is_empty() && is_copy::<D>(db, home)? {
+                    return Ok(Some(Found::Copy));
+                }
+                Some(Found::Here(Some(generation(db, D::NAME)?)))
+            }
         })
     };
     match ledger {
@@ -439,6 +452,22 @@ fn look<D: Domain>(home: &Path, ledger: Option<&Ledger>) -> Result<Option<Found>
 fn generation(db: &Connection, name: &str) -> Result<String> {
     let query = format!("SELECT generation FROM {}", moved_table(name));
     Ok(db.query_row(&query, [], |row| row.get(0))?)
+}
+
+/// Whether the ledger in `home` was put back since somebody has looked at its rows.
+fn is_copy<D: Domain>(db: &Connection, home: &Path) -> Result<bool> {
+    let query = format!("SELECT restored FROM {}", moved_table(D::NAME));
+    let dealt_with = db.query_row(&query, [], |row| row.get(0))?;
+    file_origin::ledger_restored_since(db, home, dealt_with)
+}
+
+/// The rows are right for this ledger as it is now.
+fn deal_with_restores<D: Domain>(tx: &CoreTx<'_, D>) -> Result<()> {
+    if !D::COMMAND.is_empty() {
+        let query = format!("UPDATE {} SET restored=?", moved_table(D::NAME));
+        tx.execute(&query, [file_origin::recorded_restore(tx)?])?;
+    }
+    Ok(())
 }
 
 /// A mark with the generation of its move. A query over the marks has to compare only
@@ -482,6 +511,7 @@ pub(in crate::store) fn may_move<D: Domain>(floor: &Path, writes: &[u32]) -> Res
 
 /// Why the rows of a domain with generations are lost, although a ledger has some.
 const ANOTHER_MOVE: &str = "the Home ledger is not the one of the last move";
+const OLDER_COPY: &str = "the Home ledger was put back from a copy, and may lack later changes";
 /// Why they stay closed after a ledger could not be read, whatever is found since.
 const NOT_PROVEN: &str = "the Home ledger could not be read once, and nothing shows since \
      that no move took place";
@@ -519,6 +549,17 @@ fn guards<D: Domain>(tables: &[&str], changes: &[&str]) -> Vec<String> {
 /// Every change, for `GUARDED` tables.
 const CHANGES: [&str; 3] = ["INSERT", "UPDATE", "DELETE"];
 
+/// This ledger has the domain, and from the move that this process knows. Asked in each
+/// transaction, because another file can be in the place of the ledger.
+fn check<D: Domain>(db: &Connection, expected: Option<&str>) -> Result<()> {
+    ensure!(has::<D>(db)?, "{} are not in this ledger", D::NAME);
+    if let Some(expected) = expected {
+        let there = generation(db, D::NAME)?;
+        ensure!(there == expected, "{} lost: {ANOTHER_MOVE}", D::NAME);
+    }
+    Ok(())
+}
+
 impl Home {
     /// Read committed rows.
     pub(in crate::store) async fn read<D: Domain, T: Send + 'static>(
@@ -530,7 +571,7 @@ impl Home {
             // One transaction, so that several queries see the same commit.
             let checked = |db: &Connection| {
                 let tx = db.unchecked_transaction()?;
-                ensure!(has::<D>(&tx)?, "{} are not in this ledger", D::NAME);
+                check::<D>(&tx, home.generation.as_deref())?;
                 read(&tx)
             };
             match home.ledger.get() {
@@ -561,9 +602,10 @@ impl Home {
             .ledger
             .get()
             .ok_or_else(|| LedgerUnavailable::new::<D>("the Home is not open"))?;
+        let expected = self.generation.clone();
         ledger
             .core::<D, T>(WriteClass::Control, move |tx| {
-                ensure!(has::<D>(tx)?, "{} are not in this ledger", D::NAME);
+                check::<D>(tx, expected.as_deref())?;
                 write(tx)
             })
             .await
@@ -826,6 +868,7 @@ impl Store {
         let known = mark.as_deref().and_then(|mark| mark.split_once(':'));
         let step = known.map_or(mark.as_deref(), |(step, _)| Some(step));
         let source = match (found, step, home) {
+            (Ok(Some(Found::Copy)), _, _) => Source::Lost(OLDER_COPY.into()),
             // An older copy of either store. Neither has all the rows.
             (Ok(Some(Found::Here(Some(there)))), _, Some(_))
                 if known.is_none_or(|(_, here)| here != there) =>
@@ -834,12 +877,15 @@ impl Store {
             }
             (Ok(Some(Found::Here(there))), step, Some(path)) => {
                 if step != Some(MOVED) {
-                    let mark = there.map(|there| move_mark(MOVED, &there));
+                    let mark = there.as_deref().map(|there| move_mark(MOVED, there));
                     let mark = mark.as_deref().unwrap_or(MOVED);
                     self.note_found::<D>(mark).await?;
                 }
-                let ledger = Arc::clone(ledger);
-                Source::Home(Arc::new(Home { path, ledger }))
+                Source::Home(Arc::new(Home {
+                    path,
+                    ledger: Arc::clone(ledger),
+                    generation: there,
+                }))
             }
             // Also a new installation, which has no ledger yet.
             (Ok(_), None, _) => Source::Main,
@@ -874,6 +920,15 @@ impl Store {
             Source::Lost(_) => DomainPlace::Lost,
             Source::Unreadable { .. } => DomainPlace::Unreadable,
         }
+    }
+
+    /// Whether anything can read it, after another look at a ledger that could not be read.
+    /// Waits for a move.
+    pub(in crate::store) async fn is_available<D: Domain>(&self) -> bool {
+        // The place says what came of the look.
+        let _ = self.stay::<D>().await;
+        let place = self.place_of::<D>().await;
+        matches!(place, DomainPlace::Main | DomainPlace::Home)
     }
 
     /// Where the domain is. Hold it while reading or writing, so that a move
@@ -1017,7 +1072,16 @@ impl Store {
     pub(in crate::store) async fn connect_domain<D: Domain>(&self, ledger: &Ledger) -> Result<()> {
         // First, so that a ledger that can be read again later is complete.
         let _ = D::place(self).ledger.set(ledger.clone());
-        if self.stay::<D>().await?.home().is_some() {
+        let home = self.stay::<D>().await?.home().cloned();
+        if let Some(home) = home {
+            let look = ledger.clone();
+            let opened =
+                spawn_blocking(move || look.read(|db| check::<D>(db, home.generation.as_deref())));
+            if let Err(error) = opened.await? {
+                // Another file than the one that `locate_domain` has read.
+                self.close_domain::<D>(ANOTHER_MOVE).await;
+                return Err(error);
+            }
             let install = ledger.clone();
             spawn_blocking(move || install.install_core::<D>()).await??;
         }
@@ -1124,6 +1188,7 @@ impl Store {
                     *one.place = Source::Home(Arc::new(Home {
                         path: home.to_owned(),
                         ledger: Arc::clone(&one.opened),
+                        generation: generation.clone(),
                     }));
                 }
                 if !repeats {

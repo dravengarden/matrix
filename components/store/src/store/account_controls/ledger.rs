@@ -66,7 +66,9 @@ impl CoreTables for HoldTables {
             entries INTEGER NOT NULL,
             at_ms INTEGER NOT NULL,
             -- Of the move that brought them. The mark in the main Store has the same.
-            generation TEXT NOT NULL DEFAULT ''
+            generation TEXT NOT NULL DEFAULT '',
+            -- The last restore of this file that somebody has dealt with.
+            restored INTEGER
         ) STRICT;
     "];
 }

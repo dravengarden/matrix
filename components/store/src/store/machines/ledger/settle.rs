@@ -155,6 +155,11 @@ impl Settle for MachineTables {
 }
 
 impl Store {
+    /// Whether anybody can say which Machines may connect. If not, none may.
+    pub async fn machines_available(&self) -> bool {
+        self.is_available::<MachineTables>().await
+    }
+
     /// What a person has to choose about the Machines, `None` while nothing is in doubt.
     /// Works without an open Home, and shows no key or token.
     ///

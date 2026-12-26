@@ -152,3 +152,33 @@ async fn a_choice_that_breaks_off_brings_no_machine_back() {
         none_is_back(&store, &token).await;
     }
 }
+
+/// The generation of the move is the same, but the backup does not know the revocation.
+#[tokio::test]
+async fn an_older_ledger_of_the_same_move_brings_no_machine_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let (store, ledger) = (main_store(dir).await, ledger(dir));
+    machines(&store).await;
+    move_out(&store, &ledger, dir).await.unwrap();
+    let (file, old) = (dir.join("home/home.sqlite3"), dir.join("old.sqlite3"));
+    let db = rusqlite::Connection::open(&file).unwrap();
+    db.execute("VACUUM INTO ?", [old.to_str().unwrap()])
+        .unwrap();
+    drop(db);
+    let db = rusqlite::Connection::open(&old).unwrap();
+    db.pragma_update(None, "application_id", crate::file_origin::SNAPSHOT_ID)
+        .unwrap();
+    drop(db);
+    store.revoke_machine("alpha").await.unwrap();
+    drop((store, ledger));
+    put(&old, &file);
+    let store = main_store(dir).await;
+    let floor = floor(dir, MACHINES);
+    let located = store.locate_machines(Some(dir.join("home")), Some(&floor));
+    located.await.unwrap();
+    assert_eq!(store.machines_place().await, DomainPlace::Lost);
+    assert!(store.machine_public_key("alpha").await.is_err());
+    assert!(connect(&store, "alpha", "two").await.is_err());
+    assert!(store.machines_doubt().await.unwrap().is_some());
+}

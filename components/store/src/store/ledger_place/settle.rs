@@ -15,7 +15,7 @@ use tokio::task::spawn_blocking;
 use super::faults;
 use super::{
     Arc, DROP_MARK, Domain, Home, MARKS, MOVED, PUT_MARK, Source, StorageBackend, Store,
-    UNREADABLE, generation, has, move_mark, moved_table, open_read_only, sql,
+    UNREADABLE, deal_with_restores, generation, has, move_mark, moved_table, open_read_only, sql,
 };
 use crate::actor_ledger::{CoreTx, WriteClass};
 
@@ -231,6 +231,7 @@ impl Store {
                 ensure!(same, "the ledger has other {}", D::NAME);
                 D::clear(tx)?;
                 D::write(tx, &rows, now)?;
+                deal_with_restores::<D>(tx)?;
                 let moved = format!("UPDATE {} SET generation=?", moved_table(D::NAME));
                 tx.execute(&moved, [&known])?;
                 ensure!(D::read(tx)? == rows, "the settled {} differ", D::NAME);
@@ -243,6 +244,7 @@ impl Store {
         Ok(Arc::new(Home {
             path,
             ledger: Arc::clone(&D::place(self).ledger),
+            generation: Some(there),
         }))
     }
 }
