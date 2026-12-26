@@ -15,6 +15,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+pub mod review;
+
 pub const SOCKET_NAME: &str = "control.sock";
 const GRANT_NAME: &str = "grant.json";
 

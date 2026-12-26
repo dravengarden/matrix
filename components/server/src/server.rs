@@ -981,6 +981,7 @@ fn start_session_recovery(state: &Arc<AppState>) {
     workspace_preparation::start_recovery(state);
     colocated_preparation::start_recovery(state);
     managed_calls::Coordinator::start(state);
+    managed_calls::release::start(state);
     if let Some(store) = state.store.clone() {
         let hub = state.hub.clone();
         tokio::spawn(async move { background_tasks::repair_call_anchors(&hub, &store).await });
@@ -1128,7 +1129,6 @@ async fn serve_axum(
         transcript_moves::TranscriptMoves::new(&state, ledger, floor)
     });
     let session_moves = session_moves(&state, home.as_deref(), home_domains.as_ref()).await;
-    agents::policy::install(&state);
     agents::startup(&state).await;
     provider_accounts::browser::install_observer(&state.accounts);
     standalone_browsers::start(&state.accounts);
@@ -1301,7 +1301,6 @@ fn spawn_background_tasks(
     // Aborted together once the server stops serving.
     [
         tokio::spawn(peer_notices::recover(Arc::clone(state))),
-        tokio::spawn(recover_session_agent_advances(Arc::clone(state))),
         tokio::spawn(session_provider_updates::run(Arc::clone(state))),
         tokio::spawn(execution::reconciler::run(Arc::clone(state))),
         tokio::spawn(run_generation_retention(Arc::clone(state))),
