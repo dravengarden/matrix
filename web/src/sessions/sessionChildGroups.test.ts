@@ -236,3 +236,22 @@ test("detaching a group preserves its own nested sub-sessions on both surfaces",
   assertEquals(sidebarDescendantCount("old", sessions, folders), 0);
   assertEquals(sidebarDescendantCount("detached", sessions, folders), 1);
 });
+
+test("display-only rows stay folded through live updates without joining the Trash group", () => {
+  const folders = {
+    folders: [{ id: "work", name: "Work", parent: null, position: 0, project: null }],
+    placement: { child: "work" },
+  };
+  const folderOf = new Map([["root", null], ["child", "work"]]);
+  for (const status of ["starting", "busy", "running", "busy"] as const) {
+    const child = session("child", { origin: "api", sidebar_parent_id: "root", status });
+    const sessions = [session("root"), child];
+    for (const placement of [undefined, folders.placement]) {
+      const grouped = groupSessionChildren(sessions, folderOf, new Set(), placement);
+      assertEquals(grouped.parentOf.get("child"), "root");
+      assertEquals(grouped.childrenByParent.get("root"), [child]);
+    }
+    assertEquals(sidebarDescendantCount("root", sessions, { folders: [], placement: {} }), 0);
+    assertEquals(summarizeSessionChildren([child], new Set()).forks, 0);
+  }
+});

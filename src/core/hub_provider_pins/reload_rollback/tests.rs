@@ -65,7 +65,7 @@ async fn a_newer_reload_keeps_its_own_answer() {
         let outcome = hub.confirm_provider_reload_committed_with_wake(S, target, wait, None);
         let outcome = outcome.await;
         assert!(
-            matches!(outcome, ReloadCommitOutcome::DefinitivelyRejected(_)),
+            matches!(outcome, ReloadCommitOutcome::DefinitivelyRejected { .. }),
             "{outcome:?}"
         );
     }

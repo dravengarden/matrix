@@ -1,14 +1,16 @@
 // The same program as in the cloud, in the real runtime, with short times.
 
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { convertV4MiniflareOptions, Miniflare, Response } from "miniflare";
 import type { Meter } from "./worker/meter";
 import type { Timing } from "../src/settings";
 import { isFields } from "../src/values";
-import { MINUTE, newKey, newReport, signed } from "./fixtures";
+import type { HomeAlarm } from "../src/home-alarm";
+import type { Report } from "../src/report";
+import { accepted, listed, MINUTE, newEntry, newKey, newReport, signed } from "./fixtures";
 
 const directory = join(import.meta.dir, "..");
 const keys = { "home-1": newKey(), "home-2": newKey(), stranger: newKey() };
@@ -16,6 +18,7 @@ const times: Timing = {
   late_ms: 500,
   silent_ms: 1500,
   matrix_ms: 60_000,
+  list_ms: 60_000,
   steady_ms: 300,
   max_skew_ms: 5 * MINUTE,
   retry_ms: 100,
@@ -111,6 +114,13 @@ class Cloud implements AsyncDisposable {
     );
   }
 
+  async drained(): Promise<unknown> {
+    const objects = await this.#runtime.getDurableObjectNamespace("FLEET");
+    const response = await objects.get(objects.idFromName("fleet")).fetch("https://meter/drained");
+    const result: unknown = await response.json();
+    return isFields(result) ? result["drained"] : null;
+  }
+
   async meter(): Promise<Meter> {
     const objects = await this.#runtime.getDurableObjectNamespace("FLEET");
     const response = await objects.get(objects.idFromName("fleet")).fetch("https://meter/");
@@ -143,8 +153,8 @@ class Cloud implements AsyncDisposable {
     return fetch(new URL("/v1/report", await this.url()), init);
   }
 
-  async report(node: "home-1" | "home-2", at = Date.now()): Promise<unknown> {
-    const response = await this.post(signed(newReport(node, at), keys[node]));
+  async report(node: "home-1" | "home-2", change: Partial<Report> = {}): Promise<unknown> {
+    const response = await this.post(signed(newReport(node, Date.now(), change), keys[node]));
     const answer: unknown = await response.json();
     return answer;
   }
@@ -172,10 +182,10 @@ class Cloud implements AsyncDisposable {
 
 test("silence, return, and a second Home that goes on", async () => {
   await using cloud = new Cloud("silence", { nodes: ["home-1", "home-2"] });
-  expect(await cloud.report("home-1")).toEqual({ accepted: true, state: "healthy" });
+  expect(await cloud.report("home-1")).toEqual(accepted("healthy"));
   await cloud.keepReporting("home-2", 3000);
   expect(cloud.titles).toEqual(["Home is silent: home-1"]);
-  expect(await cloud.report("home-1")).toEqual({ accepted: true, state: "back" });
+  expect(await cloud.report("home-1")).toEqual(accepted("back"));
   await cloud.keepReporting("home-1", 700);
   await cloud.until(() => cloud.told.length > 1);
   expect(cloud.titles).toEqual(["Home is silent: home-1", "Ended: Home is silent: home-1"]);
@@ -227,7 +237,7 @@ test("only a report signed by the node that it names is accepted", async () => {
   ]) {
     expect((await cloud.post(wrong)).status).toBe(401);
   }
-  expect((await cloud.post({ ...good, body: "x".repeat(2000) })).status).toBe(413);
+  expect((await cloud.post({ ...good, body: "x".repeat(9000) })).status).toBe(413);
   expect((await cloud.post({})).status).toBe(405);
   expect((await fetch(new URL("/", await cloud.url()))).status).toBe(404);
   expect((await cloud.post(good)).status).toBe(200);
@@ -276,7 +286,12 @@ test("a Home that is in the settings and never reports is an alarm", async () =>
   ]);
 }, 20_000);
 
-async function runReporter(cloud: Cloud, matrix: string, clock = 0): Promise<unknown> {
+async function runReporter(
+  origin: string,
+  matrix: string,
+  clock = 0,
+  alarms?: string,
+): Promise<{ code: number; text: string }> {
   const keyFile = join(scratch, "key.pem");
   await writeFile(keyFile, keys["home-1"].pem, { mode: 0o600 });
   // Moves the clock of the reporter only.
@@ -289,14 +304,20 @@ async function runReporter(cloud: Cloud, matrix: string, clock = 0): Promise<unk
       skew,
       join(directory, "home/reporter.ts"),
       "--node=home-1",
-      `--cloud=${(await cloud.url()).origin}`,
+      `--cloud=${origin}`,
       `--key-file=${keyFile}`,
       `--matrix-health=${matrix}`,
+      ...(alarms === undefined ? [] : [`--alarms=${alarms}`]),
     ],
-    { stdout: "pipe", stderr: "inherit" },
+    { stdout: "pipe", stderr: "pipe" },
   );
   const text = await new globalThis.Response(child.stdout).text();
-  expect(await child.exited).toBe(0);
+  return { code: await child.exited, text };
+}
+
+async function reported(cloud: Cloud, matrix: string, clock = 0): Promise<unknown> {
+  const { code, text } = await runReporter((await cloud.url()).origin, matrix, clock);
+  expect(code).toBe(0);
   const answer: unknown = JSON.parse(text);
   return answer;
 }
@@ -317,21 +338,170 @@ test("the reporter says how Matrix answers, also with a wrong clock", async () =
     idleTimeout: 60,
   });
   const url = matrix.url.href;
-  expect(await runReporter(cloud, url)).toEqual({
+  expect(await reported(cloud, url)).toEqual({
     state: "healthy",
     matrix: "ok",
     clock_offset_ms: 0,
   });
   status = 503;
-  expect(await runReporter(cloud, url, 3 * 60 * MINUTE)).toMatchObject({ matrix: "failing" });
-  expect(await runReporter(cloud, url, -3 * 60 * MINUTE)).toMatchObject({ matrix: "failing" });
+  expect(await reported(cloud, url, 3 * 60 * MINUTE)).toMatchObject({ matrix: "failing" });
+  expect(await reported(cloud, url, -3 * 60 * MINUTE)).toMatchObject({ matrix: "failing" });
   // Back by less than the limit: the number is too low and gets corrected.
-  expect(await runReporter(cloud, url, -MINUTE)).toMatchObject({ matrix: "failing" });
+  expect(await reported(cloud, url, -MINUTE)).toMatchObject({ matrix: "failing" });
   status = 0;
-  expect(await runReporter(cloud, url)).toMatchObject({ matrix: "unreachable" });
+  expect(await reported(cloud, url)).toMatchObject({ matrix: "unreachable" });
   await matrix.stop(true);
-  expect(await runReporter(cloud, url)).toMatchObject({ matrix: "unreachable" });
+  expect(await reported(cloud, url)).toMatchObject({ matrix: "unreachable" });
 }, 40_000);
+
+/** The two directories, as the host makes them. */
+class AlarmFiles {
+  readonly directory: string;
+
+  constructor(directory: string) {
+    this.directory = directory;
+  }
+
+  static async make(name: string): Promise<AlarmFiles> {
+    const directory = join(scratch, name);
+    for (const part of ["owed", "stored"]) await mkdir(join(directory, part), { recursive: true });
+    return new AlarmFiles(directory);
+  }
+
+  async owe(entries: readonly HomeAlarm[], age_ms = 0): Promise<void> {
+    const at = Date.now() - age_ms;
+    const alarms = entries.map(({ pending, ...entry }) => ({
+      v: 1,
+      id: entry.incident,
+      home: "home-1",
+      ...entry,
+      counts: { pending },
+    }));
+    const list = { v: 1, written_at_ms: at, read_at_ms: at, writer_works: true, more: 0, alarms };
+    await writeFile(join(this.directory, "owed/list.json"), JSON.stringify(list));
+  }
+
+  async stored(): Promise<unknown> {
+    const answer: unknown = await Bun.file(join(this.directory, "stored/list.json")).json();
+    return answer;
+  }
+}
+
+test("an alarm of Matrix goes through the reporter, and Matrix gets to know it", async () => {
+  await using cloud = new Cloud("alarms", {
+    timing: { ...times, late_ms: MINUTE, silent_ms: 2 * MINUTE },
+  });
+  await using matrix = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: () => new globalThis.Response(""),
+  });
+  const files = await AlarmFiles.make("alarm-files");
+  const report = async () => {
+    const { origin } = await cloud.url();
+    expect((await runReporter(origin, matrix.url.href, 0, files.directory)).code).toBe(0);
+    return files.stored();
+  };
+  const entry = newEntry(1);
+  await files.owe([entry]);
+  // The first report only finds out that this control plane takes alarms.
+  expect(await report()).toEqual({ v: 1, taken: true, stored: [] });
+  const stored = { v: 1, taken: true, stored: [{ incident: entry.incident, state: "opened" }] };
+  expect(await report()).toEqual(stored);
+  expect(await report()).toEqual(stored);
+  await cloud.until(() => cloud.told.length > 0);
+  expect(cloud.titles).toEqual(["Automatic work waits: home-1"]);
+  expect((await stat(join(files.directory, "stored/list.json"))).mode & 0o777).toBe(0o644);
+
+  // An old list, a broken one and none: the Home is alive, and nothing counts as stored.
+  await files.owe([newEntry(2)], 4 * MINUTE);
+  expect(await report()).toMatchObject({ stored: [] });
+  await writeFile(join(files.directory, "owed/list.json"), "{");
+  expect(await report()).toMatchObject({ stored: [] });
+  await rm(join(files.directory, "owed/list.json"));
+  expect(await report()).toMatchObject({ stored: [] });
+  await Bun.sleep(200);
+  expect(cloud.told).toHaveLength(1);
+
+  // More than fits: the first ones go, the report is not refused.
+  const many = Array.from({ length: 100 }, (_, number) => newEntry(number + 10));
+  await files.owe(many);
+  const { stored: some } = (await report()) as { stored: unknown[] };
+  expect(some.length).toBeGreaterThan(15);
+  expect(some.length).toBeLessThan(100);
+  expect(some[0]).toEqual({ incident: many[0]?.incident ?? "", state: "opened" });
+}, 60_000);
+
+test("a confirmed alarm of Matrix survives a crash before Hermes has it, and comes once", async () => {
+  await using cloud = new Cloud("confirmed", {
+    timing: { ...times, late_ms: MINUTE, silent_ms: 2 * MINUTE, retry_ms: 1500 },
+  });
+  cloud.hermes = "down";
+  const entry = newEntry(1);
+  const { incident, state } = entry;
+  // Matrix hears "stored" and never offers it again. The process is killed right after that.
+  expect(await cloud.report("home-1", { alarms: listed(entry) })).toEqual(
+    accepted("healthy", [{ incident, state }]),
+  );
+  await cloud.restart();
+  expect(cloud.told).toEqual([]);
+  // Killed again after Hermes has taken it, but before its answer has arrived.
+  cloud.hermes = "loses answers";
+  await cloud.until(() => cloud.told.length > 0);
+  await cloud.restart();
+  cloud.hermes = "up";
+  const before = cloud.attempts;
+  await cloud.until(() => cloud.attempts > before);
+  await Bun.sleep(2000);
+  expect(cloud.attempts).toBe(before + 1);
+  expect(cloud.titles).toEqual(["Automatic work waits: home-1"]);
+}, 30_000);
+
+test("without the directories the reporter still reports", async () => {
+  await using cloud = new Cloud("no-files");
+  await using matrix = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: () => new globalThis.Response(""),
+  });
+  const { origin } = await cloud.url();
+  const { code, text } = await runReporter(origin, matrix.url.href, 0, join(scratch, "missing"));
+  expect(JSON.parse(text)).toMatchObject({ state: "healthy" });
+  // The journal and the exit code say that no alarm can go out.
+  expect(code).toBe(1);
+}, 20_000);
+
+test("a control plane that does not know alarms loses one report at most", async () => {
+  const bodies: string[] = [];
+  // As the first version answers.
+  await using old = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    async fetch(request) {
+      if (request.method === "GET") return new globalThis.Response("");
+      const body = await request.text();
+      bodies.push(body);
+      const known = !body.includes("alarms") && body.length <= 1024;
+      return known
+        ? globalThis.Response.json({ accepted: true, state: "healthy" })
+        : new globalThis.Response(null, { status: 401 });
+    },
+  });
+  const files = await AlarmFiles.make("old-cloud");
+  await files.owe([newEntry(1)]);
+  const report = async () =>
+    (await runReporter(old.url.origin, old.url.href, 0, files.directory)).code;
+  for (let minute = 0; minute < 3; minute++) expect(await report()).toBe(0);
+  expect(bodies).toHaveLength(3);
+  expect(bodies.join("")).not.toContain("alarms");
+
+  // It was put back after a newer one.
+  const newer = { v: 1, taken: true, stored: [] };
+  await writeFile(join(files.directory, "stored/list.json"), JSON.stringify(newer));
+  expect(await report()).toBe(1);
+  expect(await report()).toBe(0);
+  expect(bodies).toHaveLength(5);
+}, 30_000);
 
 test("the object sleeps between events and loses nothing by it", async () => {
   await using cloud = new Cloud("sleep", {
@@ -352,7 +522,7 @@ test("the object sleeps between events and loses nothing by it", async () => {
   expect((await cloud.post(first)).status).toBe(200);
   await sleep();
   expect((await cloud.post(first)).status).toBe(409);
-  expect(await cloud.report("home-1")).toEqual({ accepted: true, state: "healthy" });
+  expect(await cloud.report("home-1")).toEqual(accepted("healthy"));
 
   // With an open incident and an alarm that is owed: the stored timer delivers it.
   cloud.hermes = "down";
@@ -364,7 +534,7 @@ test("the object sleeps between events and loses nothing by it", async () => {
 
   // With an open incident that has been told.
   await sleep();
-  expect(await cloud.report("home-1")).toEqual({ accepted: true, state: "back" });
+  expect(await cloud.report("home-1")).toEqual(accepted("back"));
   await cloud.keepReporting("home-1", 700);
   await cloud.until(() => cloud.told.length === 2);
   expect(cloud.titles).toEqual(["Home is silent: home-1", "Ended: Home is silent: home-1"]);
@@ -386,13 +556,30 @@ test("the rows of a report, a look and a failed attempt are those of the cost ta
   const look = await spent(() => cloud.cron());
   expect(report).toEqual({ read: 7, written: 1 });
   expect(look).toEqual({ read: 4, written: 0 });
+  // With the alarms of Matrix, once the first list is stored: one more row to read, one more
+  // for each alarm that is still there, and nothing more to write.
+  const [none, one] = [listed(), listed(newEntry(1))];
+  await cloud.report("home-1", { alarms: none });
+  expect(await spent(() => cloud.report("home-1", { alarms: none }))).toEqual({
+    read: 8,
+    written: 1,
+  });
+  await cloud.report("home-1", { alarms: one });
+  await cloud.until(() => cloud.told.length === 1);
+  await Bun.sleep(300);
+  expect(await spent(() => cloud.report("home-1", { alarms: one }))).toEqual({
+    read: 9,
+    written: 1,
+  });
   cloud.hermes = "down";
   await cloud.restart({ timing: { ...times, late_ms: 1, silent_ms: 2, retry_ms: 1500 } });
   await cloud.cron();
-  await cloud.until(() => cloud.attempts === 1);
+  const before = cloud.attempts;
+  await cloud.cron();
+  await cloud.until(() => cloud.attempts === before + 1);
   await Bun.sleep(300);
   const attempt = await spent(() =>
-    cloud.until(() => cloud.attempts === 2).then(() => Bun.sleep(300)),
+    cloud.until(() => cloud.attempts === before + 2).then(() => Bun.sleep(300)),
   );
   expect(attempt).toEqual({ read: 10, written: 2 });
 }, 30_000);
@@ -419,3 +606,47 @@ test("an answer of Hermes that is too long is not read to its end and accepts no
   await Bun.sleep(300);
   expect((await cloud.meter()).owed).toBe(1);
 }, 20_000);
+
+test("alarm review: missing receipt directory cannot silence the first alarm", async () => {
+  await using cloud = new Cloud("broken-receipts", {
+    timing: { ...times, late_ms: MINUTE, silent_ms: 2 * MINUTE },
+  });
+  await using matrix = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: () => new globalThis.Response(""),
+  });
+  const files = await AlarmFiles.make("broken-receipts-files");
+  await rm(join(files.directory, "stored"), { recursive: true });
+  const alarm = newEntry(1);
+  await files.owe([alarm]);
+  const { origin } = await cloud.url();
+  const report = () => runReporter(origin, matrix.url.href, 0, files.directory);
+  expect((await report()).code).toBe(1);
+  await cloud.until(() => cloud.told.length > 0);
+  expect(cloud.titles).toEqual(["Automatic work waits: home-1"]);
+  expect((await report()).code).toBe(1);
+  await mkdir(join(files.directory, "stored"));
+  expect((await report()).code).toBe(0);
+  expect((await report()).code).toBe(0);
+  expect(await files.stored()).toMatchObject({
+    stored: [{ incident: alarm.incident, state: "opened" }],
+  });
+  expect(cloud.told).toHaveLength(1);
+}, 30_000);
+
+test("alarm review: rollback check stays negative until the older Worker can take over", async () => {
+  await using cloud = new Cloud("drain", {
+    meter: true,
+    timing: { ...times, late_ms: MINUTE, silent_ms: 2 * MINUTE },
+  });
+  cloud.hermes = "down";
+  const entry = newEntry(1, { kind: "domain_unavailable", reason: "holds_unavailable" });
+  await cloud.report("home-1", { alarms: listed(entry, { ...entry, state: "resolved" }) });
+  await cloud.until(() => cloud.attempts > 0);
+  await cloud.restart();
+  expect(await cloud.drained()).toBe(false);
+  cloud.hermes = "up";
+  await cloud.until(() => cloud.told.length === 2);
+  expect(await cloud.drained()).toBe(true);
+}, 30_000);

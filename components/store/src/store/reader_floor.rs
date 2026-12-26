@@ -1,8 +1,5 @@
 //! Read-only projections. Absence is distinct from corrupt or incomplete evidence.
-use super::{
-    StorageBackend, Store, agents::source::RouteRow, observed_sql as sql,
-    provider_accounts::Registry,
-};
+use super::{Store, agents::source::RouteRow, observed_sql as sql, provider_accounts::Registry};
 use anyhow::{Context as _, Result, ensure};
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -10,10 +7,7 @@ use std::collections::BTreeSet;
 
 macro_rules! one {
     ($store:expr, $ty:ty, $query:expr, $($value:expr),+) => {{
-        match &$store.backend {
-            StorageBackend::Postgres(db) => sql::query_as::<_, $ty>($query)$(.bind($value))+.fetch_optional(&db.pool).await?,
-            StorageBackend::Sqlite(db) => sql::query_as::<_, $ty>($query)$(.bind($value))+.fetch_optional(&db.pool).await?,
-        }
+        sql::query_as::<_, $ty>($query)$(.bind($value))+.fetch_optional(&$store.sqlite().pool).await?
     }}
 }
 
