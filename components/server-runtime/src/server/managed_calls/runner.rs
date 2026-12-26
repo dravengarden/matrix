@@ -81,6 +81,19 @@ pub fn ensure_runner(state: &Arc<AppState>, record: &Record) {
     });
 }
 
+/// Whether a call that somebody asks to go on gets a runner.
+#[cfg(test)]
+pub(in crate::server) async fn gets_a_runner(
+    state: &Arc<AppState>,
+    parent: &str,
+    call: &str,
+) -> bool {
+    let store = state.store.as_ref().unwrap();
+    let record = store.managed_call(parent, call).await.unwrap().unwrap();
+    ensure_runner(state, &record);
+    state.managed_calls.runners.lock().contains(call)
+}
+
 fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }

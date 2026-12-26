@@ -341,6 +341,11 @@ where
     if state.hub.work_owner(parent) == WorkOwner::Nobody {
         return Launch::Retry;
     }
+    // Approved before a restore, so it may have started then. A person can take it back,
+    // or have it asked again.
+    if store.accepted_before_a_restore(row.decided_at_ms.unwrap_or_default()) {
+        return Launch::Retry;
+    }
     let meta = state
         .hub
         .session_info(parent)
