@@ -21,9 +21,7 @@ use break_segments::{segment_for_row, session_break_segments};
 #[path = "numeric.rs"]
 mod numeric;
 use numeric::{clamp_safe_json_tokens, combine_limbs, ratio, to_u64};
-use transactions::{
-    begin_read_tx_pg, begin_read_tx_sqlite, begin_write_tx_pg, begin_write_tx_sqlite,
-};
+use transactions::{begin_read_tx_sqlite, begin_write_tx_sqlite};
 
 use turns::{KNOWN_PG, KNOWN_SQLITE, ended, missing};
 use window::Window;
@@ -39,7 +37,7 @@ use crate::agent_model::{Event, TurnUsage};
 use crate::model::Envelope;
 use crate::store::transcript_steps::{SEGMENTS, Segments, TURN_END};
 use crate::store::transcripts::{Find, Within};
-use crate::store::{PostgresStorage, SqliteStorage, Store};
+use crate::store::{SqliteStorage, Store};
 
 /// Older turns get no fact.
 fn retained_since() -> i64 {
@@ -345,115 +343,10 @@ macro_rules! impl_turn_cache_backend {
         $project_one_fn:ident,
         $write_fact_fn:ident,
         $session_snapshot_fn:ident,
-        $decode_agg_fn:ident,
-        $decode_turn_fn:ident,
-        $begin_tx_fn:ident,
-        $begin_read_tx_fn:ident,
         $db:ty,
-        $storage:ty,
-        $row_ty:ty,
         $sess_created_expr:literal,
-        $known:expr,
-        $bool_true:literal,
-        $owner_eq_expr:literal
+        $known:expr
     ) => {
-        fn $decode_agg_fn(row: &$row_ty) -> Result<AggRow> {
-            Ok(AggRow {
-                total_turns: row.try_get("total_turns")?,
-                eligible_turns: row.try_get("eligible_turns")?,
-                observed_usage_turns: row.try_get("observed_usage_turns")?,
-                observed_cache_turns: row.try_get("observed_cache_turns")?,
-                observed_cache_write_turns: row.try_get("observed_cache_write_turns")?,
-                observed_complete_breakdown_turns: row
-                    .try_get("observed_complete_breakdown_turns")?,
-                observed_reasoning_turns: row.try_get("observed_reasoning_turns")?,
-                renewed_turns: row.try_get("renewed_turns")?,
-                compacted_turns: row.try_get("compacted_turns")?,
-                inclusive_input_tokens: combine_limbs(
-                    row.try_get("inclusive_input_hi")?,
-                    row.try_get("inclusive_input_lo")?,
-                ),
-                observed_cache_input_tokens: combine_limbs(
-                    row.try_get("observed_cache_input_hi")?,
-                    row.try_get("observed_cache_input_lo")?,
-                ),
-                cached_read_tokens: combine_limbs(
-                    row.try_get("cached_read_hi")?,
-                    row.try_get("cached_read_lo")?,
-                ),
-                cache_write_tokens: combine_limbs(
-                    row.try_get("cache_write_hi")?,
-                    row.try_get("cache_write_lo")?,
-                ),
-                uncached_input_tokens: combine_limbs(
-                    row.try_get("uncached_input_hi")?,
-                    row.try_get("uncached_input_lo")?,
-                ),
-                other_uncached_input_tokens: combine_limbs(
-                    row.try_get("other_uncached_hi")?,
-                    row.try_get("other_uncached_lo")?,
-                ),
-                output_tokens: combine_limbs(
-                    row.try_get("output_hi")?,
-                    row.try_get("output_lo")?,
-                ),
-                reasoning_tokens: combine_limbs(
-                    row.try_get("reasoning_hi")?,
-                    row.try_get("reasoning_lo")?,
-                ),
-                oldest_fact_ms: row.try_get("oldest_fact_ms")?,
-                newest_fact_ms: row.try_get("newest_fact_ms")?,
-            })
-        }
-
-        #[allow(clippy::cast_precision_loss)]
-        fn $decode_turn_fn(row: &$row_ty) -> Result<TurnCacheFact> {
-            let inclusive_raw: Option<i64> = row.try_get("inclusive_input_tokens")?;
-            let cached_raw: Option<i64> = row.try_get("cached_read_tokens")?;
-            let inclusive = inclusive_raw.and_then(|v| u64::try_from(v).ok());
-            let cached = cached_raw.and_then(|v| u64::try_from(v).ok());
-            let uncached = match (inclusive, cached) {
-                (Some(inc), Some(read)) if read <= inc => Some(inc - read),
-                _ => None,
-            };
-            let cached_input_share = match (inclusive, cached) {
-                (Some(inc), Some(read)) if inc > 0 && read <= inc => {
-                    Some(read as f64 / inc as f64)
-                }
-                _ => None,
-            };
-            Ok(TurnCacheFact {
-                turn_end_seq: to_u64(row.try_get::<i64, _>("turn_end_seq")?),
-                occurred_at_ms: row.try_get("occurred_at_ms")?,
-                model: row.try_get("model")?,
-                stop_reason: row.try_get("stop_reason")?,
-                prompt_origin: row.try_get("prompt_origin")?,
-                idle_gap_ms: row.try_get("idle_gap_ms")?,
-                renewed: row.try_get("renewed")?,
-                compacted: row.try_get("compacted")?,
-                usage_observed: row.try_get("usage_observed")?,
-                inclusive_input_tokens: inclusive,
-                cached_read_tokens: cached,
-                cache_write_tokens: row
-                    .try_get::<Option<i64>, _>("cache_write_tokens")?
-                    .and_then(|v| u64::try_from(v).ok()),
-                uncached_input_tokens: uncached,
-                other_uncached_input_tokens: row
-                    .try_get::<Option<i64>, _>("other_uncached_input_tokens")?
-                    .and_then(|v| u64::try_from(v).ok()),
-                output_tokens: row
-                    .try_get::<Option<i64>, _>("output_tokens")?
-                    .and_then(|v| u64::try_from(v).ok()),
-                reasoning_tokens: row
-                    .try_get::<Option<i64>, _>("reasoning_tokens")?
-                    .and_then(|v| u64::try_from(v).ok()),
-                cached_input_share,
-                accounting_source: row.try_get("accounting_source")?,
-                resume_cause: row.try_get("resume_cause")?,
-                break_segment: None,
-            })
-        }
-
         async fn $session_snapshot_fn(
             tx: &mut sqlx::Transaction<'_, $db>,
             session_id: &str,
@@ -738,6 +631,121 @@ macro_rules! impl_turn_cache_backend {
                     usize::from($write_fact_fn(tx, session_id, &session, turn, mode).await?);
             }
             Ok(inserted)
+        }
+    };
+}
+
+/// The reads and the repairs of the whole table.
+macro_rules! impl_turn_cache_reads {
+    (
+        $write_fact_fn:ident,
+        $session_snapshot_fn:ident,
+        $decode_agg_fn:ident,
+        $decode_turn_fn:ident,
+        $begin_tx_fn:ident,
+        $begin_read_tx_fn:ident,
+        $db:ty,
+        $storage:ty,
+        $row_ty:ty,
+        $sess_created_expr:literal,
+        $bool_true:literal,
+        $owner_eq_expr:literal
+    ) => {
+        fn $decode_agg_fn(row: &$row_ty) -> Result<AggRow> {
+            Ok(AggRow {
+                total_turns: row.try_get("total_turns")?,
+                eligible_turns: row.try_get("eligible_turns")?,
+                observed_usage_turns: row.try_get("observed_usage_turns")?,
+                observed_cache_turns: row.try_get("observed_cache_turns")?,
+                observed_cache_write_turns: row.try_get("observed_cache_write_turns")?,
+                observed_complete_breakdown_turns: row
+                    .try_get("observed_complete_breakdown_turns")?,
+                observed_reasoning_turns: row.try_get("observed_reasoning_turns")?,
+                renewed_turns: row.try_get("renewed_turns")?,
+                compacted_turns: row.try_get("compacted_turns")?,
+                inclusive_input_tokens: combine_limbs(
+                    row.try_get("inclusive_input_hi")?,
+                    row.try_get("inclusive_input_lo")?,
+                ),
+                observed_cache_input_tokens: combine_limbs(
+                    row.try_get("observed_cache_input_hi")?,
+                    row.try_get("observed_cache_input_lo")?,
+                ),
+                cached_read_tokens: combine_limbs(
+                    row.try_get("cached_read_hi")?,
+                    row.try_get("cached_read_lo")?,
+                ),
+                cache_write_tokens: combine_limbs(
+                    row.try_get("cache_write_hi")?,
+                    row.try_get("cache_write_lo")?,
+                ),
+                uncached_input_tokens: combine_limbs(
+                    row.try_get("uncached_input_hi")?,
+                    row.try_get("uncached_input_lo")?,
+                ),
+                other_uncached_input_tokens: combine_limbs(
+                    row.try_get("other_uncached_hi")?,
+                    row.try_get("other_uncached_lo")?,
+                ),
+                output_tokens: combine_limbs(
+                    row.try_get("output_hi")?,
+                    row.try_get("output_lo")?,
+                ),
+                reasoning_tokens: combine_limbs(
+                    row.try_get("reasoning_hi")?,
+                    row.try_get("reasoning_lo")?,
+                ),
+                oldest_fact_ms: row.try_get("oldest_fact_ms")?,
+                newest_fact_ms: row.try_get("newest_fact_ms")?,
+            })
+        }
+
+        #[allow(clippy::cast_precision_loss)]
+        fn $decode_turn_fn(row: &$row_ty) -> Result<TurnCacheFact> {
+            let inclusive_raw: Option<i64> = row.try_get("inclusive_input_tokens")?;
+            let cached_raw: Option<i64> = row.try_get("cached_read_tokens")?;
+            let inclusive = inclusive_raw.and_then(|v| u64::try_from(v).ok());
+            let cached = cached_raw.and_then(|v| u64::try_from(v).ok());
+            let uncached = match (inclusive, cached) {
+                (Some(inc), Some(read)) if read <= inc => Some(inc - read),
+                _ => None,
+            };
+            let cached_input_share = match (inclusive, cached) {
+                (Some(inc), Some(read)) if inc > 0 && read <= inc => {
+                    Some(read as f64 / inc as f64)
+                }
+                _ => None,
+            };
+            Ok(TurnCacheFact {
+                turn_end_seq: to_u64(row.try_get::<i64, _>("turn_end_seq")?),
+                occurred_at_ms: row.try_get("occurred_at_ms")?,
+                model: row.try_get("model")?,
+                stop_reason: row.try_get("stop_reason")?,
+                prompt_origin: row.try_get("prompt_origin")?,
+                idle_gap_ms: row.try_get("idle_gap_ms")?,
+                renewed: row.try_get("renewed")?,
+                compacted: row.try_get("compacted")?,
+                usage_observed: row.try_get("usage_observed")?,
+                inclusive_input_tokens: inclusive,
+                cached_read_tokens: cached,
+                cache_write_tokens: row
+                    .try_get::<Option<i64>, _>("cache_write_tokens")?
+                    .and_then(|v| u64::try_from(v).ok()),
+                uncached_input_tokens: uncached,
+                other_uncached_input_tokens: row
+                    .try_get::<Option<i64>, _>("other_uncached_input_tokens")?
+                    .and_then(|v| u64::try_from(v).ok()),
+                output_tokens: row
+                    .try_get::<Option<i64>, _>("output_tokens")?
+                    .and_then(|v| u64::try_from(v).ok()),
+                reasoning_tokens: row
+                    .try_get::<Option<i64>, _>("reasoning_tokens")?
+                    .and_then(|v| u64::try_from(v).ok()),
+                cached_input_share,
+                accounting_source: row.try_get("accounting_source")?,
+                resume_cause: row.try_get("resume_cause")?,
+                break_segment: None,
+            })
         }
 
         impl $storage {
@@ -1091,23 +1099,23 @@ impl_turn_cache_backend!(
     project_turn_end_pg,
     write_fact_pg,
     session_snapshot_pg,
-    decode_agg_pg,
-    decode_turn_pg,
-    begin_write_tx_pg,
-    begin_read_tx_pg,
     sqlx::Postgres,
-    PostgresStorage,
-    sqlx::postgres::PgRow,
     "round(extract(epoch FROM created_at) * 1000)::bigint",
-    KNOWN_PG,
-    "TRUE",
-    "owner_user_id IS NOT DISTINCT FROM $4"
+    KNOWN_PG
 );
 
 impl_turn_cache_backend!(
     project_events_sqlite,
     project_missing_for_session_sqlite,
     project_turn_end_sqlite,
+    write_fact_sqlite,
+    session_snapshot_sqlite,
+    sqlx::Sqlite,
+    "created_at_ms",
+    KNOWN_SQLITE
+);
+
+impl_turn_cache_reads!(
     write_fact_sqlite,
     session_snapshot_sqlite,
     decode_agg_sqlite,
@@ -1118,7 +1126,6 @@ impl_turn_cache_backend!(
     SqliteStorage,
     sqlx::sqlite::SqliteRow,
     "created_at_ms",
-    KNOWN_SQLITE,
     "1",
     "owner_user_id IS $4"
 );

@@ -190,15 +190,6 @@ macro_rules! journal {
     }
 }
 journal!(
-    plan_pg,
-    phase_pg,
-    commit_pg,
-    sqlx::Postgres,
-    "ts",
-    "to_timestamp($3::double precision/1000)",
-    crate::store::provider_accounts::revocation::agent_stops::capture_retired_pg
-);
-journal!(
     plan_sqlite,
     phase_sqlite,
     commit_sqlite,

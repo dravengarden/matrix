@@ -14,7 +14,7 @@
 //! until the commit.
 
 use super::{
-    StorageBackend, Store,
+    Store,
     ledger_place::{Stay, main},
     observed_sql as sql,
     workflows::{

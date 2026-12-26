@@ -66,7 +66,6 @@ macro_rules! capture {
         }
     }
 }
-capture!(capture_retired_pg, sqlx::Postgres);
 capture!(capture_retired_sqlite, sqlx::Sqlite);
 
 impl Store {
@@ -167,7 +166,6 @@ macro_rules! check_agents {
         }
     }
 }
-check_agents!(all_satisfied_pg, sqlx::Postgres);
 check_agents!(all_satisfied_sqlite, sqlx::Sqlite);
 
 // A historical plan may outlive all session rows. Seed its exact durable

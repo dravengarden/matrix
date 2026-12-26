@@ -8,10 +8,7 @@ use chrono::Utc;
 use futures::TryStreamExt as _;
 use sqlx::{Postgres, Row as _, Transaction};
 
-use super::{
-    ArchivedLineageSegment, LineageEdge, LineageHistoryPage, decode_lineage_events,
-    empty_sealed_page, next_segment_id, to_i64_seq,
-};
+use super::{ArchivedLineageSegment, LineageEdge, next_segment_id};
 use crate::store::PostgresStorage;
 use crate::store::eval_sources::pre_delete::Prepared;
 
@@ -77,105 +74,6 @@ impl From<PgSegmentRow> for ArchivedLineageSegment {
             created_at_ms: row.created_at_ms,
         }
     }
-}
-
-const EDGE_SELECT: &str = "\
-SELECT child_session_id, hop_order, parent_session_id, parent_is_root, owner_user_id, \
-       kind, before_seq, source_title, source_provider, segment_id, display_detached, \
-       edge_version, created_at_ms \
-FROM session_lineage_edges";
-
-async fn read_history_page_in_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    edge: &LineageEdge,
-    before_seq: u64,
-    page_size: usize,
-) -> Result<LineageHistoryPage> {
-    let effective_before = before_seq.min(edge.before_seq);
-    if effective_before == 0 {
-        return Ok(empty_sealed_page(
-            edge.segment_id.clone(),
-            edge.edge_version,
-        ));
-    }
-    let before_i64 = to_i64_seq(effective_before)?;
-    let limit = i64::try_from(page_size).context("lineage page size overflow")?;
-    if let Some(segment_id) = edge.segment_id.as_deref() {
-        let rows: Vec<(i64, serde_json::Value)> = sql::query_as(
-            "SELECT seq, payload FROM archived_lineage_events \
-             WHERE segment_id = $1 AND seq < $2 ORDER BY seq DESC LIMIT $3",
-        )
-        .bind(segment_id)
-        .bind(before_i64)
-        .bind(limit)
-        .fetch_all(&mut **tx)
-        .await
-        .with_context(|| format!("SELECT archived lineage page for {segment_id}"))?;
-        let events = decode_lineage_events(&edge.parent_session_id, rows);
-        let oldest = events.first().map(|event| event.seq);
-        let reached_start = match oldest {
-            Some(seq) => !sql::query_scalar::<_, bool>(
-                "SELECT EXISTS(SELECT 1 FROM archived_lineage_events \
-                 WHERE segment_id = $1 AND seq < $2)",
-            )
-            .bind(segment_id)
-            .bind(to_i64_seq(seq)?)
-            .fetch_one(&mut **tx)
-            .await
-            .context("SELECT archived lineage start")?,
-            None => true,
-        };
-        let next_before_seq = (!reached_start).then_some(oldest.unwrap_or(0));
-        return Ok(LineageHistoryPage {
-            events,
-            next_before_seq,
-            reached_start,
-            is_sealed: true,
-            segment_id: Some(segment_id.to_owned()),
-            edge_version: edge.edge_version,
-        });
-    }
-    let rows: Vec<(i64, serde_json::Value)> = sql::query_as(
-        "SELECT seq, payload FROM events \
-         WHERE session_id = $1 AND seq < $2 ORDER BY seq DESC LIMIT $3",
-    )
-    .bind(&edge.parent_session_id)
-    .bind(before_i64)
-    .bind(limit)
-    .fetch_all(&mut **tx)
-    .await
-    .with_context(|| format!("SELECT live lineage page for {}", edge.parent_session_id))?;
-    let events = decode_lineage_events(&edge.parent_session_id, rows);
-    let oldest = events.first().map(|event| event.seq);
-    let reached_start = match oldest {
-        Some(seq) => !sql::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT 1 FROM events WHERE session_id = $1 AND seq < $2)",
-        )
-        .bind(&edge.parent_session_id)
-        .bind(to_i64_seq(seq)?)
-        .fetch_one(&mut **tx)
-        .await
-        .context("SELECT live lineage start")?,
-        None => true,
-    };
-    let session_next_seq: Option<i64> =
-        sql::query_scalar("SELECT next_seq FROM sessions WHERE id = $1")
-            .bind(&edge.parent_session_id)
-            .fetch_optional(&mut **tx)
-            .await
-            .context("SELECT parent next_seq for lineage seal")?;
-    let is_sealed = session_next_seq
-        .and_then(|value| u64::try_from(value).ok())
-        .is_some_and(|next_seq| next_seq >= edge.before_seq);
-    let next_before_seq = (!reached_start).then_some(oldest.unwrap_or(effective_before));
-    Ok(LineageHistoryPage {
-        events,
-        next_before_seq,
-        reached_start,
-        is_sealed,
-        segment_id: None,
-        edge_version: edge.edge_version,
-    })
 }
 
 /// Seal any live unsealed child prefixes referencing `session_id` BEFORE Clear

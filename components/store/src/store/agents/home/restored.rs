@@ -15,7 +15,7 @@ use super::{
 use crate::{
     actor_ledger::Ledger,
     store::{
-        DomainPlace, StorageBackend, Store,
+        DomainPlace, Store,
         agents::home::rows::CatalogTables,
         ledger_place::{Home, main},
         observed_sql as sql,
