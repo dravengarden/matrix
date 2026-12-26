@@ -104,7 +104,12 @@ async fn the_parent_of_a_child_without_a_worker_hears_of_it_once() {
     for provider in PROVIDERS {
         let mut call = interrupted(provider, ABSENT_WORKER_DETAIL).await;
         assert_eq!(outcome(&mut call).await, failed(1));
-        let hub = &call.fixture.state.hub;
+        let hub = call.fixture.state.hub.clone();
+        let rows = || {
+            let (queue, _) = hub.queue_and_drafts("parent", |_| true).unwrap();
+            queue.into_iter().map(|row| row.id).collect::<Vec<_>>()
+        };
+        let told = rows();
         hub.set_status("child", Status::Busy, None);
         hub.push("child", text("agent_message_chunk", "the result"));
         let end = Event::TurnEnd {
@@ -112,7 +117,8 @@ async fn the_parent_of_a_child_without_a_worker_hears_of_it_once() {
             usage: None,
         };
         hub.push("child", end);
-        // The notice of the first time has left the queue.
-        assert_eq!(outcome(&mut call).await, failed(0));
+        // The same notice still waits, and nothing else was told.
+        assert_eq!(outcome(&mut call).await, failed(1));
+        assert_eq!((rows(), told.len()), (told, 1));
     }
 }
