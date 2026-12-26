@@ -390,6 +390,58 @@ mod tests {
         assert_eq!(newer.state.sent.unwrap().stage, Stage::Leaving);
     }
 
+    /// The worker had accepted it and gives it back. Nobody showed it.
+    #[test]
+    fn delivery_a2_proof_returns_an_accepted_prompt_too() {
+        let over = Command::Over { epoch: Some(1) };
+        let retry = Command::Drain {
+            by: super::super::super::queue::Drain::Retry,
+            row: None,
+            revive: false,
+        };
+        let empty = Command::Dropped {
+            epoch: 1,
+            retired: false,
+        };
+        for first in [notice("1"), prompt("1")] {
+            for heard in [vec![ARRIVED], vec![ARRIVED, over.clone()]] {
+                let state = after(idle(), [first.clone(), prompt("2")]);
+                let state = after(state, heard);
+                let out = give(&state, back(1, true)).unwrap();
+                assert_eq!((sends(&out), drops(&out)), (vec![], vec![]));
+                let queue: Vec<_> = out.state.queue.iter().map(|item| &item.id).collect();
+                assert_eq!(queue, ["1", "2"]);
+                assert!(out.state.sent.is_none() && out.state.flight.free());
+                let next = give(&out.state, retry.clone()).unwrap();
+                assert_eq!((sends(&next), drops(&next)), (vec!["1"], vec![]));
+
+                // That it was empty contradicts that it arrived.
+                let kept = give(&state, empty.clone()).unwrap();
+                assert_eq!((sends(&kept), drops(&kept)), (vec!["2"], vec![]));
+                assert_eq!(drafts(&kept.state), [("1", Kind::Recovery)]);
+            }
+        }
+    }
+
+    /// An echo while the attempt still leaves can be that of an earlier one. It counts
+    /// also after the acceptance and a restart.
+    #[test]
+    fn delivery_a2_an_accepted_prompt_that_was_shown_before_is_never_sent_again() {
+        for first in [notice("1"), prompt("1")] {
+            let state = after(idle(), [first, prompt("2")]);
+            let old = serde_json::to_value(&state).unwrap();
+            assert!(old["sent"].get("shown").is_none());
+            assert_eq!(serde_json::from_value::<State>(old).unwrap(), state);
+            let state = after(state, [shown("1"), ARRIVED]);
+            let stored = serde_json::to_string(&state).unwrap();
+            let state: State = serde_json::from_str(&stored).unwrap();
+            assert!(state.sent.as_ref().unwrap().shown);
+            let out = give(&state, back(1, true)).unwrap();
+            assert_eq!((sends(&out), drops(&out)), (vec!["2"], vec!["1"]));
+            assert!(out.state.queue.is_empty() && out.state.drafts.is_empty());
+        }
+    }
+
     /// It came back and waits to leave again when the agent shows it after all. It can
     /// have left under the ID of the attempt.
     #[test]

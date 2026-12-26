@@ -86,6 +86,10 @@ pub struct Sent {
     /// an earlier one; after it, see [`State::unshown`].
     #[serde(default)]
     pub over: bool,
+    /// It was shown while it was still leaving. That can have been an earlier attempt,
+    /// so if this one comes back, it does not leave again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shown: bool,
 }
 
 /// What an operation wants of a session that it reserved.
@@ -1003,7 +1007,7 @@ impl Turn<'_> {
                 reason,
             } => self.returned(epoch, keeps_request, passes, reason),
             Command::Dropped { epoch, retired } if retired => self.retired(epoch),
-            Command::Dropped { epoch, .. } => self.never_leaves(epoch),
+            Command::Dropped { epoch, .. } => self.had_nothing(epoch),
             Command::Unconfirmed { epoch } => self.unconfirmed(epoch),
             Command::NoTrace { epoch, absent, own } => self.no_trace(epoch, &absent, own),
             Command::CameBack {

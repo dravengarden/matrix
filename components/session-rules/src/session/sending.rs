@@ -489,6 +489,7 @@ impl Turn<'_> {
             requested,
             cancelled: false,
             over: false,
+            shown: false,
         });
     }
 
@@ -776,7 +777,7 @@ impl Turn<'_> {
     ) -> Done {
         let returns = |sent: &Sent| {
             let prompts = sent.item.kind != Kind::Supervised;
-            sent.epoch == epoch && prompts && sent.stage != Stage::Delivered
+            sent.epoch == epoch && prompts && !sent.shown
         };
         if !self.s.sent.as_ref().is_some_and(returns) {
             return self.never_leaves(epoch);
@@ -848,7 +849,7 @@ impl Turn<'_> {
             self.drain_automatic();
             return Ok(());
         }
-        let shown = self.sent(epoch)?.stage == Stage::Delivered;
+        let shown = self.sent(epoch)?.shown;
         self.fly(flight::Command::Return { owner });
         if let Some(sent) = self.s.sent.take() {
             self.effects.push(Effect::Drop { id: sent.item.id });
@@ -889,6 +890,16 @@ impl Turn<'_> {
             return self.never_leaves(epoch);
         }
         self.keep_sent(epoch, left_as, true)
+    }
+
+    /// There was nothing to send. Of a prompt that arrived that cannot be true, so its
+    /// text is kept, unless the agent has shown it.
+    pub(super) fn had_nothing(&mut self, epoch: u64) -> Done {
+        let arrived = |sent: &Sent| sent.stage == Stage::Delivered && !sent.shown;
+        if self.s.sent.as_ref().is_some_and(arrived) {
+            return self.retired(epoch);
+        }
+        self.never_leaves(epoch)
     }
 
     /// Its message ID was used up before it left, so it cannot leave as it is.
@@ -933,11 +944,16 @@ impl Turn<'_> {
     /// The agent has the prompt on its way, so nobody needs its text any more. Its
     /// turn may go on.
     fn shown_on_its_way(&mut self, cmid: &str, origin: Option<&Origin>) -> bool {
-        let this = |sent: &&Sent| names(&sent.item, cmid, origin);
-        let Some(sent) = self.s.sent.as_ref().filter(this) else {
+        let Some(sent) = self
+            .s
+            .sent
+            .as_mut()
+            .filter(|sent| names(&sent.item, cmid, origin))
+        else {
             return false;
         };
         let (epoch, stage) = (sent.epoch, sent.stage);
+        sent.shown |= stage == Stage::Leaving;
         // It is this one, so nothing refuses it.
         let _: Done = self.delivered(epoch);
         // The word that it arrived still brings where its turn begins.
