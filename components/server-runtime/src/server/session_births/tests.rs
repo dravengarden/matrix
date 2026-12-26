@@ -94,18 +94,10 @@ impl Home {
         registration: &SessionRegistration,
         plan: &Plan,
     ) -> Result<Claim> {
-        let request = kind.request(&New {
+        let request = kind.request(
             registration,
-            configuration: &BTreeMap::new(),
-            inheritance: None,
-            caller: &RequestCaller::Person,
-            prompt: plan.prompt.as_ref().map(|item| item.text.as_str()),
-            message: String::new(),
-            seed: &Seed {
-                drafts: plan.drafts.clone(),
-                ..Default::default()
-            },
-        })?;
+            plan.prompt.as_ref().map(|item| item.text.as_str()),
+        )?;
         self.writer
             .claim(store, ID, "codex", &kind.key()?, request, || {
                 Ok((kind.facts(registration, plan)?, plan.clone()))
@@ -219,11 +211,13 @@ async fn a_creation_key_survives_before_registration_and_cannot_change_either_id
     changed.prompt.as_mut().unwrap().text = "other".into();
     assert!(home.claim(store, &kind, &changed).await.is_err());
     let key = kind.key().unwrap();
-    let facts = kind.facts(&registration(&kind), &plan).unwrap();
+    let request = kind
+        .request(&registration(&kind), Some("only once"))
+        .unwrap();
     for (id, op) in [("other", key.as_str()), (ID, "other")] {
         assert!(
             home.writer
-                .claim(store, id, "codex", op, facts.clone(), || unreachable!())
+                .claim(store, id, "codex", op, request.clone(), || unreachable!())
                 .await
                 .is_err()
         );
@@ -468,6 +462,10 @@ async fn an_experiment_requires_its_registered_assignment_and_never_redraws() {
         .unwrap();
     assert_eq!(before.len(), 1);
     assert!(home.desk.hub.project_persisted_session(meta));
+    let error = faults::failing_at("read birth assignments", home.begin(&plan))
+        .await
+        .unwrap_err();
+    assert!(!error.is::<Stays>(), "{error:#}");
     home.begin(&plan).await.unwrap();
     assert!(matches!(
         home.claim(store, &kind, &plan).await.unwrap(),
@@ -499,6 +497,57 @@ async fn a_different_key_cannot_finish_the_mark_after_an_actor_commit() {
 }
 
 #[tokio::test]
+async fn retry_resolves_new_defaults_after_a_lost_reservation_or_discarded_plan() {
+    for discarded in [false, true] {
+        let home = Home::new().await;
+        let store = &home.desk.store;
+        let (kind, original) = (local(), plan());
+        let first = home.claim(store, &kind, &original);
+        if discarded {
+            assert!(matches!(first.await.unwrap(), Claim::Register(_)));
+            home.recover().await;
+        } else {
+            assert!(
+                faults::failing_at("after the birth key", first)
+                    .await
+                    .is_err()
+            );
+        }
+        assert!(store.births().await.unwrap().is_empty());
+        let mut updated = registration(&kind);
+        updated.provider_generation_digest = "later".into();
+        let mut next = original.clone();
+        next.preferences = json!({"model":"later"});
+        let Claim::Register(pinned) = home
+            .with_registration(store, &kind, &updated, &next)
+            .await
+            .unwrap()
+        else {
+            panic!("the retry must own registration");
+        };
+        assert_eq!(pinned.preferences, next.preferences);
+        let (facts, _) = store
+            .birth_facts(home.desk.host.ledger(), ID, &pinned)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(facts["generation"], "later");
+        home.desk.hub.await_birth(ID, REASON);
+        let mut meta = Hub::prepare_session(updated);
+        meta.status = Status::Running;
+        store.insert_session(&meta).await.unwrap();
+        assert!(home.desk.hub.project_persisted_session(meta));
+        home.begin(&pinned).await.unwrap();
+        assert!(matches!(
+            home.claim(store, &kind, &original).await.unwrap(),
+            Claim::Existing
+        ));
+        assert_eq!(home.desk.state_of(ID).queue.len(), 1);
+        home.end().await;
+    }
+}
+
+#[tokio::test]
 async fn a_retry_keeps_the_first_plan_across_plugin_and_default_changes() {
     let home = Home::new().await;
     let (kind, original) = (local(), plan());
@@ -512,6 +561,12 @@ async fn a_retry_keeps_the_first_plan_across_plugin_and_default_changes() {
     assert!(matches!(retry().await.unwrap(), Claim::Open));
     home.begin(&original).await.unwrap();
     assert!(matches!(retry().await.unwrap(), Claim::Existing));
+    defaults.prompt.as_mut().unwrap().text = "other".into();
+    assert!(
+        home.with_registration(store, &kind, &updated, &defaults)
+            .await
+            .is_err()
+    );
     assert_eq!(home.desk.state_of(ID).queue.len(), 1);
     home.end().await;
 }

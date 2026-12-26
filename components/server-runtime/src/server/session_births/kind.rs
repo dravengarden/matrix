@@ -77,16 +77,12 @@ impl Kind {
 
     /// Caller inputs survive changes to defaults and installed plugins.
     /// The resolved binding and plugin digest belong to the pinned plan.
-    pub(super) fn request(&self, new: &super::New<'_>) -> Result<Value> {
-        let r = new.registration;
-        self.validate(r, new.prompt.is_some())?;
+    pub(super) fn request(&self, r: &SessionRegistration, prompt: Option<&str>) -> Result<Value> {
+        self.validate(r, prompt.is_some())?;
+        // The ledger binds the session ID separately.
         Ok(serde_json::json!({
             "kind": self, "owner": r.owner_user_id, "account": r.provider_account_id.as_str(),
-            "machine": r.machine_id, "cwd": r.cwd, "workspace": r.workspace_id,
-            "prompt": new.prompt, "caller": new.caller, "title": new.seed.title,
-            "drafts": new.seed.drafts, "preferences": new.seed.preferences, "by_owner": new.seed.by_owner,
-            "inherit": new.seed.inherit.as_deref().map(|(source, target)|(&source.id,target)),
-            "source": new.inheritance.map(|v|(&v.source_session_id,v.delegated)),
+            "machine": r.machine_id, "cwd": r.cwd, "prompt": prompt,
         }))
     }
 
@@ -139,6 +135,8 @@ pub(crate) async fn check(
     let facts: Facts = serde_json::from_value(facts).with_context(refused)?;
     // Store errors must reach the retry loop without a permanent Stays.
     let assignments = if matches!(facts.kind, Kind::Experiment { .. }) {
+        #[cfg(test)]
+        crate::store::preferences::faults::hit("read birth assignments")?;
         store
             .list_session_experiment_assignments(&stored.id)
             .await?

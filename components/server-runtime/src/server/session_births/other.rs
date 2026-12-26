@@ -52,7 +52,7 @@ pub async fn create(
     let writer = births.actors.birth_writer(&births.sessions);
     let key = kind.key()?;
     new.message = format!("initial:{id}");
-    let request = kind.request(&new)?;
+    let request = kind.request(registration, new.prompt)?;
     let claim = writer
         .claim(store, id, &registration.provider, &key, request, || {
             let mut plan = write_plan(state, &new).map_err(anyhow::Error::msg)?;
