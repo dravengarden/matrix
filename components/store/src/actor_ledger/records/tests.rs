@@ -425,49 +425,53 @@ fn lost_receipt_after_each_commit_resumes_without_repeating_the_operation() -> R
 }
 
 #[test]
-fn ancestry_requires_intact_links_and_only_the_first_import_can_start_without_a_witness()
--> Result<()> {
+fn adoption_requires_exactly_one_verified_step() -> Result<()> {
     let root = tempdir()?;
     let mut home = seed(root.path())?;
     let first = home.core(|tx| screen::forward(tx, "one", None))?;
     let other = home.core(|tx| screen::forward(tx, "two", None))?;
     let second = update(&mut home, &first)?;
     let returned = home.core(|tx| screen::back(tx, "one", &second))?;
-    assert_eq!(
-        screen::inspect(&home.db, "one", Some(&first))?.relation,
-        Relation::Ahead
-    );
-    for unknown in [None, Some(other.as_str())] {
+    let changes = home.db.total_changes();
+    for unknown in [None, Some(other.as_str()), Some(first.as_str())] {
+        // The first generation is a real ancestor, but two receipts behind.
+        let mut witness = unknown.map(str::to_owned);
         assert_eq!(
             screen::inspect(&home.db, "one", unknown)?.relation,
             Relation::BehindOrUnknown
         );
+        assert!(screen::adopt(&home.db, "one", &mut witness).is_err());
+        assert_eq!(witness.as_deref(), unknown);
     }
-    let mut witness = None;
-    assert!(screen::adopt(&home.db, "one", &mut witness).is_err());
-    assert!(witness.is_none());
+    assert_eq!(home.db.total_changes(), changes);
+    assert_eq!(
+        screen::inspect(&home.db, "one", Some(&second))?.relation,
+        Relation::Ahead
+    );
     let mut settled = Some(returned.clone());
     let chosen = screen::adopt(&home.db, "one", &mut settled)?;
     assert_eq!(chosen.relation, Relation::Same);
     assert!(!chosen.active);
     screen::returned(&home.db, "one", settled.as_deref().unwrap())?;
     let again = home.core(|tx| screen::forward(tx, "one", Some(&returned)))?;
+    for older in [None, Some(first.as_str()), Some(second.as_str())] {
+        assert_eq!(
+            screen::inspect(&home.db, "one", older)?.relation,
+            Relation::BehindOrUnknown
+        );
+    }
     assert_eq!(
-        screen::inspect(&home.db, "one", None)?.relation,
-        Relation::BehindOrUnknown
-    );
-    assert_eq!(
-        screen::inspect(&home.db, "one", Some(&first))?.relation,
+        screen::inspect(&home.db, "one", Some(&returned))?.relation,
         Relation::Ahead
     );
+    // Substituting the caller's witness as the immediate link invalidates the head.
     home.db.execute(
         "UPDATE core_records_history SET previous=? WHERE generation=?",
-        [&other, &second],
+        [&second, &again],
     )?;
-    assert_eq!(
-        screen::inspect(&home.db, "one", Some(&other))?.relation,
-        Relation::BehindOrUnknown
-    );
+    let mut witness = Some(second.clone());
+    assert!(screen::adopt(&home.db, "one", &mut witness).is_err());
+    assert_eq!(witness, Some(second));
     home.db.execute(
         "UPDATE core_records_history SET previous=NULL WHERE generation=?",
         [&again],

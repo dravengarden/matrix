@@ -1,5 +1,5 @@
 //! The retained generation can lag a successful ledger commit. Only a
-//! verified chain from this component and owner proves which way it lags.
+//! verified direct predecessor proves that exactly one receipt was missed.
 use super::{Collection, Connection, MAX_BYTES, Row};
 use anyhow::{Result, ensure};
 use rusqlite::{OptionalExtension, params};
@@ -7,6 +7,7 @@ use rusqlite::{OptionalExtension, params};
 #[derive(Debug, PartialEq, Eq)]
 pub enum Relation {
     Same,
+    /// Exactly one step ahead, including a first import without a witness.
     Ahead,
     BehindOrUnknown,
 }
@@ -124,36 +125,6 @@ impl Collection<'_> {
         Ok(rows)
     }
 
-    fn descendant(&self, db: &Connection, head: &Version, retained: Option<&str>) -> Result<bool> {
-        let Some(retained) = retained else {
-            return Ok(head.active == Some(true) && head.previous.is_none());
-        };
-        let mut previous = head.previous.clone();
-        while let Some(id) = previous {
-            // The verified child's digest already commits to this exact id.
-            if id == retained {
-                return Ok(true);
-            }
-            let Some(parent) = self.version(db, &id)? else {
-                return Ok(false);
-            };
-            let Some(active) = parent.active else {
-                return Ok(false);
-            };
-            if self.digest(
-                active,
-                &parent.nonce,
-                &parent.encoded,
-                parent.previous.as_deref(),
-            )? != id
-            {
-                return Ok(false);
-            }
-            previous = parent.previous;
-        }
-        Ok(false)
-    }
-
     /// Verify the durable head without rewriting the projection. A damaged
     /// projection can subsequently be rebuilt with restore.
     pub fn inspect(&self, db: &Connection, retained: Option<&str>) -> Result<Head> {
@@ -161,7 +132,12 @@ impl Collection<'_> {
         let (_, version) = self.verified_head(db, &generation, active)?;
         let relation = if retained == Some(generation.as_str()) {
             Relation::Same
-        } else if self.descendant(db, &version, retained)? {
+        } else if version.active.is_some()
+            && version.previous.as_deref() == retained
+            && (retained.is_some() || active)
+        {
+            // Only the immediate link is evidence of a single lost receipt.
+            // With no witness, require a linked-format first import.
             Relation::Ahead
         } else {
             Relation::BehindOrUnknown
@@ -178,8 +154,7 @@ impl Collection<'_> {
     }
 
     /// Catch up a missed receipt without choosing a side after a restore.
-    /// The host persists the witness before resuming. If the head is older
-    /// or unrelated, the witness must come from shared settlement instead.
+    /// The host persists the witness before resuming. For any other gap, the witness must come from shared settlement instead.
     pub fn adopt(&self, db: &Connection, retained: &mut Option<String>) -> Result<Head> {
         let head = self.inspect(db, retained.as_deref())?;
         ensure!(
