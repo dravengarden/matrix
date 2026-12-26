@@ -23,6 +23,24 @@ pub use types::{
     UpsertSubagentDefinitionOutcome, completion_id_for_subagent_turn,
 };
 
+/// Managed subagents share the calls generation. There is no representation
+/// for legacy rows in WORK, so even a finished turn prevents the move.
+pub(in crate::store) const MANAGED_TABLES: [&str; 4] = [
+    "subagent_definitions",
+    "subagent_sessions",
+    "subagent_turns",
+    "subagent_notices",
+];
+
+pub(in crate::store) async fn require_empty(pool: &sqlx::SqlitePool) -> Result<()> {
+    for table in MANAGED_TABLES {
+        let query = format!("SELECT EXISTS(SELECT 1 FROM {table})");
+        let any: bool = sql::query_scalar(&query).fetch_one(pool).await?;
+        anyhow::ensure!(!any, "cannot move work while {table} has rows");
+    }
+    Ok(())
+}
+
 /// Fast DB-only Clear under `order_session_clear` (PostgreSQL):
 /// - Withdraws enqueued `subagent_notices` (`consumed`, `session_cleared`) and
 ///   marks `accepted` notices `unknown` (`transcript_cleared`).

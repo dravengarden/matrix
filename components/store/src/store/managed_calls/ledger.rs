@@ -567,6 +567,8 @@ impl Domain for CallTables {
         let StorageBackend::Sqlite(db) = &store.backend else {
             bail!("only the calls of a SQLite Store move")
         };
+        // Checked again under the calls mark, and during the comparison on return.
+        crate::store::subagents::require_empty(&db.pool).await?;
         let calls: Vec<Stored> = sql::query_as(MAIN).fetch_all(&db.pool).await?;
         for call in &calls {
             fits(call).with_context(|| format!("the call {} cannot move", call.call_id))?;

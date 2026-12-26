@@ -20,6 +20,7 @@ use crate::{
             CallCommands, kind_table,
             ledger::{self as calls, CallTables},
         },
+        subagents::MANAGED_TABLES,
         tasks::{self, TaskCommands, TaskTables},
         workflows::ledger::{self as workflows, WorkflowCommands, WorkflowTables},
     },
@@ -206,6 +207,8 @@ impl Store {
         WatchTables::read_main(self).await?;
         NoticeTables::read_main(self).await?;
         self.fence_all_deletions().await?;
+        self.fence_moved::<CallTables>(&MANAGED_TABLES, &["INSERT", "UPDATE", "DELETE"])
+            .await?;
         let changes = ["INSERT", "UPDATE"];
         self.fence_moved::<CallTables>(&calls::FENCED, &changes)
             .await?;
