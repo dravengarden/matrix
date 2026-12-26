@@ -191,6 +191,10 @@ struct Active<V> {
 trait Prepare {
     type View;
     fn prepare(&self, pack: &ActorPackArtifact) -> Result<Self::View>;
+
+    fn restore(&self, pack: &ActorPackArtifact) -> Result<Self::View> {
+        self.prepare(pack)
+    }
 }
 
 struct Route<V>(RwLock<Option<Arc<Active<V>>>>);
@@ -248,7 +252,7 @@ impl<P: Prepare> Home<P> {
                 generation: record.generation,
                 number: candidate.number,
                 memory_mb: candidate.pack.memory_mb,
-                view: prepare.prepare(&candidate.pack)?,
+                view: prepare.restore(&candidate.pack)?,
             })),
             None => None,
         };

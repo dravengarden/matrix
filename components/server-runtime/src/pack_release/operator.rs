@@ -120,6 +120,7 @@ impl Profile {
         let path = self.root.join("home");
         let prepare = Worker {
             profile: self,
+            inspect: action == "status",
             runtime: tokio::runtime::Runtime::new()?,
         };
         let read = || -> Result<Release> {
@@ -151,13 +152,32 @@ impl Profile {
             home
         };
         let release = home.record.selected(&home.baseline)?;
-        let active = home.active.read();
-        let _prepared = &active.view;
-        Ok(
-            json!({"action":action,"component":self.component,"number":active.number,
-        "generation":active.generation,"contract":home.policy.contract,
-        "artifact":hex_sha256(release.artifact.as_bytes()),"preflight":"passed"}),
-        )
+        let mut receipt = json!({
+            "action":action,"component":self.component,"highest":home.record.highest,
+            "generation":home.record.generation,"contract":home.policy.contract,
+            "artifact":hex_sha256(release.artifact.as_bytes())
+        });
+        match home.active.read() {
+            Ok(active) => {
+                ensure!(
+                    active.generation == home.record.generation,
+                    "inconsistent generation"
+                );
+                receipt["number"] = json!(active.number);
+                receipt["preflight"] = if active.view.is_some() {
+                    json!("passed")
+                } else {
+                    ensure!(action == "status", "unprepared selection");
+                    json!("unavailable")
+                };
+            }
+            Err(error) if action == "status" => {
+                tracing::warn!(%error,"only a newer admitted release can restore this view");
+                receipt["preflight"] = json!("unavailable");
+            }
+            Err(error) => return Err(error),
+        }
+        Ok(receipt)
     }
 
     async fn prepare(&self, pack: ActorPackArtifact) -> Result<View> {
@@ -176,12 +196,9 @@ impl Profile {
         let (profile, pack) = tokio::task::spawn_blocking(move || -> Result<_> {
             let policy = self.installed()?;
             let (record, baseline) = journal::Journal::snapshot(&self.root.join("home"))?;
-            let current = policy.verify(record.selected(&baseline)?)?;
-            policy.admit(&current)?;
-            ensure!(
-                current.number <= policy.verify(&record.latest)?.number,
-                "invalid selection"
-            );
+            let current = record
+                .restore(&policy, &baseline)?
+                .ok_or_else(|| anyhow::anyhow!("view no longer admitted"))?;
             Ok((self, current.pack))
         })
         .await??;
@@ -192,12 +209,29 @@ impl Profile {
 }
 
 struct Worker<'a> {
+    inspect: bool,
     profile: &'a Profile,
     runtime: tokio::runtime::Runtime,
 }
 impl Prepare for Worker<'_> {
-    type View = View;
-    fn prepare(&self, pack: &ActorPackArtifact) -> Result<View> {
+    type View = Option<View>;
+
+    // A writer only publishes the candidate. Do not require a broken old
+    // worker to start before a rollback. Status still probes the selection.
+    fn restore(&self, pack: &ActorPackArtifact) -> Result<Self::View> {
+        if !self.inspect {
+            return Ok(None);
+        }
+        match self.prepare(pack) {
+            Ok(view) => Ok(view),
+            Err(error) => {
+                tracing::warn!(causes = error.chain().count(), "selected view unavailable");
+                Ok(None)
+            }
+        }
+    }
+
+    fn prepare(&self, pack: &ActorPackArtifact) -> Result<Self::View> {
         let sample: Value = serde_json::from_str(self.profile.sample)?;
         let turn = &sample["turns"][0];
         let principal = local_product_principal();
@@ -217,7 +251,7 @@ impl Prepare for Worker<'_> {
             answer == turn["expect"]["events"][0],
             "view sample mismatch"
         );
-        Ok(view)
+        Ok(Some(view))
     }
 }
 
@@ -294,6 +328,12 @@ mod tests {
             )
         };
         assert_eq!(read()?["generated_at_ms"], 2);
+        let path = dir.path().join("workerd");
+        fs::rename(&path, dir.path().join("offline"))?;
+        let unavailable = profile.command("status", None, std::io::empty())?;
+        assert_eq!(unavailable["preflight"], "unavailable");
+        assert_eq!(unavailable["generation"], 2);
+        fs::rename(dir.path().join("offline"), &path)?;
         let back = profile.command("rollback", Some(2), std::io::empty())?;
         assert_eq!(back["artifact"], initial["artifact"]);
         assert_eq!(read()?["generated_at_ms"], 1);
@@ -302,6 +342,18 @@ mod tests {
             profile.command("status", None, std::io::empty())?["generation"],
             3
         );
+        let mut rotated = profile.clone();
+        rotated.floor = 3;
+        let stale = rotated.command("status", None, std::io::empty())?;
+        assert_eq!(stale["preflight"], "unavailable");
+        assert_eq!(stale["highest"], 2);
+        assert_eq!(stale["generation"], 3);
+        let third =
+            serde_json::to_vec(&rotated.sign_for_gate(&signer, 3, &fixture(&rotated, 3))?.0)?;
+        let recovered = rotated.command("switch", Some(3), &third[..])?;
+        assert_eq!(recovered["number"], 3);
+        assert_eq!(recovered["highest"], 3);
+        assert_eq!(recovered["preflight"], "passed");
         Ok(())
     }
 }
