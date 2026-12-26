@@ -1,3 +1,5 @@
+import cases from "./recorded.json";
+import worker from "../worker";
 import { test } from "bun:test";
 import { assert, assertEquals } from "../../../tools/test-assert.ts";
 import { decodeCommand, Refusal } from "../contract.generated";
@@ -18,7 +20,6 @@ test("empty facts are no digest", () => {
 });
 
 test("reject malformed, oversized and mixed requests, including a measurement sent to replay", async () => {
-  const worker = (await import("../worker")).default;
   const post = (path: string, body: string) =>
     worker.fetch(new Request("https://view.invalid/" + path, { method: "POST", body }));
   assertEquals((await post("view", "{")).status, 422);
@@ -48,3 +49,16 @@ test("reject malformed, oversized and mixed requests, including a measurement se
     422,
   );
 });
+
+for (const sample of cases) {
+  test("POST /view " + sample.case, async () => {
+    const response = await worker.fetch(
+      new Request("https://view.invalid/view", {
+        method: "POST",
+        body: JSON.stringify(sample.command),
+      }),
+    );
+    assertEquals(response.status, 200);
+    assertEquals(await response.json(), sample.answer);
+  });
+}
