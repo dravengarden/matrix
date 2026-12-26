@@ -287,7 +287,9 @@ impl Domain for Images {
 
 impl Images {
     async fn prepare_return(store: &Store) -> Result<()> {
-        let ledger = Self::place(store).opened();
+        let ledger = Self::place(store)
+            .opened()
+            .context("missing image ledger")?;
         let old = store.artifacts().root;
         tokio::task::spawn_blocking(move || {
             let (id, rows) = ledger.read(|db| {
