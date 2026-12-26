@@ -5787,8 +5787,8 @@ Before a release can move them:
 3. `accounts.hold_after_restore` is on, which the owner decides, see "What the owner
    sees after a restore". If the main Store is put back to before the move and the
    ledger is gone as well, no mark is left, and only this holds the accounts.
-4. Holds or Machines that are in doubt raise an alarm for the owner, which must not
-   depend on the ledger. Today only the error in the log says so.
+4. The owner approves the alarm below, and the control plane that knows its words is
+   deployed.
 5. The lease of a running workflow (`workflows/reconcile.rs`) is renewed when the hold
    cannot be read. That is so today, sends nothing by itself, and is not changed here.
 
@@ -5813,6 +5813,19 @@ loses, and `accept`. The choice is
 - If the ledger is not there, only the main Store can go on. The command says that
   whatever was written since a move is lost, and that nobody knows of a hold or a
   revocation of that time.
+- A ledger that was put back from a copy can lack a hold or a revocation, although its
+  move is the right one. It also puts both in doubt, at the first start and at each later
+  one until a person has chosen. The file witness beside the ledger tells: a backup has
+  a mark, and any other copy an older start. Not noticed: a copy without the mark that is
+  taken after a start and put back before the next one. The backups all have the mark.
+- Each read and write compares the generation of the move in its own transaction. A
+  ledger that takes the place of the right one later is refused, and once the Home opens
+  with it, the domain is in doubt.
+- After 30 seconds in doubt the owner gets an alarm: kind `domain_unavailable`, priority
+  P1, reason `holds_unavailable` or `machines_unavailable`. It goes through the list that
+  the host program reads, and needs neither a ledger nor an open Home. What was told is in
+  the settings of the main Store, so a restart goes on with the same alarm, and its end is
+  told once, after the choice. The receiver has the sentence that names the command.
 - After either choice every named Claude account is held as after a restore. Only its
   owner releases it, and nothing is asked of the Provider. If both sides have a state of
   an account, of any Provider, the stricter one goes on.
@@ -5826,6 +5839,10 @@ loses, and `accept`. The choice is
 - Verified-by: `test:components/store/src/store/account_controls/ledger_tests/settle_tests.rs::either_choice_keeps_the_stricter_state_and_holds_every_claude_account`
 - Verified-by: `test:components/store/src/store/account_controls/ledger_tests/settle_tests.rs::without_its_ledger_only_the_main_store_can_go_on`
 - Verified-by: `test:components/store/src/store/account_controls/ledger_tests/settle_tests.rs::a_kill_during_a_choice_opens_no_account`
+- Verified-by: `test:components/store/src/store/account_controls/ledger_tests/settle_tests.rs::an_older_ledger_of_the_same_move_opens_no_account`
+- Verified-by: `test:components/store/src/store/account_controls/ledger_tests/settle_tests.rs::another_ledger_in_its_place_opens_no_account`
+- Verified-by: `test:components/store/src/store/machines/ledger_tests/settle_tests.rs::an_older_ledger_of_the_same_move_brings_no_machine_back`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/guard/tests.rs::the_owner_is_told_of_unavailable_holds_without_a_home_and_once`
 - Verified-by: `test:components/store/src/store/machines/ledger_tests/settle_tests.rs::either_choice_keeps_every_revocation_and_used_token`
 - Verified-by: `test:components/store/src/store/machines/ledger_tests/settle_tests.rs::an_older_key_is_a_revoked_one`
 - Verified-by: `test:components/store/src/store/machines/ledger_tests/settle_tests.rs::a_choice_that_breaks_off_brings_no_machine_back`
