@@ -434,7 +434,7 @@ test("a gate on a small slice keeps its form, shows its lanes and stops its moni
   const web = await gate(r, { ...WEB, ...small });
   assert.equal(web.status, 0, web.out);
   assert.match(web.end, /^GATE END: web-only gate passed, /);
-  assert.ok(!web.called.some((call) => /test-rust-(main|clock)|test-postgres/.test(call)));
+  assert.ok(!web.called.some((call) => /test-rust-(main|clock)/.test(call)));
   const failed = await gate(r, { ...small, FAIL: "test-rust-main" });
   assert.equal(failed.status, 1);
   assert.match(failed.out, /^gate: serialized build lanes at /m);
@@ -468,13 +468,13 @@ test("a failed gate ends with the tests that failed and why, each once", async (
   }
   const FEW =
     "(fail) a page > opens [81.39ms]\ntest b::fails ... FAILED\nFAIL: test_c (m.C.test_c)";
-  const post = await gate(r, { SAYS: FEW, FAIL: "test-postgres" });
+  const post = await gate(r, { SAYS: FEW, FAIL: "logs-conformance" });
   assert.deepEqual(at(post.out), [
     "GATE FAILED:",
-    "  lane test-postgres (exit 1)",
-    "  test-postgres: a page > opens",
-    "  test-postgres: b::fails",
-    "  test-postgres: test_c (m.C.test_c)",
+    "  lane logs-conformance (exit 1)",
+    "  logs-conformance: a page > opens",
+    "  logs-conformance: b::fails",
+    "  logs-conformance: test_c (m.C.test_c)",
   ]);
   const many = Array.from({ length: 45 }, (_, i) => `(fail) t${i}`).join("\n");
   const web = at((await gate(r, { SAYS: many, FAIL: "test-web" })).out);
