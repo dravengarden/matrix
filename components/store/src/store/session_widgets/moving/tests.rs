@@ -639,3 +639,71 @@ async fn restart_never_offers_a_click_retired_only_in_home() -> Result<()> {
     assert!(!h.store.widget_prompt_deliverable(&write, &cmid).await?);
     Ok(())
 }
+
+#[tokio::test]
+async fn notice_delivery_settles_clicks_at_their_owner() -> Result<()> {
+    for moved in [false, true] {
+        let dir = tempfile::tempdir()?;
+        let h = Host::open(dir.path()).await?;
+        h.seed().await?;
+        h.db.execute("UPDATE session_widget_interactions SET cmid='widget-c' WHERE cmid='c'", [])?;
+        if moved {
+            h.take().await?;
+        }
+        let queue = [serde_json::from_value(json!({"id":"q","cmid":"widget-c","text":"yes"}))?];
+        h.store.update_pending_with_notice_ops("a", &queue, &[], &[], &[], &[]).await?;
+        let settled = || h.db.query_row(
+            "SELECT delivery_settled FROM session_widget_interactions WHERE cmid='widget-c'",
+            [], |row| row.get::<_,bool>(0),
+        );
+        assert_eq!(settled()?, !moved);
+        if moved {
+            h.ledger.read(|db| {
+                assert!(!home::deliverable(db, "a", 3, "widget-c")?);
+                Ok(())
+            })?;
+            h.back().await?;
+            assert!(settled()?);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn home_images_survive_and_damage_holds_only_one_session() -> Result<()> {
+    for damaged in [false, true] {
+        let dir = tempfile::tempdir()?;
+        let h = Host::open(dir.path()).await?;
+        h.seed().await?;
+        h.take().await?;
+        let name = format!("{}.png", "a".repeat(64));
+        let body = json!({"image":format!("/api/artifacts/{name}"),"text":"b".repeat(5000)});
+        let cas = h.ledger.cas().clone();
+        let object = Body::stage(&cas, body.to_string())?;
+        h.ledger.core::<WidgetTables, _>(WriteClass::Control, move |tx| {
+            home::publish(tx, &cas, ("b", 0), "two", object, 9)?;
+            Ok(())
+        }).await?;
+        let mut images = std::collections::HashSet::new();
+        h.store.home_widget_images(&mut images).await?;
+        assert!(images.contains(&name));
+        let digest: String = h.ledger.read(|db| {
+            Ok(db.query_row("SELECT object FROM core_widgets_documents WHERE widget_id='one'", [], |r| r.get(0))?)
+        })?;
+        let path = h.home.join("objects").join(digest);
+        if damaged {
+            std::fs::write(path, b"damaged")?;
+        } else {
+            std::fs::remove_file(path)?;
+        }
+        h.ledger.read(|db| {
+            let cas = h.ledger.cas();
+            assert!(home::check_documents(db, cas, "a").is_err());
+            home::check_documents(db, cas, "b")?;
+            assert!(home::widget(db, cas, "b", "two")?.is_some());
+            Ok(())
+        })?;
+        assert!(h.store.home_widget_images(&mut images).await.is_err());
+    }
+    Ok(())
+}

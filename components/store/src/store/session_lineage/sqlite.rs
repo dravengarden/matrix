@@ -950,6 +950,11 @@ async fn prune_sqlite_artifacts(
             return Ok(());
         }
     }
+    if let Err(error) = store.home_widget_images(&mut referenced).await {
+        // An unreadable document may be the only reference to any image.
+        keep_all(&error);
+        return Ok(());
+    }
     match store.moved_call_images().await {
         Ok(images) => {
             for image in images.into_iter().map(serde_json::Value::String) {
