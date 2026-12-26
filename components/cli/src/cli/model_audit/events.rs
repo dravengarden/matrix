@@ -1,7 +1,7 @@
 //! Transcript inputs for local reports. Session keys join to the audit's local
 //! snapshot. No prompt text, tool input or generated content leaves the reader.
 use super::{StoresArgs, open};
-use crate::store::transcripts::{Find, Kind};
+use crate::store::transcripts::{Find, Kind, Row};
 use serde_json::{Value, json};
 
 const KINDS: &[Kind] = &[
@@ -38,7 +38,7 @@ fn project(event: &Value) -> Value {
         "promptOrigin":{"actor":update["promptOrigin"]["actor"].as_str()},
         "content":{"text":reminder},
         "_meta":{
-            "cowboyDelivery":update["_meta"]["cowboyDelivery"].as_str(),
+            (Row::LEGACY_DELIVERY_FIELD):update["_meta"][Row::LEGACY_DELIVERY_FIELD].as_str(),
             "matrixDelivery":update["_meta"]["matrixDelivery"].as_str(),
         }
     }})

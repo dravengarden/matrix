@@ -165,7 +165,7 @@ fn the_audit_names_both_stores_and_a_start() {
 #[tokio::test]
 async fn audit_events_follow_moves_and_returns_at_each_commit() -> anyhow::Result<()> {
     use crate::store::fixtures::{SqliteWriteLatch, TranscriptHome, session};
-    use cowboy::transcript::import::{Pace, Returning};
+    use matrix_server_runtime::transcript::import::{Pace, Returning};
     use model_audit::moved_events;
 
     for cut in [
@@ -185,8 +185,9 @@ async fn audit_events_follow_moves_and_returns_at_each_commit() -> anyhow::Resul
         };
         store.insert_session(&session("s")).await?;
         let db = sqlx::SqlitePool::connect(&url).await?;
-        let prompt = json!({"kind":"update","update":{"sessionUpdate":"user_message_chunk",
-            "content":{"type":"text","text":"private prompt"}}});
+        let block = json!({"type":"text","text":"private prompt"});
+        let update = crate::prompt_origin::steering_echo(&block, "test");
+        let prompt = json!({"kind":"update","update":update});
         let end = json!({"kind":"turn_end","stop_reason":"end_turn"});
         for (seq, value) in [prompt, end].into_iter().enumerate() {
             sqlx::query("INSERT INTO events(session_id,seq,ts_ms,payload) VALUES('s',?,10,?)")
@@ -226,6 +227,11 @@ async fn audit_events_follow_moves_and_returns_at_each_commit() -> anyhow::Resul
             "{cut}"
         );
         assert!(!shown.to_string().contains("private prompt"));
+        let meta = &shown["sessions"][0]["rows"][0][2]["update"]["_meta"];
+        assert_eq!(
+            meta[crate::store::transcripts::Row::LEGACY_DELIVERY_FIELD],
+            "current_turn"
+        );
         store.settle_transcript_marks().await?;
         let settled = moved_events(&args).await?;
         if matches!(cut, "transcript::sealed" | "transcript::returning") {
