@@ -17,13 +17,74 @@ fn retain_missing(kept: &mut Vec<Value>, other: &[Value], key: &str) {
 
 impl Settle for Outbox {
     type With = Option<String>;
-    const AFTER: &'static str = "Keys and route receipts from both copies survive. Unexpanded pending occurrences stay on hold for inspection. No push or route is dispatched by a choice.";
+    const AFTER: &'static str = "Choosing Main leaves rows of missing sessions and purged delegations in the evidence copy. Unexpanded pending occurrences stay on hold for inspection. No push or route is dispatched by a choice.";
+
+    async fn read_main_for_choice(store: &Store, home: Option<&Rows>) -> Result<Rows> {
+        let mut main = Self::read_main(store).await?;
+        let Some(home) = home else { return Ok(main) };
+        let mut ids = std::collections::BTreeSet::new();
+        for row in &home.intents {
+            ids.insert(
+                row["session_id"]
+                    .as_str()
+                    .context("intent without session")?,
+            );
+        }
+        for row in &home.receipts {
+            ids.insert(
+                row["parent_session_id"]
+                    .as_str()
+                    .context("receipt without parent")?,
+            );
+            if row["execution_kind"] == "delegation" {
+                ids.insert(
+                    row["execution_id"]
+                        .as_str()
+                        .context("receipt without child")?,
+                );
+            }
+        }
+        let query = "SELECT value, NOT EXISTS(SELECT 1 FROM sessions WHERE id = ids.value),
+            EXISTS(SELECT 1 FROM session_purges WHERE session_id = ids.value)
+            FROM json_each(?) ids";
+        let found: Vec<(String, bool, bool)> = sql::query_as(query)
+            .bind(serde_json::to_string(&ids)?)
+            .fetch_all(&store.sqlite().pool)
+            .await?;
+        for (id, absent, purged) in found {
+            if absent {
+                main.absent.insert(id.clone());
+            }
+            if purged {
+                main.purged.insert(id);
+            }
+        }
+        Ok(main)
+    }
 
     fn join(mut kept: Rows, other: Option<&Rows>, returned: &Self::With) -> Result<Rows> {
         if let Some(other) = other {
             retain_missing(&mut kept.intents, &other.intents, "dedupe_key");
             retain_missing(&mut kept.receipts, &other.receipts, "execution_id");
         }
+        // Match read_main. Leave the original Home rows intact for loses and
+        // the complete pre-choice copy. Never recreate a purged session.
+        let absent = std::mem::take(&mut kept.absent);
+        let purged = std::mem::take(&mut kept.purged);
+        kept.intents.retain(|row| {
+            row["session_id"]
+                .as_str()
+                .is_some_and(|id| !absent.contains(id))
+        });
+        kept.receipts.retain(|row| {
+            row["parent_session_id"]
+                .as_str()
+                .is_some_and(|id| !absent.contains(id))
+                && !(row["execution_kind"] == "delegation"
+                    && row["execution_id"]
+                        .as_str()
+                        .is_some_and(|id| purged.contains(id)))
+        });
         kept.returned.clone_from(returned);
         for row in &mut kept.intents {
             if row["state"] == "pending" && row["expanded_at_ms"].is_null() {

@@ -53,6 +53,15 @@ pub(in crate::store) trait Settle: Domain<Rows: serde::Serialize> {
     /// What holds after either choice, for the person who chooses.
     const AFTER: &'static str;
 
+    /// Include any Main evidence needed to decide which Home rows can return.
+    /// It participates in the same acceptance digest as the rows.
+    fn read_main_for_choice(
+        store: &Store,
+        _home: Option<&Self::Rows>,
+    ) -> impl Future<Output = Result<Self::Rows>> + Send {
+        Self::read_main(store)
+    }
+
     /// The `kept` rows, with all that protects from the `other` ones, if there are any.
     /// Both sides can have different rows of the same ID: the kept one goes on.
     ///
@@ -190,7 +199,7 @@ impl Store {
         };
         Ok(Ok(Both {
             mark: self.moved_mark::<D>().await?,
-            main: D::read_main(self).await?,
+            main: D::read_main_for_choice(self, home.as_ref().map(|side| &side.rows)).await?,
             home,
         }))
     }

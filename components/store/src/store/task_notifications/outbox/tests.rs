@@ -753,3 +753,62 @@ async fn restore_union(keep: crate::store::Keep) -> Result<()> {
     assert!(h.store.due_intents(i64::MAX, 10).await?.is_empty());
     Ok(())
 }
+
+#[tokio::test]
+async fn choosing_main_after_purge_keeps_the_full_intent_only_as_evidence() -> Result<()> {
+    use crate::store::{Keep, ledger_place::choice_tests::put_back};
+
+    let dir = tempfile::tempdir()?;
+    let path = dir.path();
+    let h = Host::new(path).await?;
+    h.move_to(DomainPlace::Home).await?;
+    let mut intent = occurrence(2);
+    intent.destination = "review".into();
+    intent.marker = "approval with a quote \" and a newline\n".into();
+    h.store.record_occurrence(&intent, 20).await?;
+    h.store
+        .write_route_receipt("parent", "second", "delegation", &json!({"choice":2}))
+        .await?;
+    let original = h
+        .ledger
+        .read(|db| Ok(serde_json::to_value(Outbox::read(db)?)?))?;
+    let file = path.join("home/home.sqlite3");
+    let old = path.join("old-ledger");
+    Connection::open(&file)?.execute("VACUUM INTO ?", [old.to_str().unwrap()])?;
+    h.move_to(DomainPlace::Main).await?;
+    h.store.delete_session("parent").await?;
+    assert_eq!(h.store.purge_deleted(-1).await?, 1);
+    drop(h);
+
+    put_back(&old, &file);
+    let h = Host::open(path).await?;
+    assert!(h.locate().await.is_err());
+    let shown = h.store.outbox_difference().await?.unwrap();
+    h.store
+        .settle::<Outbox>(Keep::Main, shown["accept"].as_str().unwrap(), &None)
+        .await?;
+    let loses = &shown["main"]["loses"];
+    assert_eq!(
+        loses["intents"],
+        json!([occurrence(1).dedupe_key, intent.dedupe_key])
+    );
+    assert_eq!(loses["receipts"], json!(["child", "parent"]));
+    let choice = h.store.last_choice::<Outbox>().await?.unwrap();
+    let bytes = std::fs::read(choice["both_sides"].as_str().unwrap())?;
+    let evidence: serde_json::Value = serde_json::from_slice(&bytes)?;
+    assert_eq!(evidence["home"], original);
+    drop(h);
+
+    let h = Host::open(path).await?;
+    assert_eq!(h.locate().await?, DomainPlace::Main);
+    let count: i64 =
+        h.db.query_row("SELECT COUNT(*) FROM sessions WHERE id='parent'", [], |r| {
+            r.get(0)
+        })?;
+    assert_eq!(count, 0);
+    assert!(!h.store.record_occurrence_inserted(&intent, 30).await?);
+    assert!(h.store.due_intents(i64::MAX, 10).await?.is_empty());
+    let rows = Outbox::read_main(&h.store).await?;
+    assert!(rows.intents.is_empty() && rows.receipts.is_empty());
+    Ok(())
+}

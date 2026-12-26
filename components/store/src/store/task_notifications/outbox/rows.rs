@@ -4,12 +4,18 @@
 use super::*;
 use crate::store::managed_calls::ledger::CallTables;
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 
 #[derive(Clone, PartialEq, serde::Serialize)]
 pub(in crate::store) struct Rows {
     pub(super) intents: Vec<Value>,
     pub(super) receipts: Vec<Value>,
     pub(super) returned: Option<String>,
+    // Only the Main side of a restore choice carries these observations.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub(super) absent: BTreeSet<String>,
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub(super) purged: BTreeSet<String>,
 }
 
 const INTENTS: &str = "json_object('dedupe_key',dedupe_key,'owner_user_id',owner_user_id,
@@ -119,6 +125,8 @@ impl Domain for Outbox {
         Ok(Rows {
             intents,
             receipts,
+            absent: BTreeSet::new(),
+            purged: BTreeSet::new(),
             returned: main_return(pool).await?,
         })
     }
@@ -133,6 +141,8 @@ impl Domain for Outbox {
                 db,
                 &format!("SELECT {RECEIPTS} FROM core_outbox_routes ORDER BY execution_id"),
             )?,
+            absent: BTreeSet::new(),
+            purged: BTreeSet::new(),
             returned: last_return(db)?,
         })
     }
