@@ -800,36 +800,6 @@ fn usage_products() -> &'static BTreeMap<String, &'static str> {
     })
 }
 
-/// PostgreSQL CASE that maps session/plugin ids onto adapter slots.
-#[must_use]
-#[cfg(feature = "full")]
-pub fn diagnostic_agent_case_sql(column: &str) -> String {
-    let index = adapter_index();
-    let mut by_slot: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    for (plugin, slot) in &index.plugin_to_slot {
-        by_slot.entry(*slot).or_default().push(*plugin);
-    }
-    if by_slot.is_empty() {
-        return "NULL".to_owned();
-    }
-    let mut sql = String::from("CASE");
-    for (slot, mut plugins) in by_slot {
-        if !plugins.contains(&slot) {
-            plugins.push(slot);
-        }
-        plugins.sort_unstable();
-        plugins.dedup();
-        let list = plugins
-            .iter()
-            .map(|id| format!("'{id}'"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        sql.push_str(&format!(" WHEN {column} IN ({list}) THEN '{slot}'"));
-    }
-    sql.push_str(" ELSE NULL END");
-    sql
-}
-
 #[must_use]
 #[cfg(feature = "machine-host")]
 pub fn normalize_disabled_provider_slot(slot: &str) -> String {
@@ -1820,10 +1790,6 @@ mod tests {
         );
         assert!(loopback_requires_catalog("codex-deepseek"));
         assert!(!loopback_requires_catalog("claude-deepseek"));
-        assert!(
-            diagnostic_agent_case_sql("session.provider").contains("WHEN session.provider IN (")
-        );
-        assert!(diagnostic_agent_case_sql("session.provider").contains("'codex-deepseek'"));
         assert_eq!(normalize_disabled_provider_slot("claude-code"), "claude");
         assert_eq!(
             normalize_disabled_provider_slot("claude-deepseek"),
