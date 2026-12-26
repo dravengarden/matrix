@@ -608,10 +608,12 @@ async fn a_session_with_open_work_does_not_move() {
     let refused = move_there::<NoteTables>(&store, dir, "a", false).await;
     assert!(refused.unwrap_err().to_string().contains("is open"));
     let stay = store.sessions_stay().await;
-    let mut here = stay.side_of::<NoteTables>("a").await.unwrap().unwrap();
-    ledger.read(|db| here.check::<NoteTables>(db)).unwrap();
-    "other".clone_into(&mut here.generation);
-    assert!(ledger.read(|db| here.check::<NoteTables>(db)).is_err());
+    let here = stay.side_of::<NoteTables>("a").await.unwrap().unwrap();
+    assert_eq!(states(&here.rows(NoteTables::read).await.unwrap()).len(), 2);
+    let other = store.here::<NoteTables>("a", "other".to_owned()).unwrap();
+    assert!(other.rows(NoteTables::read).await.is_err());
+    assert!(other.change(NoteTables::clear).await.is_err());
+    assert_eq!(states(&here.rows(NoteTables::read).await.unwrap()).len(), 2);
 }
 
 /// The main Store has said where the session is, and then the ledger is put back from a
@@ -630,24 +632,37 @@ async fn an_older_copy_of_the_same_move_answers_no_reader() {
         let stay = store.sessions_stay().await;
         stay.side_of::<NoteTables>("a").await.unwrap().unwrap()
     };
-    let checked = || ledger.read(|db| here.check::<NoteTables>(db));
-    checked().unwrap();
+    let answers = async || {
+        let joined = {
+            let here = store
+                .here::<NoteTables>("a", here.at.generation.clone())
+                .unwrap();
+            move |tx: &CoreTx<'_, SessionTables>| here.within(tx).map(drop)
+        };
+        let answers = [
+            here.rows(|_, _| Ok(())).await,
+            here.change(|_, _| Ok(())).await,
+            ledger.core(WriteClass::Control, joined).await,
+        ];
+        let errors = answers.map(|answer| answer.err().map(|error| error.to_string()));
+        assert!(errors.iter().all(|error| *error == errors[0]), "{errors:?}");
+        errors[0].clone()
+    };
+    assert_eq!(answers().await, None);
 
     // No start has seen this copy yet, so only its own mark tells.
     let file = Connection::open(dir.join("home/home.sqlite3")).unwrap();
     let live: i64 = file
         .query_row("PRAGMA application_id", [], |row| row.get(0))
         .unwrap();
-    for (id, fits) in [(SNAPSHOT_ID, false), (live, true)] {
-        file.pragma_update(None, "application_id", id).unwrap();
-        assert_eq!(checked().is_ok(), fits, "{id}");
-        let change = here.check::<NoteTables>(&file);
-        assert_eq!(change.is_ok(), fits, "{id}");
-    }
+    file.pragma_update(None, "application_id", SNAPSHOT_ID)
+        .unwrap();
+    assert!(answers().await.unwrap().contains(OLDER_COPY));
+    file.pragma_update(None, "application_id", live).unwrap();
+    assert_eq!(answers().await, None);
     // A start has recorded it, and a person deals with it.
     restore_ledger(&ledger, 1).await;
-    let refused = checked().unwrap_err().to_string();
-    assert!(refused.contains(OLDER_COPY), "{refused}");
+    assert!(answers().await.unwrap().contains(OLDER_COPY));
     choose(&store, "a", Keep::Home).await;
-    checked().unwrap();
+    assert_eq!(answers().await, None);
 }
