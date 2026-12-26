@@ -181,3 +181,51 @@ fn review_record_refusal_precedes_terminal_and_replays_once() -> Result<()> {
     assert!(j.history.starts[1].decision.is_none());
     Ok(())
 }
+
+#[test]
+fn review_record_failed_finish_reconciles_once_across_restarts() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let result = json!({"truncated":false,"text":json!({"verdict":"needs-attention","findings":[{"severity":"critical","body":"original finding"}]}).to_string()});
+    let call = {
+        let mut j = Journal::open(dir.path())?;
+        let call = begin(&mut j, 1, "codex")?;
+        // A directory in place of the target forces persist to fail even as root.
+        let target = dir.path().join("reviews.json");
+        let saved = dir.path().join("before");
+        fs::rename(&target, &saved)?;
+        fs::create_dir(&target)?;
+        assert!(
+            j.finish(&call, "account", result["text"].as_str().unwrap(), true)
+                .is_err()
+        );
+        fs::remove_dir(&target)?;
+        fs::rename(saved, target)?;
+        call
+    };
+    for _ in 0..2 {
+        let mut j = Journal::open(dir.path())?;
+        j.recover_terminal(&call, "account", Some(&result), true)?;
+        assert_eq!(j.history.refusals.len(), 1);
+        assert_eq!(j.required()?, ["0/0"]);
+        assert!(j.document("{}")?.contains("original finding"));
+        assert!(
+            approved(
+                r#"{"review_complete":true,"verdict":"approve","summary":"ok","findings":[]}"#,
+                &j.required()?
+            )
+            .is_err()
+        );
+    }
+    let mut j = Journal::open(dir.path())?;
+    for n in 2..=3 {
+        let next = begin(&mut j, n, "codex")?;
+        let mut cut = json!({"text":yes(&j)?,"truncated":n==2});
+        if n == 3 {
+            cut["release_error"] = json!("binding failed");
+        }
+        j.recover_terminal(&next, "account", Some(&cut), true)?;
+    }
+    assert!(j.pending().is_empty());
+    assert!(begin(&mut j, 4, "codex").is_err());
+    Ok(())
+}

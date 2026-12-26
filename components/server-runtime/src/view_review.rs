@@ -217,6 +217,44 @@ impl<'a> Journal<'a> {
         Ok(self.prior(self.history.refusals.len())?.1)
     }
 
+    pub fn pending(&self) -> Vec<(String, String)> {
+        self.history
+            .starts
+            .iter()
+            .filter(|s| s.decision.is_none())
+            .map(|s| (s.commit.clone(), s.call.clone()))
+            .collect()
+    }
+
+    // Reconcile only stored terminal results. No call can be created here.
+    pub fn recover_terminal(
+        &mut self,
+        call: &str,
+        account: &str,
+        result: Option<&Value>,
+        usable: bool,
+    ) -> Result<()> {
+        let Some(start) = self.history.starts.iter().find(|s| s.call == call) else {
+            anyhow::bail!("unknown review")
+        };
+        if start.decision.is_some() {
+            return Ok(());
+        }
+        let text = result
+            .filter(|r| r["truncated"] == false && r.get("release_error").is_none())
+            .and_then(|r| r["text"].as_str())
+            .filter(|s| serde_json::from_str::<Value>(s).is_ok_and(|v| v["verdict"].is_string()));
+        match text {
+            Some(text) => self.finish(call, account, text, usable),
+            None => self.finish(
+                call,
+                account,
+                r#"{"verdict":"unavailable","findings":[]}"#,
+                false,
+            ),
+        }
+    }
+
     pub fn first_family(&self, commit: &str) -> Option<&str> {
         self.history
             .starts

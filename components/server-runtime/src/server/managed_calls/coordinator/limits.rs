@@ -170,7 +170,7 @@ pub(super) async fn reserve_and_admit(
             return Err(refusal);
         }
     };
-    if let Err(cause) = super::super::release::reserve(claim) {
+    if let Err(cause) = super::super::release::reserve(state, claim).await {
         let reason = super::super::release::reservation(request, &meta.id, ids.0, &cause);
         drop(fence);
         drop(serial);

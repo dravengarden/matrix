@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use std::{fs, path::Path};
 mod capture;
 mod reader;
+mod recovery;
 pub use reader::start;
 #[cfg(test)]
 mod tests;
@@ -95,8 +96,12 @@ impl Claim {
             && record.labels.get(LABEL) == Some(&self.commit)
     }
 
+    #[cfg(test)]
     fn reserve(&self, dir: &Path) -> Result<()> {
-        let mut journal = Journal::open(dir)?;
+        self.reserve_in(dir, Journal::open(dir)?)
+    }
+
+    fn reserve_in(&self, dir: &Path, mut journal: Journal<'_>) -> Result<()> {
         let mut claim = self.clone();
         claim.document = journal.document(&self.document)?;
         claim.required = journal.required()?;
@@ -121,19 +126,19 @@ impl Claim {
         Ok(())
     }
 
-    fn load(commit: &str, call: Option<&str>) -> Result<Self> {
+    fn read(dir: &Path, commit: &str, id: &str) -> Result<Self> {
         ensure!(oid(commit), "invalid commit");
-        let dir = Path::new(ROOT);
         let mut claim: Self = serde_json::from_slice(&fs::read(dir.join(format!("{commit}-1")))?)?;
-        if let Some(id) = call {
-            if claim.call != id {
-                claim = serde_json::from_slice(&fs::read(dir.join(format!("{commit}-2")))?)?;
-            }
-            ensure!(claim.call == id, "wrong call");
-        } else {
-            // The legacy reader never supplies signing authority.
-            Journal::open(dir)?.review(commit)?;
+        if claim.call != id {
+            claim = serde_json::from_slice(&fs::read(dir.join(format!("{commit}-2")))?)?;
         }
+        ensure!(claim.call == id, "wrong call");
+        ensure!(claim.commit == commit, "wrong commit");
+        Ok(claim)
+    }
+
+    fn load(commit: &str, call: &str) -> Result<Self> {
+        let claim = Self::read(Path::new(ROOT), commit, call)?;
         ensure!(
             claim.commit == commit && claim.base == policy()?.approved_base,
             "review policy changed"
@@ -179,15 +184,15 @@ pub(super) async fn prepare(
     }))
 }
 
-pub(super) fn reserve(claim: Option<Claim>) -> Result<()> {
+pub(super) async fn reserve(state: &crate::server::AppState, claim: Option<Claim>) -> Result<()> {
     if let Some(claim) = claim {
-        claim.reserve(Path::new(ROOT))?;
+        claim.reserve_in(Path::new(ROOT), recovery::current(state).await?)?;
     }
     Ok(())
 }
 
 pub(super) fn documents(record: &Record, request: &Request) -> Result<Vec<ContextDocument>> {
-    let claim = Claim::load(&request.labels[LABEL], Some(&record.call_id))?;
+    let claim = Claim::load(&request.labels[LABEL], &record.call_id)?;
     ensure!(
         claim.matches(record) && request.digest() == claim.digest,
         "wrong review input"
@@ -212,7 +217,7 @@ pub(super) fn independent_targets(
 
 pub(super) fn before_terminal(record: &Record, text: &str) -> Result<bool> {
     let commit = record.labels.get(LABEL).context("missing commit")?;
-    let usable = Claim::load(commit, Some(&record.call_id))
+    let usable = Claim::load(commit, &record.call_id)
         .and_then(|claim| claim.evidence(record))
         .is_ok();
     let account = record
@@ -340,7 +345,7 @@ pub(super) fn bind(
     let commit = record.labels.get(LABEL);
     match commit
         .context("missing release commit")
-        .and_then(|id| Claim::load(id, Some(&record.call_id)))
+        .and_then(|id| Claim::load(id, &record.call_id))
         .and_then(|c| {
             let binding = c.binding(record)?;
             if result["structured"]["verdict"] == "approve"

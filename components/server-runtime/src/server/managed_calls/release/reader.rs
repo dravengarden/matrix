@@ -100,7 +100,12 @@ pub fn start(state: &Arc<AppState>) {
                 break;
             };
             reply(peer, policy().ok().map(|p| p.reader_uid), async |commit| {
-                lookup(Claim::load(&commit, None), async |claim| {
+                let journal = recovery::current(&state)
+                    .await
+                    .map_err(|_| "journal_unavailable")?;
+                let review = journal.review(&commit).map_err(|_| "verdict_refused")?;
+                drop(journal);
+                lookup(Claim::load(&commit, &review.votes[0].call), async |claim| {
                     let store = state.store.as_ref().ok_or("store_unavailable")?;
                     match store.managed_call(&claim.parent, &claim.call).await {
                         Ok(found) => Ok(found),
