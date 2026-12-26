@@ -44,6 +44,7 @@ impl World {
     fn give(&mut self, command: Command) -> Decided {
         let context = Context::Open;
         let facts = Facts {
+            prompts_held: false,
             open: true,
             unread: false,
             context,

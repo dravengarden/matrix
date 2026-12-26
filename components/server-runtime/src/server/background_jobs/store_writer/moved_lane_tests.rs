@@ -631,7 +631,10 @@ async fn finish(lane: &mut MovedLane) {
     let finished = async {
         while lane.is_active() {
             lane.pump(&HashSet::new());
-            lane.changed().await;
+            // Nothing wakes a lane that is done, only its longest wait.
+            if lane.is_active() {
+                lane.changed().await;
+            }
         }
     };
     let limit = Duration::from_secs(20);
@@ -931,7 +934,9 @@ const NOTE_CLEAR: &str = "INSERT INTO settings(key, value, updated_at_ms) \
 async fn an_old_note_of_a_clear_does_not_meet_a_session_that_is_read_again() {
     let reads: fn(&Job) -> bool = |job| matches!(job, Job::Note(_));
     for forgets in [false, true] {
-        let world = world(Limits::default()).await;
+        let mut world = world(Limits::default()).await;
+        // Its own lane would finish the Clear too, if it starts late enough.
+        world.stop().await;
         world.sql(NOTE_CLEAR);
         let (config, mut reports) = world.config();
         let mut lane = MovedLane::start(&world.store, config, None).await.unwrap();

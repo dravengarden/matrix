@@ -519,12 +519,13 @@ another release writes it. The numbers are in `components/store/src/ledger_forma
 | 8 | `LIBRARY_ORDERS` | Library: the two orders of the sidebar | 7 |
 | 9 | `NOTIFICATIONS` | Notification deliveries | 10 |
 | 10 | `PINS` | Pinned documents and their snapshots | 7 |
-| 11 | `CATALOG` | Catalog | 10 |
+| 11 | `CATALOG` | Catalog, read only. No release writes it, see `CATALOG_MOVE` | 10 |
 | 12 | `INCIDENTS` | Incidents | 10 |
 | 13 | `SESSIONS` | Sessions are actors | 7 |
 | Provisional | `ACKNOWLEDGEMENTS` | Task acknowledgements | 9 |
 | Provisional | `WORK` | Notices, watches, background commands, browsers, calls, approvals and workflows, in one move | 9 |
 | Provisional | `WIDGETS` | Widgets | 10 |
+| Provisional | `CATALOG_MOVE` | Catalog, with a generation for each move | 10 |
 
 13 had a reader first, which runs the actors of sessions and moves none. The release
 that writes it moves none by itself either: only `matrix operator session-moves` does,
@@ -3884,8 +3885,41 @@ that commit decides. It can be repeated until then. The old rows stay. A person
 starts it; no release or restart does. The way back first
 settles what the ledger owes and then does the same in the other direction.
 
-**Ledger format** `CATALOG` means "the catalog is in the ledger". Its number is in
-the table under "Rollback floor".
+**Each move has a generation**, a fence and an end in one commit, in both
+directions, like the work. The generation is in the row of the move in the ledger
+and in the mark of the main Store, behind a colon.
+
+- **Another generation.** A main Store and a ledger from two moves are never used
+  together, also if they have the same rows. A person chooses, as after a restore.
+- **The fence.** While the mark says `moving`, the main Store refuses to add, change or
+  delete a row of the catalog. On the way back the rows are written first, then marked, then compared.
+  A row that was deleted in between stops the way back, and the ledger gives it back.
+  A choice after a restore is compared in the same way with what the person saw.
+- **An end that cannot be noted** makes the catalog unavailable until the next start,
+  which finds out where it is. Nobody can choose a side until then.
+- **A ledger without rows** ends a move only if it is the one of that move. It notes the
+  generation (`core_begun_moves`) before the mark. An older copy does not have it, so a
+  person decides.
+- **Choosing the main Store.** Until the ledger has agreed, the mark is one that fits to no
+  ledger, so a start asks again. What the ledger still owes goes in the commit that
+  removes its rows, and not before.
+
+PostgreSQL has no such fence. No installation there has moved its catalog.
+
+- Verified-by: `test:components/server-runtime/src/server/catalog/tests/restored/orders.rs::a_copy_from_before_another_move_asks_a_person`
+- Verified-by: `test:components/server-runtime/src/server/catalog/tests/restored/orders.rs::no_row_of_the_catalog_is_deleted_during_a_move`
+- Verified-by: `test:components/server-runtime/src/server/catalog/tests/restored/orders.rs::a_row_deleted_before_the_fence_stops_the_way_back`
+- Verified-by: `test:components/server-runtime/src/server/catalog/tests/restored/orders.rs::a_choice_does_not_cover_a_row_that_is_deleted_afterwards`
+- Verified-by: `test:components/server-runtime/src/server/catalog/tests/restored/orders.rs::no_row_of_the_catalog_is_added_or_changed_during_a_move`
+- Verified-by: `test:components/server-runtime/src/server/catalog/tests/restored/orders.rs::an_older_empty_ledger_does_not_end_a_move`
+- Verified-by: `test:components/server-runtime/src/server/catalog/tests/restored/orders.rs::a_killed_choice_is_made_again_or_is_over`
+- Verified-by: `test:components/server-runtime/src/server/catalog/tests/restored/orders.rs::a_failed_choice_changes_nothing`
+- Verified-by: `test:components/server-runtime/src/server/catalog/tests/restored/orders.rs::an_end_that_is_not_noted_closes_the_catalog`
+- Verified-by: `test:components/server-runtime/src/server/catalog/tests/restored/orders.rs::a_killed_way_back_leaves_all_rows_or_none`
+
+**Ledger format** `CATALOG_MOVE` means "the catalog is in the ledger, and its moves have
+generations". It is not `CATALOG`: releases that read only that one would write the mark
+without the generation, so a rollback must not select them.
 The move records it in its commit. It is not in `WRITES`, so the move
 refuses with `rollback_release_unverified`. It also refuses until the host's rollback floor reaches it.
 
@@ -5568,7 +5602,7 @@ today as well. Therefore all Claude accounts start held after a restore, see
    | Slice | Source | State |
    | --- | --- | --- |
    | Usage: events, producers, execution Machines | `store/usage/` | Built |
-   | Machines: reads and status writes. Enrolment, revocation and the binding of the encryption key stay as they are | `store/machines/` | Built |
+   | Machines: reads and status writes, enrolment, revocation and the binding of the encryption key | `store/machines/` | Built |
    | Admission policy and tool grants, with passive spend | `store/admission_ledger/`, `store/p10_management/`, `store/supply/tool_grants.rs` | Built |
    | Auth and push subscriptions. Only the source, the rows stay in the main tables | `store/auth/`, `store/push_subscriptions.rs` | Built |
    | Holds and fences | `store/account_controls.rs` | Built |
@@ -5743,9 +5777,59 @@ usage reading, neither by the poller nor by a person's Refresh, and no due reset
   which is what a reset is for. An account has at most one schedule, so its release
   sends at most one, under the usual spacing of the Provider.
 
+#### Holds in the ledger
+
+`store/account_controls/ledger.rs` serves the holds, the fences owed to Machines and
+the restores dealt with from `core_holds_*`. Nothing can move them there: the format is
+provisional, only tests move them, and no start looks for them yet. The registry of the
+accounts is not a part of this.
+
+- The recorded answers of the main Store (`hold_gate_tests.json`,
+  `hold_reader_tests.json`) and its contracts are the same from the ledger, except for
+  the readers of point 2 below, which are closed.
+- A move holds the place of the holds alone. A refusal that arrives waits, and is
+  stored where the move left the others. Another process gets an error from the mark
+  on, so its Machine keeps the event.
+- The ledger decides where they are. If it is missing, older, damaged or not
+  readable, every read and write fails, and each gate takes that for a hold. Unlike
+  for other new domains, a host without the floor is no exception.
+- A transaction of another domain that reads the old rows reads the mark first. From
+  the mark on it finds every account held.
+- Each move has a generation, as for the work. A ledger with holds of another generation
+  than the mark, or a main Store without the mark, holds every account. A person puts
+  back the two stores that belong together. Nothing is stored in the ledger before the
+  main Store has `moved`. So if the process ends between the commit and that mark, and an
+  older ledger without the holds comes back, the old rows are still complete.
+- A start that cannot read the ledger and finds no mark leaves the mark `unreadable`. No
+  ledger that is found later takes it back, also not one that can be read and has no
+  holds. Only the owner does, with the answer that no move took place. Nothing asks for
+  that answer yet, and a release that can move the holds needs a way to give it.
+- A mark that a start finds out comes in one commit with the triggers that refuse every
+  change of the old rows.
+- Verified-by: `test:components/store/src/store/account_controls/ledger_tests.rs::after_a_ledger_that_could_not_be_read_only_a_person_opens_the_accounts`
+- Verified-by: `test:components/store/src/store/account_controls/ledger_tests.rs::an_older_ledger_after_a_kill_loses_no_hold`
+- Verified-by: `test:components/store/src/store/account_controls/ledger_tests.rs::nothing_reaches_the_ledger_before_the_move_is_noted`
+- Verified-by: `test:components/store/src/store/account_controls/ledger_tests.rs::a_found_mark_is_never_there_without_its_guards`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_holds.rs::a_doubt_about_the_holds_opens_no_account`
+
+Before a release can move them:
+
+1. A start looks for them before the controls load, and gives them the open Home before
+   the check after a restore.
+2. Four readers ask the ledger instead of being closed: `child_capacity.rs` (child
+   agents and workflows), `background_commands/queries.rs`, and the promotion of a
+   native sign-in in `portable/sign_in.rs`, which reads twice. They take the place
+   before their transaction, as the usage reading does with `hold_on`. The first two
+   decide and commit in the main Store, so a hold may not be stored between the two:
+   its writer has to wait for them.
+3. `accounts.hold_after_restore` is on. If the main Store is put back to before the move
+   and the ledger is gone as well, no mark is left, and only this holds the accounts.
+4. The lease of a running workflow (`workflows/reconcile.rs`) is renewed when the hold
+   cannot be read. That is so today, sends nothing by itself, and is not changed here.
+
 #### Moving auth
 
-Agreed by the owner on 2026-12-24, see the answers below. There is no switch yet. The rows go
+Agreed by the owner on 2026-12-24, see the answers below. The rows go
 to `auth.sqlite3`, as decided, and not into the ledger. What is said here about a
 source that does not answer holds for either.
 
@@ -5869,6 +5953,35 @@ asked for a sign-in before that and so got the rows left behind.
 While the mark is there, the main Store refuses new and changed rows in the tables
 left behind. Only the row of a user can still be added and deleted.
 
+**The switch** (`store/auth/switch.rs`) works like that of the library:
+
+    matrix operator home-domains --domain sign_ins --to home
+
+It only leaves a note, `auth.asked`. The next start moves the sign-ins after the
+migrations and before it looks for them, off the runtime's thread, before any
+background work. `--to main` takes the request back while they are still there.
+
+- No release can do it yet. `ledger_format::AUTH` is provisional, so the request gets
+  `rollback_release_unverified`. The release that may do it needs the number in
+  `WRITES`, and the host's floor has to rule out every release that reads the old rows.
+- One request is one try. After a refusal, or a start that ended during it, the note
+  says why, and no later start tries again until somebody asks again.
+- A request from a backup does not count: the note names the last restore of the main
+  Store. If it is not known whether that was restored, nothing moves.
+- The note has the number of rows of each table and the time it took, and no name.
+
+Who has to sign in again:
+
+| Step | Who |
+| --- | --- |
+| The request, the move, a refused or interrupted move | Nobody. As at any restart, a sign-in that is just going on starts over |
+| The restart after the move | Nobody |
+| The main Store is locked at a start after the move | Nobody. That start ends with the reason |
+| `auth.sqlite3` is missing, damaged or of another move | Nobody, but every request with a sign-in gets 503 until the file is back |
+| The main Store is restored from a backup after the move | Administrators. Invitations are void |
+| The main Store is restored from a backup before the move, the file is not | Every request with a sign-in gets 503: the file does not belong to it. Both have to come from the same backup |
+| `auth.sqlite3` is restored, or its origin counts as restored because the record in the Home is gone | Everybody, also devices, API tokens and push subscriptions. Invitations are void |
+
 **The way back** is the release from step 4, which reads the file. An older release is
 refused by the host's floor. The rows are not copied back, and the mark is not
 removed by hand: the main rows are as old as the move, so every sign-out,
@@ -5907,6 +6020,44 @@ move, and no answer changes.
 6. The move may run once 1 to 5 are done and the drill has passed.
 
 Not decided: enrolling and revoking a Machine from the command line.
+
+#### Machines in the ledger
+
+`store/machines/ledger.rs` serves Machines and enrolment tokens from
+`core_machines_*`. Nothing can move them there: the format is provisional, only
+tests move them, and no start looks for them yet.
+
+- A token is used in the commit that writes its Machine. A revocation removes the
+  token of its Machine in the same commit.
+- `machines/answers.json` has the answers of the main Store to a fixed list of
+  requests, recorded before. The ledger gives the same ones.
+- From the mark on, the main Store refuses every change of both old tables. This
+  covers other processes, and the statements with which accounts and Plugins lock a
+  Machine. So the command line cannot revoke an old row and report success. It gets
+  an error, until it is decided how it reaches the Controller.
+- A ledger that is lost or cannot be read refuses each request. No Machine is taken
+  for current or for unknown.
+- The generation, the mark `unreadable` and its guards work as for the holds. The one
+  difference: while the host's floor shows that no release could have moved them, a
+  ledger that cannot be read says nothing, and the old rows are used.
+- Verified-by: `test:components/store/src/store/machines/ledger_tests.rs::no_other_ledger_brings_a_revoked_machine_back`
+
+Before a release can move them:
+
+1. A start looks for them before anything asks for a Machine.
+2. Accounts, Plugins and usage ask one function whether the Machine is current and
+   has this key. Eight places read the old rows without a lock or before it, where
+   the fence does not stop them: `portable.rs` (two), `portable/sign_in.rs`,
+   `browser_pending_navigations.rs` (two), `browser_share_resets.rs`,
+   `account_removals.rs`, `native_admission.rs`. So do `session_dimensions.rs` and
+   both files of the usage.
+3. `sessions` and `usage_execution_machines` refer to `machines` by foreign key. A
+   Machine enrolled after the move is not there, so they have to move first.
+4. The reserved local Machine is written with a session (`policy_profiles/fence.rs`).
+
+For the owner: after a restore, a Machine that was revoked since the backup is
+admitted again. That is so today, with the main Store, and would be so with the
+ledger. Whether a restore should close Machines is not decided.
 
 #### Open points
 

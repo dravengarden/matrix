@@ -6,7 +6,8 @@ use super::*;
 use crate::{
     actor_ledger::{HomeWriter, RecoveryEvidence, Startup},
     store::{
-        agents::home::rows::CatalogTables, managed_calls::ledger::CallTables,
+        account_controls::ledger::HoldTables, agents::home::rows::CatalogTables,
+        machines::ledger::MachineTables, managed_calls::ledger::CallTables,
         notices::ledger::NoticeTables, notices::watches::WatchTables,
         runtime_incidents::SignalTables, session_pinned_docs::home::PinTables, tasks::TaskTables,
         workflows::ledger::WorkflowTables,
@@ -82,10 +83,21 @@ async fn case<D: Domain>(ended: Ended) {
         moved.await.unwrap();
     } else {
         open.install_core::<D>().unwrap();
+        open.install_core::<Begun>().unwrap();
+        let begun = |tx: &CoreTx<'_, Begun>| {
+            let row = "INSERT INTO core_begun_moves VALUES(?,'g')";
+            Ok(tx.execute(row, [D::NAME])?)
+        };
+        open.core(WriteClass::Control, begun).await.unwrap();
     }
     // Of the same move, but its end is not noted.
     let mark = store.moved_mark::<D>().await.unwrap();
-    let mark = mark.map_or(MOVING.to_owned(), |mark| mark.replace(MOVED, MOVING));
+    let begun = if D::REPEATS {
+        move_mark(MOVING, "g")
+    } else {
+        MOVING.to_owned()
+    };
+    let mark = mark.map_or(begun, |mark| mark.replace(MOVED, MOVING));
     store.set_moved_mark::<D>(Some(&mark)).await.unwrap();
     // Those that move together have the same mark.
     for name in D::TOGETHER {
@@ -149,4 +161,10 @@ async fn an_open_move_of_a_later_domain_without_its_ledger_is_lost() {
     both::<WorkflowTables>().await;
     both::<WatchTables>().await;
     both::<NoticeTables>().await;
+}
+
+#[tokio::test]
+async fn an_open_move_of_a_dark_domain_without_its_ledger_is_lost() {
+    both::<HoldTables>().await;
+    both::<MachineTables>().await;
 }

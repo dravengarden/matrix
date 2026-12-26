@@ -4,8 +4,8 @@
 //!
 //! A start only finds out where each of them is and serves it from there. A
 //! person moves one through the local operator endpoint of the running
-//! Controller, and takes the placement or the catalog back. The library is moved by the next start, which the
-//! endpoint only asks for it.
+//! Controller, and takes the placement or the catalog back. The library and the
+//! sign-ins are moved by the next start, which the endpoint only asks for it.
 use std::{
     path::PathBuf,
     sync::{Arc, Weak},
@@ -48,13 +48,16 @@ pub enum Domain {
     Notifications,
     /// Folders, places, drafts and Trash. Only a start moves them.
     Library,
+    /// Who may sign in. They go to a file beside the main Store and not into the
+    /// ledger. Only a start moves them, and they do not move back.
+    SignIns,
     /// Calls, commands, workflows, watches, approvals and all their notices. Only a
     /// start moves them.
     Work,
 }
 
 impl Domain {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::Placement,
         Self::Receipts,
         Self::Experiments,
@@ -63,6 +66,7 @@ impl Domain {
         Self::Incidents,
         Self::Notifications,
         Self::Library,
+        Self::SignIns,
         Self::Work,
     ];
 
@@ -71,11 +75,12 @@ impl Domain {
             Self::Placement => ledger_format::PLACEMENT,
             Self::Receipts => ledger_format::RECEIPTS,
             Self::Experiments => ledger_format::EXPERIMENTS,
-            Self::Catalog => ledger_format::CATALOG,
+            Self::Catalog => ledger_format::CATALOG_MOVE,
             Self::PinnedDocuments => ledger_format::PINS,
             Self::Incidents => ledger_format::INCIDENTS,
             Self::Notifications => ledger_format::NOTIFICATIONS,
             Self::Library => ledger_format::LIBRARY,
+            Self::SignIns => ledger_format::AUTH,
             Self::Work => ledger_format::WORK,
         }
     }
@@ -268,6 +273,8 @@ impl Parts {
             // `library::start` does it, once everything else is connected, and
             // `connect` the work.
             Domain::Library | Domain::Work => Ok(()),
+            // The start has found them, before the Home was open.
+            Domain::SignIns => Ok(()),
         }
     }
 
@@ -281,6 +288,7 @@ impl Parts {
             Domain::Incidents => self.store.incidents_place().await,
             Domain::Notifications => self.deliveries.domain_place(),
             Domain::Library => self.store.library_place().await,
+            Domain::SignIns => self.store.sign_ins_place(),
             Domain::Work => self.store.work_place().await,
         })
     }
@@ -313,6 +321,10 @@ impl Parts {
         if domain == Domain::Library {
             return self.store.ask_library(target.place()).await;
         }
+        if domain == Domain::SignIns {
+            let floor = self.files.floor.as_deref();
+            return self.store.ask_sign_ins(target.place(), floor).await;
+        }
         if domain == Domain::Work {
             let floor = self.files.floor.as_deref();
             return self.store.ask_work(target.place(), floor).await;
@@ -344,7 +356,9 @@ impl Parts {
                     "waiting pushes do not move back; \
                      every release that may run here sends them from the ledger"
                 ),
-                Domain::Library | Domain::Work => unreachable!("a start moves them"),
+                Domain::Library | Domain::SignIns | Domain::Work => {
+                    unreachable!("a start moves them")
+                }
             };
         }
         let (Some(home), Some(floor)) = (&self.files.places.home, &self.files.floor) else {
@@ -375,7 +389,7 @@ impl Parts {
                     .move_there(&self.store, &service, moving)
                     .await
             }
-            Domain::Library | Domain::Work => unreachable!("a start moves them"),
+            Domain::Library | Domain::SignIns | Domain::Work => unreachable!("a start moves them"),
         }
     }
 }
@@ -418,6 +432,11 @@ impl HomeDomains {
                 if let Some(asked) = self.parts.store.library_asked().await? {
                     shown["asked"] = serde_json::to_value(asked)?;
                 }
+            }
+            if domain == Domain::SignIns
+                && let Some(asked) = self.parts.store.sign_ins_asked().await?
+            {
+                shown["asked"] = serde_json::to_value(asked)?;
             }
             if domain == Domain::Work
                 && let Some(asked) = self.parts.store.work_asked().await?

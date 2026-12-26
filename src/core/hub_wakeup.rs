@@ -39,10 +39,64 @@ fn is_current(session: &Session, generation: u64) -> bool {
         && session.handoff_fences.superseded_by.is_none()
 }
 
+/// How long after a start a Machine may take to report its workers: the
+/// `RUNTIME_RECONCILIATION_GRACE` of the server.
+pub const WORKERS_BACK_MS: i64 = 45_000;
+
+const RETIRED_TITLE: &str = "Scheduled wakeup not sent";
+const RETIRED_DETAIL: &str = "The agent of this session wakes itself, so Matrix did not send a wakeup that was stored for it. Matrix knows of no running process that will wake for it. If the session does not go on, send it a message.";
+
 impl Hub {
+    /// The Claude CLI wakes itself: a prompt of Matrix would be a second one.
+    /// Whatever arms, moves or fires a wakeup asks this, also for one that an
+    /// earlier release stored.
+    #[must_use]
+    pub fn wakes_itself(&self, session_id: &str) -> bool {
+        let family = |provider: &str| crate::account_controls::custody_family(provider);
+        self.session_account(session_id)
+            .is_some_and(|(provider, _)| family(&provider) == "anthropic")
+    }
+
+    /// The end of a stored wakeup whose agent wakes itself. Nothing is sent.
+    /// Whether a worker is there is known only once its Machine is back.
+    fn retire_wakeup(&self, session_id: &str, generation: u64, fire_at_ms: i64, prompt: String) {
+        if self.session_runtime_reconciliation_pending(session_id) {
+            self.arm_wakeup_timer(session_id, generation, fire_at_ms, prompt);
+        } else if self.clear_persisted_wakeup_if_current(session_id, generation) {
+            tracing::info!(session = %session_id, "the agent wakes itself; dropped its stored wakeup");
+            self.tell_wakeup_retired(session_id);
+        }
+    }
+
+    /// Say so in the timeline, unless a worker is there that wakes itself.
+    pub(in crate::core) fn tell_wakeup_retired(&self, session_id: &str) {
+        let works = {
+            let sessions = self.inner.sessions.lock();
+            sessions.get(session_id).is_none_or(|session| {
+                !super::rule_inputs::rule_status(session.meta.status).stopped()
+                    || session.meta.recoverable_live_worker
+            })
+        };
+        if !works {
+            self.tell_wakeup_not_sent(session_id);
+        }
+    }
+
+    pub(in crate::core) fn tell_wakeup_not_sent(&self, session_id: &str) {
+        let update = serde_json::json!({
+            "sessionUpdate": "notice",
+            "severity": "warning",
+            "title": RETIRED_TITLE,
+            "description": RETIRED_DETAIL,
+        });
+        self.push(session_id, super::Event::Update { update });
+        self.broadcast_session(session_id);
+    }
+
     /// Re-arm a persisted wakeup on startup (absolute `fire_at_ms`, no re-persist
     /// — it's already in the DB). Already-overdue ones fire one at a time per account
-    /// (catch-up for time the daemon was down).
+    /// (catch-up for time the daemon was down). One whose agent wakes itself is
+    /// armed too, to be retired when it is due and the workers are known.
     pub fn rearm_wakeup(&self, session_id: &str, fire_at_ms: i64, prompt: String) {
         // The actor has its own; that of the main Store is from before the move.
         if self.is_actor_session(session_id) {
@@ -56,14 +110,14 @@ impl Hub {
         } else {
             0
         };
-        if let Some(tx) = self.inner.scheduler_tx.lock().as_ref() {
-            let _ = tx.try_send(crate::scheduler::ScheduleCmd::Arm {
-                session_id: session_id.to_owned(),
-                generation,
-                fire_at_ms,
-                prompt,
-            });
-        }
+        drop(sessions);
+        let known_at_ms = chrono::Utc::now().timestamp_millis() + WORKERS_BACK_MS;
+        let at_ms = if self.wakes_itself(session_id) {
+            fire_at_ms.max(known_at_ms)
+        } else {
+            fire_at_ms
+        };
+        self.arm_wakeup_timer(session_id, generation, at_ms, prompt);
     }
 
     /// Tell the scheduler a human turn arrived for a session, resetting its
@@ -92,10 +146,23 @@ impl Hub {
     /// The same with the time of the wakeup. An actor hears of it by a report,
     /// which is repeated until it is stored.
     pub fn schedule_wakeup_at(&self, session_id: &str, fire_at_ms: i64, prompt: String) {
+        self.schedule_asked_wakeup(session_id, fire_at_ms, prompt, None);
+    }
+
+    /// The same for the request `asked` of a worker, which an actor hears once
+    /// however often the worker repeats it.
+    pub fn schedule_asked_wakeup(
+        &self,
+        session_id: &str,
+        fire_at_ms: i64,
+        prompt: String,
+        asked: Option<crate::matrix_session_rules::session::Asked>,
+    ) {
         if self.actor_has_rows(session_id) {
             let rule = crate::matrix_session_rules::session::Command::ArmWakeup {
                 id: format!("w-{}", uuid::Uuid::new_v4().simple()),
                 at_ms: fire_at_ms,
+                asked,
             };
             let late = super::Late {
                 rule: rule.clone(),
@@ -296,7 +363,7 @@ impl Hub {
     /// transaction that stores the prompt, and the prompt's id names the
     /// scheduled time, so a crash anywhere leaves one or the other and a
     /// replay finds the prompt it already produced. Returns whether this
-    /// firing used up the wakeup.
+    /// firing used up the wakeup and its turn: one that is retired takes none.
     pub fn fire_wakeup(&self, session_id: &str, generation: u64, prompt: String) -> bool {
         if self.missed_in_trash(session_id) {
             return false;
@@ -311,6 +378,10 @@ impl Hub {
                 _ => return false,
             }
         };
+        if self.wakes_itself(session_id) {
+            self.retire_wakeup(session_id, generation, fire_at_ms, prompt);
+            return false;
+        }
         if self.is_managed_child(session_id) || self.is_automation_run(session_id) {
             // Another controller owns this conversation and refuses the prompt.
             return self.clear_persisted_wakeup_if_current(session_id, generation);

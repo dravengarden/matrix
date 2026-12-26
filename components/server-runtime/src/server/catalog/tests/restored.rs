@@ -14,6 +14,8 @@ use crate::{
     },
 };
 
+mod orders;
+
 const OWNER: &str = OWNERS[0];
 const CODE: &str = "catalog_differs_after_restore";
 

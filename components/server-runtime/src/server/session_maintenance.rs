@@ -637,6 +637,7 @@ async fn retry_sessions(state: &Arc<AppState>, sessions: &[crate::core::SessionM
     };
     let drains = retry_waiting_sessions(state, &read.sessions, &read.heads);
     actor_queues::show_what_stays(&state.hub, &read.sessions, &read.heads);
+    actor_queues::show_prompts_held(&state.hub, &read.heads);
     queues.go_on(drains).await;
 }
 

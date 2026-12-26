@@ -8,7 +8,11 @@ use anyhow::Result;
 #[derive(Debug, PartialEq, Eq)]
 pub enum Evidence {
     LiveOrUnsupported,
+    /// Nothing is known of it. This database can be an older copy, and the session can
+    /// live.
     Missing,
+    /// It was purged, and nobody recorded where its worktree is.
+    Purged,
     ArchivedPurge,
     Deleted {
         runtime: String,
@@ -67,7 +71,14 @@ pub(super) const ISOLATED_WEB: &str = "origin = 'web' AND workspace_source_path 
     AND cwd <> ''";
 
 impl Store {
+    /// # Errors
+    /// When the main Store cannot be read.
     pub async fn worktree_deletion(&self, id: &str) -> Result<Evidence> {
+        // The rows of a session with a mark are old, or contradict the ledger. A purge
+        // leaves it alone too. Asked first: with the mark gone, the rows count again.
+        if self.has_session_mark(id).await? {
+            return Ok(Evidence::LiveOrUnsupported);
+        }
         // Absolute deadlines can still be rolled back by plugin uninstall.
         // Wait for the DELETE receipt on those rows.
         let current: Option<(bool, String, Option<String>, bool)> = match &self.backend {
@@ -102,27 +113,36 @@ impl Store {
                 incarnation,
             });
         }
-        let purged: bool = match &self.backend {
+        Ok(if self.says(HISTORICAL, id).await? {
+            Evidence::ArchivedPurge
+        } else if self.says(NOTED, id).await? {
+            Evidence::Purged
+        } else {
+            Evidence::Missing
+        })
+    }
+
+    /// The answer of a query that asks one question about a session.
+    async fn says(&self, query: &str, id: &str) -> Result<bool> {
+        Ok(match &self.backend {
             StorageBackend::Postgres(db) => {
-                sql::query_scalar(HISTORICAL)
+                sql::query_scalar(query)
                     .bind(id)
                     .fetch_one(&db.pool)
                     .await?
             }
             StorageBackend::Sqlite(db) => {
-                sql::query_scalar(HISTORICAL)
+                sql::query_scalar(query)
                     .bind(id)
                     .fetch_one(&db.pool)
                     .await?
             }
-        };
-        Ok(if purged {
-            Evidence::ArchivedPurge
-        } else {
-            Evidence::Missing
         })
     }
 }
+
+/// Written with every purge. A row that is only missing says nothing.
+const NOTED: &str = "SELECT EXISTS (SELECT 1 FROM session_purges WHERE session_id = $1)";
 
 type DeletedRow = (String, Option<String>, String, Option<String>, bool);
 macro_rules! archive {

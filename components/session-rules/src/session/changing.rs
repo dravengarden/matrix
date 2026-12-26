@@ -49,6 +49,17 @@ pub struct Load {
     pub drafts: Vec<Item>,
 }
 
+impl Load {
+    /// Whether anything of it leaves without a person.
+    #[must_use]
+    pub fn has_automatic(&self) -> bool {
+        let owner = |it: &Message| it.by.is_owner() && it.origin == Some(it.by.clone());
+        self.message.as_ref().is_some_and(|it| !owner(it))
+            || self.queue.iter().any(|item| !item.is_persons())
+            || self.drafts.iter().any(|item| item.schedule.is_some())
+    }
+}
+
 /// The queued item whose text the message has, and whether it still has it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Consumed<'a> {
