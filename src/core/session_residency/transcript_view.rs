@@ -149,17 +149,7 @@ impl TranscriptView {
         if !self.durable.contains(&seq) {
             return Ok(None);
         }
-        tx.row(seq).await?.map(|row| self.decode(row)).transpose()
-    }
-
-    fn decode(&self, mut row: crate::store::transcripts::Row) -> Result<Envelope> {
-        let cmid = crate::persistence::take_persisted_cmid(&mut row.payload);
-        Ok(Envelope {
-            session_id: self.id.clone(),
-            seq: row.seq,
-            cmid,
-            event: serde_json::from_value(row.payload)?,
-        })
+        Ok(tx.row(seq).await?.and_then(|row| tx.envelope(row)))
     }
 
     /// Merge newest first. Never infer a contiguous set of *row* keys from
@@ -194,17 +184,21 @@ impl TranscriptView {
             if stored.is_none() && pending.is_none() {
                 break true;
             }
-            if rows.len() == limit {
-                break false;
-            }
             let row = if pending >= stored {
                 if pending == stored {
                     batch.next();
                 }
                 live.next().expect("live key").1.row.clone()
             } else {
-                self.decode(batch.next().expect("stored key"))?
+                // Only readable rows count toward the limit or its lookahead.
+                let Some(row) = tx.envelope(batch.next().expect("stored key")) else {
+                    continue;
+                };
+                row
             };
+            if rows.len() == limit {
+                break false;
+            }
             bytes = bytes.saturating_add(serde_json::to_vec(&row)?.len());
             if bytes > HOT_TAIL_MAX_BYTES && !rows.is_empty() {
                 break false;

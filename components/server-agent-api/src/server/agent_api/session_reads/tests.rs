@@ -839,6 +839,11 @@ async fn transcript_view_skips_unknown_events_across_page_boundaries() {
         json!(view.history_page(10, 10).await.unwrap()),
         json!(expected)
     );
+    // An unreadable prefix alone must not advertise another page.
+    assert_eq!(
+        json!(view.history_page(10, 4).await.unwrap()),
+        json!(expected)
+    );
     let (first, cursor, start) = view.history_page(10, 3).await.unwrap();
     assert_eq!(json!(first), json!(expected.0[1..]));
     assert_eq!((cursor, start), (Some(2), false));
