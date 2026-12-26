@@ -117,7 +117,8 @@ impl Rows {
             if doc.lost_object.take().is_some() {
                 doc.closed = true;
                 doc.document = serde_json::json!({
-                    "schema": "cowboy.widget/1", "title": "Widget document lost",
+                    "schema": super::interactions::DOCUMENT_SCHEMA,
+                    "title": "Widget document lost",
                     "root": {"type": "text", "text": "The stored document is missing or damaged."}
                 })
                 .to_string();

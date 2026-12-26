@@ -8,6 +8,9 @@ use crate::store::transcripts::Find;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
+/// Schema of the documents that widget interactions refer to.
+pub(super) const DOCUMENT_SCHEMA: &str = "cowboy.widget/1";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredInteraction {
     pub cmid: String,
@@ -327,7 +330,7 @@ mod tests {
             .insert_session(&super::super::super::storage_contract_tests::session("s1"))
             .await
             .unwrap();
-        let document = json!({"schema":"cowboy.widget/1","title":"t","root":{"type":"divider"}});
+        let document = json!({"schema":DOCUMENT_SCHEMA,"title":"t","root":{"type":"divider"}});
         store
             .publish_session_widget(
                 &store.widget_write_now("s1").await.unwrap(),
