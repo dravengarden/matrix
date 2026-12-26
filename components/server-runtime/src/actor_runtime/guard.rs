@@ -364,7 +364,7 @@ impl Teller {
                     let error = format!("{error:#}");
                     tracing::warn!(error, "an alarm was told and could not be marked");
                 }
-                Err(_) => tracing::warn!("marking an alarm panicked"),
+                Err(error) => tracing::warn!(%error, "marking an alarm panicked"),
             }
         }
         let prune = self
@@ -609,8 +609,8 @@ impl Incidents {
                 match tokio::time::timeout(LIMIT, note).await {
                     Ok(Ok(())) => {}
                     Ok(Err(error)) => tracing::warn!(%error, "an alarm has no incident"),
-                    Err(_) => {
-                        tracing::warn!("the store takes no incident of an alarm in time");
+                    Err(error) => {
+                        tracing::warn!(%error, "the store takes no incident of an alarm in time");
                         return;
                     }
                 }
