@@ -339,3 +339,59 @@ pub struct DeviceReport {
     pub body: String,
     pub signature: String,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostResources {
+    pub memory_total_bytes: u64,
+    pub memory_available_bytes: u64,
+    pub swap_total_bytes: u64,
+    pub swap_free_bytes: u64,
+    pub load_1m_milli: u64,
+    pub cpu_count: u32,
+    pub disk_total_bytes: u64,
+    pub disk_available_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_memory_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_headroom_bytes: Option<u64>,
+    pub uptime_seconds: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_low_watermark_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser: Option<BrowserResources>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BrowserResources {
+    pub running: u32,
+    pub max_instances: u32,
+    pub memory_bytes: u64,
+    pub budget_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub occupied_slots: Option<u32>,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativeProfileReceipt {
+    pub account_id: ProviderAccountId,
+    pub provider_id: String,
+    pub request_id: String,
+    pub generation: u64,
+    pub method: String,
+    pub provider_version: String,
+    pub generation_digest: String,
+    pub auth_contract_fingerprint: String,
+    pub identity: NativeIdentity,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativeLoginSpec {
+    pub generation: u64,
+    pub method: String,
+    pub provider_version: String,
+    pub generation_digest: String,
+}
