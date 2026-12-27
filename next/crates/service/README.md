@@ -188,6 +188,12 @@ on every new worker, and a prompt waits until that worker reports exactly
 this mode. This holds after the flag is switched off as well. A running turn
 keeps the mode it started with and takes no additions after a change.
 
+A report names a value, not the change it belongs to. The worker handles
+changes in order, so a report confirms a choice only after the changes sent
+before it were answered, or when nothing sent earlier can report that value.
+A change that stays without an answer keeps the prompt; another value, or End
+and Resume, frees it. Model and effort follow the same rule.
+
 An agent cannot choose a mode. A session it creates or prompts runs with no
 more than the narrower of its own chosen and running mode. A provider without
 modes is refused in that case.
@@ -231,9 +237,9 @@ session and up to 256 characters, and answers with at most 20 paths relative to
 that checkout. Only the person of the session may ask. The checkout comes from
 the ledger and never from the request.
 
-A page refuses a row with a field it does not know. So `files` is given only to
-a caller which names it in the `matrix-reads` header (comma separated names). A
-page which is still open from before an update keeps working.
+An earlier page refuses a row with a field it does not know. So `files` is
+given only to a caller which names it in the `matrix-reads` header (comma
+separated names), and a page still open from before an update keeps working.
 
 Ignored and hidden files stay out and links are not followed. A Machine holds
 at most four searches, two of one session and ten in a second. An absent,

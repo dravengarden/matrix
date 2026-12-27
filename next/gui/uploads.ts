@@ -3,6 +3,7 @@ import {
   record,
   decodeUploadReceipt,
   decodeUploadPart,
+  fromService,
   Refusal,
   type T_UploadPart,
 } from "../crates/service/contract.generated.ts";
@@ -102,7 +103,8 @@ export async function put(call: Call, { part, bytes, media }: Upload): Promise<b
         if (reply.status >= 500) continue;
         return false;
       }
-      const receipt = decodeUploadReceipt(await reply.json());
+      const raw: unknown = await reply.json();
+      const receipt = fromService(() => decodeUploadReceipt(raw));
       return (
         !(receipt instanceof Refusal) &&
         receipt.digest === part.digest &&

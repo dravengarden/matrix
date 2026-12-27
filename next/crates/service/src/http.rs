@@ -13,8 +13,8 @@ use axum::{
 use std::sync::Arc;
 
 pub(crate) const COMMAND_LIMIT: usize = 2 * 1024 * 1024;
-/// The newer fields of a session row which the caller can read. A page that is
-/// still open from before an update refuses a row with a field it does not know.
+/// The newer fields of a session row which the caller can read. An earlier page
+/// that is still open refuses a row with a field it does not know.
 pub const READS: &str = "matrix-reads";
 pub(crate) const IN_PROGRESS: &str = "still in progress";
 

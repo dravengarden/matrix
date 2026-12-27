@@ -9,6 +9,7 @@ import {
   decodeFilesAsk,
   decodeRequest,
   decodeResponse,
+  fromService,
   record,
   Refusal,
   type T_Response,
@@ -62,7 +63,7 @@ export class Service {
       const reply = await this.#call("/v1/commands", post(request));
       if (reply.status === 401) return { tag: "signed_out" };
       const rawReply = strictJson(await reply.text(), 8_388_608, 64);
-      const body = decodeResponse(rawReply);
+      const body = fromService(() => decodeResponse(rawReply));
       if (body instanceof Refusal) {
         const answer = decodeCommandAnswer(rawReply);
         if (
@@ -105,7 +106,7 @@ export class Service {
     try {
       const reply = await this.#call("/v1/files", post(ask, 8000));
       const raw = strictJson(await reply.text(), 65_536, 4);
-      const found = reply.ok ? decodeFiles(raw) : undefined;
+      const found = reply.ok ? fromService(() => decodeFiles(raw)) : undefined;
       if (found !== undefined && !(found instanceof Refusal)) return found;
       if (record(raw) && typeof raw["reason"] === "string")
         return { files: [], notice: raw["reason"] };
@@ -129,7 +130,8 @@ export class Service {
       throw new Error("Invalid transcript request.");
     const reply = await this.#call("/v1/transcript", post(ask));
     if (!reply.ok) throw new Error(`transcript ${String(reply.status)}`);
-    const page = decodeTranscript(strictJson(await reply.text(), 2 ** 27, 8));
+    const rawPage = strictJson(await reply.text(), 2 ** 27, 8);
+    const page = fromService(() => decodeTranscript(rawPage));
     if (
       page instanceof Refusal ||
       page.events.length > 128 ||
@@ -173,7 +175,7 @@ export class Service {
         rest = lines.pop() ?? "";
         if (rest.length > 4096) throw new Error("Watch notice too large.");
         for (const line of lines) {
-          const row = decodeNotice(strictJson(line, 4096, 3));
+          const row = fromService(() => decodeNotice(strictJson(line, 4096, 3)));
           if (row instanceof Refusal || (row.session !== undefined && !newSession(row.session)))
             throw new Error("Invalid notice.");
           yield row.session ?? null;

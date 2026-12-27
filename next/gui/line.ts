@@ -67,6 +67,9 @@ const queued = (item: T_Entry): boolean =>
   (item.state.tag === "waiting" &&
     item.state.reason.tag !== "approval" &&
     item.state.reason.tag !== "unknown");
+const unclear = (item: T_Entry): boolean =>
+  item.state.tag === "unknown" ||
+  (item.state.tag === "waiting" && item.state.reason.tag === "unknown");
 // Text the service kept without sending. Shown as a draft, so it can be read and sent again.
 const kept = (item: T_Entry): boolean => item.state.tag === "kept" && item.origin === undefined;
 const row = async (item: T_Entry, service: Service): Promise<Json> => ({
@@ -237,7 +240,17 @@ export class Matrix {
             " · " +
             steer.text,
         );
-    if (summary.issue !== undefined) reasons.add(summary.issue.reason);
+    if (summary.issue !== undefined) {
+      const last = this.#sessions
+        .get(summary.session)
+        ?.record?.items.findLast((item) => !queued(item));
+      // A choice cannot reach the worker behind a prompt of which nobody knows the end.
+      reasons.add(
+        summary.issue.input_id === "options" && last !== undefined && unclear(last)
+          ? "The last prompt has an unknown outcome. End and resume the session to go on."
+          : summary.issue.reason,
+      );
+    }
     if (start.tag !== "ready") reasons.add(start.reason ?? "Start unconfirmed.");
     if (summary.worker?.reason !== undefined) reasons.add(summary.worker.reason);
     return {

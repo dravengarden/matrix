@@ -19,6 +19,18 @@ export function record(raw: unknown): raw is Readonly<Record<string, unknown>> {
     && (Object.getPrototypeOf(raw) === Object.prototype || Object.getPrototypeOf(raw) === null);
 }
 
+export let newer = false;
+/** Reads an answer of a service that can be newer than this page. A field that
+ * only the newer one knows is left out; everything else is checked as always. */
+export function fromService<T>(read: () => T): T {
+  newer = true;
+  try {
+    return read();
+  } finally {
+    newer = false;
+  }
+}
+
 export function array(raw: unknown): raw is readonly unknown[] { return Array.isArray(raw); }
 
 export declare const brand: unique symbol;
@@ -53,7 +65,7 @@ export type T_Ready = { readonly tag: T_ReadyTag };
 export function decodeReady(raw: unknown): T_Ready | Refusal {
   if (!record(raw)) return refusal;
   const keys: readonly string[] = ["tag"];
-  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
   const v_tag = decodeReadyTag(raw["tag"]);
   if (v_tag instanceof Refusal) return v_tag.at("tag");
@@ -84,7 +96,7 @@ export type T_Unknown = { readonly tag: T_UnknownTag; readonly attempt_id: T_Id;
 export function decodeUnknown(raw: unknown): T_Unknown | Refusal {
   if (!record(raw)) return refusal;
   const keys: readonly string[] = ["tag", "attempt_id", "link", "reason"];
-  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
   const v_tag = decodeUnknownTag(raw["tag"]);
   if (v_tag instanceof Refusal) return v_tag.at("tag");
@@ -123,7 +135,7 @@ export type T_Held = { readonly tag: T_HeldTag; readonly reason: T_HeldReason };
 export function decodeHeld(raw: unknown): T_Held | Refusal {
   if (!record(raw)) return refusal;
   const keys: readonly string[] = ["tag", "reason"];
-  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
   const v_tag = decodeHeldTag(raw["tag"]);
   if (v_tag instanceof Refusal) return v_tag.at("tag");
@@ -144,7 +156,7 @@ export type T_Pending = { readonly tag: T_PendingTag; readonly reason: T_HeldRea
 export function decodePending(raw: unknown): T_Pending | Refusal {
   if (!record(raw)) return refusal;
   const keys: readonly string[] = ["tag", "reason"];
-  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
   const v_tag = decodePendingTag(raw["tag"]);
   if (v_tag instanceof Refusal) return v_tag.at("tag");
@@ -165,7 +177,7 @@ export type T_Starting = { readonly tag: T_StartingTag; readonly attempt_id: T_I
 export function decodeStarting(raw: unknown): T_Starting | Refusal {
   if (!record(raw)) return refusal;
   const keys: readonly string[] = ["tag", "attempt_id", "reason"];
-  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
   const v_tag = decodeStartingTag(raw["tag"]);
   if (v_tag instanceof Refusal) return v_tag.at("tag");
@@ -189,7 +201,7 @@ export type T_Refused = { readonly tag: T_RefusedTag; readonly reason: T_HeldRea
 export function decodeRefused(raw: unknown): T_Refused | Refusal {
   if (!record(raw)) return refusal;
   const keys: readonly string[] = ["tag", "reason"];
-  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
   const v_tag = decodeRefusedTag(raw["tag"]);
   if (v_tag instanceof Refusal) return v_tag.at("tag");
@@ -219,7 +231,7 @@ export type T_Accepted = { readonly tag: T_AcceptedTag; readonly session: T_Id; 
 export function decodeAccepted(raw: unknown): T_Accepted | Refusal {
   if (!record(raw)) return refusal;
   const keys: readonly string[] = ["tag", "session", "operation", "start"];
-  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
   const v_tag = decodeAcceptedTag(raw["tag"]);
   if (v_tag instanceof Refusal) return v_tag.at("tag");
@@ -304,7 +316,7 @@ export type T_Approval = { readonly tag: T_ApprovalTag; readonly epoch: T_Count;
 export function decodeApproval(raw: unknown): T_Approval | Refusal {
   if (!record(raw)) return refusal;
   const keys: readonly string[] = ["tag", "epoch", "sequence", "request", "question", "reference", "options"];
-  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
   const v_tag = decodeApprovalTag(raw["tag"]);
   if (v_tag instanceof Refusal) return v_tag.at("tag");
@@ -339,7 +351,7 @@ export type T_Approve = { readonly tag: T_ApproveTag; readonly operation: T_Id; 
 export function decodeApprove(raw: unknown): T_Approve | Refusal {
   if (!record(raw)) return refusal;
   const keys: readonly string[] = ["tag", "operation", "session", "epoch", "sequence", "request", "option", "answer"];
-  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
   const v_tag = decodeApproveTag(raw["tag"]);
   if (v_tag instanceof Refusal) return v_tag.at("tag");
@@ -403,7 +415,7 @@ export type T_UploadPart = { readonly type: T_UploadKind; readonly digest: T_Upl
 export function decodeUploadPart(raw: unknown): T_UploadPart | Refusal {
   if (!record(raw)) return refusal;
   const keys: readonly string[] = ["type", "digest", "name"];
-  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "type")) return new Refusal("type", "required");
   const v_type = decodeUploadKind(raw["type"]);
   if (v_type instanceof Refusal) return v_type.at("type");
@@ -453,7 +465,7 @@ export type T_Call = { readonly call: T_Id; readonly child: T_Id; readonly purpo
 export function decodeCall(raw: unknown): T_Call | Refusal {
   if (!record(raw)) return refusal;
   const keys: readonly string[] = ["call", "child", "purpose", "state", "reason", "approval_waiting"];
-  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "call")) return new Refusal("call", "required");
   const v_call = decodeId(raw["call"]);
   if (v_call instanceof Refusal) return v_call.at("call");
@@ -479,7 +491,7 @@ export type T_CallCancel = { readonly call: T_Id };
 export function decodeCallCancel(raw: unknown): T_CallCancel | Refusal {
   if (!record(raw)) return refusal;
   const keys: readonly string[] = ["call"];
-  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "call")) return new Refusal("call", "required");
   const v_call = decodeId(raw["call"]);
   if (v_call instanceof Refusal) return v_call.at("call");
@@ -491,7 +503,7 @@ export type T_CallContinue = { readonly call: T_Id; readonly text: T_Body };
 export function decodeCallContinue(raw: unknown): T_CallContinue | Refusal {
   if (!record(raw)) return refusal;
   const keys: readonly string[] = ["call", "text"];
-  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "call")) return new Refusal("call", "required");
   const v_call = decodeId(raw["call"]);
   if (v_call instanceof Refusal) return v_call.at("call");
@@ -512,7 +524,7 @@ export type T_CallGet = { readonly call: T_Id };
 export function decodeCallGet(raw: unknown): T_CallGet | Refusal {
   if (!record(raw)) return refusal;
   const keys: readonly string[] = ["call"];
-  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "call")) return new Refusal("call", "required");
   const v_call = decodeId(raw["call"]);
   if (v_call instanceof Refusal) return v_call.at("call");
@@ -524,7 +536,7 @@ export type T_CallList = { readonly after?: T_Count };
 export function decodeCallList(raw: unknown): T_CallList | Refusal {
   if (!record(raw)) return refusal;
   const keys: readonly string[] = ["after"];
-  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   const v_after = Object.hasOwn(raw, "after") ? decodeCount(raw["after"]) : undefined;
   if (v_after instanceof Refusal) return v_after.at("after");
   return { ...(v_after === undefined ? {} : { after: v_after }) };
@@ -541,7 +553,7 @@ export type T_CallOrigin = { readonly call: T_Id; readonly child: T_Id };
 export function decodeCallOrigin(raw: unknown): T_CallOrigin | Refusal {
   if (!record(raw)) return refusal;
   const keys: readonly string[] = ["call", "child"];
-  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "call")) return new Refusal("call", "required");
   const v_call = decodeId(raw["call"]);
   if (v_call instanceof Refusal) return v_call.at("call");
@@ -570,7 +582,7 @@ export type T_CallPage = { readonly calls: T_Calls; readonly next?: T_Count };
 export function decodeCallPage(raw: unknown): T_CallPage | Refusal {
   if (!record(raw)) return refusal;
   const keys: readonly string[] = ["calls", "next"];
-  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "calls")) return new Refusal("calls", "required");
   const v_calls = decodeCalls(raw["calls"]);
   if (v_calls instanceof Refusal) return v_calls.at("calls");
@@ -584,7 +596,7 @@ export type T_CallReceipt = { readonly domain: T_CallDomain; readonly operation:
 export function decodeCallReceipt(raw: unknown): T_CallReceipt | Refusal {
   if (!record(raw)) return refusal;
   const keys: readonly string[] = ["domain", "operation"];
-  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "domain")) return new Refusal("domain", "required");
   const v_domain = decodeCallDomain(raw["domain"]);
   if (v_domain instanceof Refusal) return v_domain.at("domain");
@@ -599,7 +611,7 @@ export type T_CallResult = { readonly call: T_Id; readonly offset?: T_Count };
 export function decodeCallResult(raw: unknown): T_CallResult | Refusal {
   if (!record(raw)) return refusal;
   const keys: readonly string[] = ["call", "offset"];
-  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "call")) return new Refusal("call", "required");
   const v_call = decodeId(raw["call"]);
   if (v_call instanceof Refusal) return v_call.at("call");
@@ -613,7 +625,7 @@ export type T_CallStart = { readonly provider: T_Id; readonly account?: T_Id; re
 export function decodeCallStart(raw: unknown): T_CallStart | Refusal {
   if (!record(raw)) return refusal;
   const keys: readonly string[] = ["provider", "account", "project", "purpose", "title", "text", "commit", "base"];
-  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "provider")) return new Refusal("provider", "required");
   const v_provider = decodeId(raw["provider"]);
   if (v_provider instanceof Refusal) return v_provider.at("provider");
@@ -642,7 +654,7 @@ export type T_CallText = { readonly text: T_Body; readonly next?: T_Count };
 export function decodeCallText(raw: unknown): T_CallText | Refusal {
   if (!record(raw)) return refusal;
   const keys: readonly string[] = ["text", "next"];
-  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "text")) return new Refusal("text", "required");
   const v_text = decodeBody(raw["text"]);
   if (v_text instanceof Refusal) return v_text.at("text");
@@ -656,7 +668,7 @@ export type T_CallView = { readonly id: T_Id; readonly purpose: T_CallPurpose; r
 export function decodeCallView(raw: unknown): T_CallView | Refusal {
   if (!record(raw)) return refusal;
   const keys: readonly string[] = ["id", "purpose", "state", "notice"];
-  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "id")) return new Refusal("id", "required");
   const v_id = decodeId(raw["id"]);
   if (v_id instanceof Refusal) return v_id.at("id");
@@ -683,7 +695,7 @@ export type T_Trash = { readonly tag: T_TrashTag; readonly operation: T_Id; read
 export function decodeTrash(raw: unknown): T_Trash | Refusal {
   if (!record(raw)) return refusal;
   const keys: readonly string[] = ["tag", "operation", "session"];
-  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
   const v_tag = decodeTrashTag(raw["tag"]);
   if (v_tag instanceof Refusal) return v_tag.at("tag");
@@ -707,7 +719,7 @@ export type T_Restore = { readonly tag: T_RestoreTag; readonly operation: T_Id; 
 export function decodeRestore(raw: unknown): T_Restore | Refusal {
   if (!record(raw)) return refusal;
   const keys: readonly string[] = ["tag", "operation", "session"];
-  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
   const v_tag = decodeRestoreTag(raw["tag"]);
   if (v_tag instanceof Refusal) return v_tag.at("tag");
@@ -744,7 +756,7 @@ export type T_Rename = { readonly tag: T_RenameTag; readonly operation: T_Id; re
 export function decodeRename(raw: unknown): T_Rename | Refusal {
   if (!record(raw)) return refusal;
   const keys: readonly string[] = ["tag", "operation", "session", "title"];
-  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
   const v_tag = decodeRenameTag(raw["tag"]);
   if (v_tag instanceof Refusal) return v_tag.at("tag");

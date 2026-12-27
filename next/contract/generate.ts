@@ -73,12 +73,16 @@ function guard(t: Shape): string | undefined {
   }
 }
 
-function objectBody(t: Extract<Shape, { kind: "object" }>): string {
+/** Only a contract with receipts of the service has a reader that can be older. */
+const answers = (d: Descriptor): boolean => Object.hasOwn(d.types, "Stored");
+
+function objectBody(d: Descriptor, t: Extract<Shape, { kind: "object" }>): string {
   const lines = ["if (!record(raw)) return refusal;"];
   const names = t.fields.map((f) => quote(f.name));
   lines.push(
     `const keys: readonly string[] = [${names.join(", ")}];`,
-    'for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);',
+    (answers(d) ? "if (!newer) " : "") +
+      'for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);',
   );
   const result: string[] = [];
   for (const f of t.fields) {
@@ -172,7 +176,7 @@ ${objects.map((v) => "    case " + quote(variant(d.types, v)) + ": return " + de
   }`;
     }
     case "object":
-      return objectBody(t);
+      return objectBody(d, t);
   }
 }
 
@@ -200,6 +204,18 @@ function record(raw: unknown): raw is Readonly<Record<string, unknown>> {
     && (Object.getPrototypeOf(raw) === Object.prototype || Object.getPrototypeOf(raw) === null);
 }`,
   ];
+  if (answers(d))
+    out.push(`let newer = false;
+/** Reads an answer of a service that can be newer than this page. A field that
+ * only the newer one knows is left out; everything else is checked as always. */
+export function fromService<T>(read: () => T): T {
+  newer = true;
+  try {
+    return read();
+  } finally {
+    newer = false;
+  }
+}`);
   const entries = Object.entries(d.types);
   if (entries.some(([, t]) => t.kind === "list" || t.kind === "json"))
     out.push(
@@ -256,6 +272,7 @@ export function modules(d: Descriptor): ReadonlyMap<string, string> {
     .replace("const refusal =", "export const refusal: Refusal =")
     .replace("function record(", "export function record(")
     .replace("function array(", "export function array(")
+    .replace("let newer =", "export let newer =")
     .replace("declare const brand:", "export declare const brand:");
   const prior = new Set<string>();
   const local = new Set<string>();
@@ -292,6 +309,7 @@ export function modules(d: Descriptor): ReadonlyMap<string, string> {
       if (t.kind === "list" || t.kind === "json") imports.add("array");
       if (t.kind === "json") imports.add("record");
       if (block.includes(" refusal")) imports.add("refusal");
+      if (block.includes("(!newer)")) imports.add("newer");
       const deps =
         "item" in t
           ? [t.item]
