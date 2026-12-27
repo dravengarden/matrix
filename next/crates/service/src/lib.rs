@@ -62,7 +62,11 @@ impl Request {
             Self::Resume(x) => Some((&x.operation, &x.session)),
             Self::Stop(x) => Some((&x.operation, &x.session)),
             Self::Approve(x) => Some((&x.operation, &x.session)),
-            Self::Lookup(_) | Self::ListSessions(_) | Self::History(_) | Self::Reasons(_) => None,
+            Self::ReadReply(_)
+            | Self::Lookup(_)
+            | Self::ListSessions(_)
+            | Self::History(_)
+            | Self::Reasons(_) => None,
         }
     }
 
@@ -99,6 +103,17 @@ impl Request {
                 id("session", &x.session)?;
                 id("operation", &x.operation)
             }
+            Self::ReadReply(q) => {
+                id("session", &q.session)?;
+                if q.offset > MAX_COUNT || !valid_detail(&q.reference) {
+                    return Err(problem(
+                        "reference",
+                        "invalid reply reference or offset",
+                        "",
+                    ));
+                }
+                Ok(())
+            }
             Self::History(x) => id("session", &x.session),
             Self::Reasons(x) => id("session", &x.session),
             Self::ListSessions(_) => Ok(()),
@@ -110,11 +125,16 @@ fn valid_summary(s: &Summary) -> bool {
     id("session", &s.session).is_ok()
         && id("provider", &s.provider).is_ok()
         && match &s.start {
-            Start::Ready(_) | Start::Starting(_) => true,
+            Start::Ready(_) => true,
+            Start::Starting(x) => id("attempt", &x.attempt_id).is_ok(),
             Start::Held(x) => valid_detail(&x.reason),
             Start::Refused(x) => valid_detail(&x.reason),
             Start::Pending(x) => valid_detail(&x.reason),
-            Start::Unknown(x) => valid_detail(&x.link),
+            Start::Unknown(x) => {
+                id("attempt", &x.attempt_id).is_ok()
+                    && (x.link == format!("/sessions/{}", s.session)
+                        || x.link == format!("/previous/sessions/{}", s.session))
+            }
         }
 }
 
@@ -127,7 +147,9 @@ fn valid_item(item: &Entry) -> bool {
         && item.text.chars().count() <= 8192
         && !item.text.trim().is_empty()
         && match &item.state {
-            Visible::Delivered(x) => x.reply.chars().count() <= 8192,
+            Visible::Delivered(x) => {
+                x.reply.chars().count() <= 8192 && x.reference.as_deref().is_none_or(valid_detail)
+            }
             Visible::Unknown(x) => valid_detail(&x.link),
             Visible::Ended(x) => valid_detail(&x.reason),
             Visible::Running(_) | Visible::Sending(_) => true,
@@ -154,6 +176,9 @@ impl Response {
     pub fn matches_request(&self, request: &Request) -> bool {
         let mut seen = std::collections::HashSet::new();
         match self {
+            Self::ReplyPage(x) => {
+                matches!(request, Request::ReadReply(q) if x.session==q.session && x.reference==q.reference && x.offset==q.offset && !x.text.is_empty() && x.text.chars().count()<=8192 && (x.next==0 || x.next<=MAX_COUNT && Some(x.next)==q.offset.checked_add(x.text.chars().count() as u64)))
+            }
             Self::Accepted(x) => {
                 request.key() == Some((&x.operation, &x.session))
                     && match (&x.start, request) {

@@ -46,7 +46,13 @@ impl Server {
     }
 
     async fn fixture(fixture: Fixture) -> Self {
-        Self::signed(Fake::new("fixture".into(), fixture), agent("client")).await
+        Self::signed(
+            Fake::new("fixture".into(), fixture),
+            Caller::Person {
+                subject: "client".into(),
+            },
+        )
+        .await
     }
 
     fn cli(&self, args: &[&str]) -> Cli {
@@ -369,7 +375,13 @@ async fn a_remote_draft_is_never_a_local_send_option() {
 async fn native_reads_survive_pack_failure_without_losing_an_accepted_item() {
     use service::fake::PackFailure;
     let fake = Fake::new("fixture".into(), Fixture::Normal);
-    let s = Server::signed(fake.clone(), agent("client")).await;
+    let s = Server::signed(
+        fake.clone(),
+        Caller::Person {
+            subject: "client".into(),
+        },
+    )
+    .await;
     s.accept(CREATE).await;
     s.accept(FIRST).await;
     s.accept(APPROVE).await;
@@ -444,7 +456,13 @@ async fn text_boundary_refuses_before_acceptance_and_keeps_stop_available() {
 #[tokio::test]
 async fn replacement_waits_for_the_next_turn_including_queued_text() {
     let fake = Fake::new("fixture".into(), Fixture::Normal);
-    let s = Server::signed(fake.clone(), agent("client")).await;
+    let s = Server::signed(
+        fake.clone(),
+        Caller::Person {
+            subject: "client".into(),
+        },
+    )
+    .await;
     s.accept(CREATE).await;
     s.accept(FIRST).await;
     s.accept(SECOND).await;
@@ -464,7 +482,13 @@ async fn replacement_waits_for_the_next_turn_including_queued_text() {
 async fn failure_and_removal_are_local_and_never_substitute_another_version() {
     use service::fake::PackFailure;
     let fake = Fake::new("fixture".into(), Fixture::Normal);
-    let s = Server::signed(fake.clone(), agent("client")).await;
+    let s = Server::signed(
+        fake.clone(),
+        Caller::Person {
+            subject: "client".into(),
+        },
+    )
+    .await;
     s.accept(CREATE).await;
     s.accept(FIRST).await;
     fake.install("other", Fixture::Normal);
@@ -514,12 +538,8 @@ async fn trusted_caller_owns_reads_changes_and_exact_replays() {
     let owner = Server::signed(fake.clone(), agent("origin")).await;
     owner.accept(CREATE).await;
     owner.accept(FIRST).await;
-    for other in [
-        agent("s"),
-        Caller::Person {
-            subject: "origin".into(),
-        },
-    ] {
+    {
+        let other = agent("s");
         let s = Server::signed(fake.clone(), other).await;
         assert_eq!(s.call(&["list"]).await["sessions"], json!([]));
         s.refuse(CREATE, "operation").await;
@@ -528,7 +548,7 @@ async fn trusted_caller_owns_reads_changes_and_exact_replays() {
         s.refuse(&["reasons", "s"], "session").await;
         s.refuse(&["lookup", "s", "c"], "session").await;
         s.refuse(SECOND, "session").await;
-        s.refuse(APPROVE, "session").await;
+        s.refuse(APPROVE, "caller").await;
         s.refuse(&["stop", "stop", "s", "p"], "session").await;
     }
     let person = Server::signed(
@@ -541,7 +561,11 @@ async fn trusted_caller_owns_reads_changes_and_exact_replays() {
     person.accept(&["create", "other", "t", "fixture"]).await;
     let again = Server::signed(fake, agent("origin")).await;
     again.accept(FIRST).await;
-    again.accept(APPROVE).await;
+    again.refuse(APPROVE, "caller").await;
+    assert_eq!(person.page("history").await.len(), 1);
+    person.accept(APPROVE).await;
+    person.accept(APPROVE).await;
+    person.refuse(SECOND, "session").await;
     assert_eq!(again.page("history").await.len(), 1);
 }
 
@@ -592,7 +616,12 @@ async fn empty_identity_and_forged_request_fields_are_refused() {
         },
     )
     .await;
-    person.refuse(&["history", "s"], "session").await;
+    assert_eq!(person.page("history").await[0]["text"], "by: person");
+    person
+        .refuse(&["create", "c", "s", "fixture", "by: person"], "operation")
+        .await;
+    s.refuse(&["approve", "a", "s", "c", "allow", "1", "1"], "caller")
+        .await;
 }
 
 #[tokio::test]

@@ -19,6 +19,7 @@ impl Joined {
             CREATE TABLE IF NOT EXISTS service_cursor (
                 session TEXT PRIMARY KEY, seq INTEGER NOT NULL, active TEXT
             ) STRICT;
+            CREATE TABLE IF NOT EXISTS service_begin (attempt TEXT PRIMARY KEY, session TEXT NOT NULL, worker TEXT NOT NULL, position INTEGER NOT NULL) STRICT;
             CREATE TABLE IF NOT EXISTS service_end (
                 attempt TEXT PRIMARY KEY, session TEXT NOT NULL, worker TEXT NOT NULL, position INTEGER NOT NULL
             ) STRICT;")?;
@@ -69,26 +70,33 @@ impl Joined {
                 );
                 self.db.write_with(|tx|{
                     stream.advance(tx,&event)?;
+                    tx.execute("INSERT INTO service_begin VALUES(?,?,?,?)",(id,session,worker,event.sequence()))?;
                     tx.execute("INSERT INTO service_cursor VALUES(?1,?2,?3) ON CONFLICT(session) DO UPDATE SET active=?3",(session,seq,id))?;
                     Ok(())
                 })?;
                 continue;
             }
-            if !matches!(tag, "permission_request" | "turn_ended") {
+            let exit = tag == "status"
+                && matches!(body["state"].as_str(), Some("exited" | "crashed"))
+                && active.is_some();
+            if !exit && !matches!(tag, "permission_request" | "turn_ended") {
                 ensure!(
-                    matches!(tag, "ready" | "permission_resolved"),
+                    matches!(tag, "ready" | "permission_resolved" | "update" | "status"),
                     "unsupported worker event"
                 );
                 self.db.write_with(|tx| Ok(stream.advance(tx, &event)?))?;
                 continue;
             }
             let id = active.context("no running attempt")?;
+            ensure!(self.db.read_with(|tx|Ok(tx.query_row("SELECT EXISTS(SELECT 1 FROM service_begin WHERE session=? AND worker=? AND attempt=?)",(session,worker,&id),|r|r.get::<_,bool>(0))?))?,"wrong worker");
             let (_, attempt, _) = self.db.attempt(&id)?.context("missing attempt")?;
             let sequence = self.db.read_with(|tx| Ok(stream.candidate(tx)?))?;
             let source = json!({"session":session,"attempt_id":id,"sequence":sequence,"epoch":attempt.epoch});
-            let (payload, ended) = if tag == "turn_ended" {
-                ensure!(body["turn_id"] == id, "foreign end");
+            let (payload, ended) = if exit {
                 (json!({"tag":"exit","source":source}), Some(id))
+            } else if tag == "turn_ended" {
+                ensure!(body["turn_id"] == id, "foreign end");
+                (json!({"tag":"finished","source":source}), Some(id))
             } else {
                 let options = body["options"]
                     .as_array()

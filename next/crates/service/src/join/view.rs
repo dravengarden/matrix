@@ -28,16 +28,40 @@ impl Joined {
                 reason: "waiting for admission".into(),
             }),
             Some(t) => match t.proposal.effects.first() {
-                None => Start::Held(Held {
-                    tag: HeldTag::Held,
-                    reason: t
-                        .proposal
-                        .log
-                        .first()
-                        .cloned()
-                        .unwrap_or_else(|| "held".into()),
-                }),
+                None => {
+                    let input = self.message(session, &command(&reg.creation))?;
+                    let gate = &input["admission"];
+                    if gate["held"] == true {
+                        Start::Held(Held {
+                            tag: HeldTag::Held,
+                            reason: "Account is on hold.".into(),
+                        })
+                    } else if gate["spaced"] == false || gate["brake"] == true {
+                        Start::Pending(Pending {
+                            tag: PendingTag::Waiting,
+                            reason: if gate["spaced"] == false {
+                                "Waiting for the next permitted start."
+                            } else {
+                                "Starts are paused."
+                            }
+                            .into(),
+                        })
+                    } else {
+                        Start::Held(Held {
+                            tag: HeldTag::Held,
+                            reason: "Start requires review.".into(),
+                        })
+                    }
+                }
+                Some(e) if e.kind != "start_worker" => bail!("unexpected start effect"),
                 Some(e) => match self.db.attempt(&e.effect_id)? {
+                    Some((scope, attempt, _))
+                        if scope != self.scope
+                            || attempt.session != session
+                            || attempt.attempt_id != e.effect_id =>
+                    {
+                        bail!("foreign start")
+                    }
                     Some((_, _, Some(Outcome::Written(_)))) => Start::Ready(Ready {
                         tag: ReadyTag::Ready,
                     }),
@@ -45,8 +69,10 @@ impl Joined {
                         tag: RefusedTag::Refused,
                         reason: n.proof,
                     }),
-                    Some(_) => Start::Unknown(unknown(session, &e.effect_id)),
-                    None => Start::Starting(Starting {
+                    Some((_, _, Some(Outcome::Unknown(_)))) => {
+                        Start::Unknown(unknown(session, &e.effect_id))
+                    }
+                    None | Some((_, _, None)) => Start::Starting(Starting {
                         tag: StartingTag::Starting,
                         attempt_id: e.effect_id.clone(),
                     }),
@@ -104,9 +130,20 @@ impl Joined {
                     )?)
                 })?;
                 if ended {
+                    match self.answer(session, &id, 0) {
+                        Ok(Some(reply)) => {
+                            return Ok(Visible::Delivered(Delivered {
+                                tag: DeliveredTag::Delivered,
+                                reply: reply.text,
+                                reference: Some(reply.reference),
+                            }));
+                        }
+                        Err(_) => return Ok(Visible::Unknown(unknown(session, &id))),
+                        Ok(None) => {}
+                    }
                     return Ok(Visible::Ended(Ended {
                         tag: EndedTag::Ended,
-                        reason: "worker ended the turn without a reply".into(),
+                        reason: "sent, turn ended without a reply".into(),
                     }));
                 }
                 let open = state["decisions"].as_array().and_then(|all| {
@@ -183,6 +220,7 @@ impl Joined {
                 );
             }
         };
+        let summary = self.summary(session, reg)?;
         let mut items = Vec::new();
         for id in operations {
             let op = id.strip_prefix("command:").context("invalid operation")?;
@@ -199,15 +237,22 @@ impl Joined {
             {
                 status = Status::Held(reason.clone());
             }
+            let visible = match (&summary.start, &status) {
+                (Start::Refused(r), Status::Waiting) => Visible::Kept(Kept {
+                    tag: KeptTag::Kept,
+                    reason: r.reason.clone(),
+                }),
+                _ => self.visible(session, status, &state)?,
+            };
             items.push(Entry {
                 prompt: op.into(),
                 text: text.into(),
-                state: self.visible(session, status, &state)?,
+                state: visible,
             });
         }
         Ok(RecordPage {
             tag: RecordTag::Record,
-            summary: self.summary(session, reg)?,
+            summary,
             items,
         })
     }
@@ -245,6 +290,7 @@ impl Joined {
                         .collect::<Result<_>>()?,
                 }));
             }
+            Request::ReadReply(h) => &h.session,
             Request::History(h) => &h.session,
             Request::Lookup(h) => &h.session,
             Request::Reasons(h) => &h.session,
@@ -254,6 +300,17 @@ impl Joined {
             .get(session)
             .filter(|r| can_read(owner, r))
             .context("missing session")?;
+        if let Request::ReadReply(q) = r {
+            let prefix = format!("/sessions/{session}/transcript/");
+            let id = q
+                .reference
+                .strip_prefix(&prefix)
+                .context("wrong reference")?;
+            return self
+                .answer(session, id, q.offset)?
+                .map(Response::ReplyPage)
+                .context("missing reply");
+        }
         let mut page = self.page(session, reg)?;
         if let Request::Lookup(x) = r {
             ensure!(

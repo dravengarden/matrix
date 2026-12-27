@@ -175,6 +175,18 @@ async fn long_answer() -> Result<()> {
             .is_some_and(|r| r.contains("n-a"))
     );
     assert_eq!(page["items"][1]["text"], "other");
+    let mut q = json!({"tag":"reply","session":"n-a","reference":item["reference"],"offset":0});
+    assert!(
+        s.execute(agent(), serde_json::from_value(q.clone())?)
+            .await
+            .is_err()
+    );
+    let first = call(&s, q.clone()).await?;
+    assert_eq!(first["text"], item["reply"]);
+    q["offset"] = first["next"].clone();
+    let rest = call(&s, q).await?;
+    assert_eq!(rest["text"], "!");
+    assert_eq!(rest["next"], 0);
     Ok(())
 }
 #[tokio::test]
@@ -310,5 +322,129 @@ async fn disconnect_is_local() -> Result<()> {
     tokio::time::timeout(std::time::Duration::from_secs(2), done.notified()).await?;
     assert_eq!(history(&s).await?["items"][0]["text"], "first");
     assert!(failed?.unwrap().status().is_server_error());
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn deferred_starts() -> Result<()> {
+    for (gate, tag, reason) in [
+        ("held", "held", "hold"),
+        ("spacing", "waiting", "permitted"),
+        ("brake", "waiting", "paused"),
+    ] {
+        let (_dir, _db, s) = setup().await?;
+        let s = gate_fixture(s, gate);
+        let reply = call(&s, create()).await?;
+        assert_eq!(reply["start"]["tag"], tag, "{gate}");
+        assert!(
+            reply["start"]["reason"].as_str().unwrap().contains(reason),
+            "{reply}"
+        );
+        assert!(s.reserve("n-a")?.is_none());
+    }
+    Ok(())
+}
+fn gate_fixture(s: Joined, gate: &str) -> Joined {
+    use service::join::StartGate;
+    let decision = match gate {
+        "held" => StartGate::Held,
+        "spacing" => StartGate::Spacing,
+        "brake" => StartGate::Brake,
+        _ => unreachable!(),
+    };
+    s.with_admission(move |_| decision)
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn worker_exit_keeps_sent_evidence() -> Result<()> {
+    let (_dir, db, s) = setup().await?;
+    running(&db, &s, person()).await?;
+    receive(
+        &db,
+        2,
+        &event(
+            1,
+            json!({"event":"status","state":"exited","detail":"gone"}),
+        ),
+    )?;
+    s.follow("n-a", "w", 5).await?;
+    assert_eq!(history(&s).await?["items"][0]["state"]["tag"], "ended");
+    assert!(s.reserve("n-a")?.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn negative_proof_leaves_text() -> Result<()> {
+    for start in [true, false] {
+        let (_dir, _db, s) = setup().await?;
+        call(&s, create()).await?;
+        if !start {
+            let c = s.reserve("n-a")?.unwrap();
+            s.record_result(
+                &c.request().attempt,
+                &Outcome::Written(a::Written {
+                    tag: a::WrittenTag::Written,
+                }),
+            )?;
+            s.step("n-a", 1).await?;
+        }
+        let c = s.reserve("n-a")?.unwrap();
+        s.record_result(
+            &c.request().attempt,
+            &Outcome::NotWritten(a::NotWritten {
+                tag: a::NotWrittenTag::NotWritten,
+                proof: "declined".into(),
+            }),
+        )?;
+        let h = history(&s).await?;
+        if start {
+            assert_eq!(h["summary"]["start"]["tag"], "refused");
+            assert_eq!(h["summary"]["start"]["reason"], "declined");
+        }
+        assert_eq!(h["items"][0]["text"], "first");
+        assert_eq!(h["items"][0]["state"]["tag"], "kept");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn one_invalid_state_does_not_hide_other_text() -> Result<()> {
+    use tower::ServiceExt;
+    struct Bad;
+    impl Backend for Bad {
+        async fn execute(&self, _: Caller, _: Request) -> Result<Response, Problem> {
+            let mut page:RecordPage=serde_json::from_value(json!({"tag":"record","summary":{"session":"n-a","provider":"fixture","start":{"tag":"ready"}},"items":[{"prompt":"x","text":"first","state":{"tag":"delivered","reply":"short","reference":"original"}},{"prompt":"y","text":"second","state":{"tag":"ended","reason":"sent"}},{"prompt":"z","text":"last","state":{"tag":"waiting","reason":{"tag":"queued"}}}]})).unwrap();
+            if let Visible::Delivered(x) = &mut page.items[0].state {
+                x.reply = "x".repeat(8193);
+            }
+            if let Visible::Ended(y) = &mut page.items[1].state {
+                y.reason.clear();
+            }
+            Ok(Response::RecordPage(page))
+        }
+    }
+    let app = router(Bad).layer(axum::Extension(person()));
+    let r = app
+        .oneshot(
+            axum::http::Request::post(service::PATH)
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(
+                    json!({"tag":"history","session":"n-a"}).to_string(),
+                ))?,
+        )
+        .await?;
+    assert!(r.status().is_success());
+    let body: Value =
+        serde_json::from_slice(&axum::body::to_bytes(r.into_body(), service::MAX_RESPONSE).await?)?;
+    assert_eq!(
+        body["items"][0]["state"]["reply"].as_str().unwrap().len(),
+        8192
+    );
+    assert_eq!(body["items"][0]["state"]["reference"], "original");
+    assert_eq!(body["items"][1]["state"]["tag"], "held");
+    assert_eq!(body["items"][2]["text"], "last");
     Ok(())
 }

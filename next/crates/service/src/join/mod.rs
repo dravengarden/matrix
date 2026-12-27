@@ -3,6 +3,7 @@
 mod actor;
 mod dispatch;
 mod events;
+mod reply;
 pub use dispatch::Reservation;
 mod view;
 
@@ -20,11 +21,21 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Arc};
 
+/// Trusted admission snapshot for intake. The writer separately checks authority.
+#[derive(Clone, Copy)]
+pub enum StartGate {
+    Open,
+    Held,
+    Spacing,
+    Brake,
+}
+
 #[derive(Clone)]
 pub struct Joined {
     db: Journal,
     catalog: Arc<Catalog>,
     scope: String,
+    gate: Arc<dyn Fn(&str) -> StartGate + Send + Sync>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
@@ -75,7 +86,19 @@ struct Intake {
 impl Joined {
     /// The fixture routes one host-approved account per journal.
     pub fn new(db: Journal, catalog: Arc<Catalog>, scope: String) -> Self {
-        Self { db, catalog, scope }
+        Self {
+            db,
+            catalog,
+            scope,
+            gate: Arc::new(|_| StartGate::Open),
+        }
+    }
+    pub fn with_admission(
+        mut self,
+        gate: impl Fn(&str) -> StartGate + Send + Sync + 'static,
+    ) -> Self {
+        self.gate = Arc::new(gate);
+        self
     }
 
     fn register(&self) -> Result<BTreeMap<String, Registration>> {
@@ -143,8 +166,14 @@ impl Joined {
                     reg.creation == op && reg.provider == c.provider,
                     "session already exists"
                 );
+                let admission = if self.db.item(&key(session), &command(op))?.is_some() {
+                    self.message(session, &command(op))?["admission"].clone()
+                } else {
+                    let gate = (self.gate)(session);
+                    json!({"held":matches!(gate,StartGate::Held),"spaced":!matches!(gate,StartGate::Spacing),"brake":matches!(gate,StartGate::Brake)})
+                };
                 let mut body = json!({"tag":"create","session":session,"provider":{"id":reg.provider,"enabled":true,"digest":reg.digest},
-                    "admission":{"held":false,"spaced":true,"brake":false}});
+                    "admission":admission});
                 if let Some(text) = &c.first {
                     body["first"] = submit(text);
                 }
@@ -237,11 +266,12 @@ impl Backend for Joined {
                     | "unavailable provider" => &reason,
                     _ => "unavailable, inspect history before acting",
                 });
-            problem(
-                "operation",
-                &reason.chars().take(256).collect::<String>(),
-                "",
-            )
+            let rule = if request.key().is_some() && !reason.starts_with("unavailable,") {
+                format!("not accepted: {reason}")
+            } else {
+                reason.to_owned()
+            };
+            problem("operation", &rule.chars().take(256).collect::<String>(), "")
         })
     }
 }
