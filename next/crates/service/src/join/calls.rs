@@ -37,9 +37,9 @@ fn call_id(caller: &str, op: &str) -> Result<String> {
 // Never take the authority lock inside a ledger transaction. Fence the
 // admission snapshot against intervening authority and login writes.
 #[derive(Clone, PartialEq)]
-struct Fence(Option<Vec<u8>>, Option<(u64, String)>);
+pub(super) struct Fence(Option<Vec<u8>>, Option<(u64, String)>);
 impl Fence {
-    fn read(tx: &Transaction<'_>, scope: &str) -> Result<Self> {
+    pub(super) fn read(tx: &Transaction<'_>, scope: &str) -> Result<Self> {
         let state = tx
             .query_row("SELECT state FROM snapshots WHERE scope=?", [scope], |r| {
                 r.get(0)
@@ -443,7 +443,7 @@ pub async fn invoke(
     let _guard = target
         .entering(&by, &request)
         .map_err(|_| anyhow::anyhow!("operation in progress"))?;
-    let result = target.accept_with(by, &request, Some(record)).await;
+    let result = target.accept_with(by, &request, Some(record), None).await;
     if let Some(row) = receipt(root, &parent, &op)? {
         ensure!(row.digest == input_digest, "operation conflict");
         return row.view(root);

@@ -352,9 +352,15 @@ impl Joined {
                 continue;
             };
             let text = self.effective_text(session, &id, text)?;
+            let origin = if op.starts_with("notice:") {
+                self.db
+                    .read_with(|tx| calls_notice::origin(tx, session, op))?
+            } else {
+                None
+            };
             if dropped {
                 items.push(Entry {
-                    origin: None,
+                    origin,
                     steers: None,
                     prompt: op.into(),
                     text,
@@ -408,7 +414,7 @@ impl Joined {
                 });
             }
             items.push(Entry {
-                origin: None,
+                origin,
                 steers: None,
                 prompt: op.into(),
                 text,

@@ -121,6 +121,9 @@ impl Joined {
         intake: Option<&Intake>,
     ) -> Result<account_authority::By> {
         let sender = self.command_sender(session, id, intake)?;
+        if self.is_notice(session, id, &sender, source, intake)? {
+            return Ok(account_authority::By::Unasked);
+        }
         ensure!(
             source["by"] == sender.sender()
                 && (sender == reg.owner
@@ -500,7 +503,9 @@ impl Joined {
         if waiting(outcome) {
             return Ok(());
         }
-        self.db.settle(&self.scope, attempt, outcome)
+        self.db.settle_with(&self.scope, attempt, outcome, |tx, _| {
+            calls_notice::outcome(tx, attempt, outcome, (self.now)())
+        })
     }
 }
 

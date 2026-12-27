@@ -62,7 +62,7 @@ impl Joined {
     // A terminal event can precede the broker snapshot. A planned exit
     // alone cannot authorize a new process. Check the exact control again
     // when committing the proposed start.
-    fn confirmed_idle(tx: &Transaction<'_>, s: &str) -> Result<bool> {
+    pub(super) fn confirmed_idle(tx: &Transaction<'_>, s: &str) -> Result<bool> {
         Ok(tx.query_row(
           "SELECT EXISTS(SELECT 1 FROM service_runs r WHERE r.session=? AND restart=1 AND exited=1
            AND (idle_position IS NOT NULL OR EXISTS(

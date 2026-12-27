@@ -2,6 +2,7 @@
 //! Only the fixture transport is enabled until the Machine can prove a start.
 mod account;
 pub mod calls;
+mod calls_notice;
 mod placement;
 pub(crate) mod project;
 pub use account::{AccountRefusal, PrivatePlacement, account_policy, account_refusal};
@@ -138,6 +139,7 @@ fn command(id: &str) -> String {
 #[derive(Clone)]
 struct Intake {
     call: Option<calls::Record>,
+    notice: Option<calls_notice::Notice>,
     edit: Option<Request>,
     restart: Option<resume::Restart>,
     input: a::Input,
@@ -313,13 +315,14 @@ impl Joined {
     }
 
     async fn accept(&self, caller: Principal, request: &Request) -> Result<Response> {
-        self.accept_with(caller, request, None).await
+        self.accept_with(caller, request, None, None).await
     }
     async fn accept_with(
         &self,
         caller: Principal,
         request: &Request,
         call: Option<calls::Record>,
+        notice: Option<calls_notice::Notice>,
     ) -> Result<Response> {
         let (op, session) = request.key().context("expected command")?;
         let mut registration = self.find_registration(session)?;
@@ -357,6 +360,9 @@ impl Joined {
             .filter(|r| {
                 editing
                     || r.owner == caller
+                    || (notice.is_some()
+                        && r.owner.signed_in()
+                        && matches!(request, Request::Prompt(_)))
                     || (self.person_prompts
                         && caller.signed_in()
                         && matches!(r.owner, Principal::Agent(_))
@@ -451,6 +457,7 @@ impl Joined {
         };
         let intake = Intake {
             call,
+            notice,
             edit: editing.then(|| request.clone()),
             restart,
             input: a::Input::Message(a::Message {

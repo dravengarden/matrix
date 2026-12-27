@@ -49,6 +49,10 @@ pub(super) fn save(
                 )?;
             }
             Request::Replace(_) => {
+                ensure!(
+                    calls_notice::origin(tx, session, prompt)?.is_none(),
+                    "call notice text is fixed"
+                );
                 tx.execute(
                     "INSERT INTO service_replacements(session,id,decision) VALUES(?,?,?)
                 ON CONFLICT(session,id) DO UPDATE SET decision=excluded.decision",
