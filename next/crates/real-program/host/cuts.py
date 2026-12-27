@@ -20,6 +20,32 @@ def compare(actual, order):
 
 def exercise(installed, base, source, suite):
     class Sweep(installed):
+        def story(self):
+            # A cut after the socket write can leave the worker with no
+            # second prompt. Only accept that exact, visible uncertainty.
+            if self.restarted and self.cut == "second":
+                self.pump(2)
+                if "second" not in calls(self.root):
+                    self.unknown_second()
+                    self.verify_calls()
+                    self.unknown_second()
+                    print("held unknown second after write", file=sys.stderr)
+                    return
+            super().story()
+
+        def unknown_second(self):
+            assert [w.split()[0] for w in self.writes] == ["start","first","approve","second"]
+            first, second = self.state["items"]
+            assert first["text"] == "one" and first["state"]["tag"] == "delivered"
+            assert first["state"]["reply"] == "answer first"
+            assert second["prompt"] == second["text"] == "two"
+            assert second["state"]["tag"] == "unknown"
+            assert second["state"]["attempt_id"] == self.writes[-1].split()[1]
+            assert [a[0] for a in self.state["attempts"]][1:] == [w.split()[1] for w in self.writes[1:]]
+            assert self.answers() == ["answer first"]
+            assert self.events().count("turn_started") == self.events().count("turn_ended") == 1
+            compare(calls(self.root), ["start","first","approve"])
+
         def verify_calls(self):
             names = [w.split()[0] for w in self.writes]
             assert names == self.order[:len(names)]
@@ -32,6 +58,9 @@ def exercise(installed, base, source, suite):
                 compare(calls(self.root), names)
 
         def check_acp(self, actual):
+            if self.restarted and self.cut == "second" and "second" not in actual:
+                self.unknown_second()
+                return
             compare(actual, [w.split()[0] for w in self.writes])
 
     # Deliberate duplicate in a copy of the actual provider call list.

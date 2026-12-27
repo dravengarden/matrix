@@ -4,7 +4,7 @@ let
   command = if real then pkgs.writeShellScript "guest-worker" ''
     exec ${python}/bin/python3 -u /etc/worker.py ${acpWorker}/bin/matrix-acp-worker ${python}/bin/python3 "$@"
   '' else worker;
-  name = "svc-11111111111111111111111111111111";
+  name = "service.invalid";
   cert = pkgs.runCommand "disposable-guest-tls" { nativeBuildInputs = [ pkgs.openssl ]; } ''
     mkdir "$out"
     openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650 \
@@ -98,7 +98,7 @@ in pkgs.testers.runNixOSTest {
     def start_resident(unit, first):
         root = home + "/codex" if real else home
         peer.succeed(launch + unit + " ${candidate}/bin/next-machine-copy --no-browser "
-                     "--machine-id fixture --service-id ${name} "
+                     "--machine-id fixture --service-id svc-0123456789abcdef0123456789abcdef "
                      "--socket " + root + "/broker --provider-usage-socket " + root + "/usage "
                      "--state-dir " + root + "/state --workspace fixture=" + home + "/workspace "
                      "--spawn-mode systemd-user --desired-generation fixture "

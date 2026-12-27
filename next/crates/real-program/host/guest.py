@@ -20,7 +20,8 @@ sys.path.insert(0, "/etc")
 import story
 from provider import guest_only
 
-NAME = "svc-" + "1"*32
+NAME = "service.invalid"
+SERVICE_ID = "svc-0123456789abcdef0123456789abcdef"
 BASE = Path("/run/user/1000/story")
 MISSING_DIGEST = story.DIGEST
 story.DIGEST = "digest"
@@ -302,7 +303,7 @@ class Host(story.Trial):
     def launch(self):
         port=self.listen(("127.0.0.1",0))
         self.machine = child=self.stack.enter_context(subprocess.Popen([
-            sys.argv[1],*self.machine_options,"--no-browser","--machine-id","fixture","--service-id",NAME,
+            sys.argv[1],*self.machine_options,"--no-browser","--machine-id","fixture","--service-id",SERVICE_ID,
             "--socket",str(self.root/"broker"),"--provider-usage-socket",str(self.root/"usage"),
             "--state-dir",str(self.root/"state"),"--workspace","fixture="+str(BASE/"workspace"),
             "--spawn-mode","systemd-user","--desired-generation","fixture","--worker-command",sys.argv[2],

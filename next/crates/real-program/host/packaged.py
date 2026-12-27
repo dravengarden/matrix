@@ -16,7 +16,7 @@ import threading
 import time
 
 sys.path.insert(0, "/etc")
-from guest import BASE, Host, NAME, guest_only
+from guest import BASE, Host, NAME, SERVICE_ID, guest_only
 from login import CODE, MARKER, URL, package
 
 SERVICE = "matrix-next"
@@ -136,7 +136,7 @@ def configure():
                   owner="person", account_epoch=5, key_generation=3, capability_generation=2,
                   public_origin="https://"+NAME, client_secret_file=str(admin/"client"),
                   session_seconds=600, state_dir=str(AUTH))
-    cfg = dict(listen=f"127.0.0.1:{PORT}", public_name=NAME, scope="fixture", signin=signin,
+    cfg = dict(listen=f"127.0.0.1:{PORT}", public_name=NAME, service_id=SERVICE_ID, scope="fixture", signin=signin,
                ledger=str(STATE/"ledger"), witness="/var/lib/matrix-next-witness/head",
                backup=str(STATE/"copies"), page=str(page), account=account, plugins=[session,program],
                provider_kinds={program["digest"]:"codex"}, machines={"fixture":sha(TOKEN.encode())[7:]})

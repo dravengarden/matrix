@@ -48,7 +48,7 @@ in pkgs.testers.runNixOSTest {
         mark(peer, "remote")
         peer.succeed("systemctl start line")
         peer.succeed(launch + "resident ${candidate}/bin/next-machine-copy --no-browser "
-                     "--machine-id fixture --enrollment-token synthetic-one-use-token --service-id svc-" + "1"*32 +
+                     "--machine-id fixture --enrollment-token synthetic-one-use-token --service-id svc-0123456789abcdef0123456789abcdef" +
                      " --socket " + home + "/broker --provider-usage-socket " + home + "/usage "
                      "--state-dir " + home + "/state --workspace fixture=" + home + "/workspace "
                      "--spawn-mode systemd-user --desired-generation fixture "
