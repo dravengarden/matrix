@@ -613,6 +613,10 @@ fn claude_requires_unknown_holds_before_admission() -> Result<()> {
     }
     a.provider = "codex".into();
     a.plugin.unlisted_signal_holds = false;
-    assert!(!a.effective()?.unlisted_signal_holds);
+    // All effective policies must hold unknown signals. For Codex the plugin
+    // may supply that rule. Claude also requires it in the host policy.
+    assert!(a.effective().is_err());
+    a.plugin.unlisted_signal_holds = true;
+    assert!(a.effective()?.unlisted_signal_holds);
     Ok(())
 }
