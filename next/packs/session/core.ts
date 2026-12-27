@@ -62,9 +62,7 @@ export function decide(
         reply.state.attempt_id === next &&
         reply.state.current !== undefined &&
         s.prompts.some(
-          (p) =>
-            p.submission.id === reply.state.current &&
-            p.attempt_id === undefined,
+          (p) => p.id === reply.state.current && p.attempt_id === undefined,
         )
         ? reply
         : new Refusal();

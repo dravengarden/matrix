@@ -5,6 +5,9 @@ import {
 } from "../../../contract/contract.generated.ts";
 import {
   decodeCommand,
+  decodeWorker,
+  decodeNotifyPayload,
+  type T_NotifyPayload,
   decodeWritePayload,
   Refusal as Bad,
   type T_Status,
@@ -13,21 +16,57 @@ import {
 // Stand-in for the native accepted rows and attempt table. It never reads Pack state.
 export class Native {
   session = "s";
-  original = "s";
+  readonly replies: Map<string, string> = new Map<string, string>();
+  readonly ended: Map<string, string> = new Map<string, string>();
+  readonly notices: (T_NotifyPayload & { id: string })[] = [];
   start: string | undefined;
   readonly texts: Map<string, string> = new Map<string, string>();
   readonly writes: Map<string, string> = new Map<string, string>();
   readonly attempts: Map<string, T_Status> = new Map<string, T_Status>();
   snapshot(): unknown {
+    const initial =
+      this.start === undefined ? "held" : this.attempts.get(this.start);
+    const status =
+      initial === "held"
+        ? "held"
+        : initial === "written"
+          ? "ready"
+          : initial === "pending"
+            ? "starting"
+            : initial === "not_written"
+              ? "refused"
+              : "unknown";
     return {
       session: this.session,
-      original_session: this.original,
-      ...(this.start === undefined ? {} : { start_id: this.start }),
-      items: [...this.texts].map(([id, text]) => ({
-        id,
-        text,
-        ...(this.writes.has(id) ? { attempt_id: this.writes.get(id) } : {}),
-      })),
+      start: {
+        ...(this.start === undefined ? {} : { id: this.start }),
+        status,
+        reason: status === "unknown" ? "Start unknown." : status,
+      },
+      notices: this.notices.map(({ session: _session, ...notice }) => notice),
+      items: [...this.texts].map(([id, text]) => {
+        const attempt = this.writes.get(id);
+        const result =
+          attempt === undefined ? "waiting" : this.attempts.get(attempt);
+        const location =
+          this.ended.get(id) ??
+          (result === "waiting"
+            ? "waiting"
+            : result === "written"
+              ? "running"
+              : result === "not_written"
+                ? "not_sent"
+                : result === "pending"
+                  ? "being_sent"
+                  : "unknown");
+        return {
+          id,
+          text,
+          status: location,
+          reason: location === "unknown" ? "Delivery unknown." : location,
+          ...(attempt === undefined ? {} : { attempt_id: attempt }),
+        };
+      }),
       attempts: [...this.attempts].map(([attempt_id, status]) => ({
         attempt_id,
         status,
@@ -38,6 +77,7 @@ export class Native {
     const input = decodeInput(raw);
     if (input instanceof Refusal) throw new Error("invalid fixture");
     if (input.tag === "message") {
+      if (proposal.answer?.tag !== "accepted") return;
       const c = decodeCommand(JSON.parse(input.payload));
       if (c instanceof Bad) throw new Error("invalid command");
       if (c.tag === "create") this.session = c.session;
@@ -71,15 +111,37 @@ export class Native {
         );
       }
     }
+    if (input.tag === "worker_event") {
+      const w = decodeWorker(JSON.parse(input.payload));
+      if (
+        !(w instanceof Bad) &&
+        w.source.session === this.session &&
+        (w.tag === "finished" || w.tag === "exit")
+      ) {
+        for (const [id, attempt] of this.writes)
+          if (attempt === w.source.attempt_id)
+            this.ended.set(
+              id,
+              w.tag === "finished" && w.reply !== undefined
+                ? "answered"
+                : "ended_without_reply",
+            );
+      }
+    }
     for (const e of proposal.effects) {
       if (this.attempts.has(e.effect_id)) throw new Error("repeated effect");
       this.attempts.set(e.effect_id, "pending");
       if (e.kind === "start_worker") this.start = e.effect_id;
+      if (e.kind === "notify") {
+        const n = decodeNotifyPayload(JSON.parse(e.payload));
+        if (n instanceof Bad) throw new Error("bad notice");
+        this.notices.push({ ...n, id: e.effect_id });
+      }
       if (e.kind === "write_prompt") {
         const w = decodeWritePayload(JSON.parse(e.payload));
         if (w instanceof Bad) throw new Error("bad write");
-        if (this.writes.has(w.prompt.id)) throw new Error("second write");
-        this.writes.set(w.prompt.id, e.effect_id);
+        if (this.writes.has(w.prompt.prompt)) throw new Error("second write");
+        this.writes.set(w.prompt.prompt, e.effect_id);
       }
     }
   }
