@@ -68,20 +68,7 @@ class Trial:
                     self.writes.append(name)
                     if name == "create":
                         assert cmd["command"] == "ensure_session"
-                        (self.root / "launch").write_text(json.dumps(cmd["session"]))
-                        # A worker like the one surviving a broker restart. Register
-                        # it before the Ensure reaches the broker for adoption.
-                        ns = hashlib.sha256(bytes(self.root / "broker")).hexdigest()[:12]
-                        unit = "cowboy-worker-" + ns + "-n-test"
-                        self.provider = self.stack.enter_context(subprocess.Popen([
-                            "systemd-run", "--user", "--pipe", "--quiet", "--collect",
-                            "--unit=" + unit, "--working-directory=" + str(self.root),
-                            "--setenv=PATH=" + os.environ["PATH"], sys.executable,
-                            "/etc/provider.py"], stdout=subprocess.PIPE, text=True))
-                        self.stack.callback(self.provider.kill)
-                        self.stack.callback(subprocess.run, ["systemctl", "--user", "stop", unit],
-                                            timeout=10, check=False)
-                        assert self.provider.stdout.readline() == "registered\n"
+                        self.register(cmd["session"])
                 self.ws.send(body)
                 if frame.get("type") == "core_command" and name != "create":
                     if self.control and self.restarted and name == "approve":
@@ -93,6 +80,22 @@ class Trial:
             self.checkpoint(step)
             print("continue", file=driver.stdin, flush=True)
         raise AssertionError(("link exited", self.writes, text[:100], self.state))
+
+    def register(self, launch):
+        (self.root / "launch").write_text(json.dumps(launch))
+        # A worker like the one surviving a broker restart. Register
+        # it before the Ensure reaches the broker for adoption.
+        ns = hashlib.sha256(bytes(self.root / "broker")).hexdigest()[:12]
+        unit = "cowboy-worker-" + ns + "-n-test"
+        self.provider = self.stack.enter_context(subprocess.Popen([
+            "systemd-run", "--user", "--pipe", "--quiet", "--collect",
+            "--unit=" + unit, "--working-directory=" + str(self.root),
+            "--setenv=PATH=" + os.environ["PATH"], sys.executable,
+            "/etc/provider.py"], stdout=subprocess.PIPE, text=True))
+        self.stack.callback(self.provider.kill)
+        self.stack.callback(subprocess.run, ["systemctl", "--user", "stop", unit],
+                            timeout=10, check=False)
+        assert self.provider.stdout.readline() == "registered\n"
 
     def checkpoint(self, step):
         self.commits.append(step)
@@ -116,8 +119,8 @@ class Trial:
             assert self.snapshot["worker_epoch"] == "epoch"
         return inner.get("type")
 
-    def connect(self):
-        self.ws = self.connected.get(timeout=15)
+    def connect(self, timeout=15):
+        self.ws = self.connected.get(timeout=timeout)
         self.snapshot = None
         self.input("open")
         for _ in range(80):
@@ -137,6 +140,9 @@ class Trial:
                 return
             self.receive()
         raise AssertionError(("missing event", revision))
+
+    def queued(self):
+        """Optional interruption while the first turn is running."""
 
     def story(self):
         rev = self.state["revision"]
@@ -159,6 +165,7 @@ class Trial:
         if rev <= 8:
             self.input("drain")
             assert self.state["queued"] == ["two"]
+            self.queued()
             self.through(8)
             assert self.writes == self.order[:2]
             self.input("approve")

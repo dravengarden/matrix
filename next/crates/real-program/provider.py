@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import socket
 import subprocess
+import threading
 import time
 
 
@@ -14,9 +15,17 @@ def guest_only():
     subprocess.run(["systemd-detect-virt", "--vm"], stdout=subprocess.DEVNULL, check=True, timeout=5)
 
 
+def wait_for(path, seconds):
+    end = time.monotonic() + seconds
+    while not Path(path).exists():
+        assert time.monotonic() < end, path
+        time.sleep(.02)
+
+
 def worker():
     stream = socket.socket(socket.AF_UNIX)
-    stream.settimeout(30)
+    remote = Path("remote").exists()
+    stream.settimeout(420 if remote else 30)
     stream.connect("broker")
     incoming = stream.makefile("rb")
     history = []
@@ -25,9 +34,18 @@ def worker():
     stop_first = Path("stop-first").exists()
     expected = ["first", "approve", "stop"] if stop_first else ["first", "approve", "second", "stop"]
 
+    write_lock = threading.Lock()
+
     def send(**frame):
         data = json.dumps(frame).encode()
-        stream.sendall(len(data).to_bytes(4, "big") + data)
+        with write_lock:
+            stream.sendall(len(data).to_bytes(4, "big") + data)
+
+    def heartbeat():
+        # Only the remote link fails. The worker still reports to its broker.
+        while True:
+            time.sleep(5)
+            send(type="heartbeat")
 
     def read():
         size = int.from_bytes(incoming.read(4), "big")
@@ -53,11 +71,10 @@ def worker():
     welcome = read()
     assert welcome["type"] == "welcome", welcome.get("reason")
     print("registered", flush=True)
-    for _ in range(500):
-        if Path("adopted").exists():
-            break
-        time.sleep(.01)
-    assert Path("adopted").exists()
+    if remote:
+        threading.Thread(target=heartbeat, daemon=True).start()
+        Path("registered").touch()
+    wait_for("adopted", 25 if remote else 5)
     snapshot()
     event("ready", agent_session_id=None)
     while True:
@@ -88,11 +105,15 @@ def worker():
             assert turn == ident
             snapshot()
             event("turn_started", turn_id=turn, command_id=ident)
+            if remote and ident == "first":
+                wait_for("offline", 30)
             event("update", cmid=ident, update=dict(sessionUpdate="agent_message_chunk",
                   content=dict(type="text", text="answer " + ident)))
             if turn == "first":
                 event("permission_request", request_id="ask", tool_call=dict(title="fixture"),
                       options=[dict(optionId="yes", kind="allow_once")])
+                if remote:
+                    Path("produced").touch()
         else:
             if cmd["command"] == "permission":
                 assert turn == "first" and cmd["request_id"] == "ask" and cmd["option_id"] == "yes"

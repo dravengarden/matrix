@@ -75,3 +75,28 @@ This is process-crash evidence for the link fixture. It does not exercise
 SQLite commits, the HTTP or Pack path, independent input retention, worker
 launch/refusal/death, real identity verification, provider installation,
 account limits across restart or power loss.
+
+## Two guests and a five-minute line outage
+
+Add `wide = true;` beside `driver` in the expression above to run the
+network story. The two guests have separate state directories and clocks.
+The service guest owns the endpoint and WebSocket server. The other guest
+runs the Machine copy, its broker and an adopted fake worker. A local TCP
+relay there lets the unmodified Machine use its plaintext test mode. Only
+the private VM network connects the two guests. This does not test TLS.
+
+Each guest delays outgoing packets by 100 ms. The endpoint measures a
+WebSocket round trip before and after the outage. With the first turn
+running and the second text waiting, the supervisor stops the relay for
+five real minutes. During the outage the worker produces the first answer
+and question and keeps sending heartbeats to its local broker. The
+supervisor coordinates the fake over the guest consoles,
+including copying its synthetic launch description. It never copies the
+worker's events to the endpoint.
+
+The same endpoint reconnects, repeats the committed IDs and consumes
+replay. The story checks both answers, the question and its resolution,
+the queue and the targeted stop. The supervisor compares the worker's
+own log against the exact call sequence and waits for the last event's
+acknowledgement. This covers a broken connection with failed redials.
+The separate silent-connection timeout is outside this test.

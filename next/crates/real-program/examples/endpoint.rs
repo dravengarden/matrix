@@ -270,6 +270,7 @@ fn main() {
                     .unwrap(),
                 );
             }
+            "disconnect" => link.disconnect(connection.take().unwrap()).unwrap(),
             "create" => {
                 if disk.load().unwrap().revision() == 0 {
                     link.bind(session(None)).unwrap();
