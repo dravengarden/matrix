@@ -133,6 +133,9 @@ class Host(story.Trial):
     floor = None
     machine_options = ()
 
+    def machine_only(self, packet):
+        return False
+
     def bridge(self, peer):
         # The guest relay forwards enrollment and the signed Hello unchanged.
         # Only the fixture's launch maps to the built-in worker command.
@@ -151,6 +154,8 @@ class Host(story.Trial):
                             if observation and observation.consume(raw):
                                 continue
                             packet = json.loads(raw)
+                            if self.machine_only(packet):
+                                continue
                             if packet.get("type") == "hello":
                                 self.inventory = packet["hello"]["plugins"]
                             inner = packet.get("frame",{})

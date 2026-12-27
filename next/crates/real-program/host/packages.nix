@@ -1,5 +1,5 @@
 { pkgs, host, python, acpWorker, candidate, packages, suite, setup }:
-assert builtins.elem suite [ "codex" "startup" "antigravity" "normal" "refusals" "codex-refusals" ];
+assert builtins.elem suite [ "codex" "startup" "antigravity" "normal" "refusals" "codex-refusals" "codex-login" ];
 assert acpWorker != null;
 let
   worker = pkgs.writeShellScript "guest-acp-worker" ''
@@ -19,6 +19,7 @@ pkgs.testers.runNixOSTest {
     virtualisation.diskSize = 6000;
     environment.etc."release-worker".source = "${acpWorker}/bin/matrix-acp-worker";
     environment.etc."installed.py".source = ./installed.py;
+    environment.etc."login.py".source = ./login.py;
     environment.etc."refusals.py".source = ./refusals.py;
     environment.etc."worker.py".source = ./worker.py;
     environment.etc."acp.py".source = ./acp.py;
@@ -31,6 +32,7 @@ pkgs.testers.runNixOSTest {
         guest.succeed("bash /etc/floor.sh")
     status, output = guest.execute(
         "runuser -u fixture -- env XDG_RUNTIME_DIR=/run/user/1000 "
+        "${pkgs.lib.optionalString (suite == "codex-login") "systemd-run --user --pipe --wait --collect -p Delegate=yes "}"
         "${python}/bin/python3 -u /etc/installed.py "
         "${candidate}/bin/next-machine-copy ${worker} ${suite} ${packages.codex} ${pkgs.lib.optionalString (builtins.elem suite ["antigravity" "normal" "refusals"]) (toString packages.antigravity)}",
         timeout=300)

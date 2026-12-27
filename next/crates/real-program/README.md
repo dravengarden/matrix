@@ -215,12 +215,27 @@ its external interface down. The Machine verifies the signed generation.
 A guest launcher stages a byte-identical package file with test component
 paths in a private directory and execs the unmodified release worker.
 Only the ACP adapter is simulated. Other component commands fail closed.
-Nothing rewrites the release, runs the vendor CLI or performs login.
+The original release stays immutable. No test runs the vendor CLI.
 The old scripted broker peer is restricted to the separate fixture provider.
 
 * `suite = "startup";` checks Codex through running status. The test compares
   the process executable and the Machine snapshot with the pinned release.
   ACP v1 negotiation starts two adapter processes and creates one session.
+
+* `suite = "codex-refusals";` checks the exact acknowledgement and
+  process evidence for a missing, revoked or logout-reserved profile,
+  two deliberately incomplete launch frames and an early worker exit.
+  This measures Machine behavior independently of host classification.
+* `suite = "codex-login";` uses a fresh guest-only signing key and
+  a copy of the package with a synthetic device CLI. The real Machine
+  verifies this generation, runs the stub and returns a native receipt.
+  The relay acts as the login client and checks a subsequent profile
+  query. No login frames from this exchange reach the service. This
+  isolates the Machine protocol from the service login API.
+  The guest user unit delegates a writable cgroup so the Machine can
+  contain the login child. This probe excludes service login
+  persistence and recovery tests. Supply only `packages.codex` for
+  either of these two suites.
 
 * `suite = "normal";` runs both providers. Use `"codex"` or `"antigravity"`
   for one. The guest creates named native profiles with synthetic metadata
