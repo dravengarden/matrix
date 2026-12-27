@@ -1,5 +1,5 @@
 { pkgs, host, python, acpWorker, candidate, packages, suite, setup }:
-assert builtins.elem suite [ "codex" "startup" "antigravity" "normal" "refusals" ];
+assert builtins.elem suite [ "codex" "startup" "antigravity" "normal" "refusals" "codex-refusals" ];
 assert acpWorker != null;
 let
   worker = pkgs.writeShellScript "guest-acp-worker" ''
@@ -19,6 +19,7 @@ pkgs.testers.runNixOSTest {
     virtualisation.diskSize = 6000;
     environment.etc."release-worker".source = "${acpWorker}/bin/matrix-acp-worker";
     environment.etc."installed.py".source = ./installed.py;
+    environment.etc."refusals.py".source = ./refusals.py;
     environment.etc."worker.py".source = ./worker.py;
     environment.etc."acp.py".source = ./acp.py;
   };
@@ -31,7 +32,7 @@ pkgs.testers.runNixOSTest {
     status, output = guest.execute(
         "runuser -u fixture -- env XDG_RUNTIME_DIR=/run/user/1000 "
         "${python}/bin/python3 -u /etc/installed.py "
-        "${candidate}/bin/next-machine-copy ${worker} ${suite} ${packages.codex} ${packages.antigravity}",
+        "${candidate}/bin/next-machine-copy ${worker} ${suite} ${packages.codex} ${pkgs.lib.optionalString (builtins.elem suite ["antigravity" "normal" "refusals"]) (toString packages.antigravity)}",
         timeout=300)
     print(output)
     assert status == 0

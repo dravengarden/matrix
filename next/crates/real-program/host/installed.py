@@ -225,7 +225,12 @@ if __name__ == "__main__":
     BASE.mkdir()
     (BASE/"workspace").mkdir()
     failed = []
-    for provider, content in zip(("codex","antigravity"),sys.argv[4:],strict=True):
+    if sys.argv[3] == "codex-refusals":
+        from refusals import exercise
+        exercise(Installed, BASE, Path(sys.argv[4]))
+        sys.exit(0)
+    providers = ("codex", "antigravity") if len(sys.argv) == 6 else ("codex",)
+    for provider, content in zip(providers,sys.argv[4:],strict=True):
         case = sys.argv[3]
         if case == "startup" and provider != "codex":
             continue
