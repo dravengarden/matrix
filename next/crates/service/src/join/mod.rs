@@ -1,6 +1,8 @@
 //! Native intake, followed by Pack decisions and separate, numbered dispatch.
 //! Only the fixture transport is enabled until the Machine can prove a start.
 mod account;
+pub mod calls;
+mod calls_notice;
 mod placement;
 pub(crate) mod project;
 pub use account::{AccountRefusal, PrivatePlacement, account_policy, account_refusal};
@@ -73,6 +75,7 @@ pub struct Joined {
     roots: Arc<std::sync::RwLock<Option<project::Roots>>>,
     projects: Option<Arc<BTreeMap<String, project::Project>>>,
     provider_kinds: Arc<BTreeMap<String, ProviderKind>>,
+    person_prompts: bool,
     idle_delay: Option<std::time::Duration>,
     runtime: Arc<std::sync::Mutex<wait::Runtime>>,
     idle_plugins: std::collections::BTreeSet<String>,
@@ -138,6 +141,8 @@ fn command(id: &str) -> String {
 
 #[derive(Clone)]
 struct Intake {
+    call: Option<calls::Record>,
+    notice: Option<calls_notice::Notice>,
     edit: Option<Request>,
     restart: Option<resume::Restart>,
     input: a::Input,
@@ -178,6 +183,7 @@ impl Joined {
             roots: Default::default(),
             projects: None,
             provider_kinds: Arc::default(),
+            person_prompts: false,
             idle_delay: None,
             runtime: Default::default(),
             idle_plugins: Default::default(),
@@ -247,6 +253,13 @@ impl Joined {
         tokio::time::timeout(std::time::Duration::from_secs(1), drain).await??;
         Ok(())
     }
+    /// Opt in on a member before assembling the directory. Closing intake
+    /// does not revoke an already accepted command.
+    pub fn with_person_prompts(mut self) -> Self {
+        self.person_prompts = true;
+        self
+    }
+
     /// One service clock for command deadlines and the dispatcher.
     pub fn with_clock(mut self, now: impl Fn() -> u64 + Send + Sync + 'static) -> Self {
         self.now = Arc::new(now);
@@ -295,23 +308,25 @@ impl Joined {
         let Some(previous) = self.db.item(&key(session), &command.id)? else {
             return Ok(false);
         };
-        let recorded: Vec<u8> = self.db.read_with(|tx| {
-            Ok(tx.query_row(
-                "SELECT principal FROM service_ops WHERE session=? AND id=?",
-                (session, &command.id),
-                |row| row.get(0),
-            )?)
-        })?;
         ensure!(
             (!command.create || self.registration(session)?.scope == command.registration.scope)
                 && previous.input == command.input
-                && serde_json::from_slice::<Principal>(&recorded)? == command.caller,
+                && self.command_sender(session, &command.id, None)? == command.caller,
             "operation conflict"
         );
         Ok(true)
     }
 
     async fn accept(&self, caller: Principal, request: &Request) -> Result<Response> {
+        self.accept_with(caller, request, None, None).await
+    }
+    async fn accept_with(
+        &self,
+        caller: Principal,
+        request: &Request,
+        call: Option<calls::Record>,
+        notice: Option<calls_notice::Notice>,
+    ) -> Result<Response> {
         let (op, session) = request.key().context("expected command")?;
         let mut registration = self.find_registration(session)?;
         let create = matches!(request, Request::Create(_));
@@ -348,6 +363,13 @@ impl Joined {
             .filter(|r| {
                 editing
                     || r.owner == caller
+                    || (notice.is_some()
+                        && r.owner.signed_in()
+                        && matches!(request, Request::Prompt(_)))
+                    || (self.person_prompts
+                        && caller.signed_in()
+                        && matches!(r.owner, Principal::Agent(_))
+                        && matches!(request, Request::Prompt(_)))
                     || (matches!(caller, Principal::Person(_))
                         && matches!(
                             request,
@@ -446,6 +468,8 @@ impl Joined {
             _ => bail!("not a command"),
         };
         let intake = Intake {
+            call,
+            notice,
             edit: editing.then(|| request.clone()),
             restart,
             input: a::Input::Message(a::Message {

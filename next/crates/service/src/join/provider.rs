@@ -137,6 +137,32 @@ impl Joined {
     }
 }
 
+impl Joined {
+    // Called under the link lock. Never call the link (including its floor
+    // reader) here. The call transaction separately checks authority fences.
+    pub(crate) fn permits_calls(&self, binding: &machine_link::Session) -> Result<bool> {
+        let id = &binding.launch.session_id;
+        let reg = self.registration(id)?;
+        self.check_provider(&reg)?;
+        Ok(!self.db.needs_review()
+            && self.execution.is_none()
+            && reg.owner.signed_in()
+            && reg.provider == binding.launch.provider
+            && !self.person_only(&reg.provider, Some(&reg.digest))
+            && matches!((self.gate)(id), StartGate::Open)
+            && self.login_reason(&reg, binding).is_none()
+            && !self.held(id)?
+            && !self.blocked(id)?
+            && !self.db.read_with(|tx| {
+                Ok(tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM service_ends WHERE session=? AND epoch=?)",
+                    (id, binding.epoch),
+                    |row| row.get::<_, bool>(0),
+                )?)
+            })?)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::Joined;

@@ -81,6 +81,16 @@ impl TurnHost for Host {
                 t.proposal.state
             }
         };
+        if self.intake.as_ref().is_some_and(|i| i.notice.is_some()) {
+            let prior: Value = serde_json::from_str(&state)?;
+            ensure!(
+                !prior["cursor"]["stop_id"].is_string()
+                    && (prior["cursor"]["stopped"] != true
+                        || (prior["normal_idle"] == true
+                            && db.read_with(|tx| Joined::confirmed_idle(tx, &self.session))?)),
+                "caller stopped"
+            );
+        }
         // An older host did not supply the opt-in. Project the grant for
         // the exact pinned digest on an idle exit, never on a new prompt.
         if self
@@ -235,6 +245,11 @@ impl Ledger for Host {
             .map(|id| (id.clone(), p.effects[0].effect_id.clone()));
         let save = |tx: &rusqlite::Transaction<'_>| -> Result<()> {
             summary::record(tx, session, self.now, self.intake.as_ref())?;
+            if let Some(i) = &self.intake
+                && let Some(record) = &i.call
+            {
+                record.save(tx, &self.service.scope, session, self.now, i.create)?;
+            }
             if let Some((ref id, ref attempt)) = link {
                 ensure!(tx.execute("UPDATE service_ops SET attempt=?1 WHERE session=?2 AND id=?3 AND attempt IS NULL AND NOT EXISTS(SELECT 1 FROM service_dropped WHERE session=?2 AND id=?3)",(attempt,session,id))?==1,"prompt already bound");
             }
@@ -294,6 +309,10 @@ impl Ledger for Host {
                 } else if start.is_some() || emptied {
                     tx.execute("DELETE FROM service_idle_queue WHERE session=?",[session])?;
                 }
+                if let Some(n)=&i.notice{
+                    n.save(tx,&service.scope,session)?;
+                    ensure!(!Joined::confirmed_idle(tx,session)? || start.is_some(),"idle restart not admitted");
+                }
                 Joined::record_start(tx, session, i, revision, start)?;
                 save(tx)
             });
@@ -345,6 +364,7 @@ impl Ledger for Host {
             ensure!(updated==1,"stale worker position");
             if let Some(id)=&pos.ended {
                 tx.execute("INSERT INTO service_end VALUES(?,?,?,?)",(id,session,&pos.worker,pos.event.sequence()))?;
+                calls_notice::ended(tx,session,id,pos,self.now)?;
             }
             Ok(())
         })

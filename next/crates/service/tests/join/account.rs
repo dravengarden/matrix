@@ -91,6 +91,14 @@ fn policy() -> Policy {
     service::join::account_policy(host, &Default::default(), Some(private)).unwrap()
 }
 pub fn adapter(db: Journal, service: service::join::Joined, transport: Store) -> Adapter {
+    adapter_by(db, service, transport, account_authority::By::Person)
+}
+pub fn adapter_by(
+    db: Journal,
+    service: service::join::Joined,
+    transport: Store,
+    by: account_authority::By,
+) -> Adapter {
     // Each reopen advances the fixture clock on the same simulated boot.
     static START: AtomicU64 = AtomicU64::new(1000);
     let time = Time(Arc::new(AtomicU64::new(
@@ -133,11 +141,20 @@ pub fn adapter(db: Journal, service: service::join::Joined, transport: Store) ->
     }
     // A fresh process must re-establish admission even when its handover survived.
     authority.admission(ACCOUNT, Some(true)).unwrap();
-    service::join::MachineJournal::new(service, Route { transport, time }, Arc::new(authority))
+    service::join::MachineJournal::new(
+        service,
+        Route {
+            transport,
+            time,
+            by,
+        },
+        Arc::new(authority),
+    )
 }
 
 pub type Adapter = service::join::MachineJournal<Route>;
 pub struct Route {
+    by: account_authority::By,
     transport: Store,
     time: Time,
 }
@@ -169,7 +186,9 @@ impl service::join::MachineRoute for Route {
         self.transport.guard()
     }
     fn admission(&self, r: &Request) -> Result<Admission, Error> {
-        self.transport.admission(r)
+        let mut info = self.transport.admission(r)?;
+        info.by = self.by;
+        Ok(info)
     }
     fn stop_workers(&self, account: &str) {
         assert_eq!(account, ACCOUNT);

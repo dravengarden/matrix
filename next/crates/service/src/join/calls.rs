@@ -1,0 +1,590 @@
+//! Native call receipts. Only authenticated gateway requests reach this module.
+use super::*;
+use rusqlite::{OptionalExtension, Transaction};
+use sha2::{Digest, Sha256};
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Limits {
+    pub open: u32,
+    pub children: u32,
+    pub hourly: u32,
+    pub total_hourly: u32,
+}
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            open: 3,
+            children: 8,
+            hourly: 12,
+            total_hourly: 40,
+        }
+    }
+}
+
+pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(include_str!("calls.sql"))?;
+    Ok(())
+}
+
+fn digest(input: impl Serialize) -> Result<String> {
+    Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(&input)?)))
+}
+fn call_id(caller: &str, op: &str) -> Result<String> {
+    Ok(format!("c-{}", digest((caller, op))?))
+}
+
+// Never take the authority lock inside a ledger transaction. Fence the
+// admission snapshot against intervening authority and login writes.
+#[derive(Clone, PartialEq)]
+pub(super) struct Fence(Option<Vec<u8>>, Option<(u64, String)>);
+impl Fence {
+    pub(super) fn read(tx: &Transaction<'_>, scope: &str) -> Result<Self> {
+        let state = tx
+            .query_row("SELECT state FROM snapshots WHERE scope=?", [scope], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        let login = if tx.table_exists(None, "native_logins")? {
+            tx.query_row("SELECT generation,state FROM native_logins WHERE scope=? ORDER BY generation DESC LIMIT 1",[scope],|r|Ok((r.get(0)?,r.get(1)?))).optional()?
+        } else {
+            None
+        };
+        Ok(Self(state, login))
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct Record {
+    caller: String,
+    operation: String,
+    input_digest: String,
+    purpose: String,
+    text_digest: String,
+    title: Option<String>,
+    limits: Limits,
+    fence: Fence,
+    hosted: bool,
+    source: (String, Fence),
+    cancel: Option<String>,
+}
+impl Record {
+    pub(super) fn save(
+        &self,
+        tx: &Transaction<'_>,
+        scope: &str,
+        child: &str,
+        now: u64,
+        create: bool,
+    ) -> Result<()> {
+        let caller = &self.caller;
+        live(tx, caller, self.hosted)?;
+        ensure!(
+            self.source.1 == Fence::read(tx, &self.source.0)?,
+            "caller changed"
+        );
+        let l = self.limits;
+        ensure!(!tx.query_row("SELECT EXISTS(SELECT 1 FROM agent_calls WHERE caller=?1 AND (operation=?2 OR cancel_operation=?2))",(caller,&self.operation), |r|r.get::<_,bool>(0))?,"operation conflict");
+        if let Some(id) = &self.cancel {
+            ensure!(tx.execute("UPDATE agent_calls SET cancel_operation=?,cancel_digest=? WHERE caller=? AND call=? AND child=? AND state='open' AND cancel_operation IS NULL",(&self.operation,&self.input_digest,caller,id,child))?==1,"call is not running");
+            return Ok(());
+        }
+        ensure!(self.fence == Fence::read(tx, scope)?, "account changed");
+        ensure!(
+            !tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM agent_calls WHERE child=?)",
+                [caller],
+                |r| r.get::<_, bool>(0)
+            )?,
+            "children cannot call"
+        );
+        if self.purpose == "review" {
+            same_repository(tx, caller, child)?;
+        }
+        let count = |sql: &str| tx.query_row(sql, [caller], |r| r.get::<_, u32>(0));
+        ensure!(
+            count("SELECT count(*) FROM agent_calls WHERE caller=? AND state='open'")? < l.open,
+            "open call limit"
+        );
+        if create {
+            ensure!(
+                count("SELECT count(DISTINCT child) FROM agent_calls WHERE caller=?")? < l.children,
+                "child limit"
+            );
+        } else {
+            let last:String=tx.query_row("SELECT state FROM agent_calls WHERE caller=? AND child=? AND account=? ORDER BY rowid DESC LIMIT 1",(caller,child,scope),|r|r.get(0))?;
+            ensure!(
+                matches!(last.as_str(), "finished" | "failed" | "stopped"),
+                "child not settled"
+            );
+        }
+        let after = i64::try_from(now)? - 3_600_000;
+        ensure!(
+            tx.query_row(
+                "SELECT count(*) FROM agent_calls WHERE caller=? AND created_ms>?",
+                (caller, after),
+                |r| r.get::<_, u32>(0)
+            )? < l.hourly,
+            "hourly call limit"
+        );
+        ensure!(
+            tx.query_row(
+                "SELECT count(*) FROM agent_calls WHERE created_ms>?",
+                [after],
+                |r| r.get::<_, u32>(0)
+            )? < l.total_hourly,
+            "service call limit"
+        );
+        ensure!(!tx.query_row("SELECT EXISTS(SELECT 1 FROM agent_calls WHERE account=? AND text_digest=? AND state='open')",(scope,&self.text_digest),|r|r.get::<_,bool>(0))?,"same request still open");
+        let id = call_id(caller, &self.operation)?;
+        tx.execute("INSERT INTO agent_calls(call,caller,operation,input_digest,purpose,account,child,prompt,text_digest,created_ms) VALUES(?1,?2,?3,?4,?5,?6,?7,?1,?8,?9)",
+            (&id,caller,&self.operation,&self.input_digest,&self.purpose,scope,child,&self.text_digest,now))?;
+        if let Some(title) = &self.title {
+            tx.execute(
+                "UPDATE service_activity SET title=? WHERE session=?",
+                (title, child),
+            )?;
+        }
+        Ok(())
+    }
+}
+
+struct Row {
+    position: u64,
+    id: String,
+    digest: String,
+    child: String,
+    prompt: String,
+    purpose: String,
+    state: String,
+    account: String,
+}
+impl Row {
+    fn read(r: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            position: r.get(0)?,
+            id: r.get(2)?,
+            digest: r.get(3)?,
+            child: r.get(4)?,
+            prompt: r.get(5)?,
+            purpose: r.get(6)?,
+            state: r.get(7)?,
+            account: r.get(8)?,
+        })
+    }
+    fn view(&self, service: &Joined) -> Result<Value> {
+        let mut approval = false;
+        if self.state == "open" {
+            let reg = service.registration(&self.child)?;
+            let target = service.reader(&reg);
+            if let Some(id) = self.attempt(service)?
+                && let Some(turn) = service.db.read(&key(&self.child), None)?
+            {
+                let state: Value = serde_json::from_str(&turn.proposal.state)?;
+                for q in state["decisions"].as_array().into_iter().flatten() {
+                    if target.open_question(&self.child, &id, q)? {
+                        approval = true;
+                        break;
+                    }
+                }
+            }
+        }
+        let value = json!({"call":self.id,"child":self.child,"purpose":self.purpose,"state":self.state,"approval_waiting":approval});
+        serde_json::from_value::<Call>(value.clone())?;
+        Ok(value)
+    }
+
+    fn attempt(&self, s: &Joined) -> Result<Option<String>> {
+        s.db.read_with(|tx| {
+            Ok(tx.query_row(
+                "SELECT attempt FROM service_ops WHERE session=? AND id=?",
+                (&self.child, command(&self.prompt)),
+                |r| r.get(0),
+            )?)
+        })
+    }
+}
+const SELECT: &str = "SELECT rowid,caller,call,input_digest,child,prompt,purpose,state,account FROM agent_calls WHERE caller=? ";
+fn lookup(s: &Joined, parent: &str, id: &str) -> Result<Option<Row>> {
+    s.db.read_with(|tx| {
+        Ok(tx
+            .query_row(&format!("{SELECT}AND call=?"), (parent, id), Row::read)
+            .optional()?)
+    })
+}
+// Purpose is immutable. A continuation names the call, never its purpose.
+pub(crate) fn purpose(root: &Joined, caller: &Caller, id: &str) -> Result<CallPurpose> {
+    let Caller::AgentSession { session } = caller else {
+        bail!("session required")
+    };
+    match lookup(root, session, id)?
+        .context("unknown call")?
+        .purpose
+        .as_str()
+    {
+        "review" => Ok(CallPurpose::Review),
+        "task" => Ok(CallPurpose::Task),
+        _ => bail!("unknown purpose"),
+    }
+}
+
+fn list(s: &Joined, parent: &str, after: u64) -> Result<Value> {
+    let mut rows = s.db.read_with(|tx| {
+        let mut q = tx.prepare(&format!("{SELECT}AND rowid>? ORDER BY rowid LIMIT 33"))?;
+        Ok(q.query_map((parent, after), Row::read)?
+            .collect::<rusqlite::Result<Vec<_>>>()?)
+    })?;
+    let next = if rows.len() > 32 {
+        rows.truncate(32);
+        rows[31].position
+    } else {
+        0
+    };
+    Ok(json!({"calls":rows.iter().map(|r|r.view(s)).collect::<Result<Vec<_>>>()?,"next":next}))
+}
+fn receipt(s: &Joined, parent: &str, op: &str) -> Result<Option<Row>> {
+    s.db.read_with(|tx| {
+        Ok(tx
+            .query_row(
+                "SELECT rowid,caller,call,
+            CASE WHEN cancel_operation=?2 THEN cancel_digest ELSE input_digest END,
+            child,prompt,purpose,state,account FROM agent_calls
+            WHERE caller=?1 AND (operation=?2 OR cancel_operation=?2)",
+                (parent, op),
+                Row::read,
+            )
+            .optional()?)
+    })
+}
+pub(super) fn describe(tx: &Transaction<'_>, row: &mut Summary) -> Result<()> {
+    let count: u64 = tx.query_row(
+        "SELECT count(*) FROM agent_calls WHERE caller=? AND state='open'",
+        [&row.session],
+        |r| r.get(0),
+    )?;
+    if count > 0 {
+        row.calls_open = Some(count);
+    }
+    if let Some((parent,id,purpose,state,notice))=tx.query_row("SELECT caller,call,purpose,state,notice FROM agent_calls WHERE child=? ORDER BY rowid DESC LIMIT 1",[&row.session],|r|Ok((r.get(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?))).optional()?{
+        row.parent=Some(parent);
+        row.call=Some(serde_json::from_value(json!({"id":id,"purpose":purpose,"state":state,"notice":notice}))?);
+    }
+    Ok(())
+}
+
+fn route<'a>(root: &'a Joined, reg: &Registration) -> Result<&'a Joined> {
+    if !root.directory_root && root.members.is_empty() {
+        return Ok(root);
+    }
+    root.member(reg).context("unavailable account")
+}
+
+fn live(tx: &Transaction<'_>, parent: &str, hosted: bool) -> Result<()> {
+    if hosted {
+        let v = machine::view(tx, parent)?.context("worker unavailable")?;
+        ensure!(
+            v.binding.worker.is_some()
+                && !v.exited
+                && !v.held
+                && !v.crashed
+                && !v.worker_fault
+                && !v.unreachable
+                && !v.uncertain_effect,
+            "worker unavailable"
+        );
+        ensure!(
+            !tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM service_ends WHERE session=? AND epoch=?)",
+                (parent, v.binding.epoch),
+                |r| r.get::<_, bool>(0)
+            )?,
+            "ending worker"
+        );
+    }
+    ensure!(machine::pending_review(tx,parent)?.is_none() && !tx.query_row("SELECT EXISTS(SELECT 1 FROM deliveries WHERE recipient=? AND parked AND consumed IS NULL)",[key(parent)],|r|r.get::<_,bool>(0))?,"session held");
+    Ok(())
+}
+
+fn allowed(s: &Joined, session: &str) -> Result<()> {
+    ensure!(
+        s.execution.is_none() && matches!((s.gate)(session), StartGate::Open),
+        "account unavailable"
+    );
+    Ok(())
+}
+
+pub async fn invoke(
+    root: &Joined,
+    caller: Caller,
+    action: &str,
+    args: Value,
+    operation: Option<String>,
+    limits: Limits,
+) -> Result<Value> {
+    let Caller::AgentSession { session: parent } = caller else {
+        bail!("session required")
+    };
+    ensure!(
+        parent.starts_with("n-")
+            && crate::id("session", &parent).is_ok()
+            && !root.db.needs_review(),
+        "session unavailable"
+    );
+    let reg = root.registration(&parent)?;
+    let source = route(root, &reg)?;
+    source.check_provider(&reg)?;
+    ensure!(reg.owner.signed_in(), "children cannot call");
+    let source_fence = (
+        source.scope.clone(),
+        root.db.read_with(|tx| Fence::read(tx, &source.scope))?,
+    );
+    allowed(source, &parent)?;
+    root.db
+        .read_with(|tx| live(tx, &parent, source.recovered.is_some()))?;
+    let by = Principal::Agent(parent.clone());
+    let get = |id: &str| lookup(root, &parent, id)?.context("unknown call");
+    match action {
+        "calls.list" => {
+            return list(
+                root,
+                &parent,
+                serde_json::from_value::<CallList>(args)?.after.unwrap_or(0),
+            );
+        }
+        "receipts.get" => {
+            let query: CallReceipt = serde_json::from_value(args)?;
+            return receipt(root, &parent, &query.operation)?
+                .map_or(Ok(Value::Null), |r| r.view(root));
+        }
+        "calls.get" => return get(&serde_json::from_value::<CallGet>(args)?.call)?.view(root),
+        "calls.result" => {
+            let query: CallResult = serde_json::from_value(args)?;
+            let row = get(&query.call)?;
+            let id = row.attempt(root)?.context("result not available")?;
+            let reply = root.answer(&row.child, &id, query.offset.unwrap_or(0))?;
+            let (text, next) = match reply {
+                Some(p) => (p.text, p.next),
+                None if row.state != "open" => (String::new(), 0),
+                _ => bail!("result not available"),
+            };
+            return Ok(json!({"text":text,"next":next}));
+        }
+        _ => {}
+    }
+    let op = operation.context("operation required")?;
+    ensure!(crate::id("operation", &op).is_ok(), "invalid operation");
+    let id = call_id(&parent, &op)?;
+    let input_digest = digest((action, &args))?;
+    if let Some(row) = receipt(root, &parent, &op)? {
+        ensure!(row.digest == input_digest, "operation conflict");
+        return row.view(root);
+    }
+    let (request, account, title, purpose, text, cancel) = match action {
+        "calls.cancel" => {
+            let row = get(&serde_json::from_value::<CallCancel>(args)?.call)?;
+            let req: Request = serde_json::from_value(
+                json!({"tag":"stop","operation":id.clone(),"session":row.child,"prompt":row.prompt}),
+            )?;
+            (
+                req,
+                Some(row.account),
+                None,
+                row.purpose,
+                String::new(),
+                Some(row.id),
+            )
+        }
+        "calls.start" => {
+            let q: CallStart = serde_json::from_value(args)?;
+            let (purpose, text) = instruction(&q, reg.project())?;
+            let child = format!("n-{id}");
+            let project = q.project.or_else(|| reg.project().map(str::to_owned));
+            ensure!(
+                !root.directory_root || project.is_some(),
+                "project required"
+            );
+            let req = Request::Create(Create {
+                tag: CreateTag::Create,
+                operation: id.clone(),
+                session: child,
+                project,
+                provider: q.provider,
+                first: Some(text.clone()),
+            });
+            (
+                req,
+                q.account,
+                Some(q.title),
+                purpose.to_owned(),
+                text,
+                None,
+            )
+        }
+        "calls.continue" => {
+            let mut q: CallContinue = serde_json::from_value(args)?;
+            let row = get(&q.call)?;
+            if row.purpose == "review" {
+                let original = root.registration(&row.child)?;
+                let input = root.message(&row.child, &command(&original.creation))?;
+                let first = input["first"]["text"].as_str().context("missing review")?;
+                let (header, _) = first
+                    .split_once("\nNotes:\n")
+                    .context("missing review range")?;
+                ensure!(!q.text.trim().is_empty(), "empty review notes");
+                q.text = format!("{header}\nNotes:\n{}", q.text);
+            }
+            let req = Request::Prompt(Prompt {
+                tag: PromptTag::Prompt,
+                operation: id.clone(),
+                session: row.child,
+                text: q.text.clone(),
+                after_stop: None,
+            });
+            (req, Some(row.account), None, row.purpose, q.text, None)
+        }
+        _ => bail!("unsupported call action"),
+    };
+    ensure!(request.validate().is_ok(), "invalid call");
+    let child = request.key().context("missing child")?.1;
+    let target = account
+        .as_ref()
+        .map_or_else(|| root.clone(), |scope| root.selected(scope))
+        .select_account(&request)?;
+    ensure!(account.is_none_or(|a| a == target.scope), "wrong account");
+    let record = Record {
+        hosted: source.recovered.is_some(),
+        source: source_fence,
+        cancel,
+        caller: parent.clone(),
+        operation: op.clone(),
+        input_digest: input_digest.clone(),
+        purpose,
+        title,
+        text_digest: digest(&text)?,
+        limits,
+        fence: root.db.read_with(|tx| Fence::read(tx, &target.scope))?,
+    };
+    allowed(&target, child)?;
+    allowed(source, &parent)?;
+    let _guard = target
+        .entering(&by, &request)
+        .map_err(|_| anyhow::anyhow!("operation in progress"))?;
+    let result = target.accept_with(by, &request, Some(record), None).await;
+    if let Some(row) = receipt(root, &parent, &op)? {
+        ensure!(row.digest == input_digest, "operation conflict");
+        return row.view(root);
+    }
+    result?;
+    bail!("call receipt unavailable")
+}
+
+fn instruction(q: &CallStart, project: Option<&str>) -> Result<(&'static str, String)> {
+    if q.purpose == CallPurpose::Task {
+        ensure!(
+            q.commit.is_none() && q.base.is_none(),
+            "unexpected review range"
+        );
+        return Ok(("task", q.text.clone()));
+    }
+    let project = project.context("review requires a project")?;
+    ensure!(
+        q.project.as_deref().unwrap_or(project) == project,
+        "review requires the same project"
+    );
+    let base = q.base.as_deref().context("missing base")?;
+    let commit = q.commit.as_deref().context("missing commit")?;
+    ensure!(
+        matches!(base.len(), 40 | 64)
+            && base.len() == commit.len()
+            && [base, commit].iter().all(
+                |id| id.bytes().all(|b| b.is_ascii_hexdigit()) && id.bytes().any(|b| b != b'0')
+            ),
+        "expected full commit IDs"
+    );
+    ensure!(!q.text.trim().is_empty(), "empty review notes");
+    Ok((
+        "review",
+        format!(
+            "{}Range: {base}..{commit}\nNotes:\n{}",
+            include_str!("review.txt"),
+            q.text
+        ),
+    ))
+}
+
+fn same_repository(tx: &Transaction<'_>, parent: &str, child: &str) -> Result<()> {
+    ensure!(
+        tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM service_projects p JOIN service_projects c
+        ON c.machine=p.machine AND c.root=p.root WHERE p.session=? AND c.session=?)",
+            (parent, child),
+            |r| r.get::<_, bool>(0)
+        )?,
+        "review requires the same Machine and repository"
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn review() -> CallStart {
+        serde_json::from_value(json!({
+            "provider":"fixture","title":"Check","purpose":"review",
+            "text":"Check ordering","base":"a".repeat(40),"commit":"b".repeat(40)
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn review_requires_full_range_and_same_project() -> Result<()> {
+        let mut q = review();
+        let (_, text) = instruction(&q, Some("example"))?;
+        assert!(text.ends_with("Check ordering"));
+        assert!(text.contains("missing commit"));
+        assert!(text.contains(&format!("{}..{}", "a".repeat(40), "b".repeat(40))));
+        assert!(text.contains("Change nothing") && text.contains("one verdict line"));
+        assert!(instruction(&q, None).is_err());
+        q.project = Some("another".into());
+        assert!(instruction(&q, Some("example")).is_err());
+        for bad in [
+            None,
+            Some("abc1234".into()),
+            Some("g".repeat(40)),
+            Some("0".repeat(40)),
+            Some("a".repeat(64)),
+        ] {
+            let mut q = review();
+            q.commit = bad.clone();
+            assert!(instruction(&q, Some("example")).is_err());
+            q = review();
+            q.base = bad;
+            assert!(instruction(&q, Some("example")).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn review_requires_both_pins_in_same_repository() -> Result<()> {
+        let mut db = rusqlite::Connection::open_in_memory()?;
+        let tx = db.transaction()?;
+        tx.execute_batch(
+            "CREATE TABLE service_projects(session TEXT PRIMARY KEY,machine TEXT,root TEXT);
+          INSERT INTO service_projects VALUES('p','one','/source'),('c','two','/source');",
+        )?;
+        assert!(same_repository(&tx, "p", "c").is_err());
+        tx.execute(
+            "UPDATE service_projects SET machine='one',root='/other' WHERE session='c'",
+            [],
+        )?;
+        assert!(same_repository(&tx, "p", "c").is_err());
+        tx.execute(
+            "UPDATE service_projects SET root='/source' WHERE session='c'",
+            [],
+        )?;
+        same_repository(&tx, "p", "c")?;
+        assert!(same_repository(&tx, "p", "absent").is_err());
+        Ok(())
+    }
+}

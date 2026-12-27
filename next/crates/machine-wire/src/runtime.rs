@@ -228,6 +228,16 @@ pub struct SpanRecord {
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
 #[allow(clippy::large_enum_variant)]
 pub enum CoreCommand {
+    Steer {
+        session_id: String,
+        command_id: String,
+        worker_epoch: String,
+        turn_id: String,
+        content: Vec<serde_json::Value>,
+        cmid: String,
+        #[serde(default)]
+        next_checkpoint: bool,
+    },
     EnsureSession {
         session: StartSession,
     },

@@ -367,6 +367,8 @@ impl Machine {
                 value["command"]["command"].as_str(),
                 Some(
                     "begin_native_login"
+                        | "execution"
+                        | "managed_call_reply"
                         | "query_native_profile"
                         | "cancel_login_request"
                         | "submit_login_code"

@@ -40,12 +40,32 @@ struct Lab {
 }
 // One finished turn: worker "w", sequence 4, thread "thread".
 async fn lab(idle: u64) -> Result<Lab> {
+    lab_owned(idle, false).await
+}
+async fn lab_owned(idle: u64, child: bool) -> Result<Lab> {
     let root = tempfile::tempdir()?;
     let cfg = config(root.path(), Some(idle), 1)?;
+    if child {
+        let mut settings: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
+        settings["agent_calls"] = json!({"mode":"tasks"});
+        fs::write(&cfg, settings.to_string())?;
+    }
     let host = Process::start(&cfg).await?;
     let (key, enc) = enroll(&host, root.path()).await?;
     let mut ws = online(&host, &key, &enc).await?;
-    api(&host, &create("n-a")).await?;
+    if child {
+        let token = admin(&cfg, "issue", "session", "n-parent").await?;
+        let (status, body) = host
+            .request(
+                service::PATH,
+                Some(&create("n-a").to_string()),
+                &format!("Authorization: Bearer {token}\r\n"),
+            )
+            .await?;
+        ensure!(status == 200, "child create {status} {body}");
+    } else {
+        api(&host, &create("n-a")).await?;
+    }
     let start = workers::next(&mut ws, "ensure_session").await?;
     let prompt = workers::ready(&mut ws, &start, "w").await?;
     let id = &prompt["command_id"];
@@ -355,7 +375,16 @@ async fn before_claim_live_inventory_withdraws_unsent_idle_end() -> Result<()> {
 #[tokio::test]
 #[ignore = "staged Pack"]
 async fn exit_event_alone_does_not_restart_the_worker() -> Result<()> {
-    let mut l = lab(100).await?;
+    resume_after_confirmation(lab(100).await?).await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn child_wakes_for_person_after_confirmed_idle() -> Result<()> {
+    resume_after_confirmation(lab_owned(100, true).await?).await
+}
+
+async fn resume_after_confirmation(mut l: Lab) -> Result<()> {
     workers::next(&mut l.ws, "hibernate_session").await?;
     api(&l.host, &more("later")).await?;
     event(&mut l.ws, 5, json!({"event":"status","state":"exited"})).await?;

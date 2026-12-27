@@ -2431,3 +2431,5 @@ fn ck_inflight_start_reserves_the_last_slot_until_refusal() {
     unknown(run(link.start(&b)));
     assert_eq!(peer.commands().len(), 2);
 }
+#[path = "link/gateway.rs"]
+mod gateway;

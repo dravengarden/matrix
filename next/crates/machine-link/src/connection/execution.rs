@@ -144,6 +144,9 @@ impl<L: Ledger> Inner<L> {
                 return Err(Error::UnknownFrame);
             }
         };
+        if self.gateway_ack(&packet) {
+            return Ok(());
+        }
         let router = self.ledger.execution();
         if let Packet::Runtime {
             frame: Runtime::ExecutionRequest { request },

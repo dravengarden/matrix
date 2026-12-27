@@ -60,6 +60,10 @@ pub enum MachineFrame {
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
 #[allow(clippy::large_enum_variant)]
 pub enum MachineCommand {
+    ManagedCallReply {
+        request_id: String,
+        response: serde_json::Value,
+    },
     AdapterRequest {
         request_id: String,
         adapter: WorkspaceAdapter,
@@ -125,6 +129,12 @@ pub enum MachineCommand {
 #[serde(tag = "event", rename_all = "snake_case", deny_unknown_fields)]
 #[allow(clippy::large_enum_variant)]
 pub enum MachineEvent {
+    ManagedCall {
+        request_id: String,
+        grant: Grant,
+        // The door rejects unsupported actions with a correlated answer.
+        action: serde_json::Value,
+    },
     AdapterResponse {
         request_id: String,
         accepted: bool,
@@ -287,4 +297,17 @@ pub struct WorkspaceRequest {
     pub root: String,
     pub session_id: String,
     pub base_session_id: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Grant {
+    pub grant_id: String,
+    pub parent_session_id: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agent_api: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agent_actions: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mcp: bool,
 }

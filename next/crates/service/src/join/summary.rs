@@ -60,6 +60,7 @@ fn latest(tx: &Transaction<'_>, session: &str, kind: &str) -> Result<Option<Valu
 
 impl Joined {
     pub(super) fn describe(&self, row: &mut Summary, reg: &Registration) -> Result<()> {
+        self.db.read_with(|tx| calls::describe(tx, row))?;
         let session = &row.session;
         let active = self.db.read_with(|tx| {
             let activity = tx.query_row(

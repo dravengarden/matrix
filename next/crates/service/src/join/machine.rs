@@ -954,6 +954,7 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
     ) -> Result<(), Error> {
         self.db()
             .settle_with(&self.service.scope, a, outcome, |tx, _| {
+                super::calls_notice::outcome(tx, a, outcome, (self.service.now)())?;
                 // A proven unhanded launch has no worker to wait for.
                 if matches!(outcome, a::Outcome::NotWritten(_))
                     && let Some(r) = receipt(tx, &self.service.scope, &a.attempt_id)?
@@ -1103,14 +1104,20 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                 proof: UNDELIVERED.into(),
             });
             self.db()
-                .settle_with(&self.service.scope, a, &outcome, |tx, _| apply(tx))
+                .settle_with(&self.service.scope, a, &outcome, |tx, _| {
+                    super::calls_notice::outcome(tx, a, &outcome, (self.service.now)())?;
+                    apply(tx)
+                })
                 .map_err(storage)
         } else if let Some(a) = written.filter(|_| !matches!(evidence, Evidence::Unbound)) {
             let outcome = a::Outcome::Written(a::Written {
                 tag: a::WrittenTag::Written,
             });
             self.db()
-                .settle_with(&self.service.scope, a, &outcome, |tx, _| apply(tx))
+                .settle_with(&self.service.scope, a, &outcome, |tx, _| {
+                    super::calls_notice::outcome(tx, a, &outcome, (self.service.now)())?;
+                    apply(tx)
+                })
                 .map_err(storage)
         } else {
             self.db().write_with(apply).map_err(storage)

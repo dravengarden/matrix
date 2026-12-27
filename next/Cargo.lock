@@ -1108,6 +1108,7 @@ version = "0.1.0"
 dependencies = [
  "account-authority",
  "actor-contract",
+ "getrandom 0.4.4",
  "machine-floor",
  "machine-wire",
  "serde",

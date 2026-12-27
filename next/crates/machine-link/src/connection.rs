@@ -1,4 +1,5 @@
 mod absence;
+mod calls;
 mod delivery;
 mod evidence;
 mod floor;
@@ -70,6 +71,7 @@ pub(super) struct Inner<L> {
     alarm: Option<std::sync::mpsc::SyncSender<()>>,
     evidence: absence::Evidence,
     phase: Phase,
+    calls: calls::Calls,
     tested_build: bool,
     starts: BTreeMap<String, SentStart>,
     starting: BTreeSet<String>,
@@ -128,6 +130,7 @@ impl<L: Ledger> Link<L> {
                 alarm: None,
                 evidence: Default::default(),
                 phase: Phase::Closed,
+                calls: Default::default(),
                 tested_build: false,
                 starts: BTreeMap::new(),
                 starting: BTreeSet::new(),
@@ -261,6 +264,7 @@ impl<L: Ledger> Inner<L> {
         let authenticated = matches!(self.phase, Phase::Online | Phase::Inventory);
         self.pending = None;
         self.controls.clear();
+        self.calls.reset();
         if self.phase == Phase::Online
             && let Some(router) = self.ledger.execution()
         {
@@ -386,6 +390,7 @@ impl<L: Ledger> Inner<L> {
     fn isolate(&mut self, id: &str) -> Result<(), Error> {
         self.invalidate(id);
         self.workers.remove(id);
+        self.calls.remove(id);
         if let Some(old) = self.ledger.view(id)?
             && !old.worker_fault
         {
@@ -399,6 +404,7 @@ impl<L: Ledger> Inner<L> {
     fn retire(&mut self, id: &str) {
         self.starting.remove(id);
         self.workers.remove(id);
+        self.calls.remove(id);
         self.evidence.ended(id);
     }
 
@@ -536,6 +542,7 @@ impl<L: Ledger> Inner<L> {
         }
         self.starting.remove(&id);
         self.workers.insert(id.clone(), worker);
+        self.install_calls(&bound)?;
         self.replay_bound(&id, &bound)
     }
 
@@ -546,6 +553,12 @@ impl<L: Ledger> Inner<L> {
         let frame = machine_wire::decode_report(text);
         // Optional protocol messages must not tear down an authenticated line.
         // Retain only a fixed marker. Unknown data may contain private fields.
+        if let Ok(MachineFrame::Event {
+            event: event @ machine_wire::MachineEvent::ManagedCall { .. },
+        }) = frame
+        {
+            return self.call(event);
+        }
         match &frame {
             _ if self.phase == Phase::Online && execution::routes(&frame, text) => {
                 return self.execution_frame(text);

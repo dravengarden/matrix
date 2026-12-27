@@ -1,7 +1,12 @@
 //! Loopback host tests with a scripted Machine and a disposable Journal.
 use super::*;
 
-async fn inventory(host: &Process, key: &Path, enc: &str, worker: Value) -> Result<Socket> {
+pub(super) async fn inventory(
+    host: &Process,
+    key: &Path,
+    enc: &str,
+    worker: Value,
+) -> Result<Socket> {
     let mut ws = dial(host, key, enc).await?;
     let hello = read(&mut ws).await?;
     read(&mut ws).await?;

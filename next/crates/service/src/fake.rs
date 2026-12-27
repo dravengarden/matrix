@@ -309,6 +309,10 @@ impl Session {
             .filter(|item| matches!(item.stage, Stage::Pending))
             .count() as u64;
         Summary {
+            parent: None,
+            call: None,
+            calls_open: None,
+            steer: None,
             options: None,
             title: self
                 .items
@@ -406,6 +410,8 @@ impl Session {
                 },
             };
             items.push(Entry {
+                origin: None,
+                steers: None,
                 prompt: item.prompt.clone(),
                 text: item.text.clone(),
                 state,

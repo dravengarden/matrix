@@ -400,6 +400,9 @@ impl<L: Ledger> Inner<L> {
         if self.floor(floor).is_err() {
             return Ok(Err(not_written("waiting-floor")));
         }
+        if req.action == Action::Start {
+            self.install_calls(&stream)?;
+        }
         let guard = match self.ledger.claim(req, &stream) {
             Ok(guard) => guard,
             Err(Error::Busy) => return Ok(Err(not_written("waiting-attempt"))),

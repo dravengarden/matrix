@@ -401,7 +401,11 @@ pub(super) fn connect(
                 StartGate::Open
             });
 
-        let mut service = service;
+        let mut service = if cfg.agent_calls.is_some() {
+            service.with_person_prompts()
+        } else {
+            service
+        };
         service.notices = notices.clone();
         if let Some(target) = &cfg.execution
             && !db.needs_review()
@@ -455,6 +459,9 @@ pub(super) fn connect(
             .map(|(k, r)| (k.clone(), r.clone()))
             .collect(),
     })?;
+    if let Some(policy) = cfg.agent_calls {
+        super::calls::install(cfg, policy, &machines, &service)?;
+    }
     let mut controls = choices(cfg, &routes);
     let mut tasks = Vec::new();
     for (scope, route) in routes {

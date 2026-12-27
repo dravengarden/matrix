@@ -164,6 +164,10 @@ impl Joined {
             });
         }
         let mut summary = Summary {
+            parent: None,
+            call: None,
+            calls_open: None,
+            steer: None,
             options: None,
             title: String::new(),
             created_ms: 0,
@@ -360,8 +364,16 @@ impl Joined {
                 continue;
             };
             let text = self.effective_text(session, &id, text)?;
+            let origin = if op.starts_with("notice:") {
+                self.db
+                    .read_with(|tx| calls_notice::origin(tx, session, op))?
+            } else {
+                None
+            };
             if dropped {
                 items.push(Entry {
+                    origin,
+                    steers: None,
                     prompt: op.into(),
                     text,
                     state: Visible::Kept(Kept {
@@ -414,6 +426,8 @@ impl Joined {
                 });
             }
             items.push(Entry {
+                origin,
+                steers: None,
                 prompt: op.into(),
                 text,
                 state: visible,

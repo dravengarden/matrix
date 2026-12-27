@@ -115,6 +115,9 @@ impl Store {
 }
 
 impl Ledger for Store {
+    fn calls_allowed(&self, _: &machine_link::Session) -> bool {
+        !self.0.lock().unwrap().paused
+    }
     fn execution(&self) -> Option<std::sync::Arc<dyn machine_link::Execution>> {
         None
     }

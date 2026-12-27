@@ -499,6 +499,7 @@ impl Joined {
             self.retire_closed(now, &mut pending).await?;
             self.end_account_workers(&mut pending)?;
             self.continue_ends(&mut pending)?;
+            self.call_notices(now).await?;
         }
         pending.sort();
         pending.dedup();
