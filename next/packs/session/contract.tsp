@@ -17,7 +17,9 @@ alias CreateTag = "create";
 model Create { tag: CreateTag; session: Key; provider: Provider; admission: Admission; first?: Submission; }
 alias SubmitTag = "submit";
 model RestartGate { provider: Provider; admission: Admission; }
-model Submit { tag: SubmitTag; prompt: Submission; start?: RestartGate; }
+enum QueueAction { send_all, drop }
+model QueueChoice { action: QueueAction; prompts: Keys; }
+model Submit { tag: SubmitTag; prompt: Submission; start?: RestartGate; after_stop?: QueueChoice; }
 alias StartTag = "start";
 model Start { tag: StartTag; admission: Admission; provider: Provider; }
 alias StopTag = "stop";
@@ -82,7 +84,7 @@ enum Code { accepted, duplicate, held, spacing, brake, stopped, busy, limit, sta
 model CoreReply { state: Cursor; code: Code; action?: Action; }
 model State {
   session: Key; provider: Provider; cursor: Cursor; prompts: Prompts; decisions: Decisions;
-  reason: Body; restored: Flag; normal_idle?: Flag;
+  reason: Body; restored: Flag; normal_idle?: Flag; paused_by_stop?: Flag;
 }
 model Contract { state: State; command: Command; }
 
