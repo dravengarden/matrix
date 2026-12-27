@@ -37,6 +37,17 @@ pub struct Admission {
     pub write_ms: u64,
 }
 
+/// Private transcript input. Only the transcript assigns session numbers to
+/// accepted events. Keep the source position alongside them for replay.
+pub struct Source<'a> {
+    pub session: &'a str,
+    pub epoch: &'a str,
+    pub position: u64,
+    pub raw: &'a str,
+    /// None is private, opaque evidence. Never interpret it as a command result.
+    pub event: Option<&'a machine_wire::RuntimeEvent>,
+}
+
 /// Atomic adapter for the service ledger. Load only the current, witnessed
 /// machine revision. A commit replaces revision n with n+1 or refuses it.
 /// For a request, check the committed attempt, exact payload, unique global
@@ -59,7 +70,16 @@ pub trait Ledger: Send {
         frame: &machine_wire::MachineFrame,
     ) -> Result<Option<(String, Signal)>, Error>;
     fn load(&self) -> Result<History, Error>;
+    /// Private evidence log. Never print the raw frame.
     fn keep(&mut self, raw: &str) -> Result<(), Error>;
+    /// Commit the source and any transcript effects with this revision before
+    /// ACK. Standalone links retain the original frame in History alone.
+    fn commit_event(&mut self, next: &History, source: Source<'_>) -> Result<(), Error> {
+        if source.event.is_none() {
+            self.keep(source.raw)?;
+        }
+        self.commit(next, None).map(drop)
+    }
     fn commit(&mut self, next: &History, request: Option<&Request>) -> Result<Self::Guard, Error>;
 }
 
@@ -93,9 +113,10 @@ impl<L: Ledger> Link<L> {
     pub fn bind(&self, session: Session) -> Result<(), Error> {
         self.with(|inner| {
             let mut state = inner.ledger.load()?;
+            let id = session.launch.session_id.clone();
             state.bind(session)?;
             state.save(&mut inner.ledger, None)?;
-            Ok(())
+            inner.replay_bound(&id, state.stream(&id)?)
         })
     }
     fn perform(&self, attempt: &Attempt, action: Action) -> Outcome {

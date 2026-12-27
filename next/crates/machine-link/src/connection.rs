@@ -1,4 +1,5 @@
 mod delivery;
+mod opaque;
 use super::{Channel, Error, Ledger, wire};
 use actor_contract::Outcome;
 use machine_wire::{
@@ -200,6 +201,22 @@ impl<L: Ledger> Inner<L> {
         Ok(result)
     }
 
+    pub(super) fn replay_bound(
+        &mut self,
+        id: &str,
+        stream: &crate::history::Stream,
+    ) -> Result<(), Error> {
+        if self.phase == Phase::Online
+            && self
+                .workers
+                .get(id)
+                .is_some_and(|worker| stream.accepts(worker))
+        {
+            self.replay(id, stream.cursor())?;
+        }
+        Ok(())
+    }
+
     fn replay(&mut self, session: &str, cursor: u64) -> Result<(), Error> {
         let worker = self.workers.get(session).ok_or(Error::Stale)?;
         self.send(wire::runtime(Frame::Replay {
@@ -284,6 +301,30 @@ impl<L: Ledger> Inner<L> {
                 .map_err(|_| Error::Account)?;
         }
         match frame {
+            Err(rejected)
+                if rejected.rule == machine_wire::Rule::Shape && self.phase != Phase::Challenge =>
+            {
+                match opaque::decode(text) {
+                    Some(opaque::Observation::Machine) => self.ledger.keep(text),
+                    Some(opaque::Observation::Worker {
+                        agent_no,
+                        session_id,
+                        worker_epoch,
+                        runtime_seq,
+                    }) => self.worker_event(
+                        agent_no,
+                        session_id,
+                        worker_epoch,
+                        runtime_seq,
+                        None,
+                        text,
+                    ),
+                    None => {
+                        self.ledger.keep(text)?;
+                        Err(Error::UnknownFrame)
+                    }
+                }
+            }
             Ok(MachineFrame::Hello { hello, .. }) if self.phase == Phase::Challenge => {
                 self.accept(hello, now)
             }
@@ -305,6 +346,9 @@ impl<L: Ledger> Inner<L> {
                 frame: Frame::Heartbeat {},
             }) if self.phase != Phase::Challenge => Ok(()),
             Ok(MachineFrame::Heartbeat { .. }) if self.phase != Phase::Challenge => Ok(()),
+            Ok(MachineFrame::Runtime {
+                frame: Frame::WorkerEvent { .. },
+            }) if self.phase == Phase::Inventory => self.ledger.keep(text),
             Ok(MachineFrame::Runtime { frame }) if self.phase == Phase::Online => {
                 self.runtime(frame, text)
             }
@@ -360,62 +404,94 @@ impl<L: Ledger> Inner<L> {
                 runtime_seq,
                 event,
                 ..
-            } => {
-                let mut state = self.ledger.load()?;
-                let stream = state.stream(&session_id)?;
-                let worker = self.workers.get_mut(&session_id).ok_or(Error::Stale)?;
-                if !stream.accepts(worker)
-                    || worker.worker_epoch != worker_epoch
-                    || worker.agent_no != agent_no
-                {
-                    self.ledger.keep(text)?;
-                    return Err(Error::Stale);
-                }
-                let cursor = stream.cursor();
-                worker.last_runtime_seq = worker.last_runtime_seq.max(runtime_seq);
-                if runtime_seq > cursor + 1 {
-                    return self.replay(&session_id, cursor);
-                }
-                if runtime_seq <= cursor {
-                    if !stream.duplicate(runtime_seq, text) {
-                        self.ledger.keep(text)?;
-                        return Err(Error::Conflict);
-                    }
-                } else {
-                    use account_authority::Reported;
-                    use machine_wire::RuntimeEvent::*;
-                    let report = match &event {
-                        Ready { .. } => Some(state.started(&session_id)?),
-                        TurnStarted {
-                            turn_id,
-                            command_id,
-                        } if turn_id == command_id => {
-                            state.report(&session_id, command_id, Reported::Began)
-                        }
-                        TurnEnded { turn_id, .. } if stream.turn() == Some(turn_id) => {
-                            state.report(&session_id, turn_id, Reported::Ended)
-                        }
-                        CommandRejected { command_id, .. }
-                        | UndeliveredPrompt { command_id, .. } => {
-                            state.report(&session_id, command_id, Reported::NotWritten)
-                        }
-                        _ => None,
-                    };
-                    state.append(&session_id, &worker_epoch, runtime_seq, &event, text)?;
-                    self.report(&state, report)?;
-                    state.save(&mut self.ledger, None)?;
-                }
-                self.send(wire::runtime(Frame::Ack {
-                    session_id,
-                    worker_epoch,
-                    runtime_seq: cursor.max(runtime_seq),
-                }))
-            }
+            } => self.worker_event(
+                agent_no,
+                session_id,
+                worker_epoch,
+                runtime_seq,
+                Some(&event),
+                text,
+            ),
             _ => {
                 self.ledger.keep(text)?;
                 Err(Error::Protocol)
             }
         }
+    }
+    fn worker_event(
+        &mut self,
+        agent_no: Option<u32>,
+        session_id: String,
+        worker_epoch: String,
+        runtime_seq: u64,
+        event: Option<&machine_wire::RuntimeEvent>,
+        text: &str,
+    ) -> Result<(), Error> {
+        let mut state = self.ledger.load()?;
+        let Some(worker) = self.workers.get_mut(&session_id) else {
+            return self.ledger.keep(text);
+        };
+        if worker.worker_epoch != worker_epoch || worker.agent_no != agent_no {
+            self.ledger.keep(text)?;
+            return Err(Error::Stale);
+        }
+        let Ok(stream) = state.stream(&session_id) else {
+            return self.ledger.keep(text);
+        };
+        if stream.binding.worker.is_none() {
+            return self.ledger.keep(text);
+        }
+        if !stream.accepts(worker) {
+            self.ledger.keep(text)?;
+            return Err(Error::Stale);
+        }
+        let cursor = stream.cursor();
+        worker.last_runtime_seq = worker.last_runtime_seq.max(runtime_seq);
+        if runtime_seq > cursor + 1 {
+            return self.replay(&session_id, cursor);
+        }
+        if runtime_seq <= cursor {
+            if !stream.duplicate(runtime_seq, text) {
+                self.ledger.keep(text)?;
+                return Err(Error::Conflict);
+            }
+        } else {
+            use account_authority::Reported;
+            use machine_wire::RuntimeEvent::*;
+            let report = match event {
+                Some(Ready { .. }) => Some(state.started(&session_id)?),
+                Some(TurnStarted {
+                    turn_id,
+                    command_id,
+                }) if turn_id == command_id => {
+                    state.report(&session_id, command_id, Reported::Began)
+                }
+                Some(TurnEnded { turn_id, .. }) if stream.turn() == Some(turn_id) => {
+                    state.report(&session_id, turn_id, Reported::Ended)
+                }
+                Some(CommandRejected { command_id, .. } | UndeliveredPrompt { command_id, .. }) => {
+                    state.report(&session_id, command_id, Reported::NotWritten)
+                }
+                _ => None,
+            };
+            state.append(&session_id, &worker_epoch, runtime_seq, event, text)?;
+            self.report(&state, report)?;
+            state.save_event(
+                &mut self.ledger,
+                crate::Source {
+                    session: &session_id,
+                    epoch: &worker_epoch,
+                    position: runtime_seq,
+                    raw: text,
+                    event,
+                },
+            )?;
+        }
+        self.send(wire::runtime(Frame::Ack {
+            session_id,
+            worker_epoch,
+            runtime_seq: cursor.max(runtime_seq),
+        }))
     }
 }
 
