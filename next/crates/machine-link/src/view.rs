@@ -160,7 +160,7 @@ impl View {
     pub(crate) fn observe_controls(&mut self, s: &WorkerSnapshot) {
         self.crashed = s.state == machine_wire::WorkerState::Crashed;
         self.uncertain_sequence = s.uncertain_effect.as_ref().map(|x| x.sequence.max(1));
-        if !self.crashed || self.drain_ack.as_ref().map(|(_, n)| *n) != self.uncertain_sequence {
+        if self.drain_ack.as_ref().map(|(_, n)| *n) != self.uncertain_sequence {
             self.drain_ack = None;
         }
         self.uncertain_effect = s.uncertain_effect.is_some();

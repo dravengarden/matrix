@@ -367,7 +367,7 @@ impl Joined {
         let drain = if effect.kind == "end_cancel" {
             self.db.read_with(|tx| {
                 Ok(machine::view(tx, session)?
-                    .filter(|v| v.crashed || v.unreachable)
+                    .filter(|v| v.crashed || v.unreachable || v.turn.is_none())
                     .map(|v| v.end_epoch()))
             })?
         } else {

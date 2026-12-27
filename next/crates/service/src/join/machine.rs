@@ -20,6 +20,9 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
         CREATE TABLE IF NOT EXISTS service_forced_ends(session TEXT, worker TEXT, epoch INTEGER NOT NULL, effect TEXT UNIQUE NOT NULL,
             PRIMARY KEY(session,worker)) STRICT;
         CREATE TABLE IF NOT EXISTS service_late_events(id INTEGER PRIMARY KEY, session TEXT NOT NULL, worker TEXT NOT NULL, raw TEXT NOT NULL) STRICT;
+        CREATE TABLE IF NOT EXISTS service_end_returns(
+            session TEXT PRIMARY KEY, effect TEXT NOT NULL
+        ) STRICT;
         CREATE TABLE IF NOT EXISTS service_ends(session TEXT, epoch INTEGER, worker TEXT NOT NULL,
             target TEXT NOT NULL, effect TEXT UNIQUE NOT NULL, reported INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(session,epoch)) STRICT;
         CREATE TABLE IF NOT EXISTS service_reported_crashes(
@@ -174,6 +177,14 @@ pub(super) fn save(tx: &Transaction<'_>, prior: Option<&View>, next: &View) -> R
             "INSERT OR IGNORE INTO service_past_workers VALUES(?,?,?)",
             (id, worker, serde_json::to_vec(old)?),
         )?;
+    }
+    if !next.unreachable
+        && !next.crashed
+        && !next.exited
+        && !next.worker_fault
+        && prior.is_some_and(|old| old.crashed && old.binding == next.binding)
+    {
+        super::anyway::reattached(tx, next)?;
     }
     super::end::exited(tx, next)?;
     ensure!(view(tx, id)?.as_ref() == prior, "binding changed");
@@ -838,6 +849,19 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                     "UPDATE link_targets SET proof=? WHERE id=?",
                     (proof, &a.attempt_id),
                 )?;
+                // The healthy snapshot may have won the race with this reply.
+                if tx.execute(
+                    "DELETE FROM service_end_returns WHERE session=? AND effect=?",
+                    (&a.session, &a.attempt_id),
+                )? == 1
+                    && let Some(v) = view(tx, &a.session)?
+                    && !v.exited
+                    && !v.unreachable
+                    && !v.crashed
+                    && !v.worker_fault
+                {
+                    super::anyway::withdraw_missing(tx, &v, &a.attempt_id)?;
+                }
                 queue(tx, report)
             })
             .map_err(storage)?;

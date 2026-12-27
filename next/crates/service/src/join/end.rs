@@ -188,7 +188,7 @@ impl Joined {
         let v = self
             .db
             .read_with(|tx| target(tx, &self.scope, s, &q.attempt_id, active))?;
-        self.enqueue_end(q, &v, command(&q.operation), |tx| {
+        let record = |tx: &Transaction<'_>| {
             let v = target(tx, &self.scope, s, &q.attempt_id, active)?;
             if v.unreachable || v.binding.worker.is_none() {
                 self.check_end_provider(&reg, &v)?;
@@ -206,7 +206,39 @@ impl Joined {
                 (s, &q.operation, &q.attempt_id, principal),
             )?;
             Ok(())
-        })?;
+        };
+        // A new personal decision may acknowledge an existing control, including
+        // one created by account protection. Never authorize a different sequence
+        // or replace a control that raced this decision and was already claimed.
+        if let Some(n) = v.uncertain_sequence
+            && !v.exited
+            && !v.unreachable
+            && let Some((epoch, id, _)) = self.pending_end(s)?
+        {
+            self.db.write_with(|tx| {
+                ensure!(
+                    machine::view(tx, s)?.as_ref() == Some(&v) && epoch == v.binding.epoch,
+                    "worker changed"
+                );
+                ensure!(
+                    tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM service_ends
+                    WHERE session=? AND epoch=? AND worker=? AND target=? AND effect=?
+                    AND NOT EXISTS(SELECT 1 FROM attempts WHERE attempt_id=effect))",
+                        (s, epoch, v.end_epoch(), &q.attempt_id, &id),
+                        |r| r.get::<_, bool>(0)
+                    )?,
+                    "End changed"
+                );
+                record(tx)?;
+                let mut granted = v.clone();
+                granted.drain_ack = Some((id, n));
+                machine::save(tx, Some(&v), &granted)
+            })?;
+            self.wake_dispatch();
+        } else {
+            self.enqueue_end(q, &v, command(&q.operation), record)?;
+        }
         Ok(receipt)
     }
 
@@ -256,7 +288,7 @@ impl Joined {
                      AND EXISTS(SELECT 1 FROM attempts WHERE attempt_id=service_ends.effect)",
                     (s, v.binding.epoch, worker, &q.attempt_id, &id, v.exited),
                 )?==1, "worker not resolved");
-                if personal && v.crashed && let Some(n)=v.uncertain_sequence {
+                if personal && let Some(n)=v.uncertain_sequence {
                     let mut granted=v.clone();
                     granted.drain_ack=Some((id.clone(),n));
                     machine::save(tx,Some(v),&granted)?;
@@ -290,7 +322,7 @@ impl Joined {
         if v.binding.account != self.scope
             || v.binding.worker.is_none()
             || v.exited
-            || (v.crashed && v.uncertain_effect)
+            || v.uncertain_effect
         {
             return Ok(());
         }
@@ -382,6 +414,14 @@ impl Joined {
                     )? == 1,
                     "End changed"
                 );
+                if let Some((source, n)) = &v.drain_ack
+                    && source == cancel
+                    && v.uncertain_sequence == Some(*n)
+                {
+                    let mut granted = v.clone();
+                    granted.drain_ack = Some((id.clone(), *n));
+                    machine::save(tx, Some(&v), &granted)?;
+                }
                 Ok(())
             },
         )?;

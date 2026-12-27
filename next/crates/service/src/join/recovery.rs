@@ -131,6 +131,13 @@ impl Joined {
             }));
         }
         if let Some(v) = self.db.read_with(|tx| machine::view(tx, session))? {
+            if v.uncertain_effect
+                && !v.exited
+                && !v.unreachable
+                && let Some(issue) = self.end_issue(session)?
+            {
+                return Ok(Some(issue));
+            }
             if v.crashed && !v.exited && !v.unreachable {
                 if let Some(n) = v.uncertain_sequence {
                     return Ok(Some(InputIssue {
@@ -159,7 +166,7 @@ impl Joined {
                 return Ok(Some(InputIssue {
                     input_id: format!("uncertain:{}",v.binding.epoch),
                     state: IssueState::Held,
-                    reason: "The outcome of a worker action is uncertain. Check the worker before continuing.".into(),
+                    reason: "The outcome of a worker action is uncertain. Check the workspace, then choose End to acknowledge the action and end the worker.".into(),
                 }));
             }
             if let Some(reason) = self.login_reason(reg, &v.binding) {

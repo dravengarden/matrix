@@ -61,7 +61,7 @@ pub fn command(
         if !stream.accepts(s)
             || s.last_runtime_seq != stream.cursor()
             || (s.uncertain_effect.is_some()
-                && !(s.state == WorkerState::Crashed && req.action == Action::Hibernate))
+                && !matches!(req.action, Action::Cancel | Action::Hibernate))
             || s.drain_requested
             || (stream.crashed && req.action != Action::Hibernate)
             || !matches!(
@@ -77,6 +77,21 @@ pub fn command(
             && s.current_turn_id.is_none()
             && s.pending_prompt_count == 0
             && s.pending_permissions.is_empty();
+        let acknowledged = if req.action == Action::Hibernate
+            && let Some(effect) = &s.uncertain_effect
+        {
+            let n = effect.sequence.max(1);
+            if !stream
+                .drain_ack
+                .as_ref()
+                .is_some_and(|(id, seq)| id == &command_id && *seq == n)
+            {
+                return Err(Error::Stale);
+            }
+            n
+        } else {
+            0
+        };
         match &req.action {
             Action::Hibernate
                 if s.state == WorkerState::Crashed
@@ -87,24 +102,11 @@ pub fn command(
                     && s.pending_prompt_count == 0
                     && s.pending_permissions.is_empty() =>
             {
-                let sequence = if let Some(effect) = &s.uncertain_effect {
-                    let sequence = effect.sequence.max(1);
-                    if !stream
-                        .drain_ack
-                        .as_ref()
-                        .is_some_and(|(id, n)| id == &command_id && *n == sequence)
-                    {
-                        return Err(Error::Stale);
-                    }
-                    sequence
-                } else {
-                    0
-                };
                 CoreCommand::DrainCrashedWorker {
                     session_id,
                     command_id,
                     worker_epoch,
-                    acknowledged_uncertain_sequence: sequence,
+                    acknowledged_uncertain_sequence: acknowledged,
                 }
             }
             _ if s.state == WorkerState::Crashed => return Err(Error::Stale),
