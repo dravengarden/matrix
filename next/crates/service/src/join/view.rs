@@ -151,7 +151,17 @@ impl Joined {
                 reason,
             });
         }
-        Ok(Summary {
+        let mut summary = Summary {
+            options: None,
+            title: String::new(),
+            created_ms: 0,
+            changed_ms: 0,
+            last: 0,
+            activity: Activity::Idle,
+            approvals: 0,
+            questions: 0,
+            queued: 0,
+            context: None,
             project: reg.project().map(str::to_owned),
             worker: None,
             issue: issue.or_else(|| {
@@ -164,7 +174,22 @@ impl Joined {
             session: session.into(),
             provider: reg.provider.clone(),
             start,
-        })
+        };
+        self.describe(&mut summary, reg)?;
+        Ok(summary)
+    }
+
+    pub(super) fn open_question(&self, session: &str, id: &str, d: &Value) -> Result<bool> {
+        let q = &d["question"];
+        Ok((d["closed"].is_null() || d["closed"] == false)
+            && (d["answer_id"].is_null() || self.reopen_answer(session, d)?)
+            && q["source"]["attempt_id"] == id
+            && !self.closed(
+                session,
+                id,
+                q["request"].as_str().unwrap_or_default(),
+                q["source"]["sequence"].as_u64().unwrap_or(u64::MAX),
+            )?)
     }
 
     fn visible(&self, session: &str, status: Status, state: &Value) -> Result<Visible> {
@@ -235,17 +260,7 @@ impl Joined {
                 // A question the worker closed itself must not hide a later one.
                 let mut open = None;
                 for d in state["decisions"].as_array().into_iter().flatten() {
-                    let q = &d["question"];
-                    if (d["closed"].is_null() || d["closed"] == false)
-                        && (d["answer_id"].is_null() || self.reopen_answer(session, d)?)
-                        && q["source"]["attempt_id"] == id
-                        && !self.closed(
-                            session,
-                            &id,
-                            q["request"].as_str().unwrap_or_default(),
-                            q["source"]["sequence"].as_u64().unwrap_or(u64::MAX),
-                        )?
-                    {
+                    if self.open_question(session, &id, d)? {
                         open = Some(d);
                         break;
                     }
@@ -504,15 +519,15 @@ impl Joined {
                 let reg=serde_json::from_slice(&row.get::<_,Vec<u8>>(2)?)?;
                 if can_read(owner,&reg) && (self.selected.is_none() || self.member(&reg).is_some()){
                     out.push((row.get::<_,u64>(0)?,row.get::<_,String>(1)?,reg));
-                    if out.len()==65 {break;}
+                    if out.len()==201 {break;}
                 }
             }
             Ok(out)
         })?;
-        let next = (directory.len() > 64).then(|| PageCursor {
-            position: directory[63].0,
+        let next = (directory.len() > 200).then(|| PageCursor {
+            position: directory[199].0,
         });
-        directory.truncate(64);
+        directory.truncate(200);
         let sessions = directory
             .into_iter()
             .map(|(_, session, reg)| {

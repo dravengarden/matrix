@@ -24,15 +24,15 @@ async fn pages_continue_after_thirty_two_prompts() -> Result<()> {
 
 #[tokio::test]
 #[ignore = "staged Pack"]
-async fn directory_continues_after_sixty_four_sessions() -> Result<()> {
+async fn directory_continues_after_two_hundred_sessions() -> Result<()> {
     let (_dir, _db, s) = setup().await?;
-    for i in 0..65 {
+    for i in 0..201 {
         call(&s,json!({"tag":"create","session":format!("n-{i}"),"operation":format!("op{i}"),"provider":"fixture"})).await?;
     }
     let first = call(&s, json!({"tag":"list"})).await?;
-    assert_eq!(first["sessions"].as_array().unwrap().len(), 64);
+    assert_eq!(first["sessions"].as_array().unwrap().len(), 200);
     let second = call(&s, json!({"tag":"list","after":first["next"]})).await?;
-    assert_eq!(second["sessions"][0]["session"], "n-64");
+    assert_eq!(second["sessions"][0]["session"], "n-200");
     assert!(second["next"].is_null());
     Ok(())
 }
@@ -256,5 +256,38 @@ async fn blocked_turn_still_accepts_stop_without_reopening_the_input() -> Result
         db.item(actor, "bad")?.unwrap().status,
         ledger::Status::Held(_)
     ));
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn gui_summary_live() -> Result<()> {
+    let (_dir, db, s) = setup().await?;
+    let s = s.with_clock(|| 500);
+    call(&s, create()).await?;
+    let row = &call(&s, json!({"tag":"list"})).await?["sessions"][0];
+    assert_eq!(row["title"], "first");
+    assert_eq!(row["created_ms"], 500);
+    assert_eq!(row["activity"], "starting");
+    assert_eq!(row["queued"], 1);
+    let stream = transcript::Stream::new("n-a", "w")?;
+    for (i, body) in [
+        json!({"event":"context_usage","used":37,"size":99}),
+        json!({"event":"config_options","options":[{"id":"model"}]}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        db.write_with(|tx| {
+            stream.receive(tx, event(i as u64, body))?;
+            Ok(())
+        })?;
+    }
+    s.follow("n-a", "w", 700).await?;
+    let row = &call(&s, json!({"tag":"list"})).await?["sessions"][0];
+    assert_eq!(row["last"], 2);
+    assert_eq!(row["changed_ms"], 700);
+    assert_eq!(row["context"], json!({"used":37,"size":99}));
+    assert_eq!(row["options"], json!([{"id":"model"}]));
     Ok(())
 }

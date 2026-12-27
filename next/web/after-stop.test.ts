@@ -9,7 +9,7 @@ import { writeRequest } from "./pending.ts";
 function record(id: string, prompts: string[]) {
   const page = decodeRecordPage({
     tag: "record",
-    summary: { session: "s", provider: "fixture", start: { tag: "ready" } },
+    summary: { session: "s", provider: "fixture", title: "s", created_ms: 0, changed_ms: 0, last: 0, activity: "idle", approvals: 0, questions: 0, queued: 0, start: { tag: "ready" } },
     items: [
       {
         prompt: id,

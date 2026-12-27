@@ -1174,3 +1174,56 @@ async fn r10_origin_bound_sign_in() {
         );
     }
 }
+
+fn primary_host() -> Ask {
+    Ask::default().with(header::HOST, &ORIGIN["https://".len()..])
+}
+
+#[tokio::test]
+async fn dd1_me_rejects_the_other_configured_origin() {
+    let mut w = World::new();
+    let token = w.sign_in().await;
+    let other = "https://second.test";
+    w.signin = w.signin.with_origins(vec![other.into()]).unwrap();
+    for (origin, expected) in [(other, StatusCode::FORBIDDEN), (ORIGIN, StatusCode::OK)] {
+        let ask = primary_host().session(&token).origin(origin);
+        let response = call(w.signin.routes(), Method::GET, "/v1/me", ask).await;
+        assert_eq!(response.status(), expected);
+    }
+}
+
+#[tokio::test]
+async fn dd1_sign_in_rejects_the_other_configured_origin_before_contacting_issuer() {
+    let mut w = World::new();
+    let other = "https://second.test";
+    w.signin = w.signin.with_origins(vec![other.into()]).unwrap();
+    let ask = primary_host().origin(other);
+    let response = call(w.signin.routes(), Method::GET, SIGN_IN, ask).await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert!(w.issuer.pushed.lock().unwrap().is_empty());
+    w.start_at(primary_host().origin(ORIGIN)).await;
+}
+
+#[tokio::test]
+async fn dd1_me_rejects_bearer_alongside_valid_browser_cookie() {
+    let w = World::new();
+    let token = w.sign_in().await;
+    let agent = w.signin.credentials().issue("test").unwrap();
+    let me = |ask| call(w.signin.routes(), Method::GET, "/v1/me", ask);
+    let both = primary_host().session(&token).bearer(agent.expose());
+    assert_eq!(me(both).await.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        me(primary_host().session(&token)).await.status(),
+        StatusCode::OK
+    );
+}
+
+#[test]
+fn dd1_single_origin_outer_guard_requires_host() {
+    let w = World::new();
+    assert!(w.signin.accepts_host(&primary_host().headers()));
+    assert!(
+        !w.signin
+            .accepts_host(&Ask::default().origin(ORIGIN).headers())
+    );
+}

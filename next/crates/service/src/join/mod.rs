@@ -25,6 +25,10 @@ mod recovery;
 mod reply;
 mod resume;
 pub use dispatch::Reservation;
+#[cfg(test)]
+mod gui_read;
+mod reads;
+mod summary;
 mod view;
 
 use crate::{
@@ -75,6 +79,7 @@ pub struct Joined {
     recovered: Option<Arc<tokio::sync::Notify>>,
     pub(crate) floor: Arc<std::sync::OnceLock<machine_link::FloorCheck>>,
     absence: Arc<std::sync::Mutex<Option<machine_link::CheckGone>>>,
+    pub(crate) notices: tokio::sync::broadcast::Sender<String>,
     dispatch: Arc<tokio::sync::Notify>,
     active: Arc<Active>,
     pub(crate) execution: Option<Arc<crate::execution::Network>>,
@@ -155,6 +160,7 @@ impl Joined {
             }),
             floor: Default::default(),
             absence: Default::default(),
+            notices: tokio::sync::broadcast::channel(256).0,
             dispatch: Arc::default(),
             recovered: None,
             active: Arc::default(),

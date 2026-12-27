@@ -231,7 +231,9 @@ impl Joined {
             (session,worker),|r|Ok((r.get::<_,u64>(0)?,r.get::<_,u64>(1)?,r.get::<_,Option<u64>>(2)?))
         ).optional()?))?;
         let Some((epoch, revision, planned)) = binding else {
-            return self.db.write_with(|tx| Ok(stream.advance(tx, &event)?));
+            return self
+                .db
+                .write_with(|tx| reads::advance(tx, session, worker, &event, now));
         };
         let start = self
             .db
