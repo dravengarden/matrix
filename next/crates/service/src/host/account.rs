@@ -46,12 +46,14 @@ impl Route {
                     },
                 ))?;
             }
-            Command::BeginLogin(_) | Command::LoginStatus(_) | Command::CancelLogin(_) => {
+            Command::BeginLogin(_)
+            | Command::LoginStatus(_)
+            | Command::CancelLogin(_)
+            | Command::SubmitLoginCode(_) => {
                 login = machines
                     .login(&self.machine, cmd, who)
                     .map_err(|_| Code::CONFLICT)?;
             }
-            Command::SubmitLoginCode(_) => return Err(Code::BAD_REQUEST),
             Command::ReleaseHold(q) => {
                 let state = read()?;
                 let h = state

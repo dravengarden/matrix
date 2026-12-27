@@ -4,7 +4,7 @@ const labels = {
   idle: "Ready to sign in.",
   sending: "Requesting sign-in…",
   sent: "Waiting for sign-in confirmation.",
-  completed: "Signed in to Codex.",
+  completed: "Signed in.",
   failed: "Sign-in failed.",
   cancelled: "Sign-in cancelled.",
 };

@@ -35,9 +35,19 @@ function challenge(
     code = raw["user_code"],
     input = raw["input_required"],
     expires = decodeCount(raw["expires_at_ms"]);
+  const browser =
+    typeof url === "string" &&
+    url.length <= 8192 &&
+    /^https:\/\/accounts\.google\.com\/o\/oauth2\/(?:v2\/)?auth\?[!-~]+$/.test(url) &&
+    !/[#\\]/.test(url);
+  const device =
+    url === "https://auth.openai.com/codex/device" ||
+    url === "https://auth.openai.com/device";
   if (
-    (url !== "https://auth.openai.com/codex/device" &&
-      url !== "https://auth.openai.com/device") ||
+    typeof url !== "string" ||
+    (browser
+      ? input !== true || (code !== undefined && code !== null)
+      : !device || input === true) ||
     expires instanceof Refusal ||
     expires <= now ||
     (input !== undefined && typeof input !== "boolean") ||

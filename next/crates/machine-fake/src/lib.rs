@@ -346,7 +346,12 @@ impl Machine {
         if value["type"] == "command" {
             assert!(matches!(
                 value["command"]["command"].as_str(),
-                Some("begin_native_login" | "query_native_profile" | "cancel_login_request")
+                Some(
+                    "begin_native_login"
+                        | "query_native_profile"
+                        | "cancel_login_request"
+                        | "submit_login_code"
+                )
             ));
         }
         if value["frame"]["type"] == "core_command" {

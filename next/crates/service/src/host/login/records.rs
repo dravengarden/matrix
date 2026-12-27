@@ -19,7 +19,12 @@ impl Binding {
             machine: a.place.machine.clone(),
             provider: a.provider.clone(),
             account_id: a.provider_account_id.clone(),
-            method: "chatgpt-subscription".into(),
+            method: if a.provider == "antigravity" {
+                "google-subscription"
+            } else {
+                "chatgpt-subscription"
+            }
+            .into(),
             provider_version: a.provider_version.clone(),
             generation_digest: a.provider_generation_digest.clone(),
             fingerprint: a.auth_contract_fingerprint.clone(),

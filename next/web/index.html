@@ -34,7 +34,7 @@
       <button id="new"><span aria-hidden="true">＋</span> New session</button>
       <h2>Sessions <span id="total"></span></h2>
       <nav id="list"></nav>
-      <button id="loginOpen" hidden>Codex sign-in</button>
+      <button id="loginOpen" hidden>Provider sign-in</button>
       <footer>Matrix · Sessions</footer>
     </aside>
     <button id="shade" aria-label="Dismiss session list" tabindex="-1"></button>
@@ -120,7 +120,7 @@
     </main>
     <dialog id="login" aria-labelledby="loginTitle">
       <div class="row">
-        <h2 id="loginTitle">Codex sign-in</h2>
+        <h2 id="loginTitle">Provider sign-in</h2>
         <button type="button" id="loginClose" aria-label="Close sign-in">
           ×
         </button>
@@ -139,6 +139,8 @@
             >Code from the sign-in page
             <input
               id="loginInput"
+              type="password"
+              maxlength="4096"
               autocomplete="off"
               spellcheck="false"
               autocapitalize="off"
@@ -153,7 +155,7 @@
       </div>
       <div id="loginReady" hidden>
         <p>
-          Signing in again keeps old Codex conversations readable. To continue
+          Signing in again keeps old conversations readable. To continue
           with the new login, create a new session.
         </p>
         <button type="button" class="primary" id="loginBegin">

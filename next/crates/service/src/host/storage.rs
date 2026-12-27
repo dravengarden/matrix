@@ -77,7 +77,7 @@ impl Account {
                 && cfg.machines.contains_key(&self.place.machine)
                 && self.effective()?.places.contains(&self.place)
                 && !self.provider_account_id.is_default()
-                && self.provider == "codex"
+                && matches!(self.provider.as_str(), "codex" | "antigravity")
                 && self.provider_directory.is_absolute()
                 && self.provider_policy.is_absolute()
                 && !self.auth_contract_fingerprint.trim().is_empty()
@@ -248,10 +248,14 @@ pub(super) fn connect(
     let mut account = cfg.account.clone().filter(|_| !db.needs_review());
     if let Some(a) = &account {
         let pin = catalog.pin(&a.provider)?;
-        if !cfg
-            .provider_kinds()
-            .any(|(d, k)| d == pin.digest() && k == join::ProviderKind::Codex)
-        {
+        if !cfg.provider_kinds().any(|(d, k)| {
+            d == pin.digest()
+                && matches!(
+                    (a.provider.as_str(), k),
+                    ("codex", join::ProviderKind::Codex)
+                        | ("antigravity", join::ProviderKind::Antigravity)
+                )
+        }) {
             account = None;
         }
     }

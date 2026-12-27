@@ -404,6 +404,8 @@ pub type Holds = Vec<AccountHold>;
 
 pub type Id = String;
 
+pub type LoginCode = String;
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct LoginStatus {
     pub tag: QueryTag,
@@ -451,7 +453,7 @@ pub struct LoginView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<Detail>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub verification_url: Option<Detail>,
+    pub verification_url: Option<Body>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user_code: Option<Detail>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -469,7 +471,7 @@ impl<'de> serde::Deserialize<'de> for LoginView {
             #[serde(default, deserialize_with = "present")]
             detail: Option<Detail>,
             #[serde(default, deserialize_with = "present")]
-            verification_url: Option<Detail>,
+            verification_url: Option<Body>,
             #[serde(default, deserialize_with = "present")]
             user_code: Option<Detail>,
             #[serde(default, deserialize_with = "present")]
@@ -518,9 +520,9 @@ impl<'de> serde::Deserialize<'de> for LoginView {
             }
         }
         for value in wire.verification_url.as_slice() {
-            if value.chars().count() > 512 {
+            if value.chars().count() > 8192 {
                 return Err(serde::de::Error::custom(format!(
-                    "LoginView.verification_url: expected length <= 512, got {:?}",
+                    "LoginView.verification_url: expected length <= 8192, got {:?}",
                     value.chars().count()
                 )));
             }
@@ -704,7 +706,7 @@ pub type StepJson = String;
 pub struct SubmitLoginCode {
     pub tag: CodeTag,
     pub request_id: Id,
-    pub code: Detail,
+    pub code: LoginCode,
 }
 impl<'de> serde::Deserialize<'de> for SubmitLoginCode {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -713,7 +715,7 @@ impl<'de> serde::Deserialize<'de> for SubmitLoginCode {
         struct Wire {
             tag: CodeTag,
             request_id: Id,
-            code: Detail,
+            code: LoginCode,
         }
         let wire: Wire = object(d)?;
 
@@ -730,9 +732,9 @@ impl<'de> serde::Deserialize<'de> for SubmitLoginCode {
                 wire.request_id
             )));
         }
-        if wire.code.chars().count() > 512 {
+        if wire.code.chars().count() > 4096 {
             return Err(serde::de::Error::custom(format!(
-                "SubmitLoginCode.code: expected length <= 512, got {:?}",
+                "SubmitLoginCode.code: expected length <= 4096, got {:?}",
                 wire.code.chars().count()
             )));
         }

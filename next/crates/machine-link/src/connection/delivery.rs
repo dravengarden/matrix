@@ -426,7 +426,7 @@ impl<L: Ledger> Inner<L> {
     }
 }
 impl<L: Ledger> Link<L> {
-    /// Send only native device-login controls on the exact proven line.
+    /// Send only native login controls on the exact proven line.
     /// Never queue a begin behind a partially written attempt.
     pub fn login(
         &self,
@@ -441,26 +441,39 @@ impl<L: Ledger> Link<L> {
                 spec,
                 ..
             } => {
-                provider == "codex"
-                    && !account_id.is_default()
+                !account_id.is_default()
                     && spec.generation > 0
-                    && spec.method == "chatgpt-subscription"
+                    && matches!(
+                        (provider.as_str(), spec.method.as_str()),
+                        ("codex", "chatgpt-subscription") | ("antigravity", "google-subscription")
+                    )
             }
             QueryNativeProfile {
                 provider,
                 account_id,
                 generation,
                 ..
-            } => provider == "codex" && !account_id.is_default() && *generation > 0,
+            } => {
+                matches!(provider.as_str(), "codex" | "antigravity")
+                    && !account_id.is_default()
+                    && *generation > 0
+            }
+            SubmitLoginCode { code, .. } => {
+                code.len() <= 4096 && !code.trim().is_empty() && !code.contains(['\r', '\n', '\0'])
+            }
             CancelLoginRequest { .. } => true,
             _ => false,
         };
         self.with(|i| {
-            if let BeginNativeLogin { provider, .. } | QueryNativeProfile { provider, .. } =
-                &command
-                && super::google(provider)
-                && i.google().is_err()
-            {
+            // The code frame carries no provider. Only the Google flow takes input.
+            let google = match &command {
+                BeginNativeLogin { provider, .. } | QueryNativeProfile { provider, .. } => {
+                    super::google(provider)
+                }
+                SubmitLoginCode { .. } => true,
+                _ => false,
+            };
+            if google && i.google().is_err() {
                 return Err(Error::Untrusted);
             }
             if !allowed {
