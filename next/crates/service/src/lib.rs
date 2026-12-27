@@ -131,6 +131,7 @@ fn valid_item(item: &Entry) -> bool {
             Visible::Unknown(x) => valid_detail(&x.link),
             Visible::Ended(x) => valid_detail(&x.reason),
             Visible::Running(_) | Visible::Sending(_) => true,
+            Visible::Held(x) => valid_detail(&x.reason),
             Visible::Kept(x) => valid_detail(&x.reason),
             Visible::Waiting(x) => match &x.reason {
                 Wait::Queued(_) => true,

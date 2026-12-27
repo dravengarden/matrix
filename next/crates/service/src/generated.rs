@@ -601,7 +601,7 @@ impl TryFrom<String> for ErrorTag {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Held {
     pub tag: HeldTag,
-    pub reason: Detail,
+    pub reason: HeldReason,
 }
 impl<'de> serde::Deserialize<'de> for Held {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -609,7 +609,7 @@ impl<'de> serde::Deserialize<'de> for Held {
         #[serde(deny_unknown_fields)]
         struct Wire {
             tag: HeldTag,
-            reason: Detail,
+            reason: HeldReason,
         }
         let wire: Wire = object(d)?;
 
@@ -619,12 +619,20 @@ impl<'de> serde::Deserialize<'de> for Held {
                 wire.reason.chars().count()
             )));
         }
+        if wire.reason.trim().is_empty() {
+            return Err(serde::de::Error::custom(format!(
+                "Held.reason: expected nonblank text, got {:?}",
+                wire.reason.chars().count()
+            )));
+        }
         Ok(Self {
             tag: wire.tag,
             reason: wire.reason,
         })
     }
 }
+
+pub type HeldReason = String;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(try_from = "String")]
@@ -1796,6 +1804,7 @@ impl TryFrom<String> for UnknownTag {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(untagged)]
 pub enum Visible {
+    Held(Held),
     Waiting(Waiting),
     Delivered(Delivered),
     Kept(Kept),

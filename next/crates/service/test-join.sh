@@ -5,4 +5,4 @@ wasm=$(bash crates/session-core/build-wasm.sh | tail -1)
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
 bash packs/session/stage.sh "$wasm" "$stage/session"
-SESSION_FIXTURE="$stage/session" cargo test --locked -p service --test joined -- --ignored --exact story --nocapture
+SESSION_FIXTURE="$stage/session" cargo test --locked -p service --test joined -- --ignored --skip recovery --nocapture

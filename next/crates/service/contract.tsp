@@ -32,7 +32,8 @@ alias HeldTag = "held";
 alias PendingTag = "waiting";
 alias StartingTag = "starting";
 alias RefusedTag = "refused";
-model Held { tag: HeldTag; reason: Detail; }
+alias HeldReason = NonBlankText<512>;
+model Held { tag: HeldTag; reason: HeldReason; }
 model Pending { tag: PendingTag; reason: Detail; }
 model Starting { tag: StartingTag; attempt_id: Id; }
 model Refused { tag: RefusedTag; reason: Detail; }
@@ -60,7 +61,7 @@ alias EndedTag = "ended";
 model Sending { tag: SendingTag; attempt_id: Id; }
 model Running { tag: RunningTag; approval?: Approval; }
 model Ended { tag: EndedTag; reason: Detail; }
-union Visible { Waiting, Delivered, Kept, Sending, Running, Ended, Unknown }
+union Visible { Held, Waiting, Delivered, Kept, Sending, Running, Ended, Unknown }
 model Entry { prompt: Id; text: Body; state: Visible; }
 alias Entries = List<Entry, 32>;
 

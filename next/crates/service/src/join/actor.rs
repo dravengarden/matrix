@@ -102,6 +102,10 @@ impl Ledger for Host {
         );
         let p = &turn.proposal;
         ensure!(
+            self.intake.is_none() || p.answer.is_some(),
+            "not accepted: missing command answer"
+        );
+        ensure!(
             p.messages.is_empty() && p.effects.len() <= 1 && p.timers.len() == p.effects.len(),
             "unexpected outputs"
         );

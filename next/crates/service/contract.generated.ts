@@ -1,7 +1,21 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part1.generated.ts";
-import { Refusal, record, refusal, type T_RecordTag, decodeRecordTag, type T_Summary, decodeSummary, type T_Entries, decodeEntries, type T_LookupResultTag, decodeLookupResultTag, type T_Id, decodeId, array, type T_Detail, decodeDetail, type T_Accepted, decodeAccepted, type T_Request, decodeRequest } from "./contract.part1.generated.ts";
+import { Refusal, array, type T_Entry, decodeEntry, record, refusal, type T_RecordTag, decodeRecordTag, type T_Summary, decodeSummary, type T_LookupResultTag, decodeLookupResultTag, type T_Id, decodeId, type T_Detail, decodeDetail, type T_Accepted, decodeAccepted, type T_Request, decodeRequest } from "./contract.part1.generated.ts";
 
+
+export type T_Entries = readonly T_Entry[];
+
+export function decodeEntries(raw: unknown): T_Entries | Refusal {
+  if (!array(raw)) return new Refusal("", "array", raw);
+  if (raw.length > 32) return new Refusal("", "length <= 32", raw.length);
+  const values = new Array<T_Entry>();
+  for (const item of raw) {
+    const value = decodeEntry(item);
+    if (value instanceof Refusal) return value.at(String(values.length));
+    values.push(value);
+  }
+  return values;
+}
 
 export type T_RecordPage = { readonly tag: T_RecordTag; readonly summary: T_Summary; readonly items: T_Entries };
 

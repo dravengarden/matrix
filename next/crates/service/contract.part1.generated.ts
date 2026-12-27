@@ -103,7 +103,20 @@ export function decodeHeldTag(raw: unknown): T_HeldTag | Refusal {
   return raw === "held" ? raw : refusal;
 }
 
-export type T_Held = { readonly tag: T_HeldTag; readonly reason: T_Detail };
+export type T_HeldReason = string & { readonly [brand]: "Service.HeldReason" };
+
+export function isHeldReason(raw: unknown): raw is T_HeldReason {
+  return typeof raw === "string" && raw.isWellFormed() && /[^\p{White_Space}]/u.test(raw) && Array.from(raw).length <= 512;
+}
+export function makeHeldReason(raw: unknown): T_HeldReason | Refusal {
+  return isHeldReason(raw) ? raw : new Refusal("", "HeldReason", raw);
+}
+
+export function decodeHeldReason(raw: unknown): T_HeldReason | Refusal {
+  return makeHeldReason(raw);
+}
+
+export type T_Held = { readonly tag: T_HeldTag; readonly reason: T_HeldReason };
 
 export function decodeHeld(raw: unknown): T_Held | Refusal {
   if (!record(raw)) return refusal;
@@ -113,7 +126,7 @@ export function decodeHeld(raw: unknown): T_Held | Refusal {
   const v_tag = decodeHeldTag(raw["tag"]);
   if (v_tag instanceof Refusal) return v_tag.at("tag");
   if (!Object.hasOwn(raw, "reason")) return new Refusal("reason", "required");
-  const v_reason = decodeDetail(raw["reason"]);
+  const v_reason = decodeHeldReason(raw["reason"]);
   if (v_reason instanceof Refusal) return v_reason.at("reason");
   return { tag: v_tag, reason: v_reason };
 }
@@ -743,11 +756,12 @@ export function decodeEnded(raw: unknown): T_Ended | Refusal {
   return { tag: v_tag, reason: v_reason };
 }
 
-export type T_Visible = T_Waiting | T_Delivered | T_Kept | T_Sending | T_Running | T_Ended | T_Unknown;
+export type T_Visible = T_Held | T_Waiting | T_Delivered | T_Kept | T_Sending | T_Running | T_Ended | T_Unknown;
 
 export function decodeVisible(raw: unknown): T_Visible | Refusal {
   if (!record(raw) || !Object.hasOwn(raw, "tag")) return refusal;
   switch (raw["tag"]) {
+    case "held": return decodeHeld(raw);
     case "waiting": return decodeWaiting(raw);
     case "delivered": return decodeDelivered(raw);
     case "kept": return decodeKept(raw);
@@ -775,18 +789,4 @@ export function decodeEntry(raw: unknown): T_Entry | Refusal {
   const v_state = decodeVisible(raw["state"]);
   if (v_state instanceof Refusal) return v_state.at("state");
   return { prompt: v_prompt, text: v_text, state: v_state };
-}
-
-export type T_Entries = readonly T_Entry[];
-
-export function decodeEntries(raw: unknown): T_Entries | Refusal {
-  if (!array(raw)) return new Refusal("", "array", raw);
-  if (raw.length > 32) return new Refusal("", "length <= 32", raw.length);
-  const values = new Array<T_Entry>();
-  for (const item of raw) {
-    const value = decodeEntry(item);
-    if (value instanceof Refusal) return value.at(String(values.length));
-    values.push(value);
-  }
-  return values;
 }

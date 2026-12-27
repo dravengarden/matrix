@@ -94,3 +94,36 @@ version when its turn begins. A lost start also keeps its original version.
 Removing a plugin leaves history readable and blocks its pending actions.
 A different version cannot resume the pinned turn. Restoring the original
 version allows the person to continue. Other providers remain available.
+
+## Joined fixture
+
+From `next/` in the pinned shell with the Wasm target available, run
+`bash crates/service/test-join.sh`. This stages the session Pack and its
+compiled core in a temporary directory. The test sends requests through
+the HTTP router with a fixture identity. It uses the SQLite journal,
+Pack host, account authority, transcript and Machine link. The test
+drives the dispatch loop explicitly and supplies a scripted Machine.
+The standalone `--fake` server still uses memory.
+
+The story queues another prompt before claiming the first prompt's write,
+answers a permission request and stops the turn. On reopening the journal,
+the service can finish reading the known worker stream without a connection.
+A held input shows its reason in history. An absent command answer cannot
+create an accepted item.
+
+For the crash checks, set `SESSION_FIXTURE` to the staged session directory
+and run `python3 crates/service/test-kills.py` before removing that directory.
+It instruments a disposable workspace, kills the process after each journal
+commit in turn, and checks visibility and request replay on reopen. This
+does not establish the worker's call history across a reconnect.
+
+The CLI command `wait SESSION PROMPT --seconds N` only reads history.
+It prints the item as JSON and exits with 0 for delivered, 2 for ended or
+kept, and 3 for a hold, uncertainty, unavailability or timeout. Errors
+exit with 1. Waiting never resubmits the prompt.
+
+The fake Machine carries a provider error name in `update.signal`. Only
+`contextWindowExceeded`, `badRequest`, `toolError`, `toolFailure`,
+`sandboxError` and `sandboxFailure` stay local to the session. Every other
+name goes to the account authority, including new names. These exact names
+are fixture inputs. The service has no live account configuration or writer.

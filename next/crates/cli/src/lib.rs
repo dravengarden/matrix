@@ -178,7 +178,7 @@ impl Cli {
                 .ok_or("prompt absent from history")?;
             match &item.state {
                 Visible::Delivered(_) => return Ok((0, serde_json::json!(item))),
-                Visible::Unknown(_) => return Ok((3, serde_json::json!(item))),
+                Visible::Held(_) | Visible::Unknown(_) => return Ok((3, serde_json::json!(item))),
                 Visible::Ended(_) | Visible::Kept(_) => return Ok((2, serde_json::json!(item))),
                 Visible::Waiting(w)
                     if matches!(w.reason, Wait::Unknown(_) | Wait::Unavailable(_)) =>

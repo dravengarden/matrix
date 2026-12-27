@@ -147,6 +147,18 @@ impl Ledger for Adapter {
         machine: &str,
         frame: &machine_wire::MachineFrame,
     ) -> Result<Option<(String, Signal)>, Error> {
+        if let machine_wire::MachineFrame::Runtime {
+            frame:
+                machine_wire::Frame::WorkerEvent {
+                    event: machine_wire::RuntimeEvent::Update { update, .. },
+                    ..
+                },
+        } = frame
+            && let Some(signal) = update.get("signal")
+        {
+            let name = signal.as_str().unwrap_or("unknown");
+            return Ok(service::join::account_signal(name).map(|signal| (ACCOUNT.into(), signal)));
+        }
         self.transport.refusal(machine, frame)
     }
     fn load(&self) -> Result<History, Error> {

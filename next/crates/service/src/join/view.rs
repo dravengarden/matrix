@@ -79,7 +79,10 @@ impl Joined {
             Status::Waiting | Status::Evaluated(_) => waiting(Wait::Queued(Queued {
                 tag: QueuedTag::Queued,
             })),
-            Status::Held => unavailable("review required"),
+            Status::Held(reason) => Visible::Held(Held {
+                tag: HeldTag::Held,
+                reason: reason.trim().chars().take(512).collect(),
+            }),
             Status::Possible(attempt) => Visible::Sending(Sending {
                 tag: SendingTag::Sending,
                 attempt_id: attempt.attempt_id,
@@ -146,7 +149,7 @@ impl Joined {
             });
         }
         Ok(if self.db.needs_review() {
-            Status::Held
+            Status::Held("review required".into())
         } else {
             Status::Waiting
         })
@@ -165,6 +168,21 @@ impl Joined {
             Some(t) => serde_json::from_str(&t.proposal.state).unwrap_or(Value::Null),
             None => json!({}),
         };
+        let mut cursor = 0;
+        let held = loop {
+            let page = self.db.items(&actor, cursor, 128)?;
+            let Some(last) = page.last() else { break None };
+            cursor = last.cursor;
+            if let Some(block) = page.iter().find(|i| i.blocks) {
+                break Some(
+                    block
+                        .reason
+                        .clone()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| "review required".into()),
+                );
+            }
+        };
         let mut items = Vec::new();
         for id in operations {
             let op = id.strip_prefix("command:").context("invalid operation")?;
@@ -175,7 +193,12 @@ impl Joined {
             else {
                 continue;
             };
-            let status = self.prompt_status(session, &id)?;
+            let mut status = self.prompt_status(session, &id)?;
+            if let Some(reason) = &held
+                && matches!(status, Status::Waiting)
+            {
+                status = Status::Held(reason.clone());
+            }
             items.push(Entry {
                 prompt: op.into(),
                 text: text.into(),

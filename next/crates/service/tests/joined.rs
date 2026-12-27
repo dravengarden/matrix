@@ -249,8 +249,6 @@ async fn story() -> Result<()> {
         4,
         json!({"event":"turn_ended","turn_id":prompt.attempt_id,"stop_reason":"cancelled"}),
     ));
-    service.follow("n-a", "w", 7).await?;
-    service.follow("n-a", "w", 8).await?;
     drop(link);
     drop(service);
     drop(db);
@@ -259,6 +257,8 @@ async fn story() -> Result<()> {
         plugins,
         "fixture".into(),
     );
+    restored.follow("n-a", "w", 7).await?;
+    restored.follow("n-a", "w", 8).await?;
     call(&restored, create).await?;
     call(&restored, second).await?;
     let page = history(&restored).await?;
@@ -318,6 +318,143 @@ async fn recovery() -> Result<()> {
         if claimed {
             assert!(service.reserve("n-a")?.is_none())
         }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack via test-join.sh"]
+async fn refused_and_held() -> Result<()> {
+    use service::http::Backend;
+    let root = tempfile::tempdir()?;
+    let db = Journal::create(&root.path().join("db"), &root.path().join("witness"))?;
+    Joined::install_events(&db)?;
+    let plugins = catalog().await?;
+    let service = Joined::new(db.clone(), plugins.clone(), "fixture".into());
+    let create = json!({"tag":"create","provider":"fixture","session":"n-a","operation":"one","first":"first text"});
+    call(&service, create.clone()).await?;
+    let actor = "session:n-a";
+    let event = a::Input::WorkerEvent(a::WorkerEvent {
+        tag: a::WorkerEventTag::WorkerEvent,
+        payload: "{}".into(),
+    });
+    db.accept(actor, "bad", &event)?;
+    db.set_aside(
+        actor,
+        "bad",
+        1,
+        ledger::Cause::Failed,
+        "review needed",
+        None,
+    )?;
+    let held = history(&service).await?;
+    assert_eq!(
+        held["items"][0]["state"],
+        json!({"tag":"held","reason":"review needed"})
+    );
+    assert_eq!(held["items"][0]["text"], "first text");
+    assert!(service.reserve("n-a")?.is_none());
+    assert!(serde_json::from_value::<Visible>(json!({"tag":"held","reason":" "})).is_err());
+
+    // This plugin returns a structurally valid proposal but no command answer.
+    let tmp = tempfile::tempdir()?;
+    fs::write(tmp.path().join("manifest.json"),json!({"id":"session","version":"bad","actors":["session"],"requested_rights":[],"settings_schema":"{}","contract_version":"1"}).to_string())?;
+    let answer = r#"{"state":"bad","log":[],"messages":[],"timers":[],"effects":[]}"#;
+    fs::write(
+        tmp.path().join("index.js"),
+        format!("export function turn(){{return {answer}}}"),
+    )?;
+    let plugin = Directory::read(tmp.path())?;
+    let hash = plugin.digest().to_owned();
+    let prior = plugins.pin("session")?.digest().to_owned();
+    plugins
+        .install(
+            plugin,
+            &hash,
+            Some(&prior),
+            Runtime::pinned().await?,
+            Limits::default(),
+            &[Sample {
+                input: include_str!("join/replay.jsonl")
+                    .lines()
+                    .next()
+                    .unwrap()
+                    .as_bytes()
+                    .to_vec(),
+                answer: answer.as_bytes().to_vec(),
+            }],
+        )
+        .await?;
+    let mut bad = create;
+    bad["session"] = json!("n-b");
+    let failure = service
+        .execute(
+            Caller::Person {
+                subject: "reader".into(),
+            },
+            serde_json::from_value(bad)?,
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        failure.rule.contains("missing command answer"),
+        "{failure:?}"
+    );
+    assert!(db.read("session:n-b", None)?.is_none());
+    assert!(db.item("session:n-b", "command:one")?.is_none());
+    assert_eq!(
+        call(&service, json!({"tag":"list"})).await?["sessions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    Ok(())
+}
+
+#[test]
+fn refusal_scope() -> Result<()> {
+    use machine_link::Ledger;
+    let home = tempfile::tempdir()?;
+    let db = Journal::create(&home.path().join("db"), &home.path().join("witness"))?;
+    let adapter = account::Adapter::new(db, Store::default());
+    let refusal = |name: &str| {
+        let raw = event(0, json!({"event":"update","update":{"signal":name}}));
+        let frame = machine_wire::decode_from(machine_wire::FromPeer::Machine, &raw).unwrap();
+        adapter
+            .refusal("node", &frame)
+            .unwrap()
+            .map(|(account, signal)| (account, signal.name))
+    };
+    for name in [
+        "contextWindowExceeded",
+        "badRequest",
+        "toolError",
+        "toolFailure",
+        "sandboxError",
+        "sandboxFailure",
+    ] {
+        assert_eq!(refusal(name), None, "{name}");
+    }
+    for name in [
+        "hold",
+        "usageLimitExceeded",
+        "overloaded",
+        "signIn",
+        "verification",
+        "location",
+        "suspension",
+        "policy",
+        "rateLimit",
+        "spendLimit",
+        "newName",
+        "badRequestExtra",
+    ] {
+        assert_eq!(
+            refusal(name),
+            Some(("fixture".into(), name.into())),
+            "{name}"
+        );
     }
     Ok(())
 }

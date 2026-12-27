@@ -245,3 +245,22 @@ impl Backend for Joined {
         })
     }
 }
+
+/// Only exact, known conversation failures are local. Unknown provider
+/// signals go to the authority for its configured hold policy.
+pub fn account_signal(name: &str) -> Option<account_authority::Signal> {
+    match name {
+        "contextWindowExceeded"
+        | "badRequest"
+        | "toolError"
+        | "toolFailure"
+        | "sandboxError"
+        | "sandboxFailure" => None,
+        _ => Some(account_authority::Signal {
+            name: name.into(),
+            group: None,
+            login: None,
+            for_ms: None,
+        }),
+    }
+}
