@@ -75,27 +75,61 @@ impl Journal {
         item: Option<&str>,
         reference: &AttemptRef,
     ) -> Result<(Attempt, Effect)> {
+        self.claim_with(scope, actor, item, reference, |_, _| Ok(()))
+    }
+
+    /// SQL only. Never call an authority or re-enter the journal.
+    /// Attach native target metadata to a fresh claim. Any error rolls back both.
+    pub fn claim_with(
+        &self,
+        scope: &str,
+        actor: &str,
+        item: Option<&str>,
+        reference: &AttemptRef,
+        apply: impl FnOnce(&rusqlite::Transaction, &Attempt) -> Result<()>,
+    ) -> Result<(Attempt, Effect)> {
         id(scope)?;
         encode(reference)?;
-        self.lock()?
-            .write(|tx| reserve(tx, scope, actor, item, reference))
+        let mut db = self.lock()?;
+        let access = db.access.clone();
+        db.write(|tx| {
+            let (attempt, effect) = reserve(tx, scope, actor, item, reference)?;
+            access.extension(|| apply(tx, &attempt))?;
+            Ok((attempt, effect))
+        })
     }
 
     /// Only matching evidence can turn an unknown result into a final result.
     pub fn settle(&self, scope: &str, attempt: &Attempt, outcome: &Outcome) -> Result<()> {
+        self.settle_with(scope, attempt, outcome, |_, _| Ok(()))
+    }
+
+    /// SQL only. Queue reports here and apply them outside the transaction.
+    /// Attach matching evidence in the same transaction as the inbox result.
+    /// The callback also runs for an identical outcome and must be repeatable.
+    pub fn settle_with(
+        &self,
+        scope: &str,
+        attempt: &Attempt,
+        outcome: &Outcome,
+        apply: impl FnOnce(&rusqlite::Transaction, &Attempt) -> Result<()>,
+    ) -> Result<()> {
         let bytes = encode(outcome)?;
-        self.lock()?.write(|tx| {
+        let mut db = self.lock()?;
+        let access = db.access.clone();
+        db.write(|tx| {
             let (owner, stored, prior) = lookup(tx, &attempt.attempt_id)?
                 .ok_or_else(|| anyhow::anyhow!("unknown attempt"))?;
             ensure!(owner == scope && stored == *attempt, "attempt mismatch");
             if prior.as_ref() == Some(outcome) {
-                return Ok(());
+                return access.extension(|| apply(tx, attempt));
             }
             ensure!(
                 matches!(prior, None | Some(Outcome::Unknown(_))),
                 "already settled"
             );
-            report(tx, &attempt.attempt_id, outcome, &bytes)
+            report(tx, &attempt.attempt_id, outcome, &bytes)?;
+            access.extension(|| apply(tx, attempt))
         })
     }
 }
@@ -109,9 +143,8 @@ fn reserve(
 ) -> Result<(Attempt, Effect)> {
     let key = &reference.attempt_id;
     let (payload, bound, item_id): (Vec<u8>, i64, String) = tx.query_row(
-        "SELECT e.payload,e.item,d.input_id FROM effects e JOIN log l USING(receipt)
-         JOIN deliveries d ON d.id=e.item WHERE e.effect_id=?1 AND l.actor=?2 AND e.held=0
-         AND NOT EXISTS(SELECT 1 FROM deliveries WHERE recipient=?2 AND parked=1 AND critical=1)",
+        "SELECT e.payload,e.item,d.input_id FROM dispatchable e JOIN log l USING(receipt)
+         JOIN deliveries d ON d.id=e.item WHERE e.effect_id=?1 AND l.actor=?2",
         [key.as_str(), actor],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
