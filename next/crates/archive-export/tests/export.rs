@@ -29,6 +29,10 @@ fn place(fake: &Fake) -> Place {
     }
 }
 
+fn take_log(fake: &Fake) -> Vec<String> {
+    std::mem::take(&mut fake.inner.lock().unwrap().log)
+}
+
 fn old(fake: &Fake, place: &Place) -> Old {
     let login = Credential::read(&place.login).unwrap();
     Old::new(fake.address, login, PAUSE, Duration::from_secs(5)).unwrap()
@@ -257,11 +261,11 @@ async fn a_repeat_reads_changed_sessions_only() -> Result<()> {
     let (fake, ..) = rich().await;
     let place = place(&fake);
     let first = run(&fake, &place).await?;
-    fake.take_log();
+    take_log(&fake);
     let again = run(&fake, &place).await?;
     assert_eq!((again.read, again.unchanged), (0, 4));
     assert_eq!(first.totals, again.totals);
-    let log = fake.take_log();
+    let log = take_log(&fake);
     assert!(!log.iter().any(|p| p.contains("history")), "{log:?}");
     let artifacts = log.iter().filter(|p| p.contains("artifacts")).count();
     assert_eq!(artifacts, 1, "only the missing one is asked for again");
@@ -276,7 +280,7 @@ async fn a_repeat_reads_changed_sessions_only() -> Result<()> {
     let changed = run(&fake, &place).await?;
     assert_eq!((changed.read, changed.unchanged), (2, 2));
     assert_eq!(changed.totals.events, first.totals.events + 1);
-    let log = fake.take_log();
+    let log = take_log(&fake);
     let read: Vec<_> = log.iter().filter(|p| p.contains("/api/history")).collect();
     assert_eq!(read.len(), 1);
     let archive = Archive::open(&place.archive)?;
@@ -315,15 +319,15 @@ async fn a_stop_at_any_request_loses_nothing() -> Result<()> {
     let (fake, ..) = rich().await;
     let whole = place(&fake);
     run(&fake, &whole).await?;
-    let requests = fake.take_log().len();
+    let requests = take_log(&fake).len();
     let expected = Archive::open(&whole.archive)?.manifest;
     for (at, status) in (0..requests).zip([503, 429, 403, 500, 502].into_iter().cycle()) {
         let place = place(&fake);
-        fake.take_log();
+        take_log(&fake);
         fake.inner.lock().unwrap().refuse = Some((at, status));
         stopped(run(&fake, &place).await, &status.to_string());
         // The first refusal is the last request.
-        assert_eq!(fake.take_log().len(), at + 1);
+        assert_eq!(take_log(&fake).len(), at + 1);
         let error = Archive::open(&place.archive).err().unwrap();
         assert!(error.to_string().contains("incomplete"), "{error}");
         fake.inner.lock().unwrap().refuse = None;
@@ -342,7 +346,7 @@ async fn an_interrupted_repeat_leaves_the_earlier_archive() -> Result<()> {
     let place = place(&fake);
     run(&fake, &place).await?;
     let before = Archive::open(&place.archive)?;
-    fake.take_log();
+    take_log(&fake);
     {
         let mut inner = fake.inner.lock().unwrap();
         let more = text_event("sess-talk", 950, "agent_message_chunk", "new");
@@ -371,13 +375,14 @@ async fn load_ends_the_run() -> Result<()> {
     let login = Credential::read(&place.login)?;
     let mut slow = Old::new(fake.address, login, PAUSE, Duration::from_millis(15))?;
     stopped(export(&mut slow, &options(&place.archive)).await, "slow");
-    assert_eq!(fake.take_log().len(), 3);
-    let mut inner = fake.inner.lock().unwrap();
-    // Never busy for more than half of the time.
-    assert!(inner.least_gap.unwrap() >= Duration::from_millis(28));
-    inner.delay = Duration::ZERO;
-    inner.capacity = Some("waiting");
-    drop(inner);
+    assert_eq!(take_log(&fake).len(), 3);
+    {
+        let mut inner = fake.inner.lock().unwrap();
+        // Never busy for more than half of the time.
+        assert!(inner.least_gap.unwrap() >= Duration::from_millis(28));
+        inner.delay = Duration::ZERO;
+        inner.capacity = Some("waiting");
+    }
     stopped(run(&fake, &place).await, "no free place");
     let full = Options {
         keep_free: u64::MAX,
@@ -455,7 +460,7 @@ async fn the_login_is_renewed_as_the_old_client_does() -> Result<()> {
     // Ends soon: renewed before use, once, and stored for the other client.
     place.login = fake.login(&folder, 1000);
     run(&fake, &place).await?;
-    let log = fake.take_log();
+    let log = take_log(&fake);
     assert_eq!(
         log.iter().filter(|p| p.contains("refresh")).count(),
         1,
@@ -473,9 +478,9 @@ async fn the_login_is_renewed_as_the_old_client_does() -> Result<()> {
     let mut open = old(&fake, &place);
     fake.inner.lock().unwrap().token = "cow_access_other".into();
     fake.login(&folder, 600_000);
-    fake.take_log();
+    take_log(&fake);
     export(&mut open, &options(&place.archive)).await?;
-    assert!(!fake.take_log().iter().any(|p| p.contains("refresh")));
+    assert!(!take_log(&fake).iter().any(|p| p.contains("refresh")));
     // A login that has really ended is never replaced by a new one.
     let mut ended: Value = serde_json::from_str(&fs::read_to_string(&place.login)?)?;
     ended["access_expires_at_ms"] = json!(1);
@@ -485,7 +490,7 @@ async fn the_login_is_renewed_as_the_old_client_does() -> Result<()> {
     ended["cardea_profile"] = json!("fixture");
     fs::write(&place.login, ended.to_string())?;
     stopped(run(&fake, &place).await, "old command line client");
-    assert!(fake.take_log().is_empty());
+    assert!(take_log(&fake).is_empty());
     fs::set_permissions(&place.login, fs::Permissions::from_mode(0o644))?;
     let open = Credential::read(&place.login).err().unwrap();
     assert!(format!("{open:#}").contains("private"));

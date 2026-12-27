@@ -133,6 +133,29 @@ must keep the request's Access extension through the upgrade and close
 on revocation. Machine connections independently recheck their enrolled
 identity every second.
 
+## Archive of an earlier server
+
+The optional top-level `archive` field is the absolute path of a directory
+written by [`archive-export`](../archive-export/README.md). It must belong to the
+service's user, be closed to others and lie apart from `page`. Without the field
+the routes do not exist. Remove it before going back to a version without them.
+
+Only a signed-in person can read. Agents receive 403.
+
+- `GET /v1/archive[?after=ID]` returns `sessions`, the list rows of the earlier
+  server. Follow `next` with `after` until it is absent. The first page also has
+  `state` with titles, order and folders, and `left_out` with each reason.
+- `GET /v1/archive/ID[?before=N]` returns `events`, the earlier server's own
+  envelopes, with the borders `first` and `last` of the conversation. The start
+  is reached when the first event is `first`. Add `hop=ID` for the part of an
+  earlier session that this one continues, or `child=ID` for a helper.
+- `GET /v1/archive/ID/about` returns counts, digests, details, lineage, helpers
+  and the waiting texts of a session.
+- `GET /v1/archive/attachments/NAME` returns an attachment.
+
+An incomplete or damaged archive answers 503 with `reason`. A finished repeat of
+the export is served without a restart.
+
 ## Editing a prompt queue
 
 Only a signed-in person can edit queued prompts. Each history page lists

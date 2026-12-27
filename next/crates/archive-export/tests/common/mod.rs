@@ -379,8 +379,4 @@ impl Fake {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
         path
     }
-
-    pub fn take_log(&self) -> Vec<String> {
-        std::mem::take(&mut self.inner.lock().unwrap().log)
-    }
 }

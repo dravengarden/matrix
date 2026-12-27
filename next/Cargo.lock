@@ -93,7 +93,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
- "tempfile",
 ]
 
 [[package]]
@@ -1779,8 +1778,10 @@ dependencies = [
  "actor-contract",
  "anyhow",
  "archive",
+ "archive-export",
  "axum",
  "base64 0.22.1",
+ "ed25519-dalek",
  "futures-util",
  "getrandom 0.4.4",
  "hyper",
@@ -1791,6 +1792,7 @@ dependencies = [
  "machine-link",
  "machine-wire",
  "pack-host",
+ "percent-encoding",
  "provider-plugins",
  "provider-signals",
  "rusqlite",

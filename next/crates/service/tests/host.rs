@@ -923,8 +923,12 @@ async fn archived(folder: &Path) -> Result<earlier::Fake> {
     let (name, bytes) = earlier::picture(b"synthetic");
     let mut talk = earlier::session("sess-a", 150);
     let link = format!("/api/artifacts/{name}");
-    talk.events
-        .push(earlier::text_event("sess-a", 900, "agent_message_chunk", &link));
+    talk.events.push(earlier::text_event(
+        "sess-a",
+        900,
+        "agent_message_chunk",
+        &link,
+    ));
     let mut trash = earlier::session("sess-trash", 1);
     trash.row["trashed_at_ms"] = json!(1);
     let fake = earlier::Fake::start(vec![talk, earlier::session("sess-b", 0), trash]).await;
@@ -1018,7 +1022,10 @@ async fn r11_serves_the_archive_to_people_only() -> Result<()> {
     let rest = get("/v1/archive?after=sess-a").await?.1;
     assert_eq!(rest["sessions"][0]["id"], "sess-b");
     let newest = get("/v1/archive/sess-a").await?.1;
-    assert_eq!((&newest["first"], &newest["last"]), (&json!(3), &json!(900)));
+    assert_eq!(
+        (&newest["first"], &newest["last"]),
+        (&json!(3), &json!(900))
+    );
     assert_eq!(newest["events"].as_array().unwrap().len(), 64);
     let older = format!("/v1/archive/sess-a?before={}", newest["events"][0]["seq"]);
     assert_eq!(get(&older).await?.1["events"].as_array().unwrap().len(), 64);
@@ -1053,7 +1060,12 @@ async fn r11_serves_the_archive_to_people_only() -> Result<()> {
 
     // The next export is served without a restart.
     let more = earlier::text_event("sess-b", 5, "agent_message_chunk", "later");
-    fake.inner.lock().unwrap().session("sess-b").events.push(more);
+    fake.inner
+        .lock()
+        .unwrap()
+        .session("sess-b")
+        .events
+        .push(more);
     renew(&fake, folder.path()).await?;
     assert_eq!(get("/v1/archive/sess-b").await?.1["last"], 5);
 
