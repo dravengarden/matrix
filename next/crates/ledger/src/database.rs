@@ -158,6 +158,7 @@ impl Journal {
         let held = is_blocked(&db)?;
         ensure!(!restore || held, "restore requires a blocked copy");
         let blocked = held || !witness.reconcile(&generation(&db)?)?;
+        crate::hold::install(&db)?;
         let owners = crate::snapshots::Owners::default();
         let mut inner = Database {
             owners: owners.clone(),

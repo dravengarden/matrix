@@ -11,6 +11,7 @@ pub fn command_with( &mut self, turn: Turn, input: &Input, apply: impl FnOnce(&T
 pub fn commit_for( &mut self, turn: Turn, bindings: &[(&str, &str)], apply: impl FnOnce(&Transaction<'_>) -> Result<()>, ) -> Result<Commit>
 pub fn commit_with( &mut self, turn: Turn, apply: impl FnOnce(&Transaction<'_>) -> Result<()>, ) -> Result<Commit>
 pub fn create(path: &Path, witness: &Path) -> Result<Self>
+pub fn dismiss_with( &self, actor: &str, input_id: &str, apply: impl FnOnce(&Transaction<'_>) -> Result<()>, ) -> Result<()>
 pub fn due(&self, now_ms: u64, after_actor: &str, limit: u32) -> Result<Vec<String>>
 pub fn item(&self, actor: &str, input_id: &str) -> Result<Option<Item>>
 pub fn items(&self, actor: &str, after: i64, limit: u32) -> Result<Vec<Entry>>
