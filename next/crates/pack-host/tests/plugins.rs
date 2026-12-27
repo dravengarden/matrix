@@ -20,15 +20,17 @@ fn directory(path: &Path, id: &str, version: &str, contract: &str, rights: &[&st
     let manifest = json!({"id":id,"version":version,"actors":["demo"],"contract_version":contract,"requested_rights":rights,"settings_schema":"{}","machine_program":format!("{id}.bin")});
     fs::write(path.join("manifest.json"), manifest.to_string())?;
     let source=r#"
-        export function turn(input:{input_id:string}){
+        export function turn(input){
             const id=input.input_id;
             if(id==="timeout") while(true){}
+            if(id==="throw") throw new Error("bad input");
             if(id==="refused") return {refused:true};
             if(id==="large") return {state:"x".repeat(512)};
             const effects=id==="request"?[{effect_id:"e1",kind:"publish",class:"lookup",payload:"data"}]:[];
-            return {state:id==="probe"?"ready":"VERSION",log:[],messages:[],timers:[],effects};
+            const messages=id==="send"?[{actor:"other",input_id:"i1",input:{tag:"message",payload:"ok"}}]:[];
+            return {state:id==="probe"?"ready":"VERSION",log:[],messages,timers:[],effects};
         }"#.replace("VERSION",version);
-    fs::write(path.join("index.ts"), source)?;
+    fs::write(path.join("index.js"), source)?;
     Ok(())
 }
 
@@ -36,7 +38,8 @@ async fn install(c: &Catalog, dir: Directory, expected: Option<&str>) -> Result<
     let digest = dir.digest().to_owned();
     let runtime = Runtime::pinned()
         .await?
-        .with_rights(BTreeMap::from([("publish".into(), EffectClass::Lookup)]));
+        .with_rights(BTreeMap::from([("publish".into(), EffectClass::Lookup)]))
+        .with_targets(["other".to_owned()].into());
     let limits = Limits {
         bytes: 256,
         deadline: Duration::from_millis(700),
@@ -60,10 +63,15 @@ async fn admission_checks_content_contract_and_grants() -> Result<()> {
             .await
             .is_err()
     );
+    directory(path, "third", "one", "1", &["message:absent"])?;
+    let err = install(&catalog, Directory::read(path)?, None)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("ungranted right message:absent"));
     directory(path, "third", "one", "1", &[])?;
     let approved = Directory::read(path)?;
     let digest = approved.digest().to_owned();
-    fs::write(path.join("index.ts"), "export function turn(){return null}")?;
+    fs::write(path.join("index.js"), "export function turn(){return null}")?;
     let changed = Directory::read(path)?;
     assert_ne!(digest, changed.digest());
     let err = catalog
@@ -80,6 +88,8 @@ async fn admission_checks_content_contract_and_grants() -> Result<()> {
     assert!(err.to_string().contains("unapproved"));
     install(&catalog, approved, None).await?;
     let pin = catalog.pin("third")?;
+    let err = pin.turn("demo", &input("send")).await.unwrap_err();
+    assert!(err.to_string().contains("messages[0].actor"), "{err}");
     assert!(pin.turn("other", &input("live")).await.is_err());
     assert!(
         pin.turn("demo", &input("request"))
@@ -147,6 +157,7 @@ async fn changes_are_local_and_only_between_turns() -> Result<()> {
 
 // Native fixture only. A proposal's state never settles a durable attempt.
 struct Accepted {
+    digest: String,
     input: Vec<u8>,
     attempt: Option<&'static str>,
 }
@@ -159,19 +170,25 @@ impl Accepted {
 #[tokio::test]
 async fn native_items_remain_visible_without_a_pack() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    directory(dir.path(), "third", "one", "1", &[])?;
     let catalog = Catalog::default();
-    let digest = install(&catalog, Directory::read(dir.path())?, None).await?;
+    for id in ["first", "second", "third"] {
+        let path = dir.path().join(id);
+        directory(&path, id, "one", "1", &[])?;
+        install(&catalog, Directory::read(&path)?, None).await?;
+    }
+    let pin = catalog.pin("third")?;
+    let digest = pin.digest().to_owned();
+    assert_eq!(pin.manifest().machine_program.as_deref(), Some("third.bin"));
     let cases = [
         ("refused", None, "waiting"),
         ("large", Some("delivered"), "delivered"),
         ("timeout", Some("unknown"), "unknown"),
     ];
     let items = cases.map(|(id, attempt, _)| Accepted {
+        digest: pin.digest().to_owned(),
         input: input(id),
         attempt,
     });
-    let pin = catalog.pin("third")?;
     for (i, item) in items.iter().enumerate() {
         if i == 2 {
             pin.restart().await?;
@@ -186,8 +203,18 @@ async fn native_items_remain_visible_without_a_pack() -> Result<()> {
     }
     drop(pin);
     catalog.remove("third", &digest)?;
+    fs::remove_dir_all(dir.path().join("third"))?;
     assert!(catalog.pin("third").is_err());
+    assert_eq!(
+        catalog
+            .pin("first")?
+            .turn("demo", &input("next"))
+            .await?
+            .state,
+        "one"
+    );
     for (item, (id, _, state)) in items.iter().zip(cases) {
+        assert_eq!(item.digest, digest);
         assert_eq!(item.visible(), (state, input(id).as_slice()));
     }
     Ok(())
@@ -227,5 +254,370 @@ async fn external_program_uses_only_its_directory() -> Result<()> {
         catalog.pin("b")?.manifest().machine_program.as_deref(),
         Some("b.bin")
     );
+    Ok(())
+}
+
+mod ordering {
+
+    #[derive(Default)]
+    struct Session {
+        commits: Vec<String>,
+        failures: Vec<(Vec<u8>, String)>,
+    }
+
+    struct Operation(
+        &'static str,
+        Arc<Mutex<Session>>,
+        Option<oneshot::Sender<()>>,
+    );
+
+    impl TurnHost for Operation {
+        fn set_aside(&mut self, snapshot: &Snapshot, reason: &str) -> Result<()> {
+            self.1
+                .lock()
+                .unwrap()
+                .failures
+                .push((snapshot.input.clone(), reason.to_owned()));
+            Ok(())
+        }
+        fn prepare(&mut self, _: &str, _: &str) -> Result<Option<Snapshot>> {
+            if let Some(tx) = self.2.take() {
+                tx.send(()).unwrap();
+            }
+            Ok(Some(Snapshot {
+                input: input(self.0),
+                source_pos: 1,
+                expected_rev: 0,
+            }))
+        }
+    }
+
+    impl Ledger for Operation {
+        type Error = anyhow::Error;
+        fn commit(&mut self, turn: Turn) -> Result<Commit> {
+            self.1.lock().unwrap().commits.push(turn.input_id);
+            Ok(Commit::Committed)
+        }
+    }
+
+    #[tokio::test]
+    async fn three_concurrent_sessions_commit() -> Result<()> {
+        let (c, _) = installed().await?;
+        let rows = Arc::new(Mutex::new(Session::default()));
+        let run = |key| {
+            c.run(
+                "p",
+                "demo",
+                key,
+                Priority::Foreground,
+                Operation(key, rows.clone(), None),
+            )
+        };
+        let (a, b, d) = tokio::join!(run("a"), run("b"), run("c"));
+        assert_eq!(
+            [a?, b?, d?],
+            [Commit::Committed, Commit::Committed, Commit::Committed]
+        );
+        let mut commits = rows.lock().unwrap().commits.clone();
+        commits.sort();
+        assert_eq!(commits, ["a", "b", "c"]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn throw_does_not_stop_next_session() -> Result<()> {
+        let (c, _) = installed().await?;
+        let rows = Arc::new(Mutex::new(Session::default()));
+        let err = c
+            .run(
+                "p",
+                "demo",
+                "a",
+                Priority::Foreground,
+                Operation("throw", rows.clone(), None),
+            )
+            .await
+            .unwrap_err();
+        c.run(
+            "p",
+            "demo",
+            "b",
+            Priority::Foreground,
+            Operation("ok", rows.clone(), None),
+        )
+        .await?;
+        let rows = rows.lock().unwrap();
+        assert_eq!(rows.commits, ["ok"]);
+        assert_eq!(rows.failures, [(input("throw"), err.to_string())]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn disconnected_slow_session_finishes_without_blocking_another() -> Result<()> {
+        let (c, _) = installed().await?;
+        let rows = Arc::new(Mutex::new(Session::default()));
+        let (tx, rx) = oneshot::channel();
+        let a = Operation("timeout", rows.clone(), Some(tx));
+        let first = c.clone();
+        let task =
+            tokio::spawn(async move { first.run("p", "demo", "a", Priority::Foreground, a).await });
+        rx.await?;
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        c.run(
+            "p",
+            "demo",
+            "b",
+            Priority::Foreground,
+            Operation("ok", rows.clone(), None),
+        )
+        .await?;
+        assert!(rows.lock().unwrap().failures.is_empty());
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while rows.lock().unwrap().failures.is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await?;
+        let r = rows.lock().unwrap();
+        assert_eq!(r.commits, ["ok"]);
+        assert_eq!(r.failures.len(), 1);
+        assert_eq!(r.failures[0].0, input("timeout"));
+        assert!(r.failures[0].1.contains("timeout"));
+        Ok(())
+    }
+    use super::*;
+    use actor_contract::{Commit, Ledger, Turn};
+    use pack_host::{Priority, Snapshot, TurnHost};
+    use std::sync::{Arc, Mutex, mpsc};
+    use tokio::sync::oneshot;
+
+    #[derive(Default)]
+    struct Rows {
+        reads: usize,
+        commits: usize,
+        effects: usize,
+        publications: usize,
+    }
+
+    struct Pause {
+        entered: oneshot::Sender<()>,
+        resume: mpsc::Receiver<()>,
+    }
+
+    impl Pause {
+        fn wait(self) {
+            self.entered.send(()).unwrap();
+            self.resume.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+    }
+
+    struct Fake {
+        rows: Arc<Mutex<Rows>>,
+        result: Commit,
+        during_commit: Option<Pause>,
+        during_publication: Option<Pause>,
+    }
+
+    impl Fake {
+        fn new(rows: &Arc<Mutex<Rows>>, result: Commit) -> Self {
+            Self {
+                rows: rows.clone(),
+                result,
+                during_commit: None,
+                during_publication: None,
+            }
+        }
+    }
+
+    impl TurnHost for Fake {
+        fn set_aside(&mut self, _: &Snapshot, reason: &str) -> Result<()> {
+            panic!("unexpected refusal {reason}")
+        }
+        fn prepare(&mut self, key: &str, digest: &str) -> Result<Option<Snapshot>> {
+            assert_eq!(key, "item");
+            assert_eq!(digest.len(), 64);
+            let mut rows = self.rows.lock().unwrap();
+            rows.reads += 1;
+            Ok((rows.effects == 0).then(|| Snapshot {
+                input: input("request"),
+                source_pos: 11,
+                expected_rev: 7,
+            }))
+        }
+
+        fn after_commit(&mut self) {
+            if let Some(pause) = self.during_publication.take() {
+                pause.wait();
+            }
+            self.rows.lock().unwrap().publications += 1;
+        }
+    }
+
+    impl Ledger for Fake {
+        type Error = anyhow::Error;
+
+        fn commit(&mut self, turn: Turn) -> Result<Commit> {
+            assert_eq!(
+                (turn.actor.as_str(), turn.input_id.as_str()),
+                ("item", "request")
+            );
+            assert_eq!((turn.source_pos, turn.expected_rev), (11, 7));
+            assert_eq!(turn.proposal.effects.len(), 1);
+            if let Some(pause) = self.during_commit.take() {
+                pause.wait();
+            }
+            let mut rows = self.rows.lock().unwrap();
+            rows.commits += 1;
+            if self.result == Commit::Committed {
+                rows.effects += turn.proposal.effects.len();
+            }
+            Ok(self.result.clone())
+        }
+    }
+
+    async fn installed() -> Result<(Arc<Catalog>, String)> {
+        let catalog = Arc::new(Catalog::default());
+        let dir = tempfile::tempdir()?;
+        directory(dir.path(), "p", "one", "1", &["publish"])?;
+        let digest = install(&catalog, Directory::read(dir.path())?, None).await?;
+        Ok((catalog, digest))
+    }
+
+    #[tokio::test]
+    async fn only_fresh_commits_publish_and_replay_skips_evaluation() -> Result<()> {
+        let (catalog, _) = installed().await?;
+        let rows = Arc::new(Mutex::new(Rows::default()));
+        for result in [Commit::Stale, Commit::AlreadyApplied, Commit::Committed] {
+            assert_eq!(
+                catalog
+                    .run(
+                        "p",
+                        "demo",
+                        "item",
+                        Priority::Foreground,
+                        Fake::new(&rows, result.clone())
+                    )
+                    .await?,
+                result
+            );
+        }
+        assert_eq!(
+            catalog
+                .run(
+                    "p",
+                    "demo",
+                    "item",
+                    Priority::Foreground,
+                    Fake::new(&rows, Commit::Committed)
+                )
+                .await?,
+            Commit::AlreadyApplied
+        );
+        let r = rows.lock().unwrap();
+        assert_eq!(
+            (r.reads, r.commits, r.effects, r.publications),
+            (4, 3, 1, 1)
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cancellation_holds_lane_and_version_through_publication() -> Result<()> {
+        let (catalog, digest) = installed().await?;
+        let rows = Arc::new(Mutex::new(Rows::default()));
+        let mut first = Fake::new(&rows, Commit::Committed);
+        let (enter, committing) = oneshot::channel();
+        let (resume, recv) = mpsc::channel();
+        first.during_commit = Some(Pause {
+            entered: enter,
+            resume: recv,
+        });
+        let (enter, mut publishing) = oneshot::channel();
+        let (finish, recv) = mpsc::channel();
+        first.during_publication = Some(Pause {
+            entered: enter,
+            resume: recv,
+        });
+        let c = catalog.clone();
+        let task = tokio::spawn(async move {
+            c.run("p", "demo", "item", Priority::Background, first)
+                .await
+        });
+        committing.await?;
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        let mut second = Box::pin(catalog.run(
+            "p",
+            "demo",
+            "item",
+            Priority::Foreground,
+            Fake::new(&rows, Commit::Committed),
+        ));
+        for stage in ["commit", "publication"] {
+            assert!(catalog.remove("p", &digest).is_err(), "{stage}");
+            assert!(
+                tokio::time::timeout(Duration::from_millis(40), &mut second)
+                    .await
+                    .is_err(),
+                "{stage}"
+            );
+            assert_eq!(rows.lock().unwrap().reads, 1);
+            if stage == "commit" {
+                resume.send(())?;
+                (&mut publishing).await?;
+            }
+        }
+        finish.send(())?;
+        assert_eq!(second.await?, Commit::AlreadyApplied);
+        assert_eq!(rows.lock().unwrap().publications, 1);
+        catalog.remove("p", &digest)?;
+        Ok(())
+    }
+}
+
+#[test]
+fn requires_release_javascript() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path();
+    directory(path, "third", "one", "1", &[])?;
+    fs::rename(path.join("index.js"), path.join("index.ts"))?;
+    assert!(Directory::read(path).is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn no_native_target_grant() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(dir.path().join("manifest.json"),json!({"id":"p","version":"1","actors":["demo"],"contract_version":"1","requested_rights":[],"settings_schema":"{}"}).to_string())?;
+    fs::write(
+        dir.path().join("index.js"),
+        r#"
+        export function turn({input_id}) {
+            const messages=input_id==="probe"?[]:[{actor:"account-authority",
+                input_id:"i",input:{tag:"message",payload:"request"}}];
+            return {state:"ready",log:[],messages,timers:[],effects:[]};
+        }"#,
+    )?;
+    let catalog = Catalog::default();
+    let plugin = Directory::read(dir.path())?;
+    let digest = plugin.digest().to_owned();
+    catalog
+        .install(
+            plugin,
+            &digest,
+            None,
+            Runtime::pinned().await?,
+            Limits::default(),
+            &samples(),
+        )
+        .await?;
+    let err = catalog
+        .pin("p")?
+        .turn("demo", &input("send"))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("messages[0].actor"), "{err}");
     Ok(())
 }

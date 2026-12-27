@@ -3,13 +3,25 @@
 The service owns the actor identity and supplies trusted sender, provider digest,
 start admission and notice destination. The first input is a create message with
 empty state (`""`). A submission ID is the caller's operation ID. Configure the
-initial list with `providers.json` and resolve an enabled provider from the
-plugin directory before creation. Keep its digest pinned for the session.
+initial list with `providers.json` in the service. Provider packages stay
+separate. Resolve the enabled provider by catalog ID before creation and
+each subsequent start. Version 2 requires this resolved `provider` in both
+commands. Bind these fields at the service boundary. The Pack cannot grant
+permission to run a provider.
 
-`turn(input, modules)` is synchronous. Bundle `index.ts` as browser ESM. The
-host supplies exactly one digest-checked module per turn. The local generated
-CoreCall and CoreReply and the JSON memory adapter are provisional until
-session-core publishes its bindings. Only the tests inject a double.
+Stage the session plugin from this directory with
+`bash stage.sh /path/to/session-core.wasm /path/to/new-directory`.
+This produces only the manifest, bundled ESM and a module named by SHA-256.
+Use the same host Catalog as for every other plugin. The host checks the
+approved directory digest, grants and replay cases. Keep its pin through
+the turn and native commit. Release it between turns for replacement.
+A running worker keeps its provider digest. A new worker may adopt a new
+digest for that same provider only after admission. When the provider is
+removed, deny new starts and keep serving the native history.
+
+`turn(input, modules)` is synchronous. The host supplies exactly one
+digest-checked session-core module per turn. CoreCall and CoreReply are
+generated from the local schema. Only the tests inject a double.
 Malformed inputs, bad state, missing modules and invalid replies return
 a refusal outside the proposal schema. The host must retain the rejected
 input and last committed state for inspection.
@@ -27,8 +39,8 @@ accepted ID and its full text to its attempt, and provide the current start ID,
 receipt statuses and original session key. The service must still serve this
 history if the Pack itself cannot run. History is a read-only input, never
 a message or an actor state field. A missing referenced receipt stays unknown.
-Only supply not_written when the bridge proves it holds no copy. For a draft
-held by the bridge, project held_as_draft and use a proof of that name or an
+Only supply not_written when the Machine proves it holds no copy. For a draft
+held by the Machine, project held_as_draft and use a proof of that name or an
 unknown effect result. Show a link to the original session without a send action.
 
 Restore mismatch must precede normal inbox delivery. This version keeps

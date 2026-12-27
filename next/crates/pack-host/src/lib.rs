@@ -1,6 +1,18 @@
-//! An exclusive input boundary for one Pack. The caller owns commits and effects.
+//! All callers, including built-ins, must supply a checked plugin directory.
+//! ```compile_fail
+//! use pack_host::Host;
+//! ```
+//! ```compile_fail
+//! use pack_host::Pack;
+//! ```
+//!
+//! A bounded input boundary for one Pack. The caller owns commits and effects.
 //! A stopped isolate never causes an input to be tried automatically.
 mod contract;
+mod lanes;
+mod turn;
+pub use lanes::Priority;
+pub use turn::{Snapshot, TurnHost};
 mod plugins;
 pub use plugins::{Catalog, Directory, Pinned};
 mod runtime;
@@ -10,12 +22,13 @@ use actor_contract::Proposal;
 use anyhow::{Context, Result, ensure};
 use runtime::Isolate;
 pub use runtime::Runtime;
+use std::sync::Mutex;
 use std::{collections::BTreeMap, time::Duration};
-use tokio::time::timeout;
+use tokio::{sync::Semaphore, time::timeout};
 
-pub struct Pack {
-    pub source: String,
-    pub modules: BTreeMap<String, Vec<u8>>,
+struct Pack {
+    source: String,
+    modules: BTreeMap<String, Vec<u8>>,
 }
 
 #[derive(Clone)]
@@ -27,6 +40,7 @@ pub struct Sample {
 #[derive(Clone, Copy)]
 pub struct Limits {
     pub deadline: Duration,
+    /// Answer budget. Inputs always reserve the full contract envelope.
     pub bytes: usize,
     pub memory_mb: u32,
 }
@@ -60,21 +74,21 @@ impl std::fmt::Debug for Rejected {
 }
 impl std::error::Error for Rejected {}
 
-struct Release {
-    pack: Pack,
-    samples: Vec<Sample>,
-}
+const PARALLEL: usize = 2;
+const WAITING: usize = 128;
 
-pub struct Host {
+struct Host {
     runtime: Runtime,
     limits: Limits,
-    active: Release,
-    previous: Option<Release>,
-    isolate: Option<Isolate>,
+    pack: Pack,
+    samples: Vec<Sample>,
+    admission: Semaphore,
+    workers: Semaphore,
+    idle: Mutex<Vec<Isolate>>,
 }
 
 impl Host {
-    pub async fn start(
+    async fn start(
         runtime: Runtime,
         limits: Limits,
         pack: Pack,
@@ -91,64 +105,55 @@ impl Host {
         Ok(Self {
             runtime,
             limits,
-            active: Release {
-                pack,
-                samples: samples.to_vec(),
-            },
-            previous: None,
-            isolate: Some(isolate),
+            pack,
+            samples: samples.to_vec(),
+            admission: Semaphore::new(PARALLEL + WAITING),
+            workers: Semaphore::new(PARALLEL),
+            idle: Mutex::new(vec![isolate]),
         })
     }
 
-    pub async fn switch(&mut self, pack: Pack, samples: &[Sample]) -> Result<()> {
-        let candidate = self.runtime.prepare(&pack, samples, self.limits).await?;
-        let next = Release {
-            pack,
-            samples: samples.to_vec(),
-        };
-        self.previous = Some(std::mem::replace(&mut self.active, next));
-        self.isolate = Some(candidate);
-        Ok(())
-    }
-
-    pub async fn rollback(&mut self) -> Result<()> {
-        let old = self.previous.as_mut().context("no previous Pack")?;
-        let isolate = self
-            .runtime
-            .prepare(&old.pack, &old.samples, self.limits)
-            .await?;
-        std::mem::swap(&mut self.active, old);
-        self.isolate = Some(isolate);
-        Ok(())
-    }
-
-    /// Explicitly restart after cancellation or a transport failure. Only
-    /// recorded fixtures are evaluated. No live input is replayed.
-    pub async fn restart(&mut self) -> Result<()> {
+    async fn restart(&self) -> Result<()> {
+        let _all = self
+            .workers
+            .try_acquire_many(PARALLEL as u32)
+            .context("Pack busy")?;
         let candidate = self
             .runtime
-            .prepare(&self.active.pack, &self.active.samples, self.limits)
+            .prepare(&self.pack, &self.samples, self.limits)
             .await?;
-        self.isolate = Some(candidate);
+        *self.idle.lock().unwrap() = vec![candidate];
         Ok(())
     }
 
-    pub async fn turn(&mut self, input: &[u8]) -> Result<Proposal> {
-        check_input(input, self.limits)?;
-        // Own the child across await. Cancellation or timeout drops and kills it.
-        let mut isolate = self.isolate.take().context("Pack stopped")?;
+    async fn turn(&self, input: &[u8]) -> Result<(String, Proposal)> {
+        let id = check_input(input)?;
+        let _place = self.admission.try_acquire().context("Pack queue full")?;
+        let _worker = self.workers.acquire().await?;
+        // Each vacant slot gets one bounded preparation with recorded inputs.
+        // A failed exchange drops its child. Never retry the live request.
+        let idle = self.idle.lock().unwrap().pop();
+        let mut isolate = match idle {
+            Some(child) => child,
+            None => {
+                self.runtime
+                    .prepare(&self.pack, &self.samples, self.limits)
+                    .await?
+            }
+        };
         let bytes = timeout(
             self.limits.deadline,
             isolate.exchange("/transition", input, self.limits.bytes),
         )
         .await
         .context("Pack timeout")??;
-        self.isolate = Some(isolate);
-        self.runtime.answer(bytes)
+        self.idle.lock().unwrap().push(isolate);
+        Ok((id, self.runtime.answer(bytes)?))
     }
 }
 
-fn check_input(input: &[u8], limits: Limits) -> Result<()> {
-    ensure!(input.len() <= limits.bytes, "oversized Pack input");
+/// Validate compact input before accepting it. Returns the validated input ID.
+pub fn check_input(input: &[u8]) -> Result<String> {
+    ensure!(input.len() <= 1 << 20, "oversized Pack input");
     contract::input(input)
 }

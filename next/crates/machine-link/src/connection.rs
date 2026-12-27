@@ -1,4 +1,5 @@
-use super::{Channel, Error, Ledger, Request, unknown, wire};
+mod delivery;
+use super::{Channel, Error, Ledger, wire};
 use actor_contract::Outcome;
 use machine_wire::{
     ConnectionMode, Frame, MACHINE_PROTOCOL_VERSION as VERSION, MAX_FRAME_BYTES,
@@ -42,11 +43,13 @@ pub(super) struct Inner<L> {
     challenge: Option<Challenge>,
     phase: Phase,
     workers: BTreeMap<String, WorkerSnapshot>,
+    pending: bool,
+    changed: bool,
 }
 
 /// Owned by a single service instance. Its generation token fences callbacks
 /// from sockets that have been replaced in the meantime.
-pub struct Link<L>(Mutex<Inner<L>>);
+pub struct Link<L: Ledger>(Mutex<Inner<L>>);
 
 impl<L: Ledger> Link<L> {
     pub fn new(machine: String, ledger: L, trust: impl Trust + 'static) -> Self {
@@ -59,6 +62,8 @@ impl<L: Ledger> Link<L> {
             challenge: None,
             phase: Phase::Closed,
             workers: BTreeMap::new(),
+            pending: false,
+            changed: false,
         }))
     }
 
@@ -118,8 +123,7 @@ impl<L: Ledger> Link<L> {
             if i.connection != conn {
                 return Err(Error::Stale);
             }
-            i.close();
-            Ok(())
+            i.close()
         })
     }
 
@@ -133,7 +137,7 @@ impl<L: Ledger> Link<L> {
             }
             let result = i.receive(text, now);
             if result.is_err() {
-                i.close();
+                i.close()?;
             }
             result
         })
@@ -141,59 +145,44 @@ impl<L: Ledger> Link<L> {
 }
 
 impl<L: Ledger> Inner<L> {
-    fn close(&mut self) {
+    fn recover(&self) -> Result<(), Error> {
+        let accounts = self.ledger.accounts(&self.machine)?;
+        let authority = self.ledger.authority();
+        let mut result = Ok(());
+        for account in accounts {
+            if authority.recover(&account).is_err() {
+                result = Err(Error::Account);
+            }
+        }
+        result
+    }
+
+    fn close(&mut self) -> Result<(), Error> {
+        let authenticated = matches!(self.phase, Phase::Online | Phase::Inventory);
+        self.pending = false;
         self.phase = Phase::Closed;
         self.socket = None;
         self.challenge = None;
         self.workers.clear();
+        if authenticated {
+            self.recover()?;
+        }
+        Ok(())
     }
 
     fn write(&mut self, text: &str) -> Result<(), Error> {
-        let result = self.socket.as_mut().ok_or(Error::Closed)?.send(text);
+        if self.pending {
+            return Err(Error::Conflict);
+        }
+        let result = self.socket.as_mut().ok_or(Error::Closed)?.control(text);
         if result.is_err() {
-            self.close();
+            self.close()?;
         }
         result
     }
 
     fn send(&mut self, frame: MachineFrame) -> Result<(), Error> {
         self.write(&wire::encode(&frame)?)
-    }
-
-    pub(super) fn dispatch(&mut self, req: &Request) -> Result<Outcome, Error> {
-        let mut state = self.ledger.load()?;
-        let id = &req.attempt.attempt_id;
-        if let Some(prior) = state.request(id) {
-            return Ok(if prior == req {
-                state.outcome(id)
-            } else {
-                unknown()
-            });
-        }
-        // Even when there is no usable connection, an admitted attempt
-        // returned as unknown must not become a deferred send on reconnect.
-        let session = &req.attempt.session;
-        let text = if self.phase == Phase::Online {
-            wire::command(req, state.stream(session)?, self.workers.get(session))
-        } else {
-            Err(Error::Closed)
-        };
-        let possible = state.reserve(req, text.is_ok())?;
-        let guard = match state.save(&mut self.ledger, Some(req)) {
-            Ok(guard) => guard,
-            Err(error) => {
-                self.close();
-                return Err(error);
-            }
-        };
-        if !possible {
-            return Ok(unknown());
-        }
-        let text = text?;
-        let result = self.write(&text);
-        drop(guard);
-        result?;
-        Ok(unknown())
     }
 
     pub(super) fn lookup(&mut self, id: &str) -> Result<Outcome, Error> {
@@ -241,6 +230,8 @@ impl<L: Ledger> Inner<L> {
             })?;
             return Err(Error::Untrusted);
         }
+        self.recover()?;
+        self.phase = Phase::Inventory;
         self.send(MachineFrame::Welcome {
             protocol: VERSION,
             controller_epoch: self.connection.0,
@@ -248,7 +239,6 @@ impl<L: Ledger> Inner<L> {
             desired_components: [],
         })?;
         self.send(wire::hello())?;
-        self.phase = Phase::Inventory;
         Ok(())
     }
 
@@ -284,6 +274,15 @@ impl<L: Ledger> Inner<L> {
             return Err(Error::Limit);
         }
         let frame = machine_wire::decode_from(machine_wire::FromPeer::Machine, text);
+        if self.phase != Phase::Challenge
+            && let Ok(ref decoded) = frame
+            && let Some((account, signal)) = self.ledger.refusal(&self.machine, decoded)?
+        {
+            self.ledger
+                .authority()
+                .signal(&account, signal)
+                .map_err(|_| Error::Account)?;
+        }
         match frame {
             Ok(MachineFrame::Hello { hello, .. }) if self.phase == Phase::Challenge => {
                 self.accept(hello, now)
@@ -316,7 +315,23 @@ impl<L: Ledger> Inner<L> {
         }
     }
 
+    fn report(
+        &self,
+        state: &crate::History,
+        report: Option<account_authority::Report>,
+    ) -> Result<(), Error> {
+        if let Some(report) = report {
+            let account = &state.stream(&report.session)?.binding.account;
+            self.ledger
+                .authority()
+                .report(account, report)
+                .map_err(|_| Error::Account)?;
+        }
+        Ok(())
+    }
+
     fn runtime(&mut self, frame: Frame, text: &str) -> Result<(), Error> {
+        self.changed = true;
         match frame {
             Frame::Snapshot { worker } => self.snapshot(*worker, false),
             Frame::CommandAck {
@@ -327,7 +342,13 @@ impl<L: Ledger> Inner<L> {
             } => {
                 if !accepted {
                     let mut state = self.ledger.load()?;
+                    let report = state.report(
+                        &session_id,
+                        &command_id,
+                        account_authority::Reported::NotWritten,
+                    );
                     state.refuse(&session_id, &command_id, text)?;
+                    self.report(&state, report)?;
                     state.save(&mut self.ledger, None)?;
                 }
                 Ok(())
@@ -361,7 +382,27 @@ impl<L: Ledger> Inner<L> {
                         return Err(Error::Conflict);
                     }
                 } else {
+                    use account_authority::Reported;
+                    use machine_wire::RuntimeEvent::*;
+                    let report = match &event {
+                        Ready { .. } => Some(state.started(&session_id)?),
+                        TurnStarted {
+                            turn_id,
+                            command_id,
+                        } if turn_id == command_id => {
+                            state.report(&session_id, command_id, Reported::Began)
+                        }
+                        TurnEnded { turn_id, .. } if stream.turn() == Some(turn_id) => {
+                            state.report(&session_id, turn_id, Reported::Ended)
+                        }
+                        CommandRejected { command_id, .. }
+                        | UndeliveredPrompt { command_id, .. } => {
+                            state.report(&session_id, command_id, Reported::NotWritten)
+                        }
+                        _ => None,
+                    };
                     state.append(&session_id, &worker_epoch, runtime_seq, &event, text)?;
+                    self.report(&state, report)?;
                     state.save(&mut self.ledger, None)?;
                 }
                 self.send(wire::runtime(Frame::Ack {
@@ -374,6 +415,14 @@ impl<L: Ledger> Inner<L> {
                 self.ledger.keep(text)?;
                 Err(Error::Protocol)
             }
+        }
+    }
+}
+
+impl<L: Ledger> Drop for Link<L> {
+    fn drop(&mut self) {
+        if let Ok(inner) = self.0.get_mut() {
+            let _ = inner.close();
         }
     }
 }

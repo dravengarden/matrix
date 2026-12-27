@@ -1,6 +1,10 @@
 //! Scripted text transport. Receipt storage outlives both endpoints. No sockets,
 //! clocks, external accounts or credentials are used.
-use machine_link::{Challenge, Channel, Connection, Error, History, Ledger, Link, Request, Trust};
+mod account;
+use account_authority::{Authority, Signal, Stream};
+use machine_link::{
+    Admission, Challenge, Channel, Connection, Error, Gate, History, Ledger, Link, Request, Trust,
+};
 use machine_wire::{MachineEnrollRequest, MachineEnrollResponse, MachineHello};
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -13,21 +17,52 @@ struct Durable {
     lost: Vec<String>,
     fail: Option<Edge>,
     leased: bool,
+    paused: bool,
     enrolled: bool,
     used: BTreeSet<String>,
 }
 
-#[derive(Clone, Default)]
-pub struct Store(Arc<Mutex<Durable>>);
+#[derive(Clone)]
+pub struct Store(
+    Arc<Mutex<Durable>>,
+    Arc<Authority<account::ArcDisk, account::Time>>,
+    account::ArcDisk,
+);
+impl Default for Store {
+    fn default() -> Self {
+        let disk = account::ArcDisk::default();
+        Self(
+            Default::default(),
+            Arc::new(account::open(disk.clone())),
+            disk,
+        )
+    }
+}
 
 impl Store {
     /// The caller role in tests. The link cannot mint a committed attempt.
     pub fn approve(&self, mut request: Request) -> actor_contract::Attempt {
         let mut stored = self.0.lock().unwrap();
+        if let Some(prior) = stored.committed.iter().find(|r| {
+            r.attempt.attempt_id == request.attempt.attempt_id
+                && r.action == request.action
+                && r.attempt.session == request.attempt.session
+        }) {
+            return prior.attempt.clone();
+        }
         request.attempt.number = stored.committed.len() as u64 + 1;
         let attempt = request.attempt.clone();
         stored.committed.push(request);
         attempt
+    }
+    pub fn fail_account_save(&self) {
+        self.2
+            .0
+            .fail
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    pub fn pause(&self) {
+        self.0.lock().unwrap().paused = true;
     }
     pub fn fail_commit(&self, edge: Edge) {
         self.0.lock().unwrap().fail = Some(edge);
@@ -44,6 +79,11 @@ impl Store {
 }
 
 pub struct Guard(Store);
+impl Gate for Guard {
+    fn valid(&self) -> bool {
+        !self.0.0.lock().unwrap().paused
+    }
+}
 impl Drop for Guard {
     fn drop(&mut self) {
         self.0.0.lock().unwrap().leased = false;
@@ -52,6 +92,44 @@ impl Drop for Guard {
 
 impl Ledger for Store {
     type Guard = Guard;
+    type Accounts = account::ArcDisk;
+    type Time = account::Time;
+    fn authority(&self) -> Arc<Authority<Self::Accounts, Self::Time>> {
+        self.1.clone()
+    }
+    fn accounts(&self, _: &str) -> Result<Vec<String>, Error> {
+        Ok(vec![account::ACCOUNT.into()])
+    }
+    fn admission(&self, _: &Request) -> Result<Admission, Error> {
+        Ok(Admission {
+            account: account::ACCOUNT.into(),
+            provider: "fixture".into(),
+            provider_account_id: Default::default(),
+            place: account::place(),
+            login: 1,
+            by: account_authority::By::Person,
+            groups: None,
+            write_ms: account::WRITE_MS,
+        })
+    }
+    fn refusal(
+        &self,
+        _: &str,
+        frame: &machine_wire::MachineFrame,
+    ) -> Result<Option<(String, Signal)>, Error> {
+        let refused = matches!(frame,machine_wire::MachineFrame::Runtime{frame:machine_wire::Frame::WorkerEvent{event:machine_wire::RuntimeEvent::Update{update,..},..}} if update["signal"]=="hold");
+        Ok(refused.then(|| {
+            (
+                account::ACCOUNT.into(),
+                Signal {
+                    name: "hold".into(),
+                    group: None,
+                    login: None,
+                    for_ms: None,
+                },
+            )
+        }))
+    }
     fn load(&self) -> Result<History, Error> {
         Ok(self.0.lock().unwrap().history.clone())
     }
@@ -116,6 +194,8 @@ pub enum Direction {
 
 #[derive(Default)]
 struct Trace {
+    stall: Option<usize>,
+    bytes: usize,
     cut: Option<(usize, Edge)>,
     closed: bool,
     count: usize,
@@ -153,6 +233,12 @@ impl Machine {
                 ..Trace::default()
             })),
         }
+    }
+    pub fn stall_after(&self, bytes: usize) {
+        self.trace.lock().unwrap().stall = Some(bytes);
+    }
+    pub fn bytes(&self) -> usize {
+        self.trace.lock().unwrap().bytes
     }
     pub fn frames(&self) -> Vec<(Direction, String)> {
         self.trace.lock().unwrap().frames.clone()
@@ -207,6 +293,44 @@ impl Machine {
 }
 
 impl Channel for Machine {
+    fn control(&mut self, text: &str) -> Result<(), Error> {
+        let value: Value = serde_json::from_str(text).unwrap();
+        assert!(!matches!(
+            value["frame"]["command"]["command"].as_str(),
+            Some("prompt" | "ensure_session")
+        ));
+        self.send(text)
+    }
+}
+
+impl Stream for Machine {
+    fn poll_write(
+        &mut self,
+        _: &mut std::task::Context<'_>,
+        bytes: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        use std::task::Poll;
+        assert!(self.store.leased());
+        {
+            let mut trace = self.trace.lock().unwrap();
+            if let Some(limit) = trace.stall {
+                if trace.bytes >= limit {
+                    return Poll::Pending;
+                }
+                let taken = bytes.len().min(limit - trace.bytes);
+                trace.bytes += taken;
+                return Poll::Ready(Ok(taken));
+            }
+            trace.bytes += bytes.len();
+        }
+        Poll::Ready(
+            self.send(std::str::from_utf8(bytes).unwrap())
+                .map(|_| bytes.len())
+                .map_err(|_| std::io::ErrorKind::BrokenPipe.into()),
+        )
+    }
+}
+impl Machine {
     fn send(&mut self, text: &str) -> Result<(), Error> {
         let value: Value = serde_json::from_str(text).map_err(|_| Error::Protocol)?;
         if value["frame"]["type"] == "core_command" {

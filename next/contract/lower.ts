@@ -3,6 +3,7 @@ import { parse, SyntaxKind as K, type Node } from "@typespec/compiler/ast";
 import { check, identifier, validate, type Descriptor, type Shape } from "./ir.ts";
 
 const reserved = new Set([
+  "NonBlankText",
   "Text",
   "Finite",
   "Int",
@@ -55,6 +56,9 @@ function alias(n: Node): Shape {
   });
   const arity = (count: number): void => check(args.length === count, "wrong argument count");
   switch (n.target.sv) {
+    case "NonBlankText":
+      arity(1);
+      return { kind: "text", max: number(args[0]), nonblank: true };
     case "Text":
       arity(1);
       return { kind: "text", max: number(args[0]) };

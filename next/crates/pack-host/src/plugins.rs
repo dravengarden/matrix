@@ -11,7 +11,6 @@ use std::{
     path::Path,
     sync::{Arc, RwLock},
 };
-use tokio::sync::Mutex;
 
 const CONTRACT: &str = "1";
 
@@ -81,10 +80,7 @@ impl Directory {
             );
             None
         } else {
-            let code = files
-                .remove("index.ts")
-                .or_else(|| files.remove("index.js"))
-                .context("missing entry")?;
+            let code = files.remove("index.js").context("missing entry")?;
             let mut modules = BTreeMap::new();
             for (name, bytes) in files {
                 let key = name.strip_suffix(".wasm").context("unexpected file")?;
@@ -113,7 +109,7 @@ impl Directory {
 struct Slot {
     manifest: Manifest,
     digest: String,
-    host: Option<Mutex<Host>>,
+    host: Option<Host>,
 }
 
 /// Keep this pin through the native commit. It grants no effect authority.
@@ -128,24 +124,39 @@ impl Pinned {
     }
 
     pub async fn turn(&self, actor: &str, input: &[u8]) -> Result<Proposal> {
+        self.check_actor(actor)?;
+        ensure!(input.len() <= 1 << 20, "oversized Pack input");
+        let pin = Self(self.0.clone());
+        let input = input.to_vec();
+        Ok(tokio::spawn(async move { pin.evaluate(&input).await })
+            .await??
+            .1)
+    }
+
+    pub(crate) fn check_actor(&self, actor: &str) -> Result<()> {
         ensure!(
             self.0.manifest.actors.iter().any(|a| a == actor),
             "undeclared actor"
         );
+        Ok(())
+    }
+
+    pub(crate) async fn evaluate(&self, input: &[u8]) -> Result<(String, Proposal)> {
         let host = self.0.host.as_ref().context("no Pack")?;
-        let mut host = host.try_lock().context("Pack busy")?;
         host.turn(input).await
     }
 
     pub async fn restart(&self) -> Result<()> {
         let host = self.0.host.as_ref().context("no Pack")?;
-        let mut host = host.try_lock().context("Pack busy")?;
         host.restart().await
     }
 }
 
-#[derive(Default)]
-pub struct Catalog(RwLock<BTreeMap<String, Arc<Slot>>>);
+#[derive(Clone, Default)]
+pub struct Catalog {
+    slots: Arc<RwLock<BTreeMap<String, Arc<Slot>>>>,
+    pub(crate) lanes: crate::lanes::Lanes,
+}
 
 impl Catalog {
     /// Runtime grants must come from native policy for the approved digest.
@@ -166,19 +177,9 @@ impl Catalog {
             pack,
         } = directory;
         ensure!(digest == approved, "unapproved plugin digest");
-        for right in &manifest.requested_rights {
-            ensure!(
-                runtime.rights.contains_key(right),
-                "ungranted right {right}"
-            );
-        }
-        runtime
-            .rights
-            .retain(|kind, _| manifest.requested_rights.contains(kind));
+        runtime.restrict(&manifest.requested_rights)?;
         let host = if let Some(pack) = pack {
-            Some(Mutex::new(
-                Host::start(runtime, limits, pack, samples).await?,
-            ))
+            Some(Host::start(runtime, limits, pack, samples).await?)
         } else {
             ensure!(samples.is_empty(), "no actor to replay");
             None
@@ -194,7 +195,7 @@ impl Catalog {
 
     pub fn pin(&self, id: &str) -> Result<Pinned> {
         let slots = self
-            .0
+            .slots
             .read()
             .map_err(|_| anyhow::anyhow!("catalog unavailable"))?;
         Ok(Pinned(slots.get(id).context("plugin unavailable")?.clone()))
@@ -206,7 +207,7 @@ impl Catalog {
 
     fn change(&self, id: &str, current: Option<&str>, next: Option<Arc<Slot>>) -> Result<()> {
         let mut slots = self
-            .0
+            .slots
             .write()
             .map_err(|_| anyhow::anyhow!("catalog unavailable"))?;
         let old = slots.get(id);

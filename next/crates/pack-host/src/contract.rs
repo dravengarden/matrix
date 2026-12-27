@@ -3,9 +3,20 @@
 use actor_contract::{ActorInput, Proposal, decode};
 use anyhow::Result;
 
-pub fn input(bytes: &[u8]) -> Result<()> {
-    decode::<ActorInput>(bytes)?;
-    Ok(())
+pub fn input(bytes: &[u8]) -> Result<String> {
+    match decode::<ActorInput>(bytes) {
+        Ok(item) => Ok(item.input_id),
+        Err(error) => {
+            // The untagged Input union hides the payload limit. Recover the
+            // generated reason for a refused prompt, never accept a reparse.
+            if let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(bytes)
+                && value["input"]["tag"] == "message"
+            {
+                serde_json::from_value::<actor_contract::Message>(value["input"].take())?;
+            }
+            Err(error.into())
+        }
+    }
 }
 
 pub fn manifest(bytes: &[u8]) -> Result<actor_contract::Manifest> {
