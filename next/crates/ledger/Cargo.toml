@@ -9,3 +9,11 @@ workspace = true
 
 [dependencies]
 actor-contract.workspace = true
+account-authority = { path = "../account-authority" }
+anyhow = "1"
+rusqlite = { version = "0.42", features = ["bundled","fallible_uint"] }
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
