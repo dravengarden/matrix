@@ -1,0 +1,119 @@
+//! Runtime handshake shape from 68e580ad7ad79c634f211474a3e522253b27a265.
+//! The inner broker protocol has a version independent of the machine.
+use crate::{Action, Error, Request, history::Stream};
+use machine_wire::{CoreCommand, DeliveryTarget, Frame, MachineFrame, WorkerSnapshot, WorkerState};
+
+use serde_json::json;
+
+pub use machine_wire::RUNTIME_PROTOCOL_VERSION as RUNTIME;
+pub fn hello() -> MachineFrame {
+    runtime(Frame::Hello {
+        role: machine_wire::PeerRole::Core,
+        min_protocol: RUNTIME,
+        max_protocol: RUNTIME,
+        build: env!("CARGO_PKG_VERSION").into(),
+        session_id: None,
+        worker_epoch: None,
+        generation: None,
+        executable: None,
+        fallback_for: None,
+        outer_machine_protocol: Some(machine_wire::MACHINE_PROTOCOL_VERSION),
+        post_edit_http: false,
+        accepted_crashed_drain: None,
+        reports_worker_pins: false,
+    })
+}
+pub fn runtime(frame: Frame) -> MachineFrame {
+    MachineFrame::Runtime { frame }
+}
+
+pub fn command(
+    req: &Request,
+    stream: &Stream,
+    snapshot: Option<&WorkerSnapshot>,
+) -> Result<String, Error> {
+    let session_id = req.attempt.session.clone();
+    let command_id = req.attempt.attempt_id.clone();
+    let command = if req.action == Action::Start {
+        if snapshot.is_some() || stream.binding.worker.is_some() {
+            return Err(Error::Conflict);
+        }
+        // EnsureSession has no command ID. A snapshot cannot prove this call.
+        CoreCommand::EnsureSession {
+            session: stream.binding.launch.clone(),
+        }
+    } else {
+        let s = snapshot.ok_or(Error::Stale)?;
+        if !stream.accepts(s)
+            || s.last_runtime_seq > stream.cursor()
+            || s.uncertain_effect.is_some()
+            || s.drain_requested
+            || !matches!(s.state, WorkerState::Running | WorkerState::Busy)
+        {
+            return Err(Error::Stale);
+        }
+        let worker_epoch = s.worker_epoch.clone();
+        let idle = stream.turn().is_none()
+            && s.state == WorkerState::Running
+            && s.current_turn_id.is_none()
+            && s.pending_prompt_count == 0
+            && s.pending_permissions.is_empty();
+        match &req.action {
+            Action::Prompt(text) if idle && !text.is_empty() => CoreCommand::Prompt {
+                session_id,
+                turn_id: command_id.clone(),
+                cmid: Some(command_id.clone()),
+                command_id,
+                content: vec![json!({"type":"text","text":text})],
+                expected_worker_epoch: Some(worker_epoch),
+                trace: None,
+                echo_artifacts: false,
+                observe_subagents: false,
+                acknowledged_uncertain_sequence: None,
+            },
+            Action::Hibernate if idle => CoreCommand::HibernateSession {
+                session_id,
+                command_id,
+                expected_worker_epoch: Some(worker_epoch),
+            },
+            Action::StopSession => CoreCommand::StopSession {
+                session_id,
+                command_id,
+            },
+            Action::Cancel => {
+                let turn_id = stream.turn().ok_or(Error::Stale)?.to_owned();
+                CoreCommand::CancelTurn {
+                    session_id,
+                    command_id,
+                    cmid: turn_id.clone(),
+                    target: DeliveryTarget {
+                        worker_epoch,
+                        turn_id,
+                    },
+                }
+            }
+            Action::Permission {
+                answer,
+                request,
+                option,
+            } if !answer.is_empty()
+                && !option.is_empty()
+                && !request.is_empty()
+                && stream.requested(request) =>
+            {
+                CoreCommand::Permission {
+                    session_id,
+                    command_id,
+                    request_id: request.clone(),
+                    option_id: Some(option.clone()),
+                }
+            }
+            _ => return Err(Error::Conflict),
+        }
+    };
+    encode(&runtime(Frame::CoreCommand { command }))
+}
+
+pub fn encode(frame: &MachineFrame) -> Result<String, Error> {
+    machine_wire::encode(frame).map_err(|_| Error::Protocol)
+}
