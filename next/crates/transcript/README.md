@@ -52,3 +52,36 @@ observed high watermark with `observe`, and request replay as capacity
 returns. Committing an event releases its pending capacity and retains its
 full text. Nothing here evicts history, skips missing events or permits
 a send.
+
+## Worker event ownership
+
+Transcript is the only durable owner of worker frames and their positions.
+On reconnect read the position here. The link needs no event collection.
+Attempts and outcomes belong to the ledger. A gap or exhausted pending
+window affects only its own stream.
+
+For a valid worker envelope with an unknown event kind, log the position
+without the payload. Use the same receive and replay path. Check
+`Event::is_opaque()` on the stored successor before evaluation. Advance
+such observations without a session number or effects. Their original
+classification survives a decoder upgrade. Malformed known kinds and
+duplicate fields are rejected. The wire decoder identifies unknown
+events with `RuntimeEvent::Unknown`.
+
+## Finding work after restart
+
+Before relying on a connected worker list, call
+`streams(tx, Streams::Pending, 0, 128)` in a read snapshot. Use the last
+entry's ordinal as the exclusive cursor until the page is empty. For
+each entry, use `entry.stream()?` and drain `next` through the normal
+turn transaction, even when the worker has disappeared. Recheck the
+current position in that transaction. Restart each pass at zero so
+earlier streams that gained events can be found again.
+
+`Streams::All` includes settled streams and gaps. `Streams::Session(id)`
+lists all epochs for one session. Each entry reports its positions and
+`has_pending()` means there is contiguous work (`through < received`).
+A gap alone needs replay. Ordinals follow first observation or receipt,
+whichever created the stream. Development stores predating the index
+have no recorded creation order, so installation indexes those streams
+in session and epoch key order before assigning any new ordinals.
