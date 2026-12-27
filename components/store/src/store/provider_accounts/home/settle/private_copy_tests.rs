@@ -140,8 +140,9 @@ async fn registry_differing_return_preserves_authority_and_only_copies_safe_fiel
         }
         let value = doc.to_string();
         *cell = value.clone().into();
-        ledger
-            .core::<Tables, _>(crate::actor_ledger::WriteClass::Control, move |tx| {
+        handle::Handle::acquire(&store)
+            .await?
+            .write(async { bail!("expected Home") }, move |tx| {
                 tx.execute(
                     "UPDATE core_account_registry_provider_login_operations SET value=?",
                     [value],
