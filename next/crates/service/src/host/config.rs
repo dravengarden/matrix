@@ -88,7 +88,10 @@ impl Config {
             let directory = Directory::read(&plugin.directory)?;
             let manifest = directory.manifest();
             if manifest.id == "session" {
-                ensure!(!manifest.actors.is_empty(), "missing session actor");
+                ensure!(
+                    manifest.actors.iter().any(|a| a == "session"),
+                    "missing session actor"
+                );
             }
             provider |= manifest.machine_program.is_some();
             let mut samples = Vec::new();

@@ -14,3 +14,113 @@ impl SignIn for Deny {
         None
     }
 }
+mod machine;
+mod proof;
+mod storage;
+mod trust;
+
+use crate::{http, join::Joined};
+use anyhow::{Result, ensure};
+use axum::{
+    Json, Router,
+    extract::Request,
+    http::{StatusCode, header},
+    middleware::{self, Next},
+    response::IntoResponse,
+    routing::get,
+};
+use ledger::Journal;
+use std::{
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
+use tokio::sync::watch;
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+pub async fn application(
+    cfg: &Config,
+    db: Journal,
+    sign_in: impl SignIn,
+    stop: watch::Receiver<bool>,
+) -> Result<Router> {
+    let catalog = Arc::new(cfg.catalog().await?);
+    if !db.needs_review() {
+        Joined::install_events(&db)?;
+        storage::Receive::install(&db)?;
+    }
+    let peers = machine::Machines::new(cfg, db.clone(), stop, |id| {
+        storage::Receive::new(id, db.clone())
+    })?;
+    let service = Joined::new(db.clone(), catalog, cfg.scope.clone());
+    let sign_in = Arc::new(sign_in);
+    let commands =
+        http::router(service).layer(middleware::from_fn(move |req: Request, next: Next| {
+            let auth = sign_in.clone();
+            async move {
+                let (mut parts, body) = req.into_parts();
+                parts.extensions.remove::<Caller>();
+                let Some(caller) = auth.caller(&parts).await else {
+                    return StatusCode::UNAUTHORIZED.into_response();
+                };
+                parts.extensions.insert(caller);
+                next.run(Request::from_parts(parts, body)).await
+            }
+        }));
+    let name = cfg.public_name.clone();
+    let mut router=commands.merge(peers.clone().routes()).route("/healthz",get(move||async move{
+        let blocked=db.needs_review();
+        let backup=db.last_backup_ms();
+        let status=if blocked||backup.is_err(){StatusCode::SERVICE_UNAVAILABLE}else{StatusCode::OK};
+        (status,Json(serde_json::json!({"blocked":blocked,"machine_away_since_ms":peers.away(),"last_backup_ms":backup.ok().flatten()})))
+    }));
+    for (route, file, mime) in [
+        ("/", "index.html", "text/html; charset=utf-8"),
+        ("/app.js", "app.js", "text/javascript"),
+        ("/app.css", "app.css", "text/css"),
+    ] {
+        let bytes = axum::body::Bytes::from(std::fs::read(cfg.page.join(file))?);
+        router = router.route(
+            route,
+            get(move || async move { ([(header::CONTENT_TYPE, mime)], bytes) }),
+        );
+    }
+    Ok(
+        router.layer(middleware::from_fn(move |req: Request, next: Next| {
+            let valid = req
+                .headers()
+                .get(header::HOST)
+                .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(name.as_bytes()));
+            async move {
+                if !valid {
+                    return StatusCode::MISDIRECTED_REQUEST.into_response();
+                }
+                next.run(req).await
+            }
+        })),
+    )
+}
+
+pub async fn serve(cfg: Config, sign_in: impl SignIn) -> Result<()> {
+    ensure!(cfg.witness.is_file(), "missing witness");
+    let db = Journal::open(&cfg.ledger, &cfg.witness)?;
+    let (shutdown, stop) = watch::channel(false);
+    let app = application(&cfg, db, sign_in, stop).await?;
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let listener = tokio::net::TcpListener::bind(cfg.listen).await?;
+    println!("{}", listener.local_addr()?);
+    let drain = shutdown.clone();
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async move {
+            term.recv().await;
+            shutdown.send_replace(true);
+        })
+        .await?;
+    drain.closed().await;
+    Ok(())
+}

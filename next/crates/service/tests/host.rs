@@ -1,0 +1,368 @@
+#![cfg(feature = "server")]
+use anyhow::{Context, Result, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use futures_util::{SinkExt, StreamExt};
+use ledger::Journal;
+use pack_host::Directory;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use service::host::Config;
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    io::Write,
+    net::{Ipv4Addr, SocketAddr},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    net::TcpStream,
+    time::timeout,
+};
+use tokio_tungstenite::{
+    MaybeTlsStream, WebSocketStream, connect_async,
+    tungstenite::{Message, client::IntoClientRequest},
+};
+
+const BIN: &str = env!("CARGO_BIN_EXE_service");
+const NAME: &str = "service.invalid";
+const TOKEN: &str = "synthetic-one-use-token";
+// Enrollment bodies copied from components/machine/src/machine_cli.rs at 38ca607887ced36f5b2d875107a5973736addc23.
+#[derive(Serialize)]
+struct EnrollmentRequest<'a> {
+    token: &'a str,
+    public_key: &'a str,
+    encryption_public_key: &'a str,
+}
+
+#[derive(Deserialize)]
+struct EnrollmentResponse {
+    service_id: String,
+    machine_id: String,
+    fingerprint: String,
+}
+
+fn setup(root: &Path) -> Result<PathBuf> {
+    let session = root.join("session");
+    let provider = root.join("provider");
+    let replay = root.join("replay");
+    for (dir, manifest) in [
+        (
+            &session,
+            json!({"id":"session","version":"1","actors":["session"],"contract_version":"1","requested_rights":[],"settings_schema":"{}"}),
+        ),
+        (
+            &provider,
+            json!({"id":"fixture","version":"1","actors":[],"contract_version":"1","requested_rights":[],"settings_schema":"{}","machine_program":"fixture"}),
+        ),
+    ] {
+        fs::create_dir(dir)?;
+        fs::write(dir.join("manifest.json"), manifest.to_string())?;
+    }
+    fs::write(
+        session.join("index.js"),
+        "export function turn(){return {state:'',log:[],messages:[],timers:[],effects:[]}}",
+    )?;
+    fs::write(
+        &replay,
+        r#"{"now_ms":0,"input_id":"test","state":"","input":{"tag":"message","payload":"test"}}
+{"state":"","log":[],"messages":[],"timers":[],"effects":[]}"#,
+    )?;
+    for f in ["index.html", "app.js", "app.css"] {
+        fs::write(root.join(f), f)?;
+    }
+    let config = root.join("config");
+    fs::write(&config,json!({
+        "listen":SocketAddr::from((Ipv4Addr::LOCALHOST,0)),"public_name":NAME,"scope":"fixture",
+        "ledger":root.join("ledger"),"witness":root.join("witness"),"page":root,
+        "plugins":[{"directory":session,"digest":Directory::read(&session)?.digest(),"replay":replay},
+            {"directory":provider,"digest":Directory::read(&provider)?.digest()}],
+        "machines":{"fixture":format!("{:x}",Sha256::digest(TOKEN.as_bytes()))}
+    }).to_string())?;
+    Ok(config)
+}
+
+#[tokio::test]
+async fn fail_closed_start() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let config = setup(temp.path())?;
+    let good: Value = serde_json::from_slice(&fs::read(&config)?)?;
+    Config::read(&config)?;
+    for field in [
+        "listen",
+        "ledger",
+        "witness",
+        "page",
+        "plugins",
+        "public_name",
+        "machines",
+        "scope",
+    ] {
+        let mut bad = good.clone();
+        bad.as_object_mut().unwrap().remove(field);
+        fs::write(&config, bad.to_string())?;
+        assert!(Config::read(&config).is_err(), "{field}");
+    }
+    let mut bad = good.clone();
+    bad["plugins"][0]["digest"] = json!("0".repeat(64));
+    fs::write(&config, bad.to_string())?;
+    assert!(Config::read(&config)?.catalog().await.is_err());
+    fs::write(&config, good.to_string())?;
+    let cfg = Config::read(&config)?;
+    assert!(
+        service::host::serve(cfg, service::host::Deny)
+            .await
+            .is_err()
+    );
+    for f in ["app.js", "index.html", "app.css"] {
+        fs::remove_file(temp.path().join(f))?;
+        assert!(Config::read(&config).is_err(), "{f}");
+        fs::write(temp.path().join(f), f)?;
+    }
+    Ok(())
+}
+
+struct Process {
+    child: tokio::process::Child,
+    addr: SocketAddr,
+}
+impl Process {
+    async fn start(config: &Path) -> Result<Self> {
+        let mut child = tokio::process::Command::new(BIN)
+            .arg("--config")
+            .arg(config)
+            .kill_on_drop(true)
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let addr = timeout(
+            Duration::from_secs(15),
+            BufReader::new(child.stdout.take().unwrap())
+                .lines()
+                .next_line(),
+        )
+        .await??
+        .context("no listener")?
+        .parse()?;
+        Ok(Self { child, addr })
+    }
+    async fn http(&self, path: &str, body: Option<&str>) -> Result<(u16, String)> {
+        let mut stream = TcpStream::connect(self.addr).await?;
+        let method = if body.is_some() { "POST" } else { "GET" };
+        let body = body.unwrap_or_default();
+        let request = format!(
+            "{method} {path} HTTP/1.1\r\nHost: {NAME}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(request.as_bytes()).await?;
+        let mut text = String::new();
+        timeout(Duration::from_secs(5), stream.read_to_string(&mut text)).await??;
+        let (head, body) = text.split_once("\r\n\r\n").context("HTTP")?;
+        Ok((head[9..12].parse()?, body.to_owned()))
+    }
+    async fn health(&self) -> Result<Value> {
+        Ok(serde_json::from_str(&self.http("/healthz", None).await?.1)?)
+    }
+    async fn stop(mut self) -> Result<()> {
+        ensure!(
+            Command::new("kill")
+                .arg("-TERM")
+                .arg(self.child.id().unwrap().to_string())
+                .status()?
+                .success()
+        );
+        ensure!(
+            timeout(Duration::from_secs(5), self.child.wait())
+                .await??
+                .success(),
+            "unclean exit"
+        );
+        Ok(())
+    }
+}
+type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+async fn read(socket: &mut Socket) -> Result<Value> {
+    let text = timeout(Duration::from_secs(4), socket.next())
+        .await?
+        .context("closed")??;
+    Ok(serde_json::from_str(text.to_text()?)?)
+}
+fn keypair(path: &Path) -> Result<String> {
+    ensure!(
+        Command::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-C", "", "-f"])
+            .arg(path)
+            .status()?
+            .success()
+    );
+    Ok(fs::read_to_string(path.with_extension("pub"))?
+        .trim()
+        .to_owned())
+}
+fn sign(key: &Path, proof: &[u8]) -> Result<String> {
+    let mut cmd = Command::new("ssh-keygen")
+        .args(["-q", "-Y", "sign", "-n", "cowboy-machine-v1", "-f"])
+        .arg(key)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    cmd.stdin.take().unwrap().write_all(proof)?;
+    let output = cmd.wait_with_output()?;
+    ensure!(output.status.success());
+    Ok(String::from_utf8(output.stdout)?)
+}
+fn frame(kind: &str) -> Value {
+    include_str!("../../../fixtures/machine-wire/turn.tsv")
+        .lines()
+        .filter_map(|line| {
+            let text = line.strip_prefix("machine\t")?;
+            let value: Value = serde_json::from_str(text).unwrap();
+            (value["type"] == kind).then_some(value)
+        })
+        .next()
+        .unwrap()
+}
+async fn dial(process: &Process, key: &Path, encryption: &str) -> Result<Socket> {
+    let mut req = format!("ws://{}/api/machine/connect", process.addr).into_client_request()?;
+    req.headers_mut().insert("host", NAME.parse()?);
+    let (mut socket, _) = connect_async(req).await?;
+    let challenge = read(&mut socket).await?;
+    assert_eq!(challenge["proof_version"], 3);
+    let id = challenge["challenge_id"].as_str().unwrap();
+    let nonce = challenge["nonce"].as_str().unwrap();
+    let expiry = challenge["expires_at_ms"].to_string();
+    let mut hello = frame("hello");
+    let fields = [
+        id,
+        nonce,
+        &expiry,
+        "fixture",
+        "linux",
+        "test",
+        "outbound_tls",
+        "1",
+        "81",
+        "1",
+        "13",
+        "test",
+    ];
+    let mut proof = String::from("cowboy-machine-proof-v1\n");
+    for field in fields {
+        proof += &format!("{}:{field}\n", field.len());
+    }
+    proof += &format!(
+        "cowboy-machine-proof-v2\n{}:{encryption}\ncowboy-machine-proof-v3\nplugin-contracts:absent\n",
+        encryption.len()
+    );
+    hello["hello"]["challenge_id"] = json!(id);
+    hello["hello"]["challenge_signature"] = json!(sign(key, proof.as_bytes())?);
+    hello["hello"]["encryption_public_key"] = json!(encryption);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    socket.send(Message::Text(hello.to_string().into())).await?;
+    Ok(socket)
+}
+async fn online(process: &Process, key: &Path, encryption: &str) -> Result<Socket> {
+    let mut socket = dial(process, key, encryption).await?;
+    let mut fake = machine_fake::Machine::new(&machine_fake::Store::default(), None);
+    for _ in 0..2 {
+        let msg = read(&mut socket).await?;
+        machine_link::Channel::control(&mut fake, &msg.to_string()).unwrap();
+    }
+    assert_eq!(fake.sent()[0]["type"], "welcome");
+    assert_eq!(fake.sent()[1]["frame"]["type"], "hello");
+    let mut inventory = frame("runtime");
+    inventory["frame"]["controller_epoch"] = fake.sent()[0]["controller_epoch"].clone();
+    socket
+        .send(Message::Text(inventory.to_string().into()))
+        .await?;
+    let skew = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_millis()
+        + 300000;
+    socket
+        .send(Message::Text(
+            json!({"type":"heartbeat","sent_at_ms":skew})
+                .to_string()
+                .into(),
+        ))
+        .await?;
+    timeout(Duration::from_secs(3), async {
+        while !process.health().await?["machine_away_since_ms"]["fixture"].is_null() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
+    Ok(socket)
+}
+async fn closed(socket: &mut Socket) -> Result<()> {
+    assert!(matches!(
+        timeout(Duration::from_secs(3), socket.next()).await?,
+        None | Some(Err(_)) | Some(Ok(Message::Close(_)))
+    ));
+    Ok(())
+}
+#[tokio::test]
+async fn enrolled_identity_reconnect_health_and_sigterm() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let cfg = setup(root)?;
+    ensure!(
+        Command::new(BIN)
+            .arg("--init")
+            .arg(&cfg)
+            .status()?
+            .success()
+    );
+    let first = Process::start(&cfg).await?;
+    let state = first.health().await?;
+    assert_eq!(state["blocked"], false);
+    assert!(state["machine_away_since_ms"]["fixture"].is_number());
+    assert!(state["last_backup_ms"].is_null());
+    assert_eq!(first.http("/app.js", None).await?.1, "app.js");
+    assert_eq!(first.http("/v1/commands", Some("{}")).await?.0, 401);
+    let key = root.join("key");
+    let other = root.join("other");
+    keypair(&other)?;
+    let public = keypair(&key)?;
+    let encryption = STANDARD.encode([1; 32]);
+    let enroll = |token| {
+        serde_json::to_string(&EnrollmentRequest {
+            token,
+            public_key: &public,
+            encryption_public_key: &encryption,
+        })
+        .unwrap()
+    };
+    let path = "/api/machine/enroll";
+    assert_eq!(first.http(path, Some(&enroll("wrong"))).await?.0, 403);
+    let body = enroll(TOKEN);
+    let (a, b) = tokio::try_join!(first.http(path, Some(&body)), first.http(path, Some(&body)))?;
+    let (winner, other_result) = if a.0 == 200 { (a, b) } else { (b, a) };
+    assert_eq!(winner.0, 200);
+    assert_eq!(other_result.0, 403);
+    let response: EnrollmentResponse = serde_json::from_str(&winner.1)?;
+    assert_eq!(response.service_id, NAME);
+    assert_eq!(response.machine_id, "fixture");
+    assert!(response.fingerprint.starts_with("SHA256:"));
+    first.stop().await?;
+    let db = Journal::open(&root.join("ledger"), &root.join("witness"))?;
+    let backups = root.join("copies");
+    fs::create_dir(&backups)?;
+    db.backup(&backups)?;
+    let backup = db.last_backup_ms()?.unwrap();
+    drop(db);
+    let second = Process::start(&cfg).await?;
+    assert_eq!(second.health().await?["last_backup_ms"], backup);
+    assert_eq!(second.http(path, Some(&body)).await?.0, 403);
+    let mut a = online(&second, &key, &encryption).await?;
+    closed(&mut dial(&second, &other, &encryption).await?).await?;
+    closed(&mut dial(&second, &key, &STANDARD.encode([2; 32])).await?).await?;
+    assert!(second.health().await?["machine_away_since_ms"]["fixture"].is_null());
+    let mut b = online(&second, &key, &encryption).await?;
+    closed(&mut a).await?;
+    second.stop().await?;
+    closed(&mut b).await?;
+    Ok(())
+}

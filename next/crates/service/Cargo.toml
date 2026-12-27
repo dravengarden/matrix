@@ -27,6 +27,7 @@ axum = { version = "0.8", default-features = false, features = ["http1", "tokio"
 tokio = { version = "1", features = ["rt", "macros", "net", "signal", "time", "sync"], optional = true }
 
 [features]
+test-fixture = ["server"]
 default = ["server"]
 server = ["dep:machine-wire", "dep:base64", "dep:sha2", "dep:tempfile", "dep:getrandom", "dep:axum", "dep:tokio", "dep:actor-contract", "dep:anyhow", "dep:pack-host", "dep:account-authority", "dep:machine-link", "dep:ledger", "dep:transcript", "dep:rusqlite"]
 

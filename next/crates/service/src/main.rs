@@ -1,23 +1,37 @@
-use service::{
-    fake::{Fake, Fixture},
-    http::{Caller, router},
-};
-use std::net::Ipv4Addr;
+use anyhow::{Result, bail};
+use service::host::{Config, Deny, serve};
+use std::path::Path;
 
 #[tokio::main(flavor = "current_thread")]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let [mode, provider] = &args[..] else {
-        return Err("usage: service --fake PROVIDER".into());
+    let [mode, file] = &args[..] else {
+        bail!("usage: service --config FILE or --init FILE")
     };
-    if mode != "--fake" {
-        return Err("only --fake is available".into());
+    match mode.as_str() {
+        "--config" => serve(Config::read(Path::new(file))?, Deny).await,
+        "--init" => {
+            let cfg = Config::read(Path::new(file))?;
+            cfg.catalog().await?;
+            ledger::Journal::create(&cfg.ledger, &cfg.witness)?;
+            Ok(())
+        }
+        #[cfg(feature = "test-fixture")]
+        "--fake" => fixture(file).await,
+        _ => bail!("expected --config or --init"),
     }
-    let socket = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+}
+
+#[cfg(feature = "test-fixture")]
+async fn fixture(provider: &str) -> Result<()> {
+    use service::{
+        fake::{Fake, Fixture},
+        http::{Caller, router},
+    };
+    let socket = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
     eprintln!("In-memory fixture only. All data expires on exit.");
     println!("{}", socket.local_addr()?);
-    // Explicitly synthetic agent for this isolated fixture. Never grant person status.
-    let app = router(Fake::new(provider.clone(), Fixture::Normal)).layer(axum::Extension(
+    let app = router(Fake::new(provider.to_owned(), Fixture::Normal)).layer(axum::Extension(
         Caller::AgentSession {
             session: "fixture-client".into(),
         },
