@@ -16,7 +16,7 @@ use tokio_tungstenite::{
     tungstenite::{
         Message,
         handshake::server::create_response_with_body,
-        protocol::{Role, WebSocketConfig},
+        protocol::{CloseFrame, Role, WebSocketConfig, frame::coding::CloseCode},
     },
 };
 type Socket = TokioIo<hyper::upgrade::Upgraded>;
@@ -36,8 +36,9 @@ use tokio::{
     time::timeout,
 };
 
-const PROOF: Duration = Duration::from_secs(2);
-const HELLO_BYTES: usize = 16 * 1024;
+const PROOF: Duration = Duration::from_secs(10);
+const CLOCK_SKEW: Duration = Duration::from_secs(10);
+const TOO_LARGE: &str = "Machine hello exceeds 65535 bytes";
 const HANDSHAKE: Duration = Duration::from_secs(15);
 const SILENCE: Duration = Duration::from_secs(30);
 
@@ -135,10 +136,13 @@ impl<L: Ledger + 'static> Machines<L> {
             getrandom::fill(&mut bytes).map_err(|_| anyhow::anyhow!("no randomness"))?;
             Ok(super::trust::digest(&format!("{bytes:?}")))
         };
+        // Only the signed wall-clock expiry includes skew. The service
+        // enforces the original proof budget with its monotonic clock.
+        let deadline = tokio::time::Instant::now() + PROOF;
         let challenge = Challenge {
             id: random()?,
             nonce: random()?,
-            expires_at_ms: (now() + PROOF.as_millis() as u64) as i64,
+            expires_at_ms: (now() + (PROOF + CLOCK_SKEW).as_millis() as u64) as i64,
         };
         let sent = machine_wire::encode(&MachineFrame::Challenge {
             challenge_id: challenge.id.clone(),
@@ -147,7 +151,7 @@ impl<L: Ledger + 'static> Machines<L> {
             proof_version: 3,
         })
         .map_err(|_| anyhow::anyhow!("challenge"))?;
-        let (mut ws, text) = timeout(PROOF, hello_frame(io, &sent)).await??;
+        let (mut ws, text) = tokio::time::timeout_at(deadline, hello_frame(io, &sent)).await??;
         let (tx, mut rx) = mpsc::channel(96);
         let keys = self.keys.clone();
         let MachineFrame::Hello { hello, .. } = machine_wire::decode_from(FromPeer::Machine, &text)
@@ -169,7 +173,7 @@ impl<L: Ledger + 'static> Machines<L> {
             );
             let mut state = peer.presence.lock().unwrap();
             ensure!(
-                (now() as i64) < challenge.expires_at_ms,
+                tokio::time::Instant::now() < deadline && (now() as i64) < challenge.expires_at_ms,
                 "expired challenge"
             );
             if let Some(old) = state.active.take() {
@@ -284,10 +288,20 @@ async fn hello_frame(io: Socket, challenge: &str) -> Result<(WebSocket, String)>
         "expected one text frame"
     );
     match prefix[1] & 0x7f {
-        127 => anyhow::bail!("large hello"),
+        // A canonical 64-bit length starts at 65536. Refuse on the
+        // length marker alone, even if the peer withholds the payload.
+        127 => {
+            eprintln!("{TOO_LARGE}");
+            let mut ws = WebSocket::from_raw_socket(io, Role::Server, None).await;
+            ws.close(Some(CloseFrame {
+                code: CloseCode::Size,
+                reason: TOO_LARGE.into(),
+            }))
+            .await?;
+            anyhow::bail!(TOO_LARGE)
+        }
         126 => {
             let length = io.read_u16().await?;
-            ensure!(usize::from(length) <= HELLO_BYTES, "large hello");
             prefix.extend(length.to_be_bytes());
         }
         _ => {}

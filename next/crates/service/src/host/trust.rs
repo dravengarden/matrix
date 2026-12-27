@@ -30,6 +30,7 @@ struct Identity {
 #[derive(Clone)]
 pub(super) struct Keys {
     service: String,
+    keygen: PathBuf,
     path: PathBuf,
     spent: PathBuf,
     allowed: BTreeMap<String, String>,
@@ -72,7 +73,16 @@ impl Keys {
         Ok(())
     }
     pub fn open(cfg: &Config) -> Result<Self> {
+        // Verification changes directory and clears PATH. Resolve the
+        // packaged verifier once, before entering the proof directory.
+        let path = std::env::var_os("PATH").context("missing PATH")?;
+        let keygen = std::env::split_paths(&path)
+            .filter(|dir| dir.is_absolute())
+            .map(|dir| dir.join("ssh-keygen"))
+            .find(|file| file.is_file())
+            .context("missing ssh-keygen")?;
         let keys = Self {
+            keygen,
             path: Self::registry(cfg),
             spent: Self::registry(cfg).with_extension("spent"),
             service: cfg.public_name.clone(),
@@ -85,7 +95,7 @@ impl Keys {
         );
         keys.read()?;
         ensure!(
-            Command::new("ssh-keygen")
+            Command::new(&keys.keygen)
                 .args(["-?"])
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -179,7 +189,7 @@ impl Keys {
             format!("machine {}\n", id.public_key),
         )?;
         fs::write(dir.path().join("signature"), signature)?;
-        let mut child = Command::new("ssh-keygen")
+        let mut child = Command::new(&self.keygen)
             .current_dir(dir.path())
             .env_clear()
             .args([
@@ -197,7 +207,8 @@ impl Keys {
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .spawn()?;
+            .spawn()
+            .context("start Machine proof verifier")?;
         let written = child
             .stdin
             .take()
