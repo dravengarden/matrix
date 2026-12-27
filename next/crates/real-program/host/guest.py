@@ -50,7 +50,7 @@ class Host(story.Trial):
             if response.status == 500 and path == "/v1/commands":
                 op = json.loads(data).get("operation")
                 if op and json.loads(data)["tag"] != "lookup":
-                    lookup = json.dumps(dict(tag="lookup", session="n-test", operation=op))
+                    lookup = json.dumps(dict(tag="lookup", session=json.loads(data)["session"], operation=op))
                     print("HTTP 500",self.root,op,"checking original ID",file=sys.stderr)
                     found = self.request(path, lookup)
                     print("outcome unknown", self.root, op, "lookup", found, file=sys.stderr)

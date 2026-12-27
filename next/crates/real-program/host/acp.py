@@ -7,7 +7,8 @@ import time
 
 assert __debug__ and os.getuid() == 1000 and Path("/run/real-program-guest").is_file()
 root = Path("/run/user/1000/story")/provider
-session = "guest-thread-" + provider
+short = (root/"seventy").exists()
+session = "guest-thread-" + (guest_id if short else provider)
 request_id = 42 if (root/"numeric-id").exists() else "ask"
 turn = None
 
@@ -40,6 +41,14 @@ for line in sys.stdin:
         assert params["sessionId"] == session and turn is None
         turn = ident
         text, = [block["text"] for block in params["prompt"] if block["type"] == "text"]
+        if short:
+            assert text == guest_id
+            record(guest_id)
+            send(method="session/update", params=dict(sessionId=session, update=dict(
+                sessionUpdate="agent_message_chunk", content=dict(type="text", text="answer " + text))))
+            send(id=turn, result=dict(stopReason="end_turn"))
+            turn = None
+            continue
         name = {"one": "first", "two": "second"}[text]
         record(name)
         if name == "first" and not (root/"no-question").exists():

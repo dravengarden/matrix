@@ -16,7 +16,11 @@ provider = args[args.index("--provider")+1]
 assert provider in ("codex", "antigravity")
 root = Path("/run/user/1000/story")/provider
 assert Path(args[args.index("--socket")+1]) == root/"broker"
-assert args[args.index("--session-id")+1] == "n-test"
+session = args[args.index("--session-id")+1]
+if (root/"seventy").exists():
+    assert provider == "codex" and session in {f"n-short-{i}" for i in range(1,71)}
+else:
+    assert session == "n-test"
 if (root/"local-gap").exists():
     args[args.index("--socket")+1] = str(root/"peer.sock")
 source = Path(os.environ["COWBOY_PROVIDER_PACKAGE_PATH"])
@@ -45,7 +49,7 @@ for i, (name, path) in enumerate(commands.items()):
         stub.write_text(f'#!/bin/sh\nexec /etc/adapter-node "{launcher}" "$@"\n')
         os.environ["COWBOY_PROVIDER_ENTRYPOINT"] = str(stub)
     elif entry.samefile(path):
-        stub.write_text(f"#!{python}\nimport runpy\nrunpy.run_path('/etc/acp.py', init_globals={{'provider':'{provider}'}})\n")
+        stub.write_text(f"#!{python}\nimport runpy\nrunpy.run_path('/etc/acp.py', init_globals={{'provider':'{provider}','guest_id':'{session}'}})\n")
         os.environ["COWBOY_PROVIDER_ENTRYPOINT"] = str(stub)
     else:
         stub.write_text("#!/bin/sh\nexit 1\n")
@@ -57,7 +61,7 @@ os.environ["COWBOY_PROVIDER_COMPONENT_COMMANDS"] = json.dumps(bound)
 # Observe overlap without serializing or preventing either start.
 for proc in Path("/proc").glob("[0-9]*"):
     try:
-        if (proc/"exe").samefile(binary) and b"n-test" in (proc/"cmdline").read_bytes().split(b"\0"):
+        if (proc/"exe").samefile(binary) and session.encode() in (proc/"cmdline").read_bytes().split(b"\0"):
             (root/"overlap").touch()
     except (FileNotFoundError, PermissionError, ProcessLookupError):
         pass

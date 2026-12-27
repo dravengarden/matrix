@@ -1,5 +1,5 @@
 { search ? false, pkgs, host, python, acpWorker, candidate, packages, suite, setup }:
-assert builtins.elem suite [ "codex-crash" "codex-frames" "codex" "startup" "antigravity" "normal" "refusals" "codex-refusals" "codex-login" "codex-thread" "codex-number" "codex-control" "codex-stop" "codex-drain" "codex-hold" "codex-background" ];
+assert builtins.elem suite [ "codex-seventy" "codex-crash" "codex-frames" "codex" "startup" "antigravity" "normal" "refusals" "codex-refusals" "codex-login" "codex-thread" "codex-number" "codex-control" "codex-stop" "codex-drain" "codex-hold" "codex-background" ];
 assert acpWorker != null;
 let
   worker = pkgs.writeShellScript "guest-acp-worker" ''
@@ -23,6 +23,7 @@ pkgs.testers.runNixOSTest {
     environment.etc."cuts.py".source = ./cuts.py;
     environment.etc."hold.py".source = ./hold.py;
     environment.etc."crash.py".source = ./crash.py;
+    environment.etc."seventy.py".source = ./seventy.py;
     environment.etc."background.py".source = ./background.py;
     environment.etc."native.py".source = ./native.py;
     # The adapter relaunches process.execPath. Give the packaged Node
