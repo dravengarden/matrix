@@ -1,5 +1,5 @@
 { pkgs, host, python, acpWorker, candidate, packages, suite, setup }:
-assert builtins.elem suite [ "codex" "startup" "antigravity" "normal" "refusals" "codex-refusals" "codex-login" "codex-thread" "codex-number" "codex-control" "codex-stop" "codex-drain" "codex-hold" ];
+assert builtins.elem suite [ "codex" "startup" "antigravity" "normal" "refusals" "codex-refusals" "codex-login" "codex-thread" "codex-number" "codex-control" "codex-stop" "codex-drain" "codex-hold" "codex-background" ];
 assert acpWorker != null;
 let
   worker = pkgs.writeShellScript "guest-acp-worker" ''
@@ -22,6 +22,20 @@ pkgs.testers.runNixOSTest {
     environment.etc."conversation.py".source = ./conversation.py;
     environment.etc."cuts.py".source = ./cuts.py;
     environment.etc."hold.py".source = ./hold.py;
+    environment.etc."background.py".source = ./background.py;
+    environment.etc."native.py".source = ./native.py;
+    # The adapter relaunches process.execPath. Give the packaged Node
+    # its own interpreter in this guest, like the service fixture.
+    environment.etc."adapter-node" = pkgs.lib.mkIf (suite == "codex-background") {
+      source = pkgs.runCommand "adapter-node" {
+        nativeBuildInputs = [ pkgs.patchelf ];
+      } ''
+        cp ${packages.codex}/runtime/acp_runtime-node/bin "$out"
+        chmod +wx "$out"
+        patchelf --set-interpreter ${pkgs.stdenv.cc.bintools.dynamicLinker} \
+          --set-rpath ${pkgs.lib.makeLibraryPath [ pkgs.stdenv.cc.cc.lib pkgs.glibc ]} "$out"
+      '';
+    };
     environment.etc."login.py".source = ./login.py;
     environment.etc."refusals.py".source = ./refusals.py;
     environment.etc."worker.py".source = ./worker.py;

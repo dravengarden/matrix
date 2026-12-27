@@ -228,6 +228,10 @@ if __name__ == "__main__":
     BASE.mkdir()
     (BASE/"workspace").mkdir()
     failed = []
+    if sys.argv[3] == "codex-background":
+        from background import exercise
+        exercise(Installed, BASE, Path(sys.argv[4]))
+        sys.exit(0)
     if sys.argv[3] in ("codex-stop", "codex-drain", "codex-hold"):
         from cuts import exercise
         exercise(Installed, BASE, Path(sys.argv[4]), sys.argv[3])

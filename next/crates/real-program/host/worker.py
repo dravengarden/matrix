@@ -1,4 +1,4 @@
-"""Guest entrypoint. Bind only ACP to the fixture, then exec the release worker."""
+"""Guest entrypoint. Bind ACP or its native peer to the fixture, then exec the release worker."""
 import json
 import os
 from pathlib import Path
@@ -28,10 +28,21 @@ shutil.copyfile(source, package)
 assert package.read_bytes() == source.read_bytes()
 commands = json.loads(os.environ["COWBOY_PROVIDER_COMPONENT_COMMANDS"])
 entry = Path(os.environ["COWBOY_PROVIDER_ENTRYPOINT"])
+background = (root/"real-adapter").exists()
+if background:
+    assert provider == "codex" and set(commands) == {"codex-acp", "codex", "node"}
+    assert entry.samefile(commands["codex-acp"])
+    launcher = entry.resolve().parents[1]/"app/cowboy-launch.mjs"
+    assert launcher.is_file()
 bound = {}
 for i, (name, path) in enumerate(commands.items()):
     stub = directory/str(i)
-    if entry.samefile(path):
+    if background and name == "codex":
+        stub.write_text(f"#!{python}\nimport runpy\nrunpy.run_path('/etc/native.py')\n")
+    elif background and name == "codex-acp":
+        stub.write_text(f'#!/bin/sh\nexec /etc/adapter-node "{launcher}" "$@"\n')
+        os.environ["COWBOY_PROVIDER_ENTRYPOINT"] = str(stub)
+    elif entry.samefile(path):
         stub.write_text(f"#!{python}\nimport runpy\nrunpy.run_path('/etc/acp.py', init_globals={{'provider':'{provider}'}})\n")
         os.environ["COWBOY_PROVIDER_ENTRYPOINT"] = str(stub)
     else:

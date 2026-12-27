@@ -222,6 +222,14 @@ The old scripted broker peer is restricted to the separate fixture provider.
   the process executable and the Machine snapshot with the pinned release.
   ACP v1 negotiation starts two adapter processes and creates one session.
 
+* `suite = "codex-background";` runs the release worker and installed
+  Codex ACP adapter. The guest sets the ELF interpreter on a private
+  copy of the packaged Node runtime. A synthetic app-server starts
+  `cat` on a pseudo-terminal and keeps it alive after cancellation.
+  The adapter discovers it through the terminal list. Check the worker's
+  count of one before `turn_ended`, the visible unsent Hibernate, and
+  delivery of a queued second prompt once after the person dismisses End.
+  Compare the Machine commands, transcript and app-server calls.
 * `suite = "codex-thread";` uses the synthetic named profile and the
   host fixture's confirmed generation. For hosts with a login registry,
   guest setup binds the fixture grant and synthetic receipt to the
