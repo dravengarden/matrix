@@ -114,6 +114,14 @@ impl Joined {
                         "SELECT EXISTS(SELECT 1 FROM service_ops WHERE session=? AND attempt=?)",
                         (session,id),|row|row.get::<_,bool>(0)
                     )?,"unbound prompt");
+                    // Another follower may have committed this exact start
+                    // since we read it. Never rewind the cursor on a repeat.
+                    if tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM service_begin WHERE attempt=? AND session=? AND worker=? AND position=?)",
+                        (id,session,worker,event.sequence()),|row|row.get::<_,bool>(0)
+                    )? {
+                        return Ok(());
+                    }
                     ensure!(tx.execute("UPDATE service_runs SET worker=?1 WHERE session=?2 AND epoch=?3 AND (worker IS NULL OR worker=?1) AND exited=0",
                         (worker,session,attempt.epoch))?==1,"wrong worker epoch");
                     stream.advance(tx,&event)?;

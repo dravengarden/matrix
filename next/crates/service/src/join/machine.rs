@@ -420,13 +420,20 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
     ) -> Result<(), Error> {
         self.db()
             .settle_with(&self.service.scope, a, outcome, |tx, _| {
-                ensure!(
-                    tx.execute(
-                        "UPDATE link_targets SET proof=? WHERE id=? AND reviewed=0",
-                        (proof, &a.attempt_id)
-                    )? == 1,
-                    "missing target"
-                );
+                // The first proof and report commit together. The authority
+                // may already have consumed the report when settlement repeats.
+                let proved: bool = tx.query_row(
+                    "SELECT proof IS NOT NULL FROM link_targets WHERE id=? AND reviewed=0",
+                    [&a.attempt_id],
+                    |r| r.get(0),
+                )?;
+                if proved {
+                    return Ok(());
+                }
+                tx.execute(
+                    "UPDATE link_targets SET proof=? WHERE id=?",
+                    (proof, &a.attempt_id),
+                )?;
                 queue(tx, report)
             })
             .map_err(storage)?;
@@ -484,7 +491,14 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                 stream.decode(s.raw.into())?.sequence() == s.position,
                 "position mismatch"
             );
+            // receive checks the original bytes even on a replay. The view
+            // records which frames have already queued their account reports.
             stream.receive(tx, s.raw.into())?;
+            if view(tx, s.session)?.is_some_and(|current| {
+                current.binding == next.binding && current.position >= s.position
+            }) {
+                return Ok(());
+            }
             save(tx, Some(prior), next)?;
             queue(tx, report)
         };
