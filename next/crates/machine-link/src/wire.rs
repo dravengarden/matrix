@@ -28,7 +28,8 @@ pub fn runtime(frame: Frame) -> MachineFrame {
 }
 
 pub fn live(worker: &WorkerSnapshot) -> bool {
-    !matches!(worker.state, WorkerState::Exited | WorkerState::Crashed)
+    worker.state != WorkerState::Exited
+        && worker.worker_epoch != format!("broker-{}", worker.session_id)
 }
 
 pub fn command(
@@ -46,13 +47,27 @@ pub fn command(
         CoreCommand::EnsureSession {
             session: stream.binding.launch.clone(),
         }
+    } else if req.action == Action::Hibernate
+        && (stream.unreachable || stream.binding.worker.is_none())
+        && !snapshot.is_some_and(live)
+    {
+        CoreCommand::HibernateSession {
+            expected_worker_epoch: Some(stream.end_epoch()),
+            session_id,
+            command_id,
+        }
     } else {
         let s = snapshot.ok_or(Error::Stale)?;
         if !stream.accepts(s)
             || s.last_runtime_seq != stream.cursor()
-            || s.uncertain_effect.is_some()
+            || (s.uncertain_effect.is_some()
+                && !matches!(req.action, Action::Cancel | Action::Hibernate))
             || s.drain_requested
-            || !matches!(s.state, WorkerState::Running | WorkerState::Busy)
+            || (stream.crashed && req.action != Action::Hibernate)
+            || !matches!(
+                s.state,
+                WorkerState::Running | WorkerState::Busy | WorkerState::Crashed
+            )
         {
             return Err(Error::Stale);
         }
@@ -62,7 +77,39 @@ pub fn command(
             && s.current_turn_id.is_none()
             && s.pending_prompt_count == 0
             && s.pending_permissions.is_empty();
+        let acknowledged = if req.action == Action::Hibernate
+            && let Some(effect) = &s.uncertain_effect
+        {
+            let n = effect.sequence.max(1);
+            if !stream
+                .drain_ack
+                .as_ref()
+                .is_some_and(|(id, seq)| id == &command_id && *seq == n)
+            {
+                return Err(Error::Stale);
+            }
+            n
+        } else {
+            0
+        };
         match &req.action {
+            Action::Hibernate
+                if s.state == WorkerState::Crashed
+                    && !s.crashed_drain_active
+                    && stream.permissions.is_empty()
+                    && s.current_turn_id.is_none()
+                    && stream.end_refusal.is_none()
+                    && s.pending_prompt_count == 0
+                    && s.pending_permissions.is_empty() =>
+            {
+                CoreCommand::DrainCrashedWorker {
+                    session_id,
+                    command_id,
+                    worker_epoch,
+                    acknowledged_uncertain_sequence: acknowledged,
+                }
+            }
+            _ if s.state == WorkerState::Crashed => return Err(Error::Stale),
             Action::Prompt(text) if idle && !text.is_empty() => CoreCommand::Prompt {
                 session_id,
                 turn_id: command_id.clone(),
@@ -75,15 +122,23 @@ pub fn command(
                 observe_subagents: false,
                 acknowledged_uncertain_sequence: None,
             },
-            Action::Hibernate if idle => CoreCommand::HibernateSession {
-                session_id,
-                command_id,
-                expected_worker_epoch: Some(worker_epoch),
-            },
-            Action::StopSession => CoreCommand::StopSession {
-                session_id,
-                command_id,
-            },
+            Action::Hibernate
+                if idle
+                    && stream.permissions.is_empty()
+                    && !s.native_cycle_active
+                    && s.native_cycle_id.is_none()
+                    && (if s.reports_worker_pins {
+                        s.worker_pinned_background_tasks
+                    } else {
+                        s.background_tasks
+                    }) == Some(0) =>
+            {
+                CoreCommand::HibernateSession {
+                    session_id,
+                    command_id,
+                    expected_worker_epoch: Some(worker_epoch),
+                }
+            }
             Action::Cancel => {
                 let turn_id = stream.turn().ok_or(Error::Stale)?.to_owned();
                 CoreCommand::CancelTurn {
@@ -100,15 +155,19 @@ pub fn command(
                 answer,
                 request,
                 option,
-            } if !answer.is_empty()
-                && !option.is_empty()
-                && !request.is_empty()
-                && stream.requested(request) =>
-            {
+            } if !answer.is_empty() && !option.is_empty() && !request.is_empty() => {
+                let mut ids = stream
+                    .permissions
+                    .iter()
+                    .filter(|raw| crate::question_key(raw) == *request);
+                let original = ids.next().ok_or(Error::Conflict)?;
+                if ids.next().is_some() {
+                    return Err(Error::Conflict);
+                }
                 CoreCommand::Permission {
                     session_id,
                     command_id,
-                    request_id: request.clone(),
+                    request_id: original.clone(),
                     option_id: Some(option.clone()),
                 }
             }

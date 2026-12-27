@@ -24,6 +24,7 @@ impl Joined {
         let first = self
             .db
             .read(&key(session), Some(self.run_revision(session)?))?;
+        let floor = self.floor_reason(reg);
         let start = match first {
             None => Start::Pending(Pending {
                 tag: PendingTag::Waiting,
@@ -74,15 +75,33 @@ impl Joined {
                     Some((_, _, Some(Outcome::Unknown(_)))) => {
                         Start::Unknown(unknown(session, &e.effect_id))
                     }
+                    None if floor.is_some() => Start::Held(Held {
+                        tag: HeldTag::Held,
+                        reason: floor.clone().unwrap_or_default(),
+                    }),
+                    None if matches!((self.gate)(session), StartGate::AccountHold) => {
+                        Start::Held(Held {
+                            tag: HeldTag::Held,
+                            reason: "Account is on hold.".into(),
+                        })
+                    }
                     None | Some((_, _, None)) => Start::Starting(Starting {
                         tag: StartingTag::Starting,
+                        reason: "Waiting for worker readiness.".into(),
                         attempt_id: e.effect_id.clone(),
                     }),
                 },
             },
         };
         Ok(Summary {
-            issue: self.issue(session)?,
+            worker: None,
+            issue: self.issue(session, reg)?.or_else(|| {
+                floor.map(|reason| InputIssue {
+                    input_id: "floor".into(),
+                    state: IssueState::Held,
+                    reason,
+                })
+            }),
             session: session.into(),
             provider: reg.provider.clone(),
             start,
@@ -121,7 +140,12 @@ impl Joined {
             }
             Status::Recorded(_, Outcome::NotWritten(n)) => Visible::Kept(Kept {
                 tag: KeptTag::Kept,
-                reason: n.proof,
+                reason: if n.proof == machine::UNDELIVERED {
+                    "The worker did not send this prompt. You can decide whether to send it again."
+                        .into()
+                } else {
+                    n.proof
+                },
             }),
             Status::Recorded(attempt, Outcome::Written(_)) => {
                 let id = attempt.attempt_id;
@@ -149,13 +173,24 @@ impl Joined {
                         reason: "sent, turn ended without a reply".into(),
                     }));
                 }
-                let open = state["decisions"].as_array().and_then(|all| {
-                    all.iter().find(|d| {
-                        (d["closed"].is_null() || d["closed"] == false)
-                            && d["answer_id"].is_null()
-                            && d["question"]["source"]["attempt_id"] == id
-                    })
-                });
+                // A question the worker closed itself must not hide a later one.
+                let mut open = None;
+                for d in state["decisions"].as_array().into_iter().flatten() {
+                    let q = &d["question"];
+                    if (d["closed"].is_null() || d["closed"] == false)
+                        && d["answer_id"].is_null()
+                        && q["source"]["attempt_id"] == id
+                        && !self.closed(
+                            session,
+                            &id,
+                            q["request"].as_str().unwrap_or_default(),
+                            q["source"]["sequence"].as_u64().unwrap_or(u64::MAX),
+                        )?
+                    {
+                        open = Some(d);
+                        break;
+                    }
+                }
                 let approval = match open {
                     Some(d) => match self.approval(session, &id, &d["question"]) {
                         Ok(q) => Some(q),
@@ -205,8 +240,8 @@ impl Joined {
 
     fn page(&self, session: &str, reg: &Registration, after: u64) -> Result<RecordPage> {
         let mut operations=self.db.read_with(|tx|{
-            let mut stmt=tx.prepare("SELECT rowid,id FROM service_ops WHERE session=? AND rowid>? ORDER BY rowid LIMIT 33")?;
-            Ok(stmt.query_map((session,after),|row|Ok((row.get::<_,u64>(0)?,row.get::<_,String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?)
+            let mut stmt=tx.prepare("SELECT o.rowid,o.id,d.id IS NOT NULL FROM service_ops o LEFT JOIN service_dropped d USING(session,id) WHERE o.session=? AND o.rowid>? ORDER BY o.rowid LIMIT 33")?;
+            Ok(stmt.query_map((session,after),|row|Ok((row.get::<_,u64>(0)?,row.get::<_,String>(1)?,row.get::<_,bool>(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?)
         })?;
         let next = (operations.len() > 32).then(|| PageCursor {
             position: operations[31].0,
@@ -224,7 +259,7 @@ impl Joined {
             .filter(|i| i.state == IssueState::Held)
             .map(|i| i.reason.clone());
         let mut items = Vec::new();
-        for (_, id) in operations {
+        for (_, id, dropped) in operations {
             let op = id.strip_prefix("command:").context("invalid operation")?;
             let data = self.message(session, &id)?;
             let Some(text) = data["first"]["text"]
@@ -233,6 +268,17 @@ impl Joined {
             else {
                 continue;
             };
+            if dropped {
+                items.push(Entry {
+                    prompt: op.into(),
+                    text: text.into(),
+                    state: Visible::Kept(Kept {
+                        tag: KeptTag::Kept,
+                        reason: "Dropped from the stopped queue by a person.".into(),
+                    }),
+                });
+                continue;
+            }
             let mut status = self.prompt_status(session, &id)?;
             if let Some(reason) = &held
                 && matches!(status, Status::Waiting)
@@ -246,7 +292,28 @@ impl Joined {
                 }),
                 _ => self.visible(session, status, &state)?,
             };
+            // A pending cancellation still needs a way to deny a question.
+            // Keep the hold on the summary. The route checks the selected
+            // option against the original Machine frame before any write.
+            let question_during_cancel =
+                matches!(&visible, Visible::Running(r) if r.approval.is_some())
+                    && held.is_some()
+                    && summary.issue == self.end_issue(session)?
+                    && self.db.read_with(|tx| {
+                        let Some(v) = machine::view(tx, session)? else {
+                            return Ok(false);
+                        };
+                        Ok(!v.unreachable && !v.exited && tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM service_ends WHERE session=? AND epoch=?
+                         AND worker=? AND target=? AND effect GLOB 'cancel:*')",
+                        (session,v.binding.epoch,&v.binding.worker,&v.turn),|r|r.get::<_,bool>(0))?)
+                    })?;
             if let Some(reason) = &held
+                && !summary
+                    .issue
+                    .as_ref()
+                    .is_some_and(|i| i.input_id == "floor")
+                && !question_during_cancel
                 && matches!(visible, Visible::Running(_))
             {
                 visible = Visible::Held(Held {
@@ -260,7 +327,16 @@ impl Joined {
                 state: visible,
             });
         }
+        let stopped_queue = if state["paused_by_stop"] == true && state["cursor"]["stopped"] == true
+        {
+            Some(QueueView {
+                prompts: serde_json::from_value(state["cursor"]["queue"].clone())?,
+            })
+        } else {
+            None
+        };
         Ok(RecordPage {
+            stopped_queue,
             next,
             tag: RecordTag::Record,
             summary,
@@ -306,8 +382,19 @@ impl Joined {
     pub(super) fn check_action(&self, session: &str, r: &Request) -> Result<()> {
         match r {
             Request::Prompt(x) => return self.check_prompt(session, &x.text),
-            Request::Resume(_) => return Ok(()),
-            Request::Stop(_) | Request::Approve(_) => {}
+            Request::Resume(_) => {
+                ensure!(
+                    !self.db.read_with(|tx| Ok(
+                        machine::view(tx, session)?.is_some_and(|v| v.crashed && !v.exited)
+                    ))?,
+                    "worker not resolved"
+                );
+                return Ok(());
+            }
+            Request::Stop(_) | Request::Approve(_) => ensure!(
+                self.unreachable_epoch(session)?.is_none(),
+                "not accepted: Worker is not reachable. Use End to check whether the worker stopped."
+            ),
             _ => bail!("invalid action"),
         }
         let latest = self
@@ -341,7 +428,7 @@ impl Joined {
             let mut out=Vec::new();
             while let Some(row)=rows.next()?{
                 let reg=serde_json::from_slice(&row.get::<_,Vec<u8>>(2)?)?;
-                if can_read(owner,&reg){
+                if can_read(owner,&reg) && (self.selected.is_none() || self.member(&reg).is_some()){
                     out.push((row.get::<_,u64>(0)?,row.get::<_,String>(1)?,reg));
                     if out.len()==65 {break;}
                 }
@@ -355,7 +442,8 @@ impl Joined {
         let sessions = directory
             .into_iter()
             .map(|(_, session, reg)| {
-                let mut summary = self.summary(&session, &reg)?;
+                let service = self.reader(&reg);
+                let mut summary = service.summary(&session, &reg)?;
                 Self::private_issue(owner, &mut summary);
                 Ok(summary)
             })
@@ -402,13 +490,41 @@ impl Joined {
                 .map(Response::ReplyPage)
                 .context("missing reply");
         }
-        let after=match r {
-            Request::History(q)=>q.after.as_ref().map_or(0,|c|c.position),
-            Request::Reasons(q)=>q.after.as_ref().map_or(0,|c|c.position),
-            Request::Lookup(q)=>self.db.read_with(|tx|Ok(tx.query_row("SELECT coalesce(min(rowid)-1,0) FROM service_ops WHERE session=? AND (attempt=? OR id=?)",(session,&q.operation,command(&q.operation)),|row|row.get(0))?))?,
-            _=>0,
+        let after = match r {
+            Request::History(q) => q.after.as_ref().map_or(0, |c| c.position),
+            Request::Reasons(q) => q.after.as_ref().map_or(0, |c| c.position),
+            Request::Lookup(q) => {
+                // Check receipt existence before reading the page. A restored
+                // journal awaiting review cannot prove non-acceptance.
+                let known = q.operation == reg.creation
+                    || self.review_exists(session, &q.operation)?
+                    || self
+                        .db
+                        .item(&key(session), &command(&q.operation))?
+                        .is_some()
+                    || self
+                        .db
+                        .attempt(&q.operation)?
+                        .is_some_and(|(_, a, _)| a.session == *session);
+                if !known {
+                    ensure!(!self.db.needs_review(), "review required");
+                    bail!("never accepted");
+                }
+                self.db.read_with(|tx| {
+                    Ok(tx.query_row(
+                        "SELECT coalesce(min(rowid)-1,0) FROM service_ops
+                         WHERE session=? AND (attempt=? OR id=?)",
+                        (session, &q.operation, command(&q.operation)),
+                        |row| row.get(0),
+                    )?)
+                })?
+            }
+            _ => 0,
         };
         let mut page = self.page(session, &reg, after)?;
+        if matches!(owner, Principal::Person(_)) && matches!(r, Request::History(_)) {
+            page.summary.worker = self.worker_view(session)?;
+        }
         Self::private_issue(owner, &mut page.summary);
         if matches!(owner, Principal::Agent(_)) {
             for entry in &mut page.items {
@@ -418,20 +534,8 @@ impl Joined {
             }
         }
         if let Request::Lookup(x) = r {
-            ensure!(
-                x.operation == reg.creation
-                    || self.review_exists(session, &x.operation)?
-                    || self
-                        .db
-                        .item(&key(session), &command(&x.operation))?
-                        .is_some()
-                    || self
-                        .db
-                        .attempt(&x.operation)?
-                        .is_some_and(|(_, a, _)| a.session == *session),
-                "unknown attempt"
-            );
             return Ok(Response::LookupResult(LookupResult {
+                not_written: self.not_written(session, &x.operation)?,
                 tag: LookupResultTag::LookupResult,
                 operation: x.operation.clone(),
                 record: page,
@@ -442,5 +546,65 @@ impl Joined {
                 .retain(|i| !matches!(i.state, Visible::Delivered(_)))
         }
         Ok(Response::RecordPage(page))
+    }
+}
+
+impl Joined {
+    // Use the same target check as End. A prompt ID from the page alone
+    // cannot identify a worker. The command checks again inside its commit.
+    pub(super) fn worker_view(&self, s: &str) -> Result<Option<WorkerView>> {
+        if self.db.needs_review() {
+            return Ok(None);
+        }
+        use rusqlite::OptionalExtension;
+        let target = self.end_target(s)?;
+        self.db.read_with(|tx| {
+            let Some(v) = machine::view(tx, s)? else {
+                return Ok(None);
+            };
+            let Some(w) = &v.binding.worker else {
+                return Ok(None);
+            };
+            if v.binding.account != self.scope || v.worker_fault {
+                return Ok(None);
+            }
+            let end: Option<String> = tx
+                .query_row(
+                    "SELECT target FROM service_ends WHERE session=? AND epoch=? AND worker=?",
+                    (s, v.binding.epoch, w),
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if v.exited {
+                let confirmed = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM service_hibernated WHERE session=? AND worker=?)",
+                    (s, w),
+                    |r| r.get::<_, bool>(0),
+                )?;
+                if !confirmed && anyway::closed(tx, s, w)? {
+                    return Ok(None);
+                }
+                return Ok(end.map(|attempt_id| WorkerView {
+                    attempt_id,
+                    state: WorkerState::Ended,
+                    reason: None,
+                }));
+            }
+            let Some(id) = end.clone().or(target) else {
+                return Ok(None);
+            };
+            let state = if v.unreachable {
+                WorkerState::Unknown
+            } else if end.is_some() {
+                WorkerState::Ending
+            } else {
+                WorkerState::Available
+            };
+            Ok(Some(WorkerView {
+                attempt_id: id,
+                state,
+                reason: None,
+            }))
+        })
     }
 }

@@ -48,9 +48,45 @@ pub struct Receipt {
 #[serde(deny_unknown_fields)]
 pub struct View {
     pub binding: Session,
+    /// A reconnect can still list the worker that preceded this start.
+    #[serde(default)]
+    pub previous_worker: Option<String>,
+    /// Only a matching snapshot can re-establish this session's route.
+    #[serde(default)]
+    pub worker_fault: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub worker_limit: bool,
+    /// An exited snapshot can still have a replay tail. Never route writes to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) retired_through: Option<u64>,
+    /// A snapshot lost this route. Only positive exit evidence releases the worker.
+    #[serde(default)]
+    pub unreachable: bool,
+    /// Observed provider identity, kept separate from the immutable launch.
+    #[serde(default)]
+    pub(crate) native: Option<String>,
+    #[serde(default)]
+    pub(crate) materialized: bool,
+    #[serde(default)]
+    pub(crate) conversation: bool,
+    /// Private diagnostic for the current launch. Never evidence of delivery.
+    #[serde(default)]
+    pub start_failure: Option<(String, String)>,
+    /// Last authenticated snapshot, including subsequent event updates.
+    #[serde(default)]
+    pub end_refusal: Option<String>,
+    #[serde(default)]
+    pub uncertain_effect: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uncertain_sequence: Option<u64>,
+    /// The exact End action and effect sequence authorized by the person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drain_ack: Option<(String, u64)>,
     pub position: u64,
     pub turn: Option<String>,
     pub permissions: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub crashed: bool,
     pub exited: bool,
     pub held: bool,
     pub ready: Option<u64>,
@@ -62,7 +98,10 @@ impl View {
         if session.account.is_empty()
             || !id.starts_with("n-")
             || id.len() <= 2
-            || session.worker.as_ref().is_some_and(String::is_empty)
+            || session
+                .worker
+                .as_ref()
+                .is_some_and(|w| w.is_empty() || w == &format!("broker-{id}"))
             || session.launch.provider.is_empty()
             || session.launch.provider_version.is_empty()
             || session.launch.provider_generation_digest.is_empty()
@@ -72,31 +111,136 @@ impl View {
         }
 
         Ok(Self {
+            native: session.launch.agent_session_id.clone(),
+            materialized: session.launch.agent_session_id.is_some(),
+            conversation: session.launch.agent_session_id.is_some(),
             binding: session,
+            previous_worker: None,
+            worker_fault: false,
+            worker_limit: false,
+            retired_through: None,
+            unreachable: false,
+            start_failure: None,
+            end_refusal: None,
+            uncertain_effect: false,
             position: 0,
             turn: None,
             permissions: BTreeSet::new(),
+            crashed: false,
+            uncertain_sequence: None,
+            drain_ack: None,
             exited: false,
             held: false,
             ready: None,
         })
     }
+    /// For a start without a known worker, never send an unqualified
+    /// Hibernate. The broker checks absence before comparing epochs. This
+    /// local marker cannot match a real worker or authorize its termination.
+    pub fn end_epoch(&self) -> String {
+        self.binding
+            .worker
+            .clone()
+            .unwrap_or_else(|| format!("unbound-start-{}", self.binding.epoch))
+    }
+    pub fn missing_conversation(&self) -> bool {
+        self.conversation
+            && (!self.materialized || self.native.as_ref().is_none_or(|id| id.trim().is_empty()))
+    }
+
+    pub(crate) fn thread(&mut self, id: &str, materialized: bool) {
+        if self.native.as_deref() != Some(id) {
+            self.native = Some(id.to_owned());
+            self.materialized = false;
+        }
+        self.materialized |= materialized;
+        self.conversation |= materialized;
+    }
+
+    pub(crate) fn observe_controls(&mut self, s: &WorkerSnapshot) {
+        self.crashed = s.state == machine_wire::WorkerState::Crashed;
+        self.uncertain_sequence = s.uncertain_effect.as_ref().map(|x| x.sequence.max(1));
+        if self.drain_ack.as_ref().map(|(_, n)| *n) != self.uncertain_sequence {
+            self.drain_ack = None;
+        }
+        self.uncertain_effect = s.uncertain_effect.is_some();
+        let pins = if s.reports_worker_pins {
+            s.worker_pinned_background_tasks
+        } else {
+            s.background_tasks
+        };
+        self.end_refusal = if s.state == machine_wire::WorkerState::Starting {
+            Some("session is starting")
+        } else if !s.pending_permissions.is_empty() {
+            Some("session is waiting for a permission decision")
+        } else if pins != Some(0) {
+            Some("session has background work in progress")
+        } else if s.pending_prompt_count > 0 {
+            Some("session has queued prompts")
+        } else if s.native_cycle_active || s.native_cycle_id.is_some() {
+            Some("session is busy")
+        } else {
+            None
+        }
+        .map(str::to_owned);
+    }
+
     pub fn cursor(&self) -> u64 {
         self.position
     }
     pub fn accepts(&self, s: &WorkerSnapshot) -> bool {
-        self.binding.worker.as_ref() == Some(&s.worker_epoch)
-            && s.session_id == self.binding.launch.session_id
+        self.binding.worker.as_ref() == Some(&s.worker_epoch) && self.matches_launch(s)
+    }
+    /// Broker crash placeholders carry the launch but no real worker epoch.
+    pub fn matches_launch(&self, s: &WorkerSnapshot) -> bool {
+        s.session_id == self.binding.launch.session_id
             && s.agent_no == self.binding.launch.agent_no
             && s.generation == self.binding.launch.generation
-            && s.launch
-                .as_ref()
-                .is_none_or(|launch| launch == &self.binding.launch)
+            && s.launch.as_ref().is_some_and(|l| {
+                // The worker declares the behavior of its installed generation.
+                // The digest already pins it. A start never sets this field.
+                let mut l = l.clone();
+                l.provider_behavior
+                    .clone_from(&self.binding.launch.provider_behavior);
+                l == self.binding.launch
+            })
     }
     pub fn turn(&self) -> Option<&str> {
         self.turn.as_deref()
     }
     pub fn requested(&self, id: &str) -> bool {
         self.permissions.contains(id)
+    }
+}
+
+/// ACP IDs may contain JSON quotes. The Pack and HTTP boundary take tokens.
+/// Reserve the prefix even for token-shaped worker IDs, so a literal ID
+/// cannot impersonate the reference for another pending question.
+pub fn question_key(raw: &str) -> String {
+    use sha2::{Digest, Sha256};
+    if !raw.starts_with("acp-")
+        && raw.len() <= 128
+        && raw
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b))
+    {
+        raw.to_owned()
+    } else {
+        format!("acp-{:x}", Sha256::digest(raw.as_bytes()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn quoted_and_literal_requests_cannot_alias() {
+        use super::question_key;
+        let key = question_key(r#""ask""#);
+        assert_ne!(key, question_key("ask"));
+        assert_ne!(key, question_key(&key));
     }
 }

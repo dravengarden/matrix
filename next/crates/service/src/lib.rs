@@ -1,13 +1,22 @@
 //! Public HTTP contract shared by the transport and its clients.
+mod account_client;
+#[cfg(feature = "server")]
+pub mod execution;
 pub mod generated;
+pub use account_client::account;
+pub use account_client::generated as account_contract;
 use generated::*;
 
 #[cfg(feature = "server")]
 pub mod fake;
 #[cfg(feature = "server")]
+pub mod host;
+#[cfg(feature = "server")]
 pub mod http;
 #[cfg(feature = "server")]
 pub mod join;
+#[cfg(feature = "server")]
+mod presentation;
 
 pub const PATH: &str = "/v1/commands";
 pub const MAX_RESPONSE: usize = 4 * 1024 * 1024;
@@ -61,6 +70,7 @@ impl Request {
             Self::Prompt(x) => Some((&x.operation, &x.session)),
             Self::Dismiss(x) => Some((&x.operation, &x.session)),
             Self::Reevaluate(x) => Some((&x.operation, &x.session)),
+            Self::EndAnyway(x) => Some((&x.operation, &x.session)),
             Self::EndWorker(x) => Some((&x.operation, &x.session)),
             Self::Resume(x) => Some((&x.operation, &x.session)),
             Self::Stop(x) => Some((&x.operation, &x.session)),
@@ -95,6 +105,7 @@ impl Request {
                     Err(problem("input_id", "expected held input", ""))
                 }
             }
+            Self::EndAnyway(x) => id("end_id", &x.end_id),
             Self::EndWorker(x) => id("attempt_id", &x.attempt_id),
             Self::Resume(_) => Ok(()),
             Self::Stop(x) => id("prompt", &x.prompt),
@@ -138,15 +149,11 @@ fn valid_summary(s: &Summary) -> bool {
         && id("provider", &s.provider).is_ok()
         && match &s.start {
             Start::Ready(_) => true,
-            Start::Starting(x) => id("attempt", &x.attempt_id).is_ok(),
+            Start::Starting(x) => id("attempt", &x.attempt_id).is_ok() && valid_detail(&x.reason),
             Start::Held(x) => valid_detail(&x.reason),
             Start::Refused(x) => valid_detail(&x.reason),
             Start::Pending(x) => valid_detail(&x.reason),
-            Start::Unknown(x) => {
-                id("attempt", &x.attempt_id).is_ok()
-                    && (x.link == format!("/sessions/{}", s.session)
-                        || x.link == format!("/previous/sessions/{}", s.session))
-            }
+            Start::Unknown(x) => valid_unknown(x, &s.session),
         }
 }
 
@@ -154,31 +161,37 @@ fn valid_detail(value: &str) -> bool {
     !value.trim().is_empty() && value.chars().count() <= 512
 }
 
-fn valid_item(item: &Entry) -> bool {
+fn valid_unknown(value: &Unknown, session: &str) -> bool {
+    id("attempt", &value.attempt_id).is_ok() && value.link == format!("/sessions/{session}")
+}
+
+fn valid_approval(y: &Approval) -> bool {
+    id("request", &y.request).is_ok()
+        && y.epoch <= MAX_COUNT
+        && y.sequence <= MAX_COUNT
+        && text("question", &y.question).is_ok()
+        && (1..=16).contains(&y.options.len())
+        && y.options.iter().all(|o| id("option", o).is_ok())
+}
+
+fn valid_item(item: &Entry, session: &str) -> bool {
     id("prompt", &item.prompt).is_ok()
-        && item.text.chars().count() <= 8192
-        && !item.text.trim().is_empty()
+        && text("text", &item.text).is_ok()
         && match &item.state {
             Visible::Delivered(x) => {
                 x.reply.chars().count() <= 8192 && x.reference.as_deref().is_none_or(valid_detail)
             }
-            Visible::Unknown(x) => valid_detail(&x.link),
-            Visible::Ended(x) => valid_detail(&x.reason),
-            Visible::Running(_) | Visible::Sending(_) => true,
+            Visible::Unknown(x) => valid_unknown(x, session),
             Visible::Held(x) => valid_detail(&x.reason),
+            Visible::Ended(x) => valid_detail(&x.reason),
+            Visible::Running(x) => x.approval.as_ref().is_none_or(valid_approval),
+            Visible::Sending(x) => id("attempt", &x.attempt_id).is_ok(),
             Visible::Kept(x) => valid_detail(&x.reason),
             Visible::Waiting(x) => match &x.reason {
                 Wait::Queued(_) => true,
                 Wait::Unavailable(u) => valid_detail(&u.reason),
-                Wait::Unknown(y) => valid_detail(&y.link),
-                Wait::Approval(y) => {
-                    id("request", &y.request).is_ok()
-                        && y.epoch <= MAX_COUNT
-                        && y.sequence <= MAX_COUNT
-                        && text("question", &y.question).is_ok()
-                        && (1..=16).contains(&y.options.len())
-                        && y.options.iter().all(|o| id("option", o).is_ok())
-                }
+                Wait::Unknown(y) => valid_unknown(y, session),
+                Wait::Approval(y) => valid_approval(y),
             },
         }
 }
@@ -195,6 +208,7 @@ impl Response {
                 request.key() == Some((&x.operation, &x.session))
                     && match (&x.start, request) {
                         (Some(start), Request::Create(q)) => valid_summary(&Summary {
+                            worker: None,
                             issue: None,
                             session: q.session.clone(),
                             provider: q.provider.clone(),
@@ -234,5 +248,5 @@ fn valid_page(x: &RecordPage, session: &str) -> bool {
         && x.items.len() <= 32
         && x.items
             .iter()
-            .all(|item| valid_item(item) && seen.insert(&item.prompt))
+            .all(|item| valid_item(item, session) && seen.insert(&item.prompt))
 }

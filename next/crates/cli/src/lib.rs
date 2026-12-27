@@ -1,21 +1,26 @@
 //! CLI adapter. Both the binary and tests use the same HTTP client.
 use clap::{Parser, Subcommand};
-use service::{MAX_RESPONSE, PATH, generated::*};
-use std::{net::SocketAddr, time::Duration};
+use service::{MAX_RESPONSE, generated::*};
+mod transport;
+use std::{path::PathBuf, time::Duration};
+use transport::{Destination, Endpoint};
 
 #[derive(Parser)]
 #[command(about = "Use the session service. Choose a unique operation ID for each change.")]
 pub struct Cli {
-    /// Loopback address printed by the fixture, including port.
+    /// HTTPS origin, or a bare loopback address for the local fixture.
     #[arg(long)]
-    endpoint: SocketAddr,
+    endpoint: Endpoint,
+    /// Path to a private, user-owned file containing one bearer credential.
+    #[arg(long)]
+    credential_file: Option<PathBuf>,
     #[command(subcommand)]
     action: Action,
 }
 
 #[derive(Subcommand)]
 enum Action {
-    /// Register a session on the configured fixture provider.
+    /// Register a session on the configured provider.
     Create {
         operation: Id,
         session: Id,
@@ -121,6 +126,7 @@ impl From<Action> for Request {
                 text,
             } => Self::Prompt(Prompt {
                 tag: PromptTag::Prompt,
+                after_stop: None,
                 operation,
                 session,
                 text,
@@ -242,7 +248,8 @@ impl Cli {
         let mut after = None;
         loop {
             let read = Self {
-                endpoint: self.endpoint,
+                endpoint: self.endpoint.clone(),
+                credential_file: self.credential_file.clone(),
                 action: Action::History {
                     after,
                     session: session.clone(),
@@ -292,13 +299,12 @@ impl Cli {
 
     pub async fn execute(self) -> Result<Response, String> {
         let request = Request::from(self.action);
-        if !self.endpoint.ip().is_loopback() {
-            return Err("the fixture requires a loopback endpoint".into());
-        }
+        let destination = self.endpoint.prepare(self.credential_file.as_deref())?;
         if let Err(problem) = request.validate() {
             return Ok(Response::Problem(problem));
         }
-        send(self.endpoint, &request).await.map_err(|error| {
+        send(&destination, &request).await.map_err(|_| {
+            let error="no verified service reply";
             match request.key() {
                 Some((operation, session)) if matches!(request,Request::Create(_)) => format!("start unknown: {error}. Use lookup {session} {operation}. No retry."),
                 Some((operation, session)) => format!("outcome unknown for {operation}: {error}. Inspect list or history {session} before acting. No retry."),
@@ -309,36 +315,57 @@ impl Cli {
 }
 
 async fn send(
-    endpoint: SocketAddr,
+    destination: &Destination,
     request: &Request,
 ) -> Result<Response, Box<dyn std::error::Error>> {
-    let mut response = reqwest::Client::builder()
+    let client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
         .timeout(Duration::from_secs(10))
-        .build()?
-        .post(format!("http://{endpoint}{PATH}"))
-        .header("content-type", "application/json")
-        .body(serde_json::to_vec(request)?)
-        .send()
-        .await?;
-    let status = response.status();
-    if status != reqwest::StatusCode::OK && !status.is_client_error() {
-        return Err(format!("unexpected HTTP status {status}").into());
-    }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await? {
-        if chunk.len() > MAX_RESPONSE - bytes.len() {
-            return Err("response exceeds size limit".into());
+        .build()?;
+    let body = serde_json::to_vec(request)?;
+    let mut delays = [50, 150].into_iter();
+    loop {
+        let mut response = destination
+            .post(&client)
+            .header("content-type", "application/json")
+            .body(body.clone())
+            .send()
+            .await?;
+        let status = response.status();
+        if status != reqwest::StatusCode::OK && !status.is_client_error() {
+            return Err(format!("unexpected HTTP status {status}").into());
         }
-        bytes.extend_from_slice(&chunk);
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await? {
+            if chunk.len() > MAX_RESPONSE - bytes.len() {
+                return Err("response exceeds size limit".into());
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        let reply: Response = serde_json::from_slice(&bytes)?;
+        if destination.reflected(&serde_json::to_vec(&reply)?)
+            || !reply.matches_request(request)
+            || status.is_client_error() != matches!(reply, Response::Problem(_))
+        {
+            return Err("response does not match request".into());
+        }
+        if status == reqwest::StatusCode::CONFLICT
+            && matches!(request, Request::Prompt(_))
+            && let Response::Problem(problem) = &reply
+            && problem.field == "operation"
+            && problem.value.is_empty()
+            && matches!(
+                problem.rule.as_str(),
+                "not accepted: session busy, retry with the same operation ID"
+                    | "not accepted: session changed, retry with the same operation ID"
+            )
+            && let Some(delay) = delays.next()
+        {
+            tokio::time::sleep(Duration::from_millis(delay)).await;
+            continue;
+        }
+        return Ok(reply);
     }
-    let reply: Response = serde_json::from_slice(&bytes)?;
-    if !reply.matches_request(request)
-        || status.is_client_error() != matches!(reply, Response::Problem(_))
-    {
-        return Err("response does not match request".into());
-    }
-    Ok(reply)
 }

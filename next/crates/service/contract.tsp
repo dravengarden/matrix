@@ -14,7 +14,11 @@ alias ListTag = "list";
 alias HistoryTag = "history";
 alias ReasonsTag = "reasons";
 model Create { tag: CreateTag; operation: Id; session: Id; provider: Id; first?: Body; }
-model Prompt { tag: PromptTag; operation: Id; session: Id; text: Body; }
+alias StoppedQueue = List<Id, 128>;
+enum QueueAction { send_all, drop }
+model QueueView { prompts: StoppedQueue; }
+model QueueChoice { action: QueueAction; prompts: StoppedQueue; }
+model Prompt { tag: PromptTag; operation: Id; session: Id; text: Body; after_stop?: QueueChoice; }
 model Stop { tag: StopTag; operation: Id; session: Id; prompt: Id; }
 model Approve { tag: ApproveTag; operation: Id; session: Id; epoch: Count; sequence: Count; request: Id; option: Id; }
 model Lookup { tag: LookupTag; session: Id; operation: Id; }
@@ -32,7 +36,9 @@ alias DismissTag = "dismiss";
 model Dismiss { tag: DismissTag; operation: Id; session: Id; input_id: Detail; }
 alias EndWorkerTag = "end_worker";
 model EndWorker { tag: EndWorkerTag; operation: Id; session: Id; attempt_id: Id; }
-union Request { EndWorker, Dismiss, Reevaluate, ReadReply, Resume, Create, Prompt, Stop, Approve, Lookup, ListSessions, History, Reasons }
+alias EndAnywayTag = "end_anyway";
+model EndAnyway { tag: EndAnywayTag; operation: Id; session: Id; end_id: Id; }
+union Request { EndAnyway, EndWorker, Dismiss, Reevaluate, ReadReply, Resume, Create, Prompt, Stop, Approve, Lookup, ListSessions, History, Reasons }
 
 alias ReadyTag = "ready";
 alias UnknownTag = "unknown";
@@ -44,13 +50,15 @@ alias StartingTag = "starting";
 alias RefusedTag = "refused";
 alias HeldReason = NonBlankText<512>;
 model Held { tag: HeldTag; reason: HeldReason; }
-model Pending { tag: PendingTag; reason: Detail; }
-model Starting { tag: StartingTag; attempt_id: Id; }
-model Refused { tag: RefusedTag; reason: Detail; }
+model Pending { tag: PendingTag; reason: HeldReason; }
+model Starting { tag: StartingTag; attempt_id: Id; reason: HeldReason; }
+model Refused { tag: RefusedTag; reason: HeldReason; }
 union Start { Ready, Unknown, Held, Pending, Starting, Refused }
 enum IssueState { waiting, held }
 model InputIssue { input_id: Detail; state: IssueState; reason: HeldReason; }
-model Summary { session: Id; provider: Id; start: Start; issue?: InputIssue; }
+enum WorkerState { available, ending, ended, `unknown` }
+model WorkerView { attempt_id: Id; state: WorkerState; reason?: Detail; }
+model Summary { session: Id; provider: Id; start: Start; issue?: InputIssue; worker?: WorkerView; }
 alias Sessions = List<Summary, 64>;
 
 alias ApprovalTag = "approval";
@@ -72,7 +80,7 @@ alias RunningTag = "running";
 alias EndedTag = "ended";
 model Sending { tag: SendingTag; attempt_id: Id; }
 model Running { tag: RunningTag; approval?: Approval; }
-model Ended { tag: EndedTag; reason: Detail; }
+model Ended { tag: EndedTag; reason: HeldReason; }
 union Visible { Held, Waiting, Delivered, Kept, Sending, Running, Ended, Unknown }
 model Entry { prompt: Id; text: Body; state: Visible; }
 alias Entries = List<Entry, 32>;
@@ -83,9 +91,9 @@ alias RecordTag = "record";
 alias ErrorTag = "error";
 model Accepted { tag: AcceptedTag; session: Id; operation: Id; start?: Start; }
 model Listing { tag: ListingTag; sessions: Sessions; next?: PageCursor; }
-model RecordPage { tag: RecordTag; summary: Summary; items: Entries; next?: PageCursor; }
+model RecordPage { tag: RecordTag; summary: Summary; items: Entries; next?: PageCursor; stopped_queue?: QueueView; }
 model Problem { tag: ErrorTag; field: Detail; rule: Detail; value: Detail; }
 alias LookupResultTag = "lookup_result";
-model LookupResult { tag: LookupResultTag; operation: Id; record: RecordPage; }
+model LookupResult { tag: LookupResultTag; operation: Id; record: RecordPage; not_written?: Detail; }
 union Response { ReplyPage, Accepted, LookupResult, Listing, RecordPage, Problem }
 model Contract { command: Request; state: Response; }

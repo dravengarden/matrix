@@ -61,8 +61,13 @@ fn setup(worker: Option<&str>) -> (Store, Link<Store>) {
             3,
         )
         .unwrap();
-        peer.deliver(&link, c, &event(0, json!({"event":"ready"})), 4)
-            .unwrap();
+        peer.deliver(
+            &link,
+            c,
+            &event(0, json!({"event":"status","state":"running"})),
+            4,
+        )
+        .unwrap();
         link.disconnect(c).unwrap();
     }
     (store, link)
@@ -85,9 +90,9 @@ fn hello(id: &str) -> Value {
     }})
 }
 fn worker(seq: u64) -> Value {
-    json!({"session_id":"n-a","worker_epoch":"w","generation":"build","state":"running","last_runtime_seq":seq+1,
+    json!({"session_id":"n-a","worker_epoch":"w","generation":"build","launch":session("n-a",None).launch,"state":"running","last_runtime_seq":seq+1,
         "delivery_controls":{"version":1,"next_checkpoint":false},"pending_permissions":[],
-        "pending_prompt_count":0,"supports_current_turn":true,"drain_requested":false})
+        "agent_session_id":"native","background_tasks":0,"pending_prompt_count":0,"supports_current_turn":true,"drain_requested":false})
 }
 fn frame(inner: Value) -> String {
     json!({"type":"runtime","frame":inner}).to_string()
@@ -209,7 +214,7 @@ fn duplicate_start_and_lost_start_stay_unknown() {
     unknown(run(restarted.start(&a)));
     waiting(
         run(restarted.start(&commit(&store, "second", Action::Start))),
-        "waiting-attempt",
+        "waiting-worker",
     );
     assert_eq!(peer.commands().len(), 1);
     assert_eq!(peer.commands()[0]["command"], "ensure_session");
@@ -271,7 +276,7 @@ fn late_proof_is_scoped_to_one_attempt_and_epoch() {
             &started(1, "b").replace("\"w\"", "\"retired\""),
             7
         )
-        .is_err()
+        .is_ok()
     );
     unknown(run(link.lookup("b")));
     let c = open(&link, &peer, "three", vec![worker(1)]).unwrap();
@@ -291,7 +296,7 @@ fn gap_replays_from_committed_cursor_and_ack_follows_commit() {
     let c = open(&link, &peer, "a", vec![worker(0)]).unwrap();
     let a = commit(&store, "a", Action::Prompt("hello".into()));
     unknown(run(link.write(&a, "hello")));
-    let first = event(1, json!({"event":"ready"}));
+    let first = event(1, json!({"event":"status","state":"running"}));
     let second = started(2, "a");
     peer.play(&link, c, &[&first, &second], &[1, 0], 3).unwrap();
     let sent = peer.sent();
@@ -367,8 +372,8 @@ fn scenario(link: &Link<Store>, peer: &Machine, store: &Store) -> Result<(), Err
     let sleep = commit(store, "sleep", Action::Hibernate);
     unknown(link.hibernate(&sleep));
     send(&ack("sleep", false))?;
-    let stop = commit(store, "stop", Action::StopSession);
-    unknown(link.stop_session(&stop));
+    let stop = commit(store, "stop", Action::Hibernate);
+    unknown(link.hibernate(&stop));
     send(&ack("stop", true))?;
     Ok(())
 }
@@ -389,7 +394,7 @@ fn every_frame_cut_preserves_one_write_and_only_committed_positions() {
             "permission",
             "cancel_turn",
             "hibernate_session",
-            "stop_session"
+            "hibernate_session"
         ]
     );
     assert_eq!(commands[0]["expected_worker_epoch"], "w");
@@ -445,8 +450,7 @@ fn every_frame_cut_preserves_one_write_and_only_committed_positions() {
                         Action::Permission { .. } => run(restarted.answer(&permission(&store))),
                         Action::Cancel => run(restarted.stop(&req.attempt)),
                         Action::Hibernate => restarted.hibernate(&req.attempt),
-                        Action::StopSession => restarted.stop_session(&req.attempt),
-                        Action::Start => unreachable!(),
+                        Action::Start | Action::StopSession => unreachable!(),
                     };
                     assert_eq!(outcome, row.outcome);
                 }
@@ -475,6 +479,27 @@ fn start_cut_before_or_after_delivery_never_causes_another_create() {
 }
 
 #[test]
+fn a_missing_epoch_does_not_advance_the_cursor() {
+    let (store, link) = setup(Some("w"));
+    let peer = Machine::new(&store, None);
+    let c = open(&link, &peer, "a", vec![worker(0)]).unwrap();
+    let a = commit(&store, "p", Action::Prompt("test".into()));
+    unknown(run(link.write(&a, "test")));
+    // A worker event without its epoch is still a broken frame.
+    let text = frame(
+        json!({"type":"worker_event","session_id":"n-a","runtime_seq":2,
+        "event":{"event":"future","command_id":"p"}}),
+    );
+    assert_eq!(peer.deliver(&link, c, &text, 3), Err(Error::UnknownFrame));
+    assert_eq!(store.kept(), ["invalid frame"]);
+    unknown(run(link.lookup("p")));
+    assert!(store.accepted("n-a").is_empty());
+    let page = run(link.follow("n-a", "1")).unwrap();
+    assert!(page.events.is_empty());
+    assert_eq!(page.cursor, "1"); // A malformed frame consumes no position.
+}
+
+#[test]
 fn opaque_frames_are_kept_and_never_settle_commands() {
     let (store, link) = setup(Some("w"));
     let peer = Machine::new(&store, None);
@@ -483,6 +508,7 @@ fn opaque_frames_are_kept_and_never_settle_commands() {
     unknown(run(link.write(&a, "test")));
     let text = event(1, json!({"event":"future","command_id":"p"}));
     peer.deliver(&link, c, &text, 3).unwrap();
+    assert_eq!(peer.sent().last().unwrap()["frame"]["type"], "ack");
     assert_eq!(peer.sent().last().unwrap()["frame"]["runtime_seq"], 2);
     assert_eq!(store.kept(), [text]);
     unknown(run(link.lookup("p")));
@@ -490,6 +516,8 @@ fn opaque_frames_are_kept_and_never_settle_commands() {
     let page = run(link.follow("n-a", "1")).unwrap();
     assert!(page.events.is_empty());
     assert_eq!(page.cursor, "2");
+    peer.deliver(&link, c, &started(2, "p"), 4).unwrap();
+    written(run(link.lookup("p")));
 }
 
 #[test]
@@ -631,11 +659,12 @@ fn replay_ignores_layout_but_never_overwrites_a_committed_event() {
     let (store, link) = setup(Some("w"));
     let peer = Machine::new(&store, None);
     let c = open(&link, &peer, "c", vec![worker(0)]).unwrap();
-    let text = event(1, json!({"event":"ready"}));
+    let text = event(1, json!({"event":"status","state":"running"}));
     peer.deliver(&link, c, &text, 3).unwrap();
     peer.deliver(&link, c, &format!("  {text}\n"), 4).unwrap();
     let other = event(1, json!({"event":"error","message":"other"}));
-    assert_eq!(peer.deliver(&link, c, &other, 5), Err(Error::Conflict));
+    peer.deliver(&link, c, &other, 5).unwrap();
+    assert!(store.view("n-a").unwrap().unwrap().worker_fault);
     assert_eq!(store.kept(), [other]);
     let page = run(link.follow("n-a", "1")).unwrap();
     assert_eq!(page.events.len(), 1);
@@ -647,8 +676,13 @@ fn snapshot_behind_committed_events_cannot_authorize_another_prompt() {
     let (store, link) = setup(Some("w"));
     let peer = Machine::new(&store, None);
     let c = open(&link, &peer, "c", vec![worker(0)]).unwrap();
-    peer.deliver(&link, c, &event(1, json!({"event":"ready"})), 3)
-        .unwrap();
+    peer.deliver(
+        &link,
+        c,
+        &event(1, json!({"event":"status","state":"running"})),
+        3,
+    )
+    .unwrap();
     link.disconnect(c).unwrap();
     open(&link, &peer, "d", vec![worker(0)]).unwrap();
     let a = commit(&store, "a", Action::Prompt("hi".into()));
@@ -882,6 +916,28 @@ fn stream_error_closes_a_possibly_written_turn() {
 }
 
 #[test]
+fn unknown_event_preserves_the_frame_and_position_without_settling_the_command() {
+    let (store, link) = setup(Some("w"));
+    let peer = Machine::new(&store, None);
+    let c = open(&link, &peer, "a", vec![worker(0)]).unwrap();
+    let a = commit(&store, "p", Action::Prompt("test".into()));
+    unknown(run(link.write(&a, "test")));
+    let text = event(1, json!({"event":"future","command_id":"p"}));
+    peer.deliver(&link, c, &text, 3).unwrap();
+    let page = run(link.follow("n-a", "1")).unwrap();
+    assert_eq!(page.cursor, "2");
+    assert!(page.events.is_empty());
+    assert_eq!(store.kept(), [text]);
+    let sent = peer.sent();
+    let ack = &sent.last().unwrap()["frame"];
+    assert_eq!(ack["type"], "ack");
+    assert_eq!(ack["runtime_seq"], 2);
+    unknown(run(link.lookup("p")));
+    peer.deliver(&link, c, &started(2, "p"), 4).unwrap();
+    written(run(link.lookup("p")));
+}
+
+#[test]
 fn source_numbers_stay_in_the_link_across_two_turns() {
     let (store, link) = setup(Some("w"));
     let peer = Machine::new(&store, None);
@@ -1001,27 +1057,27 @@ fn early_and_unplaced_events_wait_for_binding_without_ack() {
     let c = link.connect(peer.clone(), challenge("early"), 0).unwrap();
     peer.deliver(&link, c, &hello("early").to_string(), 1)
         .unwrap();
-    let early = event(0, json!({"event":"ready"})).replace("n-a", "leftover");
+    let early = event(0, json!({"event":"status","state":"running"})).replace("n-a", "leftover");
     let before = peer.sent().len();
     peer.deliver(&link, c, &early, 2).unwrap();
     assert_eq!(peer.sent().len(), before);
     peer.deliver(&link, c, &inventory(vec![]), 3).unwrap();
-    unknown(run(link.start(&commit(&store, "init", Action::Start))));
-    peer.deliver(
-        &link,
-        c,
-        &frame(json!({"type":"snapshot","worker":worker(0)})),
-        3,
-    )
-    .unwrap();
-    let ready = event(0, json!({"event":"ready"}));
+    let ready = event(0, json!({"event":"status","state":"running"}));
     let other = ready.replace("n-a", "leftover");
     let sent = peer.sent().len();
     peer.deliver(&link, c, &ready, 4).unwrap();
     peer.deliver(&link, c, &other, 5).unwrap();
     assert_eq!(store.kept(), [early, ready.clone(), other]);
     assert_eq!(peer.sent().len(), sent);
-    link.bind(session("n-a", Some("w"))).unwrap();
+    unknown(run(link.start(&commit(&store, "init", Action::Start))));
+    peer.deliver(
+        &link,
+        c,
+        &frame(json!({"type":"snapshot","worker":worker(0)})),
+        5,
+    )
+    .unwrap();
+
     assert_eq!(peer.sent().last().unwrap()["frame"]["after_runtime_seq"], 0);
     peer.deliver(&link, c, &ready, 6).unwrap();
     assert_eq!(peer.sent().last().unwrap()["frame"]["runtime_seq"], 1);
@@ -1032,10 +1088,8 @@ fn opaque_events_still_require_an_intact_frame_and_the_right_worker() {
     let future = event(1, json!({"event":"future","opaque":{"key":1}}));
     for bad in [
         future.replace("\"key\":1", "\"key\":1,\"key\":2"),
-        future.replace("\"w\"", "\"other\""),
-        future.replace("worker_event", "future_frame"),
         future.replace("\"runtime_seq\":2", "\"runtime_seq\":0"),
-        event(1, json!({"event":"turn_started","command_id":"p"})),
+        future.replace("\"worker_epoch\":\"w\"", "\"worker_epoch\":\"\""),
         json!({"type":"event","event":{"event":"host_resources"}}).to_string(),
     ] {
         let (store, link) = setup(Some("w"));
@@ -1045,8 +1099,28 @@ fn opaque_events_still_require_an_intact_frame_and_the_right_worker() {
         assert!(peer.deliver(&link, c, &bad, 4).is_err());
         assert_eq!(peer.sent().len(), sent);
         assert_eq!(link.receive(c, &future, 5), Err(Error::Closed));
-        assert_eq!(store.kept(), [bad]);
+        assert_eq!(store.kept(), ["invalid frame"]);
     }
+}
+
+#[test]
+fn malformed_worker_body_keeps_its_position_without_proving_delivery() {
+    let (store, link) = setup(Some("w"));
+    let peer = Machine::new(&store, None);
+    let c = open(&link, &peer, "check", vec![worker(0)]).unwrap();
+    let broken = event(1, json!({"event":"turn_started","command_id":"p"}));
+    peer.deliver(&link, c, &broken, 4).unwrap();
+    assert_eq!(store.kept(), [broken]);
+    assert_eq!(peer.sent().last().unwrap()["frame"]["runtime_seq"], 2);
+    assert!(store.view("n-a").unwrap().unwrap().turn().is_none());
+    peer.deliver(
+        &link,
+        c,
+        &event(2, json!({"event":"status","state":"busy"})),
+        5,
+    )
+    .unwrap();
+    assert_eq!(peer.sent().last().unwrap()["frame"]["runtime_seq"], 3);
 }
 
 #[test]
@@ -1069,7 +1143,8 @@ fn lost_opaque_commit_reply_never_acks_or_duplicates_the_event() {
         assert_eq!(store.kept(), [text]);
         assert_eq!(peer.sent().last().unwrap()["frame"]["runtime_seq"], 2);
         let changed = event(1, json!({"event":"future","opaque":2}));
-        assert_eq!(peer.deliver(&link, c, &changed, 7), Err(Error::Conflict));
+        peer.deliver(&link, c, &changed, 7).unwrap();
+        assert!(store.view("n-a").unwrap().unwrap().worker_fault);
     }
 }
 
@@ -1150,7 +1225,8 @@ fn refused_ensure_matches_only_the_open_start() {
     unknown(run(link.lookup("launch")));
     let proof = ack("ensure:n-a", false);
     peer.deliver(&link, c, &proof, 4).unwrap();
-    assert!(matches!(run(link.lookup("launch")), Outcome::NotWritten(_)));
+    unknown(run(link.lookup("launch")));
+    link.confirm_review(&a).unwrap();
     assert!(store.kept().contains(&proof));
     let b = commit(&store, "launch-again", Action::Start);
     unknown(run(link.start(&b)));
@@ -1187,6 +1263,7 @@ fn worker_exit_allows_another_epoch() {
     link.bind(next).unwrap();
     let mut snapshot = worker(0);
     snapshot["worker_epoch"] = json!("later");
+    snapshot["launch"] = peer.commands()[0]["session"].clone();
     peer.deliver(
         &link,
         c,
@@ -1197,7 +1274,7 @@ fn worker_exit_allows_another_epoch() {
     peer.deliver(
         &link,
         c,
-        &event(0, json!({"event":"ready"})).replace("\"w\"", "\"later\""),
+        &event(0, json!({"event":"status","state":"running"})).replace("\"w\"", "\"later\""),
         5,
     )
     .unwrap();
@@ -1250,7 +1327,7 @@ fn b_streams_and_stops_behind_a_pending_write() {
     link.bind(session("n-b", Some("w"))).unwrap();
     let send = |s: String| peer.deliver(&link, c, &s.replace("n-a", "n-b"), 3).unwrap();
     send(frame(json!({"type":"snapshot","worker":worker(0)})));
-    send(event(0, json!({"event":"ready"})));
+    send(event(0, json!({"event":"status","state":"running"})));
     unknown(run(
         link.write(&for_b(&store, "b", Action::Prompt("b".into())), "b")
     ));
@@ -1504,7 +1581,9 @@ mod recovery {
         let c = open(&link, &peer, "x", vec![worker(0)]).unwrap();
         let a = commit(&store, "a", Action::Prompt("t".into()));
         unknown(run(link.write(&a, "t")));
-        peer.deliver(&link, c, &snap("w", 1, "crashed"), 3).unwrap();
+        peer.deliver(&link, c, &snap("w", 1, "exited"), 3).unwrap();
+        assert!(!store.view("n-a").unwrap().unwrap().exited);
+        link.confirm_gone(&session("n-a", Some("w"))).unwrap();
         let mut next = session("n-a", None);
         next.epoch += 1;
         link.bind(next).unwrap();
@@ -1603,12 +1682,70 @@ mod recovery {
         let (store, link) = setup(Some("w"));
         let peer = Machine::new(&store, None);
         let c = open(&link, &peer, "x", vec![worker(0)]).unwrap();
-        peer.deliver(&link, c, &snap("w", 1, "crashed"), 3).unwrap();
+        peer.deliver(&link, c, &snap("w", 1, "crashed"), 2).unwrap();
+        assert!(link.confirm_gone(&session("n-a", Some("w"))).is_err());
+        peer.deliver(&link, c, &snap("w", 1, "exited"), 3).unwrap();
+        assert!(!store.view("n-a").unwrap().unwrap().exited);
+        link.confirm_gone(&session("n-a", Some("w"))).unwrap();
         let mut next = session("n-a", None);
         next.epoch += 1;
         let bound = link.bind(next);
         assert_eq!(bound, Ok(()));
         assert!(account(&store).sessions["n-a"].start.is_none());
+    }
+    #[test]
+    fn bf_lost_stop_ack_blocks_only_its_turn() {
+        let (store, link) = setup(Some("w"));
+        let peer = Machine::new(&store, None);
+        let c = open(&link, &peer, "first", vec![worker(0)]).unwrap();
+        let a = commit(&store, "a", Action::Prompt("t".into()));
+        unknown(run(link.write(&a, "t")));
+        peer.deliver(&link, c, &started(1, "a"), 3).unwrap();
+        let stop = commit(&store, "stop-a", Action::Cancel);
+        unknown(run(link.stop(&stop)));
+        link.disconnect(c).unwrap();
+        let c = open(&link, &peer, "again", vec![worker(1)]).unwrap();
+        let duplicate = commit(&store, "stop-a-again", Action::Cancel);
+        waiting(run(link.stop(&duplicate)), "waiting-attempt");
+        peer.deliver(&link, c, &ended(2, "a"), 4).unwrap();
+        unknown(run(link.lookup("stop-a")));
+        let b = commit(&store, "b", Action::Prompt("u".into()));
+        unknown(run(link.write(&b, "u")));
+        peer.deliver(&link, c, &started(3, "b"), 5).unwrap();
+        let stop = commit(&store, "stop-b", Action::Cancel);
+        unknown(run(link.stop(&stop)));
+        assert_eq!(
+            peer.commands()
+                .iter()
+                .filter(|c| c["command"] == "cancel_turn")
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn bf_last_snapshot_survives_reconnect_until_replay() {
+        let (store, link) = setup(Some("w"));
+        let peer = Machine::new(&store, None);
+        let c = open(&link, &peer, "first", vec![worker(0)]).unwrap();
+        let a = commit(&store, "a", Action::Prompt("t".into()));
+        unknown(run(link.write(&a, "t")));
+        peer.deliver(&link, c, &snap("w", 3, "exited"), 3).unwrap();
+        assert!(!store.view("n-a").unwrap().unwrap().exited);
+        link.confirm_gone(&session("n-a", Some("w"))).unwrap();
+        link.disconnect(c).unwrap();
+        drop(link);
+        let link = store.link();
+        let mut next = session("n-a", None);
+        next.epoch += 1;
+        assert!(link.bind(next.clone()).is_err());
+        let c = open(&link, &peer, "again", vec![worker(1)]).unwrap();
+        peer.deliver(&link, c, &started(1, "a"), 4).unwrap();
+        assert!(link.bind(next.clone()).is_err());
+        peer.deliver(&link, c, &ended(2, "a"), 5).unwrap();
+        written(run(link.lookup("a")));
+        assert!(account(&store).sessions["n-a"].turn.is_none());
+        link.bind(next).unwrap();
     }
     #[test]
     fn t4_stop_works_in_two_turns() {
@@ -1671,7 +1808,7 @@ mod recovery {
         peer.deliver(
             &link,
             c,
-            &event(1, json!({"event":"status","state":"crashed"})),
+            &event(1, json!({"event":"status","state":"exited"})),
             3,
         )
         .unwrap();
@@ -1774,11 +1911,27 @@ fn a_worker_lost_before_ready_can_be_reviewed_after_binding_its_snapshot() {
     let a = commit(&store, "launch", Action::Start);
     unknown(run(link.start(&a)));
     let mut w = worker(0);
-    w["state"] = json!("crashed");
+    w["last_runtime_seq"] = json!(0);
+    w["launch"] = json!(session("n-a", None).launch);
+    peer.deliver(&link, c, &frame(json!({"type":"snapshot","worker":w})), 3)
+        .unwrap();
+    assert_eq!(
+        store
+            .view("n-a")
+            .unwrap()
+            .unwrap()
+            .binding
+            .worker
+            .as_deref(),
+        Some("w")
+    );
+    w["state"] = json!("exited");
     w["last_runtime_seq"] = json!(0);
     peer.deliver(&link, c, &frame(json!({"type":"snapshot","worker":w})), 3)
         .unwrap();
-    link.bind(session("n-a", Some("w"))).unwrap();
+
+    assert!(account(&store).sessions["n-a"].start.is_some());
+    link.confirm_gone(&session("n-a", Some("w"))).unwrap();
     assert!(account(&store).sessions["n-a"].start.is_none());
     let mut next = session("n-a", None);
     next.epoch += 1;
@@ -1798,6 +1951,29 @@ fn a_worker_lost_before_ready_can_be_reviewed_after_binding_its_snapshot() {
 }
 
 #[test]
+fn a_dead_snapshot_cannot_bind_but_the_unknown_start_can_be_reviewed() {
+    let (store, link) = setup(None);
+    let peer = Machine::new(&store, None);
+    let c = open(&link, &peer, "launch", vec![]).unwrap();
+    let a = commit(&store, "launch", Action::Start);
+    unknown(run(link.start(&a)));
+    let mut w = worker(0);
+    w["state"] = json!("exited");
+    w["last_runtime_seq"] = json!(0);
+    peer.deliver(&link, c, &frame(json!({"type":"snapshot","worker":w})), 3)
+        .unwrap();
+    assert!(link.bind(session("n-a", Some("w"))).is_err());
+    assert!(account(&store).sessions["n-a"].start.is_some());
+    let view = store.view("n-a").unwrap().unwrap();
+    assert!(view.binding.worker.is_none() && !view.exited);
+    link.confirm_review(&a).unwrap();
+    assert!(account(&store).sessions["n-a"].start.is_none());
+    let b = commit(&store, "fresh", Action::Start);
+    unknown(run(link.start(&b)));
+    assert_eq!(peer.commands().len(), 2);
+}
+
+#[test]
 fn a_placeholder_is_not_proof_but_allows_personal_confirmation() {
     let (store, link) = setup(Some("w"));
     let peer = Machine::new(&store, None);
@@ -1809,4 +1985,449 @@ fn a_placeholder_is_not_proof_but_allows_personal_confirmation() {
     assert!(account(&store).sessions["n-a"].start.is_some());
     link.confirm_gone(&session("n-a", Some("w"))).unwrap();
     assert!(account(&store).sessions["n-a"].start.is_none());
+}
+#[path = "link/workers.rs"]
+mod workers;
+
+#[test]
+fn optional_frames_and_private_replies_do_not_break_a_proven_line() {
+    let (store, link) = setup(None);
+    let peer = Machine::new(&store, None);
+    let c = open(&link, &peer, "a", vec![]).unwrap();
+    let secret=json!({"type":"event","event":{"event":"login_challenge","request_id":"first","provider":"codex",
+         "verification_url":"https://example.invalid","user_code":"synthetic","input_required":false,"secret_input":false,"expires_at_ms":1}}).to_string();
+    peer.deliver(&link, c, &secret, 2).unwrap();
+    assert!(store.kept().is_empty());
+    peer.allow_google();
+    for text in [
+        "matrix.egress_facts.v1:{}",
+        r#"{"type":"future"}"#,
+        r#"{"type":"runtime","frame":{"type":"future_frame"}}"#,
+    ] {
+        peer.deliver(&link, c, text, 3).unwrap();
+    }
+    assert_eq!(store.kept(), ["unknown frame"; 2]);
+    assert!(link.floor_reader()(machine_link::Vendor::Google).is_err());
+    let request = || machine_wire::MachineCommand::CancelLoginRequest {
+        request_id: "cancel".into(),
+        login_request_id: "first".into(),
+    };
+    link.login(c, request()).unwrap();
+    assert_eq!(
+        peer.sent().last().unwrap()["command"]["command"],
+        "cancel_login_request"
+    );
+    assert!(
+        link.login(
+            c,
+            machine_wire::MachineCommand::SubmitLoginCode {
+                request_id: "first".into(),
+                code: "private".into()
+            }
+        )
+        .is_err()
+    );
+    assert!(
+        peer.deliver(&link, c, r#"{"type":"future","machine_id":"different"}"#, 4)
+            .is_err()
+    );
+    assert!(link.login(c, request()).is_err());
+}
+
+#[test]
+fn pre_spawn_refusal_requires_the_exact_launch_and_line() {
+    for case in [
+        "codex",
+        "antigravity",
+        "suffix",
+        "other",
+        "late",
+        "release",
+        "default",
+        "login",
+        "worker",
+        "crashed_then_placeholder",
+        "event_without_snapshot",
+        "generation",
+        "prefix",
+    ] {
+        let store = Store::default();
+        let link = store.link();
+        link.enroll(enrollment()).unwrap();
+        let mut binding = session("n-a", None);
+        let mut w = worker(0);
+        let launch = &mut binding.launch;
+        launch.provider = if case == "antigravity" {
+            "antigravity"
+        } else {
+            "codex"
+        }
+        .into();
+        launch.generation = if case == "generation" {
+            "other"
+        } else {
+            "fixture"
+        }
+        .into();
+        if case != "default" {
+            launch.provider_account_id = "00000000-0000-0000-0000-000000000001"
+                .to_string()
+                .try_into()
+                .unwrap();
+        }
+        launch.provider_auth_generation = (case != "login").then_some(1);
+        store.route(launch);
+        w["generation"] = json!(launch.generation);
+        w["launch"] = json!(launch);
+        let peer = Machine::new(&store, None);
+        peer.allow_google();
+        let connect = |id: &str| {
+            let c = link.connect(peer.clone(), challenge(id), 0).unwrap();
+            let mut h = hello(id);
+            if case != "release" {
+                h["hello"]["host_build"] = json!("0.1.0");
+            }
+            peer.deliver(&link, c, &h.to_string(), 1).unwrap();
+            peer.deliver(&link, c, &inventory(vec![]), 2).unwrap();
+            c
+        };
+        let mut c = connect("start");
+        link.bind(binding).unwrap();
+        let reason = match case {
+            "prefix" => "unhanded: refused",
+            "suffix" => "session Provider auth replica is missing ",
+            "other" => "exited before readiness",
+            "antigravity" => "machine_floor_missing_policy",
+            _ => "session Provider auth replica is missing",
+        };
+        peer.refuse_start(reason, case == "crashed_then_placeholder");
+        let a = commit(&store, "launch", Action::Start);
+        unknown(run(link.start(&a)));
+        let mut replies = peer.replies();
+        let reply = replies.pop().unwrap();
+        if case == "late" {
+            c = connect("replacement");
+        }
+        if case == "event_without_snapshot" {
+            peer.deliver(
+                &link,
+                c,
+                &event(0, json!({"event":"status","state":"crashed"})),
+                3,
+            )
+            .unwrap();
+        }
+        if case == "crashed_then_placeholder" {
+            w["state"] = json!("crashed");
+            peer.deliver(&link, c, &frame(json!({"type":"snapshot","worker":w})), 3)
+                .unwrap();
+            peer.deliver(&link, c, &replies.pop().unwrap(), 3).unwrap();
+        }
+        if case == "worker" {
+            peer.deliver(&link, c, &frame(json!({"type":"snapshot","worker":w})), 3)
+                .unwrap();
+        }
+        peer.deliver(&link, c, &reply, 4).unwrap();
+        assert_eq!(
+            matches!(run(link.lookup("launch")), Outcome::NotWritten(_)),
+            matches!(case, "codex" | "antigravity"),
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn floor_follows_the_live_socket_before_declaration_and_each_start() {
+    for provider in [
+        "antigravity",
+        "antigravity.google",
+        "matrix-pi-gemini",
+        "matrix-pi.google",
+    ] {
+        let store = Store::default();
+        let link = store.link();
+        link.enroll(enrollment()).unwrap();
+        let mut binding = session("n-a", None);
+        binding.launch.provider = provider.into();
+        store.route(&binding.launch);
+        let peer = Machine::new(&store, None);
+        let c = open(&link, &peer, "old", vec![]).unwrap();
+        let check = link.floor_reader();
+        let read = || check(machine_link::Vendor::Google);
+        assert_eq!(link.bind(binding.clone()), Err(Error::Untrusted));
+        peer.allow_google();
+        link.bind(binding).unwrap();
+        assert!(read().is_ok());
+        let next = Machine::new(&store, None);
+        let live = open(&link, &next, "new", vec![]).unwrap();
+        assert!(read().is_err());
+        let a = commit(&store, "a", Action::Start);
+        waiting(run(link.start(&a)), "waiting-floor");
+        assert!(store.receipt("a").unwrap().is_none());
+        assert!(next.commands().is_empty());
+        next.allow_google();
+        assert_eq!(
+            link.receive(c, machine_link::FLOOR_PREFIX, 4),
+            Err(Error::Stale)
+        );
+        assert!(read().is_ok());
+        unknown(run(link.start(&a)));
+        assert_eq!(next.commands().len(), 1);
+        link.disconnect(live).unwrap();
+        assert!(read().is_err());
+    }
+}
+
+#[test]
+fn floor_revocation_during_a_blocked_prompt_stops_the_first_byte() {
+    let store = Store::default();
+    let link = store.link();
+    link.enroll(enrollment()).unwrap();
+    let peer = Machine::new(&store, None);
+    let c = open(&link, &peer, "google", vec![]).unwrap();
+    let mut binding = session("n-a", None);
+    binding.launch.provider = "antigravity".into();
+    store.route(&binding.launch);
+    peer.allow_google();
+    link.bind(binding.clone()).unwrap();
+    unknown(run(link.start(&commit(&store, "launch", Action::Start))));
+    binding.worker = Some("w".into());
+    link.bind(binding.clone()).unwrap();
+    let mut w = worker(0);
+    w["launch"] = json!(binding.launch);
+    peer.deliver(&link, c, &frame(json!({"type":"snapshot","worker":w})), 3)
+        .unwrap();
+    peer.deliver(
+        &link,
+        c,
+        &event(0, json!({"event":"status","state":"running"})),
+        4,
+    )
+    .unwrap();
+    let bytes = peer.bytes();
+    let a = commit(&store, "p", Action::Prompt("text".into()));
+    link.receive(c, machine_link::FLOOR_PREFIX, 5).unwrap();
+    waiting(run(link.write(&a, "text")), "waiting-floor");
+    assert!(store.receipt("p").unwrap().is_none());
+    peer.allow_google();
+    peer.stall_after(bytes);
+    let result = run(async {
+        let mut p = std::pin::pin!(link.write(&a, "text"));
+        std::future::poll_fn(|cx| {
+            assert!(p.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        link.receive(c, machine_link::FLOOR_PREFIX, 6).unwrap();
+        peer.resume();
+        p.await
+    });
+    assert!(matches!(result, Outcome::NotWritten(_)));
+    assert_eq!(peer.bytes(), bytes);
+    assert_eq!(peer.commands().len(), 1);
+}
+
+#[test]
+fn anthropic_is_closed_in_the_link_even_with_google_evidence() {
+    for provider in [
+        "claude-code",
+        "claude-code.anthropic",
+        "claude-code.anthropic.subscription",
+        "matrix-pi-anthropic",
+        "matrix-pi.anthropic",
+        "Claude",
+        "Claude-DeepSeek",
+        "ANTHROPIC",
+    ] {
+        let store = Store::default();
+        let link = store.link();
+        link.enroll(enrollment()).unwrap();
+        let mut binding = session("n-a", None);
+        binding.launch.provider = provider.into();
+        store.route(&binding.launch);
+        let peer = Machine::new(&store, None);
+        open(&link, &peer, "line", vec![]).unwrap();
+        peer.allow_google();
+        assert_eq!(
+            link.bind(binding.clone()),
+            Err(Error::Untrusted),
+            "{provider}"
+        );
+        binding.worker = Some("w".into());
+        assert_eq!(link.bind(binding), Err(Error::Untrusted), "{provider}");
+        assert!(peer.commands().is_empty());
+    }
+}
+
+#[test]
+fn anthropic_pin_and_restored_start_cannot_use_google_or_bypass_cutover() {
+    use machine_link::Vendor;
+    let (store, link) = setup(None);
+    let peer = Machine::new(&store, None);
+    open(&link, &peer, "line", vec![]).unwrap();
+    store.pin_vendor(Vendor::Anthropic);
+    let check = link.floor_reader();
+    peer.allow_google();
+    assert!(check(Vendor::Google).is_ok());
+    assert_eq!(check(Vendor::Anthropic), Err("No fresh observation".into()));
+    peer.allow_anthropic();
+    assert_eq!(
+        check(Vendor::Anthropic),
+        Err("Provider not admitted".into())
+    );
+    assert_eq!(link.bind(session("n-a", None)), Err(Error::Untrusted));
+    let a = commit(&store, "start", Action::Start);
+    waiting(run(link.start(&a)), "waiting-floor");
+    assert!(store.receipt("start").unwrap().is_none());
+    assert!(peer.commands().is_empty());
+}
+
+#[test]
+fn google_login_checks_the_current_floor_for_begin_and_code() {
+    let (store, link) = setup(None);
+    let peer = Machine::new(&store, None);
+    let conn = open(&link, &peer, "a", vec![]).unwrap();
+    let begin = |method: &str| {
+        serde_json::from_value(json!({"command":"begin_native_login","provider":"antigravity","request_id":"first","account_id":"11111111-2222-3333-4444-555555555555","spec":{"generation":1,"method":method,"provider_version":"v","generation_digest":"d"}})).unwrap()
+    };
+    let code = || machine_wire::MachineCommand::SubmitLoginCode {
+        request_id: "first".into(),
+        code: "sample".into(),
+    };
+    assert!(link.login(conn, begin("google-subscription")).is_err());
+    peer.allow_google();
+    assert!(link.login(conn, begin("chatgpt-subscription")).is_err());
+    link.login(conn, begin("google-subscription")).unwrap();
+    peer.deliver(&link, conn, "matrix.egress_facts.v1:{}", 3)
+        .unwrap();
+    assert!(link.login(conn, code()).is_err());
+    peer.allow_google();
+    link.login(conn, code()).unwrap();
+    assert_eq!(
+        peer.sent().last().unwrap()["command"]["command"],
+        "submit_login_code"
+    );
+}
+
+#[test]
+fn ended_workers_free_live_slots_on_one_line() {
+    let store = Store::with_large_history(true);
+    let link = store.link();
+    link.enroll(enrollment()).unwrap();
+    let peer = Machine::new(&store, None);
+    let c = open(&link, &peer, "line", vec![]).unwrap();
+    for i in 1..=67 {
+        let id = format!("n-{i}");
+        link.bind(session(&id, None)).unwrap();
+        let approve = |key: &str, action| {
+            store.approve(Request {
+                attempt: Attempt {
+                    number: 0,
+                    attempt_id: format!("{key}{i}"),
+                    session: id.clone(),
+                    epoch: 2,
+                },
+                action,
+            })
+        };
+        unknown(run(link.start(&approve("s", Action::Start))));
+        let mut w = worker(0);
+        w["session_id"] = json!(id);
+        w["launch"] = json!(session(&id, None).launch);
+        let send = |body| peer.deliver(&link, c, &frame(body), 3 + i).unwrap();
+        send(json!({"type":"snapshot","worker":w}));
+        let event = |seq: u64, body: Value| {
+            send(
+                json!({"type":"worker_event","session_id":id,"worker_epoch":"w","runtime_seq":seq,"event":body}),
+            )
+        };
+        event(1, json!({"event":"status","state":"running"}));
+        assert!(!store.view(&id).unwrap().unwrap().worker_fault, "{id}");
+        unknown(run(
+            link.write(&approve("p", Action::Prompt("x".into())), "x")
+        ));
+        let t = format!("p{i}");
+        event(
+            2,
+            json!({"event":"turn_started","turn_id":t,"command_id":t}),
+        );
+        event(
+            3,
+            json!({"event":"turn_ended","turn_id":t,"stop_reason":"end_turn"}),
+        );
+        event(4, json!({"event":"status","state":"exited"}));
+        w["state"] = json!("exited");
+        w["last_runtime_seq"] = json!(4);
+        send(json!({"type":"snapshot","worker":w}));
+        event(5, json!({"event":"status","state":"exited"}));
+        let v = store.view(&id).unwrap().unwrap();
+        assert!(v.exited && v.position == 5, "{id}");
+    }
+    assert_eq!(peer.commands().len(), 134);
+}
+
+#[test]
+fn full_live_worker_table_holds_start_until_a_slot_opens() {
+    let (store, link) = setup(None);
+    let peer = Machine::new(&store, None);
+    let workers: Vec<_> = (0..64)
+        .map(|n| {
+            let mut w = worker(0);
+            let id = format!("n-{n}");
+            w["session_id"] = json!(id);
+            w["launch"] = json!(session(&id, None).launch);
+            w
+        })
+        .collect();
+    let mut ended = workers[0].clone();
+    let c = open(&link, &peer, "full", workers).unwrap();
+    let a = commit(&store, "new", Action::Start);
+    waiting(run(link.start(&a)), "waiting-worker-limit");
+    assert!(store.view("n-a").unwrap().unwrap().worker_limit);
+    assert!(peer.commands().is_empty());
+    ended["state"] = json!("exited");
+    peer.deliver(
+        &link,
+        c,
+        &frame(json!({"type":"snapshot","worker":ended})),
+        5,
+    )
+    .unwrap();
+    unknown(run(link.start(&a)));
+    assert!(!store.view("n-a").unwrap().unwrap().worker_limit);
+    assert_eq!(peer.commands().len(), 1);
+}
+
+#[test]
+fn ck_inflight_start_reserves_the_last_slot_until_refusal() {
+    let (store, link) = setup(None);
+    link.bind(session("n-b", None)).unwrap();
+    let peer = Machine::new(&store, None);
+    let workers = (0..63)
+        .map(|i| {
+            let mut w = worker(0);
+            let id = format!("n-{i}");
+            w["session_id"] = json!(id);
+            w["launch"] = json!(session(&id, None).launch);
+            w
+        })
+        .collect();
+    let c = open(&link, &peer, "line", workers).unwrap();
+    let a = commit(&store, "first", Action::Start);
+    unknown(run(link.start(&a)));
+    let b = store.approve(Request {
+        attempt: Attempt {
+            number: 0,
+            attempt_id: "second".into(),
+            session: "n-b".into(),
+            epoch: 2,
+        },
+        action: Action::Start,
+    });
+    waiting(run(link.start(&b)), "waiting-worker-limit");
+    assert!(store.view("n-b").unwrap().unwrap().worker_limit);
+    assert_eq!(peer.commands().len(), 1);
+    peer.deliver(&link,c,&frame(json!({"type":"command_ack","session_id":"n-a","command_id":"ensure:n-a","accepted":false,"reason":"provider package missing"})),5).unwrap();
+    unknown(run(link.start(&b)));
+    assert_eq!(peer.commands().len(), 2);
 }

@@ -1,4 +1,6 @@
 //! Scripted frames with real SQLite reservations, transcript and account authority.
+mod login;
+mod worker_events;
 use super::*;
 use a::Attempt;
 use machine_link::{Action, Connection, Error, Ledger as _, Link};
@@ -38,7 +40,22 @@ impl Lab {
         } = self;
         drop(service);
         drop(db);
-        let db = Journal::open(&root.path().join("db"), &root.path().join("stamp")).unwrap();
+        // The idle timer can briefly upgrade its weak link while we drop it.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let db = loop {
+            match Journal::open(&root.path().join("db"), &root.path().join("stamp")) {
+                Ok(db) => break db,
+                Err(e)
+                    if matches!(
+                        e.downcast_ref::<std::fs::TryLockError>(),
+                        Some(std::fs::TryLockError::WouldBlock)
+                    ) && std::time::Instant::now() < deadline =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(1))
+                }
+                Err(e) => panic!("cannot reopen journal: {e}"),
+            }
+        };
         let service = fixture_service(db.clone(), cat.clone(), "fixture".into());
         Self {
             root,
@@ -181,8 +198,13 @@ fn setup(ready: bool) -> (Lab, Line) {
         assert_eq!(peer.commands().len(), 1);
         link.bind(session(SESSION, Some("w"))).unwrap();
         peer.deliver(&link, c, &snap("w", 1, "running"), 3).unwrap();
-        peer.deliver(&link, c, &event(0, json!({"event":"ready"})), 4)
-            .unwrap();
+        peer.deliver(
+            &link,
+            c,
+            &event(0, json!({"event":"status","state":"running"})),
+            4,
+        )
+        .unwrap();
         link.disconnect(c).unwrap();
     }
     (lab, link)
@@ -210,6 +232,19 @@ fn ack(id: &str, accepted: bool) -> String {
     frame(
         json!({"type":"command_ack","session_id":SESSION,"command_id":id,"accepted":accepted,"reason":if accepted{None}else{Some("provider package missing")}}),
     )
+}
+const MISSING: &str = "session Provider auth replica is missing";
+fn named(store: &Store) -> Session {
+    let mut s = session(SESSION, None);
+    s.launch.provider = "codex".into();
+    s.launch.provider_account_id = "00000000-0000-0000-0000-000000000001"
+        .to_string()
+        .try_into()
+        .unwrap();
+    s.launch.provider_auth_generation = Some(1);
+    s.launch.generation = "fixture".into();
+    store.route(&s.launch);
+    s
 }
 fn next_epoch() -> Session {
     let mut v = session(SESSION, None);
@@ -299,11 +334,15 @@ fn t3_t6_killed_worker_and_placeholder() {
         let peer = lab.peer();
         let c = open(&link, &peer, "first", vec![worker(0)]);
         let raw = if via_event {
-            event(1, json!({"event":"status","state":"crashed"}))
+            event(1, json!({"event":"status","state":"exited"}))
         } else {
-            snap("w", 1, "crashed")
+            snap("w", 1, "exited")
         };
         peer.deliver(&link, c, &raw, 3).unwrap();
+        if !via_event {
+            assert!(link.bind(next_epoch()).is_err());
+            link.confirm_gone(&session(SESSION, Some("w"))).unwrap();
+        }
         assert!(lab.state().sessions[SESSION].start.is_none());
         link.disconnect(c).unwrap();
         link.bind(next_epoch()).unwrap();
@@ -373,13 +412,14 @@ fn u2_u3_replay_before_rebinding_even_after_restart() {
         let c = open(&link, &peer, "first", vec![worker(0)]);
         let a = lab.effect("a", Action::Prompt("t".into()));
         unknown(run(link.write(&a, "t")));
-        peer.deliver(&link, c, &snap("w", 3, "crashed"), 3).unwrap();
+        peer.deliver(&link, c, &snap("w", 3, "exited"), 3).unwrap();
+        link.confirm_gone(&session(SESSION, Some("w"))).unwrap();
         let (lab, link, c) = if restart {
             drop(link);
             let lab = lab.reopen();
             let link = lab.line();
             assert!(link.bind(next_epoch()).is_err());
-            let c = open(&link, &peer, "reopen", vec![worker(2)]);
+            let c = open(&link, &peer, "reopen", vec![worker(1)]);
             (lab, link, c)
         } else {
             (lab, link, c)
@@ -410,10 +450,11 @@ fn u4_u5_u6_review_before_or_after_rebinding_or_proven_turn() {
         peer.deliver(
             &link,
             c,
-            &snap("w", if mode == 6 { 2 } else { 1 }, "crashed"),
+            &snap("w", if mode == 6 { 2 } else { 1 }, "exited"),
             4,
         )
         .unwrap();
+        link.confirm_gone(&session(SESSION, Some("w"))).unwrap();
         if mode == 4 {
             link.confirm_review(&a).unwrap();
         }
@@ -572,8 +613,13 @@ async fn continuous_dispatch_after_reconnect() -> Result<()> {
         until(|| !peer.commands().is_empty()).await;
         link.bind(session(SESSION, Some("w"))).unwrap();
         peer.deliver(&link, c, &snap("w", 0, "running"), 3).unwrap();
-        peer.deliver(&link, c, &event(0, json!({"event":"ready"})), 4)
-            .unwrap();
+        peer.deliver(
+            &link,
+            c,
+            &event(0, json!({"event":"status","state":"running"})),
+            4,
+        )
+        .unwrap();
         until(|| peer.commands().len() >= 2).await;
         assert_eq!(peer.commands().len(), 2);
         let id: String = db.read_with(|tx| {
@@ -774,9 +820,10 @@ async fn bb_cold_resume_requires_fresh_admission() -> Result<()> {
     let root = tempfile::tempdir()?;
     let db = Journal::create(&root.path().join("db"), &root.path().join("stamp"))?;
     Joined::install_events(&db)?;
-    let s = fixture_service(db.clone(), catalog().await?, "fixture".into());
+    let s = fixture_service(db.clone(), catalog_for("codex").await?, "fixture".into())
+        .with_login_generation(|| Some(1));
     let held = s.clone().with_admission(|_| service::join::StartGate::Held);
-    call(&held,json!({"tag":"create","provider":"fixture","session":SESSION,"operation":"one","first":"first"})).await?;
+    call(&held,json!({"tag":"create","provider":"codex","session":SESSION,"operation":"one","first":"first"})).await?;
     assert!(held.reserve(SESSION)?.is_none());
     let resume = json!({"tag":"resume","session":SESSION,"operation":"resume"});
     call(&s, resume.clone()).await?;
@@ -789,12 +836,12 @@ async fn bb_cold_resume_requires_fresh_admission() -> Result<()> {
     );
     let peer = Machine::new(&store, None);
     link.enroll(enrollment()).unwrap();
-    link.bind(session(SESSION, None)).unwrap();
+    link.bind(named(&store)).unwrap();
     let c = open(&link, &peer, "one", vec![]);
     let first = s.reserve(SESSION)?.unwrap();
     assert!(first.request().action == Action::Start);
     unknown(first.send(&link).await?);
-    let refusal = ack("ensure:n-a", false).replace("provider package missing", "unhanded: refused");
+    let refusal = ack("ensure:n-a", false).replace("provider package missing", MISSING);
     peer.deliver(&link, c, &refusal, 3).unwrap();
     s.recover(10).await?;
     call(
@@ -805,7 +852,9 @@ async fn bb_cold_resume_requires_fresh_admission() -> Result<()> {
     let second = s.reserve(SESSION)?.unwrap();
     assert!(second.request().action == Action::Start);
     assert_eq!(second.request().attempt.epoch, 2);
-    link.bind(next_epoch()).unwrap();
+    let mut next = named(&store);
+    next.epoch = 2;
+    link.bind(next).unwrap();
     Ok(())
 }
 
@@ -835,8 +884,13 @@ async fn bb_person_ends_one_unknown_worker() -> Result<()> {
         link.bind(session(SESSION, Some("w"))).unwrap();
         peer.deliver(&link, c, &snap("w", 0, "running"), 3).unwrap();
         if prompt {
-            peer.deliver(&link, c, &event(0, json!({"event":"ready"})), 4)
-                .unwrap();
+            peer.deliver(
+                &link,
+                c,
+                &event(0, json!({"event":"status","state":"running"})),
+                4,
+            )
+            .unwrap();
             s.recover(5).await?;
             let p = s.reserve(SESSION)?.unwrap();
             id = p.request().attempt.attempt_id.clone();
@@ -883,9 +937,12 @@ async fn bb_person_ends_one_unknown_worker() -> Result<()> {
         call(&s, end.clone()).await?;
         call(&s, end.clone()).await?;
         let control = s.reserve(SESSION)?.unwrap();
-        assert!(control.request().action == Action::StopSession);
+        assert!(control.request().action == Action::Hibernate);
         unknown(control.send(&link).await?);
-        assert_eq!(peer.commands().last().unwrap()["command"], "stop_session");
+        assert_eq!(
+            peer.commands().last().unwrap()["command"],
+            "hibernate_session"
+        );
         assert!(s.reserve(SESSION)?.is_none());
         let resume = json!({"tag":"resume","session":SESSION,"operation":"resume"});
         use service::http::Backend as _;
@@ -927,10 +984,107 @@ async fn bb_person_ends_one_unknown_worker() -> Result<()> {
         assert_eq!(
             peer.commands()
                 .iter()
-                .filter(|v| v["command"] == "stop_session")
+                .filter(|v| v["command"] == "hibernate_session")
                 .count(),
             1
         );
     }
     Ok(())
+}
+
+#[path = "obsolete.rs"]
+mod obsolete;
+
+#[path = "controls.rs"]
+mod controls;
+
+#[test]
+#[ignore = "staged Pack"]
+fn released_crash_survives_inventory_and_restart() {
+    for (provider, detail) in [
+        ("claude-code", "failed before readiness"),
+        (
+            "codex",
+            r#"Internal error: {"codexErrorInfo":"usageLimitExceeded"}"#,
+        ),
+        (
+            "antigravity",
+            r#"antigravity_backend_refusal:verification_required: {"cowboy":{"antigravity_backend":{"class":"verification_required"}}}"#,
+        ),
+    ] {
+        let (lab, _) = claimed_start();
+        let mut adapter = account::adapter(lab.db.clone(), lab.service.clone(), lab.store.clone());
+        let prior = adapter.view(SESSION).unwrap().unwrap();
+        let mut v = prior.clone();
+        v.binding.launch.provider = provider.into();
+        adapter.bind(&v, Some(&prior), None).unwrap();
+        let authority = adapter.authority();
+        let link = Link::new("node".into(), adapter, lab.store.clone());
+        let peer = lab.peer();
+        let mut w = worker(0);
+        w["launch"] = json!(v.binding.launch);
+        w["worker_epoch"] = json!("broker-n-a");
+        w["state"] = json!("crashed");
+        w["last_runtime_seq"] = json!(0);
+        w["exit_detail"] = json!(detail);
+        let c = open(&link, &peer, "first", vec![w.clone()]);
+        let release = || {
+            let holds = lab.state().holds;
+            assert_eq!(holds.len(), 1, "{provider}");
+            authority
+                .release("fixture", holds[0].id, account_authority::By::Person)
+                .unwrap();
+            assert!(lab.state().holds.is_empty());
+        };
+        release();
+        link.disconnect(c).unwrap();
+        let c = open(&link, &peer, "again", vec![w.clone()]);
+        assert!(
+            lab.state().holds.is_empty(),
+            "old inventory held {provider} again"
+        );
+        link.disconnect(c).unwrap();
+        drop(link);
+        drop(authority);
+        let lab = lab.reopen();
+        let adapter = account::adapter(lab.db.clone(), lab.service.clone(), lab.store.clone());
+        let authority = adapter.authority();
+        let link = Link::new("node".into(), adapter, lab.store.clone());
+        let c = open(&link, &peer, "restart", vec![w.clone()]);
+        assert!(
+            lab.state().holds.is_empty(),
+            "old inventory held {provider} after restart"
+        );
+        w["exit_detail"] = json!(format!("acp connection: {detail}"));
+        peer.deliver(&link, c, &frame(json!({"type":"snapshot","worker":w})), 3)
+            .unwrap();
+        let holds = lab.state().holds;
+        assert_eq!(holds.len(), 1, "new crash {provider}");
+        authority
+            .release("fixture", holds[0].id, account_authority::By::Person)
+            .unwrap();
+        w["worker_epoch"] = json!("another-worker");
+        peer.deliver(&link, c, &frame(json!({"type":"snapshot","worker":w})), 4)
+            .unwrap();
+        let holds = lab.state().holds;
+        assert_eq!(holds.len(), 1, "new worker {provider}");
+        authority
+            .release("fixture", holds[0].id, account_authority::By::Person)
+            .unwrap();
+        link.disconnect(c).unwrap();
+        drop(link);
+
+        // A later start may fail with the same broker name and same text.
+        let mut adapter = account::adapter(lab.db.clone(), lab.service.clone(), lab.store.clone());
+        let prior = adapter.view(SESSION).unwrap().unwrap();
+        let mut next = prior.clone();
+        next.binding.epoch += 1;
+        adapter.bind(&next, Some(&prior), None).unwrap();
+        w["worker_epoch"] = json!("broker-n-a");
+        w["exit_detail"] = json!(detail);
+        let link = Link::new("node".into(), adapter, lab.store.clone());
+        open(&link, &peer, "new-start", vec![w]);
+        assert_eq!(lab.state().holds.len(), 1, "new start {provider}");
+        assert!(peer.commands().is_empty());
+    }
 }

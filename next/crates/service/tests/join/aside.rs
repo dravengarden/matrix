@@ -323,7 +323,7 @@ async fn dismissal_keeps_evidence_and_only_skips_the_reviewed_question() -> Resu
             n + 1,
             &event(
                 n,
-                json!({"event":"permission_request","request_id":format!("rq{n}"),"tool_call":{"title":"Continue?"},"options":[{"option_id":"yes"}]}),
+                json!({"event":"permission_request","request_id":format!("rq{n}"),"tool_call":{"title":"Continue?"},"options":[{"optionId":"yes"}]}),
             ),
         )?;
     }
@@ -511,10 +511,16 @@ impl Wire {
         binding.worker = Some(worker_id.into());
         self.link.bind(binding).unwrap();
         let mut snapshot = worker(0);
+        let sent = self.peer.commands().last().unwrap()["session"].clone();
+        if epoch > 1 {
+            assert_eq!(sent["agent_session_id"], "native");
+        }
+        snapshot["launch"] = sent;
         snapshot["worker_epoch"] = json!(worker_id);
         self.feed(&frame(json!({"type":"snapshot","worker":snapshot})));
         self.feed(
-            &event(0, json!({"event":"ready"})).replace("\"w\"", &format!("\"{worker_id}\"")),
+            &event(0, json!({"event":"status","state":"running"}))
+                .replace("\"w\"", &format!("\"{worker_id}\"")),
         );
         let result = self.link.lookup(&id.attempt_id).await;
         assert!(matches!(result, Outcome::Written(_)), "{result:?}");
@@ -542,12 +548,12 @@ impl Wire {
                 attempt_id: "end".into(),
                 number: 0,
             },
-            action: machine_link::Action::StopSession,
+            action: machine_link::Action::Hibernate,
         });
-        assert!(matches!(self.link.stop_session(&stop), Outcome::Unknown(_)));
+        assert!(matches!(self.link.hibernate(&stop), Outcome::Unknown(_)));
         assert_eq!(
             self.peer.commands().last().unwrap()["command"],
-            "stop_session"
+            "hibernate_session"
         );
         self.feed(&frame(
             json!({"type":"command_ack","command_id":"end","session_id":"n-a","accepted":true}),
@@ -567,7 +573,11 @@ async fn exit_then_resume_after_dismissed_end_runs_only_the_later_prompt() -> Re
         let wire = Wire::open();
         wire.start(&db, &s, 1, "w").await?;
         let first = wire.prompt(&db, &s).await?;
-        receive(&db, 1, &event(0, json!({"event":"ready"})))?;
+        receive(
+            &db,
+            1,
+            &event(0, json!({"event":"status","state":"running"})),
+        )?;
         wire.event(&db, 2, &started(1, &first.attempt_id))?;
         let proof = wire.link.lookup(&first.attempt_id).await;
         assert!(matches!(proof, Outcome::Written(_)));

@@ -1,5 +1,6 @@
 //! Keep the Machine cursor separate from the sequence used for session decisions.
 use super::*;
+use body::Body;
 use transcript::{Event, Stream};
 
 pub(super) struct Position {
@@ -16,6 +17,7 @@ impl Joined {
         db.write_with(|tx|{
             transcript::install(tx)?;
             machine::install(tx)?;
+            obsolete::install(tx)?;
             tx.execute_batch("CREATE TABLE IF NOT EXISTS service_sessions(session TEXT PRIMARY KEY,registration BLOB NOT NULL) STRICT;
             CREATE TABLE IF NOT EXISTS service_runs (
                 session TEXT PRIMARY KEY, revision INTEGER NOT NULL, epoch INTEGER NOT NULL, worker TEXT,
@@ -24,6 +26,7 @@ impl Joined {
             CREATE TABLE IF NOT EXISTS service_reviews(session TEXT NOT NULL,operation TEXT NOT NULL,input_id TEXT NOT NULL,principal BLOB NOT NULL,PRIMARY KEY(session,operation)) STRICT;
             CREATE TABLE IF NOT EXISTS service_skips(session TEXT NOT NULL,sequence INTEGER NOT NULL,skipped INTEGER NOT NULL,PRIMARY KEY(session,sequence)) STRICT;
             CREATE TABLE IF NOT EXISTS service_ops(session TEXT NOT NULL,id TEXT NOT NULL,principal BLOB NOT NULL,attempt TEXT UNIQUE,PRIMARY KEY(session,id)) STRICT;
+            CREATE TABLE IF NOT EXISTS service_dropped(session TEXT NOT NULL,id TEXT NOT NULL,decision TEXT NOT NULL,PRIMARY KEY(session,id)) STRICT;
             CREATE TABLE IF NOT EXISTS service_cursor (
                 session TEXT PRIMARY KEY, seq INTEGER NOT NULL, active TEXT
             ) STRICT;
@@ -81,8 +84,28 @@ impl Joined {
                 self.db.write_with(|tx| Ok(stream.advance(tx, &event)?))?;
                 continue;
             }
-            let raw: Value = serde_json::from_str(event.raw())?;
-            let body = &raw["frame"]["event"];
+            let Ok(body) = Body::decode(event.raw()) else {
+                self.db.write_with(|tx| {
+                    machine::flag_invalid(tx, session, worker, event.sequence())?;
+                    Ok(stream.advance(tx, &event)?)
+                })?;
+                continue;
+            };
+            // Only a local terminal already sealed by the person can represent
+            // an Exit here. A Machine crash status never seals a stream.
+            let body = if matches!(body, Body::Crash)
+                && self.db.read_with(|tx| {
+                    Ok(super::anyway::closed(tx, session, worker)?
+                        && machine::view(tx, session)?.is_some_and(|v| {
+                            v.exited
+                                && v.position == event.sequence()
+                                && v.binding.worker.as_deref() == Some(worker)
+                        }))
+                })? {
+                Body::Exit(machine_wire::WorkerState::Crashed)
+            } else {
+                body
+            };
             let (seq, active) = self.db.read_with(|tx| {
                 Ok(tx.query_row(
                     "SELECT coalesce(max(seq),0),max(active) FROM service_cursor WHERE session=?",
@@ -90,13 +113,27 @@ impl Joined {
                     |row| Ok((row.get::<_, u64>(0)?, row.get::<_, Option<String>>(1)?)),
                 )?)
             })?;
-            let tag = body["event"].as_str().context("missing event type")?;
-            if tag == "turn_started" {
-                let id = body["command_id"].as_str().context("missing command")?;
-                ensure!(
-                    body["turn_id"] == id && active.is_none(),
-                    "unexpected running turn"
-                );
+            if let Some(id) = body.command()
+                && self.db.read_with(|tx| Ok(tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM service_unbound WHERE session=?1 AND worker=?2 AND position=?3)
+                     OR NOT EXISTS(SELECT 1 FROM attempts WHERE destination=?1 AND scope=?4 AND attempt_id=?5)",
+                    (session, worker, event.sequence(), &self.scope, id),
+                    |r| r.get::<_,bool>(0),
+                )?))?
+            {
+                self.db.write_with(|tx| {
+                    machine::flag(tx, session, worker, event.sequence())?;
+                    Ok(stream.advance(tx, &event)?)
+                })?;
+                continue;
+            }
+            if let Body::Started {
+                command_id,
+                turn_id,
+            } = &body
+            {
+                let id = command_id.as_str();
+                ensure!(turn_id == id && active.is_none(), "unexpected running turn");
                 let (scope, attempt, result) = self.db.attempt(id)?.context("unbound turn")?;
                 ensure!(
                     scope == self.scope
@@ -131,41 +168,42 @@ impl Joined {
                 })?;
                 continue;
             }
-            if tag == "ready" {
+            if matches!(body, Body::Ready) {
                 self.db.write_with(|tx|{
                     ensure!(tx.execute("UPDATE service_runs SET worker=?1 WHERE session=?2 AND (worker IS NULL OR worker=?1) AND exited=0",(worker,session))?==1,"unexpected ready worker");
                     Ok(stream.advance(tx,&event)?)
                 })?;
                 continue;
             }
-            let exit =
-                tag == "status" && matches!(body["state"].as_str(), Some("exited" | "crashed"));
+            let exit = matches!(body, Body::Exit(_));
             if exit && active.is_none() {
                 self.idle_event(session, worker, event, now).await?;
                 continue;
             }
-            if !exit && !matches!(tag, "permission_request" | "turn_ended") {
-                ensure!(
-                    matches!(
-                        tag,
-                        "ready"
-                            | "permission_resolved"
-                            | "update"
-                            | "status"
-                            | "config_options"
-                            | "context_usage"
-                            | "agent_session_id"
-                    ),
-                    "unsupported worker event"
-                );
-                self.db.write_with(|tx| Ok(stream.advance(tx, &event)?))?;
+            if !exit && !matches!(body, Body::Ask(_) | Body::Ended(_)) {
+                self.db.write_with(|tx|{
+                    if let (Body::Resolved(request),Some(turn))=(&body,&active){
+                        tx.execute("INSERT INTO service_closed_questions SELECT session,attempt,?,?
+                          FROM service_begin WHERE session=? AND worker=? AND attempt=?
+                          ON CONFLICT(session,turn,request) DO UPDATE SET through=max(through,excluded.through)",
+                          (request,seq,session,worker,turn))?;
+                    }
+                    Ok(stream.advance(tx,&event)?)
+                })?;
                 continue;
             }
-            let id = active.context("no running attempt")?;
+            let Some(id) = active else {
+                // No known turn owns this frame. Keep it for a person.
+                self.db.write_with(|tx| {
+                    machine::flag(tx, session, worker, event.sequence())?;
+                    Ok(stream.advance(tx, &event)?)
+                })?;
+                continue;
+            };
             ensure!(self.db.read_with(|tx|Ok(tx.query_row("SELECT EXISTS(SELECT 1 FROM service_begin WHERE session=? AND worker=? AND attempt=?)",(session,worker,&id),|r|r.get::<_,bool>(0))?))?,"wrong worker");
             let (_, attempt, _) = self.db.attempt(&id)?.context("missing attempt")?;
             let sequence = self.db.read_with(|tx| Ok(stream.candidate(tx)?))?;
-            let (payload, ended) = decision_event(session, id, sequence, attempt.epoch, body)?;
+            let (payload, ended) = decision_event(session, id, sequence, attempt.epoch, &body)?;
             let input_id = self.db.read_with(|tx| {
                 ensure!(
                     stream.position(tx)?.through + 1 == event.sequence()
@@ -214,33 +252,22 @@ pub(super) fn decision_event(
     id: String,
     sequence: u64,
     epoch: u64,
-    body: &Value,
+    body: &Body,
 ) -> Result<(Value, Option<String>)> {
-    let tag = body["event"].as_str().context("missing event type")?;
-    let exit = tag == "status" && matches!(body["state"].as_str(), Some("exited" | "crashed"));
-    ensure!(
-        exit || matches!(tag, "turn_ended" | "permission_request"),
-        "unexpected frame"
-    );
     let source = json!({"session":session,"attempt_id":id,"sequence":sequence,"epoch":epoch});
-    let (payload, ended) = if exit {
-        (json!({"tag":"exit","source":source}), Some(id))
-    } else if tag == "turn_ended" {
-        ensure!(body["turn_id"] == id, "foreign end");
-        (json!({"tag":"finished","source":source}), Some(id))
-    } else {
-        let options = body["options"]
-            .as_array()
-            .context("missing options")?
-            .iter()
-            .map(|opt| opt["option_id"].as_str().context("missing option ID"))
-            .collect::<Result<Vec<_>>>()?;
-        ensure!(!options.is_empty(), "no options");
-        (
-            json!({"tag":"question","source":source,"request":body["request_id"],"options":options}),
-            None,
-        )
-    };
-
-    Ok((payload, ended))
+    Ok(match body {
+        Body::Exit(_) => (json!({"tag":"exit","source":source}), Some(id)),
+        Body::Ended(turn_id) => {
+            ensure!(turn_id == &id, "foreign end");
+            (json!({"tag":"finished","source":source}), Some(id))
+        }
+        Body::Ask(q) => {
+            let options: Vec<_> = q.options.iter().map(|o| &o.option_id).collect();
+            (
+                json!({"tag":"question","source":source,"request":q.request_id,"options":options}),
+                None,
+            )
+        }
+        _ => anyhow::bail!("unexpected frame"),
+    })
 }

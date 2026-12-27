@@ -66,7 +66,17 @@ fn policy() -> Policy {
         admission_needed: true,
         confirm_needed: false,
         places: Default::default(),
-        signals: Default::default(),
+        signals: [(
+            "suspended".into(),
+            vec![account_authority::SignalRule {
+                reason: "end_account_workers".into(),
+                lift: account_authority::Lift::Person,
+                least_ms: 0,
+                untold_ms: 0,
+                by_group: false,
+            }],
+        )]
+        .into(),
         unlisted_signal_holds: true,
         longest_hold_ms: 10000,
         own_login_allowed: false,
@@ -149,8 +159,8 @@ pub fn state(db: &Journal) -> anyhow::Result<account_authority::State> {
 impl service::join::MachineRoute for Route {
     type Time = Time;
     type Guard = Guard;
-    fn policy(&self) -> (Policy, Now) {
-        (policy(), self.time.now())
+    fn policy(&self) -> Option<(Policy, Now)> {
+        Some((policy(), self.time.now()))
     }
     fn machine(&self) -> &str {
         "node"
@@ -163,6 +173,6 @@ impl service::join::MachineRoute for Route {
     }
     fn stop_workers(&self, account: &str) {
         assert_eq!(account, ACCOUNT);
-        self.transport.pause();
+        // The authority holds launches. The route must still admit cancellation and hibernation.
     }
 }

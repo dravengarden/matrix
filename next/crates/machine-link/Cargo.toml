@@ -8,9 +8,11 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+machine-floor = { path = "../machine-floor" }
 actor-contract.workspace = true
 serde_json.workspace = true
 serde.workspace = true
+sha2 = "0.10"
 machine-wire = { path = "../machine-wire" }
 account-authority = { path = "../account-authority" }
 tokio = { version = "1", features = ["time"] }

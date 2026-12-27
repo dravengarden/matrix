@@ -1,0 +1,278 @@
+//! Only bindings and the digest of verified evidence are durable.
+use super::*;
+use rusqlite::{OptionalExtension, Transaction, params};
+use std::sync::Mutex;
+
+#[derive(Clone, serde::Serialize, serde::Deserialize, PartialEq)]
+pub(super) struct Binding {
+    pub machine: String,
+    pub provider: String,
+    pub account_id: machine_wire::ProviderAccountId,
+    #[serde(default)]
+    pub adopted: bool,
+    pub method: String,
+    pub provider_version: String,
+    pub generation_digest: String,
+    pub fingerprint: String,
+}
+impl Binding {
+    pub fn new(a: &Account) -> Self {
+        Self {
+            machine: a.place.machine.clone(),
+            provider: a.provider.clone(),
+            account_id: a.provider_account_id.clone(),
+            adopted: false,
+            method: if a.provider == "antigravity" {
+                "google-subscription"
+            } else {
+                "chatgpt-subscription"
+            }
+            .into(),
+            provider_version: a.provider_version.clone(),
+            generation_digest: a.provider_generation_digest.clone(),
+            fingerprint: a.auth_contract_fingerprint.clone(),
+        }
+    }
+}
+pub(super) struct Row {
+    key: String,
+    pub id: String,
+    pub who: String,
+    pub generation: u64,
+    pub created: u64,
+    pub binding: Binding,
+    pub state: String,
+}
+impl Row {
+    pub fn open(&self) -> bool {
+        matches!(self.state.as_str(), "sending" | "sent")
+    }
+}
+struct Proof {
+    id: String,
+    generation: u64,
+    hash: String,
+}
+pub(super) struct Records {
+    db: Journal,
+    scope: String,
+    machine: String,
+    proof: Arc<Mutex<Option<Proof>>>,
+}
+impl Records {
+    pub fn install(db: Journal, scope: &str, machine: &str) -> Result<Self> {
+        db.write_with(|tx| {
+            tx.execute_batch(include_str!("schema.sql"))?;
+            Ok(())
+        })?;
+        Ok(Self {
+            db,
+            scope: scope.into(),
+            machine: machine.into(),
+            proof: Arc::default(),
+        })
+    }
+    // The authority's save is the single commit point. Never call back into
+    // the authority here and never hold the proof mutex across logged_in.
+    pub fn store<'a>(db: Journal, records: impl Iterator<Item = &'a Self>) -> Journal {
+        let pending: std::collections::BTreeMap<_, _> = records
+            .map(|r| (r.scope.clone(), (r.machine.clone(), r.proof.clone())))
+            .collect();
+        db.with_snapshot(move |tx, scope, state| {
+            let Some((machine, proof)) = pending.get(scope) else {
+                return Ok(());
+            };
+            let Some(login) = state.logins.get(machine).filter(|s| s.usable) else {
+                return Ok(());
+            };
+            let Some(p) = proof
+                .lock()
+                .unwrap()
+                .take_if(|p| p.generation == login.generation)
+            else {
+                return Ok(());
+            };
+            let changed = tx.execute(
+                "UPDATE native_logins SET state='completed', identity_hash=?
+                 WHERE scope=? AND request=? AND generation=? AND state IN ('sending','sent')",
+                params![p.hash, scope, p.id, p.generation],
+            )?;
+            ensure!(changed == 1, "receipt changed");
+            #[cfg(test)]
+            super::tests::cut("during");
+            Ok(())
+        })
+    }
+    pub fn complete(&self, authority: &Authority, row: &Row, hash: String) -> Result<()> {
+        *self.proof.lock().unwrap() = Some(Proof {
+            id: row.key.clone(),
+            generation: row.generation,
+            hash,
+        });
+        let result = authority.logged_in(
+            &self.scope,
+            ac::Login {
+                machine: self.machine.clone(),
+                generation: row.generation,
+            },
+        );
+        let unused = self.proof.lock().unwrap().take();
+        ensure!(
+            unused.is_none() && matches!(result, Ok(ac::Answer::Done)),
+            "receipt refused"
+        );
+        Ok(())
+    }
+    // The wire ID is local to the Machine. Adoptions use their own
+    // observation nonce and never issue a command with the imported ID.
+    fn key(&self, id: &str, adopt: bool) -> String {
+        if adopt {
+            format!("adopt:{}:{id}", self.scope)
+        } else {
+            format!("native:{}:{id}", self.machine)
+        }
+    }
+    fn select(&self, tx: &Transaction, id: Option<&str>, completed: bool) -> Result<Option<Row>> {
+        let record = tx
+            .query_row(
+                "SELECT request,generation,binding,who,created,state,identity_hash FROM native_logins
+             WHERE scope=?1 AND (?2 IS NULL OR request IN (?2,?4,?5)) AND (NOT ?3 OR state='completed')
+             ORDER BY generation DESC LIMIT 1",
+                params![self.scope, id, completed,id.map(|k|self.key(k,false)),id.map(|k|self.key(k,true))],
+                |r| {
+                    Ok((
+                        r.get::<_,String>(0)?,
+                        r.get(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get::<_, String>(5)?,
+                        r.get::<_,Option<String>>(6)?,
+                    ))
+                },
+            )
+            .optional()?;
+        record
+            .map(|(key, generation, text, who, created, state, hash)| {
+                if state == "completed" {
+                    ensure!(
+                        hash.is_some_and(|s| s.len() == 64
+                            && s.bytes()
+                                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))),
+                        "invalid receipt digest"
+                    );
+                }
+                let binding: Binding = serde_json::from_str(&text)?;
+                let wire = key
+                    .rsplit(':')
+                    .next()
+                    .context("missing request")?
+                    .to_owned();
+                ensure!(
+                    id.is_none_or(|original| original == wire)
+                        && (key == wire || key == self.key(&wire, binding.adopted)),
+                    "invalid request binding"
+                );
+                Ok(Row {
+                    key,
+                    id: wire,
+                    generation,
+                    binding,
+                    who,
+                    created,
+                    state,
+                })
+            })
+            .transpose()
+    }
+    pub fn read(&self, id: Option<&str>) -> Result<Option<Row>> {
+        self.db.read_with(|tx| self.select(tx, id, false))
+    }
+    pub fn current(&self, b: &Binding) -> Result<u64> {
+        let row = self.db.read_with(|tx| self.select(tx, None, true))?;
+        Ok(row
+            .filter(|r| {
+                r.binding.machine == b.machine
+                    && r.binding.provider == b.provider
+                    && r.binding.account_id == b.account_id
+                    && r.binding.method == b.method
+                    && r.binding.fingerprint == b.fingerprint
+            })
+            .map_or(0, |r| r.generation))
+    }
+    pub fn reserve(
+        &self,
+        id: &str,
+        who: &str,
+        b: &Binding,
+        floor: u64,
+        adopt: Option<u64>,
+    ) -> Result<Row> {
+        self.db.write_with(|tx| {
+            let last = self.select(tx, None, false)?;
+            ensure!(!last.as_ref().is_some_and(Row::open), "login unconfirmed");
+            let minimum = last
+                .map_or(0, |r| r.generation)
+                .max(floor)
+                .checked_add(1)
+                .filter(|&n| n <= 9007199254740991)
+                .context("generation exhausted")?;
+            let generation = adopt.unwrap_or(minimum);
+            ensure!(
+                generation >= minimum && generation <= 9007199254740991,
+                "stale login"
+            );
+            if adopt.is_none() {
+                // A version-one request had no Machine prefix.
+                ensure!(
+                    !tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM native_logins WHERE request=?)",
+                        [id],
+                        |r| r.get::<_, bool>(0)
+                    )?,
+                    "request already used"
+                );
+            }
+            let mut b = b.clone();
+            b.adopted = adopt.is_some();
+            tx.execute(
+                "INSERT INTO native_logins VALUES(?,?,?,?,?,?,'sending',NULL)",
+                params![
+                    self.scope,
+                    self.key(id, b.adopted),
+                    generation,
+                    serde_json::to_string(&b)?,
+                    who,
+                    now()
+                ],
+            )?;
+            self.select(tx, Some(id), false)?.context("missing request")
+        })
+    }
+    // An adoption only queried a profile. Its proposed generation and ID
+    // were never issued by this service, so neither reserves a login slot.
+    pub fn cancel_adoption(&self, row: &Row) -> Result<()> {
+        ensure!(row.binding.adopted && row.open(), "inactive adoption");
+        self.db.write_with(|tx| {
+            let changed = tx.execute(
+                "DELETE FROM native_logins
+                 WHERE scope=? AND request=? AND generation=? AND who=?
+                 AND state IN ('sending','sent') AND identity_hash IS NULL",
+                params![self.scope, self.key(&row.id, true), row.generation, row.who],
+            )?;
+            ensure!(changed == 1, "adoption changed");
+            Ok(())
+        })
+    }
+    pub fn mark(&self, row: &Row, state: &str) -> Result<()> {
+        self.db.write_with(|tx| {
+            let changed = tx.execute(
+                "UPDATE native_logins SET state=?
+                 WHERE scope=? AND request=? AND state IN ('sending','sent')",
+                params![state, self.scope, row.key],
+            )?;
+            ensure!(changed == 1, "inactive login");
+            Ok(())
+        })
+    }
+}

@@ -39,15 +39,7 @@ impl Joined {
                     if event.is_opaque() {
                         continue;
                     }
-                    let raw: Value = serde_json::from_str(event.raw())?;
-                    if raw["frame"]["event"]["event"] != "update" {
-                        continue;
-                    }
-                    let u = &raw["frame"]["event"]["update"];
-                    if u["sessionUpdate"] == "agent_message_chunk"
-                        && u["content"]["type"] == "text"
-                        && let Some(text) = u["content"]["text"].as_str()
-                    {
+                    if let body::Body::Text(text) = body::Body::decode(event.raw())? {
                         for c in text.chars() {
                             if skip > 0 {
                                 skip -= 1;
@@ -90,6 +82,35 @@ impl Joined {
         sequence: u64,
         offset: u64,
     ) -> Result<(String, ReplyPage)> {
+        let q = self.recorded_question(session, attempt, sequence)?;
+        let request = q.request_id;
+        let title = q.title;
+        let mut chars = title.chars().skip(usize::try_from(offset)?);
+        let text: String = chars.by_ref().take(8192).collect();
+        ensure!(!text.is_empty(), "invalid offset");
+        Ok((
+            request,
+            ReplyPage {
+                tag: ReplyTag::Reply,
+                session: session.into(),
+                reference: format!("/sessions/{session}/question/{sequence}/{attempt}"),
+                text,
+                offset,
+                next: if chars.next().is_some() {
+                    offset + 8192
+                } else {
+                    0
+                },
+            },
+        ))
+    }
+
+    pub(super) fn recorded_question(
+        &self,
+        session: &str,
+        attempt: &str,
+        sequence: u64,
+    ) -> Result<body::Question> {
         self.db.read_with(|tx| {
             let (epoch, mut after): (String, u64) = tx.query_row(
                 "SELECT worker,position FROM service_begin WHERE session=? AND attempt=?",
@@ -109,38 +130,11 @@ impl Joined {
                     if n != sequence {
                         continue;
                     }
-                    let raw: Value = serde_json::from_str(e.raw())?;
-                    let q = &raw["frame"]["event"];
-                    ensure!(
-                        q["event"] == "permission_request" && !e.is_opaque(),
-                        "wrong event"
-                    );
-                    let request = q["request_id"]
-                        .as_str()
-                        .context("missing request")?
-                        .to_owned();
-                    let title = q["tool_call"]["title"]
-                        .as_str()
-                        .filter(|s| !s.trim().is_empty())
-                        .context("missing title")?;
-                    let mut chars = title.chars().skip(usize::try_from(offset)?);
-                    let text: String = chars.by_ref().take(8192).collect();
-                    ensure!(!text.is_empty(), "invalid offset");
-                    return Ok((
-                        request,
-                        ReplyPage {
-                            tag: ReplyTag::Reply,
-                            session: session.into(),
-                            reference: format!("/sessions/{session}/question/{sequence}/{attempt}"),
-                            text,
-                            offset,
-                            next: if chars.next().is_some() {
-                                offset + 8192
-                            } else {
-                                0
-                            },
-                        },
-                    ));
+                    ensure!(!e.is_opaque(), "opaque event");
+                    let body::Body::Ask(question) = body::Body::decode(e.raw())? else {
+                        anyhow::bail!("wrong event")
+                    };
+                    return Ok(question);
                 }
             }
         })

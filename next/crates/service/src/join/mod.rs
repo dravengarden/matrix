@@ -1,8 +1,11 @@
 //! Native intake, followed by Pack decisions and separate, numbered dispatch.
 //! Only the fixture transport is enabled until the Machine can prove a start.
 mod account;
+mod placement;
 pub use account::{AccountRefusal, PrivatePlacement, account_policy, account_refusal};
 mod actor;
+mod anyway;
+mod body;
 mod dismiss;
 mod dispatch;
 mod machine;
@@ -10,6 +13,9 @@ pub use machine::{MachineJournal, MachineRoute};
 mod end;
 mod events;
 mod idle;
+mod obsolete;
+mod provider;
+pub use provider::ProviderKind;
 mod recovery;
 mod reply;
 mod resume;
@@ -35,6 +41,8 @@ use std::{collections::BTreeMap, sync::Arc};
 pub enum StartGate {
     Open,
     Held,
+    /// Keep a first start pending until the authority opens.
+    AccountHold,
     Spacing,
     Brake,
 }
@@ -44,15 +52,28 @@ pub struct Joined {
     db: Journal,
     catalog: Arc<Catalog>,
     scope: String,
+    original: String,
+    members: Arc<BTreeMap<String, (String, Joined)>>,
+    selected: Option<String>,
+    directory_root: bool,
+    provider_kinds: Arc<BTreeMap<String, ProviderKind>>,
     idle_plugins: std::collections::BTreeSet<String>,
+    login_generation: Arc<dyn Fn() -> Option<u64> + Send + Sync>,
     gate: Arc<dyn Fn(&str) -> StartGate + Send + Sync>,
     now: Arc<dyn Fn() -> u64 + Send + Sync>,
+    recovered: Option<Arc<tokio::sync::Notify>>,
+    pub(crate) floor: Arc<std::sync::OnceLock<machine_link::FloorCheck>>,
+    absence: Arc<std::sync::Mutex<Option<machine_link::CheckGone>>>,
     dispatch: Arc<tokio::sync::Notify>,
+    active: Arc<Active>,
+    pub(crate) execution: Option<Arc<crate::execution::Network>>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Registration {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scope: Option<String>,
     owner: Principal,
     provider: String,
     digest: String,
@@ -68,6 +89,10 @@ enum Principal {
 }
 
 impl Principal {
+    fn signed_in(&self) -> bool {
+        matches!(self, Self::Person(subject) if !subject.trim().is_empty() && subject.len() <= 512)
+    }
+
     fn sender(&self) -> &'static str {
         match self {
             Self::Person(_) => "person",
@@ -98,6 +123,7 @@ struct Intake {
     id: String,
     create: bool,
     stop: Option<String>,
+    choice: Option<QueueChoice>,
 }
 
 impl Joined {
@@ -112,15 +138,68 @@ impl Joined {
                     .try_into()
                     .unwrap_or(u64::MAX)
             }),
+            floor: Default::default(),
+            absence: Default::default(),
             dispatch: Arc::default(),
+            recovered: None,
+            active: Arc::default(),
+            execution: None,
             db,
             catalog,
+            original: scope.clone(),
             scope,
+            members: Default::default(),
+            selected: None,
+            directory_root: false,
+            provider_kinds: Arc::default(),
             idle_plugins: Default::default(),
+            login_generation: Arc::new(|| None),
             gate: Arc::new(|_| StartGate::Held),
         };
         service.check_pending();
         service
+    }
+    /// Select a fixed route before creating any Machine journals.
+    pub fn with_execution(mut self, target: crate::execution::Target) -> Result<Self> {
+        ensure!(self.execution.is_none(), "execution already configured");
+        self.execution = Some(Arc::new(crate::execution::Network::new(
+            self.db.clone(),
+            target,
+            self.dispatch.clone(),
+        )?));
+        Ok(self)
+    }
+    pub(crate) fn hosted(mut self, original: &str) -> Self {
+        self.original = original.to_owned();
+        self.recovered = Some(Arc::default());
+        self
+    }
+    pub(crate) fn provider_id(&self, session: &str) -> Result<String> {
+        Ok(self.registration(session)?.provider)
+    }
+    pub(crate) fn recovered(&self) {
+        if let Some(done) = &self.recovered {
+            done.notify_waiters();
+        }
+    }
+    // A command can arrive while the actor still owes the preceding result.
+    // Wait before intake, never resubmit the command or skip the head.
+    async fn wait_for_input(&self, actor: &str) -> Result<()> {
+        let Some(done) = &self.recovered else {
+            return Ok(());
+        };
+        self.wake_dispatch();
+        let drain = async {
+            loop {
+                let next = done.notified();
+                if self.db.next(actor, (self.now)())?.is_none() {
+                    return Ok::<_, anyhow::Error>(());
+                }
+                next.await;
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(1), drain).await??;
+        Ok(())
     }
     /// One service clock for command deadlines and the dispatcher.
     pub fn with_clock(mut self, now: impl Fn() -> u64 + Send + Sync + 'static) -> Self {
@@ -138,26 +217,51 @@ impl Joined {
     }
 
     fn find_registration(&self, session: &str) -> Result<Option<Registration>> {
+        self.db.read_with(|tx| Self::registration_in(tx, session))
+    }
+
+    fn registration_in(
+        tx: &rusqlite::Transaction<'_>,
+        session: &str,
+    ) -> Result<Option<Registration>> {
         use rusqlite::OptionalExtension;
-        self.db.read_with(|tx| {
-            let bytes = tx
-                .query_row(
-                    "SELECT registration FROM service_sessions WHERE session=?",
-                    [session],
-                    |r| r.get::<_, Vec<u8>>(0),
-                )
-                .optional()?;
-            Ok(bytes.map(|b| serde_json::from_slice(&b)).transpose()?)
-        })
+        let bytes = tx
+            .query_row(
+                "SELECT registration FROM service_sessions WHERE session=?",
+                [session],
+                |r| r.get::<_, Vec<u8>>(0),
+            )
+            .optional()?;
+        Ok(bytes.map(|b| serde_json::from_slice(&b)).transpose()?)
     }
 
     fn provider(&self, reg: &Registration) -> Result<Pinned> {
+        self.check_provider(reg)?;
         let pin = self.catalog.pin(&reg.provider)?;
         ensure!(
             pin.digest() == reg.digest && pin.manifest().machine_program.is_some(),
             "unavailable provider"
         );
         Ok(pin)
+    }
+
+    fn repeated(&self, session: &str, command: &Intake) -> Result<bool> {
+        let Some(previous) = self.db.item(&key(session), &command.id)? else {
+            return Ok(false);
+        };
+        let recorded: Vec<u8> = self.db.read_with(|tx| {
+            Ok(tx.query_row(
+                "SELECT principal FROM service_ops WHERE session=? AND id=?",
+                (session, &command.id),
+                |row| row.get(0),
+            )?)
+        })?;
+        ensure!(
+            previous.input == command.input
+                && serde_json::from_slice::<Principal>(&recorded)? == command.caller,
+            "operation conflict"
+        );
+        Ok(true)
     }
 
     async fn accept(&self, caller: Principal, request: &Request) -> Result<Response> {
@@ -171,8 +275,14 @@ impl Joined {
                 session.starts_with("n-") && session.len() > 2,
                 "invalid session"
             );
+            ensure!(
+                caller.signed_in() || !self.person_only(&c.provider, None),
+                "person required"
+            );
+            Self::check_name(&c.provider)?;
             let provider = self.catalog.pin(&c.provider)?;
             registration = Some(Registration {
+                scope: (self.scope != self.original).then(|| self.scope.clone()),
                 owner: caller.clone(),
                 provider: c.provider.clone(),
                 digest: provider.digest().into(),
@@ -192,6 +302,16 @@ impl Joined {
                         ))
             })
             .context("unknown session")?;
+        if matches!(
+            request,
+            Request::Create(_) | Request::Prompt(_) | Request::Resume(_) | Request::Approve(_)
+        ) {
+            ensure!(
+                caller.signed_in() || !self.person_only(&reg.provider, Some(&reg.digest)),
+                "person required"
+            );
+            self.check_provider(reg)?;
+        }
         let by = caller.sender();
         let submit = |text: &str| json!({"id":op,"text":text,"by":by});
         let mut restart = None;
@@ -208,7 +328,7 @@ impl Joined {
                     let original = self.message(session, &command(op))?;
                     (original["provider"].clone(), original["admission"].clone())
                 } else {
-                    (idle::provider_data(reg), self.admission(session))
+                    (idle::provider_data(reg), self.admission(session, true))
                 };
                 let mut body = json!({"tag":"create","session":session,"provider":provider,"admission":admission});
                 if let Some(text) = &c.first {
@@ -218,9 +338,14 @@ impl Joined {
             }
             Request::Prompt(c) => {
                 let mut body = json!({"tag":"submit","prompt":submit(&c.text)});
+                if let Some(choice) = &c.after_stop {
+                    ensure!(by == "person", "person required");
+                    body["after_stop"] = json!(choice);
+                }
                 let start = if self.db.item(&key(session), &command(op))?.is_some() {
                     self.message(session, &command(op))?.get("start").cloned()
                 } else {
+                    self.check_login(session, reg)?;
                     self.restart_gate(session, reg)?
                 };
                 if let Some(start) = start {
@@ -240,6 +365,7 @@ impl Joined {
                         body["start"] = start.clone();
                     }
                 } else {
+                    self.check_login(session, reg)?;
                     restart = self.resume_start(session, reg)?;
                     if let Some(r) = &restart {
                         body["start"] = r.gate().clone();
@@ -250,50 +376,44 @@ impl Joined {
             Request::Stop(c) => json!({"tag":"stop","prompt":c.prompt}),
             _ => bail!("not a command"),
         };
-        let input = a::Message {
-            tag: a::MessageTag::Message,
-            payload: message.to_string(),
+        let intake = Intake {
+            restart,
+            input: a::Input::Message(a::Message {
+                tag: a::MessageTag::Message,
+                payload: message.to_string(),
+            }),
+            registration: reg.clone(),
+            caller,
+            id: command(op),
+            create,
+            choice: match request {
+                Request::Prompt(c) => c.after_stop.clone(),
+                _ => None,
+            },
+            stop: match request {
+                Request::Stop(q) => Some(q.prompt.clone()),
+                _ => None,
+            },
         };
-        let actor = key(session);
-        let id = command(op);
-        if let Some(previous) = self.db.item(&actor, &id)? {
-            let recorded: Vec<u8> = self.db.read_with(|tx| {
-                Ok(tx.query_row(
-                    "SELECT principal FROM service_ops WHERE session=? AND id=?",
-                    (session, &id),
-                    |row| row.get(0),
-                )?)
-            })?;
-            ensure!(
-                previous.input == a::Input::Message(input)
-                    && serde_json::from_slice::<Principal>(&recorded)? == caller,
-                "operation conflict"
-            );
-        } else {
+        if !self.repeated(session, &intake)? {
             ensure!(!self.review_exists(session, op)?, "operation conflict");
             if !create {
                 ensure!(
                     matches!(request, Request::Stop(_)) || !self.blocked(session)?,
                     "session held"
                 );
+                if !self.blocked(session)? {
+                    self.wait_for_input(&key(session)).await?;
+                }
                 self.check_action(session, request)?;
             }
-            let intake = Intake {
-                restart,
-                input: a::Input::Message(input),
-                registration: reg.clone(),
-                caller,
-                id,
-                create,
-                stop: match request {
-                    Request::Stop(q) => Some(q.prompt.clone()),
-                    _ => None,
-                },
-            };
             let result = self
                 .run_input(session, (self.now)(), None, Some(intake))
                 .await?;
-            ensure!(result == a::Commit::Committed, "concurrent change");
+            ensure!(
+                result != a::Commit::Stale,
+                "not accepted: session changed, retry with the same operation ID"
+            );
         }
         Ok(Response::Accepted(Accepted {
             tag: AcceptedTag::Accepted,
@@ -312,6 +432,56 @@ impl Joined {
     }
 }
 
+// Cover preparation as well as the actor lane. Only the ledger answers
+// completed operations, including after restart.
+type Active = std::sync::Mutex<BTreeMap<(String, String), Principal>>;
+
+struct Submission<'a> {
+    active: &'a Active,
+    key: (String, String),
+}
+
+impl Drop for Submission<'_> {
+    fn drop(&mut self) {
+        self.active
+            .lock()
+            .expect("active operations")
+            .remove(&self.key);
+    }
+}
+
+impl Joined {
+    fn entering(
+        &self,
+        owner: &Principal,
+        request: &Request,
+    ) -> Result<Option<Submission<'_>>, Problem> {
+        let (op, session) = match request {
+            Request::Lookup(q) => (&*q.operation, &*q.session),
+            _ => match request.key() {
+                Some(pair) => pair,
+                None => return Ok(None),
+            },
+        };
+        let key = (session.to_owned(), op.to_owned());
+        let mut active = self.active.lock().expect("active operations");
+        if let Some(first) = active.get(&key) {
+            if first == owner || matches!(owner, Principal::Person(_)) {
+                return Err(problem("operation", crate::http::IN_PROGRESS, ""));
+            }
+            return Err(problem("operation", "unknown session", ""));
+        }
+        if matches!(request, Request::Lookup(_)) {
+            return Ok(None);
+        }
+        active.insert(key.clone(), owner.clone());
+        Ok(Some(Submission {
+            active: &self.active,
+            key,
+        }))
+    }
+}
+
 impl Backend for Joined {
     async fn execute(&self, caller: Caller, request: Request) -> Result<Response, Problem> {
         request.validate()?;
@@ -319,7 +489,28 @@ impl Backend for Joined {
             Caller::Person { subject } => Principal::Person(subject),
             Caller::AgentSession { session } => Principal::Agent(session),
         };
-        let result = if let Request::EndWorker(q) = &request {
+        if self.directory_root
+            && matches!(owner, Principal::Agent(_))
+            && matches!(request, Request::Approve(_) | Request::Resume(_))
+        {
+            return Err(problem("operation", "not accepted: person required", ""));
+        }
+        let service = self.select_account(&request).map_err(|_| {
+            problem(
+                "account",
+                "not accepted: account unavailable or ambiguous",
+                "",
+            )
+        })?;
+        service.execute_here(owner, request).await
+    }
+}
+impl Joined {
+    async fn execute_here(&self, owner: Principal, request: Request) -> Result<Response, Problem> {
+        let _submission = self.entering(&owner, &request)?;
+        let result = if let Request::EndAnyway(q) = &request {
+            self.end_anyway(&owner, q).await
+        } else if let Request::EndWorker(q) = &request {
             self.end_worker(&owner, q)
         } else if let Request::Dismiss(q) = &request {
             self.dismiss(&owner, q)
@@ -344,6 +535,7 @@ impl Backend for Joined {
                     | "operation conflict"
                     | "stale approval"
                     | "not running"
+                    | "never accepted"
                     | "unknown attempt"
                     | "session already exists"
                     | "invalid session"

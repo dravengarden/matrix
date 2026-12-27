@@ -1,0 +1,156 @@
+//! The native host classifies approved plugin versions. A catalog entry
+//! alone carries no authority to run a provider.
+use super::*;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ProviderKind {
+    Codex,
+    Antigravity,
+    Claude,
+}
+
+// Remove the temporary restriction only at cutover.
+const BEFORE_CUTOVER: bool = true;
+
+fn protected(id: &str) -> bool {
+    machine_link::vendor(id) == Some(machine_link::Vendor::Anthropic)
+}
+
+impl Joined {
+    /// Kinds from the host-approved provider contracts, keyed by the exact
+    /// plugin digest. Keep entries for versions pinned by existing sessions.
+    pub fn with_provider_kinds(
+        mut self,
+        kinds: impl IntoIterator<Item = (String, ProviderKind)>,
+    ) -> Self {
+        self.provider_kinds = Arc::new(kinds.into_iter().collect());
+        self
+    }
+
+    // Independent of the temporary cutover gate. A host-approved digest
+    // can identify Claude even when the plugin uses a different name.
+    pub(crate) fn person_only(&self, provider: &str, digest: Option<&str>) -> bool {
+        protected(provider)
+            || digest.is_some_and(|d| self.provider_kinds.get(d) == Some(&ProviderKind::Claude))
+    }
+
+    pub(crate) fn person_only_account(&self, provider: &str) -> bool {
+        let pin = self.catalog.pin(provider).ok();
+        self.person_only(provider, pin.as_ref().map(|p| p.digest()))
+    }
+
+    pub(super) fn check_name(id: &str) -> Result<()> {
+        ensure!(
+            !BEFORE_CUTOVER || !protected(id),
+            "not accepted: provider not admitted"
+        );
+        Ok(())
+    }
+
+    pub(super) fn permits_launch(provider: &str, launch: &str) -> bool {
+        provider == launch && Self::check_name(launch).is_ok()
+    }
+
+    pub(super) fn check_provider(&self, reg: &Registration) -> Result<()> {
+        Self::check_name(&reg.provider)?;
+        let kind = self.provider_kinds.get(&reg.digest);
+        ensure!(
+            kind.is_some() && (!BEFORE_CUTOVER || kind != Some(&ProviderKind::Claude)),
+            "not accepted: provider not admitted"
+        );
+        Ok(())
+    }
+
+    /// Read the current confirmed login for this placement, including after
+    /// a new login while the service is running.
+    pub fn with_login_generation(
+        mut self,
+        current: impl Fn() -> Option<u64> + Send + Sync + 'static,
+    ) -> Self {
+        self.login_generation = Arc::new(current);
+        self
+    }
+
+    // Provider updates can replace the executable, but a login change
+    // selects a different home. Never look for this thread in that home.
+    pub(super) fn pins_login(&self, reg: &Registration) -> bool {
+        self.provider_kinds.get(&reg.digest) != Some(&ProviderKind::Antigravity)
+    }
+
+    pub(super) fn plugin_vendor(&self, reg: &Registration) -> Option<machine_link::Vendor> {
+        match self.provider_kinds.get(&reg.digest) {
+            Some(ProviderKind::Claude) => Some(machine_link::Vendor::Anthropic),
+            Some(ProviderKind::Antigravity) => Some(machine_link::Vendor::Google),
+            _ => None,
+        }
+    }
+    pub(super) fn floor_reason(&self, reg: &Registration) -> Option<String> {
+        let named = machine_link::vendor(&reg.provider);
+        let pinned = self.plugin_vendor(reg);
+        if named.is_some() && pinned.is_some() && named != pinned {
+            return Some("Provider vendor mismatch".into());
+        }
+        let vendor = named.or(pinned)?;
+        match self.floor.get() {
+            Some(check) => check(vendor).err(),
+            None if self.recovered.is_some() => {
+                Some("No Machine configured for the floor check".into())
+            }
+            None => None,
+        }
+    }
+
+    pub(super) fn login_reason(
+        &self,
+        reg: &Registration,
+        binding: &machine_link::Session,
+    ) -> Option<&'static str> {
+        if !self.pins_login(reg) {
+            return None;
+        }
+        let pinned = binding.launch.provider_auth_generation;
+        match (self.login_generation)() {
+            current if current == pinned => None,
+            None => {
+                Some("The original login could not be verified. The conversation stays readable.")
+            }
+            Some(_) => Some(
+                "The login changed. The old conversation stays readable. Start a new session to continue.",
+            ),
+        }
+    }
+
+    pub(super) fn login_block(
+        &self,
+        session: &str,
+        reg: &Registration,
+    ) -> Result<Option<&'static str>> {
+        let view = self.db.read_with(|tx| machine::view(tx, session))?;
+        Ok(view.and_then(|v| self.login_reason(reg, &v.binding)))
+    }
+
+    pub(super) fn check_login(&self, session: &str, reg: &Registration) -> Result<()> {
+        if let Some(reason) = self.login_block(session, reg)? {
+            bail!("not accepted: {reason}");
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Joined;
+
+    #[test]
+    fn matching_registration_cannot_admit_a_protected_launch() {
+        assert!(Joined::permits_launch("fixture", "fixture"));
+        for name in [
+            "claude-code",
+            "claude-code.anthropic",
+            "claude-code.anthropic.subscription",
+            "matrix-pi.anthropic",
+        ] {
+            assert!(!Joined::permits_launch(name, name));
+        }
+    }
+}

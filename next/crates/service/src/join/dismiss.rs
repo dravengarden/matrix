@@ -28,12 +28,7 @@ impl Joined {
             return Ok(receipt);
         }
         ensure!(!self.db.needs_review(), "review required");
-        let row = self.failure(session)?.context("wrong held input")?;
-        ensure!(
-            row.input_id == q.input_id && matches!(row.item.status, ledger::Status::Held(_)),
-            "wrong held input"
-        );
-        self.db.dismiss_with(&actor, &q.input_id, |tx| {
+        let record = |tx: &Transaction<'_>| -> Result<()> {
             ensure!(
                 !tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM service_ops WHERE session=? AND id=?)",
@@ -46,6 +41,43 @@ impl Joined {
                 "INSERT INTO service_reviews VALUES(?,?,?,?)",
                 (session, &q.operation, &q.input_id, principal),
             )?;
+            Ok(())
+        };
+        if let Some(ticket) = q.input_id.strip_prefix("execution:") {
+            self.execution
+                .as_ref()
+                .context("execution unavailable")?
+                .acknowledge(session, ticket, record)?;
+            self.wake_dispatch();
+            return Ok(receipt);
+        }
+        if q.input_id.starts_with("end:")
+            || q.input_id.starts_with("cancel:end:")
+            || q.input_id.starts_with("sleep:cancel:end:")
+        {
+            self.withdraw_end(q, record)?;
+            return Ok(receipt);
+        }
+        // An unbound frame has already advanced the transcript. There is no
+        // Pack input to discard and no command to repeat.
+        if q.input_id.starts_with("unbound:") || q.input_id.starts_with("refusal:") {
+            self.db.write_with(|tx| {
+                ensure!(
+                    machine::pending_review(tx, session)?.as_ref() == Some(&q.input_id),
+                    "wrong held input"
+                );
+                record(tx)
+            })?;
+            self.check_pending();
+            return Ok(receipt);
+        }
+        let row = self.failure(session)?.context("wrong held input")?;
+        ensure!(
+            row.input_id == q.input_id && matches!(row.item.status, ledger::Status::Held(_)),
+            "wrong held input"
+        );
+        self.db.dismiss_with(&actor, &q.input_id, |tx| {
+            record(tx)?;
             if let a::Input::WorkerEvent(input) = &row.item.input {
                 skip_frame(tx, q, &input.payload)?;
             }
@@ -72,17 +104,16 @@ fn skip_frame(tx: &Transaction<'_>, q: &Dismiss, payload: &str) -> Result<()> {
         events::event_id(tx, session, sequence)? == q.input_id,
         "wrong held input"
     );
-    let raw: Value = serde_json::from_str(event.raw())?;
+    let body = body::Body::decode(event.raw())?;
     let held: Value = serde_json::from_str(payload)?;
-    let body = &raw["frame"]["event"];
+
     let ended = if let Some(id) = attempt {
-        let (expected, ended) = events::decision_event(session, id, sequence, epoch, body)?;
+        let (expected, ended) = events::decision_event(session, id, sequence, epoch, &body)?;
         ensure!(held == expected, "wrong held input");
         ended
     } else {
         ensure!(
-            body["event"] == "status"
-                && matches!(body["state"].as_str(), Some("exited" | "crashed"))
+            matches!(body, body::Body::Exit(_))
                 && held["tag"] == "exit"
                 && held["source"] == json!({"session":session,"sequence":sequence,"epoch":epoch}),
             "wrong held input"

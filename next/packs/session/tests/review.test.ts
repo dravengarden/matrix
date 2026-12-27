@@ -146,7 +146,11 @@ test("3 stop can be requested again after proof of no write", () => {
   expect<unknown>(b?.kind).toBe("stop");
   expect<unknown>(b?.effect_id).not.toBe(a?.effect_id);
   s.result(b?.effect_id, { tag: "unknown" });
-  expect<unknown>(s.cmd(stop).effects).toHaveLength(0);
+  const c = s.cmd(stop).effects[0];
+  expect<unknown>(c?.kind).toBe("stop");
+  expect<unknown>(c?.effect_id).not.toBe(b?.effect_id);
+  s.result(b?.effect_id, no);
+  expect<unknown>(s.cursor.stop_id).toBe(c?.effect_id);
   expect<unknown>(s.cursor.queue).toEqual(["next"]);
 });
 
@@ -526,4 +530,44 @@ test("AU a provider without opt-in cannot be restarted by changing just the new 
   });
   expect<unknown>(r.effects).toHaveLength(0);
   expect(s.cursor.stopped).toBe(true);
+});
+
+test("a person's new prompt releases only a Stop hold", () => {
+  const s = new Run();
+  s.running();
+  s.result(s.cmd(stop).effects[0]?.effect_id);
+  s.event({ tag: "finished" }, 1);
+  expect<unknown>(s.cmd(submit("fresh")).effects[0]?.kind).toBe("write_prompt");
+  expect<unknown>(s.cursor.current).toBe("fresh");
+});
+
+test("a stopped queue needs the person's exact choice", () => {
+  for (const action of ["send_all", "drop"]) {
+    const s = new Run();
+    s.running();
+    s.cmd(submit("older"));
+    s.result(s.cmd(stop).effects[0]?.effect_id);
+    s.event({ tag: "finished" }, 1);
+    const held = s.state;
+    expect<unknown>(s.cmd(submit("fresh")).answer?.tag).toBe("not_accepted");
+    expect(s.state).toBe(held);
+    const choice = {
+      ...submit("fresh"),
+      after_stop: { action, prompts: ["older"] },
+    };
+    expect<unknown>(
+      s.cmd({ ...choice, after_stop: { action, prompts: ["stale"] } }).answer
+        ?.tag,
+    ).toBe("not_accepted");
+    expect<unknown>(
+      s.cmd({ ...choice, prompt: { ...choice.prompt, by: "agent" } }).answer
+        ?.tag,
+    ).toBe("not_accepted");
+    expect(s.state).toBe(held);
+    expect<unknown>(s.cmd(choice).effects[0]?.kind).toBe("write_prompt");
+    expect<unknown>(s.cursor.current).toBe(
+      action === "drop" ? "fresh" : "older",
+    );
+    expect<unknown>(s.cursor.queue).toEqual(action === "drop" ? [] : ["fresh"]);
+  }
 });

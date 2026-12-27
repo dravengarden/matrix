@@ -11,16 +11,51 @@ impl<L: Ledger> Inner<L> {
         let id = next.binding.launch.session_id.clone();
         let prior = self.ledger.view(&id)?;
         if let Some(old) = &prior {
+            // The host constructs the launch from placement. Supply only the
+            // thread from the same persisted session and provider binding.
+            let resume = old.exited && next.binding.epoch > old.binding.epoch;
+            let thread = if resume {
+                if old.missing_conversation() {
+                    return Err(Error::Conflict);
+                }
+                old.native.as_ref().filter(|_| old.materialized)
+            } else {
+                old.binding.launch.agent_session_id.as_ref()
+            };
+            if let Some(id) = thread {
+                if next
+                    .binding
+                    .launch
+                    .agent_session_id
+                    .as_ref()
+                    .is_some_and(|other| other != id)
+                {
+                    return Err(Error::Conflict);
+                }
+                next.binding.launch.agent_session_id = Some(id.clone());
+                next.thread(id, true);
+            } else if resume && next.binding.launch.agent_session_id.is_some() {
+                return Err(Error::Conflict);
+            }
             if old.binding == next.binding {
                 return self.replay_bound(&id, old);
             }
             if old.binding.account != next.binding.account
-                || old.binding.launch != next.binding.launch
+                || old.binding.launch.provider != next.binding.launch.provider
+                || old.binding.launch.provider_account_id != next.binding.launch.provider_account_id
+                || old.binding.launch.agent_no != next.binding.launch.agent_no
+                || (old.binding.launch != next.binding.launch
+                    && !(old.exited && next.binding.epoch > old.binding.epoch))
             {
                 return Err(Error::Conflict);
             }
             if old.exited && next.binding.epoch > old.binding.epoch && next.binding.worker.is_none()
             {
+                next.previous_worker = old
+                    .binding
+                    .worker
+                    .clone()
+                    .or_else(|| old.previous_worker.clone());
                 // Keep an unknown start addressable until a person reviews it.
                 if self
                     .ledger
@@ -32,6 +67,12 @@ impl<L: Ledger> Inner<L> {
             } else if !old.exited
                 && old.binding.worker.is_none()
                 && next.binding.worker.is_some()
+                && old.retired_through.is_none()
+                && next.binding.worker != old.previous_worker
+                && self
+                    .workers
+                    .get(&id)
+                    .is_none_or(|w| super::wire::live(w) && next.accepts(w))
                 && old.binding.epoch == next.binding.epoch
             {
                 next = View {
@@ -89,6 +130,7 @@ impl<L: Ledger> Inner<L> {
         let v = self.ledger.view(id)?.ok_or(Error::Stale)?;
         if self.phase != super::Phase::Online
             || self.pending.is_some()
+            || v.worker_fault
             || &v.binding != binding
             || binding.worker.is_none()
             || self.workers.get(id).is_some_and(super::wire::live)
@@ -105,12 +147,16 @@ impl<L: Ledger> Inner<L> {
                 .exit(&mut next)?
                 .map(|(a, what)| Self::report(v, &a, what));
             self.ledger.bind(&next, Some(v), report)?;
+            if let Some(router) = self.ledger.execution() {
+                router.worker(&self.line(), &next)?;
+            }
         }
         self.retry_reports()
     }
 
     fn exit(&self, next: &mut View) -> Result<Option<(Attempt, Reported)>, Error> {
         next.exited = true;
+        next.unreachable = false;
         next.ready = None;
         next.held = true;
         Ok(self
@@ -123,6 +169,7 @@ impl<L: Ledger> Inner<L> {
         let view = self.ledger.view(&a.session)?.ok_or(Error::Stale)?;
         let r = self.ledger.receipt(&a.attempt_id)?.ok_or(Error::Stale)?;
         if &r.request.attempt != a
+            || view.worker_fault
             || a.epoch > view.binding.epoch
             || (a.epoch < view.binding.epoch && !matches!(r.request.action, Action::Prompt(_)))
             || match r.request.action {
@@ -148,10 +195,11 @@ impl<L: Ledger> Inner<L> {
         self.retry_reports()
     }
 
-    pub(super) fn accepted_control(
+    pub(super) fn control_reply(
         &mut self,
         session: &str,
         id: &str,
+        missing: bool,
         text: &str,
     ) -> Result<(), Error> {
         let Some(r) = self.ledger.receipt(id)? else {
@@ -172,14 +220,22 @@ impl<L: Ledger> Inner<L> {
             && a.epoch == v.binding.epoch
             && r.worker == v.binding.worker
         {
-            self.ledger.settle(
-                a,
-                &Outcome::Written(actor_contract::Written {
-                    tag: actor_contract::WrittenTag::Written,
-                }),
-                text,
-                None,
-            )?;
+            if missing {
+                if r.request.action == Action::Hibernate {
+                    self.ledger.settle(a, &r.outcome, text, None)?;
+                    self.evidence
+                        .acknowledged(session, id, (self.clock)(), self.connection);
+                }
+            } else {
+                self.ledger.settle(
+                    a,
+                    &Outcome::Written(actor_contract::Written {
+                        tag: actor_contract::WrittenTag::Written,
+                    }),
+                    text,
+                    None,
+                )?;
+            }
         }
         Ok(())
     }
@@ -193,31 +249,93 @@ impl<L: Ledger> Inner<L> {
         }))
     }
 
+    // The broker uses one ensure:<session> key across launches. Only a
+    // complete write on this line can own its first negative reply. A
+    // placeholder on reconnect is useful to the person, never a receipt.
+    pub(super) fn start_failure(
+        &mut self,
+        session: &str,
+        reason: &str,
+        ack: Option<&str>,
+    ) -> Result<(), Error> {
+        if ack.is_some() {
+            self.starting.remove(session);
+        }
+        let sent = ack.and_then(|_| self.starts.remove(session));
+        let Some(v) = self.ledger.view(session)? else {
+            return Ok(());
+        };
+        if v.worker_fault
+            || v.ready.is_some()
+            || (ack.is_none() && (v.binding.worker.is_some() || v.exited))
+        {
+            return Ok(());
+        }
+        let Some(r) = self.ledger.start_for(&v.binding)? else {
+            return Ok(());
+        };
+        let a = &r.request.attempt;
+        if r.reviewed
+            || r.worker.is_some()
+            || !matches!(r.outcome, Outcome::Unknown(_))
+            || (ack.is_some()
+                && sent
+                    .as_ref()
+                    .is_none_or(|start| start.attempt != a.attempt_id))
+        {
+            return Ok(());
+        }
+        let mut next = v.clone();
+        next.start_failure = Some((a.attempt_id.clone(), reason.chars().take(384).collect()));
+        if next != v {
+            self.ledger.bind(&next, Some(&v), None)?;
+        }
+        let launch = &v.binding.launch;
+        // Offline guest probes with Machine copy 38ca607887, protocol 81.
+        // A different generation requires new probes before enabling proof.
+        if let Some(raw) = ack
+            && sent.is_some_and(|start| !start.saw_worker)
+            && v.binding.worker.is_none()
+            && !v.exited
+            && !self.workers.get(session).is_some_and(super::wire::live)
+            && self.tested_build
+            && launch.generation == "fixture"
+            && !launch.provider_account_id.is_default()
+            && launch.provider_auth_generation.is_some_and(|n| n > 0)
+            && matches!(
+                (launch.provider.as_str(), reason),
+                ("codex", "session Provider auth replica is missing")
+                    | ("antigravity", "machine_floor_missing_policy")
+            )
+        {
+            self.ledger.settle(
+                a,
+                &super::delivery::not_written(&a.attempt_id),
+                raw,
+                Some(Self::report(&v, a, Reported::NotWritten)),
+            )?;
+            self.retry_reports()?;
+        }
+        Ok(())
+    }
+
     pub(super) fn unhanded(&mut self, session: &str, id: &str, text: &str) -> Result<(), Error> {
         let Some(view) = self.ledger.view(session)? else {
             return Ok(());
         };
-        let start = id == format!("ensure:{session}");
-        let receipt = if start {
-            if view.ready.is_some() || view.binding.worker.is_some() {
-                return Ok(());
-            }
-            self.ledger.start_for(&view.binding)?
-        } else {
-            self.ledger.receipt(id)?
-        };
+        let receipt = self.ledger.receipt(id)?;
         let Some(r) = receipt else { return Ok(()) };
         let a = &r.request.attempt;
         if a.session != session
             || a.epoch != view.binding.epoch
-            || start != (r.request.action == Action::Start)
+            || r.request.action == Action::Start
             || r.worker != view.binding.worker
             || !matches!(r.outcome, Outcome::Unknown(_))
             || r.reviewed
         {
             return Ok(());
         }
-        let report = matches!(r.request.action, Action::Prompt(_) | Action::Start)
+        let report = matches!(r.request.action, Action::Prompt(_))
             .then(|| Self::report(&view, a, Reported::NotWritten));
         self.ledger.settle(
             a,
@@ -231,13 +349,36 @@ impl<L: Ledger> Inner<L> {
     pub(super) fn append(&mut self, v: &View, source: Source<'_>) -> Result<(), Error> {
         let mut next = v.clone();
         next.position = source.position;
+        if let Some(worker) = self.workers.get(source.session) {
+            next.observe_controls(worker);
+        }
         let mut report = None;
         match source.event {
-            Some(Event::Ready { .. }) if !v.exited => {
+            Some(Event::AgentSessionId {
+                agent_session_id,
+                materialized,
+            }) if !v.exited => {
+                next.thread(agent_session_id, *materialized);
+            }
+            Some(
+                Event::Ready { .. }
+                | Event::Status {
+                    state: WorkerState::Running,
+                    ..
+                },
+            ) if !v.exited && v.ready.is_none() => {
+                if let Some(Event::Ready {
+                    agent_session_id: Some(id),
+                }) = source.event
+                {
+                    next.thread(id, false);
+                }
                 if let Some(start) = self.ledger.start_for(&v.binding)?
                     && !start.reviewed
                     && !matches!(start.outcome, Outcome::NotWritten(_))
                 {
+                    self.starts.remove(&v.binding.launch.session_id);
+                    next.start_failure = None;
                     next.ready = Some(start.request.attempt.number);
                     report = Some((start.request.attempt, Reported::Began));
                 }
@@ -250,6 +391,8 @@ impl<L: Ledger> Inner<L> {
                     next.held = true;
                 }
                 next.turn = Some(turn_id.clone());
+                next.conversation = true;
+                next.materialized = next.native.is_some();
                 if turn_id == command_id
                     && let Some(r) = self.prompt(v, command_id)?
                 {
@@ -274,11 +417,15 @@ impl<L: Ledger> Inner<L> {
                 next.permissions.remove(request_id);
             }
             Some(Event::Status {
-                state: WorkerState::Exited | WorkerState::Crashed,
+                state: WorkerState::Exited,
                 ..
             }) => {
                 report = self.exit(&mut next)?;
             }
+            Some(Event::Status {
+                state: WorkerState::Crashed,
+                ..
+            }) => next.crashed = true,
             Some(Event::Status {
                 state: WorkerState::Draining,
                 ..
@@ -291,6 +438,15 @@ impl<L: Ledger> Inner<L> {
         let pending = report.as_ref().map(|(a, what)| Self::report(v, a, *what));
         self.ledger
             .commit_with(source, v, &next, written, pending)?;
+        if next.exited {
+            self.retire(&v.binding.launch.session_id);
+        }
+        if next.exited
+            && !v.exited
+            && let Some(router) = self.ledger.execution()
+        {
+            router.worker(&self.line(), &next)?;
+        }
         self.retry_reports()
     }
 }

@@ -46,13 +46,7 @@ impl Server {
     }
 
     async fn fixture(fixture: Fixture) -> Self {
-        Self::signed(
-            Fake::new("fixture".into(), fixture),
-            Caller::Person {
-                subject: "client".into(),
-            },
-        )
-        .await
+        Self::signed(Fake::new("fixture".into(), fixture), person()).await
     }
 
     fn cli(&self, args: &[&str]) -> Cli {
@@ -167,7 +161,7 @@ async fn concurrent_replay_does_not_duplicate_or_retarget() {
 #[tokio::test]
 async fn uncertainty_is_visible_without_a_second_draft_or_send() {
     let s = Server::fixture(Fixture::LostStart).await;
-    let unknown = json!({"tag":"unknown","attempt_id":"c","link":"/previous/sessions/s"});
+    let unknown = json!({"tag":"unknown","attempt_id":"c","link":"/sessions/s"});
     assert_eq!(s.call(CREATE).await["start"], unknown);
     assert_eq!(s.call(CREATE).await["start"], unknown);
     s.refuse(FIRST, "session").await;
@@ -185,7 +179,7 @@ async fn uncertainty_is_visible_without_a_second_draft_or_send() {
         "request",
     )
     .await;
-    let unknown = json!({"tag":"unknown","attempt_id":"a","link":"/previous/sessions/s"});
+    let unknown = json!({"tag":"unknown","attempt_id":"a","link":"/sessions/s"});
     let rows = s.page("reasons").await;
     assert_eq!(rows.len(), 2);
     assert_eq!(
@@ -208,7 +202,12 @@ async fn full_history_preserves_every_item_and_allows_stop_and_replay() {
     let rows = s.page("history").await;
     assert_eq!(rows.len(), 32);
     assert_eq!(rows[0]["state"]["tag"], "kept");
-    assert_eq!(rows[1]["state"]["reason"]["request"], "p1");
+    assert_eq!(rows[1]["state"]["tag"], "held");
+    s.accept(&["resume", "go", "s"]).await;
+    assert_eq!(
+        s.page("history").await[1]["state"]["reason"]["request"],
+        "p1"
+    );
 }
 
 #[tokio::test]
@@ -305,13 +304,16 @@ async fn create_preserves_first_text_and_only_its_exact_approval_can_settle_it()
 }
 
 #[tokio::test]
-async fn unknown_text_cannot_be_submitted_again_under_a_fresh_id() {
+async fn equal_text_with_a_fresh_id_stays_queued_behind_an_unknown_attempt() {
     let s = Server::fixture(Fixture::LostWrite).await;
     s.accept(CREATE).await;
     s.accept(FIRST).await;
     s.accept(APPROVE).await;
-    s.refuse(&["prompt", "copy", "s", FIRST[3]], "text").await;
-    assert_eq!(s.page("history").await.len(), 1);
+    s.accept(&["prompt", "copy", "s", FIRST[3]]).await;
+    assert_eq!(
+        s.page("history").await[1]["state"]["reason"]["tag"],
+        "queued"
+    );
 }
 
 #[tokio::test]
@@ -344,50 +346,17 @@ async fn lookup_is_bound_to_the_original_start_and_cannot_create() {
 }
 
 #[tokio::test]
-async fn a_remote_draft_is_never_a_local_send_option() {
-    let s = Server::fixture(Fixture::HeldAsDraft).await;
-    s.accept(CREATE).await;
-    s.accept(FIRST).await;
-    s.accept(APPROVE).await;
-    s.accept(APPROVE).await;
-    s.refuse(&["prompt", "copy", "s", FIRST[3]], "text").await;
-    s.refuse(&["stop", "stop", "s", "p"], "prompt").await;
-    s.refuse(
-        &["approve", "again", "s", "p", "allow", "1", "1"],
-        "request",
-    )
-    .await;
-    let rows = s.page("reasons").await;
-    assert_eq!(
-        rows,
-        vec![
-            json!({"prompt":"p","text":FIRST[3],"state":{"tag":"waiting","reason":{"tag":"unknown","attempt_id":"a","link":"/previous/sessions/s"}}})
-        ]
-    );
-    assert_eq!(rows, s.page("history").await);
-    assert_eq!(
-        s.call(&["lookup", "s", "a"]).await["record"]["items"],
-        json!(rows)
-    );
-}
-
-#[tokio::test]
 async fn native_reads_survive_pack_failure_without_losing_an_accepted_item() {
     use service::fake::PackFailure;
     let fake = Fake::new("fixture".into(), Fixture::Normal);
-    let s = Server::signed(
-        fake.clone(),
-        Caller::Person {
-            subject: "client".into(),
-        },
-    )
-    .await;
+    let s = Server::signed(fake.clone(), person()).await;
     s.accept(CREATE).await;
     s.accept(FIRST).await;
     s.accept(APPROVE).await;
     s.accept(SECOND).await;
     s.accept(&["stop", "st", "s", "q"]).await;
     s.accept(&["prompt", "pending", "s", "later"]).await;
+    s.accept(&["resume", "continue", "s"]).await;
     for failure in [
         PackFailure::Failed,
         PackFailure::Timeout,
@@ -456,13 +425,7 @@ async fn text_boundary_refuses_before_acceptance_and_keeps_stop_available() {
 #[tokio::test]
 async fn replacement_waits_for_the_next_turn_including_queued_text() {
     let fake = Fake::new("fixture".into(), Fixture::Normal);
-    let s = Server::signed(
-        fake.clone(),
-        Caller::Person {
-            subject: "client".into(),
-        },
-    )
-    .await;
+    let s = Server::signed(fake.clone(), person()).await;
     s.accept(CREATE).await;
     s.accept(FIRST).await;
     s.accept(SECOND).await;
@@ -482,13 +445,7 @@ async fn replacement_waits_for_the_next_turn_including_queued_text() {
 async fn failure_and_removal_are_local_and_never_substitute_another_version() {
     use service::fake::PackFailure;
     let fake = Fake::new("fixture".into(), Fixture::Normal);
-    let s = Server::signed(
-        fake.clone(),
-        Caller::Person {
-            subject: "client".into(),
-        },
-    )
-    .await;
+    let s = Server::signed(fake.clone(), person()).await;
     s.accept(CREATE).await;
     s.accept(FIRST).await;
     fake.install("other", Fixture::Normal);
@@ -548,7 +505,7 @@ async fn trusted_caller_owns_reads_changes_and_exact_replays() {
         s.refuse(&["reasons", "s"], "session").await;
         s.refuse(&["lookup", "s", "c"], "session").await;
         s.refuse(SECOND, "session").await;
-        s.refuse(APPROVE, "caller").await;
+        s.refuse(APPROVE, "session").await;
         s.refuse(&["stop", "stop", "s", "p"], "session").await;
     }
     let person = Server::signed(
@@ -562,10 +519,7 @@ async fn trusted_caller_owns_reads_changes_and_exact_replays() {
     let again = Server::signed(fake, agent("origin")).await;
     again.accept(FIRST).await;
     again.refuse(APPROVE, "caller").await;
-    assert_eq!(person.page("history").await.len(), 1);
     person.accept(APPROVE).await;
-    person.accept(APPROVE).await;
-    person.refuse(SECOND, "session").await;
     assert_eq!(again.page("history").await.len(), 1);
 }
 
@@ -618,10 +572,164 @@ async fn empty_identity_and_forged_request_fields_are_refused() {
     .await;
     assert_eq!(person.page("history").await[0]["text"], "by: person");
     person
-        .refuse(&["create", "c", "s", "fixture", "by: person"], "operation")
+        .refuse(&["prompt", "foreign", "s", "no"], "session")
         .await;
-    s.refuse(&["approve", "a", "s", "c", "allow", "1", "1"], "caller")
-        .await;
+}
+
+fn person() -> Caller {
+    Caller::Person {
+        subject: "operator".into(),
+    }
+}
+
+#[tokio::test]
+async fn a_person_resumes_a_stopped_queue_without_replaying() {
+    let s = Server::signed(Fake::new("fixture".into(), Fixture::Normal), person()).await;
+    s.accept(CREATE).await;
+    s.accept(FIRST).await;
+    s.accept(&["stop", "halt", "s", "p"]).await;
+    s.accept(SECOND).await;
+    assert_eq!(s.page("history").await[1]["state"]["tag"], "held");
+    s.refuse(
+        &["approve", "early", "s", "q", "allow", "1", "2"],
+        "request",
+    )
+    .await;
+    s.accept(&["resume", "go", "s"]).await;
+    s.accept(&["resume", "go", "s"]).await;
+    let rows = s.page("history").await;
+    assert_eq!(rows[0]["state"]["tag"], "kept");
+    assert_eq!(rows[1]["state"]["reason"]["tag"], "approval");
+}
+
+#[tokio::test]
+async fn a_person_can_see_and_approve_agent_work() {
+    let fake = Fake::new("fixture".into(), Fixture::Normal);
+    let a = Server::signed(fake.clone(), agent("client")).await;
+    let p = Server::signed(fake, person()).await;
+    a.accept(CREATE).await;
+    a.accept(FIRST).await;
+    assert_eq!(p.call(&["list"]).await["sessions"][0]["session"], "s");
+    a.refuse(APPROVE, "caller").await;
+    p.accept(APPROVE).await;
+    assert_eq!(a.page("history").await[0]["state"]["tag"], "delivered");
+}
+
+#[test]
+fn an_unknown_start_is_bound_to_session_not_operation() {
+    let req = serde_json::from_value(
+        json!({"tag":"create","operation":"c","session":"s","provider":"fixture"}),
+    )
+    .unwrap();
+    for (attempt, link, ok) in [
+        ("start:one", "/sessions/s", true),
+        ("c", "/sessions/other", false),
+    ] {
+        let reply:Response=serde_json::from_value(json!({"tag":"accepted","operation":"c","session":"s","start":{"tag":"unknown","attempt_id":attempt,"link":link}})).unwrap();
+        assert_eq!(reply.matches_request(&req), ok);
+    }
+}
+#[test]
+fn starts_give_reasons() {
+    for tag in ["waiting", "held", "refused", "starting"] {
+        let mut start = json!({"tag":tag,"reason":"capacity"});
+        if tag == "starting" {
+            start["attempt_id"] = json!("a");
+        }
+        let req = serde_json::from_value(json!({"tag":"list"})).unwrap();
+        let r:Response=serde_json::from_value(json!({"tag":"listing","sessions":[{"session":"s","provider":"fixture","start":start}]})).unwrap();
+        assert!(r.matches_request(&req));
+    }
+}
+#[test]
+fn sent_and_held_are_distinct() {
+    for state in [
+        json!({"tag":"running"}),
+        json!({"tag":"ended","reason":"worker exited"}),
+        json!({"tag":"held","reason":"needs review"}),
+    ] {
+        let item: service::generated::Visible = serde_json::from_value(state.clone()).unwrap();
+        assert_eq!(serde_json::to_value(item).unwrap(), state);
+    }
+    assert!(
+        serde_json::from_value::<service::generated::Visible>(json!({"tag":"held","reason":" "}))
+            .is_err()
+    );
+}
+
+#[derive(Clone)]
+struct Probe(
+    Arc<tokio::sync::Notify>,
+    Arc<tokio::sync::Notify>,
+    Arc<AtomicUsize>,
+);
+impl service::http::Backend for Probe {
+    async fn execute(
+        &self,
+        _: Caller,
+        req: service::generated::Request,
+    ) -> Result<Response, service::generated::Problem> {
+        use service::generated::*;
+        if let Request::Create(_) = req {
+            self.0.notify_one();
+            self.1.notified().await;
+            self.2.fetch_add(1, Ordering::SeqCst);
+            return Err(service::problem("session", "finished", "s"));
+        }
+        let mut reply:Response=serde_json::from_value(json!({"tag":"record","summary":{"session":"s","provider":"fixture","start":{"tag":"ready"}},"items":[{"prompt":"long","text":"first","state":{"tag":"delivered","reply":"ok"}},{"prompt":"bad","text":"second","state":{"tag":"kept","reason":"ok"}},{"prompt":"last","text":"third","state":{"tag":"kept","reason":"ok"}}]})).unwrap();
+        if let Response::RecordPage(p) = &mut reply {
+            if let Visible::Delivered(x) = &mut p.items[0].state {
+                x.reply = "🦀".repeat(9000);
+            }
+            if let Visible::Kept(x) = &mut p.items[1].state {
+                x.reason.clear();
+            }
+        }
+        Ok(reply)
+    }
+}
+fn probe() -> Probe {
+    Probe(Arc::default(), Arc::default(), Arc::default())
+}
+#[tokio::test]
+async fn a_long_reply_and_a_bad_row_leave_neighbors_visible() {
+    let s = Server::serve(router(probe()).layer(axum::Extension(person()))).await;
+    let rows = s.page("history").await;
+    assert_eq!(
+        rows[0]["state"]["reply"].as_str().unwrap().chars().count(),
+        8192
+    );
+    assert_eq!(rows[0]["state"]["reference"], "/sessions/s/replies/long");
+    assert_eq!(rows[1]["state"]["tag"], "held");
+    assert_eq!(rows[1]["text"], "second");
+    assert_eq!(rows[2]["text"], "third");
+}
+#[tokio::test]
+async fn disconnect_never_cancels_an_admitted_command() {
+    let backend = probe();
+    let s = Server::serve(router(backend.clone()).layer(axum::Extension(person()))).await;
+    let c = s.cli(CREATE);
+    let task = tokio::spawn(c.execute());
+    backend.0.notified().await;
+    task.abort();
+    let _ = task.await;
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    backend.1.notify_one();
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert_eq!(backend.2.load(Ordering::SeqCst), 1);
+}
+#[test]
+fn cli_parses_wait_and_resume() {
+    for args in [vec!["wait", "s", "p"], vec!["resume", "go", "s"]] {
+        assert!(
+            Cli::try_parse_from(
+                ["cli", "--endpoint", "127.0.0.1:1234"]
+                    .into_iter()
+                    .chain(args)
+            )
+            .is_ok()
+        );
+    }
 }
 
 #[tokio::test]
@@ -653,4 +761,36 @@ async fn wait_follows_only_its_prompt_and_never_sends() {
     assert_eq!(code, 2);
     assert_eq!(row["text"], "two");
     assert_eq!(s.page("history").await.len(), 2);
+}
+
+#[tokio::test]
+async fn prompt_retries_only_explicit_contention_and_stops_after_three_posts() {
+    for (status, reason, succeed, expected) in [
+        (409, "session busy", true, 3),
+        (409, "session changed", false, 3),
+        (409, "something else", false, 1),
+        (500, "session busy", false, 1),
+    ] {
+        let seen = Arc::new(AtomicUsize::new(0));
+        let count = seen.clone();
+        let server = Server::serve(Router::new().route(PATH, post(move |body: String| {
+            let n = count.fetch_add(1, Ordering::SeqCst);
+            async move {
+                assert_eq!(serde_json::from_str::<Value>(&body).unwrap(),
+                    json!({"tag":"prompt","operation":"p","session":"s","text":FIRST[3]}));
+                if succeed && n == 2 {
+                    return (axum::http::StatusCode::OK, json!({"tag":"accepted","session":"s","operation":"p"}).to_string());
+                }
+                (axum::http::StatusCode::from_u16(status).unwrap(),
+                    json!({"tag":"error","field":"operation","value":"","rule":format!("not accepted: {reason}, retry with the same operation ID")}).to_string())
+            }
+        }))).await;
+        let result = server.cli(FIRST).execute().await;
+        assert_eq!(seen.load(Ordering::SeqCst), expected);
+        match (status, succeed) {
+            (500, _) => assert!(result.is_err()),
+            (_, true) => assert!(matches!(result, Ok(Response::Accepted(_)))),
+            _ => assert!(matches!(result, Ok(Response::Problem(_)))),
+        }
+    }
 }

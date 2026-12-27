@@ -67,6 +67,7 @@
       "signals.location_unsupported": "old value",
       "signals.policy_violation": "old value",
       "signals.rate_limited": "old value",
+      "signals.serverOverloaded": "our choice",
       "signals.suspended": "old value",
       "signals.unknown_refusal": "our choice",
       "signals.verification_required": "old value",

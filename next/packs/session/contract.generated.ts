@@ -1,7 +1,20 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part1.generated.ts";
-import { Refusal, record, refusal, type T_Source, decodeSource, type T_Key, decodeKey, type T_QuestionText, decodeQuestionText, array, type T_Body, decodeBody, type T_Accepted, decodeAccepted, type T_ReplyRef, decodeReplyRef, type T_Decisions, decodeDecisions, type T_Count, decodeCount, type T_Provider, decodeProvider, type T_Echo, decodeEcho, type T_Finished, decodeFinished, type T_Question, decodeQuestion, type T_Exit, decodeExit } from "./contract.part1.generated.ts";
+import { Refusal, brand, record, refusal, type T_Source, decodeSource, type T_Key, decodeKey, array, type T_Body, decodeBody, type T_Accepted, decodeAccepted, type T_ReplyRef, decodeReplyRef, type T_Decisions, decodeDecisions, type T_Count, decodeCount, type T_Provider, decodeProvider, type T_Echo, decodeEcho, type T_Finished, decodeFinished, type T_Question, decodeQuestion, type T_Exit, decodeExit } from "./contract.part1.generated.ts";
 
+
+export type T_QuestionText = string & { readonly [brand]: "Session.QuestionText" };
+
+export function isQuestionText(raw: unknown): raw is T_QuestionText {
+  return typeof raw === "string" && raw.isWellFormed() && Array.from(raw).length <= 1048576;
+}
+export function makeQuestionText(raw: unknown): T_QuestionText | Refusal {
+  return isQuestionText(raw) ? raw : new Refusal("", "QuestionText", raw);
+}
+
+export function decodeQuestionText(raw: unknown): T_QuestionText | Refusal {
+  return makeQuestionText(raw);
+}
 
 export type T_NativeQuestion = { readonly source: T_Source; readonly request: T_Key; readonly text: T_QuestionText };
 

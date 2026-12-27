@@ -121,6 +121,8 @@ pub struct StartSession {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_behavior: Option<ProviderBehaviorContract>,
     pub cwd: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_binding: Option<Box<crate::execution::BindingV1>>,
     pub agent_session_id: Option<String>,
     pub system: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -233,6 +235,13 @@ pub enum CoreCommand {
         session_id: String,
         command_id: String,
     },
+    DrainCrashedWorker {
+        session_id: String,
+        command_id: String,
+        worker_epoch: String,
+        #[serde(default)]
+        acknowledged_uncertain_sequence: u64,
+    },
     HibernateSession {
         session_id: String,
         command_id: String,
@@ -336,6 +345,9 @@ pub enum RuntimeEvent {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         materialized: bool,
     },
+    /// Only for authenticated receipt. Never evidence of a worker transition.
+    #[serde(skip)]
+    Malformed,
     /// An unused event with its exact enclosing text for private retention.
     #[serde(skip)]
     Unknown {
@@ -401,6 +413,12 @@ pub enum Frame {
         command_id: String,
         accepted: bool,
         reason: Option<String>,
+    },
+    CrashedWorkerDrained {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent_no: Option<u32>,
+        session_id: String,
+        worker_epoch: String,
     },
     Snapshot {
         worker: Box<WorkerSnapshot>,

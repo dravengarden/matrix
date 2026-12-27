@@ -7,14 +7,39 @@ use ledger::Journal;
 use machine_link::{
     Action, Admission, Error, Ledger, PendingReport, Receipt, Request, Session, Source, View,
 };
+use machine_wire::RuntimeEvent;
 use rusqlite::{OptionalExtension, Transaction, params};
 use std::sync::Arc;
 use transcript::Stream;
 
 pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch(
-        "CREATE TABLE IF NOT EXISTS service_ends(session TEXT, epoch INTEGER, worker TEXT NOT NULL,
+        "CREATE TABLE IF NOT EXISTS service_past_workers(session TEXT, worker TEXT, body BLOB NOT NULL, PRIMARY KEY(session,worker)) STRICT;
+        CREATE TABLE IF NOT EXISTS service_missing_output(session TEXT, worker TEXT, first INTEGER NOT NULL, last INTEGER NOT NULL, PRIMARY KEY(session,worker)) STRICT;
+        CREATE TABLE IF NOT EXISTS service_hibernated(session TEXT, worker TEXT, effect TEXT NOT NULL, position INTEGER NOT NULL, PRIMARY KEY(session,worker)) STRICT;
+        CREATE TABLE IF NOT EXISTS service_forced_ends(session TEXT, worker TEXT, epoch INTEGER NOT NULL, effect TEXT UNIQUE NOT NULL,
+            PRIMARY KEY(session,worker)) STRICT;
+        CREATE TABLE IF NOT EXISTS service_late_events(id INTEGER PRIMARY KEY, session TEXT NOT NULL, worker TEXT NOT NULL, raw TEXT NOT NULL) STRICT;
+        CREATE TABLE IF NOT EXISTS service_end_returns(
+            session TEXT PRIMARY KEY, effect TEXT NOT NULL
+        ) STRICT;
+        CREATE TABLE IF NOT EXISTS service_ends(session TEXT, epoch INTEGER, worker TEXT NOT NULL,
             target TEXT NOT NULL, effect TEXT UNIQUE NOT NULL, reported INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(session,epoch)) STRICT;
+        CREATE TABLE IF NOT EXISTS service_reported_crashes(
+            scope TEXT, session TEXT, epoch INTEGER, worker TEXT, detail BLOB,
+            PRIMARY KEY(scope,session,epoch,worker,detail)
+        ) STRICT;
+        CREATE TABLE IF NOT EXISTS service_answer_refusals(
+            id INTEGER PRIMARY KEY, session TEXT NOT NULL, worker TEXT NOT NULL,
+            position INTEGER NOT NULL, UNIQUE(session,worker,position)
+        ) STRICT;
+        CREATE TABLE IF NOT EXISTS service_unbound(
+            id INTEGER PRIMARY KEY, session TEXT NOT NULL, worker TEXT NOT NULL,
+            position INTEGER NOT NULL, UNIQUE(session,worker,position)
+        ) STRICT;
+        CREATE TABLE IF NOT EXISTS service_invalid_events(
+            issue INTEGER PRIMARY KEY REFERENCES service_unbound(id)
+        ) STRICT;
         CREATE TABLE IF NOT EXISTS link_views(
             session TEXT PRIMARY KEY, body BLOB NOT NULL
         ) STRICT;
@@ -35,7 +60,7 @@ pub trait MachineRoute: Send {
     type Guard: machine_link::Gate;
     fn machine(&self) -> &str;
     fn admission(&self, request: &Request) -> Result<Admission, Error>;
-    fn policy(&self) -> (ac::Policy, ac::Now);
+    fn policy(&self) -> Option<(ac::Policy, ac::Now)>;
     fn guard(&self, request: &Request) -> Result<Self::Guard, Error>;
     /// Request a stop for workers on this account without re-entering the link.
     fn stop_workers(&self, account: &str);
@@ -56,6 +81,63 @@ impl<R: MachineRoute> MachineJournal<R> {
     fn db(&self) -> &Journal {
         &self.service.db
     }
+    // Process each inventory entry separately. A reviewed crash must neither
+    // stop workers again nor mask another worker's new refusal in the same frame.
+    fn report_crash(
+        &self,
+        view: &View,
+        worker: &str,
+        detail: Option<&str>,
+        report: super::account::AccountRefusal,
+    ) -> Result<(), Error> {
+        use sha2::{Digest, Sha256};
+        let scope = &self.service.scope;
+        let binding = &view.binding;
+        // Broker placeholders reuse their name across starts. Do not retain
+        // provider text or make the identity depend on the replay cursor.
+        let digest = Sha256::new()
+            .chain_update([u8::from(detail.is_some())])
+            .chain_update(detail.unwrap_or_default())
+            .finalize();
+        let key = (
+            scope,
+            &binding.launch.session_id,
+            binding.epoch,
+            worker,
+            &digest[..],
+        );
+        let recorded = self
+            .db()
+            .read_with(|tx| {
+                Ok(tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM service_reported_crashes
+                 WHERE scope=? AND session=? AND epoch=? AND worker=? AND detail=?)",
+                    key,
+                    |row| row.get::<_, bool>(0),
+                )?)
+            })
+            .map_err(storage)?;
+        if recorded {
+            return Ok(());
+        }
+        if report.stop_workers {
+            self.route.stop_workers(scope);
+        }
+        // Never suppress a refusal if the authority failed to store it.
+        self.authority
+            .signal(scope, report.signal)
+            .map_err(|_| Error::Account)?;
+        self.db()
+            .write_with(|tx| {
+                tx.execute(
+                    "INSERT INTO service_reported_crashes(scope,session,epoch,worker,detail)
+                 VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING",
+                    key,
+                )?;
+                Ok(())
+            })
+            .map_err(storage)
+    }
     fn candidate(&self, request: &Request) -> Result<super::Reservation, Error> {
         self.service
             .reserve(&request.attempt.session)
@@ -64,8 +146,12 @@ impl<R: MachineRoute> MachineJournal<R> {
             .ok_or(Error::Unclaimed)
     }
 }
-fn storage(_: anyhow::Error) -> Error {
-    Error::Storage
+fn storage(error: anyhow::Error) -> Error {
+    // A conflicting replay or a full transcript belongs to one stream.
+    match error.downcast_ref::<transcript::Error>() {
+        Some(transcript::Error::Storage) | None => Error::Storage,
+        Some(_) => Error::Conflict,
+    }
 }
 
 pub(super) fn view(tx: &Transaction<'_>, session: &str) -> Result<Option<View>> {
@@ -78,8 +164,28 @@ pub(super) fn view(tx: &Transaction<'_>, session: &str) -> Result<Option<View>> 
         .optional()?;
     raw.map(|b| Ok(serde_json::from_slice(&b)?)).transpose()
 }
-fn save(tx: &Transaction<'_>, prior: Option<&View>, next: &View) -> Result<()> {
+pub(super) fn save(tx: &Transaction<'_>, prior: Option<&View>, next: &View) -> Result<()> {
     let id = &next.binding.launch.session_id;
+    // Retain the real Machine cursor before a synthetic exit occupies its
+    // next slot. Rebinding must never substitute another launch for this one.
+    if let Some(old) = prior
+        && let Some(worker) = &old.binding.worker
+        && (old.binding.epoch != next.binding.epoch
+            || (!old.exited && next.exited && super::anyway::closed(tx, id, worker)?))
+    {
+        tx.execute(
+            "INSERT OR IGNORE INTO service_past_workers VALUES(?,?,?)",
+            (id, worker, serde_json::to_vec(old)?),
+        )?;
+    }
+    if !next.unreachable
+        && !next.crashed
+        && !next.exited
+        && !next.worker_fault
+        && prior.is_some_and(|old| old.crashed && old.binding == next.binding)
+    {
+        super::anyway::reattached(tx, next)?;
+    }
     super::end::exited(tx, next)?;
     ensure!(view(tx, id)?.as_ref() == prior, "binding changed");
     tx.execute(
@@ -112,6 +218,24 @@ pub(super) fn check_source(tx: &Transaction<'_>, attempt: &a::Attempt, worker: &
         );
     }
     Ok(())
+}
+
+pub(super) fn start_id(tx: &Transaction<'_>, b: &Session) -> Result<Option<String>> {
+    let id: Option<String> = tx
+        .query_row(
+            "SELECT id FROM attempts JOIN link_targets ON id=attempt_id
+                 WHERE scope=? AND destination=? AND epoch=? AND action=?
+                 ORDER BY number DESC LIMIT 1",
+            (
+                &b.account,
+                &b.launch.session_id,
+                b.epoch,
+                serde_json::to_vec(&Action::Start)?,
+            ),
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(id)
 }
 
 pub(super) fn receipt(tx: &Transaction<'_>, scope: &str, id: &str) -> Result<Option<Receipt>> {
@@ -158,8 +282,138 @@ pub(super) fn receipt(tx: &Transaction<'_>, scope: &str, id: &str) -> Result<Opt
     }))
 }
 
-fn available(tx: &Transaction<'_>, request: &Request, v: &View) -> Result<bool> {
+// A transcript position stays bound to the original evidence even if the
+// command ID is assigned later. Dismissal records a separate person receipt.
+pub(super) fn answer_refusal(tx: &Transaction<'_>, session: &str) -> Result<Option<String>> {
+    Ok(tx.query_row(
+        "SELECT 'refusal:' || u.id FROM service_answer_refusals u WHERE u.session=? AND NOT EXISTS
+         (SELECT 1 FROM service_reviews r WHERE r.session=u.session AND r.input_id='refusal:' || u.id)
+         ORDER BY u.id LIMIT 1", [session], |r|r.get(0)
+    ).optional()?)
+}
+
+pub(super) fn pending_review(tx: &Transaction<'_>, session: &str) -> Result<Option<String>> {
+    if let Some(id) = answer_refusal(tx, session)? {
+        return Ok(Some(id));
+    }
+    unbound(tx, session)
+}
+
+pub(super) fn unbound(tx: &Transaction<'_>, session: &str) -> Result<Option<String>> {
+    Ok(tx.query_row(
+        "SELECT 'unbound:' || u.id FROM service_unbound u WHERE u.session=? AND NOT EXISTS
+         (SELECT 1 FROM service_reviews r WHERE r.session=u.session AND r.input_id='unbound:' || u.id)
+         ORDER BY u.id LIMIT 1", [session], |r|r.get(0)
+    ).optional()?)
+}
+
+pub(super) fn flag(tx: &Transaction<'_>, session: &str, worker: &str, position: u64) -> Result<()> {
+    tx.execute(
+        "INSERT OR IGNORE INTO service_unbound(session,worker,position) VALUES(?,?,?)",
+        (session, worker, position),
+    )?;
+    Ok(())
+}
+
+pub(super) fn flag_invalid(
+    tx: &Transaction<'_>,
+    session: &str,
+    worker: &str,
+    position: u64,
+) -> Result<()> {
+    flag(tx, session, worker, position)?;
+    tx.execute("INSERT OR IGNORE INTO service_invalid_events SELECT id FROM service_unbound WHERE session=? AND worker=? AND position=?",(session,worker,position))?;
+    Ok(())
+}
+
+pub(super) fn issue_reason(tx: &Transaction<'_>, input_id: &str) -> Result<String> {
+    let invalid: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM service_invalid_events WHERE 'unbound:'||issue=?)",
+        [input_id],
+        |r| r.get(0),
+    )?;
+    Ok(if invalid {
+        "Could not decode a worker event. Review this session."
+    } else {
+        "Worker reported an unrecognized command. Review this session."
+    }
+    .into())
+}
+
+pub(super) const UNDELIVERED: &str = "undelivered_prompt";
+
+enum Evidence {
+    Ordinary,
+    Unbound,
+    Returned(a::Attempt),
+}
+
+fn command_evidence(
+    db: &Journal,
+    scope: &str,
+    s: &Source<'_>,
+    prior: &View,
+) -> Result<Evidence, Error> {
+    let Some(event) = s.event else {
+        return Ok(Evidence::Ordinary);
+    };
+    let (id, prompt) = match event {
+        RuntimeEvent::CommandRejected { command_id, .. } => (command_id, false),
+        RuntimeEvent::UndeliveredPrompt { command_id, .. } => (command_id, true),
+        RuntimeEvent::TurnStarted {
+            command_id,
+            turn_id,
+        } if command_id != turn_id => return Ok(Evidence::Unbound),
+        RuntimeEvent::TurnStarted { command_id, .. } => (command_id, true),
+        _ => return Ok(Evidence::Ordinary),
+    };
+    let Some(r) = db
+        .read_with(|tx| receipt(tx, scope, id))
+        .map_err(storage)?
+        .filter(|r| {
+            r.request.attempt.session == s.session
+                && r.worker.as_deref() == Some(s.epoch)
+                && r.request.attempt.epoch == prior.binding.epoch
+                && !r.reviewed
+                && (!prompt || matches!(r.request.action, Action::Prompt(_)))
+        })
+    else {
+        return Ok(Evidence::Unbound);
+    };
+    match (event, r.outcome) {
+        (RuntimeEvent::UndeliveredPrompt { .. }, a::Outcome::Unknown(_)) => {
+            Ok(Evidence::Returned(r.request.attempt))
+        }
+        (RuntimeEvent::UndeliveredPrompt { .. }, a::Outcome::Written(_))
+        | (RuntimeEvent::TurnStarted { .. }, a::Outcome::NotWritten(_)) => Ok(Evidence::Unbound),
+        _ => Ok(Evidence::Ordinary),
+    }
+}
+
+pub(super) fn person_command(tx: &Transaction<'_>, session: &str, item: &str) -> Result<bool> {
+    let principal: Option<Vec<u8>> = tx
+        .query_row(
+            "SELECT principal FROM service_ops WHERE session=? AND id=?",
+            (session, item),
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(matches!(
+        principal
+            .as_deref()
+            .map(serde_json::from_slice)
+            .transpose()?,
+        Some(p) if super::Principal::signed_in(&p)
+    ))
+}
+
+fn available(tx: &Transaction<'_>, request: &Request, v: &View, item: &str) -> Result<bool> {
     let a = &request.attempt;
+    if !matches!(request.action, Action::Cancel | Action::Hibernate)
+        && pending_review(tx, &a.session)?.is_some()
+    {
+        return Ok(false);
+    }
     // On the prompt path only read unresolved claims. A permission has to
     // check answered requests too, since permission IDs are single-use.
     let mut stmt = tx.prepare(
@@ -211,14 +465,16 @@ fn available(tx: &Transaction<'_>, request: &Request, v: &View) -> Result<bool> 
         }
         let conflict = match (&request.action, action) {
             (Action::Start, Action::Start) | (Action::Prompt(_), Action::Prompt(_)) => true,
-            (Action::Hibernate | Action::StopSession, Action::Hibernate | Action::StopSession) => {
-                a.epoch == r.get::<_, u64>(2)?
-                    && v.binding.worker == r.get::<_, Option<String>>(3)?
-            }
+            // Only end_worker issues this control after checking the
+            // person and the worker binding in the command commit.
+            (Action::Hibernate, Action::Hibernate) => false,
             (Action::Cancel, Action::Cancel) => {
                 a.epoch == r.get::<_, u64>(2)?
                     && v.binding.worker == r.get::<_, Option<String>>(3)?
                     && v.turn == r.get::<_, Option<String>>(1)?
+                    && !tx.query_row("SELECT EXISTS(SELECT 1 FROM service_ends WHERE session=? AND epoch=? AND effect=? AND target=?)",
+                    (&a.session,a.epoch,&a.attempt_id,&v.turn), |row|row.get::<_,bool>(0))?
+                    && !person_command(tx, &a.session, item)?
             }
             _ => false,
         };
@@ -233,6 +489,84 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
     type Guard = R::Guard;
     type Time = R::Time;
     type Accounts = Journal;
+    fn plugin_vendor(&self, session: &str) -> Result<Option<machine_link::Vendor>, Error> {
+        // A binding can precede creation. Every write checks the registered
+        // digest again before claim, which itself requires registration.
+        Ok(self
+            .service
+            .find_registration(session)
+            .map_err(storage)?
+            .and_then(|reg| self.service.plugin_vendor(&reg)))
+    }
+    fn execution(&self) -> Option<Arc<dyn machine_link::Execution>> {
+        self.service
+            .execution
+            .clone()
+            .map(|r| r as Arc<dyn machine_link::Execution>)
+    }
+    fn place(&self, machine: &str, launch: &mut machine_wire::StartSession) -> Result<(), Error> {
+        if launch.execution_binding.is_some() {
+            return Err(Error::Untrusted);
+        }
+        let Some(router) = &self.service.execution else {
+            if crate::execution::reserved(self.db(), &launch.session_id).map_err(storage)? {
+                return Err(Error::Untrusted);
+            }
+            return Ok(());
+        };
+        let reg = self
+            .service
+            .find_registration(&launch.session_id)
+            .map_err(storage)?
+            .ok_or(Error::Untrusted)?;
+        if !Joined::permits_launch(&reg.provider, &launch.provider)
+            || self.service.provider_kinds.get(&reg.digest) != Some(&super::ProviderKind::Codex)
+        {
+            return Err(Error::Untrusted);
+        }
+        if let Some(v) = self.view(&launch.session_id)?
+            && v.exited
+        {
+            router.ended(&v)?;
+        }
+        router.place(machine, launch)
+    }
+    fn register_check(&self, check: machine_link::CheckGone) {
+        if self
+            .execution()
+            .is_some_and(|r| r.code_only(self.route.machine()))
+        {
+            return;
+        }
+        if let Ok(mut slot) = self.service.absence.lock() {
+            *slot = Some(check);
+        }
+    }
+    fn late(&self, session: &str, worker: &str, raw: &str) -> Result<bool, Error> {
+        self.service.late(session, worker, raw).map_err(storage)
+    }
+    fn hibernated(&self, v: &View, last: u64) -> Result<(), Error> {
+        let s = &v.binding.launch.session_id;
+        self.db().write_with(|tx|{
+            if v.binding.account!=self.service.scope || last<v.position || view(tx,s)?.as_ref()!=Some(v) {return Ok(())}
+            tx.execute("INSERT OR IGNORE INTO service_hibernated
+                SELECT session,service_ends.worker,effect,? FROM service_ends JOIN link_targets ON id=effect
+                WHERE session=? AND epoch=? AND service_ends.worker=? AND link_targets.worker=service_ends.worker AND action=?",
+                (last,s,v.binding.epoch,&v.binding.worker,serde_json::to_vec(&Action::Hibernate)?))?;
+            super::anyway::finish_hibernation(tx,v)
+        }).map_err(storage)?;
+        self.service.wake_dispatch();
+        Ok(())
+    }
+    fn inventory(&self, workers: &[machine_wire::WorkerSnapshot]) -> Result<(), Error> {
+        if self
+            .execution()
+            .is_some_and(|r| r.code_only(self.route.machine()))
+        {
+            return Ok(());
+        }
+        self.service.missing(workers).map_err(storage)
+    }
     fn authority(&self) -> Arc<ac::Authority<Journal, R::Time>> {
         self.authority.clone()
     }
@@ -240,7 +574,12 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         if machine != self.route.machine() {
             return Err(Error::Untrusted);
         }
-        Ok(vec![self.service.scope.clone()])
+        Ok(self
+            .route
+            .policy()
+            .map(|_| self.service.scope.clone())
+            .into_iter()
+            .collect())
     }
     fn admission(&self, request: &Request) -> Result<Admission, Error> {
         let candidate = self.candidate(request)?;
@@ -252,7 +591,7 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
     }
     fn preflight(&self, account: &str, attempt: &ac::Attempt) -> Result<(), Error> {
         let mut state = self.authority.state(account).map_err(|_| Error::Account)?;
-        let (policy, now) = self.route.policy();
+        let (policy, now) = self.route.policy().ok_or(Error::Account)?;
         ac::apply(
             &mut state,
             &policy,
@@ -264,21 +603,55 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         .map_err(|_| Error::Account)?;
         Ok(())
     }
-    fn refusal(
+    fn refusals(
         &self,
         machine: &str,
         frame: &machine_wire::MachineFrame,
-    ) -> Result<Option<(String, ac::Signal)>, Error> {
+    ) -> Result<Vec<(String, ac::Signal)>, Error> {
         let scope = &self.service.scope;
-        let Some(report) =
-            super::account_refusal(self, scope, self.route.machine(), machine, frame)?
+        let Some(report) = super::account::classify(
+            self,
+            scope,
+            self.route.machine(),
+            machine,
+            frame,
+            super::account::Hooks {
+                crash: &|view, worker, detail, report| {
+                    self.report_crash(view, worker, detail, report)?;
+                    Ok(None)
+                },
+                lookup: &|s, w| {
+                    if self.route.policy().is_none() {
+                        return Ok(None);
+                    }
+                    self.db().read_with(|tx| {
+                  let past=tx.query_row("SELECT body FROM service_past_workers WHERE session=? AND worker=?",(s,w),|r|r.get::<_,Vec<u8>>(0)).optional()?;
+                  match past {Some(bytes)=>Ok(Some(serde_json::from_slice(&bytes)?)),None=>view(tx,s)}
+               }).map_err(storage)
+                },
+                pause: &|session, worker, position| {
+                    // Persist before ACK or replay advancement. Keep the key after
+                    // dismissal so replay cannot recreate a reviewed pause.
+                    self.db()
+                        .write_with(|tx| {
+                            tx.execute(
+                                "INSERT INTO service_answer_refusals(session,worker,position)
+                        VALUES(?,?,?) ON CONFLICT(session,worker,position) DO NOTHING",
+                                (session, worker, position),
+                            )?;
+                            Ok(())
+                        })
+                        .map_err(storage)
+                },
+            },
+        )?
         else {
-            return Ok(None);
+            return Ok(Vec::new());
         };
         if report.stop_workers {
             self.route.stop_workers(scope);
         }
-        Ok(Some((scope.clone(), report.signal)))
+        Ok(vec![(scope.clone(), report.signal)])
     }
     fn pending_report(&self) -> Result<Option<PendingReport>, Error> {
         let scope = &self.service.scope;
@@ -332,14 +705,31 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         self.db()
             .write_with(|tx| {
                 if let Some(old) = prior
+                    && old.binding.launch.provider_auth_generation
+                        != next.binding.launch.provider_auth_generation
+                {
+                    let reg = Joined::registration_in(tx, &old.binding.launch.session_id)?;
+                    if reg.is_none_or(|reg| self.service.pins_login(&reg)) {
+                        return Err(transcript::Error::Conflict.into());
+                    }
+                }
+                if let Some(old) = prior
                     && old.binding.epoch != next.binding.epoch
                     && let Some(w) = &old.binding.worker
                 {
                     let p = Stream::new(&old.binding.launch.session_id, w)?.position(tx)?;
                     ensure!(
-                        p.observed == old.position && p.received == old.position,
+                        p.received == old.position && (p.observed == old.position || tx.query_row(
+                          "SELECT EXISTS(SELECT 1 FROM service_missing_output WHERE session=? AND worker=? AND first=? AND last=?)",
+                          (&old.binding.launch.session_id,w,old.position,p.observed), |r|r.get::<_,bool>(0))?),
                         "replay pending"
                     );
+                }
+                if let Some(worker) = &next.binding.worker
+                    && !next.exited
+                    && super::anyway::closed(tx, &next.binding.launch.session_id, worker)?
+                {
+                    return Err(transcript::Error::Conflict.into());
                 }
                 save(tx, prior, next)?;
                 queue(tx, report)
@@ -349,6 +739,9 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         Ok(())
     }
     fn view(&self, session: &str) -> Result<Option<View>, Error> {
+        if self.route.policy().is_none() {
+            return Ok(None);
+        }
         self.db().read_with(|tx| view(tx, session)).map_err(storage)
     }
     fn receipt(&self, id: &str) -> Result<Option<Receipt>, Error> {
@@ -359,20 +752,7 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
     fn start_for(&self, b: &Session) -> Result<Option<Receipt>, Error> {
         self.db()
             .read_with(|tx| {
-                let id: Option<String> = tx
-                    .query_row(
-                        "SELECT id FROM attempts JOIN link_targets ON id=attempt_id
-                 WHERE scope=? AND destination=? AND epoch=? AND action=?
-                 ORDER BY number DESC LIMIT 1",
-                        (
-                            &b.account,
-                            &b.launch.session_id,
-                            b.epoch,
-                            serde_json::to_vec(&Action::Start)?,
-                        ),
-                        |r| r.get(0),
-                    )
-                    .optional()?;
+                let id = start_id(tx, b)?;
                 match id {
                     Some(id) => receipt(tx, &b.account, &id),
                     None => Ok(None),
@@ -384,7 +764,8 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         let candidate = self.candidate(request)?;
         let a = &request.attempt;
         if (request.action == Action::Cancel && candidate.target != v.turn)
-            || (request.action == Action::StopSession && candidate.target != v.binding.worker)
+            || (request.action == Action::Hibernate
+                && candidate.target.as_deref() != Some(&v.end_epoch()))
         {
             return Err(Error::Stale);
         }
@@ -406,7 +787,13 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                         refused = Some(Error::Unclaimed);
                         anyhow::bail!("stale preview");
                     }
-                    if !available(tx, request, v)? {
+                    if !Joined::registration_in(tx, &a.session)?.is_some_and(|reg| {
+                        Joined::permits_launch(&reg.provider, &v.binding.launch.provider)
+                    }) {
+                        refused = Some(Error::Untrusted);
+                        anyhow::bail!("launch provider not admitted");
+                    }
+                    if !available(tx, request, v, &candidate.item)? {
                         refused = Some(Error::Busy);
                         anyhow::bail!("pending attempt");
                     }
@@ -462,6 +849,19 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                     "UPDATE link_targets SET proof=? WHERE id=?",
                     (proof, &a.attempt_id),
                 )?;
+                // The healthy snapshot may have won the race with this reply.
+                if tx.execute(
+                    "DELETE FROM service_end_returns WHERE session=? AND effect=?",
+                    (&a.session, &a.attempt_id),
+                )? == 1
+                    && let Some(v) = view(tx, &a.session)?
+                    && !v.exited
+                    && !v.unreachable
+                    && !v.crashed
+                    && !v.worker_fault
+                {
+                    super::anyway::withdraw_missing(tx, &v, &a.attempt_id)?;
+                }
                 queue(tx, report)
             })
             .map_err(storage)?;
@@ -499,7 +899,7 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         self.db()
             .write_with(|tx| {
                 Ok(Stream::new(s.session, s.epoch)?
-                    .receive(tx, s.raw.into())?
+                    .receive_report(tx, s.raw.into(), s.position, false)?
                     .received
                     >= s.position)
             })
@@ -513,24 +913,66 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         written: Option<&a::Attempt>,
         report: Option<PendingReport>,
     ) -> Result<(), Error> {
+        let evidence = command_evidence(self.db(), &self.service.scope, &s, prior)?;
         let apply = |tx: &Transaction<'_>| {
             let stream = Stream::new(s.session, s.epoch)?;
-            ensure!(
-                stream.decode(s.raw.into())?.sequence() == s.position,
-                "position mismatch"
-            );
-            // receive checks the original bytes even on a replay. The view
-            // records which frames have already queued their account reports.
-            stream.receive(tx, s.raw.into())?;
+            // Even malformed reports consume their exact position. Never
+            // authorize an effect from them, including after a decoder upgrade.
+            let invalid = s
+                .event
+                .is_some_and(|e| super::body::Body::from_wire(e).is_err());
+            stream.receive_report(tx, s.raw.into(), s.position, invalid)?;
             if view(tx, s.session)?.is_some_and(|current| {
                 current.binding == next.binding && current.position >= s.position
             }) {
                 return Ok(());
             }
+            if invalid {
+                flag_invalid(tx, s.session, s.epoch, s.position)?;
+                let mut unchanged = prior.clone();
+                unchanged.position = s.position;
+                return save(tx, Some(prior), &unchanged);
+            }
+            if matches!(evidence, Evidence::Unbound) {
+                flag(tx, s.session, s.epoch, s.position)?;
+                let mut unchanged = prior.clone();
+                unchanged.position = s.position;
+                return save(tx, Some(prior), &unchanged);
+            }
             save(tx, Some(prior), next)?;
+            if next.unreachable {
+                super::anyway::finish_hibernation(tx, next)?;
+            }
+            if let Evidence::Returned(a) = &evidence {
+                check_source(tx, a, s.epoch)?;
+                tx.execute(
+                    "UPDATE link_targets SET proof=? WHERE id=?",
+                    (UNDELIVERED, &a.attempt_id),
+                )?;
+                return queue(
+                    tx,
+                    Some((
+                        self.service.scope.clone(),
+                        ac::Report {
+                            session: a.session.clone(),
+                            id: a.attempt_id.clone(),
+                            number: a.number,
+                            what: ac::Reported::NotWritten,
+                        },
+                    )),
+                );
+            }
             queue(tx, report)
         };
-        if let Some(a) = written {
+        if let Evidence::Returned(a) = &evidence {
+            let outcome = a::Outcome::NotWritten(a::NotWritten {
+                tag: a::NotWrittenTag::NotWritten,
+                proof: UNDELIVERED.into(),
+            });
+            self.db()
+                .settle_with(&self.service.scope, a, &outcome, |tx, _| apply(tx))
+                .map_err(storage)
+        } else if let Some(a) = written.filter(|_| !matches!(evidence, Evidence::Unbound)) {
             let outcome = a::Outcome::Written(a::Written {
                 tag: a::WrittenTag::Written,
             });

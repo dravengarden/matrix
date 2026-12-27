@@ -1,6 +1,7 @@
 //! Scripted text transport. Receipt storage outlives both endpoints. No sockets,
 //! clocks, external accounts or credentials are used.
 mod account;
+mod broker;
 mod records;
 use account_authority::{Authority, Signal, Stream};
 use machine_link::{
@@ -20,6 +21,9 @@ use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
 struct Durable {
+    broker: broker::Broker,
+    vendor: Option<machine_link::Vendor>,
+    route: Option<(String, machine_wire::ProviderAccountId)>,
     records: records::Records,
     commit_barrier: Option<Arc<std::sync::Barrier>>,
     page_barrier: Option<Arc<std::sync::Barrier>>,
@@ -41,16 +45,28 @@ pub struct Store(
 );
 impl Default for Store {
     fn default() -> Self {
+        Self::with_large_history(false)
+    }
+}
+impl Store {
+    pub fn with_large_history(large: bool) -> Self {
         let disk = account::ArcDisk::default();
         Self(
             Default::default(),
-            Arc::new(account::open(disk.clone())),
+            Arc::new(account::open(disk.clone(), large)),
             disk,
         )
     }
 }
 
 impl Store {
+    pub fn pin_vendor(&self, vendor: machine_link::Vendor) {
+        self.0.lock().unwrap().vendor = Some(vendor);
+    }
+    pub fn route(&self, launch: &machine_wire::StartSession) {
+        self.0.lock().unwrap().route =
+            Some((launch.provider.clone(), launch.provider_account_id.clone()));
+    }
     /// The caller role in tests. The link cannot mint a committed attempt.
     pub fn approve(&self, mut request: Request) -> actor_contract::Attempt {
         let mut d = self.0.lock().unwrap();
@@ -167,6 +183,8 @@ pub enum Direction {
 
 #[derive(Default)]
 struct Trace {
+    google: bool,
+    anthropic: bool,
     stall: Option<usize>,
     bytes: usize,
     cut: Option<(usize, Edge)>,
@@ -209,6 +227,12 @@ impl Machine {
             })),
         }
     }
+    pub fn allow_anthropic(&self) {
+        self.trace.lock().unwrap().anthropic = true;
+    }
+    pub fn allow_google(&self) {
+        self.trace.lock().unwrap().google = true;
+    }
     pub fn attached(&self) -> bool {
         Arc::strong_count(&self.trace) > 1
     }
@@ -247,7 +271,10 @@ impl Machine {
     ) -> Result<(), Error> {
         let cut = self.trace.lock().unwrap().cross(Direction::Incoming, text);
         let result = match cut {
-            Ok(_) => link.receive(conn, text, now),
+            Ok(_) => {
+                self.store.0.lock().unwrap().broker.observe(text);
+                link.receive(conn, text, now)
+            }
             Err(error) => Err(error),
         };
         if cut != Ok(false) {
@@ -274,6 +301,23 @@ impl Machine {
 }
 
 impl Channel for Machine {
+    fn floor(&self, vendor: machine_link::Vendor) -> Result<(), String> {
+        let trace = self.trace.lock().unwrap();
+        if match vendor {
+            machine_link::Vendor::Google => trace.google,
+            machine_link::Vendor::Anthropic => trace.anthropic,
+        } {
+            Ok(())
+        } else {
+            Err("No fresh observation".into())
+        }
+    }
+    fn floor_reply(&mut self, _: &str, _: i64) -> bool {
+        let mut trace = self.trace.lock().unwrap();
+        trace.google = false;
+        trace.anthropic = false;
+        true
+    }
     fn control(&mut self, text: &str) -> Result<(), Error> {
         let value: Value = serde_json::from_str(text).unwrap();
         assert!(!matches!(
@@ -318,15 +362,38 @@ impl Stream for Machine {
 impl Machine {
     fn send(&mut self, text: &str) -> Result<(), Error> {
         let value: Value = serde_json::from_str(text).map_err(|_| Error::Protocol)?;
+        if value["type"] == "command" {
+            assert!(matches!(
+                value["command"]["command"].as_str(),
+                Some(
+                    "begin_native_login"
+                        | "query_native_profile"
+                        | "cancel_login_request"
+                        | "submit_login_code"
+                )
+            ));
+        }
         if value["frame"]["type"] == "core_command" {
             assert!(self.store.leased());
+            assert!(!matches!(
+                value["frame"]["command"]["command"].as_str(),
+                Some("stop_session" | "quiesce_account_session" | "drain_session")
+            ));
         }
-        if self
+        let cut = self
             .trace
             .lock()
             .unwrap()
-            .cross(Direction::Outgoing, text)?
-        {
+            .cross(Direction::Outgoing, text)?;
+        if value["frame"]["type"] == "core_command" {
+            self.store
+                .0
+                .lock()
+                .unwrap()
+                .broker
+                .command(&value["frame"]["command"]);
+        }
+        if cut {
             return Err(Error::Closed);
         }
         Ok(())

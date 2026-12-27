@@ -10,6 +10,7 @@ generate: setup
 bindings flag="":
     bun contract/build.ts contract {{flag}}
     bun contract/build.ts crates/service {{flag}}
+    bun contract/build.ts crates/service/account {{flag}}
     bash packs/session/generate.sh {{flag}}
     bash crates/session-core/generate.sh {{flag}}
 
@@ -18,21 +19,34 @@ isolation:
     python3 -B tools/isolation_test.py
 
 build:
-    cargo build --locked --workspace
+    bash tools/with-c-cache cargo build --locked --workspace
 
 test:
-    cargo test --locked --workspace
+    bash tools/with-c-cache python3 -B tools/measure test
 
 lint:
     cargo fmt --all --check
-    cargo clippy --locked --workspace --all-targets -- -D warnings
+    bash tools/with-c-cache cargo clippy --locked --workspace --all-targets -- -D warnings
 
 typescript: setup
     tools/check-ts
-    bun test ./contract ./packs
+    bun web/build.ts
+    bun test ./contract ./packs ./web
 
 gate:
-    python3 -B tools/measure gate
+    bash tools/with-c-cache python3 -B tools/measure gate
 
 measure:
-    python3 -B tools/measure rust
+    bash tools/with-c-cache python3 -B tools/measure rust
+
+# Opt in only, pending the first real session.
+record-interfaces: setup
+    bash tools/with-c-cache python3 -B tools/stability.py record
+
+check-interfaces: setup
+    bash tools/with-c-cache python3 -B tools/stability.py check
+
+preview-stability crate="actor-contract":
+    python3 -B tools/stability_test.py
+    bash tools/with-c-cache python3 -B tools/stability.py preview
+    bash tools/with-c-cache python3 -B tools/measure crate {{quote(crate)}}

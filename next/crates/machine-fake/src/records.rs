@@ -29,6 +29,8 @@ impl Row {
 pub(super) struct Records {
     pub attempts: BTreeMap<String, Row>,
     views: BTreeMap<String, View>,
+    // One high-water mark per current binding, retained across link replacement.
+    observed: BTreeMap<String, u64>,
     events: BTreeMap<(String, String), Vec<(String, bool)>>,
     reports: std::collections::VecDeque<PendingReport>,
     inbox: Vec<(String, Outcome)>,
@@ -113,6 +115,18 @@ impl Store {
 }
 
 impl Ledger for Store {
+    fn execution(&self) -> Option<std::sync::Arc<dyn machine_link::Execution>> {
+        None
+    }
+    fn place(&self, _: &str, launch: &mut machine_wire::StartSession) -> Result<(), Error> {
+        if launch.execution_binding.is_some() {
+            return Err(Error::Untrusted);
+        }
+        Ok(())
+    }
+    fn plugin_vendor(&self, _session: &str) -> Result<Option<machine_link::Vendor>, Error> {
+        Ok(self.0.lock().unwrap().vendor)
+    }
     type Guard = Guard;
     type Accounts = account::ArcDisk;
     type Time = account::Time;
@@ -123,10 +137,17 @@ impl Ledger for Store {
         Ok(vec![account::ACCOUNT.into()])
     }
     fn admission(&self, _: &Request) -> Result<Admission, Error> {
+        let (provider, provider_account_id) = self
+            .0
+            .lock()
+            .unwrap()
+            .route
+            .clone()
+            .unwrap_or_else(|| ("fixture".into(), Default::default()));
         Ok(Admission {
             account: account::ACCOUNT.into(),
-            provider: "fixture".into(),
-            provider_account_id: Default::default(),
+            provider,
+            provider_account_id,
             place: account::place(),
             login: 1,
             by: account_authority::By::Person,
@@ -134,23 +155,26 @@ impl Ledger for Store {
             write_ms: account::WRITE_MS,
         })
     }
-    fn refusal(
+    fn refusals(
         &self,
         _: &str,
         frame: &machine_wire::MachineFrame,
-    ) -> Result<Option<(String, Signal)>, Error> {
+    ) -> Result<Vec<(String, Signal)>, Error> {
         let refused = matches!(frame,machine_wire::MachineFrame::Runtime{frame:machine_wire::Frame::WorkerEvent{event:machine_wire::RuntimeEvent::Update{update,..},..}} if update["signal"]=="hold");
-        Ok(refused.then(|| {
-            (
-                account::ACCOUNT.into(),
-                Signal {
-                    name: "hold".into(),
-                    group: None,
-                    login: None,
-                    for_ms: None,
-                },
-            )
-        }))
+        Ok(refused
+            .then(|| {
+                (
+                    account::ACCOUNT.into(),
+                    Signal {
+                        name: "hold".into(),
+                        group: None,
+                        login: None,
+                        for_ms: None,
+                    },
+                )
+            })
+            .into_iter()
+            .collect())
     }
     fn pending_report(&self) -> Result<Option<PendingReport>, Error> {
         Ok(self.0.lock().unwrap().records.reports.front().cloned())
@@ -164,6 +188,17 @@ impl Ledger for Store {
             Ok(())
         })
     }
+    fn observe(&mut self, view: &View, position: u64) -> Result<(), Error> {
+        let id = &view.binding.launch.session_id;
+        self.transaction(|d| {
+            if d.records.views.get(id) != Some(view) {
+                return Err(Error::Stale);
+            }
+            let last = d.records.observed.entry(id.clone()).or_default();
+            *last = (*last).max(position);
+            Ok(())
+        })
+    }
     fn bind(
         &mut self,
         next: &View,
@@ -174,6 +209,18 @@ impl Ledger for Store {
             let id = &next.binding.launch.session_id;
             if d.records.views.get(id) != prior {
                 return Err(Error::Stale);
+            }
+            if let Some(old) = prior
+                && old.binding.epoch != next.binding.epoch
+            {
+                if d.records
+                    .observed
+                    .get(id)
+                    .is_some_and(|last| *last > old.position)
+                {
+                    return Err(Error::Stale);
+                }
+                d.records.observed.remove(id);
             }
             d.records.reports.extend(report);
             d.records.views.insert(id.clone(), next.clone());
@@ -354,21 +401,22 @@ impl Ledger for Store {
                     None,
                 )?;
             }
+            let usable = s.event.filter(|e| !matches!(e, RuntimeEvent::Malformed));
             d.records
                 .events
                 .entry(key)
                 .or_default()
-                .push((s.raw.into(), s.event.is_none()));
+                .push((s.raw.into(), usable.is_none()));
             d.records.reports.extend(report);
             d.records.views.insert(s.session.into(), next.clone());
-            if let Some(event) = s.event {
+            if let Some(event) = usable {
                 if matches!(
                     event,
                     RuntimeEvent::TurnStarted { .. }
                         | RuntimeEvent::TurnEnded { .. }
                         | RuntimeEvent::PermissionRequest { .. }
                         | RuntimeEvent::Status {
-                            state: WorkerState::Exited | WorkerState::Crashed,
+                            state: WorkerState::Exited,
                             ..
                         }
                 ) {

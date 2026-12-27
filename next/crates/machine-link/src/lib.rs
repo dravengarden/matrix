@@ -7,8 +7,13 @@ mod view;
 mod wire;
 
 use actor_contract::{AnswerPermission, Attempt, Outcome, Page, Unknown, UnknownTag, WorkerLink};
+pub const FLOOR_PREFIX: &str = "matrix.egress_facts.v1:";
+pub use connection::vendor;
+pub use machine_floor::Vendor;
+pub type FloorCheck = Arc<dyn Fn(Vendor) -> Result<(), String> + Send + Sync>;
+pub use connection::execution::{Execution, Line};
 pub use connection::{Challenge, Connection, Link, Trust};
-pub use view::{Action, Receipt, Request, Session, View};
+pub use view::{Action, Receipt, Request, Session, View, question_key};
 
 use account_authority::{Authority, Clock, Signal, Store};
 use std::sync::Arc;
@@ -18,6 +23,16 @@ use std::sync::Arc;
 /// Dropping the channel must close its transport and release a blocked reader.
 /// The link drops it on silence, replacement or explicit disconnection.
 pub trait Channel: account_authority::Stream + Send {
+    fn floor(&self, _vendor: Vendor) -> Result<(), String> {
+        Err("Missing Machine floor policy".into())
+    }
+    fn refresh_floor(&mut self) -> Result<Option<std::time::Duration>, Error> {
+        Ok(None)
+    }
+    /// True means the verifier consumed the reply, including failures.
+    fn floor_reply(&mut self, _text: &str, _unix_ms: i64) -> bool {
+        false
+    }
     fn control(&mut self, text: &str) -> Result<(), Error>;
 }
 
@@ -54,13 +69,36 @@ pub struct Source<'a> {
 /// Remove only after the authority has accepted this exact report.
 pub type PendingReport = (String, account_authority::Report);
 
+/// Run the Journal decision under the current Machine connection lock.
+pub enum InventoryCheck {
+    Finished,
+    Waiting,
+}
+/// The callback checks durable prerequisites before renewal, then rechecks
+/// and commits only with a fresh, authenticated inventory under the lock.
+pub type CheckGone =
+    Arc<dyn Fn(&str, &str, bool, &mut dyn FnMut(bool) -> bool) -> InventoryCheck + Send + Sync>;
+
 /// Native adapter over the one attempts table and the transcript. Each
 /// mutation must compare the supplied binding and position in its transaction.
 /// A recorded outcome and its actor inbox entry always commit together.
 pub trait Ledger: Send {
+    fn execution(&self) -> Option<Arc<dyn Execution>>;
+    fn place(&self, machine: &str, launch: &mut machine_wire::StartSession) -> Result<(), Error>;
     type Guard: Gate;
     type Accounts: Store;
     type Time: Clock;
+    fn plugin_vendor(&self, session: &str) -> Result<Option<Vendor>, Error>;
+    fn register_check(&self, _check: CheckGone) {}
+    fn late(&self, _session: &str, _epoch: &str, _text: &str) -> Result<bool, Error> {
+        Ok(false)
+    }
+    fn hibernated(&self, _view: &View, _last: u64) -> Result<(), Error> {
+        Ok(())
+    }
+    fn inventory(&self, _workers: &[machine_wire::WorkerSnapshot]) -> Result<(), Error> {
+        Ok(())
+    }
     fn authority(&self) -> Arc<Authority<Self::Accounts, Self::Time>>;
     /// All accounts placed here, including ones with no current worker.
     fn accounts(&self, machine: &str) -> Result<Vec<String>, Error>;
@@ -80,11 +118,11 @@ pub trait Ledger: Send {
     fn admission(&self, request: &Request) -> Result<Admission, Error>;
     /// Classify against the pinned program rules. Check the source and
     /// placement, never interpret an arbitrary error string as authority.
-    fn refusal(
+    fn refusals(
         &self,
         machine: &str,
         frame: &machine_wire::MachineFrame,
-    ) -> Result<Option<(String, Signal)>, Error>;
+    ) -> Result<Vec<(String, Signal)>, Error>;
     fn pending_report(&self) -> Result<Option<PendingReport>, Error>;
     fn reported(&mut self, report: &PendingReport) -> Result<(), Error>;
     fn bind(
@@ -160,7 +198,17 @@ impl<L: Ledger> Link<L> {
     /// Provision a session from the service's checked placement. The numeric
     /// attempt epoch and the worker's opaque epoch are distinct.
     pub fn bind(&self, session: Session) -> Result<(), Error> {
-        self.with(|inner| inner.bind(session))
+        self.with(|inner| {
+            let vendor = inner.required(&session.launch)?;
+            if (session.worker.is_none() || vendor == Some(Vendor::Anthropic))
+                && inner.floor(vendor).is_err()
+            {
+                return Err(Error::Untrusted);
+            }
+            let mut session = session;
+            inner.ledger.place(&inner.machine, &mut session.launch)?;
+            inner.bind(session)
+        })
     }
     /// A person verified that this exact worker is gone after an empty inventory.
     /// Absence alone never ends a binding.

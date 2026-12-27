@@ -30,7 +30,7 @@ impl Reservation {
         let result = match self.request.action {
             Action::Start => link.start(&attempt).await,
             Action::Prompt(text) => link.write(&attempt, &text).await,
-            Action::StopSession => link.stop_session(&attempt),
+            Action::Hibernate => link.hibernate(&attempt),
             Action::Cancel => link.stop(&attempt).await,
             Action::Permission {
                 request,
@@ -213,6 +213,20 @@ impl Joined {
             };
             (epoch, action)
         };
+        // A worker event may advance a previously queued prompt. Authorize
+        // the original command, never the event or a Pack-supplied label.
+        if matches!(action, Action::Start | Action::Prompt(_))
+            && self.person_only(&reg.provider, Some(&reg.digest))
+        {
+            let source = item.as_deref().unwrap_or(&turn.input_id);
+            let person = if let Some(i) = intake.filter(|i| i.id == source) {
+                i.caller.signed_in()
+            } else {
+                self.db
+                    .read_with(|tx| machine::person_command(tx, session, source))?
+            };
+            ensure!(person, "person required");
+        }
         Ok(Checked {
             reference: AttemptRef {
                 attempt_id: id.clone(),
@@ -234,9 +248,52 @@ impl Joined {
         Ok(self.check(session, turn, reg, intake)?.item)
     }
 
+    // Only an unambiguous rejection in the original Machine frame may
+    // cross a hold. Option IDs and labels have no intrinsic meaning.
+    pub(crate) fn is_denial(&self, r: &machine_link::Request) -> Result<bool> {
+        let Action::Permission {
+            request, option, ..
+        } = &r.action
+        else {
+            return Ok(false);
+        };
+        let session = &r.attempt.session;
+        let candidate = self
+            .reserve(session)?
+            .filter(|c| c.request() == r)
+            .context("stale answer")?;
+        let input = self.message(session, &candidate.item)?;
+        let sequence = input["sequence"].as_u64().context("missing question")?;
+        let attempt: String = self.db.read_with(|tx| {
+            Ok(tx.query_row(
+                "SELECT attempt FROM service_begin JOIN service_runs USING(session,worker)
+             WHERE session=? AND epoch=? AND exited=0 ORDER BY position DESC LIMIT 1",
+                (session, r.attempt.epoch),
+                |row| row.get(0),
+            )?)
+        })?;
+        let q = self.recorded_question(session, &attempt, sequence)?;
+        ensure!(q.request_id == *request, "wrong question");
+        let mut matches = q.options.iter().filter(|o| o.option_id == *option);
+        Ok(matches!(
+            matches.next().and_then(|o| o.kind.as_deref()),
+            Some("reject_once" | "reject_always")
+        ) && matches.next().is_none())
+    }
+
     /// Each sweep includes effects from earlier turns, even after a restart.
     pub fn reserve(&self, session: &str) -> Result<Option<Reservation>> {
+        if !self.owns(session)? {
+            return Ok(None);
+        }
         let ending = self.pending_end(session)?;
+        if ending.is_none()
+            && self.db.read_with(|tx| {
+                Ok(machine::view(tx, session)?.is_some_and(|v| v.crashed && !v.exited))
+            })?
+        {
+            return Ok(None);
+        }
         let blocked = self.blocked(session)?;
         let actor = if ending.is_some() {
             format!("end:{session}")
@@ -244,22 +301,30 @@ impl Joined {
             key(session)
         };
         let mut cursor = 0;
-        let pending = loop {
+        let mut oldest = None;
+        let pending = 'scan: loop {
             let batch = self.db.unclaimed(cursor, 64)?;
-            let Some(last) = batch.last() else {
-                return Ok(None);
-            };
-            cursor = last.cursor;
-            if let Some(next) = batch.into_iter().find(|p| {
-                p.actor == actor
-                    && ending
-                        .as_ref()
-                        .map_or(!blocked || p.effect.kind == "stop", |(_, id, _)| {
-                            p.effect.effect_id == *id
-                        })
-            }) {
-                break next;
+            if batch.is_empty() {
+                break oldest;
             }
+            for p in batch {
+                cursor = p.cursor;
+                if p.actor != actor {
+                    continue;
+                }
+                if let Some((_, id, _)) = &ending {
+                    if p.effect.effect_id == *id {
+                        break 'scan Some(p);
+                    }
+                } else if p.effect.kind == "stop" {
+                    break 'scan Some(p);
+                } else if !blocked && oldest.is_none() {
+                    oldest = Some(p);
+                }
+            }
+        };
+        let Some(pending) = pending else {
+            return Ok(None);
         };
         let turn = self
             .db
@@ -271,6 +336,21 @@ impl Joined {
             "wrong stored effect"
         );
         let reg = self.registration(session)?;
+        if matches!(
+            effect.kind.as_str(),
+            "start_worker" | "write_prompt" | "answer_permission"
+        ) && (self.check_provider(&reg).is_err() || self.login_block(session, &reg)?.is_some())
+        {
+            return Ok(None);
+        }
+        if matches!(effect.kind.as_str(), "start_worker" | "write_prompt")
+            && self.person_only(&reg.provider, Some(&reg.digest))
+            && !self
+                .db
+                .read_with(|tx| machine::person_command(tx, session, &pending.item))?
+        {
+            return Ok(None);
+        }
         if effect.kind == "start_worker" && !matches!((self.gate)(session), StartGate::Open) {
             return Ok(None);
         }
@@ -284,9 +364,19 @@ impl Joined {
         } else {
             None
         };
+        let drain = if effect.kind == "end_cancel" {
+            self.db.read_with(|tx| {
+                Ok(machine::view(tx, session)?
+                    .filter(|v| v.crashed || v.unreachable || v.turn.is_none())
+                    .map(|v| v.end_epoch()))
+            })?
+        } else {
+            None
+        };
         let checked = if let Some((epoch, id, _)) = &ending {
             ensure!(
-                effect.kind == "end_worker" && effect.class == EffectClass::NeverRepeat,
+                matches!(effect.kind.as_str(), "end_worker" | "end_cancel")
+                    && effect.class == EffectClass::NeverRepeat,
                 "wrong control"
             );
             Checked {
@@ -295,7 +385,11 @@ impl Joined {
                     epoch: *epoch,
                     attempt_id: id.clone(),
                 },
-                action: Action::StopSession,
+                action: if effect.kind == "end_cancel" && drain.is_none() {
+                    Action::Cancel
+                } else {
+                    Action::Hibernate
+                },
                 item: None,
             }
         } else {
@@ -319,14 +413,14 @@ impl Joined {
             },
             actor,
             item: pending.item,
-            target: if let Some((_, _, worker)) = ending {
-                Some(worker)
+            target: if let Some((_, _, worker)) = &ending {
+                Some(drain.unwrap_or_else(|| worker.clone()))
             } else if effect.kind == "stop" {
                 Some(string(&serde_json::from_str(&effect.payload)?, "running")?.into())
             } else {
                 None
             },
-            by: if effect.kind == "end_worker"
+            by: if ending.is_some()
                 || effect.kind == "start_worker"
                     && self.message(session, &turn.input_id)?["tag"] == "resume"
             {
@@ -362,17 +456,31 @@ impl Joined {
             }
             for row in page {
                 cursor = row.cursor;
-                if let Some(session) = row.actor.strip_prefix("end:")
-                    && self.pending_end(session)?.is_some()
-                    && seen.insert(session.to_owned())
+                if let Some((_, id)) = row.actor.split_once(':')
+                    && !self.owns(id)?
                 {
-                    sessions.push(session.to_owned());
+                    continue;
                 }
-                if let Some(session) = row.actor.strip_prefix("session:")
-                    && (row.effect.kind == "stop" || !self.blocked(session)?)
-                    && seen.insert(session.to_owned())
-                {
-                    sessions.push(session.to_owned());
+                let (session, eligible) = if let Some(id) = row.actor.strip_prefix("end:") {
+                    (id, self.pending_end(id).map(|v| v.is_some()))
+                } else if let Some(id) = row.actor.strip_prefix("session:") {
+                    (
+                        id,
+                        if row.effect.kind == "stop" {
+                            Ok(true)
+                        } else {
+                            self.blocked(id).map(|v| !v)
+                        },
+                    )
+                } else {
+                    continue;
+                };
+                match eligible {
+                    Ok(true) if seen.insert(session.to_owned()) => {
+                        sessions.push(session.to_owned())
+                    }
+                    Err(_) => self.dispatch_status(session, true)?,
+                    _ => {}
                 }
             }
         }
@@ -411,37 +519,59 @@ impl Joined {
         self.dispatch.notify_one();
     }
 
+    async fn dispatch_one<L: machine_link::Ledger>(
+        &self,
+        link: &machine_link::Link<L>,
+        session: &str,
+        held: bool,
+        bind: &impl Fn(&machine_link::Request) -> bool,
+    ) -> Result<()> {
+        let Some(candidate) = self.reserve(session)? else {
+            return Ok(());
+        };
+        if held && !matches!(candidate.request.action, Action::Cancel | Action::Hibernate) {
+            return Ok(());
+        }
+        if !bind(candidate.request()) {
+            return Ok(());
+        }
+        let id = candidate.request.attempt.attempt_id.clone();
+        let result = candidate.send(link).await?;
+        if !waiting(&result) && self.db.attempt(&id)?.is_some() {
+            self.wake_dispatch();
+        }
+        Ok(())
+    }
+
     /// Run once per joined account. The host keeps the same link across sockets.
     /// Finish the current bounded write before observing shutdown.
     pub async fn dispatch_until<R: MachineRoute>(
         &self,
         link: &machine_link::Link<MachineJournal<R>>,
+        stop: tokio::sync::watch::Receiver<bool>,
+    ) -> Result<()> {
+        self.dispatch_bound(link, stop, |_| true).await
+    }
+
+    pub(crate) async fn dispatch_bound<L: machine_link::Ledger>(
+        &self,
+        link: &machine_link::Link<L>,
         mut stop: tokio::sync::watch::Receiver<bool>,
+        bind: impl Fn(&machine_link::Request) -> bool,
     ) -> Result<()> {
         while !*stop.borrow() && stop.has_changed().is_ok() {
             if !self.db.needs_review() {
                 let pending = self.recover((self.now)()).await?;
+                self.recovered();
                 for session in self.pending_sessions()? {
                     if *stop.borrow() || stop.has_changed().is_err() {
                         return Ok(());
                     }
-                    let Some(candidate) = self.reserve(&session)? else {
-                        continue;
-                    };
-                    if pending.binary_search(&session).is_ok()
-                        && !matches!(
-                            candidate.request.action,
-                            Action::Cancel | Action::StopSession
-                        )
-                    {
-                        continue;
-                    }
-                    let id = candidate.request.attempt.attempt_id.clone();
-                    let result = candidate.send(link).await?;
-                    // Only a committed result needs an immediate inbox pass.
-                    // Waiting for a line or capacity must not spin or claim.
-                    if !waiting(&result) && self.db.attempt(&id)?.is_some() {
-                        self.wake_dispatch();
+                    let held = pending.binary_search(&session).is_ok();
+                    match self.dispatch_one(link, &session, held, &bind).await {
+                        Ok(()) if !held => self.dispatch_status(&session, false)?,
+                        Ok(()) => {}
+                        Err(_) => self.dispatch_status(&session, true)?,
                     }
                 }
             }

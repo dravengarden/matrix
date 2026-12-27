@@ -1,0 +1,284 @@
+use crate::join::ProviderKind;
+use actor_contract::EffectClass;
+use anyhow::{Context, Result, ensure};
+use pack_host::{Catalog, Directory, Limits, Runtime, Sample};
+use serde::Deserialize;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    net::SocketAddr,
+    path::{Path, PathBuf},
+};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    pub listen: SocketAddr,
+    pub ledger: PathBuf,
+    pub backup: PathBuf,
+    pub witness: PathBuf,
+    pub public_name: String,
+    pub(super) service_id: String,
+    pub page: PathBuf,
+    pub signin: signin::Config,
+    pub scope: String,
+    #[serde(default)]
+    pub(super) floors: BTreeMap<String, FloorPolicy>,
+    pub(super) execution: Option<crate::execution::Target>,
+    #[serde(default)]
+    pub(super) accounts: BTreeMap<String, super::storage::Account>,
+    pub machines: BTreeMap<String, String>,
+    pub(super) account: Option<super::storage::Account>,
+    plugins: Vec<Plugin>,
+    #[serde(default)]
+    provider_kinds: BTreeMap<String, ConfiguredKind>,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct FloorPolicy {
+    #[serde(default)]
+    pub anthropic: bool,
+    pub path: PathBuf,
+    pub digest: String,
+}
+
+// This is the operator's allowlist. The join also knows about providers
+// which the installed service must not admit before cutover.
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum ConfiguredKind {
+    Codex,
+    Antigravity,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Plugin {
+    directory: PathBuf,
+    digest: String,
+    #[serde(default)]
+    effects: BTreeMap<String, EffectClass>,
+    #[serde(default)]
+    targets: BTreeSet<String>,
+    replay: Option<PathBuf>,
+}
+
+fn digest(text: &str) -> bool {
+    text.len() == 64
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+impl Config {
+    pub fn read(path: &Path) -> Result<Self> {
+        let cfg: Self = serde_json::from_slice(&fs::read(path)?)
+            .map_err(|_| anyhow::anyhow!("missing or invalid configuration field"))?;
+        ensure!(
+            cfg.service_id
+                .strip_prefix("svc-")
+                .is_some_and(|id| id.len() == 32
+                    && id
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))),
+            "invalid service id"
+        );
+        ensure!(
+            cfg.signin.public_origin == format!("https://{}", cfg.public_name)
+                && cfg.signin.state_dir.is_absolute()
+                && cfg.signin.client_secret_file.is_absolute(),
+            "invalid sign-in origin or paths"
+        );
+        let name = cfg.public_name.parse::<axum::http::uri::Authority>()?;
+        ensure!(
+            !name.host().is_empty()
+                && !cfg.public_name.contains('@')
+                && !cfg.scope.trim().is_empty(),
+            "invalid public name or scope"
+        );
+        ensure!(
+            cfg.ledger.is_absolute() && cfg.witness.is_absolute() && cfg.page.is_absolute(),
+            "absolute paths required"
+        );
+        ensure!(
+            !cfg.plugins.is_empty() && !cfg.machines.is_empty(),
+            "missing plugins or Machines"
+        );
+        ensure!(
+            cfg.provider_kinds.keys().all(|key| digest(key)),
+            "invalid provider digest"
+        );
+        ensure!(cfg.listen.ip().is_loopback(), "listen must be loopback");
+        {
+            let dir = &cfg.backup;
+            ensure!(
+                dir.is_absolute() && dir.is_dir(),
+                "invalid backup directory"
+            );
+            let path = dir.canonicalize()?;
+            ensure!(
+                !path.starts_with(cfg.page.canonicalize()?)
+                    && !path.starts_with(
+                        cfg.ledger
+                            .canonicalize()
+                            .unwrap_or_else(|_| cfg.ledger.clone())
+                    )
+                    && cfg
+                        .witness
+                        .parent()
+                        .context("invalid witness")?
+                        .canonicalize()?
+                        != path,
+                "backup requires a separate directory"
+            );
+        }
+        let mut used = BTreeSet::new();
+        ensure!(
+            cfg.floors
+                .iter()
+                .all(|(id, p)| cfg.machines.contains_key(id)
+                    && p.path.is_absolute()
+                    && digest(&p.digest)),
+            "invalid Machine floor placement"
+        );
+        anthropic_machine(&cfg.floors)?;
+        for (id, token) in &cfg.machines {
+            ensure!(
+                crate::id("machine", id).is_ok() && digest(token) && used.insert(token),
+                "invalid Machine or repeated token digest"
+            );
+        }
+        for name in ["index.html", "app.js", "app.css"] {
+            let file = cfg.page.join(name);
+            ensure!(
+                file.is_file() && !fs::read(file)?.is_empty(),
+                "missing page file {name}"
+            );
+        }
+        if let Some(t) = &cfg.execution {
+            ensure!(
+                cfg.account.is_some()
+                    && cfg.machines.contains_key(&t.code)
+                    && t.service == cfg.public_name
+                    && t.worker != t.code
+                    && t.valid(),
+                "invalid execution route"
+            );
+        }
+        ensure!(
+            !cfg.accounts.contains_key(&cfg.scope),
+            "duplicate account scope"
+        );
+        let mut names = BTreeSet::new();
+        for (scope, account) in cfg
+            .account
+            .iter()
+            .map(|a| (&cfg.scope, a))
+            .chain(&cfg.accounts)
+        {
+            if scope != &cfg.scope || !cfg.accounts.is_empty() {
+                ensure!(
+                    !scope.is_empty()
+                        && scope.len() <= 48
+                        && scope
+                            .bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c)),
+                    "invalid account scope"
+                );
+            }
+            account.validate(&cfg)?;
+            ensure!(names.insert(account.uuid()), "repeated named account");
+        }
+        Ok(cfg)
+    }
+
+    pub(super) fn provider_kinds(&self) -> impl Iterator<Item = (String, ProviderKind)> {
+        self.provider_kinds.iter().map(|(digest, kind)| {
+            let kind = match kind {
+                ConfiguredKind::Codex => ProviderKind::Codex,
+                ConfiguredKind::Antigravity => ProviderKind::Antigravity,
+            };
+            (digest.clone(), kind)
+        })
+    }
+
+    pub async fn catalog(&self) -> Result<Catalog> {
+        let catalog = Catalog::default();
+        let mut provider = false;
+        for plugin in &self.plugins {
+            ensure!(
+                plugin.directory.is_absolute() && digest(&plugin.digest),
+                "invalid plugin location or digest"
+            );
+            let directory = Directory::read(&plugin.directory)?;
+            let manifest = directory.manifest();
+            if manifest.id == "session" {
+                ensure!(
+                    manifest.actors.iter().any(|a| a == "session"),
+                    "missing session actor"
+                );
+            }
+            provider |= manifest.machine_program.is_some();
+            let mut samples = Vec::new();
+            if let Some(path) = &plugin.replay {
+                ensure!(path.is_absolute(), "absolute replay path required");
+                let data = fs::read_to_string(path)?;
+                let mut lines = data.lines();
+                while let Some(input) = lines.next() {
+                    samples.push(Sample {
+                        input: input.as_bytes().to_vec(),
+                        answer: lines
+                            .next()
+                            .context("unpaired replay input")?
+                            .as_bytes()
+                            .to_vec(),
+                    });
+                }
+            }
+            let runtime = Runtime::pinned()
+                .await?
+                .with_rights(plugin.effects.clone())
+                .with_targets(plugin.targets.clone());
+            catalog
+                .install(
+                    directory,
+                    &plugin.digest,
+                    None,
+                    runtime,
+                    Limits::default(),
+                    &samples,
+                )
+                .await?;
+        }
+        catalog.pin("session")?;
+        ensure!(provider, "no Machine program");
+        Ok(catalog)
+    }
+}
+
+// A service with no Anthropic placement can still serve other vendors.
+pub(super) fn anthropic_machine(floors: &BTreeMap<String, FloorPolicy>) -> Result<Option<&str>> {
+    let mut ids = floors
+        .iter()
+        .filter(|(_, p)| p.anthropic)
+        .map(|(id, _)| id.as_str());
+    let first = ids.next();
+    ensure!(ids.next().is_none(), "Only one Machine may serve Anthropic");
+    Ok(first)
+}
+
+#[test]
+fn anthropic_placement_is_unique() {
+    let policy = |anthropic| FloorPolicy {
+        path: "/fixture".into(),
+        digest: "a".repeat(64),
+        anthropic,
+    };
+    let mut floors = BTreeMap::from([("first".into(), policy(false))]);
+    assert_eq!(anthropic_machine(&floors).unwrap(), None);
+    floors.insert("second".into(), policy(true));
+    assert_eq!(anthropic_machine(&floors).unwrap(), Some("second"));
+    floors.insert("third".into(), policy(true));
+    assert!(anthropic_machine(&floors).is_err());
+}

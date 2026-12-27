@@ -34,6 +34,7 @@
     "contract/**/*.ts",
     "crates/**/*.generated.ts",
     "packs/**/*.ts",
+    "web/**/*.ts",
     "tools/**/*.ts"
   ]
 }

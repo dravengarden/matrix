@@ -24,9 +24,13 @@ impl Joined {
         self
     }
 
-    pub(super) fn admission(&self, session: &str) -> Value {
+    pub(super) fn admission(&self, session: &str, first: bool) -> Value {
         let gate = (self.gate)(session);
-        json!({"held":matches!(gate,StartGate::Held),"spaced":!matches!(gate,StartGate::Spacing),"brake":matches!(gate,StartGate::Brake)})
+        // Only create can leave its first start pending under an account hold.
+        // reserve() still requires an open gate, even after a restart.
+        let held =
+            matches!(gate, StartGate::Held) || (!first && matches!(gate, StartGate::AccountHold));
+        json!({"held":held,"spaced":!matches!(gate,StartGate::Spacing),"brake":matches!(gate,StartGate::Brake)})
     }
 
     /// Called only by the authenticated adapter with positive confirmation
@@ -38,13 +42,11 @@ impl Joined {
     ) -> Result<()> {
         let stream = Stream::new(source.session, source.epoch)?;
         let event = stream.decode(source.raw.to_owned())?;
-        let raw: Value = serde_json::from_str(event.raw())?;
-        let body = &raw["frame"]["event"];
+        let body = body::Body::decode(event.raw())?;
         ensure!(
             event.sequence() == source.position
                 && !event.is_opaque()
-                && body["event"] == "status"
-                && body["state"] == "exited",
+                && matches!(body, body::Body::Exit(machine_wire::WorkerState::Exited)),
             "expected worker exit"
         );
         db.write_with(|tx|{
@@ -81,7 +83,7 @@ impl Joined {
         }
         reg.digest = pin.digest().into();
         Ok(Some(
-            json!({"provider":provider_data(reg),"admission":self.admission(session)}),
+            json!({"provider":provider_data(reg),"admission":self.admission(session,false)}),
         ))
     }
 
@@ -124,13 +126,43 @@ impl Joined {
                     .optional()?;
                 match old {
                     Some((prior, Some(worker), true, auto)) if explicit || auto => {
+                        ensure!(
+                            !machine::view(tx, session)?.is_some_and(|v| v.missing_conversation()),
+                            "not accepted: the previous provider conversation cannot be resumed"
+                        );
+                        tx.execute(
+                            "INSERT OR IGNORE INTO service_exits VALUES(?,?)",
+                            (session, prior),
+                        )?;
                         let pos = Stream::new(session, &worker)?.position(tx)?;
                         ensure!(
                             prior + 1 == epoch
                                 && pos.through == pos.received
-                                && pos.received == pos.observed,
+                                && (pos.received == pos.observed
+                                    || tx.query_row(
+                                        "SELECT EXISTS(SELECT 1 FROM service_missing_output
+                                     WHERE session=? AND worker=? AND first=? AND last=?)",
+                                        (session, &worker, pos.received, pos.observed),
+                                        |r| r.get::<_, bool>(0),
+                                    )?),
                             "old worker not drained"
                         );
+                        // A startup crash can precede the broker's refusal.
+                        // Until the reply the broker may ignore another Ensure.
+                        // Only the person's Resume may retire the old guard.
+                        if let Some(start)=tx.query_row(
+                            "SELECT id FROM link_targets JOIN attempts ON attempt_id=id
+                            WHERE destination=?1 AND epoch=?2 AND reviewed=0 AND action=?3
+                            AND (outcome IS NULL OR outcome=?4)
+                            AND NOT EXISTS(SELECT 1 FROM service_ends WHERE session=?1 AND epoch=?2 AND target=id)",
+                            (session,prior,serde_json::to_vec(&machine_link::Action::Start)?,serde_json::to_vec(&a::Outcome::Unknown(a::Unknown{tag:a::UnknownTag::Unknown}))?),
+                            |r|r.get::<_,String>(0)).optional()? {
+                            let v=machine::view(tx,session)?.context("missing start")?;
+                            ensure!(explicit && v.exited && v.binding.epoch==prior &&
+                                v.start_failure.is_some_and(|(id,_)|id==start),
+                                "not accepted: waiting for the Machine start reply");
+                            tx.execute("UPDATE link_targets SET reviewed=1 WHERE id=?",[start])?;
+                        }
                         // Review can release a write guard only after processing
                         // every old frame, including any late proof of delivery.
                         tx.execute("UPDATE link_targets SET reviewed=1 WHERE id IN

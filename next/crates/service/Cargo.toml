@@ -8,8 +8,18 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+provider-plugins = { path = "../provider-plugins", optional = true }
+hyper = { version = "1", features = ["server","http1"], optional = true }
+hyper-util = { version = "0.1", features = ["tokio","service"], optional = true }
+tokio-tungstenite = { version = "0.29", optional = true }
+signin = { path = "../signin", optional = true }
+futures-util = { version = "0.3", optional = true }
 provider-signals = { path = "../provider-signals", optional = true }
 machine-wire = { path = "../machine-wire", optional = true }
+base64 = { version = "0.22", optional = true }
+sha2 = { version = "0.10", optional = true }
+tempfile = { version = "3", optional = true }
+getrandom = { version = "0.4", optional = true }
 actor-contract = { workspace = true, optional = true }
 ledger = { path = "../ledger", optional = true }
 rusqlite = { version = "0.42", features = ["bundled","fallible_uint"], optional = true }
@@ -17,21 +27,25 @@ transcript = { path = "../transcript", optional = true }
 anyhow = { version = "1", optional = true }
 pack-host = { path = "../pack-host", optional = true }
 account-authority = { path = "../account-authority", optional = true }
+machine-floor = { path = "../machine-floor", optional = true }
 machine-link = { path = "../machine-link", optional = true }
 serde.workspace = true
 serde_json.workspace = true
-axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"], optional = true }
-tokio = { version = "1", features = ["rt", "macros", "net"], optional = true }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json", "ws"], optional = true }
+tokio = { version = "1", features = ["rt", "macros", "net", "io-util", "signal", "time", "sync"], optional = true }
 
 [features]
+test-fixture = ["server"]
 default = ["server"]
-server = ["dep:provider-signals", "dep:machine-wire", "dep:axum", "dep:tokio", "dep:actor-contract", "dep:anyhow", "dep:pack-host", "dep:account-authority", "dep:machine-link", "dep:ledger", "dep:transcript", "dep:rusqlite"]
+server = ["dep:machine-floor","dep:provider-plugins", "dep:provider-signals", "dep:hyper","dep:hyper-util","dep:tokio-tungstenite","dep:signin", "dep:futures-util", "dep:machine-wire", "dep:base64", "dep:sha2", "dep:tempfile", "dep:getrandom", "dep:axum", "dep:tokio", "dep:actor-contract", "dep:anyhow", "dep:pack-host", "dep:account-authority", "dep:machine-link", "dep:ledger", "dep:transcript", "dep:rusqlite"]
 
 [[bin]]
 name = "service"
 required-features = ["server"]
 
 [dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
+futures-util = {version="0.3",features=["sink"]}
 tower = { version = "0.5", features = ["util"] }
 machine-fake = { path = "../machine-fake" }
 machine-wire = { path = "../machine-wire" }

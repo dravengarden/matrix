@@ -74,9 +74,8 @@ async fn catalog_for(provider_id: &str) -> Result<Arc<Catalog>> {
     Ok(catalog)
 }
 
-async fn call(service: &Joined, body: Value) -> Result<Value> {
+async fn post(service: &Joined, body: Value) -> Result<(axum::http::StatusCode, Response)> {
     use tower::ServiceExt;
-    let request: Request = serde_json::from_value(body.clone())?;
     let app = router(service.clone()).layer(axum::Extension(Caller::Person {
         subject: "reader".into(),
     }));
@@ -87,6 +86,11 @@ async fn call(service: &Joined, body: Value) -> Result<Value> {
     let status = response.status();
     let bytes = axum::body::to_bytes(response.into_body(), service::MAX_RESPONSE).await?;
     let result: Response = serde_json::from_slice(&bytes)?;
+    Ok((status, result))
+}
+async fn call(service: &Joined, body: Value) -> Result<Value> {
+    let request: Request = serde_json::from_value(body.clone())?;
+    let (status, result) = post(service, body).await?;
     assert!(status.is_success(), "{result:?}");
     assert!(result.matches_request(&request), "{result:?}");
     Ok(serde_json::to_value(result)?)
@@ -132,14 +136,14 @@ fn hello(id: &str) -> Value {
         "connection_mode":"outbound_tls","min_protocol":1,"max_protocol":81,
         "components":[],"plugins":[],"workspace_identities":[],"workspaces":[],
         "capacity":{"max_sessions":2,"draining":false},
-        "min_runtime_protocol":1,"max_runtime_protocol":13,"host_build":"test",
+        "min_runtime_protocol":1,"max_runtime_protocol":13,"host_build":"0.1.0",
         "challenge_id":id,"challenge_signature":format!("fake-{id}"),"encryption_public_key":"box"
     }})
 }
 fn worker(seq: u64) -> Value {
-    json!({"session_id":"n-a","worker_epoch":"w","generation":"build","state":"running","last_runtime_seq":seq+1,
+    json!({"session_id":"n-a","worker_epoch":"w","generation":"build","launch":session("n-a",None).launch,"state":"running","last_runtime_seq":seq+1,
         "delivery_controls":{"version":1,"next_checkpoint":false},"pending_permissions":[],
-        "pending_prompt_count":0,"supports_current_turn":true,"drain_requested":false})
+        "agent_session_id":"native","background_tasks":0,"pending_prompt_count":0,"supports_current_turn":true,"drain_requested":false})
 }
 fn frame(inner: Value) -> String {
     json!({"type":"runtime","frame":inner}).to_string()
@@ -199,7 +203,7 @@ async fn story() -> Result<()> {
     assert_eq!(peer.commands().len(), 1);
     link.bind(session("n-a", Some("w"))).unwrap();
     feed(frame(json!({"type":"snapshot","worker":worker(0)})));
-    feed(event(0, json!({"event":"ready"})));
+    feed(event(0, json!({"event":"status","state":"running"})));
     let state = account::state(&db)?;
     let entry = state.sessions["n-a"].start.as_ref().unwrap();
     assert_eq!(entry.attempt.id, start.attempt_id);
@@ -229,7 +233,7 @@ async fn story() -> Result<()> {
     assert_eq!(page["items"][1]["state"]["reason"]["tag"], "queued");
     feed(event(
         2,
-        json!({"event":"permission_request","request_id":"request","tool_call":{"title":"Continue?"},"options":[{"option_id":"yes"},{"option_id":"no"}]}),
+        json!({"event":"permission_request","request_id":"request","tool_call":{"title":"Continue?"},"options":[{"optionId":"yes"},{"optionId":"no"}]}),
     ));
     service.follow("n-a", "w", 4).await?;
     call(&service,json!({"tag":"approve","session":"n-a","operation":"approval","request":"request","epoch":1,"sequence":1,"option":"yes"})).await?;
@@ -248,6 +252,13 @@ async fn story() -> Result<()> {
 
     send().await?;
     assert_eq!(peer.commands().len(), 4);
+    assert_eq!(
+        peer.commands()
+            .iter()
+            .filter(|cmd| cmd["command"] == "cancel_turn")
+            .count(),
+        1
+    );
     service.step("n-a", 6).await?;
     feed(event(
         4,
@@ -484,8 +495,10 @@ fn refusal_scope() -> Result<()> {
         let raw = event(0, data);
         let frame = machine_wire::decode_from(machine_wire::FromPeer::Machine, &raw).unwrap();
         adapter
-            .refusal("node", &frame)
+            .refusals("node", &frame)
             .unwrap()
+            .into_iter()
+            .next()
             .map(|(account, signal)| (account, signal.name))
     };
     let end = |name: &str| {
@@ -555,27 +568,48 @@ async fn missing_placement_cannot_start_or_recover_a_start() -> Result<()> {
     let db = Journal::create(&home.path().join("db"), &home.path().join("witness"))?;
     Joined::install_events(&db)?;
     let cat = catalog_for("codex").await?;
-    let closed = Joined::new(db.clone(), cat.clone(), "fixture".into());
+    let kinds = fixture_kinds(&cat);
+    let closed =
+        Joined::new(db.clone(), cat.clone(), "fixture".into()).with_provider_kinds(kinds.clone());
     let create =
         |id: &str| json!({"tag":"create","provider":"codex","session":id,"operation":"one"});
     call(&closed, create("n-a")).await?;
     assert!(closed.reserve("n-a")?.is_none());
-    let configured =
-        Joined::new(db, cat, "fixture".into()).with_admission(|_| service::join::StartGate::Open);
+    let configured = Joined::new(db, cat, "fixture".into())
+        .with_provider_kinds(kinds)
+        .with_admission(|_| service::join::StartGate::Open);
     call(&configured, create("n-b")).await?;
     assert!(closed.reserve("n-b")?.is_none());
     assert!(configured.reserve("n-b")?.is_some());
     Ok(())
 }
 
+fn fixture_kinds(catalog: &Catalog) -> Vec<(String, service::join::ProviderKind)> {
+    use service::join::ProviderKind;
+    ["fixture", "codex", "antigravity", "other"]
+        .into_iter()
+        .filter_map(|id| {
+            let pin = catalog.pin(id).ok()?;
+            let kind = if id == "antigravity" {
+                ProviderKind::Antigravity
+            } else {
+                ProviderKind::Codex
+            };
+            Some((pin.digest().to_owned(), kind))
+        })
+        .collect()
+}
+
 fn fixture_service(db: Journal, catalog: Arc<Catalog>, scope: String) -> Joined {
+    let kinds = fixture_kinds(&catalog);
     Joined::new(db, catalog, scope)
+        .with_provider_kinds(kinds)
         .with_clock(|| 0)
         .with_admission(|_| service::join::StartGate::Open)
 }
 
 #[test]
-fn refusal_requires_the_current_worker_and_turn() -> Result<()> {
+fn refusal_requires_bound_epoch_even_after_exit() -> Result<()> {
     use machine_link::{Ledger, View};
     use service::join::account_refusal;
     let mut store = Store::default();
@@ -623,7 +657,8 @@ fn refusal_requires_the_current_worker_and_turn() -> Result<()> {
         assert!(
             account_refusal(&store, "fixture", "node", "node", &suspension)
                 .unwrap()
-                .is_none()
+                .is_some()
+                == matches!(change, 0 | 3)
         );
         store.bind(&view, Some(&stale), None).unwrap();
     }

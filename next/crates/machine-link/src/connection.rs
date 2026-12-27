@@ -1,13 +1,18 @@
+mod absence;
 mod delivery;
 mod evidence;
+mod floor;
+pub use floor::vendor;
+pub mod execution;
 mod silence;
+mod snapshot;
 use super::{Channel, Error, Ledger, wire};
 use actor_contract::Outcome;
 use machine_wire::{
     ConnectionMode, Frame, MACHINE_PROTOCOL_VERSION as VERSION, MAX_FRAME_BYTES,
     MachineEnrollRequest, MachineEnrollResponse, MachineFrame, MachineHello, WorkerSnapshot,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -43,18 +48,31 @@ struct Candidate {
     created: Instant,
 }
 
+// A broker placeholder may replace a crashed worker in the inventory.
+// Evidence that this launch could have run must outlive that snapshot.
+struct SentStart {
+    attempt: String,
+    saw_worker: bool,
+}
+
+const MAX_WORKERS: usize = 64;
 pub(super) struct Inner<L> {
     pub ledger: L,
-    machine: String,
+    pub(super) machine: String,
     trust: Box<dyn Trust>,
     socket: Option<Box<dyn Channel>>,
     connection: Connection,
     serial: u64,
+    execution_wake: Option<std::sync::mpsc::SyncSender<()>>,
     candidate: Option<Candidate>,
     clock: Box<dyn Fn() -> Instant + Send>,
     last_frame: Instant,
     alarm: Option<std::sync::mpsc::SyncSender<()>>,
+    evidence: absence::Evidence,
     phase: Phase,
+    tested_build: bool,
+    starts: BTreeMap<String, SentStart>,
+    starting: BTreeSet<String>,
     workers: BTreeMap<String, WorkerSnapshot>,
     pending: Option<String>,
     controls: std::collections::VecDeque<delivery::Control>,
@@ -103,11 +121,16 @@ impl<L: Ledger> Link<L> {
                 socket: None,
                 connection: Connection(0),
                 serial: 0,
+                execution_wake: None,
                 candidate: None,
                 last_frame: clock(),
                 clock: Box::new(clock),
                 alarm: None,
+                evidence: Default::default(),
                 phase: Phase::Closed,
+                tested_build: false,
+                starts: BTreeMap::new(),
+                starting: BTreeSet::new(),
                 workers: BTreeMap::new(),
                 pending: None,
                 controls: Default::default(),
@@ -157,6 +180,8 @@ impl<L: Ledger> Link<L> {
                 return Err(Error::Untrusted);
             }
             self.arm(i)?;
+            self.arm_execution(i)?;
+            self.register(i);
             i.serial = i.serial.checked_add(1).ok_or(Error::Limit)?;
             let id = Connection(i.serial);
             socket.control(&wire::encode(&MachineFrame::Challenge {
@@ -199,6 +224,17 @@ impl<L: Ledger> Link<L> {
                 return Err(Error::Closed);
             }
             i.last_frame = (i.clock)();
+            if text.len() <= MAX_FRAME_BYTES && text.starts_with(crate::FLOOR_PREFIX) {
+                if !i
+                    .socket
+                    .as_mut()
+                    .ok_or(Error::Closed)?
+                    .floor_reply(text, now)
+                {
+                    i.ledger.keep("unknown frame")?;
+                }
+                return Ok(());
+            }
             let result = i.receive(text);
             if result.is_err() {
                 i.close()?;
@@ -225,8 +261,15 @@ impl<L: Ledger> Inner<L> {
         let authenticated = matches!(self.phase, Phase::Online | Phase::Inventory);
         self.pending = None;
         self.controls.clear();
+        if self.phase == Phase::Online
+            && let Some(router) = self.ledger.execution()
+        {
+            router.offline(&self.line());
+        }
         self.phase = Phase::Closed;
         self.socket = None;
+        self.starts.clear();
+        self.starting.clear();
         self.workers.clear();
         if authenticated {
             self.recover()?;
@@ -274,19 +317,15 @@ impl<L: Ledger> Inner<L> {
             && stream.accepts(worker)
         {
             self.ledger.observe(stream, worker.last_runtime_seq)?;
-            if !wire::live(worker) && !stream.exited {
-                self.worker_gone(stream)?;
-            }
-            self.replay(id, stream.cursor())?;
+            self.replay(id, worker.worker_epoch.clone(), stream.cursor())?;
         }
         Ok(())
     }
 
-    fn replay(&mut self, session: &str, cursor: u64) -> Result<(), Error> {
-        let worker = self.workers.get(session).ok_or(Error::Stale)?;
+    fn replay(&mut self, session: &str, epoch: String, cursor: u64) -> Result<(), Error> {
         self.send(wire::runtime(Frame::Replay {
             session_id: session.into(),
-            worker_epoch: worker.worker_epoch.clone(),
+            worker_epoch: epoch,
             after_runtime_seq: cursor,
         }))
     }
@@ -325,6 +364,9 @@ impl<L: Ledger> Inner<L> {
         self.close()?;
         self.recover()?;
         self.retry_reports()?;
+        self.tested_build = hello.host_build == "0.1.0"
+            && hello.max_protocol == 81
+            && hello.max_runtime_protocol == 13;
         self.connection = id;
         self.socket = Some(socket);
         self.last_frame = (self.clock)();
@@ -339,58 +381,238 @@ impl<L: Ledger> Inner<L> {
         Ok(())
     }
 
-    fn snapshot(&mut self, worker: WorkerSnapshot, initial: bool) -> Result<(), Error> {
-        let id = worker.session_id.clone();
-        if worker.worker_epoch.is_empty()
-            || self.workers.get(&id).is_some_and(|old| {
-                initial
-                    || (old.worker_epoch == worker.worker_epoch
-                        && old.last_runtime_seq > worker.last_runtime_seq)
-            })
+    // Never acknowledge a rejected worker frame. Remove its route before
+    // returning to the shared socket, including during a pending first byte.
+    fn isolate(&mut self, id: &str) -> Result<(), Error> {
+        self.invalidate(id);
+        self.workers.remove(id);
+        if let Some(old) = self.ledger.view(id)?
+            && !old.worker_fault
         {
-            return Err(Error::Conflict);
-        }
-        if !self.workers.contains_key(&id) && self.workers.len() >= 64 {
-            return Err(Error::Limit);
-        }
-        self.invalidate(&id);
-        let bound = self.ledger.view(&id)?.filter(|s| s.accepts(&worker));
-        if let Some(v) = &bound {
-            self.ledger.observe(v, worker.last_runtime_seq)?;
-            if !wire::live(&worker) {
-                self.worker_gone(v)?;
-            }
-        }
-        self.workers.insert(id.clone(), worker);
-        if let Some(v) = bound {
-            self.replay(&id, v.cursor())?;
+            let mut held = old.clone();
+            held.worker_fault = true;
+            self.ledger.bind(&held, Some(&old), None)?;
         }
         Ok(())
+    }
+
+    fn retire(&mut self, id: &str) {
+        self.starting.remove(id);
+        self.workers.remove(id);
+        self.evidence.ended(id);
+    }
+
+    fn snapshot(&mut self, worker: WorkerSnapshot, initial: bool) -> Result<(), Error> {
+        self.evidence.snapshot(&worker);
+        let id = worker.session_id.clone();
+        if worker.worker_epoch == format!("broker-{id}") {
+            if worker.state == machine_wire::WorkerState::Crashed
+                && let Some(detail) = &worker.exit_detail
+            {
+                self.start_failure(&id, detail, None)?;
+            }
+            self.invalidate(&id);
+            self.workers.remove(&id);
+            if let Some(old) = self.ledger.view(&id)?
+                && old.binding.worker.is_some()
+                && !old.exited
+                && !old.unreachable
+            {
+                let mut missing = old.clone();
+                missing.unreachable = true;
+                self.ledger.bind(&missing, Some(&old), None)?;
+            }
+            return Ok(());
+        }
+        let Some(old) = self.ledger.view(&id)? else {
+            // An unplaced worker must still prevent a conflicting start.
+            if !wire::live(&worker) {
+                if self.workers.get(&id).is_some_and(|w| {
+                    w.worker_epoch == worker.worker_epoch
+                        && w.last_runtime_seq <= worker.last_runtime_seq
+                }) {
+                    self.retire(&id);
+                }
+            } else if self.workers.len() < MAX_WORKERS || self.workers.contains_key(&id) {
+                self.workers.insert(id, worker);
+            }
+            return Ok(());
+        };
+        if old.previous_worker.as_ref() == Some(&worker.worker_epoch) {
+            return Ok(());
+        }
+        if let Some(start) = self.starts.get_mut(&id) {
+            start.saw_worker = true;
+        }
+        self.invalidate(&id);
+        if worker.worker_epoch.is_empty()
+            || self.workers.get(&id).is_some_and(|prior| {
+                initial
+                    || (prior.worker_epoch == worker.worker_epoch
+                        && prior.last_runtime_seq > worker.last_runtime_seq)
+            })
+        {
+            return self.isolate(&id);
+        }
+        if wire::live(&worker)
+            && !old.exited
+            && !self.workers.contains_key(&id)
+            && self.workers.len() >= MAX_WORKERS
+        {
+            let mut held = old.clone();
+            held.worker_fault = true;
+            held.worker_limit = true;
+            if held != old {
+                self.ledger.bind(&held, Some(&old), None)?;
+            }
+            return Ok(());
+        }
+        let mut bound = old.clone();
+        bound.worker_limit = false;
+        if bound.binding.worker.is_none() {
+            if !wire::live(&worker) || bound.exited {
+                bound.retired_through = Some(worker.last_runtime_seq);
+                if bound != old {
+                    self.ledger.bind(&bound, Some(&old), None)?;
+                }
+                self.retire(&id);
+                return Ok(());
+            }
+            if !self
+                .ledger
+                .start_for(&bound.binding)?
+                .is_some_and(|r| !r.reviewed && !matches!(r.outcome, Outcome::NotWritten(_)))
+            {
+                return self.isolate(&id);
+            }
+            bound.binding.worker = Some(worker.worker_epoch.clone());
+        }
+        if old.binding.worker.is_none() {
+            bound.start_failure = None;
+        }
+        if !bound.accepts(&worker) {
+            return self.isolate(&id);
+        }
+        if !bound.exited
+            && worker.last_runtime_seq >= bound.position
+            && let Some(native) = &worker.agent_session_id
+        {
+            bound.thread(native, worker.native_thread_materialized != Some(false));
+        }
+        bound.observe_controls(&worker);
+        bound.retired_through = (!wire::live(&worker)).then_some(worker.last_runtime_seq);
+        bound.worker_fault = false;
+        bound.unreachable = !bound.exited && !wire::live(&worker);
+        if bound != old {
+            self.ledger.bind(&bound, Some(&old), None)?;
+        }
+        if !initial
+            && !bound.exited
+            && worker.state == machine_wire::WorkerState::Exited
+            && worker.exit_detail.as_deref() == Some("hibernated")
+        {
+            self.ledger.hibernated(&bound, worker.last_runtime_seq)?;
+            self.retry_reports()?;
+        }
+        if let Some(router) = self.ledger.execution()
+            && bound.binding.launch.execution_binding.is_some()
+        {
+            router.worker(&self.line(), &bound)?;
+        }
+        if bound.exited || !wire::live(&worker) {
+            self.retire(&id);
+            self.ledger.observe(&bound, worker.last_runtime_seq)?;
+            return self.replay(&id, worker.worker_epoch, bound.cursor());
+        }
+        self.starting.remove(&id);
+        self.workers.insert(id.clone(), worker);
+        self.replay_bound(&id, &bound)
     }
 
     fn receive(&mut self, text: &str) -> Result<(), Error> {
         if text.len() > MAX_FRAME_BYTES {
             return Err(Error::Limit);
         }
-        let frame = machine_wire::decode_from(machine_wire::FromPeer::Machine, text);
-        if let Ok(ref decoded) = frame
-            && let Some((account, signal)) = self.ledger.refusal(&self.machine, decoded)?
+        let frame = machine_wire::decode_report(text);
+        // Optional protocol messages must not tear down an authenticated line.
+        // Retain only a fixed marker. Unknown data may contain private fields.
+        match &frame {
+            _ if self.phase == Phase::Online && execution::routes(&frame, text) => {
+                return self.execution_frame(text);
+            }
+            Err(_) if machine_wire::extension(text, &self.machine) => {
+                return self.ledger.keep("unknown frame");
+            }
+            Ok(MachineFrame::Event { event }) if event.private_reply() => return Ok(()),
+            Err(_) => {
+                self.ledger.keep("invalid frame")?;
+                return Err(Error::UnknownFrame);
+            }
+            _ => {}
+        }
+        if self
+            .ledger
+            .execution()
+            .is_some_and(|r| r.code_only(&self.machine))
         {
-            self.ledger
-                .authority()
-                .signal(&account, signal)
-                .map_err(|_| Error::Account)?;
+            match &frame {
+                Ok(MachineFrame::Runtime {
+                    frame: Frame::Welcome { workers, .. },
+                }) if workers.is_empty() => {}
+                Ok(MachineFrame::Event { .. }) => return self.ledger.keep(text),
+                Ok(
+                    MachineFrame::Runtime {
+                        frame: Frame::Heartbeat {},
+                    }
+                    | MachineFrame::Heartbeat { .. },
+                ) => return Ok(()),
+                _ => return Err(Error::Untrusted),
+            }
+        }
+        // Even a sealed epoch can report a refusal. Fence the account before
+        // consuming the event as late evidence or advancing its stream.
+        if let Ok(ref decoded) = frame {
+            for (account, signal) in self.ledger.refusals(&self.machine, decoded)? {
+                self.ledger
+                    .authority()
+                    .signal(&account, signal)
+                    .map_err(|_| Error::Account)?;
+            }
+        }
+        if let Ok(MachineFrame::Runtime {
+            frame:
+                Frame::WorkerEvent {
+                    session_id,
+                    worker_epoch,
+                    ..
+                },
+        }) = &frame
+        {
+            self.evidence.seen(session_id);
+            if self.ledger.late(session_id, worker_epoch, text)? {
+                return Ok(());
+            }
         }
         match frame {
             Ok(MachineFrame::Runtime {
                 frame: Frame::Welcome { workers, .. },
             }) if self.phase == Phase::Inventory => {
-                // A missing worker or empty replay cannot settle an open attempt.
-
-                for worker in workers {
-                    self.snapshot(worker, true)?;
-                }
+                // The link lock covers the complete inventory. Enable replay
+                // for each matched worker before accepting further frames.
+                self.evidence.inventory(self.last_frame, &workers);
+                self.ledger.inventory(&workers)?;
                 self.phase = Phase::Online;
+                if let Some(router) = self.ledger.execution() {
+                    router.online(
+                        self.line(),
+                        self.execution_wake.clone().ok_or(Error::Closed)?,
+                    )?;
+                }
+                for worker in workers {
+                    let id = worker.session_id.clone();
+                    let result = self.snapshot(worker, true);
+                    self.session_result(&id, result)?;
+                }
                 Ok(())
             }
             Ok(MachineFrame::Event { .. }) => self.ledger.keep(text),
@@ -411,9 +633,56 @@ impl<L: Ledger> Inner<L> {
         }
     }
 
+    fn session_result(&mut self, id: &str, result: Result<(), Error>) -> Result<(), Error> {
+        match result {
+            Err(Error::Conflict | Error::Stale | Error::Limit | Error::Cursor)
+                if self.phase != Phase::Closed =>
+            {
+                self.isolate(id)
+            }
+            other => other,
+        }
+    }
+
     fn runtime(&mut self, frame: Frame, text: &str) -> Result<(), Error> {
+        let id = match &frame {
+            Frame::Snapshot { worker } => worker.session_id.clone(),
+            Frame::CrashedWorkerDrained { session_id, .. }
+            | Frame::CommandAck { session_id, .. }
+            | Frame::WorkerEvent { session_id, .. } => session_id.clone(),
+            _ => return self.handle(frame, text),
+        };
+        let result = self.handle(frame, text);
+        self.session_result(&id, result)
+    }
+
+    fn handle(&mut self, frame: Frame, text: &str) -> Result<(), Error> {
         match frame {
             Frame::Snapshot { worker } => self.snapshot(*worker, false),
+            Frame::CrashedWorkerDrained {
+                session_id,
+                worker_epoch,
+                agent_no,
+            } => {
+                let Some(v) = self.ledger.view(&session_id)? else {
+                    return self.ledger.keep(text);
+                };
+                if v.exited
+                    || !v.crashed
+                    || v.binding.worker.as_ref() != Some(&worker_epoch)
+                    || v.binding.launch.agent_no != agent_no
+                    || self
+                        .workers
+                        .get(&session_id)
+                        .is_some_and(|w| !v.accepts(w) || w.last_runtime_seq != v.cursor())
+                {
+                    return self.ledger.keep(text);
+                }
+                self.ledger.hibernated(&v, v.cursor())?;
+                self.retire(&session_id);
+                self.invalidate(&session_id);
+                self.retry_reports()
+            }
             Frame::CommandAck {
                 session_id,
                 command_id,
@@ -421,10 +690,53 @@ impl<L: Ledger> Inner<L> {
                 reason,
                 ..
             } => {
+                if command_id == format!("ensure:{session_id}") {
+                    if !accepted {
+                        self.ledger.keep(text)?;
+                        self.start_failure(
+                            &session_id,
+                            reason
+                                .as_deref()
+                                .unwrap_or("Start refused without a reason"),
+                            Some(text),
+                        )?;
+                    }
+                    return Ok(());
+                }
                 if accepted {
-                    return self.accepted_control(&session_id, &command_id, text);
+                    return self.control_reply(&session_id, &command_id, false, text);
                 }
                 self.ledger.keep(text)?;
+                if let Some(old) = self.ledger.view(&session_id)?
+                    && (reason.as_deref() == Some("no live worker attached for session")
+                        || (old.unreachable
+                            && reason.as_deref() == Some("session has no live worker")))
+                    && !old.exited
+                    && old.crashed
+                    && self.ledger.receipt(&command_id)?.is_some_and(|r| {
+                        r.request.action == crate::Action::Hibernate
+                            && !r.reviewed
+                            && matches!(r.outcome, actor_contract::Outcome::Unknown(_))
+                            && r.request.attempt.session == session_id
+                            && r.request.attempt.epoch == old.binding.epoch
+                            && r.worker == old.binding.worker
+                    })
+                {
+                    self.workers.remove(&session_id);
+                    self.invalidate(&session_id);
+                    if !old.unreachable {
+                        let mut missing = old.clone();
+                        missing.unreachable = true;
+                        self.ledger.bind(&missing, Some(&old), None)?;
+                    }
+                    self.control_reply(&session_id, &command_id, true, text)?;
+                    self.evidence
+                        .detached(&session_id, &command_id, self.connection);
+                    return Ok(());
+                }
+                if reason.as_deref() == Some("session has no live worker") {
+                    return self.control_reply(&session_id, &command_id, true, text);
+                }
                 if !reason
                     .as_deref()
                     .is_some_and(|r| r.starts_with("unhanded:"))
@@ -469,28 +781,42 @@ impl<L: Ledger> Inner<L> {
         event: Option<&machine_wire::RuntimeEvent>,
         text: &str,
     ) -> Result<(), Error> {
-        let Some(worker) = self.workers.get_mut(&session_id) else {
-            return self.ledger.keep(text);
-        };
-        if worker.worker_epoch != worker_epoch || worker.agent_no != agent_no {
-            self.ledger.keep(text)?;
-            return Err(Error::Stale);
+        if let Some(start) = self.starts.get_mut(&session_id) {
+            start.saw_worker = true;
+        }
+        if !self.workers.contains_key(&session_id)
+            && let Some(event) = event
+        {
+            self.execution_event(&session_id, agent_no, &worker_epoch, event)?;
         }
         let Some(stream) = self.ledger.view(&session_id)? else {
             return self.ledger.keep(text);
         };
-        if stream.binding.worker.is_none() {
+        let mut worker = self.workers.get_mut(&session_id);
+        if let Some(w) = worker.as_deref_mut() {
+            if w.worker_epoch != worker_epoch || w.agent_no != agent_no {
+                self.ledger.keep(text)?;
+                return Err(Error::Stale);
+            }
+            if stream.binding.worker.is_none() {
+                return self.ledger.keep(text);
+            }
+            if !stream.accepts(w) {
+                self.ledger.keep(text)?;
+                return Err(Error::Stale);
+            }
+            w.last_runtime_seq = w.last_runtime_seq.max(runtime_seq);
+        } else if !(stream.exited || stream.retired_through.is_some())
+            || stream.worker_fault
+            || stream.binding.worker.as_ref() != Some(&worker_epoch)
+            || stream.binding.launch.agent_no != agent_no
+        {
             return self.ledger.keep(text);
         }
-        if !stream.accepts(worker) {
-            self.ledger.keep(text)?;
-            return Err(Error::Stale);
-        }
         let cursor = stream.cursor();
-        worker.last_runtime_seq = worker.last_runtime_seq.max(runtime_seq);
-        if runtime_seq > cursor + 1 {
+        if runtime_seq > cursor.saturating_add(1) {
             self.ledger.observe(&stream, runtime_seq)?;
-            return self.replay(&session_id, cursor);
+            return self.replay(&session_id, worker_epoch, cursor);
         }
         let source = crate::Source {
             session: &session_id,
@@ -505,6 +831,12 @@ impl<L: Ledger> Inner<L> {
                 return Err(Error::Conflict);
             }
         } else {
+            if let Some(worker) = worker
+                && runtime_seq >= worker.last_runtime_seq
+                && let Some(e) = event
+            {
+                snapshot::observe(worker, e);
+            }
             self.invalidate(&session_id);
             self.append(&stream, source)?;
         }

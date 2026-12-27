@@ -85,6 +85,34 @@ fn retain_unknown(frame: &mut MachineFrame, text: &str) -> Result<(), Rule> {
     Ok(())
 }
 
+/// On an authenticated line retain an undecodable body only if the entire
+/// envelope, including its identity, sequence and diagnostics, still validates.
+/// Strict callers continue to reject malformed events.
+pub fn decode_report(text: &str) -> Result<MachineFrame, Rejected<'_>> {
+    match decode_from(FromPeer::Machine, text) {
+        Err(err) if err.rule == Rule::Shape => {
+            let mut value: serde_json::Value = parse(text)?;
+            let Some(body) = value.pointer_mut("/frame/event") else {
+                return Err(err);
+            };
+            *body = serde_json::json!({"event":"malformed"});
+            let Ok(mut report) = serde_json::from_value::<MachineFrame>(value) else {
+                return Err(err);
+            };
+            let MachineFrame::Runtime {
+                frame: Frame::WorkerEvent { event, .. },
+            } = &mut report
+            else {
+                return Err(err);
+            };
+            *event = RuntimeEvent::Malformed;
+            validate(&report).map_err(|rule| Rejected { rule, raw: text })?;
+            Ok(report)
+        }
+        other => other,
+    }
+}
+
 pub fn decode_from(peer: FromPeer, text: &str) -> Result<MachineFrame, Rejected<'_>> {
     let frame = decode(text)?;
     let expected = match &frame {
@@ -101,6 +129,7 @@ pub fn decode_from(peer: FromPeer, text: &str) -> Result<MachineFrame, Rejected<
             | Frame::Reject { .. }
             | Frame::CommandAck { .. }
             | Frame::Snapshot { .. }
+            | Frame::CrashedWorkerDrained { .. }
             | Frame::WorkerEvent { .. } => FromPeer::Machine,
         },
         MachineFrame::Challenge { .. }
@@ -151,7 +180,7 @@ pub fn decode_enroll_response(text: &str) -> Result<MachineEnrollResponse, Rejec
     parse(text)
 }
 
-fn parse<T: DeserializeOwned>(text: &str) -> Result<T, Rejected<'_>> {
+pub(super) fn parse<T: DeserializeOwned>(text: &str) -> Result<T, Rejected<'_>> {
     check_json(text)
         .and_then(|()| serde_json::from_str(text).map_err(|_| Rule::Shape))
         .map_err(|rule| Rejected { rule, raw: text })
@@ -204,7 +233,12 @@ fn validate(frame: &MachineFrame) -> Result<(), Rule> {
                 return Err(Rule::Protocol);
             }
             Frame::Welcome { protocol, .. } if *protocol != RUNTIME => return Err(Rule::Protocol),
-            Frame::WorkerEvent {
+            Frame::CrashedWorkerDrained {
+                session_id,
+                worker_epoch,
+                ..
+            }
+            | Frame::WorkerEvent {
                 session_id,
                 worker_epoch,
                 ..
@@ -224,7 +258,7 @@ fn validate(frame: &MachineFrame) -> Result<(), Rule> {
 
 // Serde maps (including open content blocks) otherwise silently replace keys.
 // Count values before the internally tagged enums buffer any of the tree.
-fn check_json(text: &str) -> Result<(), Rule> {
+pub(super) fn check_json(text: &str) -> Result<(), Rule> {
     if text.len() > MAX_FRAME_BYTES {
         return Err(Rule::Size);
     }
@@ -311,5 +345,73 @@ impl<'de> Visitor<'de> for Scan<'_> {
             })?;
         }
         Ok(())
+    }
+}
+
+/// Optional extensions are recognized only after proof. A malformed known
+/// envelope, duplicate key or foreign identity is still a protocol error.
+pub fn extension(text: &str, machine: &str) -> bool {
+    if text.len() > MAX_FRAME_BYTES {
+        return false;
+    }
+    let floor = text.strip_prefix("matrix.egress_facts.v1:");
+    if matches!(floor, Some("" | "refresh-google")) {
+        return true;
+    }
+    let Ok(value) = parse::<serde_json::Value>(floor.unwrap_or(text)) else {
+        return false;
+    };
+    let matches_identity =
+        |v: &serde_json::Value| v.get("machine_id").is_none_or(|id| id == machine);
+    if !value.is_object() || !matches_identity(&value) {
+        return false;
+    }
+    if floor.is_some() {
+        return true;
+    }
+    fn tag(v: &serde_json::Value) -> Option<&str> {
+        v.get("type")?.as_str().filter(|s| !s.trim().is_empty())
+    }
+    match tag(&value) {
+        Some("runtime") => value.get("frame").is_some_and(|f| {
+            let Some(kind) = tag(f) else { return false };
+            matches_identity(f)
+                && !matches!(
+                    kind,
+                    "hello"
+                        | "welcome"
+                        | "reject"
+                        | "heartbeat"
+                        | "core_command"
+                        | "worker_event"
+                        | "command_ack"
+                        | "crashed_worker_drained"
+                        | "snapshot"
+                        | "ack"
+                        | "replay"
+                )
+        }),
+        Some(t) => !matches!(
+            t,
+            "hello" | "challenge" | "welcome" | "reject" | "command" | "event" | "heartbeat"
+        ),
+        None => false,
+    }
+}
+
+impl MachineEvent {
+    /// These replies must never enter opaque event storage.
+    pub fn private_reply(&self) -> bool {
+        matches!(
+            self,
+            Self::NativeProfileCompleted { .. }
+                | Self::NativeProfileObserved { .. }
+                | Self::LoginState { .. }
+                | Self::LoginChallenge { .. }
+                | Self::CommandResult { .. }
+                | Self::ServiceAuthCandidate { .. }
+                | Self::ProviderAuthRefreshCandidate { .. }
+                | Self::ProviderAuthReceipt { .. }
+        )
     }
 }
