@@ -6,6 +6,7 @@ pub use access::credential;
 pub use config::Config;
 mod machine;
 mod proof;
+mod push;
 mod storage;
 mod trust;
 
@@ -47,7 +48,33 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
     if !db.needs_review() {
         Joined::install_events(&db)?;
     }
-    let (service, peers, account) = storage::connect(cfg, db.clone(), catalog, stop.clone())?;
+    let push = if db.needs_review() {
+        None
+    } else {
+        cfg.push
+            .as_ref()
+            .map(|c| {
+                session_push::Push::open(
+                    db.clone(),
+                    c,
+                    &serde_json::to_string(&(
+                        &cfg.signin.issuer,
+                        &cfg.signin.owner,
+                        &cfg.service_id,
+                    ))?,
+                )
+            })
+            .transpose()?
+    };
+    let (service, peers, account) =
+        storage::connect(push.clone(), cfg, db.clone(), catalog, stop.clone())?;
+    let notifications = if let Some(sender) = push {
+        let routes = push::routes(sender.clone());
+        tokio::spawn(sender.run(stop.clone()));
+        routes
+    } else {
+        Router::new()
+    };
     let hosts = auth.clone();
     let routes = peers.clone().routes();
     let health = move || async move {
@@ -69,6 +96,7 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
     let api = http::router(service.clone())
         .merge(service.read_routes().layer(axum::Extension(stop)))
         .merge(account)
+        .merge(notifications)
         .fallback(|| async { StatusCode::NOT_FOUND });
     let mut router = access::protect(auth, api)
         .merge(routes)

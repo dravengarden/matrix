@@ -2029,6 +2029,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "session-push",
  "sha2 0.10.9",
  "signin",
  "tempfile",

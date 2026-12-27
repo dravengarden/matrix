@@ -147,3 +147,37 @@ async fn failed_and_stalled_delivery_never_lock_the_journal_or_retry() -> Result
     assert!(p.take()?.is_none());
     Ok(())
 }
+
+#[tokio::test]
+async fn expired_device_does_not_remove_a_replacement() -> Result<()> {
+    let (_root, db, cfg) = fixture()?;
+    let p = Push::open(db, &cfg, "scope")?;
+    edit(&p, subscription())?;
+    record(&p, "first", None)?;
+    p.once(|_| async {
+        let mut replacement = subscription();
+        replacement["operation"] = json!("new");
+        replacement["keys"]["auth"] = json!(URL_SAFE_NO_PAD.encode([2; 16]));
+        edit(&p, replacement)?;
+        Ok(410)
+    })
+    .await?;
+    record(&p, "next", None)?;
+    assert!(p.once(|_| async { Ok(404) }).await?);
+    record(&p, "last", None)?;
+    assert!(p.take()?.is_none());
+    Ok(())
+}
+
+#[test]
+fn new_scope_cannot_inherit_a_device_or_a_pending_send() -> Result<()> {
+    let (_root, db, cfg) = fixture()?;
+    let p = Push::open(db.clone(), &cfg, "scope")?;
+    edit(&p, subscription())?;
+    record(&p, "first", None)?;
+    drop(p);
+    let p = Push::open(db, &cfg, "changed")?;
+    record(&p, "later", None)?;
+    assert!(p.take()?.is_none());
+    Ok(())
+}

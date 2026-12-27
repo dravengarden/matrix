@@ -881,3 +881,42 @@ mod projects;
 mod trusted;
 #[path = "waits.rs"]
 mod waits;
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn r8_off_and_person_only() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir()?;
+    let file = prepare(root.path())?;
+    let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+    let host = Process::start(&file).await?;
+    assert_eq!(host.request("/v1/push", None, &headers).await?.0, 404);
+    host.stop().await?;
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&file)?)?;
+    let key = root.path().join("private");
+    fs::write(&key, [9; 32])?;
+    fs::set_permissions(&key, fs::Permissions::from_mode(0o600))?;
+    cfg["push"] = json!({"private_key_file":key,"subject":"mailto:test@example.invalid","origins":["https://push.invalid"]});
+    fs::write(&file, cfg.to_string())?;
+    let host = Process::start(&file).await?;
+    let (status, body) = host.request("/v1/push", None, &headers).await?;
+    assert_eq!(status, 200);
+    let public = serde_json::from_str::<Value>(&body)?["public_key"].clone();
+    let q=json!({"tag":"subscribe","operation":"sub","endpoint":"https://push.invalid/device","keys":{"p256dh":public,"auth":"AAAAAAAAAAAAAAAAAAAAAA"}}).to_string();
+    let token = admin(&file, "issue", "session", "n-test").await?;
+    let agent = format!("Authorization: Bearer {token}\r\n");
+    assert_eq!(host.request("/v1/push", Some(&q), &agent).await?.0, 403);
+    assert_eq!(host.request("/v1/push", Some(&q), "").await?.0, 401);
+    for _ in 0..2 {
+        let (status, body) = host.request("/v1/push", Some(&q), &headers).await?;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(
+            serde_json::from_str::<Value>(&body)?,
+            json!({"tag":"stored","operation":"sub"})
+        );
+    }
+    let rm = json!({"tag":"remove","operation":"rm","endpoint":"https://push.invalid/device"})
+        .to_string();
+    assert_eq!(host.request("/v1/push", Some(&rm), &headers).await?.0, 200);
+    host.stop().await
+}

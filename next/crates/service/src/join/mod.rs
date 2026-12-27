@@ -67,6 +67,7 @@ pub enum StartGate {
 
 #[derive(Clone)]
 pub struct Joined {
+    push: Option<session_push::Push>,
     db: Journal,
     catalog: Arc<Catalog>,
     scope: String,
@@ -163,6 +164,7 @@ impl Joined {
     /// The fixture routes one host-approved account per journal.
     pub fn new(db: Journal, catalog: Arc<Catalog>, scope: String) -> Self {
         let service = Self {
+            push: None,
             now: Arc::new(|| {
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -262,6 +264,11 @@ impl Joined {
     }
     /// Opt in on a member before assembling the directory. Closing intake
     /// does not revoke an already accepted command.
+    pub fn with_push(mut self, push: Option<session_push::Push>) -> Self {
+        self.push = push;
+        self
+    }
+
     pub fn with_person_prompts(mut self) -> Self {
         self.person_prompts = true;
         self

@@ -351,6 +351,9 @@ impl Ledger for Host {
         self.service.db.commit_for(turn,&binds,|tx|{
             save(tx)?;
             let Some(pos)=&self.event else{return Ok(())};
+            if let Some(push)=&self.service.push {
+                pos.record_push(tx,session,push)?;
+            }
             transcript::Stream::new(session,&pos.worker)?.advance_accepted(tx,&pos.event,pos.sequence)?;
             reads::index(tx,session,&pos.worker,pos.event.sequence(),self.now)?;
             if pos.payload["tag"]=="exit"{

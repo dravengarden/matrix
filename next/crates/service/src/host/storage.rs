@@ -295,6 +295,7 @@ fn choices(cfg: &Config, routes: &std::collections::BTreeMap<String, Route>) -> 
 }
 
 pub(super) fn connect(
+    push: Option<session_push::Push>,
     cfg: &Config,
     db: Journal,
     catalog: Arc<pack_host::Catalog>,
@@ -353,6 +354,7 @@ pub(super) fn connect(
         let clock = time.clone();
         let service = Joined::new(db.clone(), catalog, scope.clone())
             .with_steer(cfg.steer)
+            .with_push(push.clone())
             .with_projects(&cfg.projects, &machine)
             .with_idle_plugins(cfg.provider_kinds().map(|(digest, _)| digest))
             .with_idle_delay(cfg.idle_hibernate_ms)
