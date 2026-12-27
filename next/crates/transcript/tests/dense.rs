@@ -25,7 +25,7 @@ fn start(id: &str) -> R {
 fn end(id: &str) -> R {
     R::TurnEnded {
         turn_id: id.into(),
-        stop_reason: "done".into(),
+        stop_reason: "EndTurn".into(),
         usage: None,
     }
 }

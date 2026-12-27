@@ -246,7 +246,7 @@ fn written(o: Outcome) {
 fn ended(n: u64, id: &str) -> String {
     event(
         n,
-        json!({"event":"turn_ended","turn_id":id,"stop_reason":"done"}),
+        json!({"event":"turn_ended","turn_id":id,"stop_reason":"EndTurn"}),
     )
 }
 fn snap(epoch: &str, seq: u64, state: &str) -> String {

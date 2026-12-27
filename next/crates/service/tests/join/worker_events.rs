@@ -571,7 +571,7 @@ async fn invalid_worker_bodies_are_durable_session_issues() -> Result<()> {
     for body in [
         json!({"event":"permission_request","request_id":"ask","tool_call":{"title":"Continue?"},"options":[{"option_id":"yes"}]}),
         json!({"event":"update","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text"}}}),
-        json!({"event":"turn_ended","stop_reason":"cancelled"}),
+        json!({"event":"turn_ended","stop_reason":"Cancelled"}),
     ] {
         let (lab, link, peer, c, id) = prompt().await?;
         peer.deliver(&link, c, &started(1, &id), 5).unwrap();

@@ -337,7 +337,7 @@ pub(super) fn event(tx: &Transaction<'_>, s: &Source<'_>, v: &View, now: u64) ->
         ..
     }) = s.event
     {
-        if matches!(stop_reason.as_str(), "cancelled" | "canceled" | "stopped") {
+        if events::Ending::of(stop_reason) == events::Ending::Stopped {
             stop(tx, s.session, turn_id)?;
         }
         tx.execute("UPDATE service_steers SET ended=coalesce(ended,?) WHERE session=? AND worker=? AND epoch=? AND turn=? AND state='sending'",(now,s.session,s.epoch,v.binding.epoch,turn_id))?;

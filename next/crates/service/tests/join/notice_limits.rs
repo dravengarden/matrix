@@ -222,7 +222,7 @@ async fn blocked_by_notice(root: &Path, tweak: impl Fn(&mut Value)) -> Result<(R
     let mut r = ready(root, tweak).await?;
 
     for n in 0..4 {
-        r.finish("n-a", "end_turn").await?;
+        r.finish("n-a", "EndTurn").await?;
         r.pump(600).await?;
         let before = r.texts("n-a").len();
         let a = r
@@ -237,7 +237,7 @@ async fn blocked_by_notice(root: &Path, tweak: impl Fn(&mut Value)) -> Result<(R
         let child = a["value"]["child"].as_str().unwrap().to_owned();
         r.pump(1500).await?;
         ensure!(!r.texts(&child).is_empty(), "child did not start");
-        r.finish(&child, "end_turn").await?;
+        r.finish(&child, "EndTurn").await?;
         r.pump(1000).await?;
 
         if r.texts("n-a").len() == before {
@@ -266,7 +266,7 @@ async fn person_after(mut r: Rig, last: String, retry: bool) -> Result<()> {
             .any(|i| i["prompt"] == notice)
     );
     if retry {
-        r.finish("n-a", "end_turn").await?;
+        r.finish("n-a", "EndTurn").await?;
         r.pump(1800).await?;
         ensure!(r.texts("n-a").len() == count + 2 && r.texts("n-a")[count + 1].contains(&last));
     } else {
@@ -293,7 +293,7 @@ async fn running_child_waits_for_real_end() -> Result<()> {
     for lag in [0, 50, 200, 1000] {
         let root = tempfile::tempdir()?;
         let mut r = ready(root.path(), |_| {}).await?;
-        r.finish("n-a", "end_turn").await?;
+        r.finish("n-a", "EndTurn").await?;
         r.lag = lag;
         let a = r
             .ask("n-a", "one", "calls.start", job("child work"))
@@ -307,7 +307,7 @@ async fn running_child_waits_for_real_end() -> Result<()> {
             .ask("n-a", "x", "calls.get", json!({"call":a["value"]["call"]}))
             .await?["value"]["state"]
             .clone();
-        r.finish(&child, "end_turn").await?;
+        r.finish(&child, "EndTurn").await?;
         r.pump(2500).await?;
         ensure!(state == "open" && early == 1, "premature notice");
         ensure!(r.texts("n-a").len() == 2 && r.texts("n-a")[1].contains("ended: finished"));

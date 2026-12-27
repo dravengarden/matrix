@@ -80,7 +80,7 @@ async fn person_resumes_after_stop() -> Result<()> {
         2,
         &event(
             1,
-            json!({"event":"turn_ended","turn_id":id,"stop_reason":"cancelled"}),
+            json!({"event":"turn_ended","turn_id":id,"stop_reason":"Cancelled"}),
         ),
     )?;
     s.follow("n-a", "w", 5).await?;
@@ -123,7 +123,7 @@ async fn sent_states_and_approval() -> Result<()> {
         3,
         &event(
             2,
-            json!({"event":"turn_ended","turn_id":id,"stop_reason":"cancelled"}),
+            json!({"event":"turn_ended","turn_id":id,"stop_reason":"Cancelled"}),
         ),
     )?;
     s.follow("n-a", "w", 5).await?;
@@ -162,7 +162,7 @@ async fn long_answer() -> Result<()> {
         4,
         &event(
             3,
-            json!({"event":"turn_ended","turn_id":id,"stop_reason":"end_turn"}),
+            json!({"event":"turn_ended","turn_id":id,"stop_reason":"EndTurn"}),
         ),
     )?;
     s.follow("n-a", "w", 5).await?;
@@ -515,7 +515,7 @@ async fn bb_normal_end_drains_on_the_same_worker() -> Result<()> {
         2,
         &event(
             1,
-            json!({"event":"turn_ended","turn_id":id,"stop_reason":"end_turn"}),
+            json!({"event":"turn_ended","turn_id":id,"stop_reason":"EndTurn"}),
         ),
     )?;
     s.follow("n-a", "w", 5).await?;
@@ -547,7 +547,7 @@ async fn separate_assistant_messages() -> Result<()> {
         5,
         &event(
             4,
-            json!({"event":"turn_ended","turn_id":id,"stop_reason":"end_turn"}),
+            json!({"event":"turn_ended","turn_id":id,"stop_reason":"EndTurn"}),
         ),
     )?;
     s.follow("n-a", "w", 5).await?;

@@ -7,7 +7,7 @@ fn frame(epoch: &str, seq: u64, event: &str) -> String {
     )
 }
 
-const END: &str = r#"{"event":"turn_ended","turn_id":"t","stop_reason":"done"}"#;
+const END: &str = r#"{"event":"turn_ended","turn_id":"t","stop_reason":"EndTurn"}"#;
 
 #[test]
 fn store_last_answer_child() {

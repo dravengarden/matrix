@@ -1,4 +1,5 @@
 use super::*;
+use anyhow::Context;
 
 #[test]
 fn calls_record_round_trip() -> Result<()> {
@@ -341,6 +342,9 @@ async fn pending(root: &Path, cat: Arc<Catalog>) -> Result<(Journal, Joined, Str
     ))
 }
 async fn end_event(db: &Journal, s: &Joined, child: &str) -> Result<()> {
+    end_as(db, s, child, "EndTurn").await
+}
+async fn end_as(db: &Journal, s: &Joined, child: &str, reason: &str) -> Result<()> {
     let id = delivered(db, s, child)?;
     s.step(child, 3).await?;
     receive(db, child, 1, started(0, &id))?;
@@ -351,9 +355,54 @@ async fn end_event(db: &Journal, s: &Joined, child: &str) -> Result<()> {
         2,
         event(
             1,
-            json!({"event":"turn_ended","turn_id":id,"stop_reason":"end_turn"}),
+            json!({"event":"turn_ended","turn_id":id,"stop_reason":reason}),
         ),
     )
+}
+// The words of the installed worker and those of the protocol below it.
+#[tokio::test]
+#[ignore = "staged session"]
+async fn calls_continue_after_every_known_end() -> Result<()> {
+    for (reason, want) in [
+        ("EndTurn", "finished"),
+        ("end_turn", "finished"),
+        ("Cancelled", "stopped"),
+        ("cancelled", "stopped"),
+        ("Refusal", "failed"),
+        ("MaxTokens", "unclear"),
+    ] {
+        let root = tempfile::tempdir()?;
+        let (db, s, child, id) = pending(root.path(), catalog().await?).await?;
+        end_as(&db, &s, &child, reason).await?;
+        s.follow(&child, "w", 5).await?;
+        assert_eq!(state(&db)?.0, want, "{reason}");
+        s.recover(6).await?;
+        let page = history(&s).await?;
+        let text = page["items"][0]["text"].as_str().unwrap();
+        assert!(text.contains(&format!("ended: {want}")), "{text}");
+        let next = ask(
+            &s,
+            "n-a",
+            "calls.continue",
+            json!({"call":id,"text":"go on"}),
+            "again",
+            Limits::default(),
+        )
+        .await;
+        if want == "unclear" {
+            assert!(next.is_err());
+            continue;
+        }
+        let next = next?;
+        assert_eq!(next["child"], child);
+        s.step(&child, 7).await?;
+        let sent = s.reserve(&child)?.context("nothing to send")?;
+        assert!(matches!(
+            &sent.request().action,
+            machine_link::Action::Prompt(_)
+        ));
+    }
+    Ok(())
 }
 #[tokio::test]
 #[ignore = "staged session"]
@@ -434,7 +483,7 @@ async fn calls_interrupted_write() -> Result<()> {
         2,
         event(
             1,
-            json!({"event":"turn_ended","turn_id":id,"stop_reason":"end_turn"}),
+            json!({"event":"turn_ended","turn_id":id,"stop_reason":"EndTurn"}),
         ),
     )?;
     s.recover(60012).await?;
@@ -581,7 +630,7 @@ async fn calls_stopped_parent_waits_for_person() -> Result<()> {
         2,
         event(
             1,
-            json!({"event":"turn_ended","turn_id":id,"stop_reason":"cancelled"}),
+            json!({"event":"turn_ended","turn_id":id,"stop_reason":"Cancelled"}),
         ),
     )?;
     s.follow("n-a", "w", 6).await?;

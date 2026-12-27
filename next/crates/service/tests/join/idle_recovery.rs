@@ -84,7 +84,7 @@ async fn lab_owned(idle: u64, child: bool) -> Result<Lab> {
     event(
         &mut ws,
         4,
-        json!({"event":"turn_ended","turn_id":id,"stop_reason":"end_turn"}),
+        json!({"event":"turn_ended","turn_id":id,"stop_reason":"EndTurn"}),
     )
     .await?;
     Ok(Lab {
@@ -451,7 +451,7 @@ async fn heard(r: &mut Web, ms: u64) -> Vec<String> {
     }
 }
 fn ended(turn: &Value) -> Value {
-    json!({"event":"turn_ended","turn_id":turn,"stop_reason":"end_turn"})
+    json!({"event":"turn_ended","turn_id":turn,"stop_reason":"EndTurn"})
 }
 fn begun(turn: &Value) -> Value {
     json!({"event":"turn_started","command_id":turn,"turn_id":turn})

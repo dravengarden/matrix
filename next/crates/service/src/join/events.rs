@@ -308,13 +308,70 @@ impl Position {
                 let reason = frame["frame"]["event"]["stop_reason"]
                     .as_str()
                     .unwrap_or_default();
-                let failed = reason.starts_with("error")
-                    || reason.eq_ignore_ascii_case("refusal")
-                    || reason == "failed";
+                let failed = Ending::of(reason) == Ending::Failed;
                 (None, if failed { Kind::Failed } else { Kind::Finished })
             }
             _ => return Ok(()),
         };
         push.record(tx, session, attempt, request, kind)
+    }
+}
+
+/// How a worker says that a turn ended. The installed worker prints the name
+/// of the variant (`EndTurn`), the protocol below it uses `end_turn`. Any
+/// other word, also a reached limit, proves neither success nor failure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Ending {
+    Finished,
+    Stopped,
+    Failed,
+    Other,
+}
+impl Ending {
+    pub(super) fn of(reason: &str) -> Self {
+        match reason {
+            "EndTurn" | "end_turn" | "completed" | "stop" => Self::Finished,
+            "Cancelled" | "cancelled" | "canceled" | "stopped" => Self::Stopped,
+            "Refusal" | "refusal" | "failed" => Self::Failed,
+            r if r.starts_with("error") => Self::Failed,
+            _ => Self::Other,
+        }
+    }
+    pub(super) fn call(self) -> &'static str {
+        match self {
+            Self::Finished => "finished",
+            Self::Stopped => "stopped",
+            Self::Failed => "failed",
+            Self::Other => "unclear",
+        }
+    }
+}
+
+// Every turn end in the recording of a real worker, and the other words its
+// source can print.
+#[test]
+fn endings_of_the_installed_worker() {
+    let recorded: Vec<_> = include_str!("../../../machine-wire/tests/data/worker-events.jsonl")
+        .lines()
+        .filter_map(|l| {
+            let v: Value = serde_json::from_str(l).unwrap();
+            v["frame"]["event"]["stop_reason"].as_str().map(Ending::of)
+        })
+        .collect();
+    assert_eq!(recorded, [Ending::Stopped, Ending::Finished]);
+    for (reason, want) in [
+        ("EndTurn", Ending::Finished),
+        ("end_turn", Ending::Finished),
+        ("Cancelled", Ending::Stopped),
+        ("cancelled", Ending::Stopped),
+        ("Refusal", Ending::Failed),
+        ("refusal", Ending::Failed),
+        ("error: prompt blocked: x", Ending::Failed),
+        ("MaxTokens", Ending::Other),
+        ("MaxTurnRequests", Ending::Other),
+        ("Unknown", Ending::Other),
+        ("ENDTURN", Ending::Other),
+    ] {
+        assert_eq!(Ending::of(reason), want, "{reason}");
     }
 }

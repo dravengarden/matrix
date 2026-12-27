@@ -45,14 +45,8 @@ pub(super) fn ended(
         "failed"
     } else {
         match raw["frame"]["event"]["stop_reason"].as_str() {
-            Some("cancelled" | "canceled" | "stopped") => "stopped",
-            Some("end_turn" | "completed" | "stop") => "finished",
-            Some(reason)
-                if reason.starts_with("error") || reason.eq_ignore_ascii_case("refusal") =>
-            {
-                "failed"
-            }
-            _ => "unclear",
+            Some(reason) => events::Ending::of(reason).call(),
+            None => "unclear",
         }
     };
     rest(tx, &id, state, now)

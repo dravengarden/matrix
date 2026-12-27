@@ -150,7 +150,7 @@ async fn sleep_worker(pressure: bool, terminal: bool) -> Result<()> {
     event(
         &mut ws,
         seq,
-        json!({"event":"turn_ended","turn_id":id,"stop_reason":"end_turn"}),
+        json!({"event":"turn_ended","turn_id":id,"stop_reason":"EndTurn"}),
     )
     .await?;
     if pressure {

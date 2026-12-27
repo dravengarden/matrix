@@ -10,6 +10,7 @@ async fn steer_delivery() -> Result<()> {
         "refusal",
         "google-stop",
         "google-cancel",
+        "google-cancel-protocol",
     ] {
         scenario(case).await?;
     }
@@ -153,7 +154,7 @@ async fn scenario(case: &str) -> Result<()> {
                 .recover(5)
                 .await?;
         } else {
-            feed(end("end_turn"));
+            feed(end("EndTurn"));
             service.recover(5).await?;
         }
         assert_eq!(state().await?, "not_delivered");
@@ -185,7 +186,7 @@ async fn scenario(case: &str) -> Result<()> {
             "unclear"
         }
         "timeout" | "late" => {
-            feed(end("end_turn"));
+            feed(end("EndTurn"));
             service.recover(59999).await?;
             assert_eq!(state().await?, "sending");
 
@@ -212,8 +213,12 @@ async fn scenario(case: &str) -> Result<()> {
             feed(event(2, result(&more.attempt_id, "not_delivered")));
             "unclear"
         }
-        "google-cancel" => {
-            feed(end("cancelled"));
+        "google-cancel" | "google-cancel-protocol" => {
+            feed(end(if case == "google-cancel" {
+                "Cancelled"
+            } else {
+                "cancelled"
+            }));
             feed(event(3, result(&more.attempt_id, "not_delivered")));
             "unclear"
         }

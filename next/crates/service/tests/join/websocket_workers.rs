@@ -86,7 +86,7 @@ async fn resume(change: bool, preferences: bool) -> Result<()> {
     event(
         &mut ws,
         4,
-        json!({"event":"turn_ended","turn_id":id,"stop_reason":"end_turn"}),
+        json!({"event":"turn_ended","turn_id":id,"stop_reason":"EndTurn"}),
     )
     .await?;
     event(

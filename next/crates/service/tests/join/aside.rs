@@ -57,7 +57,7 @@ async fn running(db: &Journal, s: &Joined) -> Result<()> {
         2,
         &event(
             1,
-            json!({"event":"turn_ended","turn_id":id,"stop_reason":"end_turn"}),
+            json!({"event":"turn_ended","turn_id":id,"stop_reason":"EndTurn"}),
         ),
     )
 }
@@ -589,7 +589,7 @@ async fn exit_then_resume_after_dismissed_end_runs_only_the_later_prompt() -> Re
             3,
             &event(
                 2,
-                json!({"event":"turn_ended","turn_id":first.attempt_id,"stop_reason":"end_turn"}),
+                json!({"event":"turn_ended","turn_id":first.attempt_id,"stop_reason":"EndTurn"}),
             ),
         )?;
         broken(&plugins, "{unexpected:'private-answer'}").await?;

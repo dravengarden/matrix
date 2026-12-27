@@ -65,7 +65,7 @@ async fn foreign_turn_question_then_exit() -> Result<()> {
                 json!({"event":"permission_request","request_id":"r","tool_call":{"title":"t"},"options":[{"optionId":"y"}]}),
             );
         }
-        put(json!({"event":"turn_ended","turn_id":"x","stop_reason":"done"}));
+        put(json!({"event":"turn_ended","turn_id":"x","stop_reason":"EndTurn"}));
         put(json!({"event":"status","state":"exited"}));
         lab.service.recover(6).await?;
         assert_eq!(through(&lab)?, if q { 5 } else { 4 });
