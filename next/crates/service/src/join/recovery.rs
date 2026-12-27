@@ -31,17 +31,23 @@ impl Joined {
         }
     }
 
-    pub(super) fn issue(&self, session: &str) -> Result<Option<InputIssue>> {
-        if let Some(v) = self
-            .db
-            .read_with(|tx| machine::view(tx, session))?
-            .filter(|v| v.worker_fault)
-        {
-            return Ok(Some(InputIssue {
-                input_id:format!("worker:{}",v.binding.epoch),
-                state:IssueState::Held,
-                reason:"Worker identity or events did not match. Waiting for a matching worker snapshot.".into(),
+    pub(super) fn issue(&self, session: &str, provider: &str) -> Result<Option<InputIssue>> {
+        if let Some(v) = self.db.read_with(|tx| machine::view(tx, session))? {
+            if !Self::permits_launch(provider, &v.binding.launch.provider) {
+                return Ok(Some(InputIssue {
+                    input_id: format!("provider:{}", v.binding.epoch),
+                    state: IssueState::Held,
+                    reason: "Check the worker route. This session cannot use its launch provider."
+                        .into(),
+                }));
+            }
+            if v.worker_fault {
+                return Ok(Some(InputIssue {
+                input_id: format!("worker:{}", v.binding.epoch),
+                state: IssueState::Held,
+                reason: "Worker identity or events did not match. Waiting for a matching worker snapshot.".into(),
             }));
+            }
         }
         if let Some(input_id) = self.db.read_with(|tx| machine::unbound(tx, session))? {
             return Ok(Some(InputIssue {

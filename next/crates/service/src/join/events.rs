@@ -196,7 +196,14 @@ impl Joined {
                 })?;
                 continue;
             }
-            let id = active.context("no running attempt")?;
+            let Some(id) = active else {
+                // No known turn owns this frame. Keep it for a person.
+                self.db.write_with(|tx| {
+                    machine::flag(tx, session, worker, event.sequence())?;
+                    Ok(stream.advance(tx, &event)?)
+                })?;
+                continue;
+            };
             ensure!(self.db.read_with(|tx|Ok(tx.query_row("SELECT EXISTS(SELECT 1 FROM service_begin WHERE session=? AND worker=? AND attempt=?)",(session,worker,&id),|r|r.get::<_,bool>(0))?))?,"wrong worker");
             let (_, attempt, _) = self.db.attempt(&id)?.context("missing attempt")?;
             let sequence = self.db.read_with(|tx| Ok(stream.candidate(tx)?))?;
