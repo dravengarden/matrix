@@ -1,5 +1,5 @@
 // Adapted from contract/generate.ts at 68e580ad7ad79c634f211474a3e522253b27a265.
-import { validate, variant, type Descriptor, type Shape } from "./ir.ts";
+import { unionParts, validate, variant, type Descriptor, type Shape } from "./ir.ts";
 
 const quote = (value: string): string => JSON.stringify(value);
 const typeName = (name: string): string => "T_" + name;
@@ -137,12 +137,15 @@ function body(d: Descriptor, t: Shape, name: string): string {
     values[key] = value;
   }
   return values;`;
-    case "union":
-      return `if (!record(raw) || !Object.hasOwn(raw, "tag")) return refusal;
+    case "union": {
+      const { strings, objects } = unionParts(d.types, t.variants);
+      const prefix = strings === undefined ? "" : `if (typeof raw === "string") return ${decode(strings)}(raw);\n  `;
+      return prefix + `if (!record(raw) || !Object.hasOwn(raw, "tag")) return refusal;
   switch (raw["tag"]) {
-${t.variants.map((v) => "    case " + quote(variant(d.types, v)) + ": return " + decode(v) + "(raw);").join("\n")}
+${objects.map((v) => "    case " + quote(variant(d.types, v)) + ": return " + decode(v) + "(raw);").join("\n")}
     default: return new Refusal("tag", "known variant", raw["tag"]);
   }`;
+    }
     case "object":
       return objectBody(t);
   }

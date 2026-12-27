@@ -46,6 +46,18 @@ export function variant(types: Descriptor["types"], name: string): string {
   return value.value;
 }
 
+// A union may start with one string enum alongside tagged objects.
+// Their wire shapes are disjoint and no state may have two encodings.
+export function unionParts(types: Descriptor["types"], variants: readonly string[]): {
+  readonly strings: string | undefined;
+  readonly objects: readonly string[];
+} {
+  const first = variants[0];
+  if (first !== undefined && types[first]?.kind === "enum")
+    return { strings: first, objects: variants.slice(1) };
+  return { strings: undefined, objects: variants };
+}
+
 export function validate(d: Descriptor): void {
   const names = Object.keys(d.types);
   check(names.length <= 1024, "too many types");
@@ -98,14 +110,15 @@ export function validate(d: Descriptor): void {
         );
         children = t.fields.map((f) => f.type);
         break;
-      case "union":
-        check(
-          t.variants.length > 0 &&
-            new Set(t.variants.map((v) => variant(d.types, v))).size === t.variants.length,
-          "invalid tags",
-        );
+      case "union": {
+        const { strings, objects } = unionParts(d.types, t.variants);
+        const plain = strings === undefined ? undefined : d.types[strings];
+        const tags = objects.map((v) => variant(d.types, v));
+        if (plain?.kind === "enum") tags.push(...plain.values);
+        check(objects.length > 0 && new Set(tags).size === tags.length, "invalid tags");
         children = t.variants;
         break;
+      }
       case "enum":
         nodes += t.values.length;
         check(t.values.length > 0 && new Set(t.values).size === t.values.length, "invalid enum");
