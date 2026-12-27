@@ -1,23 +1,26 @@
 //! CLI adapter. Both the binary and tests use the same HTTP client.
 use clap::{Parser, Subcommand};
-use service::{MAX_RESPONSE, PATH, generated::*};
-use std::{net::SocketAddr, time::Duration};
+use service::{MAX_RESPONSE, generated::*};
+mod transport;
+use std::{path::PathBuf, time::Duration};
+use transport::{Destination, Endpoint};
 
 #[derive(Parser)]
-#[command(
-    about = "Use an in-memory service fixture. Choose a unique operation ID for each change."
-)]
+#[command(about = "Use the session service. Choose a unique operation ID for each change.")]
 pub struct Cli {
-    /// Loopback address printed by the fixture, including port.
+    /// HTTPS origin, or a bare loopback address for the local fixture.
     #[arg(long)]
-    endpoint: SocketAddr,
+    endpoint: Endpoint,
+    /// Path to a private, user-owned file containing one bearer credential.
+    #[arg(long)]
+    credential_file: Option<PathBuf>,
     #[command(subcommand)]
     action: Action,
 }
 
 #[derive(Subcommand)]
 enum Action {
-    /// Register a session on the configured fixture provider.
+    /// Register a session on the configured provider.
     Create {
         operation: Id,
         session: Id,
@@ -32,6 +35,8 @@ enum Action {
         #[arg(allow_hyphen_values = true)]
         text: Body,
     },
+    /// Resume a stopped queue as a person.
+    Resume { operation: Id, session: Id },
     /// Stop the specified pending prompt and keep its text.
     Stop {
         operation: Id,
@@ -53,6 +58,13 @@ enum Action {
     List,
     /// Show every accepted prompt and its current state.
     History { session: Id },
+    /// Follow one accepted prompt until it ends. A timeout never sends a command.
+    Wait {
+        session: Id,
+        prompt: Id,
+        #[arg(long, default_value_t=300, value_parser=clap::value_parser!(u64).range(1..=86400))]
+        seconds: u64,
+    },
     /// Show outstanding or kept items and their reasons.
     Reasons { session: Id },
 }
@@ -81,6 +93,11 @@ impl From<Action> for Request {
                 operation,
                 session,
                 text,
+            }),
+            Action::Resume { operation, session } => Self::Resume(Resume {
+                tag: ResumeTag::Resume,
+                operation,
+                session,
             }),
             Action::Stop {
                 operation,
@@ -114,7 +131,7 @@ impl From<Action> for Request {
                 operation,
             }),
             Action::List => Self::ListSessions(ListSessions { tag: ListTag::List }),
-            Action::History { session } => Self::History(History {
+            Action::History { session } | Action::Wait { session, .. } => Self::History(History {
                 tag: HistoryTag::History,
                 session,
             }),
@@ -127,15 +144,74 @@ impl From<Action> for Request {
 }
 
 impl Cli {
+    pub async fn output(self) -> Result<(u8, serde_json::Value), String> {
+        let Action::Wait {
+            session,
+            prompt,
+            seconds,
+        } = self.action
+        else {
+            let reply = self.execute().await?;
+            return Ok((
+                u8::from(matches!(reply, Response::Problem(_))),
+                serde_json::json!(reply),
+            ));
+        };
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(seconds);
+        loop {
+            let read = Self {
+                endpoint: self.endpoint.clone(),
+                credential_file: self.credential_file.clone(),
+                action: Action::History {
+                    session: session.clone(),
+                },
+            };
+            let reply = tokio::time::timeout_at(deadline, read.execute()).await;
+            let Ok(reply) = reply else {
+                return Ok((
+                    3,
+                    serde_json::json!({"tag":"timeout","session":session,"prompt":prompt}),
+                ));
+            };
+            let reply = reply?;
+            let Response::RecordPage(page) = reply else {
+                return Ok((1, serde_json::json!(reply)));
+            };
+            let item = page
+                .items
+                .iter()
+                .find(|item| item.prompt == prompt)
+                .ok_or("prompt absent from history")?;
+            match &item.state {
+                Visible::Delivered(_) => return Ok((0, serde_json::json!(item))),
+                Visible::Unknown(_) | Visible::Held(_) => return Ok((3, serde_json::json!(item))),
+                Visible::Ended(_) | Visible::Kept(_) => return Ok((2, serde_json::json!(item))),
+                Visible::Waiting(w)
+                    if matches!(w.reason, Wait::Unknown(_) | Wait::Unavailable(_)) =>
+                {
+                    return Ok((3, serde_json::json!(item)));
+                }
+                Visible::Running(_) | Visible::Sending(_) | Visible::Waiting(_) => {
+                    tokio::time::sleep_until(
+                        deadline.min(tokio::time::Instant::now() + Duration::from_secs(1)),
+                    )
+                    .await
+                }
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Ok((3, serde_json::json!(item)));
+            }
+        }
+    }
+
     pub async fn execute(self) -> Result<Response, String> {
         let request = Request::from(self.action);
-        if !self.endpoint.ip().is_loopback() {
-            return Err("the fixture requires a loopback endpoint".into());
-        }
+        let destination = self.endpoint.prepare(self.credential_file.as_deref())?;
         if let Err(problem) = request.validate() {
             return Ok(Response::Problem(problem));
         }
-        send(self.endpoint, &request).await.map_err(|error| {
+        send(&destination, &request).await.map_err(|_| {
+            let error="no verified service reply";
             match request.key() {
                 Some((operation, session)) if matches!(request,Request::Create(_)) => format!("start unknown: {error}. Use lookup {session} {operation}. No retry."),
                 Some((operation, session)) => format!("outcome unknown for {operation}: {error}. Inspect list or history {session} before acting. No retry."),
@@ -146,16 +222,17 @@ impl Cli {
 }
 
 async fn send(
-    endpoint: SocketAddr,
+    destination: &Destination,
     request: &Request,
 ) -> Result<Response, Box<dyn std::error::Error>> {
-    let mut response = reqwest::Client::builder()
+    let client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
         .timeout(Duration::from_secs(10))
-        .build()?
-        .post(format!("http://{endpoint}{PATH}"))
+        .build()?;
+    let mut response = destination
+        .post(&client)
         .header("content-type", "application/json")
         .body(serde_json::to_vec(request)?)
         .send()
@@ -172,7 +249,8 @@ async fn send(
         bytes.extend_from_slice(&chunk);
     }
     let reply: Response = serde_json::from_slice(&bytes)?;
-    if !reply.matches_request(request)
+    if destination.reflected(&serde_json::to_vec(&reply)?)
+        || !reply.matches_request(request)
         || status.is_client_error() != matches!(reply, Response::Problem(_))
     {
         return Err("response does not match request".into());
