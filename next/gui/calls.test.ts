@@ -1,0 +1,178 @@
+import { expect, test } from "bun:test";
+import { array, record } from "../crates/service/contract.generated.ts";
+import { Matrix } from "./line.ts";
+import { Service } from "./service.ts";
+import type { Json } from "./wire.ts";
+
+const parent = {
+  session: "n-parent",
+  provider: "codex",
+  title: "Parent",
+  start: { tag: "ready" },
+  activity: "idle",
+  created_ms: 1,
+  changed_ms: 2,
+  last: 0,
+  approvals: 0,
+  questions: 0,
+  queued: 0,
+};
+const call = { id: "c-proof", purpose: "review", state: "unclear", notice: "queued" };
+const child = { ...parent, session: "n-child", parent: parent.session, call, title: "Child" };
+const prompt = "notice:c-proof";
+const text = "Call c-proof ended: unclear, a person must look. Read it with calls.result.";
+const entry = { prompt, text, origin: { call: call.id }, state: { tag: "ended", reason: "done" } };
+function obj(value: unknown): Json {
+  if (!record(value)) throw new Error("missing row");
+  return value;
+}
+function rows(value: unknown): Json[] {
+  if (!array(value)) throw new Error("missing rows");
+  return value.map(obj);
+}
+function fixture() {
+  const data: { sessions: Json[]; items: Json[]; count: number } = {
+    sessions: [parent, child],
+    items: [entry],
+    count: 1,
+  };
+  const messages: Json[] = [];
+  const line = new Matrix(
+    new Service(async (path, init) => {
+      const body = obj(JSON.parse(typeof init.body === "string" ? init.body : ""));
+      if (body["tag"] === "list") return Response.json({ tag: "listing", sessions: data.sessions });
+      if (body["tag"] === "history")
+        return Response.json({
+          tag: "record",
+          summary: data.sessions.find((s) => s["session"] === body["session"]),
+          items: data.items,
+        });
+      if (path !== "/v1/transcript") throw new Error("Unexpected write");
+      const events = Array.from({ length: data.count }, (_, index) => ({
+        position: index + 1,
+        prompt,
+        frame: JSON.stringify({
+          type: "runtime",
+          frame: {
+            type: "worker_event",
+            session_id: parent.session,
+            worker_epoch: "epoch",
+            runtime_seq: index + 1,
+            event: {
+              event: "update",
+              update: {
+                sessionUpdate: "user_message_chunk",
+                content: { type: "text", text: "untrusted echo" },
+              },
+            },
+          },
+        }),
+      })).filter((e) => e.position > Number(body["after"] ?? 0));
+      return Response.json({ first: data.count === 0 ? 0 : 1, last: data.count, events });
+    }),
+  );
+  return {
+    data,
+    line,
+    messages,
+    async connect() {
+      await line.connect((m) => messages.push(m));
+      return rows(messages[0]?.["sessions"]);
+    },
+    async snapshot() {
+      return rows((await line.bootstrap(parent.session))?.["messages"]);
+    },
+  };
+}
+test("the folded child carries attention and clears unclear after a decision", async () => {
+  const f = fixture();
+  const list = await f.connect();
+  expect(list[1]).toMatchObject({
+    parent_session_id: "n-parent",
+    parent_relation: "spawned",
+    attention: { approvals: 0, questions: 0, other: 1 },
+  });
+  expect(list[1]?.["title"]).toMatch(/unclear/i);
+  f.data.sessions = [parent, { ...child, call: { ...call, state: "finished" } }];
+  await f.line.changed(child.session);
+  const row = obj(f.messages.find((m) => m["type"] === "session_updated")?.["session"]);
+  expect(row["attention"]).toBeUndefined();
+  expect(JSON.stringify(row)).not.toMatch(/unclear/i);
+});
+test("a held child shows the owed notice, a foreign parent never becomes a link", async () => {
+  const f = fixture();
+  f.data.sessions = [
+    parent,
+    { ...child, call: { ...call, state: "needs_person", notice: "owed" } },
+    { ...child, session: "n-other", parent: "old" },
+  ];
+  const list = await f.connect();
+  expect(list[1]?.["resource_wait"]).toMatch(/notice.*pending/i);
+  expect(list[2]?.["parent_session_id"]).toBeUndefined();
+});
+function checkNotice(envelope: unknown) {
+  const row = obj(envelope);
+  expect(row["cmid"]).toBeUndefined();
+  const update = obj(row["update"]);
+  expect(update["sessionUpdate"]).toBe("notice");
+  expect(JSON.stringify(update)).toContain(text);
+  expect(JSON.stringify(update)).not.toContain("untrusted echo");
+}
+test("history and snapshot show the recorded notice once even after repeated echoes", async () => {
+  const f = fixture();
+  f.data.count = 2;
+  await f.connect();
+  const snapshot = await f.snapshot();
+  for (const window of [snapshot[0], await f.line.older(parent.session, 3)]) {
+    const events = rows(window?.["events"]);
+    expect(events).toHaveLength(1);
+    checkNotice(events[0]);
+  }
+});
+test("live notice uses newly committed origin and never turns into an editable draft", async () => {
+  const f = fixture();
+  f.data.count = 0;
+  f.data.items = [];
+  await f.connect();
+  await f.snapshot();
+  f.data.items = [{ ...entry, state: { tag: "kept", reason: "not sent" } }];
+  f.data.count = 1;
+  await f.line.changed(parent.session);
+  checkNotice(f.messages.find((m) => m["type"] === "event")?.["envelope"]);
+  expect(obj(f.messages.at(-1)?.["value"])["drafts"]).toEqual([]);
+});
+test("no call data leaves the exact plain session and user bubble, even for notice-like IDs", async () => {
+  const f = fixture();
+  f.data.sessions = [parent];
+  f.data.items = [{ prompt, text, state: entry.state }];
+  const list = await f.connect();
+  expect(JSON.stringify(list)).toBe(
+    JSON.stringify([
+      {
+        id: "n-parent",
+        provider: "codex",
+        machine_id: "local",
+        cwd: "",
+        workspace_name: "codex",
+        title: "Parent",
+        created_at_ms: 1,
+        status: "running",
+        origin: "web",
+      },
+    ]),
+  );
+  const events = rows((await f.snapshot())[0]?.["events"]);
+  expect(events[0]).toMatchObject({
+    cmid: prompt,
+    update: { sessionUpdate: "user_message_chunk", promptOrigin: { actor: "human" } },
+  });
+});
+test("a notice kept without an echo stays readable outside drafts", async () => {
+  const f = fixture();
+  f.data.count = 0;
+  f.data.items = [{ ...entry, state: { tag: "kept", reason: "not sent" } }];
+  await f.connect();
+  const snapshot = await f.snapshot();
+  expect(JSON.stringify(snapshot)).toContain(text);
+  expect(obj(snapshot.find((m) => m["type"] === "sync_patch")?.["value"])["drafts"]).toEqual([]);
+});

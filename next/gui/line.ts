@@ -8,8 +8,16 @@ import type {
   T_PageCursor,
   T_Summary,
 } from "../crates/service/contract.generated.ts";
-import { newSession, Service } from "./service.ts";
-import { type Json, type Page, Projection, shown, edgeKey, priorEdges } from "./wire.ts";
+import { CallChildren, newSession, Service } from "./service.ts";
+import {
+  type Json,
+  type Frame,
+  type Page,
+  Projection,
+  shown,
+  edgeKey,
+  priorEdges,
+} from "./wire.ts";
 
 type Send = (message: Json) => void;
 interface Known {
@@ -17,6 +25,7 @@ interface Known {
   position: number;
   projection: Projection;
   pending: Promise<void>;
+  notices: Map<string, T_Entry>;
   record: T_RecordPage | undefined;
   context: Json;
   options: unknown;
@@ -38,17 +47,21 @@ const queued = (item: T_Entry): boolean =>
     item.state.reason.tag !== "approval" &&
     item.state.reason.tag !== "unknown");
 // Text the service kept without sending. Shown as a draft, so it can be read and sent again.
-const kept = (item: T_Entry): boolean => item.state.tag === "kept";
+const kept = (item: T_Entry): boolean => item.state.tag === "kept" && item.origin === undefined;
 const row = (item: T_Entry): Json => ({
   id: item.prompt,
   text: item.text,
   content: [],
-  cmid: item.prompt,
+  ...(item.origin === undefined
+    ? { cmid: item.prompt }
+    : { origin: { kind: "cowboy", source: "call" } }),
 });
 
 // A doubtful send is neither a draft nor a queued prompt. Keep its text
 // beside the warning without making it available to the queue dispatcher.
-function waitingReason({ state, text }: T_Entry): string[] {
+function waitingReason({ state, text, origin }: T_Entry): string[] {
+  if (origin !== undefined && state.tag === "kept")
+    return ["Call notice retained. " + state.reason + " " + text];
   const evidence = state.tag === "waiting" ? state.reason : state;
   switch (evidence.tag) {
     case "unknown":
@@ -89,6 +102,7 @@ export class Matrix {
   readonly #receipts: Receipts | undefined;
   readonly #service: Service;
   readonly #sessions = new Map<string, Known>();
+  readonly #children = new CallChildren();
   readonly #opened = new Set<string>();
   readonly #posted = new Set<string>();
   #generation = 0;
@@ -107,6 +121,7 @@ export class Matrix {
       position: 0,
       projection: new Projection(),
       pending: Promise.resolve(),
+      notices: new Map(),
       record: undefined,
       context: {},
       options: undefined,
@@ -146,7 +161,10 @@ export class Matrix {
       items.push(...page.items);
       if (page.next === undefined) {
         const complete = { ...page, items };
-        this.#known(session).record = complete;
+        const known = this.#known(session);
+        known.record = complete;
+        for (const item of items)
+          if (item.origin !== undefined) known.notices.set(item.prompt, item);
         return complete;
       }
       if (page.next.position <= (after?.position ?? 0)) throw new Error("Invalid history cursor.");
@@ -156,9 +174,24 @@ export class Matrix {
 
   #meta(summary: T_Summary): Json {
     const { approvals, questions, context, start } = summary;
+    const call = this.#children.observe(summary) ? summary.call : undefined;
+    const needsPerson = call?.state === "unclear" || call?.state === "needs_person";
+    let title: string = summary.title.length > 0 ? summary.title : summary.session;
     const reasons = new Set(
       this.#sessions.get(summary.session)?.record?.items.flatMap(waitingReason),
     );
+    if (call !== undefined) {
+      const state = call.state === "needs_person" ? "needs a person" : call.state;
+      title = (call.purpose === "review" ? "Review" : "Task") + " " + state + " · " + title;
+      if (needsPerson)
+        reasons.add(
+          call.state === "unclear"
+            ? "Call outcome unclear. A person must look."
+            : "Call needs a person.",
+        );
+      if (call.notice === "owed") reasons.add("Call notice pending.");
+      if (call.notice === "dropped") reasons.add("Call notice was not sent.");
+    }
     if (summary.issue !== undefined) reasons.add(summary.issue.reason);
     if (start.tag !== "ready") reasons.add(start.reason ?? "Start unconfirmed.");
     if (summary.worker?.reason !== undefined) reasons.add(summary.worker.reason);
@@ -168,11 +201,18 @@ export class Matrix {
       machine_id: "local",
       cwd: summary.project ?? "",
       workspace_name: summary.project ?? summary.provider,
-      title: summary.title.length > 0 ? summary.title : summary.session,
+      title,
+      ...(call === undefined
+        ? {}
+        : { parent_session_id: summary.parent, parent_relation: "spawned" }),
       created_at_ms: summary.created_ms,
       status: status(summary),
       origin: "web",
-      ...(approvals + questions === 0 ? {} : { attention: { approvals, questions } }),
+      ...(needsPerson
+        ? { attention: { approvals, questions, other: 1 } }
+        : approvals + questions === 0
+          ? {}
+          : { attention: { approvals, questions } }),
       ...(reasons.size === 0 ? {} : { resource_wait: [...reasons].join("\n") }),
       ...this.#sessions.get(summary.session)?.context,
       ...(context === undefined ? {} : { context_used: context.used, context_size: context.size }),
@@ -272,7 +312,8 @@ export class Matrix {
         const result = shown(session, frame);
         if (result.tag !== "envelope") continue;
         const key = edgeKey(result.envelope);
-        if (key !== undefined && missing.delete(key)) projection.keep(result.envelope);
+        if (key !== undefined && missing.delete(key))
+          projection.keep(result.envelope, result.notice);
       }
       before = page.events[0]?.position ?? page.first;
       if (before <= page.first) break;
@@ -289,7 +330,7 @@ export class Matrix {
       const from = page.events[0]?.position ?? page.first;
       const reached = from <= page.first;
       const rows = page.events.flatMap((event) => {
-        const result = shown(session, event);
+        const result = this.#shown(session, event);
         return result.tag === "envelope" ? [result.envelope] : [];
       });
       if (reached) return { pages, from, reached, projection: new Projection() };
@@ -302,10 +343,42 @@ export class Matrix {
     }
   }
 
+  // Only a service receipt establishes origin. A prefix is a hint that
+  // history may have advanced while the transcript request was in flight.
+  async #noticeHistory(session: string, pages: readonly Page[]): Promise<void> {
+    const known = this.#known(session);
+    if (
+      !pages.some((page) =>
+        page.events.some(
+          (e) =>
+            e.prompt?.startsWith("notice:") === true &&
+            known.record?.items.some((item) => item.prompt === e.prompt) !== true,
+        ),
+      )
+    )
+      return;
+    await this.#history(session);
+  }
+
+  #shown(session: string, event: Frame) {
+    const entry =
+      event.prompt === undefined
+        ? undefined
+        : this.#sessions.get(session)?.notices.get(event.prompt);
+    return shown(
+      session,
+      event,
+      entry?.origin === undefined
+        ? undefined
+        : { entry, href: this.#children.link(session, entry.origin.call) },
+    );
+  }
+
   async bootstrap(session: string): Promise<Json | undefined> {
     return this.#serial(session, async () => {
       const history = await this.#history(session);
       const { pages, reached, projection } = await this.#window(session);
+      await this.#noticeHistory(session, pages);
       this.#known(session).projection = projection;
       const events = pages.flatMap((page) => this.#take(session, page, false));
       this.#opened.add(session);
@@ -328,11 +401,12 @@ export class Matrix {
 
   async older(session: string, before: number): Promise<Json> {
     const { pages, from, reached, projection } = await this.#window(session, before);
+    await this.#noticeHistory(session, pages);
     return {
       events: pages.flatMap((page) =>
         page.events.flatMap((event) => {
-          const result = shown(session, event);
-          return result.tag === "envelope" && projection.keep(result.envelope)
+          const result = this.#shown(session, event);
+          return result.tag === "envelope" && projection.keep(result.envelope, result.notice)
             ? [result.envelope]
             : [];
         }),
@@ -346,10 +420,10 @@ export class Matrix {
     const known = this.#known(session);
     const events: Json[] = [];
     for (const event of page.events) {
-      const result = shown(session, event);
+      const result = this.#shown(session, event);
       switch (result.tag) {
         case "envelope":
-          if (!known.projection.keep(result.envelope)) break;
+          if (!known.projection.keep(result.envelope, result.notice)) break;
           if (live) this.#send?.({ type: "event", envelope: result.envelope });
           else events.push(result.envelope);
           break;
@@ -389,6 +463,8 @@ export class Matrix {
         let until: number | undefined;
         for (;;) {
           const page = await this.#service.transcript(session, { after: known.position });
+          if (this.#generation !== generation) return;
+          await this.#noticeHistory(session, [page]);
           if (this.#generation !== generation) return;
           until ??= page.last;
           this.#take(session, page, true);

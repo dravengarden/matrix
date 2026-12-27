@@ -1,6 +1,11 @@
 // The part of the present GUI's own message format that this adapter speaks.
 // It stays inside the page. No server ever sends or receives it.
-import { record, type T_Event, type T_Transcript } from "../crates/service/contract.generated.ts";
+import {
+  record,
+  type T_Entry,
+  type T_Event,
+  type T_Transcript,
+} from "../crates/service/contract.generated.ts";
 
 export type Json = Readonly<Record<string, unknown>>;
 
@@ -40,7 +45,7 @@ const hidden: ReadonlySet<string> = new Set([
 ]);
 
 export type Shown =
-  | { readonly tag: "envelope"; readonly envelope: Envelope }
+  | { readonly tag: "envelope"; readonly envelope: Envelope; readonly notice?: string }
   | { readonly tag: "error"; readonly message: string }
   | { readonly tag: "options"; readonly options: unknown }
   | {
@@ -57,8 +62,43 @@ const text = (raw: unknown): string => (typeof raw === "string" ? raw : "");
 const count = (raw: unknown): number =>
   typeof raw === "number" && Number.isSafeInteger(raw) ? raw : 0;
 
+export interface Notice {
+  readonly entry: T_Entry;
+  readonly href: string | undefined;
+}
+
+// Render the service's fixed notice, never the worker's echo or child output.
+// A closed widget gives the existing notice renderer a link and no actions.
+function noticeUpdate(id: string, { entry, href }: Notice): Json {
+  const title = "Call notice";
+  const warning = entry.text.includes("unclear") || entry.text.includes("a person must look");
+  return {
+    sessionUpdate: "notice",
+    title,
+    description: entry.text,
+    severity: warning ? "warning" : "info",
+    ...(href === undefined
+      ? {}
+      : {
+          _cowboy: {
+            widget: {
+              widgetId: "call-notice:" + id,
+              stateVersion: 1,
+              closed: true,
+              document: {
+                schema: "cowboy.widget/1",
+                title,
+                summary: entry.text,
+                root: { type: "link", label: "Open child session", to: { kind: "url", url: href } },
+              },
+            },
+          },
+        }),
+  };
+}
+
 /** One stored worker frame becomes at most one message for the GUI. */
-export function shown(session: string, stored: Frame): Shown {
+export function shown(session: string, stored: Frame, notice?: Notice): Shown {
   const raw: unknown = JSON.parse(stored.frame);
   if (
     !record(raw) ||
@@ -102,6 +142,18 @@ export function shown(session: string, stored: Frame): Shown {
     case "update": {
       const rawUpdate = event["update"];
       if (!record(rawUpdate) || hidden.has(text(rawUpdate["sessionUpdate"]))) return nothing;
+      if (
+        rawUpdate["sessionUpdate"] === "user_message_chunk" &&
+        notice?.entry.origin !== undefined &&
+        stored.prompt === notice.entry.prompt
+      ) {
+        const id = notice.entry.origin.call;
+        return {
+          tag: "envelope",
+          notice: id,
+          envelope: { ...base, kind: "update", update: noticeUpdate(id, notice) },
+        };
+      }
       const update = { ...rawUpdate };
       // Store transcript/projection.rs strips Controller-only document
       // cards and stamps user echoes from the dispatch, never the worker.
@@ -184,12 +236,18 @@ export class Projection {
   copy(): Projection {
     const other = new Projection();
     other.#phase = this.#phase;
+    for (const id of this.#notices) other.#notices.add(id);
     for (const id of this.#answered) other.#answered.add(id);
     return other;
   }
   #phase: Extract<Envelope, { kind: "lifecycle" }> | undefined;
   readonly #answered = new Set<string>();
-  keep(event: Envelope): boolean {
+  readonly #notices = new Set<string>();
+  keep(event: Envelope, notice?: string): boolean {
+    if (notice !== undefined) {
+      if (this.#notices.has(notice)) return false;
+      this.#notices.add(notice);
+    }
     switch (event.kind) {
       case "lifecycle":
         if (

@@ -9,6 +9,7 @@ import {
   decodeResponse,
   Refusal,
   type T_Response,
+  type T_Summary,
 } from "../crates/service/contract.generated.ts";
 import type { Page } from "./wire.ts";
 
@@ -138,4 +139,42 @@ export class Service {
 
 export function newSession(id: string): boolean {
   return id.startsWith("n-") && id.length > 2;
+}
+
+// A session can be continued under another call ID. Keep the observed
+// parent/call pairs, never infer the destination from text or a worker ID.
+export class CallChildren {
+  readonly #children = new Map<string, Map<string, string>>();
+  observe(row: T_Summary): boolean {
+    const { parent, call, session } = row;
+    if (
+      parent === undefined ||
+      call === undefined ||
+      !newSession(parent) ||
+      !newSession(session) ||
+      parent === session
+    )
+      return false;
+    let children = this.#children.get(parent);
+    if (children === undefined) {
+      children = new Map();
+      this.#children.set(parent, children);
+    }
+    children.set(call.id, session);
+    return true;
+  }
+
+  link(parent: string, call: string): string | undefined {
+    const child = this.#children.get(parent)?.get(call);
+    if (
+      child === undefined ||
+      !/^n-[a-zA-Z0-9_-]{1,126}$/.test(child) ||
+      typeof location === "undefined" ||
+      location.protocol !== "https:"
+    )
+      return undefined;
+    const url = new URL("/", location.origin);
+    url.searchParams.set("session", child);
+    return url.href;
+  }
 }
