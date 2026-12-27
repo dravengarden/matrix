@@ -219,14 +219,6 @@ async fn limits_and_explicit_recovery() -> Result<()> {
             .to_string()
             .contains("timeout")
     );
-    assert!(
-        host.turn(&input("next"))
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("stopped")
-    );
-    host.restart().await?;
     assert_eq!(host.turn(&input("next")).await?.state, "42");
     Ok(())
 }
@@ -295,21 +287,14 @@ async fn invalid_input_never_reaches_pack() -> Result<()> {
 }
 
 #[tokio::test]
-async fn cancelled_input_needs_explicit_restart() -> Result<()> {
-    let host = start("while(true){}").await?;
+async fn cancelled_evaluation_leaves_an_isolate_available() -> Result<()> {
+    let host = start("if(input.input_id==='cancel') while(true){}").await?;
     assert!(
         tokio::time::timeout(Duration::from_millis(80), host.turn(&input("cancel")))
             .await
             .is_err()
     );
-    assert!(
-        host.turn(&input("another"))
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("stopped")
-    );
-    host.restart().await?;
+    assert_eq!(host.turn(&input("another")).await?.state, "42");
     assert_eq!(host.turn(&input("probe")).await?.state, "42");
     Ok(())
 }

@@ -21,6 +21,10 @@ pub trait TurnHost: Ledger + Send + 'static {
     /// None means already committed. Refuse missing or invalid data with Err.
     fn prepare(&mut self, key: &str, digest: &str) -> Result<Option<Snapshot>>;
 
+    /// Retain the accepted input and reason for a person, without dispatch.
+    /// Check the snapshot revision before setting the operation aside.
+    fn set_aside(&mut self, snapshot: &Snapshot, reason: &str) -> Result<()>;
+
     /// Publish the fresh commit. Never dispatch an effect here.
     fn after_commit(&mut self) {}
 }
@@ -40,35 +44,45 @@ impl Catalog {
         H::Error: Into<anyhow::Error>,
     {
         ensure!(!key.is_empty() && key.len() <= 256, "invalid actor key");
-        let lane = self.lanes.enter(key, priority).await?;
-        let pin = self.pin(plugin)?;
-        pin.check_actor(actor)?;
-        let key = key.to_owned();
-        let (mut host, lane, pin, key, snapshot) = spawn_blocking(move || {
-            let snapshot = host.prepare(&key, pin.digest())?;
-            Ok::<_, anyhow::Error>((host, lane, pin, key, snapshot))
-        })
-        .await??;
-        let Some(snapshot) = snapshot else {
-            return Ok(Commit::AlreadyApplied);
-        };
-        let (input_id, proposal) = pin.evaluate(actor, &snapshot.input).await?;
-        let turn = Turn {
-            actor: key,
-            input_id,
-            source_pos: snapshot.source_pos,
-            expected_rev: snapshot.expected_rev,
-            proposal,
-        };
-        spawn_blocking(move || {
-            // Cancellation of the waiting caller must not release the lane
-            // or retire this generation during a queued commit or publication.
-            let _held = (pin, lane);
-            let receipt = host.commit(turn).map_err(Into::into)?;
-            if receipt == Commit::Committed {
-                host.after_commit();
-            }
-            Ok(receipt)
+        let catalog = self.clone();
+        let (plugin, actor, key) = (plugin.to_owned(), actor.to_owned(), key.to_owned());
+        // Dropping the caller's join handle leaves the native turn running.
+        tokio::spawn(async move {
+            let lane = catalog.lanes.enter(&key, priority).await?;
+            let pin = catalog.pin(&plugin)?;
+            pin.check_actor(&actor)?;
+            let (mut host, lane, pin, key, snapshot) = spawn_blocking(move || {
+                let snapshot = host.prepare(&key, pin.digest())?;
+                Ok::<_, anyhow::Error>((host, lane, pin, key, snapshot))
+            })
+            .await??;
+            let Some(snapshot) = snapshot else {
+                return Ok(Commit::AlreadyApplied);
+            };
+            let answer = pin.evaluate(&snapshot.input).await;
+            spawn_blocking(move || {
+                let _held = (pin, lane);
+                let (input_id, proposal) = match answer {
+                    Ok(answer) => answer,
+                    Err(error) => {
+                        host.set_aside(&snapshot, &error.to_string())?;
+                        return Err(error);
+                    }
+                };
+                let turn = Turn {
+                    actor: key,
+                    input_id,
+                    source_pos: snapshot.source_pos,
+                    expected_rev: snapshot.expected_rev,
+                    proposal,
+                };
+                let receipt = host.commit(turn).map_err(Into::into)?;
+                if receipt == Commit::Committed {
+                    host.after_commit();
+                }
+                Ok(receipt)
+            })
+            .await?
         })
         .await?
     }
