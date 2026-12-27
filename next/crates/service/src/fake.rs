@@ -145,6 +145,19 @@ impl Backend for Fake {
 }
 impl Fake {
     fn execute_inner(&self, caller: Caller, request: Request) -> Result<Response, Problem> {
+        // The fixture never advertises uploads or extended prompt limits.
+        match &request {
+            Request::Create(c) => {
+                if let Some(t) = &c.first {
+                    crate::text("first", t)?;
+                }
+            }
+            Request::Prompt(p) => crate::text("text", &p.text)?,
+            _ => {}
+        }
+        if matches!(&request, Request::Prompt(p) if p.content.is_some()) {
+            return Err(problem("content", "not accepted: uploads disabled", ""));
+        }
         let mut memory = self
             .state
             .lock()
@@ -410,6 +423,7 @@ impl Session {
                 },
             };
             items.push(Entry {
+                content: None,
                 origin: None,
                 steers: None,
                 prompt: item.prompt.clone(),

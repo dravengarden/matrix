@@ -133,6 +133,29 @@ must keep the request's Access extension through the upgrade and close
 on revocation. Machine connections independently recheck their enrolled
 identity every second.
 
+## Uploads and long prompts
+
+The optional top-level `uploads` flag defaults to false. When enabled, a
+signed-in person may submit up to 256 KiB of UTF-8 prompt text, including
+the first prompt. For attachments use a prompt command after creation.
+
+1. PUT the raw bytes to `/v1/uploads/{digest}` with their media type.
+   The address is the lowercase SHA-256 of the bytes. GET at that address
+   returns the bytes to a signed-in person.
+2. Check the returned digest, byte count and media type. A lost answer
+   permits another identical PUT. A different media type at the same
+   address conflicts.
+3. Include every verified part in the prompt's `content` array. Each has
+   `type` (`image` or `file`), `digest` and `name`. The limit is eight
+   parts and 8 MiB total. Image types are PNG, JPEG, WebP and GIF.
+4. After an uncertain prompt write, look up the same session and operation.
+   Never resubmit without the attachments.
+
+The ledger retains uploads, including unused ones, and the original
+prompt body. Allow space for them in backups. Resolve queued and uncertain
+uploads and long prompts before disabling this option. Earlier releases
+cannot interpret their body references or attached Machine receipts.
+
 ## Editing a prompt queue
 
 Only a signed-in person can edit queued prompts. Each history page lists

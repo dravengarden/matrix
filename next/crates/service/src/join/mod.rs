@@ -32,6 +32,7 @@ pub use dispatch::Reservation;
 mod gui_read;
 mod reads;
 mod summary;
+pub(crate) mod uploads;
 mod view;
 
 use crate::{
@@ -76,6 +77,7 @@ pub struct Joined {
     projects: Option<Arc<BTreeMap<String, project::Project>>>,
     provider_kinds: Arc<BTreeMap<String, ProviderKind>>,
     person_prompts: bool,
+    uploads: bool,
     idle_delay: Option<std::time::Duration>,
     runtime: Arc<std::sync::Mutex<wait::Runtime>>,
     idle_plugins: std::collections::BTreeSet<String>,
@@ -141,6 +143,7 @@ fn command(id: &str) -> String {
 
 #[derive(Clone)]
 struct Intake {
+    more: Option<uploads::More>,
     call: Option<calls::Record>,
     notice: Option<calls_notice::Notice>,
     edit: Option<Request>,
@@ -184,6 +187,7 @@ impl Joined {
             projects: None,
             provider_kinds: Arc::default(),
             person_prompts: false,
+            uploads: false,
             idle_delay: None,
             runtime: Default::default(),
             idle_plugins: Default::default(),
@@ -388,7 +392,10 @@ impl Joined {
             self.check_provider(reg)?;
         }
         let by = caller.sender();
-        let submit = |text: &str| json!({"id":op,"text":text,"by":by});
+        let more = self.prepare_more(&caller, request)?;
+        let reference = more.as_ref().map(uploads::More::reference).transpose()?;
+        let submit =
+            |text: &str| json!({"id":op,"text":reference.as_deref().unwrap_or(text),"by":by});
         let mut restart = None;
         let message = match request {
             Request::Create(c) => {
@@ -468,6 +475,7 @@ impl Joined {
             _ => bail!("not a command"),
         };
         let intake = Intake {
+            more,
             call,
             notice,
             edit: editing.then(|| request.clone()),

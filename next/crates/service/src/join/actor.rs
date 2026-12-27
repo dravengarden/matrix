@@ -293,6 +293,7 @@ impl Ledger for Host {
                     "INSERT INTO service_ops(session,id,principal) VALUES(?,?,?)",
                     (session, &i.id, serde_json::to_vec(&i.caller)?),
                 )?;
+if let Some(m)=&i.more {m.save(tx,session,&i.id)?;}
                 if let Some(edit)=&i.edit {
                     queue::save(tx,session,&i.id,edit)?;
                 }

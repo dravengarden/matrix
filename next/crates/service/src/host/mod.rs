@@ -49,6 +49,7 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
     }
     let (service, peers, account) = storage::connect(cfg, db.clone(), catalog, stop)?;
     let hosts = auth.clone();
+    let cfg_uploads = cfg.uploads;
     let routes = peers.clone().routes();
     let health = move || async move {
         let blocked = db.needs_review();
@@ -67,6 +68,7 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
     };
     // Put the fallback behind the same guard as commands, including unknown paths.
     let api = http::router(service.clone())
+        .merge(service.upload_routes())
         .merge(service.read_routes())
         .merge(account)
         .fallback(|| async { StatusCode::NOT_FOUND });
@@ -91,13 +93,21 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
                 if !valid {
                     return StatusCode::MISDIRECTED_REQUEST.into_response();
                 }
+                let path = req.uri().path();
+                let max = if cfg_uploads && path.starts_with("/v1/uploads/") {
+                    crate::join::uploads::LIMIT
+                } else if cfg_uploads && path.ends_with(crate::PATH) {
+                    crate::http::COMMAND_LIMIT
+                } else {
+                    65536
+                };
                 let (parts, body) = req.into_parts();
-                let bytes =
-                    match tokio::time::timeout(BODY, axum::body::to_bytes(body, 64 * 1024)).await {
-                        Err(_) => return StatusCode::REQUEST_TIMEOUT.into_response(),
-                        Ok(Err(_)) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
-                        Ok(Ok(data)) => data,
-                    };
+                let bytes = match tokio::time::timeout(BODY, axum::body::to_bytes(body, max)).await
+                {
+                    Err(_) => return StatusCode::REQUEST_TIMEOUT.into_response(),
+                    Ok(Err(_)) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+                    Ok(Ok(data)) => data,
+                };
                 next.run(Request::from_parts(parts, bytes.into())).await
             }
         })),

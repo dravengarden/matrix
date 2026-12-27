@@ -406,6 +406,9 @@ pub(super) fn connect(
         } else {
             service
         };
+        if cfg.uploads {
+            service = service.with_uploads();
+        }
         service.notices = notices.clone();
         if let Some(target) = &cfg.execution
             && !db.needs_review()
@@ -445,6 +448,9 @@ pub(super) fn connect(
         db.write_with(|tx| {
             Ok(tx.execute_batch("CREATE TABLE service_workspace_upgrade(done INTEGER) STRICT")?)
         })?;
+    }
+    if cfg.uploads {
+        service = service.with_uploads();
     }
     service.notices = notices;
     let machines = Machines::new(cfg, db.clone(), stop.clone(), |id| Adapter {

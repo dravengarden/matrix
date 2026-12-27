@@ -1,6 +1,7 @@
 // The GUI keeps its connection code. This object stands where its server line was
 // and answers from the new service instead.
 import { array } from "../crates/service/contract.generated.ts";
+import { prepare } from "./uploads.ts";
 import type {
   T_Approval,
   T_Entry,
@@ -39,10 +40,10 @@ const queued = (item: T_Entry): boolean =>
     item.state.reason.tag !== "unknown");
 // Text the service kept without sending. Shown as a draft, so it can be read and sent again.
 const kept = (item: T_Entry): boolean => item.state.tag === "kept";
-const row = (item: T_Entry): Json => ({
+const row = async (item: T_Entry, service: Service): Promise<Json> => ({
   id: item.prompt,
   text: item.text,
-  content: [],
+  content: await Promise.all((item.content ?? []).map((part) => service.attachment(part))),
   cmid: item.prompt,
 });
 
@@ -90,6 +91,7 @@ export class Matrix {
   readonly #service: Service;
   readonly #sessions = new Map<string, Known>();
   readonly #opened = new Set<string>();
+  readonly #pending = new Map<string, string>();
   readonly #posted = new Set<string>();
   #generation = 0;
   #version = Date.now();
@@ -202,15 +204,19 @@ export class Matrix {
     }
   }
 
-  #queue(record: T_RecordPage, confirmed: readonly string[]): Json {
+  async #queue(record: T_RecordPage, confirmed: readonly string[]): Promise<Json> {
     this.#version += 1;
     return {
       type: "sync_patch",
       state: `queue:${record.summary.session}`,
       version: this.#version,
       value: {
-        queue: record.items.filter(queued).map(row),
-        drafts: record.items.filter(kept).map(row),
+        queue: await Promise.all(
+          record.items.filter(queued).map((item) => row(item, this.#service)),
+        ),
+        drafts: await Promise.all(
+          record.items.filter(kept).map((item) => row(item, this.#service)),
+        ),
       },
       confirmed,
     };
@@ -319,7 +325,7 @@ export class Matrix {
           ...(options === undefined
             ? []
             : [{ type: "config_options", session_id: session, options }]),
-          this.#queue(history, []),
+          await this.#queue(history, []),
           { type: "session_updated", session: this.#meta(history.summary) },
         ],
       };
@@ -408,7 +414,7 @@ export class Matrix {
         this.#send?.({ type: "config_options", session_id: session, options: known.options });
       }
       this.#send?.({ type: "session_updated", session: this.#meta(summary) });
-      this.#send?.(this.#queue(history, []));
+      this.#send?.(await this.#queue(history, []));
     });
   }
 
@@ -484,27 +490,62 @@ export class Matrix {
         message: reason,
       });
     const content = message["content"];
-    if (
-      (content !== undefined && (!array(content) || content.length !== 0)) ||
-      message["force"] === true ||
-      message["front"] === true ||
-      message["wrap_up"] === true
-    )
-      return reject("Only plain text for the next turn is supported.");
+    if (message["force"] === true || message["front"] === true || message["wrap_up"] === true)
+      return reject("Only submission for the next turn is supported.");
     // The GUI can replay its outbox even after a page restart. Mark before
     // calling fetch. A cut, including one before the write, permits lookup only.
     const key = "matrix.submit." + JSON.stringify([session, operation]);
     const storage =
       this.#receipts ?? (typeof window === "undefined" ? undefined : window.localStorage);
-    const already = this.#posted.has(key) || storage?.getItem(key) === "1";
+    const sent = (): boolean => this.#posted.has(key) || storage?.getItem(key) === "1";
+    // Mark an attachment synchronously, before hashing yields to another
+    // outbox replay. A replay missing any block must not post just the text.
+    const pending = (): string | undefined => storage?.getItem(key) ?? this.#pending.get(key);
+    const markPending = (mark: string): void => {
+      storage?.setItem(key, mark);
+      this.#pending.set(key, mark);
+    };
+    const hasParts = array(content) && content.length > 0;
+    if (!sent() && pending() === undefined && hasParts) markPending("upload");
+    if (!sent() && pending() !== undefined && !hasParts)
+      return reject("Missing attachments. Nothing sent.");
+    const parts = await prepare(content ?? [], message["text"]).catch(() => undefined);
+    if (parts === undefined)
+      return reject("Check attachments and the 256 KiB text limit. Nothing sent.");
+    const refs = parts.map((p) => p.part);
+    if (!sent()) {
+      const previous = pending();
+      const mark = JSON.stringify(refs);
+      if (
+        previous !== undefined &&
+        (refs.length === 0 || (previous.startsWith("[") && previous !== mark))
+      )
+        return reject("Attachments changed. Nothing sent.");
+      if (parts.length > 0) markPending(mark);
+      for (const part of parts)
+        if (!(await this.#service.upload(part))) {
+          if (sent()) break;
+          return reject(
+            "Attachment upload not confirmed. Nothing sent. Keep the attachments and try again.",
+          );
+        }
+    }
+    const already = sent();
     if (!already) {
       storage?.setItem(key, "1");
       this.#posted.add(key);
+      this.#pending.delete(key);
     }
     const answer = await this.#service.command(
       already
         ? { tag: "lookup", operation, session }
-        : { tag: "prompt", operation, session, text: message["text"] },
+        : {
+            tag: "prompt",
+            operation,
+            session,
+            text: message["text"],
+            ...(refs.length > 0 ? { content: refs } : {}),
+          },
     );
     if (!already && answer.tag === "refused") return reject(answer.reason);
     const response = answer.tag === "ok" ? answer.response : undefined;
@@ -513,7 +554,10 @@ export class Matrix {
         response.operation === operation &&
         response.record.summary.session === session &&
         response.record.items.some(
-          (item) => item.prompt === operation && item.text === message["text"],
+          (item) =>
+            item.prompt === operation &&
+            item.text === message["text"] &&
+            JSON.stringify(item.content ?? []) === JSON.stringify(refs),
         )
       : response?.tag === "accepted" &&
         response.operation === operation &&
@@ -522,7 +566,7 @@ export class Matrix {
       return this.#error(session, "Delivery unconfirmed. Check the conversation first.");
     await this.#serial(session, async () => {
       const history = await this.#history(session);
-      this.#send?.(this.#queue(history, [operation]));
+      this.#send?.(await this.#queue(history, [operation]));
     });
   }
 

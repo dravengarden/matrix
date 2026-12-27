@@ -34,7 +34,7 @@ pub(super) fn bounded(mut response: Response) -> Response {
                 .get_or_insert_with(|| format!("/sessions/{session}/replies/{}", row.prompt));
         }
         if bad_key || !valid_item(row, session) {
-            if row.text.trim().is_empty() || row.text.chars().count() > 8192 {
+            if row.text.trim().is_empty() || row.text.len() > 262144 {
                 row.text = "Prompt text unavailable in this view".into();
             }
             row.state = Visible::Held(Held {

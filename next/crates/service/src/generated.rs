@@ -362,6 +362,8 @@ impl TryFrom<String> for ApproveTag {
     }
 }
 
+pub type Attachments = Vec<UploadPart>;
+
 pub type Body = String;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -1042,7 +1044,7 @@ pub struct Create {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub project: Option<Id>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub first: Option<Body>,
+    pub first: Option<PromptText>,
 }
 impl<'de> serde::Deserialize<'de> for Create {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -1056,7 +1058,7 @@ impl<'de> serde::Deserialize<'de> for Create {
             #[serde(default, deserialize_with = "present")]
             project: Option<Id>,
             #[serde(default, deserialize_with = "present")]
-            first: Option<Body>,
+            first: Option<PromptText>,
         }
         let wire: Wire = object(d)?;
 
@@ -1115,9 +1117,9 @@ impl<'de> serde::Deserialize<'de> for Create {
             }
         }
         for value in wire.first.as_slice() {
-            if value.chars().count() > 8192 {
+            if value.chars().count() > 262144 {
                 return Err(serde::de::Error::custom(format!(
-                    "Create.first: expected length <= 8192, got {:?}",
+                    "Create.first: expected length <= 262144, got {:?}",
                     value.chars().count()
                 )));
             }
@@ -1509,7 +1511,9 @@ pub struct Entry {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub steers: Option<Steers>,
     pub prompt: Id,
-    pub text: Body,
+    pub text: PromptText,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content: Option<Attachments>,
     pub state: Visible,
 }
 impl<'de> serde::Deserialize<'de> for Entry {
@@ -1522,7 +1526,9 @@ impl<'de> serde::Deserialize<'de> for Entry {
             #[serde(default, deserialize_with = "present")]
             steers: Option<Steers>,
             prompt: Id,
-            text: Body,
+            text: PromptText,
+            #[serde(default, deserialize_with = "present")]
+            content: Option<Attachments>,
             state: Visible,
         }
         let wire: Wire = object(d)?;
@@ -1548,17 +1554,26 @@ impl<'de> serde::Deserialize<'de> for Entry {
                 wire.prompt
             )));
         }
-        if wire.text.chars().count() > 8192 {
+        if wire.text.chars().count() > 262144 {
             return Err(serde::de::Error::custom(format!(
-                "Entry.text: expected length <= 8192, got {:?}",
+                "Entry.text: expected length <= 262144, got {:?}",
                 wire.text.chars().count()
             )));
+        }
+        for value in wire.content.as_slice() {
+            if value.len() > 8 {
+                return Err(serde::de::Error::custom(format!(
+                    "Entry.content: expected length <= 8, got {:?}",
+                    value.len()
+                )));
+            }
         }
         Ok(Self {
             origin: wire.origin,
             steers: wire.steers,
             prompt: wire.prompt,
             text: wire.text,
+            content: wire.content,
             state: wire.state,
         })
     }
@@ -2239,7 +2254,9 @@ pub struct Prompt {
     pub tag: PromptTag,
     pub operation: Id,
     pub session: Id,
-    pub text: Body,
+    pub text: PromptText,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content: Option<Attachments>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub after_stop: Option<QueueChoice>,
 }
@@ -2251,7 +2268,9 @@ impl<'de> serde::Deserialize<'de> for Prompt {
             tag: PromptTag,
             operation: Id,
             session: Id,
-            text: Body,
+            text: PromptText,
+            #[serde(default, deserialize_with = "present")]
+            content: Option<Attachments>,
             #[serde(default, deserialize_with = "present")]
             after_stop: Option<QueueChoice>,
         }
@@ -2283,17 +2302,26 @@ impl<'de> serde::Deserialize<'de> for Prompt {
                 wire.session
             )));
         }
-        if wire.text.chars().count() > 8192 {
+        if wire.text.chars().count() > 262144 {
             return Err(serde::de::Error::custom(format!(
-                "Prompt.text: expected length <= 8192, got {:?}",
+                "Prompt.text: expected length <= 262144, got {:?}",
                 wire.text.chars().count()
             )));
+        }
+        for value in wire.content.as_slice() {
+            if value.len() > 8 {
+                return Err(serde::de::Error::custom(format!(
+                    "Prompt.content: expected length <= 8, got {:?}",
+                    value.len()
+                )));
+            }
         }
         Ok(Self {
             tag: wire.tag,
             operation: wire.operation,
             session: wire.session,
             text: wire.text,
+            content: wire.content,
             after_stop: wire.after_stop,
         })
     }
@@ -2314,6 +2342,8 @@ impl TryFrom<String> for PromptTag {
         }
     }
 }
+
+pub type PromptText = String;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(try_from = "String")]
@@ -4081,6 +4111,132 @@ impl TryFrom<String> for UnknownTag {
             "unknown" => Ok(Self::Unknown),
             _ => Err(format!("expected UnknownTag, got {:?}", value)),
         }
+    }
+}
+
+pub type UploadDigest = String;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub enum UploadKind {
+    #[serde(rename = "image")]
+    Image,
+    #[serde(rename = "file")]
+    File,
+}
+impl TryFrom<String> for UploadKind {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, String> {
+        match value.as_str() {
+            "image" => Ok(Self::Image),
+            "file" => Ok(Self::File),
+            _ => Err(format!("expected UploadKind, got {:?}", value)),
+        }
+    }
+}
+
+pub type UploadName = String;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct UploadPart {
+    pub r#type: UploadKind,
+    pub digest: UploadDigest,
+    pub name: UploadName,
+}
+impl<'de> serde::Deserialize<'de> for UploadPart {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            r#type: UploadKind,
+            digest: UploadDigest,
+            name: UploadName,
+        }
+        let wire: Wire = object(d)?;
+
+        if wire.digest.len() > 64
+            || !wire
+                .digest
+                .starts_with(|c: char| "0123456789abcdef".contains(c))
+            || !wire
+                .digest
+                .chars()
+                .skip(1)
+                .all(|c| "0123456789abcdef".contains(c))
+        {
+            return Err(serde::de::Error::custom(format!(
+                "UploadPart.digest: expected UploadDigest token up to 64, got {:?}",
+                wire.digest
+            )));
+        }
+        if wire.name.chars().count() > 255 {
+            return Err(serde::de::Error::custom(format!(
+                "UploadPart.name: expected length <= 255, got {:?}",
+                wire.name.chars().count()
+            )));
+        }
+        if wire.name.trim().is_empty() {
+            return Err(serde::de::Error::custom(format!(
+                "UploadPart.name: expected nonblank text, got {:?}",
+                wire.name.chars().count()
+            )));
+        }
+        Ok(Self {
+            r#type: wire.r#type,
+            digest: wire.digest,
+            name: wire.name,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct UploadReceipt {
+    pub digest: UploadDigest,
+    pub bytes: Count,
+    pub media: Detail,
+}
+impl<'de> serde::Deserialize<'de> for UploadReceipt {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            digest: UploadDigest,
+            bytes: Count,
+            media: Detail,
+        }
+        let wire: Wire = object(d)?;
+        if wire.digest.len() > 64
+            || !wire
+                .digest
+                .starts_with(|c: char| "0123456789abcdef".contains(c))
+            || !wire
+                .digest
+                .chars()
+                .skip(1)
+                .all(|c| "0123456789abcdef".contains(c))
+        {
+            return Err(serde::de::Error::custom(format!(
+                "UploadReceipt.digest: expected UploadDigest token up to 64, got {:?}",
+                wire.digest
+            )));
+        }
+        if !(0..=9007199254740991).contains(&wire.bytes) {
+            return Err(serde::de::Error::custom(format!(
+                "UploadReceipt.bytes: expected 0..=9007199254740991, got {:?}",
+                wire.bytes
+            )));
+        }
+        if wire.media.chars().count() > 512 {
+            return Err(serde::de::Error::custom(format!(
+                "UploadReceipt.media: expected length <= 512, got {:?}",
+                wire.media.chars().count()
+            )));
+        }
+        Ok(Self {
+            digest: wire.digest,
+            bytes: wire.bytes,
+            media: wire.media,
+        })
     }
 }
 

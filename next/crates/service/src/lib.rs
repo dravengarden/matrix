@@ -63,6 +63,20 @@ fn text(field: &str, value: &str) -> Result<(), Problem> {
     Ok(())
 }
 
+fn prompt_text(value: &str, content: Option<&Attachments>) -> Result<(), Problem> {
+    if value.len() > 262144
+        || (value.trim().is_empty() && content.is_none_or(Vec::is_empty))
+        || content
+            .is_some_and(|c| c.is_empty() || c.len() > 8 || c.iter().any(|p| p.digest.len() != 64))
+    {
+        return Err(problem(
+            "text",
+            "expected prompt up to 256 KiB or valid attachments",
+            "",
+        ));
+    }
+    Ok(())
+}
 impl Request {
     fn edited_order(&self, mut order: Vec<Id>) -> Option<Vec<Id>> {
         match self {
@@ -118,11 +132,11 @@ impl Request {
                     id("project", project)?;
                 }
                 if let Some(first) = &x.first {
-                    text("first", first)?;
+                    prompt_text(first, None)?;
                 }
                 Ok(())
             }
-            Self::Prompt(x) => text("text", &x.text),
+            Self::Prompt(x) => prompt_text(&x.text, x.content.as_ref()),
             Self::Reevaluate(Reevaluate { input_id, .. })
             | Self::Dismiss(Dismiss { input_id, .. }) => {
                 if valid_detail(input_id) {
@@ -223,7 +237,7 @@ fn valid_approval(y: &Approval) -> bool {
 
 fn valid_item(item: &Entry, session: &str) -> bool {
     id("prompt", &item.prompt).is_ok()
-        && text("text", &item.text).is_ok()
+        && prompt_text(&item.text, item.content.as_ref()).is_ok()
         && match &item.state {
             Visible::Delivered(x) => {
                 x.reply.chars().count() <= 8192 && x.reference.as_deref().is_none_or(valid_detail)

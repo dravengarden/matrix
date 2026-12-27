@@ -30,7 +30,14 @@ const post = (body: unknown): RequestInit => ({
   body: JSON.stringify(body),
 });
 
+import { put, restore } from "./uploads.ts";
 export class Service {
+  upload(item: Parameters<typeof put>[1]): ReturnType<typeof put> {
+    return put(this.#call, item);
+  }
+  attachment(item: Parameters<typeof restore>[1]): ReturnType<typeof restore> {
+    return restore(this.#call, item);
+  }
   readonly #call: Call;
   constructor(call: Call) {
     this.#call = call;

@@ -338,7 +338,7 @@ impl Joined {
             let mut stmt=tx.prepare("SELECT o.rowid,o.id,d.id IS NOT NULL FROM service_ops o LEFT JOIN service_dropped d USING(session,id) WHERE o.session=? AND o.rowid>? ORDER BY o.rowid LIMIT 33")?;
             Ok(stmt.query_map((session,after),|row|Ok((row.get::<_,u64>(0)?,row.get::<_,String>(1)?,row.get::<_,bool>(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?)
         })?;
-        let next = (operations.len() > 32).then(|| PageCursor {
+        let mut next = (operations.len() > 32).then(|| PageCursor {
             position: operations[31].0,
         });
         operations.truncate(32);
@@ -354,7 +354,10 @@ impl Joined {
             .filter(|i| i.state == IssueState::Held)
             .map(|i| i.reason.clone());
         let mut items = Vec::new();
-        for (_, id, dropped) in operations {
+        // Leave space for replies and approval details even on pages with
+        // long, heavily escaped prompts. Resume before the first omitted row.
+        let mut budget = crate::MAX_RESPONSE / 2;
+        for (position, id, dropped) in operations {
             let op = id.strip_prefix("command:").context("invalid operation")?;
             let data = self.message(session, &id)?;
             let Some(text) = data["first"]["text"]
@@ -363,7 +366,18 @@ impl Joined {
             else {
                 continue;
             };
-            let text = self.effective_text(session, &id, text)?;
+            let more = self.more(session, &id, text)?;
+            let text =
+                self.effective_text(session, &id, more.as_ref().map_or(text, |m| &m.text))?;
+            let content = more.and_then(|m| m.content);
+            let size = serde_json::to_vec(&(&text, &content))?.len();
+            if size > budget && !items.is_empty() {
+                next = Some(PageCursor {
+                    position: position - 1,
+                });
+                break;
+            }
+            budget = budget.saturating_sub(size);
             let origin = if op.starts_with("notice:") {
                 self.db
                     .read_with(|tx| calls_notice::origin(tx, session, op))?
@@ -372,6 +386,7 @@ impl Joined {
             };
             if dropped {
                 items.push(Entry {
+                    content,
                     origin,
                     steers: None,
                     prompt: op.into(),
@@ -426,6 +441,7 @@ impl Joined {
                 });
             }
             items.push(Entry {
+                content,
                 origin,
                 steers: None,
                 prompt: op.into(),
@@ -484,7 +500,13 @@ impl Joined {
                         .or_else(|| body["prompt"]["text"].as_str())
                         .context("missing prompt")?;
                     ensure!(
-                        self.effective_text(session, &id, original)? != text,
+                        self.effective_text(
+                            session,
+                            &id,
+                            self.more(session, &id, original)?
+                                .as_ref()
+                                .map_or(original, |m| &m.text)
+                        )? != text,
                         "unknown attempt"
                     );
                 }
