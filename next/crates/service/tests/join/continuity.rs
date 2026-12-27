@@ -210,3 +210,51 @@ async fn finished_prompts_leave_working_state_and_later_turns_can_stop() -> Resu
     ));
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn blocked_turn_still_accepts_stop_without_reopening_the_input() -> Result<()> {
+    let (_dir, db, s) = setup().await?;
+    running(&db, &s, person()).await?;
+    let actor = "session:n-a";
+    let t = db.read(actor, None)?.unwrap();
+    let input = a::Input::WorkerEvent(a::WorkerEvent {
+        tag: a::WorkerEventTag::WorkerEvent,
+        payload: "{}".into(),
+    });
+    db.accept(actor, "bad", &input)?;
+    db.set_aside(
+        actor,
+        "bad",
+        t.expected_rev + 1,
+        ledger::Cause::Failed,
+        "review required",
+        None,
+    )?;
+    assert_eq!(history(&s).await?["items"][0]["state"]["tag"], "held");
+    let stop = json!({"tag":"stop","session":"n-a","operation":"stop","prompt":"one"});
+    for rejected in [
+        json!({"tag":"stop","session":"n-a","operation":"stop","prompt":"different"}),
+        json!({"tag":"prompt","session":"n-a","operation":"other","text":"later"}),
+    ] {
+        assert!(
+            s.execute(person(), serde_json::from_value(rejected)?)
+                .await
+                .is_err()
+        );
+    }
+    assert!(s.pending_sessions()?.is_empty());
+    call(&s, stop.clone()).await?;
+    assert_eq!(s.pending_sessions()?, ["n-a"]);
+    call(&s, stop).await?;
+    assert!(matches!(
+        s.reserve("n-a")?.unwrap().request().action,
+        machine_link::Action::Cancel
+    ));
+    assert!(s.reserve("n-a")?.is_none());
+    assert!(matches!(
+        db.item(actor, "bad")?.unwrap().status,
+        ledger::Status::Held(_)
+    ));
+    Ok(())
+}

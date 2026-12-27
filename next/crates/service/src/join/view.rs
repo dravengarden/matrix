@@ -418,6 +418,7 @@ impl Joined {
         if let Request::Lookup(x) = r {
             ensure!(
                 x.operation == reg.creation
+                    || self.review_exists(session, &x.operation)?
                     || self
                         .db
                         .item(&key(session), &command(&x.operation))?

@@ -196,9 +196,7 @@ impl Joined {
 
     /// Each sweep includes effects from earlier turns, even after a restart.
     pub fn reserve(&self, session: &str) -> Result<Option<Reservation>> {
-        if self.blocked(session)? {
-            return Ok(None);
-        }
+        let blocked = self.blocked(session)?;
         let actor = key(session);
         let mut cursor = 0;
         let pending = loop {
@@ -207,7 +205,10 @@ impl Joined {
                 return Ok(None);
             };
             cursor = last.cursor;
-            if let Some(next) = batch.into_iter().find(|p| p.actor == actor) {
+            if let Some(next) = batch
+                .into_iter()
+                .find(|p| p.actor == actor && (!blocked || p.effect.kind == "stop"))
+            {
                 break next;
             }
         };
@@ -261,8 +262,8 @@ impl Joined {
             for row in page {
                 cursor = row.cursor;
                 if let Some(session) = row.actor.strip_prefix("session:")
+                    && (row.effect.kind == "stop" || !self.blocked(session)?)
                     && seen.insert(session.to_owned())
-                    && !self.blocked(session)?
                 {
                     sessions.push(session.to_owned());
                 }

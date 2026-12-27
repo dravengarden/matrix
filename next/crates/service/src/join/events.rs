@@ -3,6 +3,7 @@ use super::*;
 use transcript::{Event, Stream};
 
 pub(super) struct Position {
+    pub input_id: String,
     pub worker: String,
     pub event: Event,
     pub payload: Value,
@@ -16,6 +17,7 @@ impl Joined {
             transcript::install(tx)?;
             tx.execute_batch("CREATE TABLE IF NOT EXISTS service_sessions(session TEXT PRIMARY KEY,registration BLOB NOT NULL) STRICT;
             CREATE TABLE IF NOT EXISTS service_reviews(session TEXT NOT NULL,operation TEXT NOT NULL,input_id TEXT NOT NULL,principal BLOB NOT NULL,PRIMARY KEY(session,operation)) STRICT;
+            CREATE TABLE IF NOT EXISTS service_skips(session TEXT NOT NULL,sequence INTEGER NOT NULL,skipped INTEGER NOT NULL,PRIMARY KEY(session,sequence)) STRICT;
             CREATE TABLE IF NOT EXISTS service_ops(session TEXT NOT NULL,id TEXT NOT NULL,principal BLOB NOT NULL,attempt TEXT UNIQUE,PRIMARY KEY(session,id)) STRICT;
             CREATE TABLE IF NOT EXISTS service_cursor (
                 session TEXT PRIMARY KEY, seq INTEGER NOT NULL, active TEXT
@@ -134,26 +136,17 @@ impl Joined {
             ensure!(self.db.read_with(|tx|Ok(tx.query_row("SELECT EXISTS(SELECT 1 FROM service_begin WHERE session=? AND worker=? AND attempt=?)",(session,worker,&id),|r|r.get::<_,bool>(0))?))?,"wrong worker");
             let (_, attempt, _) = self.db.attempt(&id)?.context("missing attempt")?;
             let sequence = self.db.read_with(|tx| Ok(stream.candidate(tx)?))?;
-            let source = json!({"session":session,"attempt_id":id,"sequence":sequence,"epoch":attempt.epoch});
-            let (payload, ended) = if exit {
-                (json!({"tag":"exit","source":source}), Some(id))
-            } else if tag == "turn_ended" {
-                ensure!(body["turn_id"] == id, "foreign end");
-                (json!({"tag":"finished","source":source}), Some(id))
-            } else {
-                let options = body["options"]
-                    .as_array()
-                    .context("missing options")?
-                    .iter()
-                    .map(|opt| opt["option_id"].as_str().context("missing option ID"))
-                    .collect::<Result<Vec<_>>>()?;
-                ensure!(!options.is_empty(), "no options");
-                (
-                    json!({"tag":"question","source":source,"request":body["request_id"],"options":options}),
-                    None,
-                )
-            };
+            let (payload, ended) = decision_event(session, id, sequence, attempt.epoch, body)?;
+            let input_id = self.db.read_with(|tx| {
+                ensure!(
+                    stream.position(tx)?.through + 1 == event.sequence()
+                        && stream.candidate(tx)? == sequence,
+                    "stale worker position"
+                );
+                event_id(tx, session, sequence)
+            })?;
             let pos = Position {
+                input_id,
                 worker: worker.into(),
                 event,
                 payload,
@@ -167,4 +160,58 @@ impl Joined {
         }
         Ok(())
     }
+}
+
+// A dismissed frame consumes a worker position but no session number.
+// Keep its inbox key distinct from the next candidate for that number.
+pub(super) fn event_id(
+    tx: &rusqlite::Transaction<'_>,
+    session: &str,
+    sequence: u64,
+) -> Result<String> {
+    let skipped: Option<u64> = tx.query_row(
+        "SELECT max(skipped) FROM service_skips WHERE session=? AND sequence=?",
+        (session, sequence),
+        |r| r.get(0),
+    )?;
+    Ok(match skipped {
+        None => format!("event:{sequence}"),
+        Some(n) => format!("event:{sequence}:after:{n}"),
+    })
+}
+
+pub(super) fn decision_event(
+    session: &str,
+    id: String,
+    sequence: u64,
+    epoch: u64,
+    body: &Value,
+) -> Result<(Value, Option<String>)> {
+    let tag = body["event"].as_str().context("missing event type")?;
+    let exit = tag == "status" && matches!(body["state"].as_str(), Some("exited" | "crashed"));
+    ensure!(
+        exit || matches!(tag, "turn_ended" | "permission_request"),
+        "unexpected frame"
+    );
+    let source = json!({"session":session,"attempt_id":id,"sequence":sequence,"epoch":epoch});
+    let (payload, ended) = if exit {
+        (json!({"tag":"exit","source":source}), Some(id))
+    } else if tag == "turn_ended" {
+        ensure!(body["turn_id"] == id, "foreign end");
+        (json!({"tag":"finished","source":source}), Some(id))
+    } else {
+        let options = body["options"]
+            .as_array()
+            .context("missing options")?
+            .iter()
+            .map(|opt| opt["option_id"].as_str().context("missing option ID"))
+            .collect::<Result<Vec<_>>>()?;
+        ensure!(!options.is_empty(), "no options");
+        (
+            json!({"tag":"question","source":source,"request":body["request_id"],"options":options}),
+            None,
+        )
+    };
+
+    Ok((payload, ended))
 }

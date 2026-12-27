@@ -30,6 +30,12 @@ enum Action {
         #[arg(allow_hyphen_values = true)]
         text: Body,
     },
+    /// Leave the exact held input in history without evaluating it. Person only.
+    Dismiss {
+        operation: Id,
+        session: Id,
+        input_id: Detail,
+    },
     /// Evaluate the exact held input again after a fix. Only a person may do this.
     Reevaluate {
         operation: Id,
@@ -158,6 +164,16 @@ impl From<Action> for Request {
                 session,
                 reference,
                 offset,
+            }),
+            Action::Dismiss {
+                operation,
+                session,
+                input_id,
+            } => Self::Dismiss(Dismiss {
+                tag: DismissTag::Dismiss,
+                operation,
+                session,
+                input_id,
             }),
             Action::Reevaluate {
                 operation,
