@@ -41,7 +41,7 @@ model Manifest {
   machine_program?: Id;
 }
 
-model Outgoing { actor: Id; input_id: Id; input: Input; }
+model Outgoing { actor: Id; input_id: Id; input: Message; }
 model Schedule { due_ms: Number; timer: Timer; }
 alias Log = List<Data, 128>;
 alias Messages = List<Outgoing, 128>;

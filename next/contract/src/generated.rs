@@ -668,7 +668,7 @@ pub enum Outcome {
 pub struct Outgoing {
     pub actor: Id,
     pub input_id: Id,
-    pub input: Input,
+    pub input: Message,
 }
 impl<'de> serde::Deserialize<'de> for Outgoing {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -677,7 +677,7 @@ impl<'de> serde::Deserialize<'de> for Outgoing {
         struct Wire {
             actor: Id,
             input_id: Id,
-            input: Input,
+            input: Message,
         }
         let wire: Wire = super::object(d)?;
         if wire.actor.len() > 256
