@@ -137,6 +137,10 @@ pub(super) async fn return_rows(store: &Store, rows: &Rows) -> Result<()> {
         store.mark("supply").await?.is_none(),
         "return Supply before the account registry"
     );
+    ensure!(
+        store.mark("dispatch").await?.is_none(),
+        "return dispatch before the account registry"
+    );
     let ledger = Tables::place(store)
         .opened()
         .context("open the registry Home first")?;
@@ -152,9 +156,6 @@ pub(super) async fn return_rows(store: &Store, rows: &Rows) -> Result<()> {
     );
     let db = store.sqlite();
     let mut tx = sql::immediate(&db.pool, "account_registry::return_rows").await?;
-    let dispatch: bool = sql::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_api_operations WHERE owner_user_id=$1 AND parent_session_id='' AND operation_id='dispatch')")
-        .bind(MARKS).fetch_one(&mut *tx).await?;
-    ensure!(!dispatch, "return dispatch before the account registry");
     let old = collect(&mut tx).await?;
     if old != *rows {
         // Preserve the approved evidence from Main and Home before
