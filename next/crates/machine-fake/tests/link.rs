@@ -461,7 +461,11 @@ fn opaque_frames_are_kept_and_never_settle_commands() {
     let c = open(&link, &peer, "a", vec![worker(0)]).unwrap();
     let a = commit(&store, "p", Action::Prompt("test".into()));
     unknown(run(link.write(&a, "test")));
-    let text = event(1, json!({"event":"future","command_id":"p"}));
+    // A worker event without its epoch is still a broken frame.
+    let text = frame(
+        json!({"type":"worker_event","session_id":"n-a","runtime_seq":2,
+        "event":{"event":"future","command_id":"p"}}),
+    );
     assert_eq!(peer.deliver(&link, c, &text, 3), Err(Error::UnknownFrame));
     assert_eq!(store.kept(), [text]);
     unknown(run(link.lookup("p")));
@@ -858,4 +862,26 @@ fn stream_error_closes_a_possibly_written_turn() {
         account_authority::Stage::Unknown
     );
     unknown(run(link.lookup("a")));
+}
+
+#[test]
+fn unknown_event_preserves_the_frame_and_position_without_settling_the_command() {
+    let (store, link) = setup(Some("w"));
+    let peer = Machine::new(&store, None);
+    let c = open(&link, &peer, "a", vec![worker(0)]).unwrap();
+    let a = commit(&store, "p", Action::Prompt("test".into()));
+    unknown(run(link.write(&a, "test")));
+    let text = event(1, json!({"event":"future","command_id":"p"}));
+    peer.deliver(&link, c, &text, 3).unwrap();
+    let page = run(link.follow("n-a", "1")).unwrap();
+    assert_eq!(page.cursor, "2");
+    assert_eq!(page.events.len(), 1);
+    assert_eq!(page.events[0].payload, text);
+    let sent = peer.sent();
+    let ack = &sent.last().unwrap()["frame"];
+    assert_eq!(ack["type"], "ack");
+    assert_eq!(ack["runtime_seq"], 2);
+    unknown(run(link.lookup("p")));
+    peer.deliver(&link, c, &started(2, "p"), 4).unwrap();
+    written(run(link.lookup("p")));
 }
