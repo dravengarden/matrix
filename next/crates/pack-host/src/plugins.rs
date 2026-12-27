@@ -81,10 +81,7 @@ impl Directory {
             );
             None
         } else {
-            let code = files
-                .remove("index.ts")
-                .or_else(|| files.remove("index.js"))
-                .context("missing entry")?;
+            let code = files.remove("index.js").context("missing entry")?;
             let mut modules = BTreeMap::new();
             for (name, bytes) in files {
                 let key = name.strip_suffix(".wasm").context("unexpected file")?;
@@ -178,15 +175,7 @@ impl Catalog {
             pack,
         } = directory;
         ensure!(digest == approved, "unapproved plugin digest");
-        for right in &manifest.requested_rights {
-            ensure!(
-                runtime.rights.contains_key(right),
-                "ungranted right {right}"
-            );
-        }
-        runtime
-            .rights
-            .retain(|kind, _| manifest.requested_rights.contains(kind));
+        runtime.restrict(&manifest.requested_rights)?;
         let host = if let Some(pack) = pack {
             Some(Mutex::new(
                 Host::start(runtime, limits, pack, samples).await?,

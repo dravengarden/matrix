@@ -40,19 +40,22 @@ impl Harness {
     async fn install(&self, pack: Pack, replay: &[Sample]) -> Result<()> {
         let dir = tempfile::tempdir()?;
         let manifest = json!({"id":"test","version":"1","contract_version":"1","actors":["demo"],
-            "settings_schema":"{}","requested_rights":["publish"]});
+            "settings_schema":"{}","requested_rights":["publish","message:other"]});
         std::fs::write(dir.path().join("manifest.json"), manifest.to_string())?;
-        std::fs::write(dir.path().join("index.ts"), pack.source)?;
+        std::fs::write(dir.path().join("index.js"), pack.source)?;
         for (name, bytes) in pack.modules {
             std::fs::write(dir.path().join(format!("{name}.wasm")), bytes)?;
         }
         let directory = Directory::read(dir.path())?;
         let approved = directory.digest().to_owned();
         let current = self.catalog.pin("test").ok().map(|p| p.digest().to_owned());
-        let runtime = Runtime::pinned().await?.with_rights(BTreeMap::from([(
-            "publish".into(),
-            EffectClass::NeverRepeat,
-        )]));
+        let runtime = Runtime::pinned()
+            .await?
+            .with_rights(BTreeMap::from([(
+                "publish".into(),
+                EffectClass::NeverRepeat,
+            )]))
+            .with_targets(["other".to_owned()].into());
         self.catalog
             .install(
                 directory,
@@ -77,8 +80,8 @@ impl Harness {
 fn pack(code: &str) -> Pack {
     let source = format!(
         r#"
-        export function turn(input: {{input_id: string, state: string}}, modules: ReadonlyMap<string, WebAssembly.Module>) {{
-            let state: string = "42";
+        export function turn(input, modules) {{
+            let state = "42";
             if (input.input_id !== "probe") {{ {code} }}
             return {{state,log:[],messages:[],timers:[],effects:[]}};
         }}"#
@@ -99,7 +102,7 @@ async fn rust_wasm_by_digest() -> Result<()> {
     let wasm = Pack {
         source: format!(
             r#"
-            export function turn(input: {{state:string}}, modules: ReadonlyMap<string,WebAssembly.Module>) {{
+            export function turn(input, modules) {{
                 const module = modules.get("{digest}");
                 if (!module) return null;
                 const twice = new WebAssembly.Instance(module).exports["twice"];
@@ -194,7 +197,7 @@ async fn limits_and_explicit_recovery() -> Result<()> {
     )
     .await?;
     assert!(
-        host.turn(&[0; 257])
+        host.turn(&vec![0; (1 << 20) + 1])
             .await
             .unwrap_err()
             .to_string()
@@ -334,5 +337,96 @@ async fn a_pack_cannot_report_an_attempt_result() -> Result<()> {
     let err = host.turn(&input("live")).await.unwrap_err();
     let rejected = err.downcast_ref::<Rejected>().unwrap();
     assert!(String::from_utf8_lossy(&rejected.answer).contains("a1"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn messages_need_specific_targets() -> Result<()> {
+    let host = start(
+        r#"
+        const message = actor => ({actor,input_id:"i1",input:{tag:"message",payload:"hello"}});
+        const messages = [message("other")];
+        if (input.input_id==="mixed") messages.push(message("publish"));
+        return {state,log:[],messages,timers:[],effects:[]};
+    "#,
+    )
+    .await?;
+    assert_eq!(host.turn(&input("allowed")).await?.messages.len(), 1);
+    let err = host.turn(&input("mixed")).await.unwrap_err();
+    assert!(err.to_string().contains("messages[1].actor"), "{err}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn small_reply_budget_still_admits_stop() -> Result<()> {
+    let host = Harness::start(
+        Limits {
+            bytes: 256,
+            ..Limits::default()
+        },
+        pack(""),
+    )
+    .await?;
+    let stop = json!({"now_ms":1,"input_id":"stop","state":"x".repeat(190),"input":{"tag":"message","payload":"stop"}});
+    assert_eq!(host.turn(&serde_json::to_vec(&stop)?).await?.state, "42");
+    Ok(())
+}
+
+#[tokio::test]
+async fn escaped_state_leaves_room_for_the_next_input() -> Result<()> {
+    let host = start(r#"
+        if (input.input_id==="old") state="a".repeat(1048400);
+        if (input.input_id==="over") state="a".repeat(106497);
+        if (input.input_id==="edge") state=String.fromCharCode(1).repeat(106496);
+        if (input.input_id==="out") {
+            const input={tag:"message",payload:"a".repeat(65537)};
+            return {state,log:[],messages:[{actor:"other",input_id:"m",input}],timers:[],effects:[]};
+        }
+        if (input.input_id==="stop") state="stopped";
+        if (input.input.tag==="timer") state=String(input.state.length+input.input.payload.length);
+    "#).await?;
+    for (id, field) in [
+        ("old", "Proposal.state"),
+        ("over", "Proposal.state"),
+        ("out", "Message.payload"),
+    ] {
+        let err = host.turn(&input(id)).await.unwrap_err();
+        assert!(err.to_string().contains(field), "{err}");
+    }
+    let state = host.turn(&input("edge")).await?.state;
+    assert_eq!(state, "\x01".repeat(106496));
+    let timer = json!({"now_ms":9007199254740991_u64,"input_id":"x".repeat(256),"state":state,
+        "input":{"tag":"timer","timer_id":"y".repeat(256),"payload":"\x01".repeat(65536)}});
+    assert_eq!(
+        host.turn(&serde_json::to_vec(&timer)?).await?.state,
+        "172032"
+    );
+    let stop = json!({"now_ms":1,"input_id":"stop","state":state,"input":{"tag":"message","payload":"stop"}});
+    assert_eq!(
+        host.turn(&serde_json::to_vec(&stop)?).await?.state,
+        "stopped"
+    );
+    Ok(())
+}
+
+#[test]
+fn reject_long_text_before_acceptance() -> Result<()> {
+    for size in [65536, 65537, 1048576] {
+        let item = json!({"now_ms":1,"input_id":"prompt","state":"","input":{"tag":"message","payload":"x".repeat(size)}});
+        let result = pack_host::check_input(&serde_json::to_vec(&item)?);
+        match size {
+            65536 => assert_eq!(result?, "prompt"),
+            65537 => {
+                let err = result.unwrap_err();
+                assert!(err.to_string().contains("Message.payload"), "{err}");
+            }
+            _ => assert!(
+                result
+                    .unwrap_err()
+                    .to_string()
+                    .contains("oversized Pack input")
+            ),
+        }
+    }
     Ok(())
 }

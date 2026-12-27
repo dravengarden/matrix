@@ -20,15 +20,16 @@ fn directory(path: &Path, id: &str, version: &str, contract: &str, rights: &[&st
     let manifest = json!({"id":id,"version":version,"actors":["demo"],"contract_version":contract,"requested_rights":rights,"settings_schema":"{}","machine_program":format!("{id}.bin")});
     fs::write(path.join("manifest.json"), manifest.to_string())?;
     let source=r#"
-        export function turn(input:{input_id:string}){
+        export function turn(input){
             const id=input.input_id;
             if(id==="timeout") while(true){}
             if(id==="refused") return {refused:true};
             if(id==="large") return {state:"x".repeat(512)};
             const effects=id==="request"?[{effect_id:"e1",kind:"publish",class:"lookup",payload:"data"}]:[];
-            return {state:id==="probe"?"ready":"VERSION",log:[],messages:[],timers:[],effects};
+            const messages=id==="send"?[{actor:"other",input_id:"i1",input:{tag:"message",payload:"ok"}}]:[];
+            return {state:id==="probe"?"ready":"VERSION",log:[],messages,timers:[],effects};
         }"#.replace("VERSION",version);
-    fs::write(path.join("index.ts"), source)?;
+    fs::write(path.join("index.js"), source)?;
     Ok(())
 }
 
@@ -36,7 +37,8 @@ async fn install(c: &Catalog, dir: Directory, expected: Option<&str>) -> Result<
     let digest = dir.digest().to_owned();
     let runtime = Runtime::pinned()
         .await?
-        .with_rights(BTreeMap::from([("publish".into(), EffectClass::Lookup)]));
+        .with_rights(BTreeMap::from([("publish".into(), EffectClass::Lookup)]))
+        .with_targets(["other".to_owned()].into());
     let limits = Limits {
         bytes: 256,
         deadline: Duration::from_millis(700),
@@ -60,10 +62,15 @@ async fn admission_checks_content_contract_and_grants() -> Result<()> {
             .await
             .is_err()
     );
+    directory(path, "third", "one", "1", &["message:absent"])?;
+    let err = install(&catalog, Directory::read(path)?, None)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("ungranted right message:absent"));
     directory(path, "third", "one", "1", &[])?;
     let approved = Directory::read(path)?;
     let digest = approved.digest().to_owned();
-    fs::write(path.join("index.ts"), "export function turn(){return null}")?;
+    fs::write(path.join("index.js"), "export function turn(){return null}")?;
     let changed = Directory::read(path)?;
     assert_ne!(digest, changed.digest());
     let err = catalog
@@ -80,6 +87,8 @@ async fn admission_checks_content_contract_and_grants() -> Result<()> {
     assert!(err.to_string().contains("unapproved"));
     install(&catalog, approved, None).await?;
     let pin = catalog.pin("third")?;
+    let err = pin.turn("demo", &input("send")).await.unwrap_err();
+    assert!(err.to_string().contains("messages[0].actor"), "{err}");
     assert!(pin.turn("other", &input("live")).await.is_err());
     assert!(
         pin.turn("demo", &input("request"))
@@ -433,4 +442,14 @@ mod ordering {
         catalog.remove("p", &digest)?;
         Ok(())
     }
+}
+
+#[test]
+fn requires_release_javascript() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path();
+    directory(path, "third", "one", "1", &[])?;
+    fs::rename(path.join("index.js"), path.join("index.ts"))?;
+    assert!(Directory::read(path).is_err());
+    Ok(())
 }

@@ -39,6 +39,7 @@ pub struct Sample {
 #[derive(Clone, Copy)]
 pub struct Limits {
     pub deadline: Duration,
+    /// Answer budget. Inputs always reserve the full contract envelope.
     pub bytes: usize,
     pub memory_mb: u32,
 }
@@ -116,7 +117,7 @@ impl Host {
     }
 
     async fn turn(&mut self, input: &[u8]) -> Result<(String, Proposal)> {
-        let id = check_input(input, self.limits)?;
+        let id = check_input(input)?;
         // Own the child across await. Cancellation or timeout drops and kills it.
         let mut isolate = self.isolate.take().context("Pack stopped")?;
         let bytes = timeout(
@@ -130,7 +131,8 @@ impl Host {
     }
 }
 
-fn check_input(input: &[u8], limits: Limits) -> Result<String> {
-    ensure!(input.len() <= limits.bytes, "oversized Pack input");
+/// Validate compact input before accepting it. Returns the validated input ID.
+pub fn check_input(input: &[u8]) -> Result<String> {
+    ensure!(input.len() <= 1 << 20, "oversized Pack input");
     contract::input(input)
 }
