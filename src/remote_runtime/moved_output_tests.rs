@@ -529,3 +529,106 @@ async fn output_of_a_session_that_was_left_out_is_not_acknowledged() {
     world.event("old", "w", 1).await;
     assert_eq!(world.acknowledged(), [1]);
 }
+
+fn wake_request(session: &str, seq: u64) -> Frame {
+    Frame::WorkerEvent {
+        session_id: session.into(),
+        worker_epoch: "w".into(),
+        agent_no: None,
+        runtime_seq: seq,
+        diagnostics: Vec::new(),
+        event: RuntimeEvent::ScheduleWakeup {
+            delay_seconds: 60,
+            prompt: "wake".into(),
+        },
+    }
+}
+
+#[tokio::test]
+async fn an_actor_wake_request_waits_for_storage_before_the_worker_ack() {
+    let mut world = world();
+    world
+        .hub
+        .show_actor("moved", Some(crate::core::ActorView::default()));
+    let mut reports = world.hub.listen_for_actors();
+    let runtime = world.runtime.clone();
+    let mut sent = Vec::new();
+    let delivery = handle_frame(&runtime.shared, wake_request("moved", 5), &mut sent);
+    tokio::pin!(delivery);
+    tokio::select! {
+        biased;
+        result = &mut delivery => {
+            result.unwrap();
+            panic!("worker position advanced before the actor saved the wake: {:?}", world.written());
+        }
+        report = reports.recv() => {
+            let report = report.unwrap();
+            assert_eq!(world.written(), ["begin", "end"]);
+            report.stored.expect("wake receipt").send(()).unwrap();
+        }
+    }
+    delivery.await.unwrap();
+    assert_eq!(world.written(), ["begin", "end 5"]);
+    world.stored(5).await;
+    assert_eq!(world.acknowledged(), [5]);
+    handle_frame(&runtime.shared, wake_request("moved", 5), &mut world.sent)
+        .await
+        .unwrap();
+    assert_eq!(world.acknowledged(), [5]);
+    assert!(reports.try_recv().is_err());
+}
+
+/// The legacy Hub has no durable worker sequence on a wakeup. Its transport
+/// ACK is separate from admission. It must never arm on a failed save.
+#[tokio::test]
+async fn a_hub_wake_request_is_not_armed_by_the_worker_ack() {
+    let mut world = world();
+    let (tx, armed) = tokio::sync::mpsc::channel(1);
+    world.hub.set_scheduler_tx(tx);
+    handle_frame(
+        &world.runtime.shared,
+        wake_request("old", 1),
+        &mut world.sent,
+    )
+    .await
+    .unwrap();
+    let StoreWrite::UpsertWakeup {
+        ack_id: Some(id), ..
+    } = world.writes.try_recv().unwrap()
+    else {
+        panic!("expected a pending wakeup write")
+    };
+    assert_eq!(world.acknowledged(), [1]);
+    assert!(!world.hub.has_wakeup("old"));
+    world
+        .hub
+        .store_ack_sink()
+        .complete(id, Err("failed".into()));
+    tokio::task::yield_now().await;
+    assert!(!world.hub.has_wakeup("old"));
+    assert!(armed.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_actor_wake_request_holds_later_acks_and_reuses_its_receipt() {
+    let mut world = world();
+    world
+        .hub
+        .show_actor("old", Some(crate::core::ActorView::default()));
+    let mut reports = world.hub.listen_for_actors();
+    let runtime = world.runtime.clone();
+    for seq in [1, 2, 1] {
+        handle_frame(&runtime.shared, wake_request("old", seq), &mut world.sent)
+            .await
+            .unwrap();
+        assert!(world.acknowledged().is_empty());
+    }
+    let report = reports.try_recv().unwrap();
+    assert!(reports.is_empty());
+    report.stored.unwrap().send(()).unwrap();
+    handle_frame(&runtime.shared, wake_request("old", 1), &mut world.sent)
+        .await
+        .unwrap();
+    assert_eq!(world.acknowledged(), [1]);
+    assert!(reports.is_empty());
+}

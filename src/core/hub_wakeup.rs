@@ -163,39 +163,64 @@ impl Hub {
     /// The same with the time of the wakeup. An actor hears of it by a report,
     /// which is repeated until it is stored.
     pub fn schedule_wakeup_at(&self, session_id: &str, fire_at_ms: i64, prompt: String) {
-        self.schedule_asked_wakeup(session_id, fire_at_ms, prompt, None);
+        if let Some(report) = self.schedule_asked_wakeup(session_id, fire_at_ms, prompt, None) {
+            self.report_to_actor(*report);
+        }
     }
 
-    /// The same for the request `asked` of a worker, which an actor hears once
-    /// however often the worker repeats it.
-    pub fn schedule_asked_wakeup(
+    /// A worker wakeup of an actor must be stored before acknowledging the
+    /// event. Keep the chosen owner even if the session changes hands.
+    pub(crate) fn schedule_asked_wakeup(
         &self,
         session_id: &str,
         fire_at_ms: i64,
         prompt: String,
         asked: Option<crate::matrix_session_rules::session::Asked>,
-    ) {
-        if self.actor_has_rows(session_id) {
-            let rule = crate::matrix_session_rules::session::Command::ArmWakeup {
-                id: format!("w-{}", uuid::Uuid::new_v4().simple()),
-                at_ms: fire_at_ms,
-                asked,
-            };
-            let late = super::Late {
-                rule: rule.clone(),
-                text: prompt,
-                content: Vec::new(),
-            };
-            self.report_to_actor(super::ActorReport {
-                session: session_id.to_owned(),
-                rule,
-                generation: None,
-                quiet: false,
-                late: Some(Box::new(late)),
-                stored: None,
-            });
-            return;
+    ) -> Option<Box<super::ActorReport>> {
+        if !self.actor_has_rows(session_id) {
+            self.schedule_hub_wakeup(session_id, fire_at_ms, prompt);
+            return None;
         }
+        let rule = crate::matrix_session_rules::session::Command::ArmWakeup {
+            id: format!("w-{}", uuid::Uuid::new_v4().simple()),
+            at_ms: fire_at_ms,
+            asked,
+        };
+        let late = super::Late {
+            rule: rule.clone(),
+            text: prompt,
+            content: Vec::new(),
+        };
+        Some(Box::new(super::ActorReport {
+            session: session_id.to_owned(),
+            rule,
+            generation: None,
+            quiet: false,
+            late: Some(Box::new(late)),
+            stored: None,
+        }))
+    }
+
+    /// A repeat while the actor is busy checks the same receipt. After a
+    /// restart the actor recognizes the original worker epoch and sequence.
+    pub(crate) async fn store_actor_wakeup(
+        &self,
+        mut report: super::ActorReport,
+        epoch: &str,
+        seq: u64,
+    ) -> bool {
+        let session = report.session.clone();
+        let key = format!("wake/{epoch}/{seq}");
+        self.is_return_stored(&session, &key, || {
+            let (stored, heard) = tokio::sync::oneshot::channel();
+            report.stored = Some(stored);
+            self.report_to_actor(report);
+            heard
+        })
+        .await
+    }
+
+    fn schedule_hub_wakeup(&self, session_id: &str, fire_at_ms: i64, prompt: String) {
         let Some(tx) = self.inner.store_tx.as_ref() else {
             let mut sessions = self.inner.sessions.lock();
             let Some(session) = sessions.get_mut(session_id) else {

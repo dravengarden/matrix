@@ -60,6 +60,7 @@ pub(super) enum RecoveryFenceState {
 }
 
 pub(super) enum PendingUndelivered {
+    Wake(Box<crate::core::ActorReport>),
     Notice(PendingUndeliveredNotice),
     Prompt(super::prompt_tracking::PendingUndeliveredPrompt),
 }
@@ -288,6 +289,16 @@ pub(super) async fn settle_event_undelivered(
     };
     match pending {
         None => Ok(()),
+        Some(PendingUndelivered::Wake(report)) => {
+            anyhow::ensure!(
+                shared
+                    .hub
+                    .store_actor_wakeup(*report, &key.1, runtime_seq)
+                    .await,
+                "the actor has not stored the wakeup"
+            );
+            Ok(())
+        }
         // The Hub has no claim on it.
         Some(PendingUndelivered::Notice(_)) if shared.hub.is_actor_session(&key.0) => Ok(()),
         Some(PendingUndelivered::Notice(notice)) => {
@@ -490,10 +501,8 @@ pub(super) fn project_worker_outcome(
                     error,
                 },
             )),
-            other => {
-                super::wakeups::apply(&shared.hub, key, runtime_seq, other);
-                None
-            }
+            other => super::wakeups::apply(&shared.hub, key, runtime_seq, other)
+                .map(PendingUndelivered::Wake),
         });
     shown.withdraw_draft(shared, session_id);
     super::reconcile_idle_guard(shared, session_id, idle_guard);
