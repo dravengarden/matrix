@@ -1,0 +1,252 @@
+//! Real native/Pack path with a scripted Machine. Run with test-join.sh.
+use actor_contract::{self as a, EffectClass, Outcome, WorkerLink};
+use anyhow::Result;
+use ledger::Journal;
+use machine_fake::{Machine, Store};
+use machine_link::{Challenge, Ledger, Session};
+use machine_wire::{MachineEnrollRequest, StartSession};
+use pack_host::{Catalog, Directory, Limits, Runtime, Sample};
+use serde_json::{Value, json};
+use service::{
+    generated::*,
+    http::{Backend, Caller},
+    join::Joined,
+};
+use std::{fs, path::Path, sync::Arc};
+
+async fn catalog() -> Result<Arc<Catalog>> {
+    let catalog = Arc::new(Catalog::default());
+    let directory = Directory::read(Path::new(&std::env::var("SESSION_FIXTURE")?))?;
+    let hash = directory.digest().to_owned();
+    let mut lines = include_str!("join/replay.jsonl").lines();
+    let sample = Sample {
+        input: lines.next().unwrap().as_bytes().to_vec(),
+        answer: lines.next().unwrap().as_bytes().to_vec(),
+    };
+    let grants = [
+        "start_worker",
+        "write_prompt",
+        "stop",
+        "answer_permission",
+        "notify",
+    ]
+    .into_iter()
+    .map(|k| {
+        (
+            k.into(),
+            if matches!(k, "start_worker" | "write_prompt") {
+                EffectClass::Lookup
+            } else {
+                EffectClass::NeverRepeat
+            },
+        )
+    })
+    .collect();
+    catalog
+        .install(
+            directory,
+            &hash,
+            None,
+            Runtime::pinned().await?.with_rights(grants),
+            Limits::default(),
+            &[sample],
+        )
+        .await?;
+    let tmp = tempfile::tempdir()?;
+    fs::write(tmp.path().join("manifest.json"),json!({"id":"fixture","version":"1","actors":[],"requested_rights":[],"settings_schema":"{}","machine_program":"fake","contract_version":"1"}).to_string())?;
+    let provider = Directory::read(tmp.path())?;
+    let hash = provider.digest().to_owned();
+    catalog
+        .install(
+            provider,
+            &hash,
+            None,
+            Runtime::pinned().await?,
+            Limits::default(),
+            &[],
+        )
+        .await?;
+    Ok(catalog)
+}
+
+async fn call(service: &Joined, body: Value) -> Result<Value> {
+    let request: Request = serde_json::from_value(body)?;
+    let result = service
+        .execute(
+            Caller::Person {
+                subject: "reader".into(),
+            },
+            request.clone(),
+        )
+        .await
+        .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    assert!(result.matches_request(&request), "{result:?}");
+    Ok(serde_json::to_value(result)?)
+}
+async fn history(service: &Joined) -> Result<Value> {
+    call(service, json!({"tag":"history","session":"n-a"})).await
+}
+
+// Frame fixtures adapted from machine-fake/tests/link.rs at 9362e1cecc.
+fn session(id: &str, worker: Option<&str>) -> Session {
+    Session {
+        account: "fixture".into(),
+        epoch: 1,
+        worker: worker.map(Into::into),
+        launch: StartSession {
+            session_id: id.into(),
+            provider: "fixture".into(),
+            provider_version: "1".into(),
+            provider_generation_digest: "digest".into(),
+            generation: "build".into(),
+            cwd: "/".into(),
+            ..Default::default()
+        },
+    }
+}
+fn enrollment() -> MachineEnrollRequest {
+    MachineEnrollRequest {
+        token: "ticket".into(),
+        public_key: "public".into(),
+        encryption_public_key: "box".into(),
+    }
+}
+fn challenge(id: &str) -> Challenge {
+    Challenge {
+        id: id.into(),
+        nonce: id.into(),
+        expires_at_ms: 100,
+    }
+}
+fn hello(id: &str) -> Value {
+    json!({"type":"hello","hello":{
+        "machine_id":"node","display_name":"test","platform":"linux","arch":"fixture",
+        "connection_mode":"outbound_tls","min_protocol":1,"max_protocol":81,
+        "components":[],"plugins":[],"workspace_identities":[],"workspaces":[],
+        "capacity":{"max_sessions":2,"draining":false},
+        "min_runtime_protocol":1,"max_runtime_protocol":13,"host_build":"test",
+        "challenge_id":id,"challenge_signature":format!("fake-{id}"),"encryption_public_key":"box"
+    }})
+}
+fn worker(seq: u64) -> Value {
+    json!({"session_id":"n-a","worker_epoch":"w","generation":"build","state":"running","last_runtime_seq":seq+1,
+        "delivery_controls":{"version":1,"next_checkpoint":false},"pending_permissions":[],
+        "pending_prompt_count":0,"supports_current_turn":true,"drain_requested":false})
+}
+fn frame(inner: Value) -> String {
+    json!({"type":"runtime","frame":inner}).to_string()
+}
+fn inventory(workers: Vec<Value>) -> String {
+    frame(json!({"type":"welcome","protocol":13,"controller_epoch":1,"workers":workers}))
+}
+fn event(seq: u64, event: Value) -> String {
+    frame(
+        json!({"type":"worker_event","session_id":"n-a","worker_epoch":"w","runtime_seq":seq+1,"event":event}),
+    )
+}
+fn started(seq: u64, id: &str) -> String {
+    event(
+        seq,
+        json!({"event":"turn_started","turn_id":id,"command_id":id}),
+    )
+}
+
+#[tokio::test]
+#[ignore = "uses staged Wasm and the pinned runtime via test-join.sh"]
+async fn story() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("db");
+    let db = Journal::create(&path)?;
+    let plugins = catalog().await?;
+    let service = Joined::new(db.clone(), plugins.clone(), "fixture".into());
+    let create = json!({"tag":"create","provider":"fixture","session":"n-a","operation":"one","first":"first text"});
+    call(&service, create.clone()).await?;
+    assert_eq!(history(&service).await?["items"][0]["text"], "first text");
+    service.step("n-a", 0).await?;
+    let store = Store::default();
+    let link = store.link();
+    let peer = Machine::new(&store, None);
+    link.enroll(enrollment()).unwrap();
+    link.bind(session("n-a", None)).unwrap();
+    let c = link.connect(peer.clone(), challenge("first"), 0).unwrap();
+    let feed = |text: String| peer.deliver(&link, c, &text, 1).unwrap();
+    feed(hello("first").to_string());
+    feed(inventory(vec![]));
+    let send = || async {
+        let claim = service.reserve("n-a")?.expect("expected committed effect");
+        let attempt = store.approve(claim.request().clone());
+        assert_eq!(&attempt, &claim.request().attempt);
+        assert_eq!(claim.by(), account_authority::By::Person);
+        assert!(service.reserve("n-a")?.is_none());
+        assert!(matches!(claim.send(&link).await?, Outcome::Unknown(_)));
+        Ok::<_, anyhow::Error>(attempt)
+    };
+    let start = send().await?;
+    assert_eq!(peer.commands().len(), 1);
+    link.bind(session("n-a", Some("w"))).unwrap();
+    feed(frame(json!({"type":"snapshot","worker":worker(0)})));
+    feed(event(0, json!({"event":"ready"})));
+    let state = store.authority().state("fixture").unwrap();
+    let entry = state.sessions["n-a"].start.as_ref().unwrap();
+    assert_eq!(entry.attempt.id, start.attempt_id);
+    assert_eq!(entry.stage, account_authority::Stage::Began);
+    service.record_result(
+        &start,
+        &Outcome::Written(a::Written {
+            tag: a::WrittenTag::Written,
+        }),
+    )?;
+    service.step("n-a", 1).await?;
+    let prompt = send().await?;
+    feed(started(1, &prompt.attempt_id));
+    let proof = link.lookup(&prompt.attempt_id).await;
+    assert!(matches!(proof, Outcome::Written(_)));
+    service.record_result(&prompt, &proof)?;
+    service.step("n-a", 2).await?;
+    let second = json!({"tag":"prompt","session":"n-a","operation":"two","text":"queued"});
+    call(&service, second.clone()).await?;
+    service.step("n-a", 3).await?;
+    assert!(service.reserve("n-a")?.is_none());
+    let page = history(&service).await?;
+    assert_eq!(page["items"][0]["state"]["tag"], "running");
+    assert_eq!(page["items"][1]["state"]["reason"]["tag"], "queued");
+    feed(event(
+        2,
+        json!({"event":"permission_request","request_id":"request","tool_call":{},"options":[]}),
+    ));
+    let source = json!({"session":"n-a","attempt_id":prompt.attempt_id,"sequence":1,"epoch":1});
+    db.accept("session:n-a","question",&a::Input::WorkerEvent(a::WorkerEvent{tag:a::WorkerEventTag::WorkerEvent,payload:json!({"tag":"question","source":source,"request":"request","text":"Continue?","options":["yes","no"]}).to_string()}))?;
+    service.step("n-a", 4).await?;
+    call(&service,json!({"tag":"approve","session":"n-a","operation":"approval","request":"request","epoch":1,"sequence":1,"option":"yes"})).await?;
+    service.step("n-a", 5).await?;
+    send().await?;
+    feed(event(
+        3,
+        json!({"event":"permission_resolved","request_id":"request","option_id":"yes"}),
+    ));
+    call(
+        &service,
+        json!({"tag":"stop","session":"n-a","operation":"cancel","prompt":"one"}),
+    )
+    .await?;
+    service.step("n-a", 6).await?;
+    send().await?;
+    assert_eq!(peer.commands().len(), 4);
+    feed(event(
+        4,
+        json!({"event":"turn_ended","turn_id":prompt.attempt_id,"stop_reason":"cancelled"}),
+    ));
+    db.accept("session:n-a",&format!("end:{}",prompt.attempt_id),&a::Input::WorkerEvent(a::WorkerEvent{tag:a::WorkerEventTag::WorkerEvent,payload:json!({"tag":"exit","source":{"session":"n-a","attempt_id":prompt.attempt_id,"sequence":2,"epoch":1}}).to_string()}))?;
+    service.step("n-a", 7).await?;
+    drop(service);
+    drop(db);
+    let restored = Joined::new(Journal::open(&path)?, plugins, "fixture".into());
+    call(&restored, create).await?;
+    call(&restored, second).await?;
+    let page = history(&restored).await?;
+    assert_eq!(page["items"][0]["state"]["tag"], "ended");
+    assert_eq!(page["items"][1]["text"], "queued");
+    assert_eq!(page["items"].as_array().unwrap().len(), 2);
+    assert!(restored.reserve("n-a")?.is_none());
+    Ok(())
+}
