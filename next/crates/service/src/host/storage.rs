@@ -40,6 +40,11 @@ pub(super) struct Account {
 const END_WORKERS: &str = "end_account_workers";
 impl Account {
     fn effective(&self) -> Result<ac::Policy> {
+        // Check the host setting before a plugin can mask an unsafe default.
+        ensure!(
+            !provider_signals::claude::matches(&self.provider) || self.policy.unlisted_signal_holds,
+            "Claude requires unlisted_signal_holds"
+        );
         let policy = join::account_policy(
             self.policy.clone(),
             &self.plugin,
@@ -68,6 +73,12 @@ impl Account {
         Ok(policy)
     }
     pub fn validate(&self, cfg: &Config) -> Result<()> {
+        if machine_link::vendor(&self.provider) == Some(machine_link::Vendor::Anthropic) {
+            ensure!(
+                super::config::anthropic_machine(&cfg.floors)? == Some(self.place.machine.as_str()),
+                "Anthropic Machine mismatch"
+            );
+        }
         ensure!(
             cfg.machines.len() == 1 + usize::from(cfg.execution.is_some())
                 && cfg
@@ -470,5 +481,37 @@ fn person_release_reopens_the_same_route_without_sending() -> Result<()> {
     assert!(!allowed(&route, Action::Start));
     assert!(allowed(&route, Action::Cancel));
     assert!(!allowed(&route, Action::StopSession));
+    Ok(())
+}
+
+#[test]
+fn claude_requires_unknown_holds_before_admission() -> Result<()> {
+    use serde_json::json;
+    let mut a: Account = serde_json::from_value(json!({
+        "policy":settings::policy(), "place":settings::place(), "plugin":{},
+        "provider_directory":"/test","provider_policy":"/policy",
+        "auth_contract_fingerprint":"contract","admitted":false,
+        "provider":"claude-code","provider_account_id":"default",
+        "provider_version":"1","provider_generation_digest":"digest",
+        "generation":"build","cwd":"/"
+    }))?;
+    assert!(a.effective()?.unlisted_signal_holds);
+    a.policy.unlisted_signal_holds = false;
+    for name in [
+        "claude",
+        "Claude-Code",
+        "claude-deepseek",
+        "matrix-pi-anthropic",
+        "anthropic",
+    ] {
+        a.provider = name.into();
+        for plugin in [false, true] {
+            a.plugin.unlisted_signal_holds = plugin;
+            assert!(a.effective().is_err(), "{name}, plugin {plugin}");
+        }
+    }
+    a.provider = "codex".into();
+    a.plugin.unlisted_signal_holds = false;
+    assert!(!a.effective()?.unlisted_signal_holds);
     Ok(())
 }

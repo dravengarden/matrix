@@ -488,3 +488,11 @@ when the socket is free. Replacement discards all evidence. The link checks
 the current grant at declaration, before claiming a start or prompt and at
 the first byte. A positive view never authorizes a write. The Machine
 continues to apply its own policy.
+
+A floor entry can set `anthropic` to true on just one Machine. The
+default is false. Without a selected Machine no Anthropic placement is
+valid. Selecting one cannot enable the provider. The service and link
+each refuse Anthropic before cutover, even with fresh evidence. The link
+checks the vendor of both the launch name and the registered plugin.
+Conflicting protected vendors are refused. Google evidence never grants
+Anthropic permission.

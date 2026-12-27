@@ -13,7 +13,7 @@ use std::{
 const RETRY: Duration = Duration::from_millis(1);
 
 struct Write<L: Ledger> {
-    google: bool,
+    floor: Option<crate::Vendor>,
     guard: L::Guard,
     authority: std::sync::Arc<Authority<L::Accounts, L::Time>>,
     account: String,
@@ -27,7 +27,7 @@ struct Writer<'a, L: Ledger> {
     link: &'a Link<L>,
     conn: Connection,
     finished: bool,
-    google: bool,
+    floor: Option<crate::Vendor>,
     started: bool,
     start: Option<&'a Attempt>,
 }
@@ -54,7 +54,7 @@ impl<L: Ledger> Stream for Writer<'_, L> {
             || i.silent((i.clock)());
         // A frame may arrive between the last look and this poll. Yield
         // without writing so the lease can refuse at the next last look.
-        if !self.started && !disconnected && self.google && i.google().is_err() {
+        if !self.started && !disconnected && i.floor(self.floor).is_err() {
             i.changed = true;
         }
         if !self.started && (disconnected || i.changed) {
@@ -141,7 +141,7 @@ impl<L: Ledger> Link<L> {
         };
         let pending = self.with(|i| i.prepare(&req));
         let Write {
-            google,
+            floor,
             guard,
             authority,
             account,
@@ -158,7 +158,7 @@ impl<L: Ledger> Link<L> {
             link: self,
             conn,
             finished: false,
-            google,
+            floor,
             started: false,
             start: (req.action == Action::Start).then_some(attempt),
         };
@@ -184,7 +184,7 @@ impl<L: Ledger> Link<L> {
                                     || i.phase != Phase::Online
                                     || i.silent((i.clock)())
                                     || i.changed
-                                    || (google && i.google().is_err())
+                                    || i.floor(floor).is_err()
                             }) {
                                 return None;
                             }
@@ -373,10 +373,12 @@ impl<L: Ledger> Inner<L> {
             }
             grant = Some((attempt, info.write_ms));
         }
-        let google = kind.is_some()
-            && (super::google(&stream.binding.launch.provider)
-                || self.ledger.google_provider(session)?);
-        if google && self.google().is_err() {
+        let floor = if kind.is_some() {
+            self.required(&stream.binding.launch)?
+        } else {
+            None
+        };
+        if self.floor(floor).is_err() {
             return Ok(Err(not_written("waiting-floor")));
         }
         let guard = match self.ledger.claim(req, &stream) {
@@ -414,7 +416,7 @@ impl<L: Ledger> Inner<L> {
         self.pending = Some(session.clone());
         self.changed = false;
         Ok(Ok(Box::new(Write {
-            google,
+            floor,
             guard,
             authority: self.ledger.authority(),
             account,
@@ -458,8 +460,7 @@ impl<L: Ledger> Link<L> {
         self.with(|i| {
             if let BeginNativeLogin { provider, .. } | QueryNativeProfile { provider, .. } =
                 &command
-                && super::google(provider)
-                && i.google().is_err()
+                && i.floor(super::vendor(provider)).is_err()
             {
                 return Err(Error::Untrusted);
             }

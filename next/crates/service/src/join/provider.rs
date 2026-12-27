@@ -13,10 +13,7 @@ pub enum ProviderKind {
 const BEFORE_CUTOVER: bool = true;
 
 fn protected(id: &str) -> bool {
-    matches!(
-        id.to_ascii_lowercase().as_str(),
-        "claude" | "claude-code" | "claude-deepseek" | "matrix-pi-anthropic" | "anthropic"
-    )
+    machine_link::vendor(id) == Some(machine_link::Vendor::Anthropic)
 }
 
 impl Joined {
@@ -68,16 +65,22 @@ impl Joined {
         self.provider_kinds.get(&reg.digest) != Some(&ProviderKind::Antigravity)
     }
 
-    pub(super) fn google(&self, reg: &Registration) -> bool {
-        machine_link::google(&reg.provider)
-            || self.provider_kinds.get(&reg.digest) == Some(&ProviderKind::Antigravity)
+    pub(super) fn plugin_vendor(&self, reg: &Registration) -> Option<machine_link::Vendor> {
+        match self.provider_kinds.get(&reg.digest) {
+            Some(ProviderKind::Claude) => Some(machine_link::Vendor::Anthropic),
+            Some(ProviderKind::Antigravity) => Some(machine_link::Vendor::Google),
+            _ => None,
+        }
     }
     pub(super) fn floor_reason(&self, reg: &Registration) -> Option<String> {
-        if !self.google(reg) {
-            return None;
+        let named = machine_link::vendor(&reg.provider);
+        let pinned = self.plugin_vendor(reg);
+        if named.is_some() && pinned.is_some() && named != pinned {
+            return Some("Provider vendor mismatch".into());
         }
+        let vendor = named.or(pinned)?;
         match self.floor.get() {
-            Some(check) => check().err(),
+            Some(check) => check(vendor).err(),
             None if self.recovered.is_some() => {
                 Some("No Machine configured for the floor check".into())
             }
@@ -129,6 +132,13 @@ mod tests {
     #[test]
     fn matching_registration_cannot_admit_a_protected_launch() {
         assert!(Joined::permits_launch("fixture", "fixture"));
-        assert!(!Joined::permits_launch("claude-code", "claude-code"));
+        for name in [
+            "claude-code",
+            "claude-code.anthropic",
+            "claude-code.anthropic.subscription",
+            "matrix-pi.anthropic",
+        ] {
+            assert!(!Joined::permits_launch(name, name));
+        }
     }
 }
