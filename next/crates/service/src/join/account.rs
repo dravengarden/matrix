@@ -43,7 +43,7 @@ pub struct AccountRefusal {
 }
 
 /// Called by the link's refusal hook before the event is advanced.
-/// Report once at turn end. An earlier diagnostic can describe the same failure.
+/// A diagnostic can carry an account refusal even without a turn ending.
 /// Binding and placement come from the authenticated channel and native ledger.
 pub fn account_refusal(
     ledger: &impl Ledger,
@@ -62,7 +62,7 @@ pub fn account_refusal(
                 worker_epoch,
                 runtime_seq,
                 agent_no,
-                event: event @ RuntimeEvent::TurnEnded { turn_id, .. },
+                event: event @ (RuntimeEvent::TurnEnded { .. } | RuntimeEvent::Error { .. }),
                 ..
             },
     } = frame
@@ -78,7 +78,7 @@ pub fn account_refusal(
         || binding.launch.agent_no != *agent_no
         || binding.worker.as_ref() != Some(worker_epoch)
         || view.exited
-        || view.turn() != Some(turn_id)
+        || matches!(event, RuntimeEvent::TurnEnded { turn_id, .. } if view.turn() != Some(turn_id))
         || *runtime_seq <= view.cursor()
     {
         return Ok(None);

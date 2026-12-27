@@ -7,6 +7,7 @@ use ledger::Journal;
 use machine_link::{
     Action, Admission, Error, Ledger, PendingReport, Receipt, Request, Session, Source, View,
 };
+use machine_wire::RuntimeEvent;
 use rusqlite::{OptionalExtension, Transaction, params};
 use std::sync::Arc;
 use transcript::Stream;
@@ -15,6 +16,10 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS service_ends(session TEXT, epoch INTEGER, worker TEXT NOT NULL,
             target TEXT NOT NULL, effect TEXT UNIQUE NOT NULL, reported INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(session,epoch)) STRICT;
+        CREATE TABLE IF NOT EXISTS service_unbound(
+            id INTEGER PRIMARY KEY, session TEXT NOT NULL, worker TEXT NOT NULL,
+            position INTEGER NOT NULL, UNIQUE(session,worker,position)
+        ) STRICT;
         CREATE TABLE IF NOT EXISTS link_views(
             session TEXT PRIMARY KEY, body BLOB NOT NULL
         ) STRICT;
@@ -158,6 +163,74 @@ pub(super) fn receipt(tx: &Transaction<'_>, scope: &str, id: &str) -> Result<Opt
     }))
 }
 
+// A transcript position stays bound to the original evidence even if the
+// command ID is assigned later. Dismissal records a separate person receipt.
+pub(super) fn unbound(tx: &Transaction<'_>, session: &str) -> Result<Option<String>> {
+    Ok(tx.query_row(
+        "SELECT 'unbound:' || u.id FROM service_unbound u WHERE u.session=? AND NOT EXISTS
+         (SELECT 1 FROM service_reviews r WHERE r.session=u.session AND r.input_id='unbound:' || u.id)
+         ORDER BY u.id LIMIT 1", [session], |r|r.get(0)
+    ).optional()?)
+}
+
+pub(super) fn flag(tx: &Transaction<'_>, session: &str, worker: &str, position: u64) -> Result<()> {
+    tx.execute(
+        "INSERT OR IGNORE INTO service_unbound(session,worker,position) VALUES(?,?,?)",
+        (session, worker, position),
+    )?;
+    Ok(())
+}
+
+pub(super) const UNDELIVERED: &str = "undelivered_prompt";
+
+enum Evidence {
+    Ordinary,
+    Unbound,
+    Returned(a::Attempt),
+}
+
+fn command_evidence(
+    db: &Journal,
+    scope: &str,
+    s: &Source<'_>,
+    prior: &View,
+) -> Result<Evidence, Error> {
+    let Some(event) = s.event else {
+        return Ok(Evidence::Ordinary);
+    };
+    let (id, prompt) = match event {
+        RuntimeEvent::CommandRejected { command_id, .. } => (command_id, false),
+        RuntimeEvent::UndeliveredPrompt { command_id, .. } => (command_id, true),
+        RuntimeEvent::TurnStarted {
+            command_id,
+            turn_id,
+        } if command_id != turn_id => return Ok(Evidence::Unbound),
+        RuntimeEvent::TurnStarted { command_id, .. } => (command_id, true),
+        _ => return Ok(Evidence::Ordinary),
+    };
+    let Some(r) = db
+        .read_with(|tx| receipt(tx, scope, id))
+        .map_err(storage)?
+        .filter(|r| {
+            r.request.attempt.session == s.session
+                && r.worker.as_deref() == Some(s.epoch)
+                && r.request.attempt.epoch == prior.binding.epoch
+                && !r.reviewed
+                && (!prompt || matches!(r.request.action, Action::Prompt(_)))
+        })
+    else {
+        return Ok(Evidence::Unbound);
+    };
+    match (event, r.outcome) {
+        (RuntimeEvent::UndeliveredPrompt { .. }, a::Outcome::Unknown(_)) => {
+            Ok(Evidence::Returned(r.request.attempt))
+        }
+        (RuntimeEvent::UndeliveredPrompt { .. }, a::Outcome::Written(_))
+        | (RuntimeEvent::TurnStarted { .. }, a::Outcome::NotWritten(_)) => Ok(Evidence::Unbound),
+        _ => Ok(Evidence::Ordinary),
+    }
+}
+
 fn person_stop(tx: &Transaction<'_>, session: &str, item: &str) -> Result<bool> {
     let principal: Option<Vec<u8>> = tx
         .query_row(
@@ -177,6 +250,11 @@ fn person_stop(tx: &Transaction<'_>, session: &str, item: &str) -> Result<bool> 
 
 fn available(tx: &Transaction<'_>, request: &Request, v: &View, item: &str) -> Result<bool> {
     let a = &request.attempt;
+    if !matches!(request.action, Action::Cancel | Action::StopSession)
+        && unbound(tx, &a.session)?.is_some()
+    {
+        return Ok(false);
+    }
     // On the prompt path only read unresolved claims. A permission has to
     // check answered requests too, since permission IDs are single-use.
     let mut stmt = tx.prepare(
@@ -534,6 +612,7 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         written: Option<&a::Attempt>,
         report: Option<PendingReport>,
     ) -> Result<(), Error> {
+        let evidence = command_evidence(self.db(), &self.service.scope, &s, prior)?;
         let apply = |tx: &Transaction<'_>| {
             let stream = Stream::new(s.session, s.epoch)?;
             ensure!(
@@ -548,10 +627,43 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
             }) {
                 return Ok(());
             }
+            if matches!(evidence, Evidence::Unbound) {
+                flag(tx, s.session, s.epoch, s.position)?;
+                let mut unchanged = prior.clone();
+                unchanged.position = s.position;
+                return save(tx, Some(prior), &unchanged);
+            }
             save(tx, Some(prior), next)?;
+            if let Evidence::Returned(a) = &evidence {
+                check_source(tx, a, s.epoch)?;
+                tx.execute(
+                    "UPDATE link_targets SET proof=? WHERE id=?",
+                    (UNDELIVERED, &a.attempt_id),
+                )?;
+                return queue(
+                    tx,
+                    Some((
+                        self.service.scope.clone(),
+                        ac::Report {
+                            session: a.session.clone(),
+                            id: a.attempt_id.clone(),
+                            number: a.number,
+                            what: ac::Reported::NotWritten,
+                        },
+                    )),
+                );
+            }
             queue(tx, report)
         };
-        if let Some(a) = written {
+        if let Evidence::Returned(a) = &evidence {
+            let outcome = a::Outcome::NotWritten(a::NotWritten {
+                tag: a::NotWrittenTag::NotWritten,
+                proof: UNDELIVERED.into(),
+            });
+            self.db()
+                .settle_with(&self.service.scope, a, &outcome, |tx, _| apply(tx))
+                .map_err(storage)
+        } else if let Some(a) = written.filter(|_| !matches!(evidence, Evidence::Unbound)) {
             let outcome = a::Outcome::Written(a::Written {
                 tag: a::WrittenTag::Written,
             });

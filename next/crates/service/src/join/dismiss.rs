@@ -28,12 +28,7 @@ impl Joined {
             return Ok(receipt);
         }
         ensure!(!self.db.needs_review(), "review required");
-        let row = self.failure(session)?.context("wrong held input")?;
-        ensure!(
-            row.input_id == q.input_id && matches!(row.item.status, ledger::Status::Held(_)),
-            "wrong held input"
-        );
-        self.db.dismiss_with(&actor, &q.input_id, |tx| {
+        let record = |tx: &Transaction<'_>| -> Result<()> {
             ensure!(
                 !tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM service_ops WHERE session=? AND id=?)",
@@ -46,6 +41,28 @@ impl Joined {
                 "INSERT INTO service_reviews VALUES(?,?,?,?)",
                 (session, &q.operation, &q.input_id, principal),
             )?;
+            Ok(())
+        };
+        // An unbound frame has already advanced the transcript. There is no
+        // Pack input to discard and no command to repeat.
+        if q.input_id.starts_with("unbound:") {
+            self.db.write_with(|tx| {
+                ensure!(
+                    machine::unbound(tx, session)?.as_ref() == Some(&q.input_id),
+                    "wrong held input"
+                );
+                record(tx)
+            })?;
+            self.check_pending();
+            return Ok(receipt);
+        }
+        let row = self.failure(session)?.context("wrong held input")?;
+        ensure!(
+            row.input_id == q.input_id && matches!(row.item.status, ledger::Status::Held(_)),
+            "wrong held input"
+        );
+        self.db.dismiss_with(&actor, &q.input_id, |tx| {
+            record(tx)?;
             if let a::Input::WorkerEvent(input) = &row.item.input {
                 skip_frame(tx, q, &input.payload)?;
             }
