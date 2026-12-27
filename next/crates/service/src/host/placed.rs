@@ -83,6 +83,19 @@ impl Ledger for Placed {
         }
         Ok(self.routes.keys().cloned().collect())
     }
+    fn initial_options(
+        &self,
+        s: &str,
+    ) -> Result<Option<serde_json::Map<String, serde_json::Value>>, Error> {
+        self.session(s)?.initial_options(s)
+    }
+    fn before_prompt(
+        &self,
+        r: &Request,
+        v: &View,
+    ) -> Result<Option<(Guard, machine_wire::CoreCommand)>, Error> {
+        self.target(&v.binding)?.before_prompt(r, v)
+    }
     fn admission(&self, r: &Request) -> Result<Admission, Error> {
         self.session(&r.attempt.session)?.admission(r)
     }

@@ -351,6 +351,62 @@ export function decodeApprove(raw: unknown): T_Approve | Refusal {
   return { tag: v_tag, operation: v_operation, session: v_session, epoch: v_epoch, sequence: v_sequence, request: v_request, option: v_option };
 }
 
+export type T_SetOptionTag = "set_option";
+
+export function decodeSetOptionTag(raw: unknown): T_SetOptionTag | Refusal {
+  return raw === "set_option" ? raw : refusal;
+}
+
+export type T_OptionValue = null | boolean | number | string | readonly T_OptionValue[] | { readonly [key: string]: T_OptionValue };
+
+export function decodeOptionValue(raw: unknown): T_OptionValue | Refusal {
+  let remaining = 512;
+  function valid(value: unknown, depth: number): value is T_OptionValue {
+    if (depth > 32 || --remaining < 0) return false;
+    if (value === null || typeof value === "boolean") return true;
+    if (typeof value === "number") return Math.abs(value) <= Number.MAX_SAFE_INTEGER;
+    if (typeof value === "string") {
+      remaining -= value.length;
+      return remaining >= 0 && value.isWellFormed();
+    }
+    if (array(value)) {
+      for (const v of value) if (!valid(v, depth + 1)) return false;
+      return true;
+    }
+    if (!record(value)) return false;
+    for (const key of Object.keys(value)) {
+      remaining -= key.length;
+      if (!key.isWellFormed() || !valid(value[key], depth + 1)) return false;
+    }
+    return true;
+  }
+  return valid(raw, 0) && new TextEncoder().encode(JSON.stringify(raw)).length <= 512 ? raw : refusal;
+}
+
+export type T_SetOption = { readonly tag: T_SetOptionTag; readonly operation: T_Id; readonly session: T_Id; readonly option: T_Id; readonly value: T_OptionValue };
+
+export function decodeSetOption(raw: unknown): T_SetOption | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["tag", "operation", "session", "option", "value"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
+  const v_tag = decodeSetOptionTag(raw["tag"]);
+  if (v_tag instanceof Refusal) return v_tag.at("tag");
+  if (!Object.hasOwn(raw, "operation")) return new Refusal("operation", "required");
+  const v_operation = decodeId(raw["operation"]);
+  if (v_operation instanceof Refusal) return v_operation.at("operation");
+  if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
+  const v_session = decodeId(raw["session"]);
+  if (v_session instanceof Refusal) return v_session.at("session");
+  if (!Object.hasOwn(raw, "option")) return new Refusal("option", "required");
+  const v_option = decodeId(raw["option"]);
+  if (v_option instanceof Refusal) return v_option.at("option");
+  if (!Object.hasOwn(raw, "value")) return new Refusal("value", "required");
+  const v_value = decodeOptionValue(raw["value"]);
+  if (v_value instanceof Refusal) return v_value.at("value");
+  return { tag: v_tag, operation: v_operation, session: v_session, option: v_option, value: v_value };
+}
+
 export type T_EndAnywayTag = "end_anyway";
 
 export function decodeEndAnywayTag(raw: unknown): T_EndAnywayTag | Refusal {
@@ -516,11 +572,11 @@ export function decodeCreateTag(raw: unknown): T_CreateTag | Refusal {
   return raw === "create" ? raw : refusal;
 }
 
-export type T_Create = { readonly tag: T_CreateTag; readonly operation: T_Id; readonly session: T_Id; readonly provider: T_Id; readonly project?: T_Id; readonly first?: T_Body };
+export type T_Create = { readonly tag: T_CreateTag; readonly operation: T_Id; readonly session: T_Id; readonly provider: T_Id; readonly project?: T_Id; readonly first?: T_Body; readonly model?: T_Detail; readonly effort?: T_Detail };
 
 export function decodeCreate(raw: unknown): T_Create | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "operation", "session", "provider", "project", "first"];
+  const keys: readonly string[] = ["tag", "operation", "session", "provider", "project", "first", "model", "effort"];
   for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
   const v_tag = decodeCreateTag(raw["tag"]);
@@ -538,7 +594,11 @@ export function decodeCreate(raw: unknown): T_Create | Refusal {
   if (v_project instanceof Refusal) return v_project.at("project");
   const v_first = Object.hasOwn(raw, "first") ? decodeBody(raw["first"]) : undefined;
   if (v_first instanceof Refusal) return v_first.at("first");
-  return { tag: v_tag, operation: v_operation, session: v_session, provider: v_provider, ...(v_project === undefined ? {} : { project: v_project }), ...(v_first === undefined ? {} : { first: v_first }) };
+  const v_model = Object.hasOwn(raw, "model") ? decodeDetail(raw["model"]) : undefined;
+  if (v_model instanceof Refusal) return v_model.at("model");
+  const v_effort = Object.hasOwn(raw, "effort") ? decodeDetail(raw["effort"]) : undefined;
+  if (v_effort instanceof Refusal) return v_effort.at("effort");
+  return { tag: v_tag, operation: v_operation, session: v_session, provider: v_provider, ...(v_project === undefined ? {} : { project: v_project }), ...(v_first === undefined ? {} : { first: v_first }), ...(v_model === undefined ? {} : { model: v_model }), ...(v_effort === undefined ? {} : { effort: v_effort }) };
 }
 
 export type T_PromptTag = "prompt";
@@ -723,60 +783,4 @@ export type T_LookupTag = "lookup";
 
 export function decodeLookupTag(raw: unknown): T_LookupTag | Refusal {
   return raw === "lookup" ? raw : refusal;
-}
-
-export type T_Lookup = { readonly tag: T_LookupTag; readonly session: T_Id; readonly operation: T_Id };
-
-export function decodeLookup(raw: unknown): T_Lookup | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "session", "operation"];
-  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
-  const v_tag = decodeLookupTag(raw["tag"]);
-  if (v_tag instanceof Refusal) return v_tag.at("tag");
-  if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
-  const v_session = decodeId(raw["session"]);
-  if (v_session instanceof Refusal) return v_session.at("session");
-  if (!Object.hasOwn(raw, "operation")) return new Refusal("operation", "required");
-  const v_operation = decodeId(raw["operation"]);
-  if (v_operation instanceof Refusal) return v_operation.at("operation");
-  return { tag: v_tag, session: v_session, operation: v_operation };
-}
-
-export type T_ListTag = "list";
-
-export function decodeListTag(raw: unknown): T_ListTag | Refusal {
-  return raw === "list" ? raw : refusal;
-}
-
-export type T_PageCursor = { readonly position: T_Count };
-
-export function decodePageCursor(raw: unknown): T_PageCursor | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["position"];
-  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "position")) return new Refusal("position", "required");
-  const v_position = decodeCount(raw["position"]);
-  if (v_position instanceof Refusal) return v_position.at("position");
-  return { position: v_position };
-}
-
-export type T_ListSessions = { readonly tag: T_ListTag; readonly after?: T_PageCursor };
-
-export function decodeListSessions(raw: unknown): T_ListSessions | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "after"];
-  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
-  const v_tag = decodeListTag(raw["tag"]);
-  if (v_tag instanceof Refusal) return v_tag.at("tag");
-  const v_after = Object.hasOwn(raw, "after") ? decodePageCursor(raw["after"]) : undefined;
-  if (v_after instanceof Refusal) return v_after.at("after");
-  return { tag: v_tag, ...(v_after === undefined ? {} : { after: v_after }) };
-}
-
-export type T_HistoryTag = "history";
-
-export function decodeHistoryTag(raw: unknown): T_HistoryTag | Refusal {
-  return raw === "history" ? raw : refusal;
 }

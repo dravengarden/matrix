@@ -672,6 +672,23 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
             .into_iter()
             .collect())
     }
+    fn initial_options(
+        &self,
+        s: &str,
+    ) -> Result<Option<serde_json::Map<String, serde_json::Value>>, Error> {
+        self.service.initial_options(s).map_err(storage)
+    }
+    fn before_prompt(
+        &self,
+        r: &Request,
+        v: &View,
+    ) -> Result<Option<(Self::Guard, machine_wire::CoreCommand)>, Error> {
+        if !self.service.session_options {
+            return Ok(None);
+        }
+        let guard = self.route.guard(r)?;
+        Ok(self.service.prepare_option(v)?.map(|c| (guard, c)))
+    }
     fn admission(&self, request: &Request) -> Result<Admission, Error> {
         let candidate = self.candidate(request)?;
         let info = self.route.admission(request)?;
@@ -919,6 +936,12 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                                 anyhow::bail!("project binding not admitted");
                             }
                         }
+                    }
+                    if matches!(request.action, Action::Prompt(_))
+                        && super::options::pending(tx, v)?.is_some()
+                    {
+                        refused = Some(Error::Busy);
+                        anyhow::bail!("unconfirmed worker options");
                     }
                     if !available(tx, request, v, &candidate.item)? {
                         refused = Some(Error::Busy);

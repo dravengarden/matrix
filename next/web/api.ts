@@ -110,8 +110,11 @@ function matches(q: T_Request, r: T_Response): boolean {
         q.operation === r.operation &&
         same(r.record, q.session)
       );
+    case "stored":
+      return q.tag === "set_option" && q.session === r.session && q.operation === r.operation;
     case "accepted":
       if (
+        q.tag === "set_option" ||
         q.tag === "list" ||
         q.tag === "lookup" ||
         q.tag === "history" ||

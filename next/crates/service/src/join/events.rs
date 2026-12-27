@@ -36,7 +36,7 @@ impl Joined {
             CREATE TABLE IF NOT EXISTS service_end (
                 attempt TEXT PRIMARY KEY, session TEXT NOT NULL, worker TEXT NOT NULL, position INTEGER NOT NULL
             ) STRICT;")?;
-            reads::install(tx)?;
+            options::install(tx)?; reads::install(tx)?;
             Ok(())
         })
     }

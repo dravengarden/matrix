@@ -231,6 +231,13 @@ pub enum CoreCommand {
     EnsureSession {
         session: StartSession,
     },
+    // Protocol 81, runtime_wire.rs at 68e580ad7ad79c634f211474a3e522253b27a265.
+    SetConfigOption {
+        session_id: String,
+        command_id: String,
+        config_id: String,
+        value: serde_json::Value,
+    },
     StopSession {
         session_id: String,
         command_id: String,

@@ -288,3 +288,34 @@ async fn metadata_uses_only_applied_frames() -> Result<()> {
     assert_eq!((summary.last, summary.changed_ms), (2, 1234));
     Ok(())
 }
+
+#[test]
+fn r7_preferences_are_person_only_and_use_the_pinned_kind() -> Result<()> {
+    let (_root, service) = fixture(1)?;
+    let person = Principal::Person("reader".into());
+    let agent = Principal::Agent("n-0".into());
+    let set = |value: Value| -> Result<SetOption> {
+        Ok(serde_json::from_value(
+            json!({"tag":"set_option","session":"n-0","operation":"edit","option":"effort","value":value}),
+        )?)
+    };
+    let q = set(json!("high"))?;
+    let service = service.with_provider_kinds([("digest".into(), ProviderKind::Antigravity)]);
+    assert!(service.store_option(&person, &q).is_err());
+    let service = service.with_options(true);
+    assert!(service.store_option(&agent, &q).is_err());
+    let closed = service
+        .clone()
+        .with_provider_kinds([("digest".into(), ProviderKind::Claude)]);
+    assert!(closed.store_option(&person, &q).is_err());
+    for bad in [json!(1), json!({}), json!(" ")] {
+        assert!(service.store_option(&person, &set(bad)?).is_err());
+    }
+    assert!(!service.review_exists("n-0", "edit")?);
+    service.store_option(&person, &q)?;
+    assert_eq!(
+        json!(service.initial_options("n-0")?),
+        json!({"thought_level":"high"})
+    );
+    Ok(())
+}

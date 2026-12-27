@@ -188,6 +188,7 @@ impl Joined {
             start,
         };
         self.describe(&mut summary, reg)?;
+        self.option_issue(&mut summary)?;
         Ok(summary)
     }
 
