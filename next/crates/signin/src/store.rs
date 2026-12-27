@@ -126,25 +126,37 @@ pub(crate) struct Person {
 /// Browser sessions, each named by the digest of its cookie.
 pub(crate) struct Persons(Dir);
 
+// Preserve primary session names. A second origin has its own namespace,
+// even when the browser shares cookies between ports on the same host.
+pub(crate) fn browser_key(scope: &str, token: &str) -> String {
+    if scope.is_empty() {
+        digest(token)
+    } else {
+        format!("{}-{}", digest(scope), digest(token))
+    }
+}
+
 impl Persons {
     pub fn open(state_dir: &Path) -> Result<Self, Error> {
         Dir::open(state_dir, "persons").map(Self)
     }
 
-    pub fn create(&self, person: &Person) -> io::Result<Secret> {
+    pub fn create(&self, scope: &str, person: &Person) -> io::Result<Secret> {
         let secret = Secret::random()?;
-        self.0
-            .write(&digest(secret.expose()), &serde_json::to_string(person)?)?;
+        self.0.write(
+            &browser_key(scope, secret.expose()),
+            &serde_json::to_string(person)?,
+        )?;
         Ok(secret)
     }
 
-    pub fn read(&self, token: &str) -> Result<Person, Refusal> {
-        let text = self.0.read(&digest(token))?;
+    pub fn read(&self, scope: &str, token: &str) -> Result<Person, Refusal> {
+        let text = self.0.read(&browser_key(scope, token))?;
         serde_json::from_str(&text).map_err(|_| Refusal::Unavailable("session record"))
     }
 
-    pub fn remove(&self, token: &str) -> io::Result<bool> {
-        self.0.remove(&digest(token))
+    pub fn remove(&self, scope: &str, token: &str) -> io::Result<bool> {
+        self.0.remove(&browser_key(scope, token))
     }
 
     /// Removes what has expired, so the directory stays small.

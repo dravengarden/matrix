@@ -69,6 +69,7 @@ pub fn https(only: bool) -> Result<Fetch, Error> {
 /// What the service keeps of one started sign-in until the callback.
 pub struct Started {
     pub state: String,
+    callback: String,
     nonce: String,
     verifier: String,
     /// The issuer's name for this sign-in; its ID token repeats it.
@@ -78,7 +79,6 @@ pub struct Started {
 
 pub struct Issuer {
     name: String,
-    callback: String,
     owner: String,
     client_id: String,
     account_epoch: u64,
@@ -109,7 +109,6 @@ impl Issuer {
             .map_err(|_| Error::new("issuer", "https://name/oauth2/v4"))?;
         let this = Self {
             name: config.issuer.clone(),
-            callback: format!("{}{CALLBACK}", config.public_origin),
             owner: config.owner.clone(),
             client_id: config.client_id.clone(),
             account_epoch: config.account_epoch,
@@ -125,12 +124,13 @@ impl Issuer {
     }
 
     /// Tells the issuer about a new sign-in. Gives the address for the browser.
-    pub async fn push(&self, now: u64) -> Result<(String, Started), Refusal> {
+    pub async fn push(&self, now: u64, origin: &str) -> Result<(String, Started), Refusal> {
         let failed = || Refusal::Unavailable("issuer");
         let [state, nonce, verifier] =
             [random(), random(), random()].map(|r| r.map_err(|_| failed()));
         let (state, nonce, verifier) = (state?, nonce?, verifier?);
         let at = i64::try_from(now).map_err(|_| failed())?;
+        let callback = format!("{origin}{CALLBACK}");
         let fields = vec![
             ("client_id", self.client_id.as_str()),
             (
@@ -139,7 +139,7 @@ impl Issuer {
             ),
             ("code_challenge_method", "S256"),
             ("nonce", &nonce),
-            ("redirect_uri", &self.callback),
+            ("redirect_uri", &callback),
             ("response_type", "code"),
             ("scope", "openid"),
             ("state", &state),
@@ -160,6 +160,7 @@ impl Issuer {
             escaped(&pushed.request_uri)
         );
         let started = Started {
+            callback,
             state,
             nonce,
             verifier,
@@ -183,7 +184,7 @@ impl Issuer {
             ("code", code),
             ("code_verifier", started.verifier),
             ("grant_type", "authorization_code".to_owned()),
-            ("redirect_uri", self.callback.clone()),
+            ("redirect_uri", started.callback),
         ];
         let tokens: Tokens = self
             .post("/token", fields, now()?)
