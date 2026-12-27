@@ -701,9 +701,6 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         r: &Request,
         v: &View,
     ) -> Result<Option<(Self::Guard, machine_wire::CoreCommand)>, Error> {
-        if !self.service.session_options {
-            return Ok(None);
-        }
         let guard = self.route.guard(r)?;
         Ok(self.service.prepare_option(v)?.map(|c| (guard, c)))
     }

@@ -165,6 +165,12 @@ fn check_call_rollback(path: &Path) -> Result<()> {
         WHERE a.attempt_id IS NULL ORDER BY 1",
         &[],
     )?;
+    // The older reader ignores this choice and runs every session with the
+    // widest mode. Only a person may choose that.
+    let modes = named(
+        "SELECT session FROM service_modes WHERE desired<>'\"agent-full-access\"' ORDER BY 1",
+        &[],
+    )?;
     let blocked: Vec<_> = [
         (
             "Let the answer to a question reach its worker before rollback",
@@ -173,6 +179,10 @@ fn check_call_rollback(path: &Path) -> Result<()> {
         ("Only a corrected new version can follow, no rollback", used),
         ("Let running child calls end before rollback", children),
         ("Drain pending call notices before rollback", parents),
+        (
+            "The older version runs with Full access, choose it or keep this version",
+            modes,
+        ),
         ("Settle additions to a running turn before rollback", steers),
         (
             "Send or withdraw long prompts, withdraw pictures before rollback",

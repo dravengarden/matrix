@@ -296,3 +296,56 @@ test("only an explicit service offer admits first model and effort preferences",
     else expect(sent).toHaveLength(0);
   }
 });
+test("an access mode goes only to an account that offers it", async () => {
+  for (const [offered, mode, reaches] of [
+    [false, "read-only", false],
+    [true, "read-only", true],
+    [true, "everything", false],
+  ] as const) {
+    const sent: unknown[] = [];
+    const creation = new Creation({
+      read: () => null,
+      write: () => {},
+      side: () => "new",
+      old: async () => {
+        throw new Error("wrong side");
+      },
+      call: async (path, init) => {
+        if (path === "/v1/projects")
+          return Response.json({
+            projects: [{ name: "demo", machine: "m" }],
+            accounts: [
+              {
+                scope: "a",
+                provider: "codex",
+                machine: "m",
+                ...(offered
+                  ? {
+                      access_modes: [
+                        { value: "read-only", name: "Read-only" },
+                        { value: "agent-full-access", name: "Full access", default: true },
+                      ],
+                    }
+                  : {}),
+              },
+            ],
+          });
+        sent.push(JSON.parse(typeof init.body === "string" ? init.body : ""));
+        throw new Error("lost");
+      },
+    });
+    await creation.handle(
+      post(
+        JSON.stringify({
+          provider: "codex",
+          project: "demo",
+          provider_account_id: "a",
+          machine_id: "m",
+          mode,
+        }),
+      ),
+    );
+    if (reaches) expect(sent).toMatchObject([{ tag: "create", mode }]);
+    else expect(sent).toHaveLength(0);
+  }
+});

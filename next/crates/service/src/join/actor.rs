@@ -292,6 +292,9 @@ impl Ledger for Host {
                     options::create(tx, session, &i.initial)?;
                     service.pin_project(tx,session,&i.registration)?;
                 }
+                if i.limited {
+                    service.limit_mode(tx, session, &i.registration, &i.caller)?;
+                }
                 tx.execute(
                     "INSERT INTO service_ops(session,id,principal) VALUES(?,?,?)",
                     (session, &i.id, serde_json::to_vec(&i.caller)?),

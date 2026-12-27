@@ -22,12 +22,23 @@ pub(super) fn create(
 ) -> Result<()> {
     for (name, value) in initial {
         tx.execute(
-            "INSERT INTO service_options(session,name,initial,desired,revision)
+            &format!(
+                "INSERT INTO {}(session,name,initial,desired,revision)
              VALUES(?1,?2,?3,?3,1)",
+                table(name)
+            ),
             (session, name, value.to_string()),
         )?;
     }
     Ok(())
+}
+
+fn table(name: &str) -> &'static str {
+    if name == modes::OPTION {
+        "service_modes"
+    } else {
+        "service_options"
+    }
 }
 
 fn valid(value: &Value) -> bool {
@@ -37,11 +48,19 @@ fn valid(value: &Value) -> bool {
         })
 }
 
-fn desired(tx: &Transaction<'_>, session: &str, initial: bool) -> Result<Map<String, Value>> {
-    let mut stmt = tx.prepare(
+// Both tables have the same columns.
+const ALL: &str = "(SELECT * FROM service_modes UNION ALL SELECT * FROM service_options)";
+
+fn desired(
+    tx: &Transaction<'_>,
+    session: &str,
+    initial: bool,
+    from: &str,
+) -> Result<Map<String, Value>> {
+    let mut stmt = tx.prepare(&format!(
         "SELECT name,CASE WHEN ?2 THEN initial ELSE desired END
-         FROM service_options WHERE session=?1",
-    )?;
+         FROM {from} WHERE session=?1"
+    ))?;
     let mut rows = stmt.query((session, initial))?;
     let mut out = Map::new();
     while let Some(row) = rows.next()? {
@@ -51,7 +70,7 @@ fn desired(tx: &Transaction<'_>, session: &str, initial: bool) -> Result<Map<Str
             ensure!(
                 matches!(
                     name.as_str(),
-                    "model" | "reasoning_effort" | "thought_level"
+                    modes::OPTION | "model" | "reasoning_effort" | "thought_level"
                 ) && valid(&value),
                 "invalid stored option"
             );
@@ -67,6 +86,9 @@ impl Joined {
         self
     }
     fn option_name(&self, caller: &Principal, reg: &Registration, name: &str) -> Result<String> {
+        if name == modes::OPTION {
+            return self.mode_option(caller, reg);
+        }
         ensure!(
             self.session_options,
             "not accepted: session options unavailable"
@@ -94,16 +116,25 @@ impl Joined {
         c: &Create,
     ) -> Result<Map<String, Value>> {
         let mut map = Map::new();
-        for (name, value) in [("model", &c.model), ("effort", &c.effort)] {
+        for (name, value) in [
+            (modes::OPTION, c.mode.as_ref()),
+            ("model", c.model.as_ref()),
+            ("effort", c.effort.as_ref()),
+        ] {
             if let Some(s) = value {
                 let value = json!(s);
                 ensure!(valid(&value), "not accepted: invalid option value");
-                map.insert(self.option_name(caller, reg, name)?, value);
+                let name = self.option_name(caller, reg, name)?;
+                if name == modes::OPTION {
+                    self.db
+                        .read_with(|tx| modes::check(tx, &c.session, &value))?;
+                }
+                map.insert(name, value);
             }
         }
         if self.find_registration(&c.session)?.is_some() {
             ensure!(
-                self.db.read_with(|tx| desired(tx, &c.session, true))? == map,
+                self.db.read_with(|tx| desired(tx, &c.session, true, ALL))? == map,
                 "operation conflict"
             );
         }
@@ -136,13 +167,19 @@ impl Joined {
                 )?,
                 "operation conflict"
             );
+            if name == modes::OPTION {
+                modes::check(tx, s, &q.value)?;
+            }
             tx.execute(
                 "INSERT INTO service_reviews VALUES(?,?,'set_option',?)",
                 (s, &q.operation, by),
             )?;
             tx.execute(
-                "INSERT INTO service_options(session,name,desired,revision) VALUES(?,?,?,1)
+                &format!(
+                    "INSERT INTO {}(session,name,desired,revision) VALUES(?,?,?,1)
  ON CONFLICT(session,name) DO UPDATE SET desired=excluded.desired,revision=revision+1",
+                    table(&name)
+                ),
                 (s, &name, q.value.to_string()),
             )?;
             summary::record(tx, s, (self.now)(), None)
@@ -156,7 +193,9 @@ impl Joined {
         }))
     }
     pub(super) fn initial_options(&self, s: &str) -> Result<Option<Map<String, Value>>> {
-        let options = self.db.read_with(|tx| desired(tx, s, false))?;
+        let options = self
+            .db
+            .read_with(|tx| desired(tx, s, false, "service_options"))?;
         if options.is_empty() {
             return Ok(None);
         }
@@ -169,17 +208,25 @@ impl Joined {
         }
         let waiting = self.db.read_with(|tx| {
             let Some(v) = machine::view(tx, &row.session)? else {
-                return Ok(false);
+                return Ok(None);
             };
-            Ok(!v.exited && v.ready.is_some() && pending(tx, &v)?.is_some())
+            if v.exited || v.ready.is_none() {
+                return Ok(None);
+            }
+            pending(tx, &v)
         })?;
-        if waiting {
+        if let Some(change) = waiting {
             row.issue = Some(InputIssue {
                 input_id: "options".into(),
                 state: IssueState::Waiting,
-                reason:
+                reason: if change.missing {
+                    "The worker does not offer the chosen access mode. Choose another one."
+                } else if change.name == modes::OPTION {
+                    "Waiting for the worker to confirm the access mode before the next prompt."
+                } else {
                     "Waiting for the worker to confirm model and effort before the next prompt."
-                        .into(),
+                }
+                .into(),
             });
         }
         Ok(())
@@ -200,7 +247,8 @@ impl Joined {
             .worker
             .as_deref()
             .ok_or(machine_link::Error::Busy)?;
-        if !self.session_options || !change.send {
+        // A stored mode holds the prompt even when the choice is switched off.
+        if !change.send || (!self.session_options && change.name != modes::OPTION) {
             return Err(machine_link::Error::Busy);
         }
         let s = &v.binding.launch.session_id;
@@ -211,8 +259,11 @@ impl Joined {
             .write_with(|tx| {
                 ensure!(machine::view(tx, s)?.as_ref() == Some(v), "stale worker");
                 let updated = tx.execute(
-                    "UPDATE service_options SET sent=?,sent_revision=revision,after_seq=?
+                    &format!(
+                        "UPDATE {} SET sent=?,sent_revision=revision,after_seq=?
                  WHERE session=? AND name=? AND revision=? AND (sent IS NOT ? OR sent_revision IS NOT revision)",
+                        table(&change.name)
+                    ),
                     (worker, v.position, s, &change.name, change.revision, worker),
                 )?;
                 ensure!(updated == 1, "stale preference");
@@ -237,10 +288,11 @@ pub(super) struct Change {
     value: Value,
     revision: u64,
     send: bool,
+    missing: bool,
 }
 pub(super) fn pending(tx: &Transaction<'_>, v: &View) -> Result<Option<Change>> {
     let s = &v.binding.launch.session_id;
-    let options = desired(tx, s, false)?;
+    let options = desired(tx, s, false, ALL)?;
     if options.is_empty() {
         return Ok(None);
     }
@@ -256,10 +308,20 @@ pub(super) fn pending(tx: &Transaction<'_>, v: &View) -> Result<Option<Change>> 
     let frame: Value = serde_json::from_str(&frame).unwrap_or_default();
     for (name, value) in options {
         let (revision, same_worker, after, same_revision) = tx.query_row(
-            "SELECT revision,sent IS ?,coalesce(after_seq,0),sent_revision IS revision FROM service_options
+            &format!(
+                "SELECT revision,sent IS ?,coalesce(after_seq,0),sent_revision IS revision FROM {}
              WHERE session=? AND name=?",
+                table(&name)
+            ),
             (worker, s, &name),
-            |r| Ok((r.get(0)?, r.get::<_, bool>(1)?, r.get::<_, u64>(2)?, r.get::<_, bool>(3)?)),
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get::<_, bool>(1)?,
+                    r.get::<_, u64>(2)?,
+                    r.get::<_, bool>(3)?,
+                ))
+            },
         )?;
         let found = frame["frame"]["event"]["options"]
             .as_array()
@@ -272,11 +334,13 @@ pub(super) fn pending(tx: &Transaction<'_>, v: &View) -> Result<Option<Change>> 
         {
             continue;
         }
+        let missing = name == modes::OPTION && found.is_some_and(|o| !modes::offers(o, &value));
         return Ok(Some(Change {
             name,
             value,
             revision,
-            send: caught_up && !(same_worker && same_revision) && found.is_some(),
+            send: caught_up && !(same_worker && same_revision) && found.is_some() && !missing,
+            missing,
         }));
     }
     Ok(None)

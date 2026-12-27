@@ -2,13 +2,15 @@ import type { Attachment } from "./attachments";
 import { joinedSession } from "./joinedSession";
 import type { ConfigOption, SessionMeta } from "./protocol";
 
-type Offers = Pick<SessionMeta, "next_options" | "next_uploads" | "next_steer_prompt">;
+type Offers = Pick<SessionMeta, "next_options" | "next_mode" | "next_uploads" | "next_steer_prompt">;
 const supported = new Set(["model", "effort", "reasoning_effort", "thought_level"]);
 
 export function offeredControls(id: string, row: Offers | undefined, options: readonly ConfigOption[]) {
   const offer = joinedSession(id) ? row : undefined;
   const prompt = offer?.next_steer_prompt;
+  const mode = options.find((option) => option.id === "mode" && option.options.length > 0);
   return {
+    mode: offer?.next_mode === true ? mode : undefined,
     options: offer?.next_options === true
       ? options.filter((option) => supported.has(option.id) && option.options.length > 0)
       : [],

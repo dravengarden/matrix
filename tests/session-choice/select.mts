@@ -32,6 +32,15 @@ let requests: string[] = [];
 let held = 0;
 /** How long the next answer of the service takes, like on a slow mobile line. */
 let slow: (() => number) | undefined;
+/** What this service offers. An older one offers nothing of it. */
+let offers = new Set<string>();
+const modes = [
+  { value: "read-only", name: "Read-only" },
+  { value: "workspace-write", name: "Workspace access" },
+  { value: "agent", name: "Auto review" },
+  { value: "agent-full-access", name: "Full access", default: true },
+];
+const chosenModes = new Map<string, string>();
 const pages = new Set<ServerResponse>();
 const at = Date.now() - 60_000;
 const history = (id: string): string => "History of " + id;
@@ -51,6 +60,8 @@ function summary(id: string): Json {
     questions: 0,
     queued: 0,
     start: { tag: "ready" },
+    options: [{ id: "mode", name: "Mode", type: "select", currentValue: "agent-full-access", options: modes }],
+    ...(offers.has("mode") ? { mode: chosenModes.get(id) ?? "agent-full-access" } : {}),
     ...(id === asking ? { last: transcript(id)["last"], ...asks.counts } : {}),
   };
 }
@@ -102,7 +113,10 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
     await pause(held);
     return [200, { tag: "listing", sessions: rows }];
   }
-  if (asked["tag"] === "create") sessions.set(id, []);
+  if (asked["tag"] === "create") {
+    sessions.set(id, []);
+    if (typeof asked["mode"] === "string") chosenModes.set(id, asked["mode"]);
+  }
   const prompts = sessions.get(id);
   if (prompts === undefined)
     return [422, { tag: "error", field: "session", rule: "expected an existing session", value: id }];
@@ -119,6 +133,10 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
       asks.stop();
       changed();
       return [200, { tag: "accepted", session: id, operation }];
+    case "set_option":
+      chosenModes.set(id, String(asked["value"]));
+      changed();
+      return [200, { tag: "stored", session: id, operation }];
     case "history":
       return [200, page(id)];
     case "create":
@@ -148,7 +166,14 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
   if (path === "/v1/me") return json({ person: "fixture", expires_ms: Date.now() + 3_600_000 });
   if (path === "/v1/projects")
     return json({
-      accounts: [{ machine: "fixture", provider: "codex", scope: "fixture" }],
+      accounts: [
+        {
+          machine: "fixture",
+          provider: "codex",
+          scope: "fixture",
+          ...(offers.has("mode") ? { access_modes: modes } : {}),
+        },
+      ],
       projects: [{ machine: "fixture", name: "demo" }],
     });
   if (path === "/v1/watch") {
@@ -218,10 +243,7 @@ const cases: Readonly<
 > = {
   async create(context, url, phone) {
     const page = await opened(context, url, phone);
-    if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).click();
-    await page.getByRole("button", { name: /new session|create/i }).first().click();
-    const form = page.locator("[data-service-create]");
-    await form.locator('select[aria-label="Project"] option').first().waitFor({ state: "attached" });
+    const form = await creation(page, phone);
     held = 2500;
     commands = [];
     await form.getByRole("button", { name: "Create session", exact: true }).click();
@@ -316,6 +338,38 @@ const cases: Readonly<
     assert.deepEqual(prompts(), [], "sent without a live list");
     assert(commands.length > 1, "it asks again");
   },
+  // Chosen at creation, changed for the next turn, and disabled on an older service.
+  async access(context, url, phone) {
+    let page = await opened(context, url, phone);
+    await page.goto(url + "?session=n-second");
+    await page.getByText(history("n-second")).first().waitFor();
+    const control = page.getByRole("button", { name: /^Access, model and effort/ });
+    assert.equal(await control.getAttribute("aria-disabled"), "true");
+    page = await opened(context, url, phone, ["mode"]);
+    const form = await creation(page, phone);
+    const access = form.getByRole("combobox", { name: "Access", exact: true });
+    assert.equal(await access.inputValue(), "agent-full-access");
+    await access.selectOption("read-only");
+    commands = [];
+    await form.getByRole("button", { name: "Create session", exact: true }).click();
+    await until("create", () => commands.some((row) => row["tag"] === "create"));
+    const create = commands.find((row) => row["tag"] === "create");
+    assert.equal(create?.["mode"], "read-only");
+    await page.getByText(history(String(create["session"]))).filter({ visible: true }).first().waitFor();
+    await control.click();
+    const field = page.getByRole("dialog").getByRole("combobox", { name: "Access" });
+    await page.getByText("From the next prompt. Until then Full access.").waitFor();
+    assert.equal(await field.textContent(), "Read-only");
+    await field.click();
+    await page.getByRole("option", { name: "Auto review" }).click();
+    await until("set", () => commands.some((row) => row["tag"] === "set_option"));
+    assert.deepEqual(
+      commands.filter((row) => row["tag"] === "set_option").map((row) => [row["option"], row["value"]]),
+      [["mode", "agent"]],
+    );
+    await until("shown", async () => (await field.textContent()) === "Auto review");
+    await page.getByRole("button", { name: "Done" }).click();
+  },
   // Every form and approval of the released Codex adapter, answered by hand.
   async answers(context, url, phone) {
     const page = await opened(context, url, phone);
@@ -378,7 +432,21 @@ async function line(
   assert.equal(await notice.count(), 0, "the notice goes away");
 }
 
-async function opened(context: BrowserContext, url: string, phone: boolean): Promise<Page> {
+async function creation(page: Page, phone: boolean) {
+  if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).click();
+  await page.getByRole("button", { name: /new session|create/i }).first().click();
+  const form = page.locator("[data-service-create]");
+  await form.locator('select[aria-label="Project"] option').first().waitFor({ state: "attached" });
+  return form;
+}
+async function opened(
+  context: BrowserContext,
+  url: string,
+  phone: boolean,
+  offered: readonly string[] = [],
+): Promise<Page> {
+  offers = new Set(offered);
+  chosenModes.clear();
   held = 0;
   slow = undefined;
   requests = [];

@@ -60,7 +60,7 @@ pub(super) fn record(
     Ok(())
 }
 
-fn latest(tx: &Transaction<'_>, session: &str, kind: &str) -> Result<Option<Value>> {
+pub(super) fn latest(tx: &Transaction<'_>, session: &str, kind: &str) -> Result<Option<Value>> {
     let raw: Option<String> = tx
         .query_row(
             "SELECT e.frame FROM service_frames f JOIN transcript_events e USING(session,epoch,seq)
@@ -76,7 +76,10 @@ fn latest(tx: &Transaction<'_>, session: &str, kind: &str) -> Result<Option<Valu
 
 impl Joined {
     pub(super) fn describe(&self, row: &mut Summary, reg: &Registration) -> Result<()> {
-        self.db.read_with(|tx| calls::describe(tx, row))?;
+        self.db.read_with(|tx| {
+            calls::describe(tx, row)?;
+            self.describe_mode(tx, row, reg)
+        })?;
         let session = &row.session;
         let active = self.db.read_with(|tx| {
             let activity = tx.query_row(

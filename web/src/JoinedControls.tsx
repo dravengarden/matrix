@@ -1,4 +1,6 @@
-import { serviceMark } from "./service/serviceFunctions";
+import { currentOptionName } from "./desktop/runConfigOptions";
+import type { ConfigOption } from "./protocol";
+import { heldReason, serviceMark } from "./service/serviceFunctions";
 import { Tune } from "@mui/icons-material";
 import { Button, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, MenuItem, TextField, Typography } from "@mui/material";
 import { useState } from "react";
@@ -90,44 +92,51 @@ function GuidanceButton({ id, prompt }: { id: string; prompt: string | undefined
   </>;
 }
 
-/** Model, effort and guidance for a conversation of the new Matrix. What the
- * service does not offer right now keeps its place and says why. */
+/** Access, model, effort and guidance for a conversation of the new Matrix.
+ * What the service does not offer right now keeps its place and says why. */
 export function JoinedControls({ id }: { id: string }) {
   const { session, rawOptions, connected } = useSessionStartStore(id);
-  const { options, prompt } = offeredControls(id, session, rawOptions);
+  const { mode, options, prompt } = offeredControls(id, session, rawOptions);
+  const access = rawOptions.find((option) => option.id === "mode" && option.options.length > 0);
   const current = rawOptions
-    .filter((option) => option.id === "model" || option.id.includes("effort"))
-    .map((option) => String(option.currentValue))
+    .filter((option) => option.id === "mode" || option.id === "model" || option.id.includes("effort"))
+    .map(currentOptionName)
     .join(" · ");
   const [open, setOpen] = useState(false);
   const [failed, setFailed] = useState(false);
+  const label = "Access, model and effort";
+  const choice = (option: ConfigOption, name: string, held?: string, note?: string) => (
+    <TextField key={option.id} select fullWidth margin="normal" disabled={!connected || Boolean(held)}
+      label={name} helperText={held ?? note}
+      value={String(option.currentValue)}
+      onChange={(event) => {
+        const selected = option.options.find((row) => String(row.value) === event.target.value);
+        if (selected) setFailed(!chooseOption(id, option.id, selected.value));
+      }}>
+      {option.options.map((row) => <MenuItem key={String(row.value)} value={String(row.value)}>{row.name}</MenuItem>)}
+    </TextField>
+  );
+  const now = session?.next_mode_now;
+  const before = now && (access?.options.find((row) => row.value === now)?.name ?? now);
   return <>
-    {options.length === 0 && (
+    {!mode && options.length === 0 && (
       <IconButton
-        aria-label={current ? `Model and effort · ${current}` : "Model and effort"}
+        aria-label={current ? `${label} · ${current}` : label}
         {...serviceMark("composer.model", id)}
       >
         <Tune />
       </IconButton>
     )}
-    {options.length > 0 && <>
-      <IconButton aria-label="Model and effort" onClick={() => { setFailed(false); setOpen(true); }}>
+    {(mode || options.length > 0) && <>
+      <IconButton aria-label={label} title={current} onClick={() => { setFailed(false); setOpen(true); }}>
         <Tune />
       </IconButton>
       <Dialog open={open} onClose={() => setOpen(false)} fullWidth maxWidth="xs">
-        <DialogTitle>Model and effort</DialogTitle>
+        <DialogTitle>{label}</DialogTitle>
         <DialogContent>
-          {options.map((option) => (
-            <TextField key={option.id} select fullWidth margin="normal" disabled={!connected}
-              label={option.id === "model" ? "Model" : "Effort"}
-              value={String(option.currentValue)}
-              onChange={(event) => {
-                const selected = option.options.find((row) => String(row.value) === event.target.value);
-                if (selected) setFailed(!chooseOption(id, option.id, selected.value));
-              }}>
-              {option.options.map((row) => <MenuItem key={String(row.value)} value={String(row.value)}>{row.name}</MenuItem>)}
-            </TextField>
-          ))}
+          {access && choice(access, "Access", heldReason("composer.mode", id, session ?? undefined),
+            before ? `From the next prompt. Until then ${before}.` : undefined)}
+          {options.map((option) => choice(option, option.id === "model" ? "Model" : "Effort"))}
           {(failed || !connected) && <Typography role="status">Reconnect to change these settings.</Typography>}
         </DialogContent>
         <DialogActions><Button onClick={() => setOpen(false)}>Done</Button></DialogActions>

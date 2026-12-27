@@ -72,6 +72,9 @@ pub(super) fn observe(tx: &Transaction<'_>, v: &View) -> Result<()> {
 
 // Require both the committed session cursor and current authenticated line.
 fn target(tx: &Transaction<'_>, s: &str) -> Result<Option<(String, String, u64, String)>> {
+    if modes::changed(tx, s)? {
+        return Ok(None);
+    }
     Ok(tx.query_row("SELECT substr(o.id,9),l.turn,r.epoch,r.worker FROM steer_live l
         JOIN service_cursor c USING(session) JOIN service_runs r USING(session) JOIN service_ops o USING(session)
         WHERE l.session=? AND c.active=l.turn AND o.attempt=l.turn AND r.exited=0 AND r.worker IS NOT NULL

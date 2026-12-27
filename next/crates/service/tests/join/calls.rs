@@ -824,3 +824,100 @@ async fn calls_withdraw_owed() -> Result<()> {
     assert!(s.reserve("n-a")?.is_none());
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "staged session"]
+async fn calls_never_widen_the_access_mode() -> Result<()> {
+    const FULL: &str = "agent-full-access";
+    let root = tempfile::tempdir()?;
+    let (db, s, child, call_id) = pending(root.path(), catalog().await?).await?;
+    let set = |session: &str, mode: &str| {
+        db.write_with(|tx| {
+            tx.execute(
+                "INSERT INTO service_modes(session,name,desired,revision) VALUES(?,'mode',?,1)
+                 ON CONFLICT(session,name) DO UPDATE SET desired=excluded.desired,revision=revision+1",
+                (session, json!(mode).to_string()),
+            )?;
+            Ok(())
+        })
+    };
+    let mode = |session: &str| -> Result<Option<Value>> {
+        use rusqlite::OptionalExtension;
+        let text: Option<String> = db.read_with(|tx| {
+            Ok(tx
+                .query_row(
+                    "SELECT desired FROM service_modes WHERE session=?",
+                    [session],
+                    |r| r.get(0),
+                )
+                .optional()?)
+        })?;
+        Ok(text.map(|t| serde_json::from_str(&t)).transpose()?)
+    };
+    let all = Limits::default();
+    // Nobody chose a mode, so the worker default applies to both.
+    assert_eq!(mode(&child)?, None);
+    // A person widened the child in between. Its caller still has less.
+    end_event(&db, &s, &child).await?;
+    s.recover(6).await?;
+    set(&child, FULL)?;
+    set("n-a", "workspace-write")?;
+    let again = json!({"call":call_id,"text":"go on"});
+    ask(&s, "n-a", "calls.continue", again, "again", all).await?;
+    assert_eq!(mode(&child)?, Some(json!("workspace-write")));
+    // The notice of the child to its caller must not narrow the caller.
+    assert_eq!(mode("n-a")?, Some(json!("workspace-write")));
+    // A running turn of the caller keeps its narrower mode until it ends,
+    // even when a person already chose a wider one for the next turn.
+    let report = |value: &str| {
+        event(
+            0,
+            json!({"event":"config_options","options":[{"id":"mode","currentValue":value}]}),
+        )
+    };
+    receive(&db, "n-a", 1, report("read-only"))?;
+    s.follow("n-a", "w", 7).await?;
+    set("n-a", FULL)?;
+    let row = ask(&s, "n-a", "calls.start", task("second"), "second", all).await?;
+    let other = row["child"].as_str().unwrap();
+    assert_eq!(mode(other)?, Some(json!("read-only")));
+    let rows = ask(&s, "n-a", "calls.start", task("second"), "second", all).await?;
+    assert_eq!(rows["child"], other);
+    // An unknown mode is not a permission.
+    receive(&db, "n-a", 2, {
+        event(
+            1,
+            json!({"event":"config_options","options":[{"id":"mode","currentValue":"permission-profile:own"}]}),
+        )
+    })?;
+    s.follow("n-a", "w", 8).await?;
+    assert!(
+        ask(&s, "n-a", "calls.start", task("third"), "third", all)
+            .await
+            .is_err()
+    );
+    let refused = refusal(&root.path().join("db"))?.unwrap_or_default();
+    assert!(
+        refused.contains("runs with Full access, choose it or keep this version for")
+            && refused.contains(other)
+            && !refused.contains("n-a,"),
+        "{refused}"
+    );
+    // The commands of a session cannot name a mode at all.
+    let own = Caller::AgentSession {
+        session: "n-a".into(),
+    };
+    for body in [
+        json!({"tag":"set_option","session":"n-a","operation":"wide","option":"mode","value":FULL}),
+        json!({"tag":"set_option","session":other,"operation":"wide","option":"mode","value":FULL}),
+        json!({"tag":"create","provider":"fixture","session":"n-c","operation":"wide","mode":FULL}),
+    ] {
+        use service::http::Backend;
+        assert!(
+            s.execute(own.clone(), serde_json::from_value(body)?)
+                .await
+                .is_err()
+        );
+    }
+    Ok(())
+}

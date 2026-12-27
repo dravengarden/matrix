@@ -33,6 +33,8 @@ interface Known {
   record: T_RecordPage | undefined;
   context: Json;
   options: unknown;
+  /** The options last handed to the GUI, as text. */
+  told: string | undefined;
 }
 
 const waitingApproval = (item: T_Entry): T_Approval | undefined => {
@@ -146,6 +148,7 @@ export class Matrix {
       record: undefined,
       context: {},
       options: undefined,
+      told: undefined,
     };
     this.#sessions.set(session, fresh);
     return fresh;
@@ -422,7 +425,8 @@ export class Matrix {
       const known = this.#known(session);
       if ("options" in history.summary && history.summary.last >= known.position)
         known.options = history.summary.options;
-      const { options } = known;
+      const row = this.#meta(history.summary);
+      const options = this.#told(session);
       return {
         messages: [
           { type: "snapshot", session_id: session, events, reached_start: reached },
@@ -430,7 +434,7 @@ export class Matrix {
             ? []
             : [{ type: "config_options", session_id: session, options }]),
           await this.#queue(history, []),
-          { type: "session_updated", session: this.#meta(history.summary) },
+          { type: "session_updated", session: row },
         ],
       };
     });
@@ -466,8 +470,7 @@ export class Matrix {
           break;
         case "options":
           known.options = result.options;
-          if (live)
-            this.#send?.({ type: "config_options", session_id: session, options: result.options });
+          if (live) this.#tell(session);
           break;
         case "context":
           known.context = {
@@ -492,6 +495,19 @@ export class Matrix {
     return events;
   }
 
+  #told(session: string): unknown {
+    const known = this.#known(session);
+    const options = this.#actions.shown(session, known.options);
+    known.told = JSON.stringify(options);
+    return options;
+  }
+  #tell(session: string): void {
+    const before = this.#known(session).told;
+    const options = this.#told(session);
+    if (options !== undefined && this.#known(session).told !== before)
+      this.#send?.({ type: "config_options", session_id: session, options });
+  }
+
   async changed(session: string): Promise<void> {
     const generation = this.#generation;
     return this.#serial(session, async () => {
@@ -512,15 +528,10 @@ export class Matrix {
       const history = await this.#history(session);
       if (this.#generation !== generation) return;
       const summary = history.summary;
-      if (
-        "options" in summary &&
-        summary.last >= known.position &&
-        JSON.stringify(summary.options) !== JSON.stringify(known.options)
-      ) {
-        known.options = summary.options;
-        this.#send?.({ type: "config_options", session_id: session, options: known.options });
-      }
-      this.#send?.({ type: "session_updated", session: this.#meta(summary) });
+      const row = this.#meta(summary);
+      if ("options" in summary && summary.last >= known.position) known.options = summary.options;
+      this.#tell(session);
+      this.#send?.({ type: "session_updated", session: row });
       this.#send?.(await this.#queue(history, []));
     });
   }

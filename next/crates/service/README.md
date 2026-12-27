@@ -175,6 +175,26 @@ queue even if the Machine has yet to acknowledge it. Before returning
 to a release without queue editing, finish or withdraw pending replacements
 and resolve outstanding writes. Earlier releases read the original text.
 
+## Access modes
+
+The optional top-level `access_modes` flag defaults to false. When enabled,
+each Codex account in `GET /v1/projects` lists the modes of its worker from
+narrow to wide, with the default marked. A person can name one as `mode` in
+`create`, or later with `set_option` and the option `mode`. The summary's
+`mode` is the one the next turn runs with.
+
+The worker starts in its widest mode. A stored choice is therefore set again
+on every new worker, and a prompt waits until that worker reports exactly
+this mode. This holds after the flag is switched off as well. A running turn
+keeps the mode it started with and takes no additions after a change.
+
+An agent cannot choose a mode. A session it creates or prompts runs with no
+more than the narrower of its own chosen and running mode. A provider without
+modes is refused in that case.
+
+An earlier release ignores the choice and runs with the widest mode.
+`--check-call-rollback` names each session with a narrower one.
+
 ## Account placement
 
 The required top-level `service_id` fixes the enrollment identity independently

@@ -13,6 +13,7 @@ mod body;
 mod dismiss;
 mod dispatch;
 mod machine;
+pub(crate) mod modes;
 pub use machine::{MachineJournal, MachineRoute};
 mod end;
 mod events;
@@ -82,6 +83,7 @@ pub struct Joined {
     provider_kinds: Arc<BTreeMap<String, ProviderKind>>,
     person_prompts: bool,
     session_options: bool,
+    access_modes: bool,
     steering: bool,
     uploads: bool,
     idle_delay: Option<std::time::Duration>,
@@ -155,6 +157,7 @@ struct Intake {
     call: Option<calls::Record>,
     notice: Option<calls_notice::Notice>,
     initial: serde_json::Map<String, Value>,
+    limited: bool,
     edit: Option<Request>,
     restart: Option<resume::Restart>,
     input: a::Input,
@@ -198,6 +201,7 @@ impl Joined {
             provider_kinds: Arc::default(),
             person_prompts: false,
             session_options: false,
+            access_modes: false,
             steering: false,
             uploads: false,
             idle_delay: None,
@@ -522,6 +526,8 @@ impl Joined {
                 input_id = format!("command:notice-retry/{row}");
             }
         }
+        let limited =
+            notice.is_none() && matches!(request, Request::Create(_) | Request::Prompt(_));
         let intake = Intake {
             more,
             answer: match request {
@@ -531,6 +537,7 @@ impl Joined {
             call,
             notice,
             initial,
+            limited,
             edit: editing.then(|| request.clone()),
             restart,
             input: a::Input::Message(a::Message {

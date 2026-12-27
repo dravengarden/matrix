@@ -1082,6 +1082,8 @@ pub struct Create {
     pub model: Option<Detail>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effort: Option<Detail>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<Id>,
 }
 impl<'de> serde::Deserialize<'de> for Create {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -1100,6 +1102,8 @@ impl<'de> serde::Deserialize<'de> for Create {
             model: Option<Detail>,
             #[serde(default, deserialize_with = "present")]
             effort: Option<Detail>,
+            #[serde(default, deserialize_with = "present")]
+            mode: Option<Id>,
         }
         let wire: Wire = object(d)?;
 
@@ -1181,6 +1185,21 @@ impl<'de> serde::Deserialize<'de> for Create {
                 )));
             }
         }
+        for value in wire.mode.as_slice() {
+            if value.len() > 128
+                || !value.starts_with(|c: char| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                })
+                || !value.chars().skip(1).all(|c| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+                })
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "Create.mode: expected Id token up to 128, got {:?}",
+                    value
+                )));
+            }
+        }
         Ok(Self {
             tag: wire.tag,
             operation: wire.operation,
@@ -1190,6 +1209,7 @@ impl<'de> serde::Deserialize<'de> for Create {
             first: wire.first,
             model: wire.model,
             effort: wire.effort,
+            mode: wire.mode,
         })
     }
 }
@@ -3906,6 +3926,8 @@ pub struct Summary {
     pub steer: Option<SteerTarget>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub options: Option<SessionOptions>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<Id>,
     pub title: Detail,
     pub created_ms: Count,
     pub changed_ms: Count,
@@ -3941,6 +3963,8 @@ impl<'de> serde::Deserialize<'de> for Summary {
             steer: Option<SteerTarget>,
             #[serde(default, deserialize_with = "present")]
             options: Option<SessionOptions>,
+            #[serde(default, deserialize_with = "present")]
+            mode: Option<Id>,
             title: Detail,
             created_ms: Count,
             changed_ms: Count,
@@ -3994,6 +4018,21 @@ impl<'de> serde::Deserialize<'de> for Summary {
                 return Err(serde::de::Error::custom(format!(
                     "Summary.options: expected bounded JSON, got {:?}",
                     "invalid JSON"
+                )));
+            }
+        }
+        for value in wire.mode.as_slice() {
+            if value.len() > 128
+                || !value.starts_with(|c: char| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                })
+                || !value.chars().skip(1).all(|c| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+                })
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "Summary.mode: expected Id token up to 128, got {:?}",
+                    value
                 )));
             }
         }
@@ -4089,6 +4128,7 @@ impl<'de> serde::Deserialize<'de> for Summary {
             calls_open: wire.calls_open,
             steer: wire.steer,
             options: wire.options,
+            mode: wire.mode,
             title: wire.title,
             created_ms: wire.created_ms,
             changed_ms: wire.changed_ms,

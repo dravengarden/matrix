@@ -171,3 +171,48 @@ test("Steer admits a single targeted write and lookup returns the exact retained
   expect((await line.steer(session, "current", "keep this hint", "one")).state).toBe("unclear");
   expect(writes.map((w) => w["tag"])).toEqual(["steer", "lookup", "lookup"]);
 });
+test("the chosen access mode is shown at once, and what the worker still reports beside it", async () => {
+  const changes: Json[] = [];
+  const messages: Json[] = [];
+  const list = [
+    { value: "read-only", name: "Read-only" },
+    { value: "agent-full-access", name: "Full access" },
+  ];
+  const options = [{ id: "mode", currentValue: "agent-full-access", options: list }];
+  let mode: string | undefined;
+  const row = () => ({ ...summary, options, ...(mode === undefined ? {} : { mode }) });
+  const line = new Matrix(
+    new Service(async (_path, init) => {
+      const body = parse(init.body);
+      if (body["tag"] === "list") return Response.json({ tag: "listing", sessions: [row()] });
+      if (body["tag"] === "set_option") {
+        changes.push(body);
+        return Response.json({ tag: "stored", operation: body["operation"], session });
+      }
+      return Response.json({ ...history, summary: row() });
+    }),
+  );
+  const choose = (value: string) =>
+    line.receive({ type: "set_config_option", session_id: session, config_id: "mode", value });
+  const last = (type: string) => messages.filter((m) => m["type"] === type).at(-1);
+  // An older service names no mode. The worker's own report stays readable.
+  await line.connect((m) => messages.push(m), { session_options: true });
+  await choose("read-only");
+  expect(changes).toHaveLength(0);
+  expect(JSON.stringify(messages)).not.toContain("next_mode");
+  mode = "agent-full-access";
+  await line.connect((m) => messages.push(m));
+  await line.changed(session);
+  expect(last("config_options")).toMatchObject({
+    options: [{ currentValue: "agent-full-access" }],
+  });
+  await choose("everything");
+  await choose("read-only");
+  expect(changes).toMatchObject([{ option: "mode", value: "read-only", session }]);
+  mode = "read-only";
+  await line.changed(session);
+  expect(last("config_options")).toMatchObject({ options: [{ currentValue: "read-only" }] });
+  expect(last("session_updated")).toMatchObject({
+    session: { next_mode: true, next_mode_now: "agent-full-access" },
+  });
+});

@@ -31,6 +31,8 @@ pub struct Config {
     #[serde(default)]
     pub(super) session_options: bool,
     #[serde(default)]
+    pub(super) access_modes: bool,
+    #[serde(default)]
     pub(super) steer: bool,
     pub(super) idle_hibernate_ms: Option<u64>,
     #[serde(default)]

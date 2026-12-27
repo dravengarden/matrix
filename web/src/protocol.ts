@@ -231,6 +231,10 @@ export type BtwEventPayload =
 
 export interface SessionMeta extends AgentBinding {
   next_options?: boolean;
+  /** The access mode can be chosen. */
+  next_mode?: boolean;
+  /** The mode the worker still reports when it differs from the chosen one. */
+  next_mode_now?: string;
   next_uploads?: boolean;
   next_steer_prompt?: string;
   /** The whole editable order, and the rows whose text must stay as it is. */

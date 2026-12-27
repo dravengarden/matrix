@@ -1,7 +1,15 @@
 import { array, record, decodeId, Refusal } from "../crates/service/contract.generated.ts";
 import type { Json } from "./wire.ts";
 
+export interface Mode {
+  readonly value: string;
+  readonly name: string;
+  readonly default: boolean;
+}
 export interface Choice {
+  /** Absent when the service does not offer a choice for this account. */
+  readonly modes?: readonly Mode[];
+  readonly mode?: string;
   readonly model?: string;
   readonly effort?: string;
   readonly project: string;
@@ -10,6 +18,16 @@ export interface Choice {
 }
 
 const id = (x: unknown): x is string => typeof x === "string" && !(decodeId(x) instanceof Refusal);
+
+function modes(raw: unknown): readonly Mode[] | undefined {
+  if (!array(raw)) return undefined;
+  const list: Mode[] = [];
+  for (const m of raw) {
+    if (!record(m) || !id(m["value"]) || typeof m["name"] !== "string") return undefined;
+    list.push({ value: m["value"], name: m["name"], default: m["default"] === true });
+  }
+  return list.some((m) => m.default) ? list : undefined;
+}
 
 export function choices(raw: unknown, provider: string): Choice[] {
   if (!record(raw) || !array(raw["projects"]) || !array(raw["accounts"])) return [];
@@ -32,10 +50,16 @@ export function choices(raw: unknown, provider: string): Choice[] {
     )
       return [];
     scopes.add(account);
+    const offered = modes(a["access_modes"]);
     if (a["provider"] === provider)
       for (const p of projects)
         if (a["machine"] === p.machine)
-          options.push({ account, project: p.name, machine: p.machine });
+          options.push({
+            account,
+            project: p.name,
+            machine: p.machine,
+            ...(offered === undefined ? {} : { modes: offered }),
+          });
   }
   return options;
 }
@@ -43,6 +67,15 @@ export function choices(raw: unknown, provider: string): Choice[] {
 // The present dialog can already supply an exact selection. Otherwise let
 // the person select from actual placements, never translate a source path.
 export function preferences(form: HTMLElement) {
+  const access = document.createElement("label");
+  access.textContent = "Access";
+  access.hidden = true;
+  const mode = document.createElement("select");
+  mode.setAttribute("aria-label", "Access");
+  mode.style.cssText =
+    "display:block;width:100%;margin-top:4px;font-size:16px;padding:8px;min-height:44px;border-radius:6px";
+  access.append(mode);
+  form.append(access);
   const box = document.createElement("fieldset");
   box.hidden = true;
   const field = (name: string) => {
@@ -62,13 +95,22 @@ export function preferences(form: HTMLElement) {
     show: (enabled: boolean): void => {
       box.hidden = !enabled;
     },
-    read: () =>
-      box.hidden === true
+    /** The modes of the chosen account. A change of the account starts at its default. */
+    access: (list: readonly Mode[] | undefined): void => {
+      access.hidden = list === undefined;
+      mode.replaceChildren(
+        ...(list ?? []).map((m) => new Option(m.name, m.value, m.default, m.default)),
+      );
+    },
+    read: () => ({
+      ...(mode.value === "" ? {} : { mode: mode.value }),
+      ...(box.hidden === true
         ? {}
         : {
             ...(model.value.trim() !== "" ? { model: model.value.trim() } : {}),
             ...(effort.value.trim() !== "" ? { effort: effort.value.trim() } : {}),
-          },
+          }),
+    }),
   };
 }
 export async function choose(
@@ -108,8 +150,6 @@ export async function choose(
     accounts.replaceChildren(...matches.map((o) => new Option(o.account, o.account)));
     machine.textContent = "Machine · " + (matches[0]?.machine ?? "");
   }
-  projects.onchange = update;
-  update();
   const cancel = document.createElement("button");
   cancel.type = "button";
   cancel.textContent = "Cancel";
@@ -120,6 +160,15 @@ export async function choose(
   create.textContent = "Create in this project";
   const settings = preferences(form);
   settings.show(enabled);
+  function chosen() {
+    return options.find((o) => o.project === projects.value && o.account === accounts.value);
+  }
+  accounts.onchange = () => settings.access(chosen()?.modes);
+  projects.onchange = () => {
+    update();
+    settings.access(chosen()?.modes);
+  };
+  projects.onchange(new Event("change"));
   form.append(machine, cancel, create);
   dialog.append(form);
   document.body.append(dialog);
@@ -131,7 +180,7 @@ export async function choose(
     );
     const choice =
       dialog.returnValue === "create" && !signal.aborted
-        ? options.find((o) => o.project === projects.value && o.account === accounts.value)
+        ? chosen()
         : undefined;
     return choice === undefined ? undefined : { ...choice, ...settings.read() };
   } finally {

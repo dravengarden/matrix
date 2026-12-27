@@ -169,6 +169,7 @@ impl Joined {
             calls_open: None,
             steer: None,
             options: None,
+            mode: None,
             title: String::new(),
             created_ms: 0,
             changed_ms: 0,

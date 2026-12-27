@@ -123,6 +123,7 @@ impl From<Action> for Request {
                 tag: CreateTag::Create,
                 model: None,
                 effort: None,
+                mode: None,
                 operation,
                 session,
                 provider,

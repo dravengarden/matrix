@@ -10,9 +10,9 @@ export const SERVICE_LATER = "Not available in the new Matrix yet";
 
 type SessionOffers = Pick<
   SessionMeta,
-  "next_options" | "next_uploads" | "next_steer_prompt" | "next_queue"
+  "next_options" | "next_mode" | "next_uploads" | "next_steer_prompt" | "next_queue"
 >;
-type Offer = "options" | "uploads" | "steer" | "queue";
+type Offer = "options" | "mode" | "uploads" | "steer" | "queue";
 interface Rule {
   /** "session" follows the conversation, "page" the whole page. */
   readonly scope: "session" | "page";
@@ -28,6 +28,7 @@ export const SERVICE_RULES = {
   // Composer
   "composer.attach": { scope: "session", offer: "uploads" },
   "composer.model": { scope: "session", offer: "options" },
+  "composer.mode": { scope: "session", offer: "mode" },
   "composer.steer": {
     scope: "session",
     offer: "steer",
@@ -109,6 +110,7 @@ export function newServiceOnly(): boolean {
 
 const offered: Record<Offer, (row: SessionOffers) => boolean> = {
   options: (row) => row.next_options === true,
+  mode: (row) => row.next_mode === true,
   uploads: (row) => row.next_uploads === true,
   steer: (row) => Boolean(row.next_steer_prompt?.trim()),
   queue: (row) => row.next_queue !== undefined,

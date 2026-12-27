@@ -274,7 +274,11 @@ fn choices(cfg: &Config, routes: &std::collections::BTreeMap<String, Route>) -> 
         .values()
         .filter_map(|r| {
             let a = r.account.as_ref()?;
-            Some(json!({"scope":r.scope,"provider":a.provider,"machine":r.machine}))
+            let mut row = json!({"scope":r.scope,"provider":a.provider,"machine":r.machine});
+            if cfg.access_modes && a.provider == "codex" {
+                row["access_modes"] = crate::join::modes::offer();
+            }
+            Some(row)
         })
         .collect();
     let mut list = json!({"projects":projects,"accounts":accounts});
@@ -366,6 +370,7 @@ pub(super) fn connect(
             .with_idle_plugins(cfg.provider_kinds().map(|(digest, _)| digest))
             .with_idle_delay(cfg.idle_hibernate_ms)
             .with_options(cfg.session_options)
+            .with_modes(cfg.access_modes)
             .with_login_generation(move || logins.as_ref()?.generation())
             .with_provider_kinds(cfg.provider_kinds())
             .with_clock(now)
@@ -470,6 +475,7 @@ pub(super) fn connect(
         .with_provider_kinds(cfg.provider_kinds())
         .with_clock(now)
         .with_options(cfg.session_options)
+        .with_modes(cfg.access_modes)
         .directory(members);
     if !db.needs_review()
         && !db.read_with(|tx| {

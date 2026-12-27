@@ -176,6 +176,9 @@ export class Creation {
     if (list.length === 0) return refuse("No project and account are available for this provider.");
     const placement = await choose(list, body, req.signal, enabled);
     if (placement === undefined) return refuse("Creation cancelled or placement unavailable.");
+    const mode = placement.mode ?? body["mode"];
+    if (mode !== undefined && placement.modes?.some((m) => m.value === mode) !== true)
+      return refuse("The access mode is unavailable for this account.");
     const session = "n-" + crypto.randomUUID();
     const request = decodeRequest({
       tag: "create",
@@ -189,6 +192,7 @@ export class Creation {
       ...(placement.effort === undefined && body["effort"] === undefined
         ? {}
         : { effort: placement.effort ?? body["effort"] }),
+      ...(mode === undefined ? {} : { mode }),
       ...(body["initial_prompt"] === undefined ? {} : { first: body["initial_prompt"] }),
     });
     if (request instanceof Refusal || req.signal.aborted)

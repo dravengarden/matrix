@@ -332,6 +332,7 @@ impl Session {
             calls_open: None,
             steer: None,
             options: None,
+            mode: None,
             title: self
                 .items
                 .first()

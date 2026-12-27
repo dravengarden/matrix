@@ -125,6 +125,7 @@ impl Joined {
             call: None,
             notice: None,
             initial: Default::default(),
+            limited: false,
             edit: None,
             restart: None,
             choice: None,

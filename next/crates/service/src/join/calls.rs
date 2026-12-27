@@ -411,6 +411,7 @@ pub async fn invoke(
                 provider: q.provider,
                 model: None,
                 effort: None,
+                mode: None,
                 first: Some(text.clone()),
             });
             (

@@ -29,17 +29,33 @@ export class Actions {
       row.options.some((o) => record(o) && supported(o["id"]))
         ? { next_options: true }
         : {}),
+      ...this.#mode(row),
       ...(this.uploads ? { next_uploads: true } : {}),
       ...(row.steer === undefined ? {} : { next_steer_prompt: row.steer.prompt }),
     };
   }
+  // The service names the mode of the next turn, the worker the one it has now.
+  #mode({ mode, options }: T_Summary): Json {
+    let now: unknown;
+    for (const option of array(options) ? options : [])
+      if (record(option) && option["id"] === MODE) now = option["currentValue"];
+    if (mode === undefined || typeof now !== "string") return {};
+    return { next_mode: true, ...(now === mode ? {} : { next_mode_now: now }) };
+  }
+  /** What the page shows as chosen. The worker takes a mode over only before its next prompt. */
+  shown(session: string, options: unknown): unknown {
+    const mode = this.#rows.get(session)?.mode;
+    return mode === undefined || !array(options)
+      ? options
+      : options.map((o) => (record(o) && o["id"] === MODE ? { ...o, currentValue: mode } : o));
+  }
   async set(session: string, message: Json): Promise<string | undefined> {
     const option = message["config_id"];
     const value = message["value"];
-    const options = this.#rows.get(session)?.options;
+    const row = this.#rows.get(session);
+    const options = row?.options;
     if (
-      !this.#options ||
-      !supported(option) ||
+      !(option === MODE ? row?.mode !== undefined : this.#options && supported(option)) ||
       !array(options) ||
       !options.some((o) => record(o) && o["id"] === option && offered(o, value))
     )
@@ -112,6 +128,7 @@ export class Actions {
     return found ?? unclear;
   }
 }
+const MODE = "mode";
 function supported(id: unknown): boolean {
   return id === "model" || id === "effort" || id === "reasoning_effort" || id === "thought_level";
 }
