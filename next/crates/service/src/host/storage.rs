@@ -308,11 +308,7 @@ pub(super) fn connect(
             };
             let mut stop = stop;
             while joined
-                .dispatch_bound(link, stop.clone(), bind, || {
-                    authority
-                        .state(&scope)
-                        .is_ok_and(|state| state.holds.iter().any(|h| h.reason == END_WORKERS))
-                })
+                .dispatch_bound(link, stop.clone(), bind)
                 .await
                 .is_err()
             {

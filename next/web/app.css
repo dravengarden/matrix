@@ -493,3 +493,27 @@ article:last-child {
     height: 64px;
   }
 }
+#account {
+  flex: none;
+  max-height: 20dvh;
+  overflow: auto;
+  background: var(--wash);
+  color: var(--warn);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  padding: 8px 16px;
+}
+#account div,
+.row {
+  flex-wrap: wrap;
+}
+#account div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  justify-content: space-between;
+}
+#account button {
+  background: var(--paper);
+  border: 1px solid var(--line);
+}

@@ -89,6 +89,7 @@ impl Joined {
             },
         };
         Ok(Summary {
+            worker: None,
             issue: self.issue(session, &reg.provider)?,
             session: session.into(),
             provider: reg.provider.clone(),
@@ -460,6 +461,9 @@ impl Joined {
             _ => 0,
         };
         let mut page = self.page(session, &reg, after)?;
+        if matches!(owner, Principal::Person(_)) && matches!(r, Request::History(_)) {
+            page.summary.worker = self.worker_view(session, &reg)?;
+        }
         Self::private_issue(owner, &mut page.summary);
         if matches!(owner, Principal::Agent(_)) {
             for entry in &mut page.items {
