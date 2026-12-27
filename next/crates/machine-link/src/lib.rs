@@ -7,6 +7,7 @@ mod view;
 mod wire;
 
 use actor_contract::{AnswerPermission, Attempt, Outcome, Page, Unknown, UnknownTag, WorkerLink};
+pub use connection::execution::{Execution, Line};
 pub use connection::{Challenge, Connection, Link, Trust};
 pub use view::{Action, Receipt, Request, Session, View};
 
@@ -68,6 +69,15 @@ pub type CheckGone =
 /// mutation must compare the supplied binding and position in its transaction.
 /// A recorded outcome and its actor inbox entry always commit together.
 pub trait Ledger: Send {
+    fn execution(&self) -> Option<Arc<dyn Execution>> {
+        None
+    }
+    fn place(&self, _machine: &str, launch: &mut machine_wire::StartSession) -> Result<(), Error> {
+        if launch.execution_binding.is_some() {
+            return Err(Error::Untrusted);
+        }
+        Ok(())
+    }
     type Guard: Gate;
     type Accounts: Store;
     type Time: Clock;
@@ -180,7 +190,11 @@ impl<L: Ledger> Link<L> {
     /// Provision a session from the service's checked placement. The numeric
     /// attempt epoch and the worker's opaque epoch are distinct.
     pub fn bind(&self, session: Session) -> Result<(), Error> {
-        self.with(|inner| inner.bind(session))
+        self.with(|inner| {
+            let mut session = session;
+            inner.ledger.place(&inner.machine, &mut session.launch)?;
+            inner.bind(session)
+        })
     }
     /// A person verified that this exact worker is gone after an empty inventory.
     /// Absence alone never ends a binding.

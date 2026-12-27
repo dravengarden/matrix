@@ -1,6 +1,7 @@
 mod absence;
 mod delivery;
 mod evidence;
+pub mod execution;
 mod silence;
 mod snapshot;
 use super::{Channel, Error, Ledger, wire};
@@ -54,11 +55,12 @@ struct SentStart {
 
 pub(super) struct Inner<L> {
     pub ledger: L,
-    machine: String,
+    pub(super) machine: String,
     trust: Box<dyn Trust>,
     socket: Option<Box<dyn Channel>>,
     connection: Connection,
     serial: u64,
+    execution_wake: Option<std::sync::mpsc::SyncSender<()>>,
     candidate: Option<Candidate>,
     clock: Box<dyn Fn() -> Instant + Send>,
     last_frame: Instant,
@@ -115,6 +117,7 @@ impl<L: Ledger> Link<L> {
                 socket: None,
                 connection: Connection(0),
                 serial: 0,
+                execution_wake: None,
                 candidate: None,
                 last_frame: clock(),
                 clock: Box::new(clock),
@@ -172,6 +175,7 @@ impl<L: Ledger> Link<L> {
                 return Err(Error::Untrusted);
             }
             self.arm(i)?;
+            self.arm_execution(i)?;
             self.register(i);
             i.serial = i.serial.checked_add(1).ok_or(Error::Limit)?;
             let id = Connection(i.serial);
@@ -241,6 +245,11 @@ impl<L: Ledger> Inner<L> {
         let authenticated = matches!(self.phase, Phase::Online | Phase::Inventory);
         self.pending = None;
         self.controls.clear();
+        if self.phase == Phase::Online
+            && let Some(router) = self.ledger.execution()
+        {
+            router.offline(&self.line());
+        }
         self.phase = Phase::Closed;
         self.socket = None;
         self.starts.clear();
@@ -457,6 +466,11 @@ impl<L: Ledger> Inner<L> {
             self.ledger.hibernated(&bound, worker.last_runtime_seq)?;
             self.retry_reports()?;
         }
+        if let Some(router) = self.ledger.execution()
+            && bound.binding.launch.execution_binding.is_some()
+        {
+            router.worker(&self.line(), &bound)?;
+        }
         self.workers.insert(id.clone(), worker);
         self.replay_bound(&id, &bound)
     }
@@ -469,6 +483,9 @@ impl<L: Ledger> Inner<L> {
         // Optional protocol messages must not tear down an authenticated line.
         // Retain only a fixed marker. Unknown data may contain private fields.
         match &frame {
+            _ if self.phase == Phase::Online && execution::routes(&frame, text) => {
+                return self.execution_frame(text);
+            }
             Err(_) if machine_wire::extension(text, &self.machine) => {
                 return self.ledger.keep("unknown frame");
             }
@@ -478,6 +495,25 @@ impl<L: Ledger> Inner<L> {
                 return Err(Error::UnknownFrame);
             }
             _ => {}
+        }
+        if self
+            .ledger
+            .execution()
+            .is_some_and(|r| r.code_only(&self.machine))
+        {
+            match &frame {
+                Ok(MachineFrame::Runtime {
+                    frame: Frame::Welcome { workers, .. },
+                }) if workers.is_empty() => {}
+                Ok(MachineFrame::Event { .. }) => return self.ledger.keep(text),
+                Ok(
+                    MachineFrame::Runtime {
+                        frame: Frame::Heartbeat {},
+                    }
+                    | MachineFrame::Heartbeat { .. },
+                ) => return Ok(()),
+                _ => return Err(Error::Untrusted),
+            }
         }
         if let Ok(MachineFrame::Runtime {
             frame:
@@ -510,6 +546,12 @@ impl<L: Ledger> Inner<L> {
                 self.evidence.inventory(self.last_frame, &workers);
                 self.ledger.inventory(&workers)?;
                 self.phase = Phase::Online;
+                if let Some(router) = self.ledger.execution() {
+                    router.online(
+                        self.line(),
+                        self.execution_wake.clone().ok_or(Error::Closed)?,
+                    )?;
+                }
                 for worker in workers {
                     let id = worker.session_id.clone();
                     let result = self.snapshot(worker, true);

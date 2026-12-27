@@ -59,6 +59,7 @@ pub struct Joined {
     absence: Arc<std::sync::Mutex<Option<machine_link::CheckGone>>>,
     dispatch: Arc<tokio::sync::Notify>,
     active: Arc<Active>,
+    execution: Option<Arc<crate::execution::Network>>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
@@ -127,6 +128,7 @@ impl Joined {
             dispatch: Arc::default(),
             recovered: None,
             active: Arc::default(),
+            execution: None,
             db,
             catalog,
             scope,
@@ -137,6 +139,16 @@ impl Joined {
         };
         service.check_pending();
         service
+    }
+    /// Select a fixed route before creating any Machine journals.
+    pub fn with_execution(mut self, target: crate::execution::Target) -> Result<Self> {
+        ensure!(self.execution.is_none(), "execution already configured");
+        self.execution = Some(Arc::new(crate::execution::Network::new(
+            self.db.clone(),
+            target,
+            self.dispatch.clone(),
+        )?));
+        Ok(self)
     }
     pub(crate) fn hosted(mut self) -> Self {
         self.recovered = Some(Arc::default());

@@ -21,6 +21,7 @@ pub struct Config {
     pub page: PathBuf,
     pub signin: signin::Config,
     pub scope: String,
+    pub(super) execution: Option<crate::execution::Target>,
     pub machines: BTreeMap<String, String>,
     pub(super) account: Option<super::storage::Account>,
     plugins: Vec<Plugin>,
@@ -121,6 +122,16 @@ impl Config {
             ensure!(
                 file.is_file() && !fs::read(file)?.is_empty(),
                 "missing page file {name}"
+            );
+        }
+        if let Some(t) = &cfg.execution {
+            ensure!(
+                cfg.account.is_some()
+                    && cfg.machines.contains_key(&t.code)
+                    && t.service == cfg.public_name
+                    && t.worker != t.code
+                    && t.valid(),
+                "invalid execution route"
             );
         }
         if let Some(account) = &cfg.account {

@@ -1,0 +1,25 @@
+# Split execution guest
+
+Use a disposable copy of the real-program harness at `acf4efd4f5`. Keep
+the harness's `host/build.sh`, signed package, synthetic login receipt,
+session Pack, Machine copy, release ACP worker and offline network settings.
+Build the service test binaries from the revision under test. Mark the
+disposable real-program directory with an empty `.guest-copy` file, then
+run `python3 overlay.py /path/to/disposable/real-program` from this directory.
+
+Use the installed-provider VM recipe with `suite = "split"`. Pass
+`executor` as the immutable execution configuration file, with its store
+closure and the exact digest accepted by the installed plugin. The overlay
+is single-use. It starts two separately enrolled Machine processes in one
+guest. Only the runtime Machine holds the synthetic provider installation.
+The ACP double calls the release worker's execution endpoint. The test
+checks both the command's file and its returned bytes, kills the code
+Machine, then checks the person's session listing for the hold.
+
+The optional service configuration field `execution` has six required
+strings. `service` matches the enrollment service identity, `worker` is
+the account placement, and `code` names the other enrolled Machine.
+`workspace`, `source_path` and `executor_digest` pin the code Machine's
+workspace ID, canonical source and accepted SHA-256 digest. This placement
+applies to the whole joined scope. Sessions cannot change it. An interrupted
+route requires review. The service never moves execution back to the worker.
