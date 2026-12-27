@@ -16,7 +16,7 @@ fn policy() -> Policy {
 }
 fn issued(now: Instant) -> Core {
     let mut c = Core::new(policy(), &FRAMES["epoch"]).unwrap();
-    assert_eq!(c.check(now), Err(Refusal::Waiting));
+    assert_eq!(c.check(Vendor::Google, now), Err(Refusal::Waiting));
     let ping = c.issue(now, Ok(ONE)).unwrap();
     assert_eq!(
         ping,
@@ -32,12 +32,12 @@ fn real_wire_refresh_is_bound_to_one_boot() {
         let mut c = issued(now);
         assert!(!c.consume("unrelated", now, WALL));
         assert!(c.consume(&FRAMES["ok"], now, WALL));
-        assert_eq!(c.check(now), Ok(()));
+        assert_eq!(c.check(Vendor::Google, now), Ok(()));
         let later = now + REFRESH;
         c.issue(later, Ok(TWO)).unwrap();
         assert!(c.consume(&FRAMES[reply], later, WALL + 30_000));
-        assert_eq!(c.check(later), expected);
-        assert_eq!(c.check(now + TTL), expected);
+        assert_eq!(c.check(Vendor::Google, later), expected);
+        assert_eq!(c.check(Vendor::Google, now + TTL), expected);
     }
 }
 
@@ -48,7 +48,6 @@ fn signed_but_disallowed_facts_do_not_grant() {
         ("namespace", Refusal::Signature),
         ("nil_boot", Refusal::Boot),
         ("malformed_boot", Refusal::Boot),
-        ("ipv6", Refusal::Ipv6),
         ("address", Refusal::Route),
         ("loopback", Refusal::Route),
         ("google", Refusal::Authorization),
@@ -58,7 +57,7 @@ fn signed_but_disallowed_facts_do_not_grant() {
     ] {
         let mut c = issued(now);
         assert!(c.consume(&FRAMES[case], now, WALL));
-        assert_eq!(c.check(now), Err(reason), "{case}");
+        assert_eq!(c.check(Vendor::Google, now), Err(reason), "{case}");
     }
 }
 
@@ -68,22 +67,22 @@ fn signature_binds_facts_socket_and_nonce() {
     let mut c = Core::new(policy(), "other-connection").unwrap();
     c.issue(now, Ok(ONE)).unwrap();
     c.consume(&FRAMES["ok"], now, WALL);
-    assert_eq!(c.check(now), Err(Refusal::Signature));
+    assert_eq!(c.check(Vendor::Google, now), Err(Refusal::Signature));
     let mut c = issued(now);
     c.consume(
         &FRAMES["ipv6"].replace("route\":true", "route\":false"),
         now,
         WALL,
     );
-    assert_eq!(c.check(now), Err(Refusal::Signature));
+    assert_eq!(c.check(Vendor::Google, now), Err(Refusal::Signature));
     let mut c = issued(now);
     c.issue(now, Ok(TWO)).unwrap();
     c.consume(&FRAMES["ok"], now, WALL);
-    assert_eq!(c.check(now), Err(Refusal::Nonce));
+    assert_eq!(c.check(Vendor::Google, now), Err(Refusal::Nonce));
     let mut c = issued(now);
     c.consume(&FRAMES["ok"], now, WALL);
     c.consume(&FRAMES["ok"], now, WALL);
-    assert_eq!(c.check(now), Err(Refusal::Nonce));
+    assert_eq!(c.check(Vendor::Google, now), Err(Refusal::Nonce));
 }
 
 #[test]
@@ -95,8 +94,11 @@ fn freshness_starts_at_ping_and_boundaries_are_exclusive() {
         now + Duration::from_millis(29_999),
         WALL + 29_999,
     );
-    assert_eq!(c.check(now + Duration::from_millis(89_999)), Ok(()));
-    assert_eq!(c.check(now + TTL), Err(Refusal::Stale));
+    assert_eq!(
+        c.check(Vendor::Google, now + Duration::from_millis(89_999)),
+        Ok(())
+    );
+    assert_eq!(c.check(Vendor::Google, now + TTL), Err(Refusal::Stale));
     for (received, wall) in [
         (now + REFRESH, WALL),
         (now, WALL - 30_000),
@@ -105,7 +107,7 @@ fn freshness_starts_at_ping_and_boundaries_are_exclusive() {
     ] {
         let mut c = issued(now);
         c.consume(&FRAMES["ok"], received, wall);
-        assert_eq!(c.check(received), Err(Refusal::Stale));
+        assert_eq!(c.check(Vendor::Google, received), Err(Refusal::Stale));
     }
 }
 
@@ -128,9 +130,9 @@ fn revocation_consumes_pending_challenge_and_erases_previous_grant() {
         c.consume(&FRAMES["ok"], now, WALL);
         c.issue(now + REFRESH, Ok(TWO)).unwrap();
         assert!(c.consume(&text, now + REFRESH, WALL + 30_000));
-        assert_eq!(c.check(now + REFRESH), Err(why));
+        assert_eq!(c.check(Vendor::Google, now + REFRESH), Err(why));
         c.consume(&FRAMES["refresh"], now + REFRESH, WALL + 30_000);
-        assert_eq!(c.check(now + REFRESH), Err(Refusal::Nonce));
+        assert_eq!(c.check(Vendor::Google, now + REFRESH), Err(Refusal::Nonce));
     }
 }
 
@@ -143,11 +145,14 @@ fn retirement_is_final_and_a_missing_policy_fails_closed() {
         core: issued(now),
     };
     c.consume(&FRAMES["ok"], now, WALL);
-    assert_eq!(c.check(now), Err(Refusal::Policy));
+    assert_eq!(c.check(Vendor::Google, now), Err(Refusal::Policy));
     c.core.issue(now + REFRESH, Ok(TWO)).unwrap();
     c.retire();
     c.consume(&FRAMES["refresh"], now + REFRESH, WALL + 30_000);
-    assert_eq!(c.check(now + REFRESH), Err(Refusal::Retired));
+    assert_eq!(
+        c.check(Vendor::Google, now + REFRESH),
+        Err(Refusal::Retired)
+    );
     assert_eq!(c.ping(now + REFRESH), Err(Refusal::Retired));
     assert!(
         Connection::open(
@@ -172,7 +177,7 @@ fn enrollment_digest_and_network_are_independent_pins() {
     let parse = |s: &str| Policy::parse(s, key, &format!("{:x}", Sha256::digest(s)));
     assert!(matches!(parse(&changed), Err(Refusal::Key)));
     for bad in [
-        text.replace("anthropic", "google"),
+        text.replace("anthropic", "unknown"),
         text.replace("ipv4_only_v1", "other"),
         text.replace("192.0.2.10", "127.0.0.1"),
         text.replace("version = 1", "version = 2"),
@@ -181,7 +186,7 @@ fn enrollment_digest_and_network_are_independent_pins() {
         assert!(matches!(parse(&bad), Err(Refusal::Policy)));
     }
     let lan = text.replace("ipv4_egress = \"192.0.2.10\"\n", "");
-    assert!(parse(&lan).is_ok());
+    assert!(parse(&lan).is_err());
     assert!(parse(&lan.replace("\"anthropic\"", "")).is_err());
     for ip in [
         "0.0.0.0",
@@ -200,8 +205,64 @@ fn refresh_cannot_extend_evidence_by_itself() {
     let mut c = issued(now);
     c.consume(&FRAMES["ok"], now, WALL);
     c.issue(now + REFRESH, Ok(TWO)).unwrap();
-    assert_eq!(c.check(now + TTL), Err(Refusal::Stale));
+    assert_eq!(c.check(Vendor::Google, now + TTL), Err(Refusal::Stale));
     assert!(c.issue(now + TTL, Err(Refusal::Challenge)).is_err());
-    assert_eq!(c.check(now + TTL), Err(Refusal::Challenge));
+    assert_eq!(c.check(Vendor::Google, now + TTL), Err(Refusal::Challenge));
     assert!(Core::new(policy(), "").is_err());
+}
+
+#[test]
+fn host_ipv6_requires_signed_confinement() {
+    let now = Instant::now();
+    let mut c = issued(now);
+    c.consume(&FRAMES["ipv6"], now, WALL);
+    assert_eq!(c.check(Vendor::Google, now), Ok(()));
+    let mut c = issued(now);
+    c.consume(&FRAMES["confinement"], now, WALL);
+    assert_eq!(c.check(Vendor::Google, now), Err(Refusal::Confinement));
+}
+
+#[test]
+fn permission_is_specific_to_vendor_policy_and_address() {
+    let now = Instant::now();
+    let mut c = issued(now);
+    c.consume(&FRAMES["ok"], now, WALL);
+    assert_eq!(c.check(Vendor::Anthropic, now), Err(Refusal::Authorization));
+    c.issue(now, Ok(ONE)).unwrap();
+    c.consume(&FRAMES["address"], now, WALL);
+    assert_eq!(c.check(Vendor::Google, now), Err(Refusal::Route));
+
+    let mut f = serde_json::from_str::<Reply>(FRAMES["ok"].strip_prefix(PREFIX).unwrap())
+        .unwrap()
+        .facts;
+    f.authorized.anthropic = true;
+    f.authorized.google = false;
+    let text = FRAMES["policy"]
+        .replace("\"anthropic\"", "\"google\"")
+        .replace("vendor.google", "vendor.anthropic");
+    for source in [
+        text.clone(),
+        text.replace("\"google\"", ""),
+        format!(
+            "{text}\n[vendor.google]\nipv4_egress=\"192.0.2.10\"\nrequire_network=\"ipv4_only_v1\"\n"
+        ),
+    ] {
+        f.floor_file_digest = format!("{:x}", Sha256::digest(&source));
+        let p = Policy::parse(&source, &FRAMES["key"], &f.floor_file_digest).unwrap();
+        c.evidence = Ok((now, p.check(&f).unwrap()));
+        assert_eq!(c.check(Vendor::Anthropic, now), Ok(()));
+        assert_eq!(c.check(Vendor::Google, now), Err(Refusal::Authorization));
+        f.authorized.google = true;
+        assert_eq!(p.check(&f), Err(Refusal::Authorization));
+        f.authorized.google = false;
+    }
+}
+
+#[test]
+fn connection_address_cannot_switch_between_vendor_pins() {
+    let now = Instant::now();
+    let mut c = issued(now);
+    c.address = Some("192.0.2.11".parse().unwrap());
+    c.consume(&FRAMES["ok"], now, WALL);
+    assert_eq!(c.check(Vendor::Google, now), Err(Refusal::Route));
 }

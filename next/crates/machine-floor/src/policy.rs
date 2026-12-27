@@ -2,16 +2,16 @@
 //! at 68e580ad7ad79c634f211474a3e522253b27a265. Health is observed on the Machine.
 use crate::{
     Refusal,
-    observation::{Facts, valid_address},
+    observation::{Authorization, Facts, valid_address},
     signature::Key,
 };
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, net::Ipv4Addr, path::Path};
 
-#[derive(Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Deserialize, Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "lowercase")]
-enum Vendor {
+pub enum Vendor {
     Google,
     Anthropic,
 }
@@ -19,7 +19,7 @@ enum Vendor {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Rule {
-    ipv4_egress: Option<Ipv4Addr>,
+    ipv4_egress: Ipv4Addr,
     require_network: String,
     egress_profile: Option<String>,
 }
@@ -62,7 +62,13 @@ impl Policy {
         }
         let d: Document = toml::from_str(text).map_err(|_| Refusal::Policy)?;
         let key = Key::pinned(key, &d.enrollment_key_sha256)?;
-        if d.version != 1 || d.deny_vendors.len() > 1 || d.deny_vendors.contains(&Vendor::Google) {
+        if d.version != 1
+            || d.vendor.is_empty()
+            || d.deny_vendors
+                .iter()
+                .enumerate()
+                .any(|(i, v)| d.deny_vendors[..i].contains(v))
+        {
             return Err(Refusal::Policy);
         }
         for (name, p) in &d.egress_profiles {
@@ -76,11 +82,9 @@ impl Policy {
                 return Err(Refusal::Policy);
             }
         }
-        let lan = d.deny_vendors.contains(&Vendor::Anthropic)
-            && !d.vendor.contains_key(&Vendor::Anthropic);
         for (vendor, r) in &d.vendor {
             if r.require_network != "ipv4_only_v1"
-                || !r.ipv4_egress.map_or(lan, valid_address)
+                || !valid_address(r.ipv4_egress)
                 || r.egress_profile.as_ref().is_some_and(|n| {
                     *vendor != Vendor::Google || !d.egress_profiles.contains_key(n)
                 })
@@ -88,41 +92,37 @@ impl Policy {
                 return Err(Refusal::Policy);
             }
         }
-        let google = d
-            .vendor
-            .get(&Vendor::Google)
-            .ok_or(Refusal::Policy)?
-            .ipv4_egress;
-        let anthropic = d
-            .vendor
-            .get(&Vendor::Anthropic)
-            .filter(|_| !d.deny_vendors.contains(&Vendor::Anthropic))
-            .and_then(|r| r.ipv4_egress);
+        let pin = |v| {
+            d.vendor
+                .get(&v)
+                .filter(|_| !d.deny_vendors.contains(&v))
+                .map(|r| r.ipv4_egress)
+        };
         Ok(Self {
             key,
             digest,
-            google,
-            anthropic,
+            google: pin(Vendor::Google),
+            anthropic: pin(Vendor::Anthropic),
         })
     }
 
-    pub fn check(&self, f: &Facts) -> Result<(), Refusal> {
+    pub fn check(&self, f: &Facts) -> Result<Authorization, Refusal> {
         if f.floor_file_digest != self.digest {
             return Err(Refusal::Digest);
         }
-        if f.global_ipv6_route {
-            return Err(Refusal::Ipv6);
-        }
-        if !valid_address(f.ipv4_egress) || self.google.is_some_and(|ip| ip != f.ipv4_egress) {
-            return Err(Refusal::Route);
-        }
-        if !f.authorized.google || f.authorized.anthropic != (self.anthropic == Some(f.ipv4_egress))
-        {
-            return Err(Refusal::Authorization);
-        }
+        // A host IPv6 route is compatible with a confined IPv4-only worker.
         if !f.confinement_capable {
             return Err(Refusal::Confinement);
         }
-        Ok(())
+        let ip = Some(f.ipv4_egress);
+        if !valid_address(f.ipv4_egress) || (self.google != ip && self.anthropic != ip) {
+            return Err(Refusal::Route);
+        }
+        if (f.authorized.google && self.google != ip)
+            || (f.authorized.anthropic && self.anthropic != ip)
+        {
+            return Err(Refusal::Authorization);
+        }
+        Ok(f.authorized)
     }
 }

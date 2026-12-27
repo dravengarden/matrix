@@ -9,6 +9,7 @@ mod tests;
 
 use observation::{PREFIX, Reply};
 use policy::Policy;
+pub use policy::Vendor;
 use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -44,8 +45,6 @@ pub enum Refusal {
     Signature,
     #[error("Missing or changed Machine boot identity")]
     Boot,
-    #[error("Global IPv6 route present")]
-    Ipv6,
     #[error("The IPv4 route does not match the floor policy")]
     Route,
     #[error("The Machine did not confirm the required vendor permissions")]
@@ -92,8 +91,8 @@ impl Connection {
     }
 
     /// Recheck before each protected action, while holding the live connection.
-    pub fn check(&self, now: Instant) -> Result<(), Refusal> {
-        self.core.check(now)?;
+    pub fn check(&self, vendor: Vendor, now: Instant) -> Result<(), Refusal> {
+        self.core.check(vendor, now)?;
         if immutable::immutable_target(&self.path).as_ref().ok() != Some(&self.target)
             || std::fs::File::open(&self.target).is_err()
         {
@@ -114,7 +113,8 @@ struct Core {
     epoch: String,
     pending: Option<(String, Instant)>,
     boot: Option<Uuid>,
-    evidence: Result<Instant, Refusal>,
+    address: Option<std::net::Ipv4Addr>,
+    evidence: Result<(Instant, observation::Authorization), Refusal>,
 }
 
 impl Core {
@@ -127,6 +127,7 @@ impl Core {
             epoch: epoch.into(),
             pending: None,
             boot: None,
+            address: None,
             evidence: Err(Refusal::Waiting),
         })
     }
@@ -157,7 +158,12 @@ impl Core {
         true
     }
 
-    fn validate(&mut self, raw: &str, now: Instant, unix_ms: i64) -> Result<Instant, Refusal> {
+    fn validate(
+        &mut self,
+        raw: &str,
+        now: Instant,
+        unix_ms: i64,
+    ) -> Result<(Instant, observation::Authorization), Refusal> {
         let pending = self.pending.take();
         if raw.is_empty() {
             return Err(Refusal::Revoked);
@@ -191,18 +197,29 @@ impl Core {
         {
             return Err(Refusal::Boot);
         }
-        self.policy.check(&facts)?;
-        Ok(issued)
+        let allowed = self.policy.check(&facts)?;
+        if *self.address.get_or_insert(facts.ipv4_egress) != facts.ipv4_egress {
+            return Err(Refusal::Route);
+        }
+        Ok((issued, allowed))
     }
 
-    fn check(&self, now: Instant) -> Result<(), Refusal> {
-        let issued = self.evidence?;
+    fn check(&self, vendor: Vendor, now: Instant) -> Result<(), Refusal> {
+        let (issued, allowed) = self.evidence?;
         if now
             .checked_duration_since(issued)
             .is_none_or(|age| age >= TTL)
         {
             return Err(Refusal::Stale);
         }
-        Ok(())
+        let granted = match vendor {
+            Vendor::Google => allowed.google,
+            Vendor::Anthropic => allowed.anthropic,
+        };
+        if granted {
+            Ok(())
+        } else {
+            Err(Refusal::Authorization)
+        }
     }
 }
