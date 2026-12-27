@@ -448,3 +448,6 @@ async fn one_invalid_state_does_not_hide_other_text() -> Result<()> {
     assert_eq!(body["items"][2]["text"], "last");
     Ok(())
 }
+
+#[path = "continuity.rs"]
+mod continuity;

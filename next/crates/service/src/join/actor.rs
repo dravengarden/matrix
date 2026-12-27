@@ -297,11 +297,13 @@ impl Joined {
         input: String,
         prepared: Arc<AtomicBool>,
     ) -> Result<a::Commit> {
-        let registration = intake
+        // The provider is selected at worker start. Existing workers keep
+        // their version even when the catalog changes mid-turn.
+        let _provider = intake
             .as_ref()
-            .map(|i| i.registration.clone())
-            .map_or_else(|| self.registration(session), Ok)?;
-        let _provider = self.provider(&registration)?;
+            .filter(|i| i.create)
+            .map(|i| self.provider(&i.registration))
+            .transpose()?;
         let host = Host {
             service: self.clone(),
             session: session.into(),

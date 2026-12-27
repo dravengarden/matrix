@@ -232,7 +232,11 @@ impl Joined {
             session: session.into(),
             operation: op.into(),
             start: if create {
-                Some(self.summary(session, reg)?.start)
+                Some(
+                    self.summary(session, reg)
+                        .context("committed, receipt unavailable")?
+                        .start,
+                )
             } else {
                 None
             },
@@ -273,10 +277,12 @@ impl Backend for Joined {
                     | "unavailable provider" => &reason,
                     _ => "unavailable, inspect history before acting",
                 });
-            let rule = if request.key().is_some() && !reason.starts_with("unavailable,") {
-                format!("not accepted: {reason}")
-            } else {
+            let rule = if request.key().is_none() {
                 reason.to_owned()
+            } else if reason.starts_with("unavailable,") {
+                "outcome unknown, look up the same operation ID before acting".into()
+            } else {
+                format!("not accepted: {reason}")
             };
             problem("operation", &rule.chars().take(256).collect::<String>(), "")
         })

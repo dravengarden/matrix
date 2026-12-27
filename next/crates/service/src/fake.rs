@@ -132,6 +132,18 @@ impl Fake {
 impl Backend for Fake {
     async fn execute(&self, caller: Caller, request: Request) -> Result<Response, Problem> {
         request.validate()?;
+        let command = request.key().is_some();
+        self.execute_inner(caller, request).map_err(|mut e| {
+            // The in-memory fixture returns domain errors before inserting its receipt.
+            if command && e.field != "state" && !e.rule.starts_with("not accepted: ") {
+                e.rule = format!("not accepted: {}", e.rule);
+            }
+            e
+        })
+    }
+}
+impl Fake {
+    fn execute_inner(&self, caller: Caller, request: Request) -> Result<Response, Problem> {
         let mut memory = self
             .state
             .lock()

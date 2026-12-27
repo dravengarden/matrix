@@ -104,6 +104,14 @@ async fn command<B: Backend>(
         {
             (StatusCode::OK, Json(response))
         }
+        Err(error) if request.key().is_some() && !error.rule.starts_with("not accepted: ") => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(Response::Problem(problem(
+                "operation",
+                "outcome unknown, look up the same operation ID before acting",
+                "",
+            ))),
+        ),
         Err(error) => (StatusCode::CONFLICT, Json(Response::Problem(error))),
         Ok(_) => (
             StatusCode::INTERNAL_SERVER_ERROR,
