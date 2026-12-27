@@ -13,6 +13,7 @@ use std::{
     },
     path::{Path, PathBuf},
     process::Stdio,
+    sync::mpsc,
     time::Duration,
 };
 use tempfile::TempDir;
@@ -20,6 +21,8 @@ use tokio::{
     io::AsyncWriteExt,
     net::UnixStream,
     process::{Child, Command},
+    runtime::Handle,
+    sync::oneshot,
     time::timeout,
 };
 
@@ -27,7 +30,29 @@ pub(crate) const MAX_BUNDLE: usize = 16 << 20;
 const MAX_REPLAY: usize = 32;
 const PREPARE: Duration = Duration::from_secs(15);
 
+// Linux sends the parent-death signal when the spawning thread exits.
+// Keep one launcher per host until its Runtime drops the last sender.
+struct Launch {
+    command: Command,
+    handle: Handle,
+    reply: oneshot::Sender<std::io::Result<Child>>,
+}
+
+fn launcher() -> std::io::Result<mpsc::Sender<Launch>> {
+    let (tx, rx) = mpsc::channel::<Launch>();
+    std::thread::Builder::new()
+        .name("pack-launch".into())
+        .spawn(move || {
+            for mut job in rx {
+                let _guard = job.handle.enter();
+                let _ = job.reply.send(job.command.spawn());
+            }
+        })?;
+    Ok(tx)
+}
+
 pub struct Runtime {
+    launcher: mpsc::Sender<Launch>,
     workerd: PathBuf,
     setpriv: PathBuf,
     bash: PathBuf,
@@ -74,6 +99,7 @@ impl Runtime {
         );
         Ok(Self {
             workerd,
+            launcher: launcher()?,
             setpriv: tool("setpriv")?,
             bash: tool("bash")?,
             targets: BTreeSet::new(),
@@ -196,7 +222,8 @@ impl Runtime {
         let listener = UnixListener::bind(path.join("isolate.sock"))?;
         // Arm Linux parent death before checking the parent. The check
         // closes the fork-to-setpriv race. Exec preserves the PID and fd.
-        let child = command(&self.setpriv)
+        let mut worker = command(&self.setpriv);
+        worker
             .args(["--pdeathsig", "KILL", "--"])
             .arg(&self.bash)
             .args([
@@ -208,8 +235,16 @@ impl Runtime {
             .arg(&self.workerd)
             .current_dir(path)
             .args(["serve", "--socket-fd=http=0", "isolate.capnp"])
-            .stdin(Stdio::from(OwnedFd::from(listener)))
-            .spawn()?;
+            .stdin(Stdio::from(OwnedFd::from(listener)));
+        let (reply, child) = oneshot::channel();
+        self.launcher
+            .send(Launch {
+                command: worker,
+                handle: Handle::current(),
+                reply,
+            })
+            .map_err(|_| anyhow::anyhow!("Pack launcher stopped"))?;
+        let child = child.await.context("Pack launcher stopped")??;
         Ok(Isolate { child, dir })
     }
 }
@@ -310,6 +345,55 @@ impl Isolate {
 mod tests {
     use super::*;
     use crate::{Cause, Host};
+    #[tokio::test]
+    async fn isolate_explicitly_denies_all_outbound_networks() -> Result<()> {
+        // The default also denies loopback, but allows public destinations.
+        let h = host().await?;
+        let idle = h.idle.lock().unwrap();
+        let config = fs::read_to_string(idle[0].dir.path().join("isolate.capnp"))?;
+        let mut lines = config.lines().map(str::trim);
+        assert!(lines.any(|line| line == r#"globalOutbound = "none","#));
+        assert!(lines.any(|line| line == r#"(name = "none", network = (allow = [])),"#));
+        Ok(())
+    }
+
+    #[test]
+    fn idle_worker_survives_block_in_place() -> Result<()> {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .thread_keep_alive(Duration::from_millis(10))
+            .enable_all()
+            .build()?;
+        runtime.block_on(async {
+            let (h, thread) = tokio::spawn(async {
+                let h = host().await?;
+                let thread = Path::new("/proc").join(fs::read_link("/proc/thread-self")?);
+                // Force another thread to take over the scheduler before returning.
+                tokio::task::block_in_place(|| {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    tokio::spawn(async move {
+                        let _ = tx.send(());
+                    });
+                    rx.recv_timeout(Duration::from_secs(3))
+                })?;
+                Ok::<_, anyhow::Error>((h, thread))
+            })
+            .await??;
+            let pid = h.idle.lock().unwrap()[0].child.id().unwrap();
+            timeout(Duration::from_secs(3), async {
+                while thread.exists() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .context("original scheduler thread did not retire")?;
+            h.turn(&h.samples[0].input)
+                .await
+                .map_err(|(_, error)| error)?;
+            assert_eq!(h.idle.lock().unwrap()[0].child.id(), Some(pid));
+            Ok(())
+        })
+    }
 
     async fn host() -> Result<Host> {
         let pack=Pack{
