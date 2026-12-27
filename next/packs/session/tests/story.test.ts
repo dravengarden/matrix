@@ -7,7 +7,8 @@ import {
   Refusal,
   type T_Proposal,
 } from "../../../contract/contract.generated.ts";
-import { Refusal as Bad } from "../contract.generated.ts";
+import { Native } from "./history.ts";
+import { decodeState, Refusal as Bad } from "../contract.generated.ts";
 import { propose, view } from "../index.ts";
 import { fake } from "./fake.ts";
 
@@ -51,13 +52,16 @@ function message(payload: unknown) {
 class Story {
   state = "";
   count = 0;
-  read() {
-    const v = view(this.state);
+  native = new Native();
+  read(data = this.state) {
+    const v = view(data, this.native.snapshot());
     if (v instanceof Bad) throw new Error("bad state");
     return v;
   }
   get data() {
-    return this.read().state;
+    const state = decodeState(JSON.parse(this.state));
+    if (state instanceof Bad) throw new Error("bad state");
+    return state;
   }
   send(input: unknown): T_Proposal {
     const a = frame(this.state, input, "in-" + ++this.count);
@@ -66,6 +70,7 @@ class Story {
       throw new Error("refused " + JSON.stringify(input));
     // A crash before commit replays the same input. The whole proposal must agree.
     expect<unknown>(propose(a, fake)).toEqual(result);
+    this.native.commit(input, result);
     this.state = result.state;
     return result;
   }
@@ -140,9 +145,9 @@ for (const cut of ["during", "after"]) {
     expect<unknown>(s.command(restart).effects).toHaveLength(0);
     expect<unknown>(s.read().unconfirmed.map((n) => n.prompt)).toEqual(["two"]);
     s.result(second.effects[0]?.effect_id);
-    expect<unknown>(s.data.notices.map((n) => n.progress)).toEqual([
-      "confirmed",
-      "confirmed",
+    expect<unknown>(s.read().notices.map((n) => n.status)).toEqual([
+      "written",
+      "written",
     ]);
     expect<unknown>(
       s.command(submit("three")).effects.map((e) => e.kind),
@@ -196,10 +201,10 @@ test("approval is bound to the open question and commits with its timer", () => 
   s.command(restart);
   expect<unknown>(s.command(answer).effects).toHaveLength(0);
   expect<unknown>(s.send(a.timers[0]?.timer).effects).toHaveLength(0);
-  expect<unknown>(s.data.decisions[0]?.progress).toBe("uncertain");
+  expect<unknown>(s.read().answers[0]?.status).toBe("unknown");
   expect<unknown>(s.read().originalSession).toBe("/sessions/s");
   s.result(id);
-  expect<unknown>(s.data.decisions[0]?.progress).toBe("confirmed");
+  expect<unknown>(s.read().answers[0]?.status).toBe("written");
   s.event(finish, 2);
   s.command(submit("two"));
   s.result(s.data.cursor.attempt_id);
@@ -226,8 +231,8 @@ test("notice settlement across shutdown preserves the full kept draft", () => {
   s.command(restart);
   s.result(done.effects[0]?.effect_id);
   s.command(restart);
-  expect<unknown>(s.data.notices[0]?.progress).toBe("confirmed");
-  expect<unknown>(s.data.prompts[1]?.location).toBe("kept");
+  expect<unknown>(s.read().unconfirmed.length).toBe(0);
+  expect<unknown>(s.read().items[1]?.location).toBe("kept");
   expect<unknown>(s.data.prompts[1]?.submission.text).toBe(draft);
   expect<unknown>(
     s.command({ tag: "resume", by: "person" }).effects,
@@ -268,7 +273,7 @@ test("cold inbox is independent of a second session", () => {
   hot.event(finish, 1);
   expect<unknown>(hot.data.prompts[0]?.reply).toBe("completed");
   expect<unknown>(cold.data.cursor.phase).toBe("cold");
-  expect<unknown>(cold.data.prompts[0]?.location).toBe("waiting");
+  expect<unknown>(cold.read().items[0]?.location).toBe("waiting");
 });
 
 test("stalled notices have independent deadlines and exits preserve oldest first", () => {
@@ -292,9 +297,9 @@ test("stalled notices have independent deadlines and exits preserve oldest first
   ]);
   s.result(two.effects[0]?.effect_id);
   s.send(one.timers[0]?.timer);
-  expect<unknown>(s.data.notices.map((n) => n.progress)).toEqual([
-    "uncertain",
-    "confirmed",
+  expect<unknown>(s.read().notices.map((n) => n.status)).toEqual([
+    "unknown",
+    "written",
   ]);
   expect<unknown>(s.read().unconfirmed.map((n) => n.prompt)).toEqual(["one"]);
 });
@@ -314,9 +319,11 @@ test("foreign echoes only log, even during recovery", () => {
     expect<unknown>(ignored.log[0]).toContain("unrelated");
     expect<unknown>(s.state).toBe(before);
   }
-  expect<unknown>(s.data.prompts[0]?.location).toBe("kept");
+  expect<unknown>(s.read().items[0]?.location).toBe("unknown");
   s.event({ tag: "echo" }, 1);
-  expect<unknown>(s.data.prompts[0]?.location).toBe("delivered");
+  expect<unknown>(s.read().items[0]?.location).toBe("unknown");
+  s.result(w.effects[0]?.effect_id);
+  expect<unknown>(s.read().items[0]?.location).toBe("delivered");
 });
 
 test("each new start passes all gates, late results cannot settle it", () => {
@@ -345,7 +352,7 @@ test("each new start passes all gates, late results cannot settle it", () => {
   expect<unknown>(s.result(old).effects).toHaveLength(0);
   expect<unknown>(s.state).toBe(before);
   s.send(retry.timers[0]?.timer);
-  expect<unknown>(s.data.reason).toContain("Start unknown");
+  expect<unknown>(s.read().start?.reason).toContain("Start unknown");
   expect<unknown>(s.command(start).effects).toHaveLength(0);
 });
 
@@ -353,12 +360,20 @@ test("unknown old-side delivery offers only a link and no automatic resend", () 
   const s = new Story();
   s.command(create);
   const w = s.result(s.data.cursor.attempt_id);
-  expect<unknown>(w.effects[0]?.class).toBe("never_repeat");
+  expect<unknown>(w.effects[0]?.class).toBe("lookup");
   s.result(w.effects[0]?.effect_id, {
     tag: "not_written",
     proof: "held_as_draft",
   });
+  expect<unknown>(s.data.cursor.phase).toBe("uncertain");
   expect<unknown>(s.read().originalSession).toBe("/sessions/s");
+  expect<unknown>(s.read().items[0]).toEqual({
+    id: "one",
+    text: first.text,
+    location: "unknown",
+    reason: "Delivery unknown. Check the original session.",
+    link: "/sessions/s",
+  });
   expect<unknown>(s.command(restart).effects).toHaveLength(0);
   expect<unknown>(
     s.command({ tag: "resume", by: "person" }).effects,
@@ -374,7 +389,7 @@ test("older copy freezes pending work", () => {
   s.result(s.data.cursor.attempt_id);
   const id = s.data.cursor.attempt_id;
   s.command({ ...restart, restored: true });
-  expect<unknown>(s.data.prompts[0]?.location).toBe("kept");
+  expect<unknown>(s.read().items[0]?.location).toBe("unknown");
   const before = s.state;
   s.result(id);
   s.command(start);
@@ -405,7 +420,7 @@ test("invalid data and untrusted core replies produce no proposal", () => {
       code: "accepted",
     })),
   ).toBeInstanceOf(Refusal);
-  expect<unknown>(view("bad")).toBeInstanceOf(Bad);
+  expect<unknown>(view("bad", {})).toBeInstanceOf(Bad);
 });
 
 test("empty creation accepts the first text later, stale stop cannot stop it", () => {
@@ -503,4 +518,64 @@ test("the manifest decodes and each configured provider runs the same story in i
     expect<unknown>(s.data.provider).toEqual(fixture);
     expect<unknown>(s.data.prompts[0]?.reply).toBe("completed");
   }
+});
+
+test("native history survives missing, unreadable or stale Pack state", () => {
+  const s = new Story();
+  s.command(create);
+  const stale = s.state;
+  s.native.original = "old/other";
+  const w = s.result(s.data.cursor.attempt_id);
+  const id = w.effects[0]?.effect_id;
+  if (id === undefined) throw new Error("expected a write");
+  s.native.attempts.set(id, "held_as_draft");
+  for (const data of ["", "bad", stale, s.state]) {
+    const v = s.read(data);
+    expect<unknown>(v.items).toEqual([
+      {
+        id: "one",
+        text: first.text,
+        location: "unknown",
+        reason: "Delivery unknown. Check the original session.",
+        link: "/sessions/old%2Fother",
+      },
+    ]);
+  }
+  s.native.attempts.delete(id);
+  expect<unknown>(s.read().items[0]?.location).toBe("unknown");
+  s.native.attempts.set(id, "written");
+  expect<unknown>(s.read("bad").items[0]?.location).toBe("delivered");
+  expect<unknown>(s.read("bad").packAvailable).toBe(false);
+});
+
+test("lost create allows lookup only and keeps the original attempt visible", () => {
+  const s = new Story();
+  s.native.original = "other";
+  const a = s.command(create);
+  const id = a.effects[0]?.effect_id;
+  expect<unknown>(a.effects[0]?.class).toBe("lookup");
+  expect<unknown>(s.result(id, { tag: "unknown" }).effects).toHaveLength(0);
+  for (const command of [restart, create, start, submit("two"), start]) {
+    expect<unknown>(s.command(command).effects).toHaveLength(0);
+    expect<unknown>(s.read().start?.id).toBe(id);
+    expect<unknown>(s.read().start?.reason).toContain("Start unknown");
+    expect<unknown>(s.read().originalSession).toBe("/sessions/other");
+  }
+  expect<unknown>(s.result(id).effects.map((e) => e.kind)).toEqual([
+    "write_prompt",
+  ]);
+  expect<unknown>(s.read().start?.status).toBe("written");
+});
+
+test("a native notice result and a timer cannot overwrite actor text or decide delivery", () => {
+  const s = new Story();
+  s.boot();
+  const done = s.event(finish, 1);
+  const before = s.state;
+  expect<unknown>(before).not.toContain('"location"');
+  expect<unknown>(before).not.toContain('"progress"');
+  s.result(done.effects[0]?.effect_id);
+  s.send(done.timers[0]?.timer);
+  expect<unknown>(s.state).toBe(before);
+  expect<unknown>(s.read().unconfirmed).toHaveLength(0);
 });
