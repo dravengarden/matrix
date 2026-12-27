@@ -1,4 +1,10 @@
 import {
+  requestOf,
+  responseOf,
+  type Reply,
+  type Request as T_Request,
+} from "./worker.ts";
+import {
   decodePromptState,
   decodeCommandAnswer,
   Refusal as ContractRefusal,
@@ -7,10 +13,7 @@ import {
   type T_StartState,
 } from "../contract/contract.generated.ts";
 import {
-  decodeRequest,
-  decodeResponse,
   type T_RecordPage,
-  type T_Request,
   type T_Response,
   type T_Entry,
   type T_Approve,
@@ -123,46 +126,67 @@ export class Refused extends Error {}
 export async function command(
   raw: unknown,
   send: (url: string, options: RequestInit) => Promise<Response> = fetch,
-): Promise<T_Response> {
-  const request = decodeRequest(raw);
+): Promise<Reply> {
+  const request = requestOf(raw);
   if (request instanceof Refusal)
     throw new Refused(
       "Check " +
         (request.field !== "" ? request.field : "the fields") +
         ". Use a valid ID and up to 8,192 characters per prompt.",
     );
-  const response = await send("/v1/commands", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(request),
-    redirect: "error",
-    mode: "same-origin",
-    credentials: "same-origin",
-    cache: "no-store",
-    signal: AbortSignal.timeout(8000),
-  });
-  const rawReply = strictJson(await response.text(), 4 * 1024 * 1024, 24);
-  const refusalStatus = [400, 401, 403, 409, 422].includes(response.status);
-  const value = decodeResponse(rawReply);
-  if (value instanceof Refusal) {
-    const answer = decodeCommandAnswer(rawReply);
-    // A refusal gives a reason. Bare acceptance cannot replace a scoped receipt.
+  const body = JSON.stringify(request);
+  const delays = [50, 150];
+  for (;;) {
+    const response = await send("/v1/commands", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body,
+      redirect: "error",
+      mode: "same-origin",
+      credentials: "same-origin",
+      cache: "no-store",
+      signal: AbortSignal.timeout(8000),
+    });
+    const rawReply = strictJson(await response.text(), 4 * 1024 * 1024, 24);
+    const refusalStatus = [400, 401, 403, 409, 422].includes(response.status);
+    const value = responseOf(rawReply);
+    if (value instanceof Refusal) {
+      const answer = decodeCommandAnswer(rawReply);
+      // A refusal gives a reason. Bare acceptance cannot replace a scoped receipt.
+      if (
+        "operation" in request &&
+        request.tag !== "lookup" &&
+        !(answer instanceof ContractRefusal) &&
+        answer.tag === "not_accepted" &&
+        (response.ok || refusalStatus)
+      )
+        throw new Refused(answer.reason);
+      throw new Error("Unexpected service reply");
+    }
+    if (!matches(request, value)) throw new Error("Unexpected service reply");
     if (
-      "operation" in request &&
-      request.tag !== "lookup" &&
-      !(answer instanceof ContractRefusal) &&
-      answer.tag === "not_accepted" &&
-      (response.ok || refusalStatus)
-    )
-      throw new Refused(answer.reason);
-    throw new Error("Unexpected service reply");
+      response.status === 409 &&
+      request.tag === "prompt" &&
+      value.tag === "error" &&
+      value.field === "operation" &&
+      value.value === "" &&
+      (value.rule ===
+        "not accepted: session busy, retry with the same operation ID" ||
+        value.rule ===
+          "not accepted: session changed, retry with the same operation ID")
+    ) {
+      const delay = delays.shift();
+      if (delay !== undefined) {
+        await new Promise<void>((resolve) => setTimeout(resolve, delay));
+        continue;
+      }
+    }
+    if (value.tag === "error" && refusalStatus)
+      throw new Refused(value.field + " · " + value.rule);
+    if (!response.ok || value.tag === "error")
+      throw new Error("No confirmed response");
+    return value;
   }
-  if (!matches(request, value)) throw new Error("Unexpected service reply");
-  if (value.tag === "error" && refusalStatus)
-    throw new Refused(value.field + " · " + value.rule);
-  if (!response.ok || value.tag === "error")
-    throw new Error("No confirmed response");
-  return value;
 }
 
 export function approval(

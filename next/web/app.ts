@@ -1,3 +1,9 @@
+import type {
+  Request as T_Request,
+  History as T_RecordPage,
+  WorkerView,
+} from "./worker.ts";
+import { accountPanel } from "./account.ts";
 import {
   type Write,
   writeRequest,
@@ -10,9 +16,7 @@ import {
 import type {
   T_Entry,
   T_Approval,
-  T_RecordPage,
   T_Summary,
-  T_Request,
 } from "../crates/service/contract.generated.ts";
 
 import {
@@ -217,6 +221,31 @@ function question(why: T_Approval) {
   }
   return box;
 }
+function workerControls(row: HTMLElement, worker: WorkerView) {
+  const { attempt_id, state, reason } = worker;
+  const label = {
+    available: "Worker active",
+    ending: "Ending worker",
+    ended: "Worker ended",
+    unknown: "Worker exit unconfirmed",
+  }[state];
+  if (state !== "available" || reason !== undefined)
+    row.append(
+      line("span", reason !== undefined ? label + " · " + reason : label),
+    );
+  if (state === "available" || state === "unknown" || state === "ending") {
+    const end = button(
+      "End",
+      () => {
+        if (page?.worker?.attempt_id === attempt_id)
+          run(change({ tag: "end_worker", attempt_id }));
+      },
+      "stop end",
+    );
+    end.title = "End this worker and keep the conversation";
+    row.append(end);
+  }
+}
 function entry(item: T_Entry): HTMLElement {
   const article = document.createElement("article");
   const row = line("div", "", "row");
@@ -245,6 +274,7 @@ function entry(item: T_Entry): HTMLElement {
           "stop",
         ),
       );
+      if (page?.worker !== undefined) workerControls(row, page.worker);
       if (state.approval !== undefined)
         article.append(question(state.approval));
       break;
@@ -340,6 +370,7 @@ function history(record: T_RecordPage) {
     tab,
     items,
     record.summary,
+    record.worker,
     unresolved(selected).some((q) => q.tag === "resume"),
   ]);
   if (rendered === key) return;
@@ -347,6 +378,14 @@ function history(record: T_RecordPage) {
   const bottom = latest || atBottom();
   const previous = scroll.scrollTop;
   const nodes = items.map(entry);
+  if (
+    record.worker !== undefined &&
+    !items.some((item) => item.state.tag === "running")
+  ) {
+    const controls = line("div", "", "row");
+    workerControls(controls, record.worker);
+    nodes.push(controls);
+  }
   const start = record.summary.start;
   if (start.tag === "unknown") {
     const status = line(
@@ -460,11 +499,15 @@ function render() {
   for (const field of [first, name, source]) field.readOnly = active.has("");
 
   for (const b of document.querySelectorAll(
-    "article button, .reason button, #uncertain button",
+    "article button, .reason button, #uncertain button, .end",
   )) {
     if (b instanceof HTMLButtonElement)
       b.disabled =
-        disconnected || busy() || (!b.classList.contains("lookup") && locked);
+        disconnected ||
+        busy() ||
+        (b.classList.contains("end")
+          ? !fresh
+          : !b.classList.contains("lookup") && locked);
   }
   el("hint").textContent = busy()
     ? "Waiting for the service…"
@@ -477,11 +520,13 @@ function render() {
           : "Ctrl / ⌘ + Enter to send";
 }
 
+const refreshAccount = accountPanel(el("account"));
 async function refresh() {
   clearTimeout(timer);
   const token = ++revision;
   const id = selected;
   if (busy() || document.hidden) return;
+  run(refreshAccount());
   try {
     const [ls, result] = await Promise.allSettled([
       command({ tag: "list" }),
@@ -503,6 +548,10 @@ async function refresh() {
     const record = result.value;
     if (record?.tag === "record") {
       page = record;
+      if (record.worker?.state === "ended" && messages.get(id) === endNotice) {
+        messages.delete(id);
+        show("notice", "");
+      }
       fresh = true;
       for (const q of unresolved(id)) if (confirmed(page, q)) remove(q);
     }
@@ -602,7 +651,10 @@ type FormFields<T> = {
 };
 type Change =
   | FormFields<
-      Extract<T_Request, { tag: "stop" | "approve" | "prompt" | "resume" }>
+      Extract<
+        T_Request,
+        { tag: "stop" | "approve" | "prompt" | "resume" | "end_worker" }
+      >
     >
   | (FormFields<Extract<T_Request, { tag: "create" }>> & {
       readonly session: string;
@@ -639,6 +691,7 @@ function sameAction(old: Write, q: Write) {
   );
 }
 
+const endNotice = "End requested. Check the worker state for confirmation.";
 async function submit(q: Write, retry: boolean) {
   const origin = selected;
   const { session } = q;
@@ -663,6 +716,10 @@ async function submit(q: Write, retry: boolean) {
   let submitted = false;
   try {
     await command(q);
+    if (q.tag === "end_worker") {
+      messages.set(origin, endNotice);
+      if (selected === origin) show("notice", endNotice);
+    }
     remove(q);
     submitted = true;
   } catch (e) {

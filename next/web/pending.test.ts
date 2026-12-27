@@ -47,7 +47,16 @@ const prompt = change({
 const resume = change({ tag: "resume", session: "s", operation: "b" });
 
 test("a dropped request or answer survives reload until an explicit exact repeat", async () => {
-  for (const q of [prompt, resume]) {
+  for (const q of [
+    prompt,
+    resume,
+    change({
+      tag: "end_worker",
+      session: "s",
+      operation: "c",
+      attempt_id: "target",
+    }),
+  ]) {
     const store = new BrowserStore();
     const writes: unknown[] = [];
     const proxy = async (_: string, init: RequestInit) => {
