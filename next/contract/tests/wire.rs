@@ -56,3 +56,59 @@ fn byte_budget_and_duplicate_keys() {
     let dup = br#"{"now_ms":1,"input_id":"x","input_id":"y","state":"","input":{"tag":"message","payload":""}}"#;
     assert!(actor_contract::decode::<ActorInput>(dup).is_err());
 }
+
+const STATE: usize = 106_496;
+const PAYLOAD: usize = 65_536;
+
+#[test]
+fn bounded_state_and_payload_fit_together_after_escaping() {
+    let state = "\0".repeat(STATE);
+    let payload = "\0".repeat(PAYLOAD);
+    let id = "z".repeat(256);
+    let max = 9_007_199_254_740_991_u64;
+    for input in [
+        json!({"tag":"timer","timer_id":id,"payload":payload}),
+        json!({"tag":"message","payload":payload}),
+        json!({"tag":"worker_event","payload":payload}),
+        json!({"tag":"message","payload":json!({"tag":"stop","prompt":id}).to_string()}),
+    ] {
+        let bytes =
+            serde_json::to_vec(&json!({"now_ms":max,"input_id":id,"state":state,"input":input}))
+                .unwrap();
+        assert!(bytes.len() <= 1 << 20);
+        actor_contract::decode::<ActorInput>(&bytes).unwrap();
+    }
+    let mut input = json!({"now_ms":0,"input_id":"x","state":"","input":{"tag":"message","payload":"🦀".repeat(PAYLOAD)}});
+    assert!(roundtrip::<ActorInput>(&input).is_some());
+    input["input"]["payload"] = json!("x".repeat(PAYLOAD + 1));
+    assert!(roundtrip::<ActorInput>(&input).is_none());
+}
+
+#[test]
+fn proposal_cannot_block_the_next_turn() {
+    let mut p = json!({"state":"x".repeat(STATE),"log":[],"messages":[],"timers":[],"effects":[]});
+    assert!(roundtrip::<Proposal>(&p).is_some());
+    for len in [STATE + 1, 1_048_400] {
+        p["state"] = json!("x".repeat(len));
+        assert!(roundtrip::<Proposal>(&p).is_none());
+    }
+    p["state"] = json!("");
+    for (field, row) in [
+        (
+            "messages",
+            json!({"actor":"a","input_id":"m","input":{"tag":"message","payload":"x".repeat(PAYLOAD+1)}}),
+        ),
+        (
+            "timers",
+            json!({"due_ms":0,"timer":{"tag":"timer","timer_id":"t","payload":"x".repeat(PAYLOAD+1)}}),
+        ),
+        (
+            "effects",
+            json!({"kind":"test","effect_id":"e","class":"lookup","payload":"x".repeat(PAYLOAD+1)}),
+        ),
+    ] {
+        p[field] = json!([row]);
+        assert!(roundtrip::<Proposal>(&p).is_none(), "{field}");
+        p[field] = json!([]);
+    }
+}

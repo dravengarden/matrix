@@ -27,6 +27,14 @@ TypeScript imports the `T_*` types and `decode*` functions from
 `strictJson(text, 1048576, 32)`. Retain rejected input for inspection.
 Treat rejection details as private input.
 
+The 1 MiB wire limit includes JSON escaping. In compact UTF-8 JSON the
+106,496 state scalars and 65,536 payload scalars cost at most 1,032,192
+bytes together, even if every scalar needs a six-byte escape. This leaves
+16 KiB for the fixed envelope and bounded IDs. A session text of at most
+8,192 scalars fits inside the payload even after the inner JSON encoding.
+Only the native side may supply an event or effect result. An outgoing
+message carries a plain message.
+
 The envelope carries opaque state and payload strings. Each actor owns their
 schema and validates them before use. A proposal becomes actionable only
 after its entire turn commits. A requested effect class grants no rights.

@@ -1,7 +1,7 @@
 namespace Session;
 
 alias Key = Token<"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:/-", 256>;
-alias Body = Text<65536>;
+alias Body = Text<8192>;
 alias Count = Int<0, 9007199254740991>;
 alias Flag = Bool;
 alias Keys = List<Key, 128>;

@@ -10,11 +10,13 @@ cargo run -p service -- --fake fixture
 
 ```sh
 cargo run -p cli -- --endpoint "$endpoint" create c s fixture
+cargo run -p cli -- --endpoint "$endpoint" lookup s c
 cargo run -p cli -- --endpoint "$endpoint" prompt p s 'First question'
 cargo run -p cli -- --endpoint "$endpoint" prompt q s 'Second question'
 cargo run -p cli -- --endpoint "$endpoint" list
 cargo run -p cli -- --endpoint "$endpoint" history s
 cargo run -p cli -- --endpoint "$endpoint" approve a s p allow 1 1
+cargo run -p cli -- --endpoint "$endpoint" lookup s a
 cargo run -p cli -- --endpoint "$endpoint" stop b s q
 cargo run -p cli -- --endpoint "$endpoint" reasons s
 ```
@@ -27,8 +29,8 @@ and exits unsuccessfully on refusal. A transport failure during a change
 leaves its outcome unknown. Inspect the session before acting. The CLI never
 retries a change or follows a redirect.
 
-Choose a fresh operation ID for each change. Exact repeats return the same
-receipt. Reusing an accepted ID with different input fails. Create can take
+Choose a fresh operation ID for each change. Exact repeats reuse the original
+operation. A repeated create reports the current start state. Reusing an accepted ID with different input fails. Create can take
 an optional first text. Its operation ID then identifies that prompt too.
 An accepted receipt acknowledges intake only.
 
@@ -38,7 +40,20 @@ sequence from the waiting entry. Approve takes those values in that order,
 with one selected option. Stop names a prompt. A stopped or denied item stays
 in history with its reason. Reasons omits delivered items. When an outcome
 is unknown the entry stays waiting with a reference to the previous session.
-That reference is synthetic. No second draft or automatic resend is offered.
+That reference is synthetic. If the previous service may hold a draft,
+the fixture rejects the same text under a new ID in this session. It offers
+no local draft or resend.
+
+For an unknown start, use `lookup SESSION CREATE_OPERATION`. For an unknown
+write, use `lookup SESSION APPROVAL_OPERATION`. The waiting reason gives the
+attempt ID. Lookup checks that it belongs to that session and reports the
+current history without creating or sending anything. Only configured test
+fixtures simulate finding confirmation.
+
+Rust keeps accepted text and reads start and write outcomes from its own
+attempt records. Tests can simulate a failed, timed out, limited or unreadable
+Pack. History remains available, and pending work without a known start
+outcome stays unknown. Other pending work shows the availability reason.
 
 The fixture stores at most 64 sessions and 32 prompts per session. It refuses
 new work at capacity and keeps existing records available. It forgets all
