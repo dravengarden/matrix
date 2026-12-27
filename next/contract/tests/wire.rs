@@ -113,3 +113,24 @@ fn proposal_cannot_block_the_next_turn() {
         p[field] = json!([]);
     }
 }
+
+#[test]
+fn command_boundaries() {
+    let cases: std::collections::BTreeMap<String, Vec<(bool, Value)>> =
+        serde_json::from_str(include_str!("commands.json")).unwrap();
+    for (name, fixtures) in cases {
+        for (valid, value) in fixtures {
+            let result = match name.as_str() {
+                "PromptRef" => roundtrip::<actor_contract::PromptRef>(&value),
+                "ReplyRef" => roundtrip::<actor_contract::ReplyRef>(&value),
+                "CommandAnswer" => roundtrip::<actor_contract::CommandAnswer>(&value),
+                "Proposal" => roundtrip::<Proposal>(&value),
+                "Resume" => roundtrip::<actor_contract::Resume>(&value),
+                "PromptState" => roundtrip::<actor_contract::PromptState>(&value),
+                "StartState" => roundtrip::<actor_contract::StartState>(&value),
+                _ => panic!("unknown fixture {name}"),
+            };
+            assert_eq!(result.as_ref(), valid.then_some(&value), "{name}: {value}");
+        }
+    }
+}

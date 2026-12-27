@@ -53,7 +53,7 @@ function guard(t: Shape): string | undefined {
     case "int":
       return `typeof raw === "number" && Number.isSafeInteger(raw) && raw >= ${t.min} && raw <= ${t.max}`;
     case "text":
-      return `typeof raw === "string" && raw.isWellFormed() && Array.from(raw).length <= ${t.max}`;
+      return `typeof raw === "string" && raw.isWellFormed() && ${t.nonblank === true ? "/[^\\p{White_Space}]/u.test(raw) && " : ""}Array.from(raw).length <= ${t.max}`;
     case "token":
       return `typeof raw === "string" && raw.length > 0 && raw.length <= ${t.max} && ${quote(t.first)}.includes(raw.charAt(0)) && Array.from(raw.slice(1)).every(c => ${quote(t.rest)}.includes(c))`;
     case "bool":
