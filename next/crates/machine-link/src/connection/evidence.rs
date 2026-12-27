@@ -105,6 +105,7 @@ impl<L: Ledger> Inner<L> {
         let v = self.ledger.view(id)?.ok_or(Error::Stale)?;
         if self.phase != super::Phase::Online
             || self.pending.is_some()
+            || v.worker_fault
             || &v.binding != binding
             || binding.worker.is_none()
             || self.workers.get(id).is_some_and(super::wire::live)
@@ -139,6 +140,7 @@ impl<L: Ledger> Inner<L> {
         let view = self.ledger.view(&a.session)?.ok_or(Error::Stale)?;
         let r = self.ledger.receipt(&a.attempt_id)?.ok_or(Error::Stale)?;
         if &r.request.attempt != a
+            || view.worker_fault
             || a.epoch > view.binding.epoch
             || (a.epoch < view.binding.epoch && !matches!(r.request.action, Action::Prompt(_)))
             || match r.request.action {

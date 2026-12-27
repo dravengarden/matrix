@@ -69,8 +69,12 @@ impl<R: MachineRoute> MachineJournal<R> {
             .ok_or(Error::Unclaimed)
     }
 }
-fn storage(_: anyhow::Error) -> Error {
-    Error::Storage
+fn storage(error: anyhow::Error) -> Error {
+    // A conflicting replay or a full transcript belongs to one stream.
+    match error.downcast_ref::<transcript::Error>() {
+        Some(transcript::Error::Storage) | None => Error::Storage,
+        Some(_) => Error::Conflict,
+    }
 }
 
 pub(super) fn view(tx: &Transaction<'_>, session: &str) -> Result<Option<View>> {

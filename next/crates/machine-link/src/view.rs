@@ -51,6 +51,9 @@ pub struct View {
     /// A reconnect can still list the worker that preceded this start.
     #[serde(default)]
     pub previous_worker: Option<String>,
+    /// Only a matching snapshot can re-establish this session's route.
+    #[serde(default)]
+    pub worker_fault: bool,
     pub position: u64,
     pub turn: Option<String>,
     pub permissions: BTreeSet<String>,
@@ -80,6 +83,7 @@ impl View {
         Ok(Self {
             binding: session,
             previous_worker: None,
+            worker_fault: false,
             position: 0,
             turn: None,
             permissions: BTreeSet::new(),
@@ -96,9 +100,7 @@ impl View {
             && s.session_id == self.binding.launch.session_id
             && s.agent_no == self.binding.launch.agent_no
             && s.generation == self.binding.launch.generation
-            && s.launch
-                .as_ref()
-                .is_none_or(|launch| launch == &self.binding.launch)
+            && s.launch.as_ref() == Some(&self.binding.launch)
     }
     pub fn turn(&self) -> Option<&str> {
         self.turn.as_deref()

@@ -155,7 +155,9 @@ async fn error_holds_account_before_another_claim() -> Result<()> {
     v.binding.launch.provider = "codex".into();
     adapter.bind(&v, Some(&old), None).unwrap();
     let link = Link::new("node".into(), adapter, lab.store.clone());
-    let c = open(&link, &peer, "again", vec![worker(0)]);
+    let mut w = worker(0);
+    w["launch"] = json!(v.binding.launch);
+    let c = open(&link, &peer, "again", vec![w]);
     let raw = event(
         1,
         json!({"event":"error","message":"Internal error: {\"codexErrorInfo\":\"usageLimitExceeded\"}"}),
