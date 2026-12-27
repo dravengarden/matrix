@@ -6,6 +6,8 @@
 // option id the worker understands: `accept:<content JSON>`, `accept` (a URL
 // elicitation or an empty form) or `decline`.
 
+import { joinedSession } from "./joinedSession";
+
 export interface ElicitationChoice {
   value: string;
   title: string;
@@ -468,6 +470,31 @@ export function elicitationComplete(
     }
     return true;
   });
+}
+
+/** The most characters the new Matrix takes as the content of a form. */
+export const JOINED_ANSWER_LIMIT = 8192;
+
+/** Why a form of a new Matrix session cannot be submitted, said before anything
+ *  is sent. That service keeps answers like prompts, so it takes no secret. */
+export function joinedAnswerProblem(
+  sessionId: string,
+  fields: readonly ElicitationField[],
+  values: ElicitationValues,
+): string | null {
+  if (!joinedSession(sessionId)) return null;
+  if (asksSecret(sessionId, fields)) {
+    return "This question asks for a secret. Secret input is not supported here. Decline it and give the agent the value another way.";
+  }
+  const content = elicitationAnswer(fields, values).slice(ELICITATION_ACCEPT.length + 1);
+  return codePointLength(content) > JOINED_ANSWER_LIMIT
+    ? "This answer is too long to send. Shorten it."
+    : null;
+}
+
+/** Whether nothing may be typed into this form: a field of it is secret. */
+export function asksSecret(sessionId: string, fields: readonly ElicitationField[]): boolean {
+  return joinedSession(sessionId) && fields.some((field) => field.secret);
 }
 
 /** The option id that accepts the form with these values. Empty optional

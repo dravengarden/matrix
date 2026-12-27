@@ -59,7 +59,7 @@ function Harness({
   elicitation: Elicitation;
   answers: string[];
 }): React.JSX.Element {
-  const form = useElicitationForm("r-1", elicitation, (answer) => answers.push(answer));
+  const form = useElicitationForm("s-1", "r-1", elicitation, (answer) => answers.push(answer));
   return (
     <Stack spacing={1} sx={{ width: 420, p: 2 }} data-harness>
       <ElicitationFields

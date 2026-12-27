@@ -89,7 +89,8 @@ function PermissionCard(
           elicitation={item.elicitation}
           values={controller.form.values}
           setValue={controller.form.setValue}
-          disabled={controller.status.busyId !== null}
+          disabled={controller.status.busyId !== null || controller.form.closed}
+          problem={controller.form.problem}
           seenKey={request.key}
         />
       ) : controller.choices.length === 0 ? (

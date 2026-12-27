@@ -18,6 +18,7 @@ import {
 } from "./ui";
 import { handleOptionListKey } from "./desktop/commands/widgetFormKeys";
 import {
+  asksSecret,
   autoResolutionSecondsLeft,
   type Elicitation,
   ELICITATION_ACCEPT,
@@ -29,6 +30,7 @@ import {
   type ElicitationValue,
   type ElicitationValues,
   initialElicitationValues,
+  joinedAnswerProblem,
 } from "./elicitation";
 
 export interface ElicitationChoiceButton {
@@ -44,6 +46,7 @@ export interface ElicitationChoiceButton {
  *  choices each approval surface draws with its own buttons. Surfaces are
  *  reused across requests, so the answers reset when the request changes. */
 export function useElicitationForm(
+  sessionId: string,
   requestId: string,
   elicitation: Elicitation | null,
   respond: (optionId: string) => void,
@@ -51,6 +54,10 @@ export function useElicitationForm(
   values: ElicitationValues;
   setValue: (id: string, value: ElicitationValue) => void;
   choices: ElicitationChoiceButton[];
+  /** Why this form cannot be submitted here. */
+  problem: string | null;
+  /** The form takes no input at all. */
+  closed: boolean;
 } {
   const fields = elicitation?.mode === "form" ? elicitation.fields : [];
   const [state, setState] = useState<{ requestId: string; values: ElicitationValues }>(() => ({
@@ -72,8 +79,9 @@ export function useElicitationForm(
     },
     [fields, requestId],
   );
-  if (!elicitation) return { values, setValue, choices: [] };
-  const complete = elicitationComplete(fields, values);
+  if (!elicitation) return { values, setValue, choices: [], problem: null, closed: false };
+  const problem = joinedAnswerProblem(sessionId, fields, values);
+  const complete = problem === null && elicitationComplete(fields, values);
   const choices: ElicitationChoiceButton[] = [
     {
       id: ELICITATION_ACCEPT,
@@ -95,7 +103,7 @@ export function useElicitationForm(
       run: () => respond(ELICITATION_DECLINE),
     },
   ];
-  return { values, setValue, choices };
+  return { values, setValue, choices, problem, closed: asksSecret(sessionId, fields) };
 }
 
 /** Choices for a non-elicitation permission or an invalid/unrenderable
@@ -472,6 +480,7 @@ export function ElicitationFields({
   values,
   setValue,
   disabled,
+  problem = null,
   seenKey,
   shrinkable = false,
   desktop = false,
@@ -481,6 +490,7 @@ export function ElicitationFields({
   values: ElicitationValues;
   setValue: (id: string, value: ElicitationValue) => void;
   disabled: boolean;
+  problem?: string | null | undefined;
   seenKey?: string | undefined;
   shrinkable?: boolean | undefined;
   desktop?: boolean | undefined;
@@ -549,6 +559,13 @@ export function ElicitationFields({
           disabled={disabled}
           desktop={desktop}
         />
+      )}
+      {problem === null ? null : (
+        <Box role="alert" data-elicitation-problem="">
+          <Text role="caption" tone="warning">
+            {problem}
+          </Text>
+        </Box>
       )}
       <ScrollEdges />
     </Box>

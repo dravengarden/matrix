@@ -11,6 +11,7 @@ import { extname, join, normalize } from "node:path";
 import { text as readText } from "node:stream/consumers";
 import { setTimeout as pause } from "node:timers/promises";
 import { chromium, webkit, type BrowserContext, type Page } from "playwright";
+import { answerAll, asking, Questions } from "./answers.mts";
 
 type Json = Readonly<Record<string, unknown>>;
 const record = (value: unknown): value is Json =>
@@ -25,6 +26,7 @@ const results = process.env["RESULTS"];
 const rounds = Number(process.env["ROUNDS"] ?? "2");
 
 const sessions = new Map<string, Prompt[]>();
+let asks = new Questions();
 let commands: Json[] = [];
 let requests: string[] = [];
 let held = 0;
@@ -49,9 +51,10 @@ function summary(id: string): Json {
     questions: 0,
     queued: 0,
     start: { tag: "ready" },
+    ...(id === asking ? { last: transcript(id)["last"], ...asks.counts } : {}),
   };
 }
-function transcript(id: string): Json {
+function transcript(id: string, after = 0): Json {
   const events: Json[] = [];
   function put(event: unknown, prompt?: string): void {
     const position = events.length + 1;
@@ -73,12 +76,13 @@ function transcript(id: string): Json {
     update: { sessionUpdate, content: { type: "text", text } },
   });
   put(say("agent_message_chunk", history(id)));
+  if (id === asking) asks.play(put);
   for (const { operation, text } of sessions.get(id) ?? []) {
     put({ event: "turn_started", turn_id: operation, command_id: operation });
     put(say("user_message_chunk", text), operation);
     put({ event: "turn_ended", turn_id: operation, stop_reason: "end_turn" });
   }
-  return { events, first: 1, last: events.length };
+  return { events: events.slice(after, after + 128), first: 1, last: events.length };
 }
 function page(id: string): Json {
   const items = (sessions.get(id) ?? []).map(({ operation, text }) => ({
@@ -86,6 +90,7 @@ function page(id: string): Json {
     text,
     state: { tag: "ended", reason: "done" },
   }));
+  if (id === asking) return { tag: "record", summary: summary(id), items: [asks.item()], queue: { prompts: [] } };
   return { tag: "record", summary: summary(id), items, queue: { prompts: [] } };
 }
 async function command(asked: Json): Promise<readonly [number, Json]> {
@@ -101,14 +106,26 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
   const prompts = sessions.get(id);
   if (prompts === undefined)
     return [422, { tag: "error", field: "session", rule: "expected an existing session", value: id }];
+  const changed = (): void => {
+    for (const watcher of pages) watcher.write(JSON.stringify({ session: id }) + "\n");
+  };
   switch (asked["tag"]) {
+    case "approve":
+      if (!asks.approve(asked))
+        return [409, { tag: "error", field: "request", rule: "not accepted: no open question", value: "" }];
+      changed();
+      return [200, { tag: "accepted", session: id, operation }];
+    case "stop":
+      asks.stop();
+      changed();
+      return [200, { tag: "accepted", session: id, operation }];
     case "history":
       return [200, page(id)];
     case "create":
       return [200, { tag: "accepted", session: id, operation }];
     case "prompt":
       prompts.push({ operation, text: String(asked["text"]) });
-      for (const watcher of pages) watcher.write(JSON.stringify({ session: id }) + "\n");
+      changed();
       return [200, { tag: "accepted", session: id, operation }];
     default:
       return [200, { tag: "lookup_result", operation, record: page(id) }];
@@ -142,7 +159,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
   }
   const asked: unknown = body === "" ? {} : JSON.parse(body);
   assert(record(asked));
-  if (path === "/v1/transcript") return json(transcript(String(asked["session"])));
+  if (path === "/v1/transcript") return json(transcript(String(asked["session"]), Number(asked["after"] ?? 0)));
   if (path.endsWith("/v1/commands")) {
     commands.push(asked);
     const [status, answer] = await command(asked);
@@ -280,6 +297,16 @@ const cases: Readonly<
     }
     assert.deepEqual(prompts(), [], "sent without a live list");
     assert(commands.length > 1, "it asks again");
+  },
+  // Every form and approval of the released Codex adapter, answered by hand.
+  async answers(context, url, phone) {
+    const page = await opened(context, url, phone);
+    asks = new Questions();
+    sessions.set(asking, []);
+    commands = [];
+    await page.goto(url + "?session=" + asking);
+    await answerAll(page, phone, asks);
+    assert.equal(await page.getByText(/old Matrix/i).count(), 0);
   },
   async missing(context, url, phone) {
     const page = await opened(context, url, phone);

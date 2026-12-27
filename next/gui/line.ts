@@ -41,6 +41,19 @@ const waitingApproval = (item: T_Entry): T_Approval | undefined => {
     ? item.state.reason
     : undefined;
 };
+/** The most characters the service takes as the content of a form. */
+const ANSWER_LIMIT = 8192;
+/** The GUI puts the content of a form behind its option, the service takes it apart. */
+const chosen = (
+  options: readonly string[],
+  given: unknown,
+): { readonly option: string; readonly answer?: string } | undefined => {
+  if (typeof given !== "string") return undefined;
+  if (options.includes(given)) return { option: given };
+  return given.startsWith("accept:") && options.includes("accept")
+    ? { option: "accept", answer: given.slice("accept:".length) }
+    : undefined;
+};
 const active = (item: T_Entry): boolean =>
   item.state.tag === "running" ||
   item.state.tag === "sending" ||
@@ -541,11 +554,12 @@ export class Matrix {
         );
         const item = matches?.length === 1 ? matches[0] : undefined;
         const question = item === undefined ? undefined : waitingApproval(item);
-        if (
-          question === undefined ||
-          !question.options.some((option) => option === message["option_id"])
-        )
+        const choice =
+          question === undefined ? undefined : chosen(question.options, message["option_id"]);
+        if (question === undefined || choice === undefined)
           return this.#error(session, "No single open question matches this choice.");
+        if (choice.answer !== undefined && Array.from(choice.answer).length > ANSWER_LIMIT)
+          return this.#error(session, "This answer is too long. Nothing was sent.");
         await this.#act(session, {
           tag: "approve",
           operation: `c-${crypto.randomUUID()}`,
@@ -553,7 +567,7 @@ export class Matrix {
           epoch: question.epoch,
           sequence: question.sequence,
           request: question.request,
-          option: message["option_id"],
+          ...choice,
         });
         return;
       }

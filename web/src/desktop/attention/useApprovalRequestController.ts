@@ -17,7 +17,12 @@ export function useDesktopPermissionController(
   const item = request.item;
   const status = useAttentionAnswerStatus(answers, request.key);
   const respond = (optionId: string) => answers.answerPermission(request, optionId);
-  const form = useElicitationForm(item.requestId, item.elicitation, respond);
+  const form = useElicitationForm(
+    request.owner.sessionId,
+    item.requestId,
+    item.elicitation,
+    respond,
+  );
   const raw = item.elicitation
     ? form.choices
     : permissionFallbackChoices(item.options, item.invalidElicitation, respond);

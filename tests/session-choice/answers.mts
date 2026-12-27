@@ -1,0 +1,195 @@
+// The questions and approvals of the released Codex adapter, as recorded from the
+// real worker, answered in the page by hand. The stand-in plays one session.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import type { Locator, Page } from "playwright";
+
+type Json = Readonly<Record<string, unknown>>;
+interface Asked {
+  readonly name: string;
+  readonly request: {
+    readonly request_id: string;
+    readonly tool_call: unknown;
+    readonly options: readonly { readonly optionId: string; readonly name: string }[];
+  };
+  readonly content?: Readonly<Record<string, unknown>>;
+  readonly secret?: boolean;
+}
+interface Step extends Asked {
+  /** What the service has to receive. */
+  readonly option: string;
+}
+const recorded = JSON.parse(
+  readFileSync(new URL("../../next/gui/fixture/forms.json", import.meta.url), "utf8"),
+) as readonly Asked[];
+const form = (name: string): Asked => {
+  const found = recorded.find((row) => row.name === name);
+  assert(found, name);
+  return found;
+};
+const steps: readonly Step[] = [
+  ...recorded.flatMap((row): Step[] =>
+    row.content !== undefined || row.name === "web page"
+      ? [{ ...row, option: "accept" }]
+      : row.secret === true
+        ? [{ ...row, option: "decline" }]
+        : row.request.options.map(({ optionId }) => ({ ...row, option: optionId })),
+  ),
+  { ...form("several"), option: "decline" },
+  { ...form("free text"), name: "too long", option: "decline" },
+  { ...form("single choice"), name: "stop", option: "" },
+].map((row, at) => ({ ...row, request: { ...row.request, request_id: "ask-" + String(at) } }));
+
+export const asking = "n-asks";
+export class Questions {
+  #at = 0;
+  #stopped = false;
+  readonly taken: Json[] = [];
+  get open(): Step | undefined {
+    return this.#stopped ? undefined : steps[this.#at];
+  }
+  get counts(): Json {
+    const question = this.open?.request.options.some(({ optionId }) => optionId === "accept");
+    return this.open === undefined
+      ? {}
+      : { activity: "busy", approvals: question ? 0 : 1, questions: question ? 1 : 0 };
+  }
+  item(): Json {
+    const open = this.open;
+    if (open === undefined)
+      return { prompt: "ask", text: "Ask me", state: { tag: "ended", reason: "stopped" } };
+    const { request_id: request, options } = open.request;
+    return {
+      prompt: "ask",
+      text: "Ask me",
+      state: {
+        tag: "running",
+        approval: {
+          tag: "approval",
+          epoch: 1,
+          sequence: 10 + this.#at,
+          request,
+          question: "question",
+          options: options.map(({ optionId }) => optionId),
+        },
+      },
+    };
+  }
+  play(put: (event: unknown) => void): void {
+    put({ event: "turn_started", turn_id: "ask", command_id: "ask" });
+    steps.slice(0, this.#at + 1).forEach(({ request }, at) => {
+      put(request);
+      const answer = this.taken[at];
+      if (answer !== undefined)
+        put({
+          event: "permission_resolved",
+          request_id: request.request_id,
+          option_id: answer["option"],
+        });
+    });
+    if (!this.#stopped) return;
+    put({ event: "permission_resolved", request_id: this.#request(), option_id: null });
+    put({ event: "turn_ended", turn_id: "ask", stop_reason: "cancelled" });
+  }
+  #request(): string {
+    return steps[this.#at]?.request.request_id ?? "";
+  }
+  approve(asked: Json): boolean {
+    if (this.open === undefined || asked["request"] !== this.#request()) return false;
+    this.taken.push(asked);
+    this.#at++;
+    return true;
+  }
+  stop(): void {
+    this.#stopped = true;
+  }
+}
+
+async function fill(
+  card: Locator,
+  content: Readonly<Record<string, unknown>>,
+  step: Step,
+): Promise<void> {
+  interface Property {
+    readonly title?: string;
+    readonly items?: {
+      readonly anyOf?: readonly { readonly const: string; readonly title: string }[];
+    };
+  }
+  const call = step.request.tool_call as {
+    _cowboy: { elicitation: { requestedSchema: { properties: Record<string, Property> } } };
+  };
+  const { properties } = call._cowboy.elicitation.requestedSchema;
+  const named = (id: string, value: unknown): string =>
+    properties[id]?.items?.anyOf?.find((choice) => choice.const === value)?.title ?? String(value);
+  for (const [id, value] of Object.entries(content)) {
+    const title = properties[id]?.title ?? id;
+    const box = card.getByRole("textbox", { name: title, exact: true });
+    const number = card.getByRole("spinbutton", { name: title, exact: true });
+    if ((await box.count()) > 0) await box.fill(String(value));
+    else if ((await number.count()) > 0) await number.fill(String(value));
+    else {
+      const group = card.locator(
+        `[role=radiogroup][aria-label="${title}"], [role=group][aria-label="${title}"]`,
+      );
+      for (const pick of Array.isArray(value) ? value : [value === true ? title : value])
+        await group.getByText(named(id, pick), { exact: true }).first().click();
+    }
+  }
+}
+
+export async function answerAll(page: Page, phone: boolean, asks: Questions): Promise<void> {
+  const until = async (what: string, check: () => boolean | Promise<boolean>): Promise<void> => {
+    for (const end = Date.now() + 12_000; !(await check()); await page.waitForTimeout(50))
+      if (Date.now() > end) throw new Error("timeout: " + what);
+  };
+  for (const [at, step] of steps.entries()) {
+    const id = step.request.request_id;
+    const card = page
+      .locator(`[data-approval-target="permission:${id}"]`)
+      .filter({ visible: true })
+      .first();
+    await card.waitFor();
+    // The page ignores a press meant for what the card has just covered.
+    await page.waitForTimeout(900);
+    if (step.name === "stop") {
+      await page
+        .getByRole("button", { name: phone ? "cancel" : /stop/i, exact: phone })
+        .first()
+        .click();
+      await page.getByRole("dialog").getByRole("button", { name: /^stop/i }).click();
+      await until("stop", () => asks.open === undefined);
+      await card.waitFor({ state: "detached" });
+      break;
+    }
+    const button = (name: string): Locator => card.getByRole("button", { name }).first();
+    const submit = button("Submit");
+    if (step.secret === true) {
+      await card.getByText("Secret input is not supported here", { exact: false }).waitFor();
+      assert(await submit.isDisabled(), "a secret can be submitted");
+      assert(await card.locator("input[type=password]").isDisabled(), "a secret can be typed");
+    } else if (step.name === "too long") {
+      await card.getByRole("textbox").first().fill("x".repeat(9000));
+      await card.getByText("This answer is too long", { exact: false }).waitFor();
+      assert(await submit.isDisabled(), "a long answer can be submitted");
+    } else if (step.content !== undefined && step.option === "accept")
+      await fill(card, step.content, step);
+    const label =
+      step.option === "accept"
+        ? step.name === "web page"
+          ? "Done"
+          : "Submit"
+        : (step.request.options.find(({ optionId }) => optionId === step.option)?.name ?? "");
+    await button(label).click();
+    await until("answer " + step.name + " " + step.option, () => asks.taken.length > at);
+    const got = asks.taken[at];
+    assert.equal(got?.["option"], step.option, step.name);
+    assert.deepEqual(
+      got["answer"] === undefined ? undefined : JSON.parse(String(got["answer"])),
+      step.option === "accept" ? step.content : undefined,
+      step.name,
+    );
+    console.log("answered", phone ? "phone" : "desktop", step.name, step.option);
+  }
+  assert.equal(asks.taken.length, steps.length - 1);
+}

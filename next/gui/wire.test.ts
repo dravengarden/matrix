@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { record, decodeEvent, Refusal } from "../crates/service/contract.generated.ts";
+import forms from "./fixture/forms.json";
 import { Matrix } from "./line.ts";
 import { Service } from "./service.ts";
 import { shown, type Json } from "./wire.ts";
@@ -458,6 +459,68 @@ test("an approval with the same request ID on two active entries cannot choose a
     option_id: "yes",
   });
   expect(calls).toEqual([]);
+});
+const asking = async (id: string, options: readonly string[]) => {
+  const sent: Json[] = [];
+  const out: Json[] = [];
+  const line = client((body) => {
+    if (body["tag"] === "list") return listing;
+    if (body["tag"] === "approve") {
+      sent.push(body);
+      return { tag: "accepted", session, operation: body["operation"] };
+    }
+    if (body["tag"] !== "history") return page([]);
+    const approval = {
+      tag: "approval",
+      epoch: 1,
+      sequence: 2,
+      request: id,
+      question: "ask",
+      options,
+    };
+    return {
+      ...history,
+      items: [{ prompt: "op", text: "ask", state: { tag: "running", approval } }],
+    };
+  });
+  await line.connect((message) => out.push(message));
+  await line.bootstrap(session);
+  const errors = () => out.filter((m) => m["type"] === "error").map((m) => m["message"]);
+  const choose = (option: string) =>
+    line.receive({ type: "permission", session_id: session, request_id: id, option_id: option });
+  return { sent, errors, choose };
+};
+test("every recorded form and approval reaches the service as the person answered it", async () => {
+  for (const { name, request, content } of forms) {
+    const options = request.options.map((option) => option.optionId);
+    const answers =
+      content === undefined ? options : ["accept:" + JSON.stringify(content), "decline"];
+    for (const given of answers) {
+      const { sent, errors, choose } = await asking(request.request_id, options);
+      await choose(given);
+      expect([name, errors()]).toEqual([name, []]);
+      expect(sent).toHaveLength(1);
+      expect([name, sent[0]?.["option"], sent[0]?.["answer"]]).toEqual(
+        given.startsWith("accept:")
+          ? [name, "accept", JSON.stringify(content)]
+          : [name, given, undefined],
+      );
+    }
+  }
+});
+test("an answer fits in full or is refused before anything is sent", async () => {
+  const of = (length: number) => "accept:" + JSON.stringify({ a: "\u754c".repeat(length - 8) });
+  const fits = await asking("q", ["accept", "decline"]);
+  await fits.choose(of(8192));
+  expect(fits.sent).toHaveLength(1);
+  const long = await asking("q", ["accept", "decline"]);
+  await long.choose(of(8193));
+  expect(long.sent).toEqual([]);
+  expect(long.errors()).toEqual(["This answer is too long. Nothing was sent."]);
+  const choice = await asking("q", ["allow_once", "decline"]);
+  await choice.choose('accept:{"a":"b"}');
+  expect(choice.sent).toEqual([]);
+  expect(choice.errors()).toHaveLength(1);
 });
 test("summary context, attention and start holds are projected with one call for two hundred rows", async () => {
   const out: Json[] = [];

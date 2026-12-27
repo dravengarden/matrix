@@ -1,4 +1,4 @@
 {
   "extends": "../visual/tsconfig.json",
-  "files": ["select.mts"]
+  "files": ["select.mts", "answers.mts"]
 }
