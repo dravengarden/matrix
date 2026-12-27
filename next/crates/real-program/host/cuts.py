@@ -4,7 +4,6 @@ from pathlib import Path
 import signal
 import sys
 import time
-import traceback
 
 
 def calls(root):
@@ -78,14 +77,11 @@ def exercise(installed, base, source, suite):
         return
     normal = run(None)
     cuts = normal.order + list(range(1,normal.finished_commits+1))
-    failed = []
     for cut in cuts:
         print("testing",suite,cut,file=sys.stderr,flush=True)
         try:
             run(cut)
         except Exception:
             print("failed cut",suite,cut,calls(base/str(cut)),file=sys.stderr,flush=True)
-            traceback.print_exc()
-            failed.append(cut)
-    print(suite,len(cuts),"cuts, failures",failed,file=sys.stderr)
-    assert not failed
+            raise
+    print(suite,len(cuts),"cuts passed",file=sys.stderr)

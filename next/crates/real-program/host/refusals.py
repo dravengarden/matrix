@@ -1,7 +1,6 @@
 """Exact pre-spawn refusal evidence for the named offline Codex account."""
 import json
 import sys
-import traceback
 
 MISSING = "session Provider auth replica is missing"
 UNBOUND = "session subscription cannot change through worker adoption"
@@ -75,17 +74,11 @@ def exercise(installed, base, release):
             print("Machine ack", self.case, repr(expected), "view", start["tag"],
                   "reason shown", expected in json.dumps(start), file=sys.stderr)
 
-    failed = []
     for case in ("missing", "revoked", "logout", "unbound", "no-login-generation", "exit"):
         trial = Probe(base/("codex" if case == "exit" else case), None, False)
         trial.case = case
         trial.provider = "codex"
         trial.content = release
         trial.account = "11111111-1111-4111-8111-111111111111"
-        try:
-            trial.run()
-        except Exception as error:
-            failed.append(case)
-            print("failed probe", case, type(error).__name__, traceback.extract_tb(error.__traceback__)[-1].lineno,
-                  file=sys.stderr)
-    assert not failed, failed
+        print("testing refusal", case, file=sys.stderr, flush=True)
+        trial.run()
