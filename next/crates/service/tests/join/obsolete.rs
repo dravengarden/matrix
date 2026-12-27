@@ -109,6 +109,125 @@ fn resume() -> Value {
     json!({"tag":"resume","session":SESSION,"operation":"resume"})
 }
 
+fn lookup_next() -> Value {
+    json!({"tag":"lookup","session":SESSION,"operation":"next"})
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn overlap_missing_operation_is_never_accepted() -> Result<()> {
+    let s = Scene::new().await?;
+    let (status, reply) = post(&s.lab.service, lookup_next()).await?;
+    assert_eq!(status, 409);
+    assert!(
+        matches!(&reply,Response::Problem(p) if p.rule=="never accepted"),
+        "{reply:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn overlap_prompt_and_question_keep_one_copy() -> Result<()> {
+    question_and_prompt(true).await?;
+    question_and_prompt(false).await
+}
+
+async fn question_and_prompt(prompt_first: bool) -> Result<()> {
+    let s = Scene::new().await?;
+    let svc = &s.lab.service;
+    s.feed(&event(2,json!({"event":"permission_request","request_id":"rq","tool_call":{"title":"Continue?"},"options":[{"option_id":"yes"}]})));
+    // Race both orders. The worker can enter the durable inbox
+    // before the command prepares its snapshot in the session lane.
+    let request = post(svc, prompt());
+    let follow = svc.follow(SESSION, "w", 7);
+    let (reply, question) = if prompt_first {
+        tokio::join!(biased; request, follow)
+    } else {
+        let (q, p) = tokio::join!(biased; follow, request);
+        (p, q)
+    };
+    question?;
+    let (status, body) = reply?;
+    let lookup = post(svc, lookup_next()).await?;
+    match body {
+        Response::Accepted(_) => {
+            assert_eq!(status, 200);
+            assert_eq!(lookup.0, 200);
+            let Response::LookupResult(found) = lookup.1 else {
+                panic!("missing prompt receipt");
+            };
+            assert_eq!(found.record.items.len(), 1);
+            assert_eq!(found.record.items[0].text, "next");
+        }
+        Response::Problem(p) => {
+            assert_eq!(status, 409, "{p:?}, lookup {lookup:?}");
+            assert!(
+                p.rule.starts_with("not accepted: ")
+                    && p.rule.contains("retry with the same operation ID"),
+                "{p:?}"
+            );
+            assert_eq!(lookup.0, 409);
+            assert!(matches!(lookup.1,Response::Problem(e) if e.rule=="never accepted"));
+            assert!(s.lab.db.item(ACTOR, "command:next")?.is_none());
+        }
+        other => panic!("{other:?}"),
+    }
+    let (a, b) = tokio::join!(call(svc, prompt()), call(svc, prompt()));
+    assert_eq!(a?, b?);
+    let page = call(svc, lookup_next()).await?;
+    let items = page["record"]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["text"], "next");
+    assert_eq!(
+        history(svc).await?["items"][0]["state"]["approval"]["request"],
+        "rq"
+    );
+    s.feed(&event(
+        3,
+        json!({"event":"permission_resolved","request_id":"rq","option_id":null}),
+    ));
+    s.feed(&ended(4, &s.turn));
+    svc.recover(9).await?;
+    let next = svc.reserve(SESSION)?.unwrap();
+    assert!(next.request().action == Action::Prompt("next".into()));
+    let attempt = next.request().attempt.attempt_id.clone();
+    unknown(next.send(&s.link).await?);
+    call(svc, prompt()).await?;
+    svc.recover(10).await?;
+    let record = call(svc, lookup_next()).await?;
+    let item = &record["record"]["items"][0];
+    assert_eq!(item["text"], "next");
+    assert_eq!(item["state"]["tag"], "unknown");
+    assert_eq!(item["state"]["attempt_id"], attempt);
+    assert!(svc.reserve(SESSION)?.is_none());
+    assert_eq!(
+        s.peer
+            .commands()
+            .iter()
+            .filter(|c| c["command"] == "prompt" && c["content"][0]["text"] == "next")
+            .count(),
+        1
+    );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn overlap_two_http_requests_for_one_operation_share_the_receipt() -> Result<()> {
+    let s = Scene::new().await?;
+    let svc = &s.lab.service;
+    let (a, b) = tokio::join!(call(svc, prompt()), call(svc, prompt()));
+    assert_eq!(a?, b?);
+    let mut changed = prompt();
+    changed["text"] = json!("different");
+    let (status, body) = post(svc, changed).await?;
+    assert_eq!(status, 409);
+    assert!(matches!(body,Response::Problem(e) if e.rule=="not accepted: operation conflict"));
+    assert_eq!(history(svc).await?["items"].as_array().unwrap().len(), 2);
+    Ok(())
+}
+
 #[tokio::test]
 #[ignore = "staged Pack"]
 async fn closed_turn_releases_controls_even_on_reopen() -> Result<()> {
@@ -378,5 +497,58 @@ async fn answer_next_question(offline: bool) -> Result<()> {
     );
     answer.send(&s.link).await?;
     assert_eq!(s.peer.commands().len(), 3);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn long_open_question_allows_a_durable_queued_prompt() -> Result<()> {
+    const LATER: u64 = 3 * 60 * 60 * 1000;
+    let mut s = Scene::new().await?;
+    s.feed(&event(2,json!({"event":"permission_request","request_id":"rq","tool_call":{"title":"Continue?"},"options":[{"option_id":"yes"}]})));
+    s.lab.service.recover(7).await?;
+    s.lab.service = s.lab.service.clone().with_clock(|| LATER);
+    s.lab.service.recover(LATER).await?;
+    let receipt = call(&s.lab.service, prompt()).await?;
+    assert_eq!(receipt["tag"], "accepted");
+    assert!(s.lab.service.reserve(SESSION)?.is_none());
+
+    drop(s.link);
+    s.lab = s.lab.reopen();
+    s.lab.service = s.lab.service.clone().with_clock(|| LATER + 1);
+    s.link = s.lab.line();
+    s.c = open(&s.link, &s.peer, "reopen", vec![worker(2)]);
+    let svc = &s.lab.service;
+    svc.recover(LATER + 1).await?;
+    let page = history(svc).await?;
+    assert_eq!(page["items"][0]["state"]["approval"]["request"], "rq");
+    assert_eq!(page["items"][1]["text"], "next");
+    assert_eq!(page["items"][1]["state"]["reason"]["tag"], "queued");
+    call(svc,json!({"tag":"approve","session":SESSION,"operation":"ok","request":"rq","option":"yes","epoch":1,"sequence":1})).await?;
+    let answer = svc.reserve(SESSION)?.unwrap();
+    assert!(matches!(answer.request().action, Action::Permission { .. }));
+    unknown(answer.send(&s.link).await?);
+    s.feed(&event(
+        3,
+        json!({"event":"permission_resolved","request_id":"rq","option_id":"yes"}),
+    ));
+    svc.recover(LATER + 2).await?;
+    assert!(svc.reserve(SESSION)?.is_none());
+    s.feed(&ended(4, &s.turn));
+    svc.recover(LATER + 3).await?;
+    let next = svc.reserve(SESSION)?.unwrap();
+    assert!(next.request().action == Action::Prompt("next".into()));
+    unknown(next.send(&s.link).await?);
+    assert_eq!(call(svc, prompt()).await?, receipt);
+    svc.recover(LATER + 4).await?;
+    assert!(svc.reserve(SESSION)?.is_none());
+    assert_eq!(
+        s.peer
+            .commands()
+            .iter()
+            .filter(|c| c["command"] == "prompt" && c["content"][0]["text"] == "next")
+            .count(),
+        1
+    );
     Ok(())
 }

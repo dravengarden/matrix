@@ -55,11 +55,20 @@ impl TurnHost for Host {
         let db = &self.service.db;
         ensure!(!db.needs_review(), "review required");
         let (id, mut input) = if let Some(command) = &self.intake {
+            // Another copy may have committed while this request waited for the lane.
+            if self.service.repeated(&self.session, command)? {
+                return Ok(None);
+            }
             ensure!(
                 command.stop.is_some() || !self.service.blocked(&self.session)?,
                 "session held"
             );
-            ensure!(db.next(actor, self.now)?.is_none(), "pending actor input");
+            // Worker inputs enter the inbox before taking the lane. Leave
+            // their order intact and refuse before evaluating this command.
+            ensure!(
+                db.next(actor, self.now)?.is_none(),
+                "not accepted: session busy, retry with the same operation ID"
+            );
             (command.id.clone(), command.input.clone())
         } else {
             let next = db.next(actor, self.now)?.context("no longer pending")?;
@@ -298,7 +307,9 @@ impl Joined {
                         Arc::default(),
                     )
                     .await?;
-                ensure!(result == a::Commit::Committed, "resume changed");
+                if result != a::Commit::Committed {
+                    return Ok(result);
+                }
                 Some(pin)
             } else {
                 None

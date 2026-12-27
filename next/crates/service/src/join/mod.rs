@@ -171,6 +171,25 @@ impl Joined {
         Ok(pin)
     }
 
+    fn repeated(&self, session: &str, command: &Intake) -> Result<bool> {
+        let Some(previous) = self.db.item(&key(session), &command.id)? else {
+            return Ok(false);
+        };
+        let recorded: Vec<u8> = self.db.read_with(|tx| {
+            Ok(tx.query_row(
+                "SELECT principal FROM service_ops WHERE session=? AND id=?",
+                (session, &command.id),
+                |row| row.get(0),
+            )?)
+        })?;
+        ensure!(
+            previous.input == command.input
+                && serde_json::from_slice::<Principal>(&recorded)? == command.caller,
+            "operation conflict"
+        );
+        Ok(true)
+    }
+
     async fn accept(&self, caller: Principal, request: &Request) -> Result<Response> {
         let (op, session) = request.key().context("expected command")?;
         let mut registration = self.find_registration(session)?;
@@ -268,26 +287,22 @@ impl Joined {
             Request::Stop(c) => json!({"tag":"stop","prompt":c.prompt}),
             _ => bail!("not a command"),
         };
-        let input = a::Message {
-            tag: a::MessageTag::Message,
-            payload: message.to_string(),
+        let intake = Intake {
+            restart,
+            input: a::Input::Message(a::Message {
+                tag: a::MessageTag::Message,
+                payload: message.to_string(),
+            }),
+            registration: reg.clone(),
+            caller,
+            id: command(op),
+            create,
+            stop: match request {
+                Request::Stop(q) => Some(q.prompt.clone()),
+                _ => None,
+            },
         };
-        let actor = key(session);
-        let id = command(op);
-        if let Some(previous) = self.db.item(&actor, &id)? {
-            let recorded: Vec<u8> = self.db.read_with(|tx| {
-                Ok(tx.query_row(
-                    "SELECT principal FROM service_ops WHERE session=? AND id=?",
-                    (session, &id),
-                    |row| row.get(0),
-                )?)
-            })?;
-            ensure!(
-                previous.input == a::Input::Message(input)
-                    && serde_json::from_slice::<Principal>(&recorded)? == caller,
-                "operation conflict"
-            );
-        } else {
+        if !self.repeated(session, &intake)? {
             ensure!(!self.review_exists(session, op)?, "operation conflict");
             if !create {
                 ensure!(
@@ -296,22 +311,13 @@ impl Joined {
                 );
                 self.check_action(session, request)?;
             }
-            let intake = Intake {
-                restart,
-                input: a::Input::Message(input),
-                registration: reg.clone(),
-                caller,
-                id,
-                create,
-                stop: match request {
-                    Request::Stop(q) => Some(q.prompt.clone()),
-                    _ => None,
-                },
-            };
             let result = self
                 .run_input(session, (self.now)(), None, Some(intake))
                 .await?;
-            ensure!(result == a::Commit::Committed, "concurrent change");
+            ensure!(
+                result != a::Commit::Stale,
+                "not accepted: session changed, retry with the same operation ID"
+            );
         }
         Ok(Response::Accepted(Accepted {
             tag: AcceptedTag::Accepted,
@@ -362,6 +368,7 @@ impl Backend for Joined {
                     | "operation conflict"
                     | "stale approval"
                     | "not running"
+                    | "never accepted"
                     | "unknown attempt"
                     | "session already exists"
                     | "invalid session"
