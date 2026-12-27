@@ -40,6 +40,13 @@ impl Joined {
                     reason: "Worker crashed, still running. End the worker before resuming.".into(),
                 }));
             }
+            if v.uncertain_effect && !v.exited {
+                return Ok(Some(InputIssue {
+                    input_id: format!("uncertain:{}",v.binding.epoch),
+                    state: IssueState::Held,
+                    reason: "The outcome of a worker action is uncertain. Check the worker before continuing.".into(),
+                }));
+            }
             if !Self::permits_launch(&reg.provider, &v.binding.launch.provider) {
                 return Ok(Some(InputIssue {
                     input_id: format!("provider:{}", v.binding.epoch),
@@ -278,6 +285,7 @@ impl Joined {
                     work.entry(session.into()).or_default();
                 }
                 if let Some(session) = actor.strip_prefix("end:")
+                    && !self.foreign(session)?
                     && self.drain_control(&actor, now).is_err()
                 {
                     self.dispatch_status(session, true)?;
@@ -306,6 +314,9 @@ impl Joined {
         }
         let mut jobs = tokio::task::JoinSet::new();
         for (session, workers) in work {
+            if self.foreign(&session)? {
+                continue;
+            }
             let s = self.clone();
             jobs.spawn(async move {
                 let result = s.drain(&session, workers, now).await;

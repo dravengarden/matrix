@@ -404,6 +404,9 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         }
     }
     fn late(&self, session: &str, worker: &str, raw: &str) -> Result<bool, Error> {
+        if self.service.foreign(session).map_err(storage)? {
+            return Ok(true);
+        }
         self.service.late(session, worker, raw).map_err(storage)
     }
     fn hibernated(&self, v: &View, last: u64) -> Result<(), Error> {
@@ -576,7 +579,11 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         if self.route.policy().is_none() {
             return Ok(None);
         }
-        self.db().read_with(|tx| view(tx, session)).map_err(storage)
+        self.db()
+            .read_with(|tx| {
+                Ok(view(tx, session)?.filter(|v| v.binding.account == self.service.scope))
+            })
+            .map_err(storage)
     }
     fn receipt(&self, id: &str) -> Result<Option<Receipt>, Error> {
         self.db()

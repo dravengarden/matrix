@@ -269,6 +269,9 @@ impl Joined {
 
     /// Each sweep includes effects from earlier turns, even after a restart.
     pub fn reserve(&self, session: &str) -> Result<Option<Reservation>> {
+        if self.foreign(session)? {
+            return Ok(None);
+        }
         let ending = self.pending_end(session)?;
         if ending.is_none()
             && self.db.read_with(|tx| {
@@ -436,6 +439,9 @@ impl Joined {
                 } else {
                     continue;
                 };
+                if self.foreign(session)? {
+                    continue;
+                }
                 match eligible {
                     Ok(true) if seen.insert(session.to_owned()) => {
                         sessions.push(session.to_owned())

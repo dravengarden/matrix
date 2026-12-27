@@ -65,6 +65,8 @@ pub struct Joined {
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Registration {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scope: Option<String>,
     owner: Principal,
     provider: String,
     digest: String,
@@ -185,6 +187,12 @@ impl Joined {
         self
     }
 
+    fn foreign(&self, session: &str) -> Result<bool> {
+        Ok(self
+            .find_registration(session)?
+            .is_some_and(|r| r.scope.as_ref().is_some_and(|scope| scope != &self.scope)))
+    }
+
     fn find_registration(&self, session: &str) -> Result<Option<Registration>> {
         self.db.read_with(|tx| Self::registration_in(tx, session))
     }
@@ -247,6 +255,7 @@ impl Joined {
             Self::check_name(&c.provider)?;
             let provider = self.catalog.pin(&c.provider)?;
             registration = Some(Registration {
+                scope: None,
                 owner: caller.clone(),
                 provider: c.provider.clone(),
                 digest: provider.digest().into(),
@@ -415,6 +424,17 @@ impl Joined {
                 None => return Ok(None),
             },
         };
+        if request.key().is_some()
+            && self
+                .foreign(session)
+                .map_err(|_| problem("operation", "unavailable", ""))?
+        {
+            return Err(problem(
+                "operation",
+                "not accepted: session belongs to another account",
+                "",
+            ));
+        }
         let key = (session.to_owned(), op.to_owned());
         let mut active = self.active.lock().expect("active operations");
         if let Some(first) = active.get(&key) {
