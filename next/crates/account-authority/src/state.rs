@@ -104,15 +104,11 @@ pub struct Attempt {
     pub login: u64,
     /// The usage groups it draws on. `None` if that is not known.
     pub groups: Option<BTreeSet<String>>,
-    /// The last writer on that Machine asks [`crate::confirm`].
-    pub confirms: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Stage {
-    /// Admitted. Whether a byte left is known only to the running process.
-    Reserved,
     /// All of it is in the stream.
     Sent,
     /// It may have been sent. Only evidence or a person settles it.
@@ -126,9 +122,26 @@ pub enum Stage {
 pub struct Entry {
     pub attempt: Attempt,
     pub stage: Stage,
-    /// It had to wait for its turn, and so do others until it is sent.
-    pub paced: bool,
+}
+
+/// The one attempt that was admitted and may leave now. What it uses up is
+/// counted when it has left, or when nobody can say that it did not.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Leaving {
+    pub attempt: Attempt,
     pub at: Stamp,
+    /// A recovery began since, so it is no turn of that round.
+    pub before_round: bool,
+}
+
+/// How the one write of an attempt ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum End {
+    Written,
+    NotWritten,
+    Unknown,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -145,10 +158,14 @@ pub struct Session {
     pub used: Used,
     /// Turns in a row that nobody asked for.
     pub unasked: u32,
-    /// Failures since a person last sent something.
+    /// Failures since the worker last got something from a person.
     pub failed: u32,
     /// The opening in which a person started it during a crash loop.
     pub person_run: Option<u64>,
+}
+
+impl Kind {
+    pub(crate) const ALL: [Self; 4] = [Self::Start, Self::Turn, Self::More, Self::Aside];
 }
 
 impl Session {
@@ -170,13 +187,14 @@ impl Session {
         }
     }
 
-    /// Nothing of it runs or is open.
+    /// Nothing that was sent here runs or is open.
+    pub(crate) fn empty(&self) -> bool {
+        Kind::ALL.iter().all(|kind| self.entry(*kind).is_none())
+    }
+
+    /// And nothing of the old owner is open.
     pub(crate) fn idle(&self) -> bool {
-        self.start.is_none()
-            && self.turn.is_none()
-            && self.more.is_none()
-            && self.aside.is_none()
-            && self.carried.is_empty()
+        self.empty() && self.carried.is_empty()
     }
 }
 
@@ -285,7 +303,8 @@ pub struct Carried {
     pub sessions: Option<BTreeMap<String, CarriedSession>>,
 }
 
-/// A handover takes the first five in this order. Nobody starts in between.
+/// A handover takes the first five in this order, all under its own number,
+/// which is higher than that of any handover before. Nobody starts in between.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "step", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Step {
@@ -305,7 +324,8 @@ pub enum Step {
     Enabled,
     /// Back to the old owner, from any point at which nothing is open here.
     GivenBack,
-    /// No handover: the account is used here with a sign-in of its own.
+    /// No handover: the account is used here with a sign-in of its own. Only
+    /// for one that never had another owner.
     OwnLogin {
         approval: String,
     },
@@ -315,18 +335,21 @@ pub enum Step {
 #[serde(deny_unknown_fields)]
 pub struct State {
     pub schema: String,
-    /// Of the stored copy.
-    pub rev: u64,
     pub owner: Owner,
-    /// The steps of the handover so far.
+    /// The number of the last handover. Zero: there never was another owner.
+    pub handover: u64,
+    /// The steps of that handover so far.
     pub steps: Vec<Step>,
     /// Counts the openings.
     pub run: u64,
     pub opened: Option<Stamp>,
     /// The last opening was closed on purpose.
     pub closed: bool,
+    /// The last openings after a crash.
     pub crashes: Vec<Stamp>,
     pub looping: bool,
+    /// How long the account was open when that was last stored.
+    pub lasted_ms: u64,
     pub next_hold: u64,
     pub holds: Vec<Hold>,
     pub admitted: Option<bool>,
@@ -342,8 +365,9 @@ pub struct State {
     pub aside_failed: Option<Stamp>,
     pub aside_unclear: bool,
     pub round: Option<Round>,
+    pub leaving: Option<Leaving>,
     pub sessions: BTreeMap<String, Session>,
-    /// The highest number of a session that was forgotten.
+    /// No number up to this one comes from a session that is new here.
     pub floor: u64,
     /// The old owner told nothing about its sessions, so a session that is
     /// new here has no points until a person sends something.
@@ -364,14 +388,15 @@ impl Default for State {
     fn default() -> Self {
         Self {
             schema: SCHEMA.into(),
-            rev: 0,
             owner: Owner::Unknown,
+            handover: 0,
             steps: Vec::new(),
             run: 0,
             opened: None,
             closed: true,
             crashes: Vec::new(),
             looping: false,
+            lasted_ms: 0,
             next_hold: 1,
             holds: Vec::new(),
             admitted: None,
@@ -385,6 +410,7 @@ impl Default for State {
             aside_failed: None,
             aside_unclear: false,
             round: None,
+            leaving: None,
             sessions: BTreeMap::new(),
             floor: 0,
             strangers: false,
@@ -393,6 +419,9 @@ impl Default for State {
 }
 
 impl State {
+    /// Reads what [`State::write`] wrote, and nothing else: a text in which
+    /// any field is missing, added or written in another way is refused.
+    ///
     /// # Errors
     /// The bytes are not a state of this version.
     pub fn read(bytes: &[u8]) -> Result<Self, String> {
@@ -400,7 +429,48 @@ impl State {
         if state.schema != SCHEMA {
             return Err(format!("schema: expected {SCHEMA}, got {}", state.schema));
         }
+        if state.write()? != bytes {
+            return Err("a field is missing or was changed".into());
+        }
+        state.check().map_err(String::from)?;
         Ok(state)
+    }
+
+    /// # Errors
+    /// It cannot be written.
+    pub fn write(&self) -> Result<Vec<u8>, String> {
+        serde_json::to_vec(self).map_err(|error| error.to_string())
+    }
+
+    fn check(&self) -> Result<(), &'static str> {
+        let entered = matches!(
+            self.steps.last(),
+            Some(Step::Enabled | Step::OwnLogin { .. })
+        );
+        if (self.owner == Owner::New) != entered || (entered && self.handover == 0) {
+            return Err("owner: it does not follow from the handover");
+        }
+        for (id, session) in &self.sessions {
+            for kind in Kind::ALL {
+                let fits = session.entry(kind).is_none_or(|it| {
+                    it.attempt.kind == kind
+                        && it.attempt.session == *id
+                        && it.attempt.number <= session.last
+                });
+                if !fits {
+                    return Err("sessions: an attempt is in the wrong place");
+                }
+            }
+        }
+        let known = self.leaving.as_ref().is_none_or(|it| {
+            let session = self.sessions.get(&it.attempt.session);
+            session.is_some_and(|session| session.last == it.attempt.number)
+        });
+        if known {
+            Ok(())
+        } else {
+            Err("leaving: its session does not know it")
+        }
     }
 
     pub(crate) fn stamp(&self, now: &Now) -> Stamp {
