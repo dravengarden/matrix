@@ -529,8 +529,10 @@ impl Joined {
                     reason: None,
                 }));
             }
-            let Some(id) = target else {return Ok(None)};
-            if anyway::latest(tx,s,&v)?.as_ref()!=Some(&id){return Ok(None)}
+            let Some(id) = target else { return Ok(None) };
+            if anyway::latest(tx, s, &v)?.as_ref() != Some(&id) {
+                return Ok(None);
+            }
             let state = if v.unreachable {
                 WorkerState::Unknown
             } else if end.is_some() {

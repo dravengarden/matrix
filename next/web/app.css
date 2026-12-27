@@ -517,3 +517,69 @@ article:last-child {
   background: var(--paper);
   border: 1px solid var(--line);
 }
+
+#loginOpen {
+  margin: 8px 0;
+  text-align: left;
+  color: var(--brand);
+}
+#login {
+  background: var(--paper);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  width: min(420px, calc(100% - 28px));
+  padding: 20px;
+  max-height: 90dvh;
+  overflow-wrap: anywhere;
+}
+#login::backdrop {
+  background: rgb(10 20 24 / 55%);
+}
+#loginTitle {
+  margin: 0;
+  font-size: 20px;
+  text-transform: none;
+  letter-spacing: -0.4px;
+}
+#loginClose {
+  margin-left: auto;
+  font-size: 22px;
+}
+#loginState {
+  font-weight: 600;
+}
+#loginReady p,
+#loginChallenge p,
+#loginExpiry {
+  color: var(--muted);
+}
+#loginChallenge {
+  background: var(--canvas);
+  padding: 14px;
+  border-radius: 10px;
+  margin-bottom: 14px;
+}
+#loginChallenge p {
+  margin-top: 0;
+}
+#loginUrl,
+#loginCode {
+  user-select: all;
+  font-weight: 600;
+  margin-bottom: 10px;
+  color: var(--brand);
+}
+#loginCode {
+  font: 600 22px monospace;
+  letter-spacing: 1px;
+}
+#loginSubmit {
+  margin-top: 12px;
+}
+#loginCancel {
+  color: var(--red);
+}
+#loginCheck {
+  border: 1px solid var(--line);
+}
