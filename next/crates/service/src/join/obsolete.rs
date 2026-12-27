@@ -76,6 +76,17 @@ impl Joined {
     fn proof(&self, session: &str, p: &Pending) -> Result<Option<(u64, &'static str)>> {
         let e = &p.effect;
         let (epoch, turn, question) = match e.kind.as_str() {
+            "end_worker" if p.actor.starts_with("end:") => {
+                // A late turn result cannot retire a worker-scoped request.
+                let epoch = self.db.read_with(|tx| {
+                    Ok(tx.query_row(
+                        "SELECT epoch FROM service_ends WHERE session=? AND effect=?",
+                        (session, &e.effect_id),
+                        |r| r.get::<_, u64>(0),
+                    )?)
+                })?;
+                (epoch, None, None)
+            }
             "answer_permission" => {
                 let answer: a::AnswerIntent = a::decode(e.payload.as_bytes())?;
                 ensure!(
@@ -213,12 +224,16 @@ impl Joined {
             }
             for p in page {
                 cursor = p.cursor;
-                let Some(session) = p.actor.strip_prefix("session:") else {
+                let Some(session) = p
+                    .actor
+                    .strip_prefix("session:")
+                    .or_else(|| p.actor.strip_prefix("end:"))
+                else {
                     continue;
                 };
                 match self.retire(session, &p) {
                     Ok(true) => {
-                        changed.insert(session.to_owned());
+                        changed.insert((session.to_owned(), p.actor.starts_with("end:")));
                     }
                     Ok(false) => {}
                     Err(_) => {
@@ -229,8 +244,13 @@ impl Joined {
             }
         }
         self.finish_retirements(pending)?;
-        for session in changed {
-            if self.drain(&session, Vec::new(), now).await.is_err() {
+        for (session, control) in changed {
+            let result = if control {
+                self.drain_control(&format!("end:{session}"), now)
+            } else {
+                self.drain(&session, Vec::new(), now).await
+            };
+            if result.is_err() {
                 pending.push(session)
             }
         }
