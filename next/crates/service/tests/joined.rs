@@ -17,6 +17,9 @@ use service::{
 use std::{fs, path::Path, sync::Arc};
 
 async fn catalog() -> Result<Arc<Catalog>> {
+    catalog_for("fixture").await
+}
+async fn catalog_for(provider_id: &str) -> Result<Arc<Catalog>> {
     let catalog = Arc::new(Catalog::default());
     let directory = Directory::read(Path::new(&std::env::var("SESSION_FIXTURE")?))?;
     let hash = directory.digest().to_owned();
@@ -55,7 +58,7 @@ async fn catalog() -> Result<Arc<Catalog>> {
         )
         .await?;
     let tmp = tempfile::tempdir()?;
-    fs::write(tmp.path().join("manifest.json"),json!({"id":"fixture","version":"1","actors":[],"requested_rights":[],"settings_schema":"{}","machine_program":"fake","contract_version":"1"}).to_string())?;
+    fs::write(tmp.path().join("manifest.json"),json!({"id":provider_id,"version":"1","actors":[],"requested_rights":[],"settings_schema":"{}","machine_program":"fake","contract_version":"1"}).to_string())?;
     let provider = Directory::read(tmp.path())?;
     let hash = provider.digest().to_owned();
     catalog
@@ -517,3 +520,6 @@ mod aside;
 
 #[path = "join/dispatch.rs"]
 mod dispatch;
+
+#[path = "join/idle.rs"]
+mod idle;

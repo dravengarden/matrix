@@ -159,6 +159,17 @@ impl Ledger for Host {
             Ok(())
         };
         if let Some(i) = &self.intake {
+            let start = p
+                .effects
+                .first()
+                .filter(|e| e.kind == "start_worker")
+                .map(|e| -> Result<u64> {
+                    serde_json::from_str::<Value>(&e.payload)?["epoch"]
+                        .as_u64()
+                        .context("missing start epoch")
+                })
+                .transpose()?;
+            let revision = turn.expected_rev + 1;
             return self.service.db.command_with(turn, &i.input, |tx| {
                 ensure!(!tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM service_reviews WHERE session=? AND operation=?)",
@@ -175,12 +186,29 @@ impl Ledger for Host {
                     "INSERT INTO service_ops(session,id,principal) VALUES(?,?,?)",
                     (session, &i.id, serde_json::to_vec(&i.caller)?),
                 )?;
+                Joined::record_start(tx, session, i, revision, start)?;
                 save(tx)
             });
         }
+        // A prompt that also requested this worker already owns its start
+        // effect. Keep its write on the result input in that case.
+        let start_input = if link.is_some() {
+            self.service
+                .db
+                .read(&key(session), Some(self.service.run_revision(session)?))?
+                .filter(|t| {
+                    t.proposal
+                        .effects
+                        .first()
+                        .is_some_and(|e| e.kind == "start_worker")
+                })
+                .map(|t| t.input_id)
+        } else {
+            None
+        };
         let binds = link
             .as_ref()
-            .filter(|(id, _)| *id != command(&reg.creation))
+            .filter(|(id, _)| start_input.as_ref() != Some(id))
             .map(|(id, effect)| (effect.as_str(), id.as_str()))
             .into_iter()
             .collect::<Vec<_>>();
@@ -188,6 +216,13 @@ impl Ledger for Host {
             save(tx)?;
             let Some(pos)=&self.event else{return Ok(())};
             transcript::Stream::new(session,&pos.worker)?.advance_accepted(tx,&pos.event,pos.sequence)?;
+            if pos.payload["tag"]=="exit"{
+                let normal=pos.payload["normal_idle"]==true;
+                let epoch=pos.payload["source"]["epoch"].as_u64().context("missing worker epoch")?;
+                ensure!(tx.execute("UPDATE service_runs SET exited=1,restart=? WHERE session=? AND worker=? AND epoch=? AND exited=0",
+                    (normal,session,&pos.worker,epoch))?==1,"wrong exit worker");
+                tx.execute("INSERT OR IGNORE INTO service_cursor VALUES(?,0,NULL)",[session])?;
+            }
             let updated=tx.execute("UPDATE service_cursor SET seq=?1,active=CASE WHEN ?2 THEN NULL ELSE active END WHERE session=?3 AND seq=?4",
                 (pos.sequence,pos.ended.is_some(),session,pos.sequence-1))?;
             ensure!(updated==1,"stale worker position");
@@ -299,7 +334,7 @@ impl Joined {
         // their version even when the catalog changes mid-turn.
         let _provider = intake
             .as_ref()
-            .filter(|i| i.create)
+            .filter(|i| i.create || matches!(&i.input,a::Input::Message(m) if serde_json::from_str::<Value>(&m.payload).is_ok_and(|v|v.get("start").is_some())))
             .map(|i| self.provider(&i.registration))
             .transpose()?;
         let host = Host {

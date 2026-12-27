@@ -3,6 +3,7 @@
 mod actor;
 mod dispatch;
 mod events;
+mod idle;
 mod recovery;
 mod reply;
 pub use dispatch::Reservation;
@@ -36,6 +37,7 @@ pub struct Joined {
     db: Journal,
     catalog: Arc<Catalog>,
     scope: String,
+    idle_plugins: std::collections::BTreeSet<String>,
     gate: Arc<dyn Fn(&str) -> StartGate + Send + Sync>,
     dispatch: Arc<tokio::sync::Notify>,
 }
@@ -47,6 +49,8 @@ struct Registration {
     provider: String,
     digest: String,
     creation: String,
+    #[serde(default)]
+    idle_restart: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
@@ -93,6 +97,7 @@ impl Joined {
             db,
             catalog,
             scope,
+            idle_plugins: Default::default(),
             gate: Arc::new(|_| StartGate::Open),
         };
         service.check_pending();
@@ -146,10 +151,12 @@ impl Joined {
                 provider: c.provider.clone(),
                 digest: provider.digest().into(),
                 creation: op.into(),
+                idle_restart: idle::permits_idle(&c.provider)
+                    && self.idle_plugins.contains(provider.digest()),
             });
         }
         let reg = registration
-            .as_ref()
+            .as_mut()
             .filter(|r| {
                 r.owner == caller
                     || (matches!(caller, Principal::Person(_))
@@ -174,11 +181,7 @@ impl Joined {
                     let original = self.message(session, &command(op))?;
                     (original["provider"].clone(), original["admission"].clone())
                 } else {
-                    let gate = (self.gate)(session);
-                    (
-                        json!({"id":reg.provider,"enabled":true,"digest":reg.digest}),
-                        json!({"held":matches!(gate,StartGate::Held),"spaced":!matches!(gate,StartGate::Spacing),"brake":matches!(gate,StartGate::Brake)}),
-                    )
+                    (idle::provider_data(reg), self.admission(session))
                 };
                 let mut body = json!({"tag":"create","session":session,"provider":provider,"admission":admission});
                 if let Some(text) = &c.first {
@@ -186,7 +189,18 @@ impl Joined {
                 }
                 body
             }
-            Request::Prompt(c) => json!({"tag":"submit","prompt":submit(&c.text)}),
+            Request::Prompt(c) => {
+                let mut body = json!({"tag":"submit","prompt":submit(&c.text)});
+                let start = if self.db.item(&key(session), &command(op))?.is_some() {
+                    self.message(session, &command(op))?.get("start").cloned()
+                } else {
+                    self.restart_gate(session, reg)?
+                };
+                if let Some(start) = start {
+                    body["start"] = start;
+                }
+                body
+            }
             Request::Approve(c) => {
                 ensure!(by == "person", "person required");
                 json!({"tag":"approve","by":by,"epoch":c.epoch,"sequence":c.sequence,"request":c.request,"option":c.option})

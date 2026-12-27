@@ -128,10 +128,23 @@ impl Joined {
             let epoch = data["epoch"].as_u64().context("missing epoch")?;
             let action = match kind {
                 "start_worker" => {
+                    let input = message(&turn.input_id)?;
+                    let gate =
+                        if turn.input_id == command(&reg.creation) && input["tag"] == "create" {
+                            &input
+                        } else {
+                            ensure!(
+                                input["tag"] == "submit"
+                                    && reg.idle_restart
+                                    && idle::permits_idle(&reg.provider),
+                                "unauthorized restart"
+                            );
+                            &input["start"]
+                        };
                     ensure!(
-                        turn.input_id == command(&reg.creation)
-                            && data["provider"]
-                                == json!({"id":reg.provider,"digest":reg.digest,"enabled":true}),
+                        gate["admission"] == json!({"held":false,"spaced":true,"brake":false})
+                            && data["provider"] == gate["provider"]
+                            && gate["provider"] == idle::provider_data(reg),
                         "wrong start"
                     );
                     Action::Start
@@ -221,7 +234,9 @@ impl Joined {
             "wrong stored effect"
         );
         let reg = self.registration(session)?;
-        let _pin = self.provider(&reg)?;
+        let _pin = (effect.kind == "start_worker")
+            .then(|| self.provider(&reg))
+            .transpose()?;
         let checked = self.check(session, &turn, &reg, None)?;
         let (attempt, stored) =
             self.db
