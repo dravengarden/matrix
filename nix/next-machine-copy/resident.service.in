@@ -1,0 +1,34 @@
+[Unit]
+Description=Separate Machine resident for the new service
+ConditionPathExists=@root@/config/resident.env
+StartLimitIntervalSec=1h
+StartLimitBurst=1
+
+[Service]
+Type=exec
+UMask=0077
+WorkingDirectory=@root@
+RuntimeDirectory=matrix-next-01
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=no
+PrivateTmp=no
+ProtectHome=no
+EnvironmentFile=@root@/config/resident.env
+ExecStart=/run/current-system/sw/bin/env -i \
+  HOME=%h USER=%u LOGNAME=%u LANG=C.UTF-8 PATH=/run/current-system/sw/bin \
+  XDG_RUNTIME_DIR=%t DBUS_SESSION_BUS_ADDRESS=unix:path=%t/bus \
+  SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
+  @copy@ \
+  --no-browser --spawn-mode systemd-user --max-sessions 2 --draining=true \
+  --controller-url=${NEXT_URL} --service-id=${NEXT_SERVICE_ID} \
+  --machine-id=${NEXT_MACHINE_ID} --display-name=next-01 \
+  --worker-command=${NEXT_WORKER} --desired-generation=${NEXT_GENERATION} \
+  --state-dir=@root@/state \
+  --worktree-root=@root@/worktrees \
+  --workspace-config=@root@/config/workspaces.json \
+  --enrollment-token-file=@root@/config/enroll.once \
+  --socket=%t/matrix-next-01/broker.sock \
+  --provider-usage-socket=%t/matrix-next-01/usage.sock
+Restart=no
+KillMode=control-group
+TimeoutStopSec=45s
