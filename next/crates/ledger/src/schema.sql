@@ -31,10 +31,11 @@ CREATE INDEX by_receipt ON effects(receipt);
 CREATE TABLE attempts (
  attempt_id TEXT PRIMARY KEY REFERENCES effects(effect_id),
  scope TEXT NOT NULL, number INTEGER NOT NULL CHECK(number BETWEEN 1 AND 9007199254740991),
- session TEXT NOT NULL, epoch INTEGER NOT NULL CHECK(epoch>=0),
+ destination TEXT NOT NULL, epoch INTEGER NOT NULL CHECK(epoch>=0),
  item INTEGER UNIQUE REFERENCES deliveries, outcome BLOB,
  UNIQUE(scope,number)
 ) STRICT;
+CREATE INDEX by_destination ON attempts(destination,scope);
 CREATE INDEX unsettled ON attempts(attempt_id) WHERE outcome IS NULL;
 CREATE TABLE snapshots (
  scope TEXT PRIMARY KEY, revision INTEGER NOT NULL CHECK(revision>0), state BLOB NOT NULL

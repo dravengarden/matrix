@@ -22,7 +22,7 @@ pub struct Item {
 fn lookup(db: &Connection, key: &str) -> Result<Option<(String, Attempt, Option<Outcome>)>> {
     let row = db
         .query_row(
-            "SELECT scope,session,epoch,number,outcome FROM attempts WHERE attempt_id=?",
+            "SELECT scope,destination,epoch,number,outcome FROM attempts WHERE attempt_id=?",
             [key],
             |r| {
                 Ok((
@@ -150,6 +150,14 @@ fn reserve(
             )
         })
         .transpose()?;
+    ensure!(
+        !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM attempts WHERE destination=? AND scope<>?)",
+            params![reference.session, scope],
+            |r| r.get::<_, bool>(0)
+        )?,
+        "scope changed"
+    );
     let last: u64 = tx.query_row(
         "SELECT coalesce(max(number),0) FROM attempts WHERE scope=?",
         [scope],
@@ -163,7 +171,7 @@ fn reserve(
         number: last + 1,
     };
     tx.execute(
-        "INSERT INTO attempts(attempt_id,scope,number,session,epoch,item) VALUES(?,?,?,?,?,?)",
+        "INSERT INTO attempts(attempt_id,scope,number,destination,epoch,item) VALUES(?,?,?,?,?,?)",
         params![
             key,
             scope,

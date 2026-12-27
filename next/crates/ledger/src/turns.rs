@@ -120,7 +120,12 @@ impl Ledger for Journal {
     }
 }
 
-pub(crate) fn record(tx: &rusqlite::Transaction<'_>, turn: &Turn, bytes: &[u8]) -> Result<Commit> {
+pub(crate) fn record(
+    tx: &rusqlite::Transaction<'_>,
+    turn: &Turn,
+    bytes: &[u8],
+    input: Option<&[u8]>,
+) -> Result<Commit> {
     let actor = &turn.actor;
     let key = &turn.input_id;
     let previous = tx
@@ -132,6 +137,12 @@ pub(crate) fn record(tx: &rusqlite::Transaction<'_>, turn: &Turn, bytes: &[u8]) 
         .optional()?;
     if let Some(previous) = previous {
         ensure!(previous == bytes, "input conflict");
+        if let Some(input) = input {
+            let same: bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM deliveries
+                WHERE recipient=? AND input_id=? AND payload=? AND origin IS NULL AND consumed IS NOT NULL)",
+                params![actor,key,input], |r|r.get(0))?;
+            ensure!(same, "input conflict");
+        }
         return Ok(Commit::AlreadyApplied);
     }
     let (current, position) = tx
@@ -146,6 +157,9 @@ pub(crate) fn record(tx: &rusqlite::Transaction<'_>, turn: &Turn, bytes: &[u8]) 
         return Ok(Commit::Stale);
     }
     ensure!(current < MAX, "revision exhausted");
+    if let Some(input) = input {
+        enqueue(tx, actor, key, input, 0, None)?;
+    }
     let receipt: i64 = tx.query_row(
         "INSERT INTO log(actor,revision,input_id,source_pos,body)
          VALUES(?,?,?,?,?) RETURNING receipt",

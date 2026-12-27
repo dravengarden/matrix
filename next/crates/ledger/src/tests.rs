@@ -479,32 +479,95 @@ fn callback_cannot_finish_a_partial_turn() {
 }
 
 #[test]
-fn recorded_interface(){
-    let mut api=Vec::new();
-    for file in fs::read_dir("src").unwrap(){
-        let path=file.unwrap().path();
-        if path.extension().is_none_or(|ext|ext!="rs") || path.ends_with("tests.rs"){continue;}
-        let source=fs::read_to_string(path).unwrap();
-        let mut lines=source.lines().map(str::trim);
-        while let Some(line)=lines.next(){
-            let mut entry=line.to_owned();
-            if line.starts_with("pub fn ") || (line.starts_with("impl ") && line.ends_with(" for Journal {")){
-                while !entry.ends_with('{'){
+fn recorded_interface() {
+    let mut api = Vec::new();
+    for file in fs::read_dir("src").unwrap() {
+        let path = file.unwrap().path();
+        if path.extension().is_none_or(|ext| ext != "rs") || path.ends_with("tests.rs") {
+            continue;
+        }
+        let source = fs::read_to_string(path).unwrap();
+        let mut lines = source.lines().map(str::trim);
+        while let Some(line) = lines.next() {
+            let mut entry = line.to_owned();
+            if line.starts_with("pub fn ")
+                || (line.starts_with("impl ") && line.ends_with(" for Journal {"))
+            {
+                while !entry.ends_with('{') {
                     entry.push(' ');
                     entry.push_str(lines.next().unwrap());
                 }
-                entry=entry.trim_end_matches('{').trim_end().into();
-            }else if line.starts_with("pub struct Journal("){
-                entry="pub struct Journal".into();
-            }else if line.starts_with("pub enum ") || line.starts_with("pub struct "){
-                while !entry.ends_with('}'){
+                entry = entry.trim_end_matches('{').trim_end().into();
+            } else if line.starts_with("pub struct Journal(") {
+                entry = "pub struct Journal".into();
+            } else if line.starts_with("pub enum ") || line.starts_with("pub struct ") {
+                while !entry.ends_with('}') {
                     entry.push(' ');
                     entry.push_str(lines.next().unwrap());
                 }
-            }else if !line.starts_with("pub "){continue;}
+            } else if !line.starts_with("pub ") {
+                continue;
+            }
             api.push(entry);
         }
     }
     api.sort();
-    assert_eq!(api.join("\n"),include_str!("../api.txt").trim_end());
+    assert_eq!(api.join("\n"), include_str!("../api.txt").trim_end());
+}
+
+#[test]
+fn command_requires_explicit_acceptance() {
+    let (_dir, _, mut db) = fixture();
+    let mut t = turn();
+    assert!(
+        db.command_with(t.clone(), &input(), |_| panic!("missing"))
+            .is_err()
+    );
+    t.proposal.answer = Some(decode(br#"{"tag":"not_accepted","reason":"full"}"#).unwrap());
+    assert!(
+        db.command_with(t.clone(), &input(), |_| panic!("refused"))
+            .is_err()
+    );
+    assert!(db.commit(t.clone()).is_err());
+    assert!(db.item("a", "i").unwrap().is_none());
+    t.proposal.answer = Some(decode(br#"{"tag":"accepted"}"#).unwrap());
+    assert!(
+        db.command_with(t.clone(), &input(), |_| anyhow::bail!("cancel"))
+            .is_err()
+    );
+    assert!(db.item("a", "i").unwrap().is_none());
+    assert_eq!(
+        db.command_with(t.clone(), &input(), |_| Ok(())).unwrap(),
+        Commit::Committed
+    );
+    assert_eq!(db.item("a", "i").unwrap().unwrap().input, input());
+    assert_eq!(
+        db.command_with(t.clone(), &input(), |_| panic!("duplicate"))
+            .unwrap(),
+        Commit::AlreadyApplied
+    );
+    let different = Input::Message(Message {
+        tag: MessageTag::Message,
+        payload: "other".into(),
+    });
+    assert!(
+        db.command_with(t, &different, |_| panic!("changed"))
+            .is_err()
+    );
+}
+
+#[test]
+fn one_destination_keeps_its_scope() {
+    let (_dir, _, mut db) = fixture();
+    let mut t = turn();
+    let mut second = t.proposal.effects[0].clone();
+    second.effect_id = "f".into();
+    t.proposal.effects.push(second);
+    db.commit(t).unwrap();
+    db.claim("s", "a", None, &reference("e")).unwrap();
+    assert!(db.claim("z", "a", None, &reference("f")).is_err());
+    assert_eq!(
+        db.claim("s", "a", None, &reference("f")).unwrap().0.number,
+        2
+    );
 }

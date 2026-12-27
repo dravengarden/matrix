@@ -4,6 +4,7 @@ pub enum Status { Waiting, Held, Possible(Attempt), Recorded(Attempt, Outcome), 
 pub fn accept(&self, actor: &str, input_id: &str, input: &Input) -> Result<bool>
 pub fn attempt(&self, key: &str) -> Result<Option<(String, Attempt, Option<Outcome>)>>
 pub fn claim( &self, scope: &str, actor: &str, item: Option<&str>, reference: &AttemptRef, ) -> Result<(Attempt, Effect)>
+pub fn command_with( &mut self, turn: Turn, input: &Input, apply: impl FnOnce(&Transaction<'_>) -> Result<()>, ) -> Result<Commit>
 pub fn commit_with( &mut self, turn: Turn, apply: impl FnOnce(&Transaction<'_>) -> Result<()>, ) -> Result<Commit>
 pub fn create(path: &Path) -> Result<Self>
 pub fn item(&self, actor: &str, input_id: &str) -> Result<Option<Item>>
