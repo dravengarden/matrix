@@ -13,6 +13,16 @@ pub struct Snapshot {
     pub expected_rev: u64,
 }
 
+/// Only an input that never reached a Pack may wait for bounded automatic retry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cause {
+    NotEvaluated,
+    Failed,
+    AnswerRefused,
+}
+
+pub(crate) type Evaluation<T> = Result<T, (Cause, anyhow::Error)>;
+
 /// One operation, with trusted identity and source held by the caller.
 /// Ledger::commit must recheck admission and revision, deduplicate the input
 /// and atomically store the entire turn. Only native code asserts delivery.
@@ -23,7 +33,15 @@ pub trait TurnHost: Ledger + Send + 'static {
 
     /// Retain the accepted input and reason for a person, without dispatch.
     /// Check the snapshot revision before setting the operation aside.
-    fn set_aside(&mut self, snapshot: &Snapshot, reason: &str) -> Result<()>;
+    /// Keep NotEvaluated waiting up to the native retry limit. For other
+    /// causes, hold the item atomically. Reason and raw answer are private.
+    fn set_aside(
+        &mut self,
+        snapshot: &Snapshot,
+        cause: Cause,
+        reason: &str,
+        answer: Option<&[u8]>,
+    ) -> Result<()>;
 
     /// Publish the fresh commit. Never dispatch an effect here.
     fn after_commit(&mut self) {}
@@ -64,8 +82,18 @@ impl Catalog {
                 let _held = (pin, lane);
                 let (input_id, proposal) = match answer {
                     Ok(answer) => answer,
-                    Err(error) => {
-                        host.set_aside(&snapshot, &error.to_string())?;
+                    Err((cause, error)) => {
+                        let answer = error
+                            .downcast_ref::<crate::Rejected>()
+                            .filter(|_| cause == Cause::AnswerRefused)
+                            .map(|r| r.answer.as_slice());
+                        let reason = error.to_string();
+                        host.set_aside(
+                            &snapshot,
+                            cause,
+                            &reason[..reason.floor_char_boundary(1024)],
+                            answer,
+                        )?;
                         return Err(error);
                     }
                 };

@@ -25,8 +25,9 @@ serves all declared actors. A directory is limited to 34 regular files and
    rights. Only requested rights reach the isolate. An external program
    without actors has no local replay cases.
 3. Use `Catalog::run` for a native turn. It pins the selected plugin
-   after waiting for the actor. A pinned plugin refuses replacement and
-   removal. Other plugins keep running while a candidate is checked.
+   after waiting for the actor. Publishing a checked replacement changes
+   future pins immediately. Existing turns finish on their pinned version.
+   Removal still requires the current version to have no pins.
 4. To restore a prior release, reinstall its retained directory with its
    approved digest, current grants and trusted replay cases. To remove,
    call `Catalog::remove(id, current_digest)`.
@@ -62,17 +63,31 @@ and proposal. Native `Ledger::commit` must recheck authority, input
 identity, source position and revision and persist the entire turn
 atomically. Only a fresh commit calls `after_commit`. Once started, the native
 task continues through publication even if the caller disconnects.
-On evaluation failure, implement `TurnHost::set_aside` to check the
-snapshot revision and retain the input and reason visibly for a person.
-This path keeps the lane and pin until the callback returns. It never
-commits a proposal or retries the input.
-Read the original receipt after an uncertain result.
+On evaluation failure the lane and pin stay held through
+`TurnHost::set_aside(snapshot, cause, reason, answer)`. The native adapter
+checks the revision and records the outcome atomically.
+
+- `Cause::NotEvaluated` leaves the item waiting up to a fixed native
+  attempt limit, then held. This includes failure to prepare an isolate.
+- `Cause::Failed` includes throws and uncertain exchanges. Hold the input
+  with its reason and remove it from automatic processing.
+- `Cause::AnswerRefused` also carries the exact bounded answer bytes.
+  Store them in the same transaction. An oversized response has no
+  usable body and counts as a failed exchange.
+
+Reasons are limited to 1,024 UTF-8 bytes. Restrict both reasons and
+answers to people authorized for the session. Block subsequent inputs
+when a worker event or effect result is held. A person may re-evaluate
+that input after repair. Never resend the prompt. Recover uncommitted
+items at startup. Pin and native preparation errors have no snapshot,
+so the caller must keep them visible independently of the callback.
 
 ## Execution interface
 
 - Call `Runtime::pinned().await?` in the trusted Nix shell. Its PATH supplies
-  workerd 2026-12-17. The child starts with an empty
-  environment. The isolate listens on an inherited private Unix socket with
+  workerd 2026-12-17, util-linux `setpriv` and Bash. The Linux launcher
+  arms a parent-death signal and verifies the parent PID before executing
+  workerd with an empty environment. The isolate listens on an inherited private Unix socket with
   outbound access disabled.
 - `Runtime::with_rights` takes a map from effect kind to its allowed
   `EffectClass`. An empty map grants nothing. A Pack cannot change these

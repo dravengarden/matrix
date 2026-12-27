@@ -415,3 +415,34 @@ fn reject_long_text_before_acceptance() -> Result<()> {
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn outbound_fetch_is_denied() -> Result<()> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let mut bundle = pack(&format!(
+        r#"
+        if (input.input_id==="try") {{
+            fetch("http://{}/").then(()=>result="open",()=>result="denied");
+        }}
+        state=result;
+    "#,
+        listener.local_addr()?
+    ));
+    bundle.source.push_str("let result='pending';");
+    let host = Harness::start(Limits::default(), bundle).await?;
+    let attempt = async {
+        let mut state = host.turn(&input("try")).await?.state;
+        while state == "pending" {
+            tokio::task::yield_now().await;
+            state = host.turn(&input("check")).await?.state;
+        }
+        assert_eq!(state, "denied");
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::select! {
+        biased;
+        _=listener.accept()=>anyhow::bail!("Pack reached loopback"),
+        result=tokio::time::timeout(Duration::from_secs(2),attempt)=>result??,
+    }
+    Ok(())
+}

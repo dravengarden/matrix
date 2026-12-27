@@ -12,8 +12,9 @@ pub async fn response(stream: impl AsyncRead + Unpin, limit: usize) -> Result<Ve
     }
     let mut lines = std::str::from_utf8(&head[..head.len() - 4])?.split("\r\n");
     let status = lines.next().context("missing status")?;
+    let thrown = status.starts_with("HTTP/1.1 422 ");
     ensure!(
-        status == "HTTP/1.1 200 OK",
+        thrown || status == "HTTP/1.1 200 OK",
         "unexpected isolate status {status}"
     );
     let mut length = None;
@@ -36,12 +37,18 @@ pub async fn response(stream: impl AsyncRead + Unpin, limit: usize) -> Result<Ve
                 "invalid length"
             );
             let n = digits.parse::<usize>()?;
-            ensure!(n <= limit, "oversized isolate response");
+            ensure!(
+                n <= if thrown { 4096 } else { limit },
+                "oversized isolate response"
+            );
             length = Some(n);
         }
     }
     let mut body = vec![0; length.context("missing length")?];
     reader.read_exact(&mut body).await?;
+    if thrown {
+        anyhow::bail!("Pack threw: {}", String::from_utf8_lossy(&body));
+    }
     Ok(body)
 }
 

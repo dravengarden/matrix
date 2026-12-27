@@ -29,6 +29,8 @@ const PREPARE: Duration = Duration::from_secs(15);
 
 pub struct Runtime {
     workerd: PathBuf,
+    setpriv: PathBuf,
+    bash: PathBuf,
     targets: BTreeSet<String>,
     rights: BTreeMap<String, EffectClass>,
 }
@@ -72,6 +74,8 @@ impl Runtime {
         );
         Ok(Self {
             workerd,
+            setpriv: tool("setpriv")?,
+            bash: tool("bash")?,
             targets: BTreeSet::new(),
             rights: BTreeMap::new(),
         })
@@ -190,7 +194,18 @@ impl Runtime {
         fs::write(path.join("isolate.capnp"), config)?;
         fs::write(path.join("pack.js"), &pack.source)?;
         let listener = UnixListener::bind(path.join("isolate.sock"))?;
-        let child = command(&self.workerd)
+        // Arm Linux parent death before checking the parent. The check
+        // closes the fork-to-setpriv race. Exec preserves the PID and fd.
+        let child = command(&self.setpriv)
+            .args(["--pdeathsig", "KILL", "--"])
+            .arg(&self.bash)
+            .args([
+                "-c",
+                r#"[[ $PPID == "$1" ]] && shift && exec -c "$@""#,
+                "pack",
+            ])
+            .arg(std::process::id().to_string())
+            .arg(&self.workerd)
             .current_dir(path)
             .args(["serve", "--socket-fd=http=0", "isolate.capnp"])
             .stdin(Stdio::from(OwnedFd::from(listener)))
@@ -231,8 +246,12 @@ export default {{
         (pack.health === undefined || pack.health() === true);
       return new Response(ok ? 'ok' : 'no');
     }}
-    const answer = pack.turn(await request.json(), new Map([{entries}]));
-    return new Response(JSON.stringify(answer));
+    try {{
+      const answer = pack.turn(await request.json(), new Map([{entries}]));
+      return new Response(JSON.stringify(answer));
+    }} catch (error) {{
+      return new Response(String(error).slice(0, 1024), {{status: 422}});
+    }}
   }}
 }};"#
     );
@@ -262,8 +281,20 @@ pub(crate) struct Isolate {
 
 impl Isolate {
     pub async fn exchange(&mut self, path: &str, body: &[u8], limit: usize) -> Result<Vec<u8>> {
+        Self::send(self.connect().await?, path, body, limit).await
+    }
+
+    pub async fn connect(&mut self) -> Result<UnixStream> {
         ensure!(self.child.try_wait()?.is_none(), "Pack exited");
-        let mut stream = UnixStream::connect(self.dir.path().join("isolate.sock")).await?;
+        Ok(UnixStream::connect(self.dir.path().join("isolate.sock")).await?)
+    }
+
+    pub async fn send(
+        mut stream: UnixStream,
+        path: &str,
+        body: &[u8],
+        limit: usize,
+    ) -> Result<Vec<u8>> {
         let verb = if body.is_empty() { "GET" } else { "POST" };
         let header = format!(
             "{verb} {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -272,5 +303,94 @@ impl Isolate {
         stream.write_all(header.as_bytes()).await?;
         stream.write_all(body).await?;
         wire::response(stream, limit).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Cause, Host};
+
+    async fn host() -> Result<Host> {
+        let pack=Pack{
+            source: r#"export function turn(){return {state:"",log:[],messages:[],timers:[],effects:[]}}"#.into(),
+            modules:BTreeMap::new()
+        };
+        let sample = Sample {
+            input:
+                br#"{"now_ms":0,"input_id":"a","state":"","input":{"tag":"message","payload":""}}"#
+                    .to_vec(),
+            answer: br#"{"state":"","log":[],"messages":[],"timers":[],"effects":[]}"#.to_vec(),
+        };
+        Host::start(Runtime::pinned().await?, Limits::default(), pack, &[sample]).await
+    }
+
+    #[tokio::test]
+    async fn full_queue_and_failed_replay_leave_live_input_unseen() -> Result<()> {
+        let mut h = host().await?;
+        let all = h
+            .admission
+            .acquire_many(h.admission.available_permits() as u32)
+            .await?;
+        let input = h.samples[0].input.clone();
+        let (cause, error) = h.turn(&input).await.unwrap_err();
+        assert_eq!(cause, Cause::NotEvaluated);
+        assert!(error.to_string().contains("queue full"));
+        drop(all);
+        h.idle.lock().unwrap().clear();
+        h.samples[0].answer = b"{}".to_vec();
+        let (cause, error) = h.turn(&input).await.unwrap_err();
+        assert_eq!(cause, Cause::NotEvaluated);
+        assert!(
+            error.is::<crate::Rejected>() || error.to_string().contains("missing field"),
+            "{error}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn worker_dies_with_host() -> Result<()> {
+        let pid_file = Path::new("worker.pid");
+        if std::env::var_os("PACK_HOST_TEST_CHILD").is_some() {
+            let h = host().await?;
+            let pid = h.idle.lock().unwrap()[0].child.id().unwrap();
+            fs::write(pid_file, pid.to_string())?;
+            std::future::pending::<()>().await;
+        }
+        let dir = tempfile::tempdir()?;
+        let mut parent = Command::new(std::env::current_exe()?)
+            .args(["--exact", "runtime::tests::worker_dies_with_host"])
+            .current_dir(dir.path())
+            .env("TMPDIR", dir.path())
+            .env("PACK_HOST_TEST_CHILD", "1")
+            .kill_on_drop(true)
+            .spawn()?;
+        let pid = timeout(Duration::from_secs(10), async {
+            loop {
+                ensure!(parent.try_wait()?.is_none(), "host exited early");
+                if let Ok(text) = fs::read_to_string(dir.path().join(pid_file))
+                    && let Ok(id) = text.parse::<u32>()
+                {
+                    return Ok::<_, anyhow::Error>(id);
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await??;
+        let state = || {
+            fs::read_to_string(format!("/proc/{pid}/stat"))
+                .ok()
+                .is_some_and(|s| !s.contains(") Z "))
+        };
+        assert!(state());
+        parent.kill().await?;
+        timeout(Duration::from_secs(2), async {
+            while state() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .context("orphaned workerd")?;
+        Ok(())
     }
 }
