@@ -1,4 +1,5 @@
-import {useCardAccess} from "./useCardAccess";
+import { heldSettings } from "./service/serviceFunctions";
+import {useSettingsCardAccess} from "./useCardAccess";
 import {productSyncPrincipal} from "./productSyncIdentity";
 import {CardAccess} from "./settings/ResourceCards";
 import { DesktopThemeShortcutHost } from "./settings/v4/DesktopThemeShortcutHost";
@@ -16,7 +17,7 @@ import FocusTrap from "@mui/material/Unstable_TrapFocus";
 import { layerAbove } from "./desktop/commands/desktopKeyOwnership";
 import { isTopmostDialog } from "./desktop/commands/modalGuard";
 import { ModalLayer } from "./ui/workbench";
-import { useUiTokens } from "./ui/primitives";
+import { Notice, useUiTokens } from "./ui/primitives";
 import { UI_RADIUS } from "./ui/tokens/designTokens";
 import type { SxProps, Theme } from "@mui/material";
 import { type SettingsProductFocus } from "./appSettings";
@@ -198,7 +199,7 @@ export function SettingsShell({
     const surface = useContext(SurfaceContext);
     const pointerDesktop = useMediaQuery("(pointer: fine) and (hover: hover)");
     const desktop = surface ? surface.kind === "desktop" : pointerDesktop;
-    const access=useCardAccess(open&&!desktop,productSyncPrincipal()??"");
+    const access=useSettingsCardAccess(open&&!desktop,productSyncPrincipal()??"");
     const settingsPanelRef = useRef<HTMLDivElement>(null);
     const settingsListRef = useRef<HTMLDivElement>(null);
     const settingsListScrollRef = useRef(0);
@@ -439,7 +440,7 @@ export function SettingsShell({
                 : undefined}
         >
             <GlobalStyles styles={controlCenterViewTransitionStyles} />
-            {!tabPanelVisible || evidenceClosed ? null : renderedTab === "notifications" ? <NotificationSettingsContent /> : renderedTab === "providers" ? <ProvidersContent providerIntent={initialProviderIntent} /> : renderedTab === "machines" ? <MachinesContent /> : renderedTab === "integration" ? <MatrixIntegrationSettings /> : renderedTab === "experiments" ? <ExperimentsPanel compact /> : renderedTab === "info" ? <InfoContent /> : (
+            {!tabPanelVisible || evidenceClosed ? null : renderedTab !== "settings" && heldSettings(renderedTab) ? <Notice tone="neutral">{heldSettings(renderedTab)}</Notice> : renderedTab === "notifications" ? <NotificationSettingsContent /> : renderedTab === "providers" ? <ProvidersContent providerIntent={initialProviderIntent} /> : renderedTab === "machines" ? <MachinesContent /> : renderedTab === "integration" ? <MatrixIntegrationSettings /> : renderedTab === "experiments" ? <ExperimentsPanel compact /> : renderedTab === "info" ? <InfoContent /> : (
             <MobileSettingsRoutesView
                 settingsListRef={settingsListRef}
                 mobileSettingsSection={mobileSettingsSection}

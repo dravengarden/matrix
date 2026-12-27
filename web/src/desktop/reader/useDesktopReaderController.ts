@@ -1,3 +1,4 @@
+import { heldReason } from "../../service/serviceFunctions";
 import {
   type RefObject,
   useCallback,
@@ -482,7 +483,13 @@ function useReaderFocusKeys(
   };
 }
 
+function heldMessageAction(action: ReaderMessageAction, sessionId: string): boolean {
+  const fn = action === "B" ? "message.fork" : action === "P" ? "message.pin" : action === "L" ? "session.workTabs" : null;
+  return fn !== null && heldReason(fn, sessionId) !== undefined;
+}
+
 function useReaderMessageActions(
+  sessionId: string,
   focus: MessageFocus,
   root: RefObject<HTMLDivElement | null>,
   messages: readonly TranscriptMessage[],
@@ -506,7 +513,7 @@ function useReaderMessageActions(
   }, []);
   const act = (action: ReaderMessageAction) => {
     const cursor = focus.cursorRef.current;
-    if (!cursor?.actions.includes(action)) return;
+    if (!cursor?.actions.includes(action) || heldMessageAction(action, sessionId)) return;
     const row = messageRow(root.current, cursor.key);
     if (action === "y" || action === "Y") {
       const mode = action === "y" ? "rich" : "markdown";
@@ -649,6 +656,7 @@ export function useDesktopReaderController(
   });
   useReaderNavigation(root, focus, props.sessionId, projection, following, vim.handleNavigation);
   const { act, openMessageAsDocument, documentText, closeMessageDocument } = useReaderMessageActions(
+    props.sessionId,
     focus,
     root,
     messages,
@@ -670,6 +678,7 @@ export function useDesktopReaderController(
     } else if (action === "toggle-following") setSticky(props.sessionId, false);
   };
   const changeProjection = (next: "history" | "explore") => {
+    if (heldReason("conversation.pages", props.sessionId)) return;
     vim.exit();
     focus.clearCursor();
     setTranscriptProjection(

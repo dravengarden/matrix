@@ -1,3 +1,4 @@
+import { heldReason } from "../service/serviceFunctions";
 import { useAgents } from "../agents/useAgents";
 import type { AgentBinding } from "../api/agents";
 import { Alert, Box, Button, Chip, Stack, Typography } from "@mui/material";
@@ -224,7 +225,7 @@ function RunHandoffBody({
 
 export function AutomationDeepLinkDialog() {
   const [target, setTarget] = useState<AutomationDeepLinkTarget | null>(() =>
-    typeof window !== "undefined" ? parseAutomationDeepLink(window.location.search) : null,
+    typeof window !== "undefined" && !heldReason("settings.automations") ? parseAutomationDeepLink(window.location.search) : null,
   );
   const handleClose = useCallback((): void => {
     setTarget(null);

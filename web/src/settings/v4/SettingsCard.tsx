@@ -1,3 +1,4 @@
+import { heldMark } from "../../service/serviceFunctions";
 import { ChevronRightRounded, UnfoldMoreOutlined } from "@mui/icons-material";
 import { Box, ButtonBase, Stack } from "@mui/material";
 import { useContext, useRef, useState, type ReactNode } from "react";
@@ -70,6 +71,7 @@ export function SettingsCard({
   icon,
   children,
   initiallyOpen = false,
+  held,
 }: {
   title: string;
   shortcut: string;
@@ -77,6 +79,8 @@ export function SettingsCard({
   icon?: ReactNode;
   children: ReactNode;
   initiallyOpen?: boolean;
+  /** Why the card is held in its place. Its body is never mounted. */
+  held?: string | undefined;
 }) {
   const tokens = useUiTokens();
   const visible = useSettingsRowVisible(shortcut);
@@ -85,7 +89,7 @@ export function SettingsCard({
   const [searchOverride, setSearchOverride] = useState<{ query: string; open: boolean } | null>(
     null,
   );
-  const open = query ? (searchOverride?.query === query ? searchOverride.open : true) : expanded;
+  const open = held ? false : query ? (searchOverride?.query === query ? searchOverride.open : true) : expanded;
   const header = useRef<HTMLButtonElement>(null);
   if (!visible) return null;
 
@@ -112,6 +116,7 @@ export function SettingsCard({
           aria-expanded={open}
           aria-label={title}
           onClick={toggle}
+          {...heldMark(held)}
           sx={{
             ...settingsRowFocusSx(tokens),
             width: "100%",

@@ -1,3 +1,4 @@
+import { heldReason, heldSettings, serviceMark } from "../service/serviceFunctions";
 import {CardAccess,resources} from "./ResourceCards";
 import {useContext as useAccessContext} from "react";
 import { FleetHandoff, UsageQuotas } from "./v4/OperationalSections";
@@ -5,6 +6,7 @@ import { MatrixIntegrationSettings } from "../integration/CowboyIntegrationSetti
 import { Check as CheckIcon, ExpandLess, ExpandMore } from "@mui/icons-material";
 import {
   Box,
+  Button,
   MenuItem,
   Select,
   Stack,
@@ -336,6 +338,25 @@ function MobileUpgradesFleetRoute(): React.JSX.Element {
   );
 }
 
+/** The panels of the present sign-in keep their place without being mounted:
+ * each of them asks its server as soon as it appears. */
+function HeldAccountRows(): React.JSX.Element {
+  return (
+    <Stack>
+      {["Session capacity", "Passkeys & verification", "Connected devices"].map((label) => (
+        <Button
+          key={label}
+          color="inherit"
+          {...serviceMark("settings.security")}
+          sx={{ minHeight: 44, justifyContent: "flex-start", textTransform: "none" }}
+        >
+          {label}
+        </Button>
+      ))}
+    </Stack>
+  );
+}
+
 function MobileSettingsSecondaryRoutes({
   mobileSettingsSection,
   changeMobileSettingsSection,
@@ -347,7 +368,7 @@ function MobileSettingsSecondaryRoutes({
 }): React.JSX.Element {
   const evalsHidden = evalsEntryHidden(useEvalsAvailability());
   // One health read per page decides whether the Evals route is offered.
-  useEffect(() => probeEvalsAvailability(), []);
+  useEffect(() => { if (!heldSettings("evals")) probeEvalsAvailability(); }, []);
   return (
     <>
       <MobileSettingsRoute id="integration" title="Matrix Integration" description="Matrix MCP skills and default policies" activeSection={mobileSettingsSection} onChange={changeMobileSettingsSection}>
@@ -461,10 +482,12 @@ function MobileSettingsSecondaryRoutes({
         onChange={changeMobileSettingsSection}
       >
         <Stack data-mobile-account-sections spacing={2}>
-          <ProductSessionCapacityPanel />
-          <ProductAccountSecurity />
-          <ProductDevicesPanel hideWhenEmpty />
-          <ProductAccountMenu />
+          {heldReason("settings.security") ? <HeldAccountRows /> : <>
+            <ProductSessionCapacityPanel />
+            <ProductAccountSecurity />
+            <ProductDevicesPanel hideWhenEmpty />
+            <ProductAccountMenu />
+          </>}
         </Stack>
       </MobileSettingsRoute>
 

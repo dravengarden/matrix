@@ -151,6 +151,8 @@ keep this:
 - `useDeferredSidebarOrder`: a new order, or a session made elsewhere, waits while
   someone uses the session list. `useHeldWhile` does it for one value.
 - `PaneControlDock`: its controls keep their place when a neighbor's width changes.
+- `ServiceGate` and `serviceMark` (`web/src/service`): a function the new Matrix does
+  not have yet stays in its place, disabled, with the reason on hover, tap and focus.
 - Status marks sit in fixed slots; facts that come and go follow lasting ones.
 - A reader at the end of a transcript follows new output. Nobody else is moved.
 

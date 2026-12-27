@@ -1,4 +1,4 @@
-import { joinedSession } from "../joinedSession";
+import { serviceMark } from "../service/serviceFunctions";
 import { cssTint, tokenVar } from "../ui/themes/variables";
 import { Compress, Stop, Tune, VerticalAlignBottom } from "@mui/icons-material";
 import {
@@ -553,9 +553,6 @@ export function SessionControls({
     clearAction,
     runSessionAction,
   } = useSessionControlsModel({ sessionId, status });
-  if (joinedSession(sessionId)) {
-    return <AutoScrollAndStop sessionId={sessionId} status={status} projection={projection} />;
-  }
   return (
     <>
       {session && (
@@ -566,6 +563,7 @@ export function SessionControls({
         >
           <IconButton
             aria-label={providerUpdate ? "options, Provider update available" : "options"}
+            {...serviceMark("session.settings", sessionId, session ?? undefined)}
             onPointerDown={(event): void => {
               // Session settings lives in the navbar, outside the Composer's
               // focus region. Release the active Mobile editor while the

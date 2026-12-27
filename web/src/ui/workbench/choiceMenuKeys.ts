@@ -109,6 +109,7 @@ export function useChoiceMenuKeys<T extends string>({
     const choose = (index: number): void => {
       const option = options[index];
       const action = actions[index - options.length];
+      if (option?.held) return;
       if (option) onChange(option.id);
       else if (action) onAction?.(action.id);
       else return;

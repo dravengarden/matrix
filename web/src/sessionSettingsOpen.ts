@@ -1,3 +1,5 @@
+import { heldReason } from "./service/serviceFunctions";
+
 export const OPEN_SESSION_SETTINGS_EVENT = "cowboy:open-session-settings";
 export const CLOSE_SESSION_SETTINGS_EVENT = "cowboy:close-session-settings";
 export const SESSION_NEW_FROM_EVENT = "cowboy:session-new-from";
@@ -43,7 +45,8 @@ export function openSessionSettings(
 export function pendingSessionSettings(
   sessionId: string,
 ): SessionSettingsFocus | null {
-  return pendingOpen?.sessionId === sessionId &&
+  return !heldReason("session.settings", sessionId) &&
+      pendingOpen?.sessionId === sessionId &&
       Date.now() - pendingOpen.at < PENDING_MS
     ? pendingOpen.focus
     : null;
@@ -62,6 +65,7 @@ export function requestNewFrom(
   sessionId: string,
   forkPoint?: ForkPointSelection,
 ): void {
+  if (heldReason("session.fork", sessionId)) return;
   newFromRequests.set(sessionId, { at: Date.now(), forkPoint });
   document.dispatchEvent(
     new CustomEvent(SESSION_NEW_FROM_EVENT, { detail: { sessionId, forkPoint } }),
@@ -93,6 +97,7 @@ export function requestComposerFocus(sessionId: string): void {
 /** Whether a settings event targets this session's surfaces. A matching
  *  surface takes an open request (cancelable), so it is not kept pending. */
 export function sessionSettingsEventMatches(event: Event, sessionId: string): boolean {
+  if (heldReason("session.settings", sessionId)) return false;
   const matches = !(event instanceof CustomEvent) || !event.detail?.sessionId ||
     event.detail.sessionId === sessionId;
   if (matches && event.cancelable) event.preventDefault();

@@ -1,3 +1,4 @@
+import { heldMark } from "./service/serviceFunctions";
 import { type KeyboardEvent, type ReactNode, useEffect, useRef } from "react";
 import { Box, ButtonBase } from "@mui/material";
 import type { SxProps, Theme } from "@mui/material";
@@ -27,6 +28,8 @@ export interface SegmentedTabOption<T extends string> {
   readonly label: ReactNode;
   readonly icon?: ReactNode;
   readonly disabled?: boolean;
+  /** Why the segment is held in its place: shown, never chosen. */
+  readonly held?: string | undefined;
   /** Accessible name when `label` is not plain text. */
   readonly ariaLabel?: string;
   /** Tab element id (tab semantics), e.g. for `aria-labelledby`. */
@@ -71,7 +74,7 @@ export function SegmentedTabs<T extends string>({
 }): React.JSX.Element {
   const buttons = useRef(new Map<T, HTMLButtonElement>());
   const tabs = semantics === "tabs";
-  const enabled = options.filter((option) => !disabled && !option.disabled);
+  const enabled = options.filter((option) => !disabled && !option.disabled && !option.held);
   const focusable = value !== null &&
       enabled.some((option) => option.value === value)
     ? value
@@ -157,6 +160,7 @@ export function SegmentedTabs<T extends string>({
             }}
             disableRipple
             disabled={optionDisabled}
+            {...heldMark(option.held)}
             role={tabs ? "tab" : undefined}
             id={option.id}
             aria-label={option.ariaLabel}

@@ -1,0 +1,87 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import {
+  commandCanBeHeld,
+  commandHeld,
+  heldDelivery,
+  heldReason,
+  heldRow,
+  heldSection,
+  heldSettings,
+  heldToolbar,
+  heldView,
+  SERVICE_LATER,
+  SERVICE_RULES,
+  type ServiceFunction,
+  serviceMark,
+} from "./serviceFunctions";
+
+const all = Object.keys(SERVICE_RULES) as ServiceFunction[];
+const alone = (value: boolean) => Object.assign(globalThis, { matrixOnlyNew: value });
+afterEach(() => alone(false));
+
+describe("against the present server", () => {
+  test("nothing is held and no attribute is added", () => {
+    for (const fn of all) {
+      expect(heldReason(fn, "s-old")).toBeUndefined();
+      expect(heldReason(fn)).toBeUndefined();
+      expect(serviceMark(fn, "s-old")).toEqual({});
+    }
+    for (const id of ["composer.attach", "topbar.reload", "undo.history", "stage.wn"])
+      expect(commandHeld(id, "s-old")).toBeUndefined();
+    expect(heldSettings("machines")).toBeUndefined();
+    expect(heldSection(5)).toBeUndefined();
+    expect(heldView("trash")).toBeUndefined();
+    expect(heldRow("trash", "s-old")).toBeUndefined();
+  });
+
+  test("a new session beside it holds only what belongs to a session", () => {
+    expect(heldReason("message.fork", "n-1")).toBe(SERVICE_LATER);
+    expect(heldReason("page.trash", "n-1")).toBeUndefined();
+    expect(heldRow("rename", "n-1")).toBe(SERVICE_LATER);
+    // A row command acts on the row, not on the open session.
+    expect(commandHeld("item.rename", "n-1")).toBeUndefined();
+  });
+});
+
+describe("in the page of the new service", () => {
+  test("every listed function is held and says why", () => {
+    alone(true);
+    for (const fn of all) {
+      const reason = heldReason(fn, "n-1", {});
+      expect(reason).toBeTruthy();
+      expect(serviceMark(fn, "n-1", {})).toEqual({
+        "data-service-later": reason!,
+        "aria-disabled": true,
+        "aria-description": reason!,
+      });
+    }
+  });
+
+  test("an offer of the service switches its function on", () => {
+    alone(true);
+    expect(heldReason("composer.attach", "n-1", { next_uploads: true })).toBeUndefined();
+    expect(heldReason("composer.model", "n-1", { next_options: true })).toBeUndefined();
+    expect(heldReason("composer.steer", "n-1", { next_steer_prompt: "p" })).toBeUndefined();
+    const queue = { next_queue: { prompts: [], fixed: [] } };
+    expect(heldReason("queue.edit", "n-1", queue)).toBeUndefined();
+    expect(heldReason("queue.sendNow", "n-1", queue)).toBe(SERVICE_LATER);
+    expect(heldToolbar("attach", "n-1", { next_uploads: true })).toBeUndefined();
+    expect(commandHeld("composer.attach", "n-1", { next_uploads: true })).toBeUndefined();
+    expect(commandHeld("composer.attach", "n-1", {})).toBe(SERVICE_LATER);
+  });
+
+  test("settings, views, delivery and rows follow the same list", () => {
+    alone(true);
+    for (const tab of ["machines", "providers", "logs", "evals", "info"])
+      expect(heldSettings(tab)).toBe(SERVICE_LATER);
+    for (const tab of ["account", "appearance", "reading", "code", null])
+      expect(heldSettings(tab)).toBeUndefined();
+    expect([0, 1, 9].map(heldSection)).toEqual([undefined, undefined, undefined]);
+    expect(heldView("workspace")).toBeUndefined();
+    expect(heldDelivery("back", "n-1")).toBeUndefined();
+    expect(heldDelivery("front", "n-1")).toBe(SERVICE_LATER);
+    expect(heldRow("move", undefined)).toBe(SERVICE_LATER);
+    expect(commandCanBeHeld("session.new")).toBe(false);
+    expect(commandHeld("pending.queued.edit", "n-1")).toBe(SERVICE_LATER);
+  });
+});

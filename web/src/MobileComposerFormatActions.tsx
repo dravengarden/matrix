@@ -1,3 +1,4 @@
+import { heldMark } from "./service/serviceFunctions";
 import { type RefObject, useRef, useState } from "react";
 import { ContentPaste, Tune } from "@mui/icons-material";
 import type {
@@ -29,6 +30,8 @@ interface MobileComposerFormatActionsProps {
     request: NativeClipboardImagePasteRequest,
   ) => Promise<void> | void;
   onCustomize?: () => void;
+  /** Why a command is held in its place, if it is. */
+  readonly held?: ((id: string) => string | undefined) | undefined;
 }
 
 function MobileClipboardPasteButton({
@@ -236,6 +239,7 @@ export function MobileComposerFormatActions({
   onAttach,
   onPasteImages,
   onCustomize,
+  held,
 }: MobileComposerFormatActionsProps): React.JSX.Element {
   const commands = commandIds
     .map((id) => COMPOSER_COMMANDS_BY_ID[id])
@@ -249,6 +253,7 @@ export function MobileComposerFormatActions({
     <MobileComposerAccessoryButton
       key={command.id}
       title={command.label}
+      {...heldMark(held?.(command.id))}
       onClick={(): void => {
         const editor = editorRef.current;
         if (editor === null) return;

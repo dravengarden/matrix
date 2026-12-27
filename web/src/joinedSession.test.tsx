@@ -5,8 +5,9 @@ import { DesktopSessionMenu, MobileSessionMenu } from "./sessions/SessionListMen
 import { renderToStaticMarkup } from "react-dom/server";
 import { JoinedQueue, promptReason } from "./JoinedQueue";
 import { unavailableLabel } from "./joinedSession";
+import { SurfaceContext, type SurfaceProfile } from "./surface/SurfaceProfile";
 
-test("new session rows omit the legacy action menu on both layouts", () => {
+test("new session rows keep the action menu on both layouts", () => {
   for (const desktop of [true, false]) {
     const menu = desktop ? DesktopSessionMenu : MobileSessionMenu;
     const render = (id: string) => menu({
@@ -15,20 +16,22 @@ test("new session rows omit the legacy action menu on both layouts", () => {
       folderOf: new Map(),
       menuAnchor: { row: { id }, el: null },
     } as unknown as Parameters<typeof menu>[0]);
-    expect(render("n-new")).toBeNull();
+    expect(render("n-new")).not.toBeNull();
     expect(render("session-old")).not.toBeNull();
   }
 });
 
-test("a local failure stays visible beside queued text without mutation buttons", () => {
-  const html = renderToStaticMarkup(<JoinedQueue items={[
+test("a local failure stays visible beside queued text and offers no change without the service", () => {
+  const html = renderToStaticMarkup(<SurfaceContext.Provider value={{ kind: "desktop" } as SurfaceProfile}><JoinedQueue session="n-new" items={[
     { id: "a", text: "keep <this>", attachments: [] },
     { id: "b", text: "second", status: "failed", failure: "Confirmation unavailable", attachments: [] },
-  ]} />);
+  ]} /></SurfaceContext.Provider>);
   expect(html).toContain("keep &lt;this&gt;");
   expect(html).toContain("Confirmation unavailable");
   expect(html).toContain("second");
-  expect(html).not.toContain("<button");
+  const buttons = html.match(/<button[^>]*>/g) ?? [];
+  expect(buttons.length).toBeGreaterThan(0);
+  for (const button of buttons) expect(button).toContain('aria-disabled="true"');
 });
 
 test("an outage names its side and leaves other row details alone", () => {
@@ -47,7 +50,7 @@ test("kept prompts and unresolved local copies show the full text, reason and co
     id: "local", cmid: recoveryDraftCmid("lost"), text: "earlier text", attachments: [],
     status: "failed" as const, failure: "Unsupported draft action",
   }];
-  const html = renderToStaticMarkup(<JoinedQueue items={items} retained />);
+  const html = renderToStaticMarkup(<JoinedQueue session="n-new" items={items} retained />);
   expect(html).toContain(reason);
   expect(html).toContain("start" + "x".repeat(9000) + "&lt;end&gt;");
   expect(html).toContain("Not confirmed");

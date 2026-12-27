@@ -1,4 +1,5 @@
 import { unavailableLabel } from "./joinedSession";
+import { heldMark, heldReason } from "./service/serviceFunctions";
 import { RenameLabel, renameSlot, renameSlotSx, sidebarRenameSlot } from "./rename/renameSlots";
 import { createContext, type ReactNode, useContext } from "react";
 import {
@@ -724,11 +725,13 @@ export function SessionRowGrip({
   sessionId: string;
   sortable: ReturnType<typeof useSortable>;
 }): React.JSX.Element {
+  const held = heldReason("session.move", sessionId);
   const button = (
     <IconButton
       disableRipple={desktop}
       className="matrix-session-grip"
-      {...(deleting ? {} : sortable.handleProps(sessionId))}
+      {...heldMark(held)}
+      {...(deleting || held ? {} : sortable.handleProps(sessionId))}
       disabled={deleting}
       aria-label="Drag to reorder"
       sx={{
@@ -744,6 +747,7 @@ export function SessionRowGrip({
     return (
       <HintTooltip
         title="Drag to reorder"
+        suppressed={Boolean(held)}
         shortcut="O"
         detail="Order mode · J/K move · Esc done"
         placement="right"

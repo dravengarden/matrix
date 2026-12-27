@@ -4,9 +4,11 @@ import {
   decodeStored,
   Refusal,
 } from "../crates/push/contract.generated.ts";
+import { heldButton, LATER } from "./held.ts";
 import type { Call } from "./service.ts";
 
 const path = "/v1/push";
+const ENABLE = "Enable new session notifications";
 const init = (): RequestInit => ({
   cache: "no-store",
   redirect: "error",
@@ -61,9 +63,15 @@ function sameSender(sub: PushSubscription, key: Uint8Array): boolean {
 // Never replace the original service's subscription on a shared origin.
 // Browser permission is requested only by an explicit press.
 export async function mountPush(box: HTMLElement, call: Call): Promise<void> {
-  if (!("PushManager" in window) || !("serviceWorker" in navigator)) return;
-  const raw = await sender(call);
-  if (raw === undefined || !box.isConnected) return;
+  const able = "PushManager" in window && "serviceWorker" in navigator;
+  const raw = able ? await sender(call) : undefined;
+  if (!box.isConnected) return;
+  if (raw === undefined) {
+    // Beside the old server its own notification settings are still there.
+    if (Reflect.get(globalThis, "matrixOnlyNew") === true)
+      box.append(heldButton(ENABLE, able ? LATER : "This browser cannot receive notifications"));
+    return;
+  }
   const key = Uint8Array.from(atob(raw.replaceAll("-", "+").replaceAll("_", "/")), (c) =>
     c.charCodeAt(0),
   );
@@ -86,7 +94,7 @@ export async function mountPush(box: HTMLElement, call: Call): Promise<void> {
     b.type = "button";
     b.style.cssText = "font:inherit;min-height:44px";
   }
-  enable.textContent = "Enable new session notifications";
+  enable.textContent = ENABLE;
   remove.textContent = "Turn off new session notifications";
   remove.hidden = sub === null;
   box.append(enable, remove, status);

@@ -1,3 +1,4 @@
+import { heldReason } from "./service/serviceFunctions";
 import { useAgentsPage } from "./agents/AgentsNavigation";
 import { Box } from "@mui/material";
 import { SmartToyOutlined, Add, Close as CloseIcon, InfoOutlined, Settings as SettingsIcon } from "@mui/icons-material";
@@ -16,7 +17,7 @@ export function MobileSessionsDock({ phone, fold, onNew, onClose, onOpenAbout, o
   onOpenAbout?: (() => void) | undefined;
   onOpenSettings?: (() => void) | undefined;
 }): React.JSX.Element {
-  const { show, page } = useAgentsPage();
+  const { show, page, held } = useAgentsPage();
   const glyph = { fontSize: "1.25em" };
   return (
     <Box
@@ -45,7 +46,7 @@ export function MobileSessionsDock({ phone, fold, onNew, onClose, onOpenAbout, o
       {page}
       <MobileSheetActionGroup
         actions={[
-          ...(show ? [{ key: "agents", label: "Agents", onPress: show, icon: <SmartToyOutlined aria-hidden sx={glyph} /> }] : []),
+          ...(show ? [{ key: "agents", label: "Agents", held, onPress: show, icon: <SmartToyOutlined aria-hidden sx={glyph} /> }] : []),
           ...(onNew ? [{ key: "new", label: "Create", onPress: onNew, icon: <Add aria-hidden sx={{ fontSize: "1.35em" }} /> }] : []),
           { key: "fold", label: fold.label, visible: fold.action !== null, onPress: fold.run, icon: fold.icon },
         ]}
@@ -58,7 +59,7 @@ export function MobileSessionsDock({ phone, fold, onNew, onClose, onOpenAbout, o
             onPress: onClose ?? (() => undefined),
             icon: <CloseIcon aria-hidden sx={{ ...glyph, transform: "translate(-0.75px, -0.5px)" }} />,
           },
-          ...(onOpenAbout ? [{ key: "info", label: "About", onPress: onOpenAbout, icon: <InfoOutlined aria-hidden sx={glyph} /> }] : []),
+          ...(onOpenAbout ? [{ key: "info", label: "About", held: heldReason("settings.about"), onPress: onOpenAbout, icon: <InfoOutlined aria-hidden sx={glyph} /> }] : []),
           ...(onOpenSettings
             ? [{ key: "settings", label: "Settings", onPress: onOpenSettings, icon: <SettingsIcon aria-hidden sx={glyph} /> }]
             : []),

@@ -1,4 +1,4 @@
-import { joinedSession } from "../joinedSession";
+import { ServiceGate } from "../service/ServiceGate";
 import { cssTint, tokenVar, shadeVar } from "../ui/themes/variables";
 import { ChatBubbleOutline, CleaningServices, Terminal, Tune } from "@mui/icons-material";
 import { Box, Button, ButtonBase, Stack, Typography, keyframes } from "@mui/material";
@@ -595,8 +595,8 @@ export function ConversationEmptyView({
       <Stack spacing={1.5} alignItems="center" sx={(theme) => emptyCardSx(theme, kind)}>
         {kind !== "cleared" && <SessionContinuedFrom sessionId={sessionId} />}
         <ConversationEmptyHero kind={kind} title={title} preparing={preparing} detail={detail} />
-        {!committed && !joinedSession(sessionId) && <ConversationEmptySettingsButton facts={facts} settingsTap={settingsTap} />}
-        {!committed && !joinedSession(sessionId) && <SessionStartSettings key={sessionId} sessionId={sessionId} desktop={desktop} />}
+        {!committed && <ServiceGate fn="session.settings" session={sessionId}><ConversationEmptySettingsButton facts={facts} settingsTap={settingsTap} /></ServiceGate>}
+        {!committed && <ServiceGate fn="session.settings" session={sessionId}><SessionStartSettings key={sessionId} sessionId={sessionId} desktop={desktop} /></ServiceGate>}
       </Stack>
     </Stack>
   );

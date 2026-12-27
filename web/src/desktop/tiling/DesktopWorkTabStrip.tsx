@@ -1,4 +1,5 @@
-import { joinedSession } from "../../joinedSession";
+import { ServiceGate } from "../../service/ServiceGate";
+import { heldReason } from "../../service/serviceFunctions";
 import { knownPinnedDoc, useSessionPinnedDocs, useSessionPinnedDocLists } from "../../pinnedDocs/library";
 import { showSessionReview } from "./usePinnedStageRoutes";
 import { pinnedReviewTab } from "./stageModel";
@@ -193,7 +194,7 @@ function MainWorkTab({
       fontSize="inherit"
     />
   );
-  if (root.system || joinedSession(root.id))
+  if (root.system)
     return (
       <Stack
         direction="row"
@@ -380,9 +381,10 @@ export function WorkTabStripContent({ pane, width, stripRef }: {
         <PaneHeaderBadge pane={pane} />
         <MainWorkTab pane={pane} root={root} active={current?.id === MAIN_TAB} />
       </Stack>
-      {!root.system && !joinedSession(root.id) && (
+      {!root.system && (
         <>
-          <OpenWorkTabs pane={pane} tabs={unique} />
+          {!heldReason("session.workTabs", root.id) && <OpenWorkTabs pane={pane} tabs={unique} />}
+          <ServiceGate fn="session.subagents" session={root.id}>
           <DesktopAgentsGroup
             paneId={pane.id}
             compact={compact}
@@ -390,6 +392,7 @@ export function WorkTabStripContent({ pane, width, stripRef }: {
             inlineMaxWidth={inlineAgentMaxWidth}
             pinnedKeys={pinnedKeys}
           />
+          </ServiceGate>
         </>
       )}
       <Stack
@@ -398,9 +401,9 @@ export function WorkTabStripContent({ pane, width, stripRef }: {
         gap={uiSize(compact ? 2 : 4)}
         sx={{ ml: "auto", flexShrink: 0 }}
       >
-        {!root.system && !joinedSession(root.id) && (
+        {!root.system && (
           <>
-            <WorkTabPicker pane={pane} />
+            <ServiceGate fn="session.workTabs" session={root.id}><WorkTabPicker pane={pane} /></ServiceGate>
             <PaneHeaderChrome pane={pane} fold={fold} />
           </>
         )}

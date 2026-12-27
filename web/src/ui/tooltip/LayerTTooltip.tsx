@@ -5,6 +5,7 @@ import {
   type ReactElement,
   type PointerEvent as ReactPointerEvent,
   type Ref,
+  useContext,
   useId,
   useLayoutEffect,
   useRef,
@@ -13,6 +14,7 @@ import {
 import { focusLayerStore } from "../primitives/KeyScope";
 import { acquireLayerT, layerTGroup } from "./layerT";
 import { contextDockOwnsHint } from "../primitives/layerT/contextDockHosts";
+import { HeldControl } from "./heldControl";
 import { type TooltipGroup, tooltipStorm } from "./tooltipStorm";
 import {
   type TooltipDensity,
@@ -403,7 +405,7 @@ export function LayerTTooltip({
     tooltipGroup,
     hasInformationGain,
     hasContent,
-    suppressed,
+    suppressed: useContext(HeldControl) || suppressed,
     canHover,
     canInteract,
     requestedOpen,

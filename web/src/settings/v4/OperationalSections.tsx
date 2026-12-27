@@ -1,3 +1,4 @@
+import { heldReason } from "../../service/serviceFunctions";
 import {
   AutoAwesomeOutlined,
   BuildOutlined,
@@ -192,6 +193,7 @@ export function UpgradesRollouts() {
 }
 
 export function AccountDiagnostics({ experiments }: { experiments: boolean }) {
+  const held = heldReason("settings.about");
   return (
     <Stack spacing={1}>
       <Section8Account />
@@ -199,6 +201,7 @@ export function AccountDiagnostics({ experiments }: { experiments: boolean }) {
         <SettingsCard
           title="Experiments"
           shortcut="E"
+          held={heldReason("settings.experiments")}
           description="Experiment status and details"
           icon={<ScienceOutlined />}
           initiallyOpen={experiments}
@@ -208,6 +211,7 @@ export function AccountDiagnostics({ experiments }: { experiments: boolean }) {
         <SettingsCard
           title="Runtime metrics and About"
           shortcut="A"
+          held={held}
           description="Service and client storage, synchronization"
           icon={<StorageOutlined />}
         >
@@ -219,6 +223,7 @@ export function AccountDiagnostics({ experiments }: { experiments: boolean }) {
         <SettingsCard
           title="Session maintenance"
           shortcut="M"
+          held={held}
           description="Inspect and maintain session data"
           icon={<BuildOutlined />}
         >
@@ -227,6 +232,7 @@ export function AccountDiagnostics({ experiments }: { experiments: boolean }) {
         <SettingsCard
           title="Telemetry binding"
           shortcut="T"
+          held={held}
           description="Client diagnostics and telemetry connection"
           icon={<MonitorHeartOutlined />}
         >
@@ -235,6 +241,7 @@ export function AccountDiagnostics({ experiments }: { experiments: boolean }) {
         <SettingsCard
           title="Code buffers"
           shortcut="C"
+          held={held}
           description="Cleanup, synchronization and navigation"
           icon={<TerminalOutlined />}
         >

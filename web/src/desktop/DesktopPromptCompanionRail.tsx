@@ -1,4 +1,4 @@
-import { joinedSession } from "../joinedSession";
+import { heldReason, serviceMark } from "../service/serviceFunctions";
 import { cssTint, tokenVar } from "../ui/themes/variables";
 import {
   AccountTreeOutlined,
@@ -146,7 +146,7 @@ function TasksPulseCard({ sessionId }: { sessionId: string }): React.JSX.Element
 }
 
 function CompanionTabs({
-  limited,
+  sessionId,
   planOpen,
   hasPlan,
   planCount,
@@ -165,7 +165,7 @@ function CompanionTabs({
   queueCount: number;
   draftCount: number;
   paused: boolean;
-  limited: boolean;
+  sessionId: string;
   tab: CompanionTab | null;
   toggle: (kind: CompanionTab) => void;
   onFocusPrompt: () => "focused" | "deferred" | void;
@@ -255,7 +255,7 @@ function CompanionTabs({
         data-desktop-collapse-toggle="queued"
         aria-expanded={tab === "queued"}
       />
-      {!limited && <PromptChip
+      <PromptChip
         spec={{
           id: "companion-drafts",
           label: "Drafts · saved prompts",
@@ -268,7 +268,8 @@ function CompanionTabs({
         }}
         data-desktop-collapse-toggle="draft"
         aria-expanded={tab === "draft"}
-      />}
+        {...serviceMark("composer.drafts", sessionId)}
+      />
     </Box>
   );
 }
@@ -363,7 +364,7 @@ export function DesktopPromptCompanionLayout({
   const tokens = useUiTokens();
   const comments = useReviewComments(sessionId);
   const commentsUnsaved = useReviewCommentsUnsaved(sessionId);
-  const mode = promptWorkbenchMode(joinedSession(sessionId) && tab === "draft" ? null : tab, editing);
+  const mode = promptWorkbenchMode(tab === "draft" && heldReason("composer.drafts", sessionId) ? null : tab, editing);
   const browsing = mode === "browse";
   const planOpen = browsing && tab === "plan" && !!planSlot;
   return (
@@ -392,7 +393,7 @@ export function DesktopPromptCompanionLayout({
         }}
       >
         <CompanionTabs
-          limited={joinedSession(sessionId)}
+          sessionId={sessionId}
           planOpen={planOpen}
           hasPlan={!!planSlot}
           planCount={planCount}
@@ -410,7 +411,7 @@ export function DesktopPromptCompanionLayout({
           unsaved={commentsUnsaved}
           onFocusPrompt={onFocusPrompt}
         />
-        {!joinedSession(sessionId) && <TasksPulseCard sessionId={sessionId} />}
+        <TasksPulseCard sessionId={sessionId} />
       </Box>
       <Box
         data-desktop-prompt-companion-slot

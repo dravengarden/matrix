@@ -1,3 +1,4 @@
+import { heldReason } from "../service/serviceFunctions";
 import type { DraftMetadata } from "../documents/model";
 import { draftRepository } from "../documents/store";
 import type { SessionMeta } from "../protocol";
@@ -15,6 +16,7 @@ export function requestSessionRename(
   surface: RenameSurface = "sidebar",
   anchor?: HTMLElement | null,
 ) {
+  if (heldReason("session.rename", session.id)) return;
   requestRename({
     key: session.id,
     kind: "session",

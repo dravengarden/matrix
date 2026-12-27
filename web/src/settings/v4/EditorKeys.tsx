@@ -1,3 +1,4 @@
+import { heldReason } from "../../service/serviceFunctions";
 import {
   BugReportOutlined,
   CodeOutlined,
@@ -120,6 +121,7 @@ export function EditorKeys() {
           shortcut="T"
           description="Optional bilingual spec reading, provider model and cache"
           icon={<TranslateOutlined />}
+          held={heldReason("settings.translation")}
         >
           <DocTranslationSettingsContent />
         </SettingsCard>

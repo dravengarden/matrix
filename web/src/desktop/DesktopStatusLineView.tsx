@@ -1,3 +1,5 @@
+import { ServiceGate } from "../service/ServiceGate";
+import { heldReason } from "../service/serviceFunctions";
 import {
   CloseRounded,
   InsightsOutlined,
@@ -486,6 +488,7 @@ function StatusLineQuota({
   onOpenUsage,
 }: Pick<DesktopStatusLineViewProps, "quota" | "quotaLoading" | "onOpenUsage">) {
   if (!quota?.length && !quotaLoading && !onOpenUsage) return null;
+  const loading = quotaLoading && !heldReason("settings.usage");
   return (
     <Box
       component="span"
@@ -504,13 +507,15 @@ function StatusLineQuota({
       {quota && quota.length > 0 ? (
         <QuotaStrip accounts={quota} density="compact" shortcut="␣TU" onInspect={onOpenUsage} />
       ) : (
+        <ServiceGate fn="settings.usage">
         <ChromeAction
-          icon={quotaLoading ? <LoadingMark size="sm" decorative /> : <InsightsOutlined />}
-          label={quotaLoading ? "Loading usage… · Open usage limits" : "Open usage limits"}
+          icon={loading ? <LoadingMark size="sm" decorative /> : <InsightsOutlined />}
+          label={loading ? "Loading usage… · Open usage limits" : "Open usage limits"}
           shortcut="␣TU"
           onClick={() => onOpenUsage?.()}
           disabled={!onOpenUsage}
         />
+        </ServiceGate>
       )}
     </Box>
   );

@@ -45,4 +45,14 @@ existing push listener. Keep the existing notification click handler. Use a
 new generation. With push enabled, check the new-session notification actions
 in Account, then enable and remove the subscription with a test sender. A
 browser registered with another sender keeps its original subscription.
-Without the service offer the controls must be absent.
+Without the service offer the control is visible and disabled in the old-off
+page, and absent in the joined page.
+
+## Functions the service does not have yet
+
+The old-off page keeps every function in its place. One list,
+`web/src/service/serviceFunctions.ts`, says which ones are held: visible,
+disabled, with the reason on hover, tap and focus, and without any request.
+To switch a finished function on, delete its line or name the offer the
+service makes for it. In the joined page the same list holds only what belongs
+to a new session.

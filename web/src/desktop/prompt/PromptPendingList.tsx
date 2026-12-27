@@ -614,7 +614,7 @@ function PendingListDialogs({ props, ctrl }: { props: PendingListProps; ctrl: Co
 
 export function PromptPendingList(props: PendingListProps) {
   if (joinedSession(props.sessionId)) {
-    return props.open && props.kind === "queued" ? <JoinedQueue items={props.items} /> : null;
+    return props.open && props.kind === "queued" ? <JoinedQueue session={props.sessionId} items={props.items} /> : null;
   }
   return <EditablePromptPendingList {...props} />;
 }

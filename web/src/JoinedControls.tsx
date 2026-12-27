@@ -1,8 +1,9 @@
-import { AttachFile, Tune } from "@mui/icons-material";
+import { serviceMark } from "./service/serviceFunctions";
+import { Tune } from "@mui/icons-material";
 import { Button, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, MenuItem, TextField, Typography } from "@mui/material";
 import { useState } from "react";
 import { guidanceKey, type Guidance, offeredControls, readGuidance, sendGuidance, type Steer } from "./joinedOffers";
-import { send } from "./store";
+import { chooseOption } from "./service/sessionOffers";
 import { useSessionStartStore } from "./useSessionStartController";
 
 function receiptLabel(state: string) {
@@ -51,11 +52,13 @@ function GuidanceButton({ id, prompt }: { id: string; prompt: string | undefined
     setError("");
   }
   return <>
-    {(receipt || available) && (
-      <Button size="small" onClick={() => setTarget(receipt?.prompt ?? prompt)}>
-        {receipt ? "Review guidance" : "Steer"}
-      </Button>
-    )}
+    <Button
+      size="small"
+      {...(receipt || available ? {} : serviceMark("composer.steer", id))}
+      onClick={() => setTarget(receipt?.prompt ?? prompt)}
+    >
+      {receipt ? "Review guidance" : "Steer"}
+    </Button>
     <Dialog open={target !== undefined} onClose={close} fullWidth maxWidth="xs">
       <DialogTitle>{receipt ? "Saved guidance" : "Steer this turn"}</DialogTitle>
       <DialogContent>
@@ -87,15 +90,26 @@ function GuidanceButton({ id, prompt }: { id: string; prompt: string | undefined
   </>;
 }
 
-export function JoinedControls({ id, onAttach, disabled }: { id: string; onAttach: () => void; disabled: boolean }) {
+/** Model, effort and guidance for a conversation of the new Matrix. What the
+ * service does not offer right now keeps its place and says why. */
+export function JoinedControls({ id }: { id: string }) {
   const { session, rawOptions, connected } = useSessionStartStore(id);
-  const { options, attach, prompt } = offeredControls(id, session, rawOptions);
+  const { options, prompt } = offeredControls(id, session, rawOptions);
+  const current = rawOptions
+    .filter((option) => option.id === "model" || option.id.includes("effort"))
+    .map((option) => String(option.currentValue))
+    .join(" · ");
   const [open, setOpen] = useState(false);
   const [failed, setFailed] = useState(false);
   return <>
-    {attach && <IconButton aria-label="Attach image or file" disabled={disabled} onClick={onAttach}>
-      <AttachFile />
-    </IconButton>}
+    {options.length === 0 && (
+      <IconButton
+        aria-label={current ? `Model and effort · ${current}` : "Model and effort"}
+        {...serviceMark("composer.model", id)}
+      >
+        <Tune />
+      </IconButton>
+    )}
     {options.length > 0 && <>
       <IconButton aria-label="Model and effort" onClick={() => { setFailed(false); setOpen(true); }}>
         <Tune />
@@ -109,9 +123,7 @@ export function JoinedControls({ id, onAttach, disabled }: { id: string; onAttac
               value={String(option.currentValue)}
               onChange={(event) => {
                 const selected = option.options.find((row) => String(row.value) === event.target.value);
-                if (selected) setFailed(!send({
-                  type: "set_config_option", session_id: id, config_id: option.id, value: selected.value,
-                }));
+                if (selected) setFailed(!chooseOption(id, option.id, selected.value));
               }}>
               {option.options.map((row) => <MenuItem key={String(row.value)} value={String(row.value)}>{row.name}</MenuItem>)}
             </TextField>

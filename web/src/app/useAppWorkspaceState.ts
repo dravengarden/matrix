@@ -1,3 +1,4 @@
+import { heldReason } from "../service/serviceFunctions";
 import { clientCause, recordActionFailure } from "../clientFailure";
 import type React from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -322,6 +323,7 @@ export function useAppSessionEffects(args: {
   const exploreState = useExploreSessionState(active?.id ?? "__none__");
   const changeTranscriptProjection = useCallback(
     (sessionId: string, projection: "history" | "explore"): void => {
+      if (heldReason("conversation.pages", sessionId)) return;
       const anchor = captureTranscriptViewportAnchor(sessionId);
       setTranscriptProjection(sessionId, projection, anchor);
     },

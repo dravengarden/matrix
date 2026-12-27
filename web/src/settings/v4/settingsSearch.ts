@@ -1,3 +1,4 @@
+import { heldReason } from "../../service/serviceFunctions";
 import { resources, resourceRows } from "../resourceSections";
 import { useEffect, useState } from "react";
 import { SETTINGS_V4_INDEX, SETTINGS_V4_SECTIONS } from "../../desktop/controlCenterTabs";
@@ -195,7 +196,9 @@ export function useSettingsSearch(
   // different section is open. This is the shared owner-scoped inventory,
   // not a mount of the collection or account action panels.
   const [query, setQuery] = useState("");
-  const { data: accountInventory } = useSubscriptionAccounts(!ready || Boolean(query));
+  const { data: accountInventory } = useSubscriptionAccounts(
+    !heldReason("settings.usage") && (!ready || Boolean(query)),
+  );
   const matches = matchingSettingsSections(
     query,
     localOwner,

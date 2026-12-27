@@ -3,6 +3,7 @@
 import { record } from "../crates/service/contract.generated.ts";
 import { preferences, choices, type Choice } from "./chooser.ts";
 import type { Call } from "./service.ts";
+import { heldButton, plainButton } from "./held.ts";
 import type { Saved } from "./shelf.ts";
 
 interface Placement extends Choice {
@@ -25,6 +26,19 @@ const pending = "pending-create";
 function fill(field: HTMLSelectElement, items: readonly string[]): void {
   field.replaceChildren(...Array.from(new Set(items), (name) => new Option(name, name)));
 }
+/** Parts of the present dialog keep their place, held. */
+function later(form: HTMLElement, label: string, names: readonly string[], live?: string): void {
+  const group = document.createElement("div");
+  group.setAttribute("role", "group");
+  group.setAttribute("aria-label", label);
+  group.style.cssText = "display:flex;flex-wrap:wrap;gap:8px";
+  for (const name of live === undefined ? names : [live, ...names]) {
+    const button = name === live ? plainButton(name) : heldButton(name);
+    if (name === live) button.setAttribute("aria-pressed", "true");
+    group.append(button);
+  }
+  form.append(group);
+}
 function controls(close: HTMLButtonElement) {
   const form = document.createElement("form");
   form.dataset["serviceCreate"] = "";
@@ -35,6 +49,7 @@ function controls(close: HTMLButtonElement) {
   const status = document.createElement("div");
   status.setAttribute("role", "status");
   form.append(title);
+  later(form, "Type", ["Folder", "Browser"], "Session");
   function select(name: string) {
     const label = document.createElement("label");
     label.textContent = name;
@@ -50,6 +65,7 @@ function controls(close: HTMLButtonElement) {
     account = select("Account"),
     project = select("Project");
   const settings = preferences(form);
+  later(form, "More settings", ["Directory", "Work item", "Agent, skills and tools"]);
   const actions = document.createElement("div");
   actions.style.cssText = "display:flex;justify-content:flex-end;gap:10px";
   const cancel = document.createElement("button"),

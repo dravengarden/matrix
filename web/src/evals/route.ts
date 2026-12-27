@@ -1,6 +1,7 @@
 // The Evals workspace's eager entry points: its singleton Desktop tab key and
 // `#evals` route, the boot-time `?evals=` deep link and the availability
 // learned from its reads. Everything else under `evals/` is a lazy chunk.
+import { heldReason } from "../service/serviceFunctions";
 import { useSyncExternalStore } from "react";
 import { consumeEvalsDeepLink, type EvalsViewState } from "./deepLink";
 
@@ -16,7 +17,7 @@ export function isEvalsHash(hash: string): boolean {
   return hash === HASH;
 }
 
-const readHash = () => globalThis.location?.hash ?? "";
+const readHash = () => (heldReason("page.evals") ? "" : (globalThis.location?.hash ?? ""));
 function subscribeHash(listener: () => void) {
   globalThis.addEventListener("hashchange", listener);
   return () => globalThis.removeEventListener("hashchange", listener);
@@ -61,6 +62,7 @@ export function takePendingEvalsState(): EvalsViewState | null {
 }
 
 export function openEvalsWorkspace(state?: EvalsViewState): void {
+  if (heldReason("page.evals")) return;
   if (state) pending = state;
   if (!isEvalsHash(readHash())) globalThis.location.hash = HASH.slice(1);
 }

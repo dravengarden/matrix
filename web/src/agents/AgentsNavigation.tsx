@@ -1,3 +1,5 @@
+import { ServiceGate } from "../service/ServiceGate";
+import { heldMark, heldReason } from "../service/serviceFunctions";
 import { useState, lazy, Suspense } from "react";
 import { Button, Alert, Stack } from "@mui/material";
 import { SmartToyOutlined } from "@mui/icons-material";
@@ -10,8 +12,10 @@ const AgentsPage = lazy(() => import("./AgentsPage"));
 export function useAgentsPage() {
   const { agents } = useAgents();
   const [open, setOpen] = useState(false);
+  const held = heldReason("settings.agents");
   return {
-    show: agents ? () => setOpen(true) : undefined,
+    held,
+    show: agents || held ? () => setOpen(!held) : undefined,
     page: open && agents && (
       <Suspense fallback={<span>Loading…</span>}>
         <AgentsPage agents={agents} onClose={() => setOpen(false)} />
@@ -20,14 +24,16 @@ export function useAgentsPage() {
   };
 }
 export function AgentsNavigation({ compact = false }: { compact?: boolean }) {
-  const { show, page } = useAgentsPage();
+  const { show, page, held } = useAgentsPage();
   if (!show) return null;
   return (
     <>
       {compact ? (
-        <ChromeAction label="Agents" icon={<SmartToyOutlined />} onClick={show} />
+        <ServiceGate fn="settings.agents">
+          <ChromeAction label="Agents" icon={<SmartToyOutlined />} onClick={show} />
+        </ServiceGate>
       ) : (
-        <Button size="small" onClick={show}>
+        <Button size="small" {...heldMark(held)} onClick={show}>
           Agents
         </Button>
       )}

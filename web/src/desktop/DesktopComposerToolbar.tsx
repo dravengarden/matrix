@@ -1,3 +1,6 @@
+import { ServiceGate } from "../service/ServiceGate";
+import { heldMark, heldReason, type ServiceFunction } from "../service/serviceFunctions";
+import { useSessionMeta } from "../service/sessionOffers";
 import { JoinedControls } from "../JoinedControls";
 import { joinedSession } from "../joinedSession";
 import { flushSync } from "react-dom";
@@ -92,21 +95,34 @@ export function DesktopComposerToolbar(props: DesktopComposerToolbarProps): Reac
   // readings here, so a context tick need not rebuild the editing controls.
   const confirmation = state.open ? state : null;
   const stop = actions.stop;
+  const { sessionId } = props;
+  const row = useSessionMeta(sessionId);
   return useMemo(() => (
     <DesktopComposerToolbarView
       {...props}
       session={confirmation
         ? { stop, dialogs: <PromptSessionConfirm key={confirmation.sessionId} data={confirmation} /> }
         : { stop, dialogs: <></> }}
-      limited={joinedSession(props.sessionId)}
-      joinedControls={joinedSession(props.sessionId) && <JoinedControls key={props.sessionId} id={props.sessionId} disabled={!props.canInsert} onAttach={props.onAttach} />}
-      cacheCue={!joinedSession(props.sessionId) && <DesktopCacheGlanceButton sessionId={props.sessionId} />}
+      gate={(fn, control) => (
+        <ServiceGate key={fn} fn={fn} session={sessionId} offers={row}>{control}</ServiceGate>
+      )}
+      heldReference={heldReason("composer.mention", sessionId, row)}
+      limited={joinedSession(sessionId)}
+      joinedControls={joinedSession(sessionId) && <JoinedControls key={sessionId} id={sessionId} />}
+      cacheCue={!heldReason("session.context", sessionId) && <DesktopCacheGlanceButton sessionId={sessionId} />}
     />
-  ), [props, stop, confirmation]);
+  ), [props, stop, confirmation, sessionId, row]);
 }
+
+type ControlGate = (fn: ServiceFunction, control: ReactNode) => ReactNode;
+const ungated: ControlGate = (_fn, control) => control;
 
 type ToolbarViewProps = Omit<DesktopComposerToolbarProps, "sessionId" | "status"> & {
   session: DesktopSessionActions;
+  /** Keeps a control in place and holds what this conversation cannot do. */
+  gate?: ControlGate;
+  heldReference?: string | undefined;
+  /** Its own controls steer; the queue has no first place to jump to. */
   limited?: boolean;
   joinedControls?: ReactNode;
   cacheCue?: ReactNode;
@@ -245,7 +261,7 @@ function PromptDeliveryRow({
           sx={{ display: "flex", alignItems: "center", gap: uiSize(3), flexShrink: 0 }}
         >
           {props.joinedControls}
-          {!props.limited && <PromptChip
+          {(props.gate ?? ungated)("composer.saveDraft", <PromptChip
             spec={{
               id: props.onSave ? "save-edit" : "save-draft",
               label: saveTitle,
@@ -255,7 +271,7 @@ function PromptDeliveryRow({
               onClick: () => onSave?.(),
             }}
             inScope={scoped}
-          />}
+          />)}
           {props.onDiscard && (
             <PromptChip
               spec={{
@@ -319,11 +335,13 @@ function FileMenu({
   anchor,
   close,
   reference,
+  heldReference,
   attach,
 }: {
   anchor: HTMLElement | null;
   close: () => void;
   reference: () => void;
+  heldReference?: string | undefined;
   attach: () => void;
 }) {
   function choose(action: () => void) {
@@ -353,12 +371,13 @@ function FileMenu({
               return;
             event.preventDefault();
             event.stopPropagation();
-            choose(key === "r" ? reference : attach);
+            if (key === "a") choose(attach);
+            else if (!heldReference) choose(reference);
           },
         },
       }}
     >
-      <MenuItem onClick={() => choose(reference)}>
+      <MenuItem {...heldMark(heldReference)} onClick={() => choose(reference)}>
         <ListItemIcon>
           <AlternateEmail />
         </ListItemIcon>
@@ -380,7 +399,7 @@ function FileMenu({
 export function DesktopComposerToolbarView(props: ToolbarViewProps): React.JSX.Element {
   const { session } = props;
   const { onSaveDraft, stagedDraft } = useContext(DesktopPromptDeliveryContext);
-  const onSave = props.limited ? undefined : props.onSave ?? onSaveDraft;
+  const onSave = props.onSave ?? onSaveDraft;
   const saveTitle = !props.onSave
     ? "Save to Draft"
     : stagedDraft
@@ -424,7 +443,7 @@ export function DesktopComposerToolbarView(props: ToolbarViewProps): React.JSX.E
           "& [data-composer-action-label]": { display: "none" },
         }}
       >
-        {!props.limited && <DesktopEditorFormatRow
+        <DesktopEditorFormatRow
           kind="session"
           ariaLabel="Prompt editing"
           menuId="desktop-composer-formatting"
@@ -444,7 +463,8 @@ export function DesktopComposerToolbarView(props: ToolbarViewProps): React.JSX.E
           onAttach={props.onAttach}
           onFormat={format}
           onToggleSourceMode={toggleComposerSourceMode}
-        />}
+          gate={props.gate}
+        />
         <PromptDeliveryRow
           props={props}
           editing={{
@@ -461,6 +481,7 @@ export function DesktopComposerToolbarView(props: ToolbarViewProps): React.JSX.E
           anchor={fileAnchor}
           close={() => setFileAnchor(null)}
           reference={reference}
+          heldReference={props.heldReference}
           attach={props.onAttach}
         />
         {session.dialogs}

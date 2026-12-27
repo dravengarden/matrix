@@ -159,7 +159,7 @@ export function DesktopPromptWorkbench(props: DesktopPromptWorkbenchProps): Reac
   return (
     <>
       {beforeCanvas}
-      {joinedSession(sessionId) && <JoinedQueue retained items={drafts} />}
+      {joinedSession(sessionId) && <JoinedQueue session={sessionId} retained items={drafts} />}
       <PromptLayout
         prompt={browsing ? newPrompt : undefined}
         sessionId={sessionId}

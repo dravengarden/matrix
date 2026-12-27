@@ -1,4 +1,4 @@
-import { joinedSession } from "../../joinedSession";
+import { heldReason } from "../../service/serviceFunctions";
 import { presentUiResponse } from "@cowboy/app-shell";
 import { noteStallInteraction } from "../../stallContext";
 import { useDraftRoute } from "../../documents/navigation";
@@ -169,7 +169,7 @@ export function MobileProductShell(
   const agentPageRef = useRef<HTMLDivElement>(null);
   const reviewPageRef = useRef<HTMLDivElement>(null);
   const workspace = useActiveWorkspaceBinding();
-  const joined = joinedSession(useActiveSessionId() ?? undefined);
+  const joined = heldReason("session.review", useActiveSessionId()) !== undefined;
   const agentOnly = draft.active || joined;
   useReviewOpenRequest(joined ? undefined : workspace?.sessionId, () => openMobileProduct("review"));
   const draftActiveRef = useRef(agentOnly);

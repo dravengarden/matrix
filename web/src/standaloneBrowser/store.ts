@@ -1,6 +1,7 @@
 // The owner's browser index and standalone controls on Desktop and Mobile: one refresh
 // shared by the Create dialog, the Sessions tree and the workspace tile,
 // refreshed after every local mutation, on focus and every 30 s while visible.
+import { heldReason } from "../service/serviceFunctions";
 import { useEffect, useSyncExternalStore } from "react";
 import { lowPriorityPoll } from "../network/bandwidth";
 import { PREFERENCES_CHANGED } from "../aboutPreferences";
@@ -141,5 +142,7 @@ export function useStandaloneBrowsers(enabled = true): BrowserListState {
 
 /** Creating is offered only when the Service gate is open. */
 export function browsersCreatable(state: BrowserListState): boolean {
+  // Held in its place while the new Matrix has no browsers.
+  if (heldReason("page.browsers")) return true;
   return state.status === "ready" && state.list.gate === "enabled";
 }

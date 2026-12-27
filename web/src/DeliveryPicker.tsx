@@ -1,4 +1,5 @@
 import { joinedSession } from "./joinedSession";
+import { heldDelivery, heldMark } from "./service/serviceFunctions";
 import {
   type KeyboardEvent as ReactKeyboardEvent,
   createContext,
@@ -130,7 +131,8 @@ export function DeliveryPicker(props: DeliveryPickerProps): React.JSX.Element | 
   const desktop = useSurfaceProfile().kind === "desktop";
   const context = useContext(DesktopPromptDeliveryContext);
   const nextOnly = joinedSession(props.sessionId);
-  const onSaveDraft = desktop && !nextOnly ? (props.onSaveDraft ?? context.onSaveDraft) : undefined;
+  const held = (id: string | undefined) => heldDelivery(id, props.sessionId);
+  const onSaveDraft = desktop ? (props.onSaveDraft ?? context.onSaveDraft) : undefined;
   const stagedDraft = Boolean(props.stagedDraft ?? (desktop && context.stagedDraft));
   const lifecycle =
     desktop &&
@@ -217,12 +219,12 @@ export function DeliveryPicker(props: DeliveryPickerProps): React.JSX.Element | 
     options,
   });
   const { target, steer, checkpoint, showWrapUp, wrapUp, preferred: policyPreferred } = policy;
-  if (props.busy && (steer || (!fresh && props.steerReady))) visibleRoutes.current.add("steer");
+  if (props.busy && (nextOnly || steer || (!fresh && props.steerReady))) visibleRoutes.current.add("steer");
   if (props.busy && (checkpoint || options?.controls.next_checkpoint))
     visibleRoutes.current.add("checkpoint");
   if (props.busy && showWrapUp) visibleRoutes.current.add("wrap_up");
   if (props.busy) visibleRoutes.current.add("stop");
-  const lifecycleRows = lifecycle && !nextOnly
+  const lifecycleRows = lifecycle
     ? desktopLifecycleRows({
         compactIdle,
         busy: props.busy,
@@ -279,7 +281,7 @@ export function DeliveryPicker(props: DeliveryPickerProps): React.JSX.Element | 
   // Keep a disabled row focusable after live invalidation. Activation must not
   // advance to a different action just because the original turn has ended.
   const choose = (id: string | undefined): void => {
-    if (nextOnly && id !== "next") return;
+    if (held(id)) return;
     if (desktop && desktopCompositionActive()) return;
     if (lifecycleRows && !lifecycleRows.some((row) => row.id === id && !row.disabled)) return;
     if (id === "save_draft") onSaveDraft?.();
@@ -430,15 +432,10 @@ export function DeliveryPicker(props: DeliveryPickerProps): React.JSX.Element | 
         },
       }}
     >
-      {nextOnly ? (
-        <MenuItem data-delivery-command="next" onClick={() => choose("next")}>
-          <ListItemIcon><ArrowForward /></ListItemIcon>
-          <ListItemText primary={props.busy || props.queueCount ? "Next turn" : "Send"} />
-        </MenuItem>
-      ) : lifecycleRows
-        ? lifecycleDeliveryRows(lifecycleRows, choose)
-        : legacyDeliveryRows(props, compactIdle, policy, options, choose)}
-      {desktop && !nextOnly && <DeliveryPickerHints />}
+      {lifecycleRows
+        ? lifecycleDeliveryRows(lifecycleRows, choose, held)
+        : legacyDeliveryRows(props, compactIdle, policy, options, choose, held)}
+      {desktop && <DeliveryPickerHints />}
     </Menu>
   );
   return desktop ? (
@@ -555,9 +552,12 @@ function useDeliveryAnchor(
   return { virtualAnchor, placement };
 }
 
+type HeldRow = (id: string) => string | undefined;
+
 function lifecycleDeliveryRows(
   rows: readonly DeliveryRow[],
   onChoose: (id: DeliveryRowId) => void,
+  held: HeldRow,
 ): React.ReactNode[] {
   const icons = {
     steer: AltRoute,
@@ -575,7 +575,8 @@ function lifecycleDeliveryRows(
       <MenuItem
         key={row.id}
         data-delivery-command={row.id}
-        disabled={row.disabled ?? false}
+        disabled={(row.disabled ?? false) && !held(row.id)}
+        {...heldMark(held(row.id))}
         onClick={() => onChoose(row.id)}
       >
         <ListItemIcon>
@@ -600,6 +601,7 @@ function legacyDeliveryRows(
   policy: DeliveryPickerState,
   options: DeliveryOptions | null,
   choose: (id: DeliveryRowId) => void,
+  held: HeldRow,
 ): React.ReactNode[] {
   return [
     !compactIdle && (
@@ -613,6 +615,7 @@ function legacyDeliveryRows(
         paused={props.paused}
         nativeCycle={Boolean(policy.target?.turn_id.startsWith(NATIVE_CYCLE_PREFIX))}
         onChoose={choose}
+        held={held("steer")}
       />
     ),
     (!props.queued || props.queuedEditor) && (
@@ -630,7 +633,8 @@ function legacyDeliveryRows(
       <MenuItem
         key="front"
         data-delivery-command="front"
-        disabled={props.queueCount === 0}
+        disabled={props.queueCount === 0 && !held("front")}
+        {...heldMark(held("front"))}
         onClick={() => choose("front")}
       >
         <ListItemIcon>
@@ -657,7 +661,8 @@ function legacyDeliveryRows(
         <MenuItem
           key="checkpoint"
           data-delivery-command="checkpoint"
-          disabled={!policy.checkpoint}
+          disabled={!policy.checkpoint && !held("checkpoint")}
+          {...heldMark(held("checkpoint"))}
           onClick={() => choose("checkpoint")}
         >
           <ListItemIcon>
@@ -682,6 +687,7 @@ function legacyDeliveryRows(
         key="pause"
         data-delivery-command="pause"
         disabled={props.stagedDraft && props.contextReady === false}
+        {...heldMark(held("pause"))}
         onClick={() => choose("pause")}
       >
         <ListItemIcon>
@@ -741,8 +747,9 @@ function PrimaryDeliveryRow(props: {
   paused: boolean;
   nativeCycle: boolean;
   onChoose: (id: DeliveryRowId) => void;
+  held: string | undefined;
 }): React.JSX.Element {
-  if (props.showWrapUp) {
+  if (props.showWrapUp && !props.held) {
     return (
       <MenuItem
         data-delivery-command="wrap_up"
@@ -766,7 +773,8 @@ function PrimaryDeliveryRow(props: {
   return (
     <MenuItem
       data-delivery-command="steer"
-      disabled={!props.steer}
+      disabled={!props.steer && !props.held}
+      {...heldMark(props.held)}
       onClick={() => props.onChoose("steer")}
     >
       <ListItemIcon>

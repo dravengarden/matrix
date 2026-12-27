@@ -233,6 +233,8 @@ export interface SessionMeta extends AgentBinding {
   next_options?: boolean;
   next_uploads?: boolean;
   next_steer_prompt?: string;
+  /** The whole editable order, and the rows whose text must stay as it is. */
+  next_queue?: { readonly prompts: readonly string[]; readonly fixed: readonly string[] };
   /** Absent without negotiation. False support marks remote execution as unavailable. */
   btw?: BtwCapabilities;
   created_at_ms?: number;

@@ -1,3 +1,4 @@
+import { heldReason } from "../service/serviceFunctions";
 import { UnavailableBtwButton } from "./UnavailableBtwButton";
 import { QuestionAnswerOutlined } from "@mui/icons-material";
 import { Badge, Box, IconButton } from "@mui/material";
@@ -11,8 +12,9 @@ import { minimizeBtw, useBtw } from "./btwStore";
 export function MobileBtwButton({ id, beforeOpen }: { id: string; beforeOpen: () => void }) {
   const supported = useBtwCaps(id)?.supported;
   const state = useBtw(id);
-  if (supported === false) return <UnavailableBtwButton mobile />;
-  if (supported !== true) return null;
+  const held = heldReason("composer.sideQuestion", id);
+  if (!held && supported === false) return <UnavailableBtwButton mobile />;
+  if (!held && supported !== true) return null;
   return (
     <IconButton
       aria-label="Ask a side question"

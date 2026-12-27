@@ -1,4 +1,4 @@
-import { joinedSession } from "../joinedSession";
+import { ServiceGate } from "../service/ServiceGate";
 import { ExtensionOutlined, SettingsOutlined } from "@mui/icons-material";
 import { Box, Stack } from "@mui/material";
 import { useSyncExternalStore } from "react";
@@ -40,7 +40,7 @@ export function DesktopRailGlobalActions({
       // The 56 px rail fits a glyph and its slot up to about 3.25rem.
       sx={{ alignSelf: "stretch", ...sidebarSlotFitSx(3.25) }}
     >
-      {!joinedSession(sessionId) && <WorkspaceExtensionsButton
+      <ServiceGate fn="session.extensions" session={sessionId}><WorkspaceExtensionsButton
         context={sessionId}
         machineId={machineId}
         renderTrigger={({ disabled, open }) => (
@@ -56,7 +56,7 @@ export function DesktopRailGlobalActions({
             <ExtensionOutlined />
           </DesktopSidebarAction>
         )}
-      />}
+      /></ServiceGate>
       <DesktopSidebarAction
         data-desktop-global-action="settings"
         label="Settings"
@@ -79,10 +79,9 @@ export function DesktopExtensionsActivity({
   sessionId?: string | undefined;
   machineId?: string | undefined;
   topbar?: boolean;
-}): React.JSX.Element | null {
-  if (joinedSession(sessionId)) return null;
+}): React.JSX.Element {
   return (
-    <WorkspaceExtensionsButton
+    <ServiceGate fn="session.extensions" session={sessionId}><WorkspaceExtensionsButton
       context={sessionId}
       machineId={machineId}
       renderTrigger={({ disabled, open }) => (
@@ -98,7 +97,7 @@ export function DesktopExtensionsActivity({
           <ExtensionOutlined />
         </DesktopSidebarAction>
       )}
-    />
+    /></ServiceGate>
   );
 }
 
@@ -143,7 +142,7 @@ export function DesktopCockpitGlobalActions({
   const settings = () => runShellAction(shell, "␣,", onOpenSettings);
   return (
     <Stack direction="row" alignItems="center" gap={uiSize(4)} sx={{ flexShrink: 0 }}>
-      {root && !joinedSession(root.id) && (
+      {root && (
         <WorkspaceExtensionsButton
           context={root.id}
           machineId={root.machine_id}

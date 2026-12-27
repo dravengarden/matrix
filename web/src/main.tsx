@@ -15,6 +15,8 @@ import { rememberBootSurface } from "./bootSnapshot";
 import { SurfaceProvider, useSurfaceProfile } from "./surface/SurfaceProfile";
 import { readNativeGlobal } from "./nativeBridge";
 import { useThemeMode } from "./theme";
+import { ServiceHint } from "./service/ServiceHint";
+import { installServiceGuard } from "./service/serviceGuard";
 import { useAppLayoutHooks } from "./appLayoutHooks";
 import { installHaptics } from "@cowboy/app-shell";
 import {
@@ -47,6 +49,9 @@ import { installUiContinuity } from "./uiContinuity/install";
 restoreSubscriptionSignIn();
 installBrowserDevice();
 installAppMessageRecovery();
+// Only a page with the new Matrix behind it can hold a function.
+const newMatrix = "matrixSteer" in globalThis;
+if (newMatrix) installServiceGuard();
 
 // How long a freshly swapped-in build has to stay up before it counts as
 // started. Long enough to cover the gates, the lazy surface chunk and its
@@ -118,6 +123,7 @@ function Root(): React.JSX.Element {
           light-themed app on a dark-mode phone got a dark keyboard — mismatched.
           Now the keyboard tracks the in-app theme and flips live when it does. */}
       <CssBaseline enableColorScheme />
+      {newMatrix && <ServiceHint />}
       {/* Top-level boundary: a render crash anywhere in <App> degrades to a red
           error card with a reload instead of a blank white screen. */}
       <AppErrorBoundary>

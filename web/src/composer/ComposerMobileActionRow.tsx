@@ -1,6 +1,8 @@
+import { ServiceGate } from "../service/ServiceGate";
+import { type ServiceFunction, serviceMark } from "../service/serviceFunctions";
+import { useSessionMeta } from "../service/sessionOffers";
 import { JoinedControls } from "../JoinedControls";
 import { joinedSession } from "../joinedSession";
-import { useComposerSessionStoreSlice } from "./useComposerStoreController";
 import { MobileBtwButton } from "../btw/MobileBtwSheet";
 import {
   AlternateEmail,
@@ -41,24 +43,31 @@ const TOOLBAR_MIN_H = {
   "@media (pointer: coarse)": { minHeight: 40 },
 } as const;
 
-function JoinedActionRow(props: ComposerMobileCardProps) {
-  const { sessionId, compactContext } = props;
-  const { configOptions } = useComposerSessionStoreSlice(sessionId);
-  const reading = configOptions
-    .filter((option) => option.id === "model" || option.id.includes("effort"))
-    .map((option) => option.currentValue)
-    .join(" · ");
+function ClearConversationButton({
+  sessionId,
+  preparing,
+  agentActionsDisabled,
+  clearAction,
+  surfaces,
+}: ComposerMobileCardProps) {
+  const held = serviceMark("session.clear", sessionId, useSessionMeta(sessionId));
+  if (!clearAction && !held["data-service-later"]) return null;
   return (
-    <Stack direction="row" alignItems="center" sx={TOOLBAR_MIN_H}>
-      <Box sx={{ typography: "caption", flex: 1, minWidth: 0, overflowWrap: "anywhere" }}>
-        {reading}
-      </Box>
-      <JoinedControls key={sessionId} id={sessionId} disabled={props.dead} onAttach={() => props.fileInputRef.current?.click()} />
-      {compactContext.size > 0 && !compactContext.stale && (
-        <CompactIcon used={compactContext.used} size={compactContext.size} active={false} />
-      )}
-      <ComposerMobileSendAndSecondary {...props} />
-    </Stack>
+    <Tooltip title={preparing ? AGENT_BOOTING_HINT : "Clear conversation"}>
+      <span>
+        <IconButton
+          aria-label="clear conversation"
+          disabled={agentActionsDisabled && !held["data-service-later"]}
+          {...held}
+          sx={TOOLBAR_ICON_BTN}
+          onClick={(): void => {
+            if (clearAction) surfaces.open({ kind: "context", action: clearAction });
+          }}
+        >
+          <CleaningServices fontSize="small" />
+        </IconButton>
+      </span>
+    </Tooltip>
   );
 }
 
@@ -79,11 +88,14 @@ export function ComposerMobileActionRow(props: ComposerMobileCardProps): React.J
     surfaces,
     mobileToolbarSettingsOpen,
     compactAction,
-    clearAction,
     compactContext,
     contextRecordedAtMs,
   } = props;
-  if (joinedSession(props.sessionId)) return <JoinedActionRow {...props} />;
+  const { sessionId } = props;
+  const row = useSessionMeta(sessionId);
+  const mark = (fn: ServiceFunction) => serviceMark(fn, sessionId, row);
+  const compactHeld = mark("session.compact");
+  const attachHeld = mark("composer.attach");
   const sessionState = { contextRecordedAtMs };
   return (
     <>
@@ -115,7 +127,7 @@ export function ComposerMobileActionRow(props: ComposerMobileCardProps): React.J
             a one-tap `/` insertion that is easy to hit accidentally. Slash
             completion remains available by typing `/` in the editor. Desktop
             keeps its dedicated slash affordance in the separate toolbar above. */}
-          {!desktop && compactAction && (
+          {!desktop && (compactAction || compactHeld["data-service-later"]) && (
             <Tooltip
               title={
                 preparing
@@ -130,9 +142,12 @@ export function ComposerMobileActionRow(props: ComposerMobileCardProps): React.J
               <span>
                 <IconButton
                   aria-label="compact conversation"
-                  disabled={agentActionsDisabled || compacting}
+                  disabled={!compactHeld["data-service-later"] && (agentActionsDisabled || compacting)}
+                  {...compactHeld}
                   sx={{ ...TOOLBAR_ICON_BTN, p: 0.75 }}
-                  onClick={(): void => surfaces.open({ kind: "context", action: compactAction })}
+                  onClick={(): void => {
+                    if (compactAction) surfaces.open({ kind: "context", action: compactAction });
+                  }}
                 >
                   <CompactIcon
                     used={compactContext.used}
@@ -151,6 +166,7 @@ export function ComposerMobileActionRow(props: ComposerMobileCardProps): React.J
               <span>
                 <IconButton
                   aria-label="reference a file"
+                  {...mark("composer.mention")}
                   disabled={agentActionsDisabled}
                   sx={TOOLBAR_ICON_BTN}
                   onClick={(): void => editorRef.current?.insertTrigger("@")}
@@ -164,7 +180,8 @@ export function ComposerMobileActionRow(props: ComposerMobileCardProps): React.J
             <span>
               <IconButton
                 aria-label="attach image or file"
-                disabled={dead}
+                disabled={dead && !attachHeld["data-service-later"]}
+                {...attachHeld}
                 sx={TOOLBAR_ICON_BTN}
                 onClick={(): void => fileInputRef.current?.click()}
               >
@@ -174,20 +191,8 @@ export function ComposerMobileActionRow(props: ComposerMobileCardProps): React.J
           </Tooltip>
           {/* Session-lifecycle Clear action. Compact is mobile's first button above;
             both actions still require confirmation before they run. */}
-          {clearAction && (
-            <Tooltip title={preparing ? AGENT_BOOTING_HINT : "Clear conversation"}>
-              <span>
-                <IconButton
-                  aria-label="clear conversation"
-                  disabled={agentActionsDisabled}
-                  sx={TOOLBAR_ICON_BTN}
-                  onClick={(): void => surfaces.open({ kind: "context", action: clearAction })}
-                >
-                  <CleaningServices fontSize="small" />
-                </IconButton>
-              </span>
-            </Tooltip>
-          )}
+          <ClearConversationButton {...props} />
+          {joinedSession(sessionId) && <JoinedControls key={sessionId} id={sessionId} />}
           {/* Spacer (desktop only) → pins the send/queue cluster to the right edge
             while the left group (slash / @ / attach) stays left. On compact the row
             is space-evenly instead, so the spacer would defeat the even spread.
@@ -361,7 +366,11 @@ function ComposerMobileSendAndSecondary(props: ComposerMobileCardProps): React.J
   };
   return (
     <>
-      {!desktop && !joinedSession(sessionId) && <MobileBtwButton id={sessionId} beforeOpen={beforeOpen} />}
+      {!desktop && (
+        <ServiceGate fn="composer.sideQuestion" session={sessionId}>
+          <MobileBtwButton id={sessionId} beforeOpen={beforeOpen} />
+        </ServiceGate>
+      )}
       {busy || starting ? (
         <MobileBusySendButton {...props} />
       ) : (
@@ -399,12 +408,10 @@ function ComposerMobileSendAndSecondary(props: ComposerMobileCardProps): React.J
           </span>
         </Tooltip>
       )}
-      {!desktop && !joinedSession(sessionId) && (
-        <MobileSessionActivityButton
-          sessionId={sessionId}
-          showTasks
-          onBeforeOpen={beforeOpen}
-        />
+      {!desktop && (
+        <ServiceGate fn="composer.activity" session={sessionId}>
+          <MobileSessionActivityButton sessionId={sessionId} showTasks onBeforeOpen={beforeOpen} />
+        </ServiceGate>
       )}
     </>
   );

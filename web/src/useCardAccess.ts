@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { apiFetch, apiFetchJson } from "./api/httpClient";
 import { productSyncPrincipal } from "./productSyncIdentity";
 import { productSessionSignal } from "./productSessionEnd";
+import { newServiceOnly } from "./service/serviceFunctions";
 
 const retryAt = new WeakMap<AbortSignal, number>();
 export class CardDenied extends Error {}
@@ -99,4 +100,13 @@ export function useCardAccess(enabled: boolean, owner = productSyncPrincipal() ?
     };
   }, [enabled, owner]);
   return enabled && owner === access?.owner ? access : undefined;
+}
+
+/** The new Matrix has no resource service yet. Settings then keeps every
+ * entry of the present directory without asking for it. */
+export function useSettingsCardAccess(enabled: boolean, owner?: string) {
+  const alone = newServiceOnly();
+  const access = useCardAccess(enabled && !alone, owner);
+  const [all] = useState<Access>({ owner: "", mode: "ready", domains: [] });
+  return alone ? (enabled ? all : undefined) : access;
 }

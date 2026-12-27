@@ -1,3 +1,4 @@
+import { heldMark, heldSection } from "../../service/serviceFunctions";
 import {
   ComputerOutlined,
   DataUsageOutlined,
@@ -197,10 +198,11 @@ export function SectionNavigation({
           <ButtonBase
             key={label}
             aria-label={label}
-            title={label}
+            title={heldSection(index) ? undefined : label}
             aria-current={active ? "page" : undefined}
             data-settings-section={index + 1}
             data-modal-item
+            {...heldMark(heldSection(index))}
             onClick={() => setSection(index)}
             sx={{
               display: "flex",

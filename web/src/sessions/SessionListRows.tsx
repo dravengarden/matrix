@@ -1,4 +1,4 @@
-import { joinedSession, unavailableLabel } from "../joinedSession";
+import { unavailableLabel } from "../joinedSession";
 import { BrowserSection } from "../standaloneBrowser/BrowserSection";
 import {
   folderRowDependencies,
@@ -16,6 +16,7 @@ export {
 import { SidebarBrowserRow } from "../standaloneBrowser/SidebarBrowserRow";
 import { SidebarPinnedDocRow } from "./SidebarPinnedDocRow";
 import { MOVE_CHEVRON_WIDTH, MovePickCurrentCaption } from "./SessionMovePickRows";
+import { heldReason } from "../service/serviceFunctions";
 import { uiHoverRow } from "../ui/primitives/hoverStyles";
 import { useUiTokens } from "../ui/primitives/useUiTokens";
 import { cssTint, shadeVar } from "../ui/themes/variables";
@@ -430,7 +431,7 @@ function SessionRowIdentity({
   jumpLabel: string | undefined;
 }) {
   const active = session.id === ctx.activeId;
-  const grip = !joinedSession(session.id) && (
+  const grip = (
     <SessionRowGrip
       desktop={ctx.desktop}
       deleting={deleting}
@@ -439,7 +440,7 @@ function SessionRowIdentity({
     />
   );
   if (ctx.desktop) {
-    const showActions = !joinedSession(session.id) && !jumpLabel && !deleting;
+    const showActions = !jumpLabel && !deleting;
     return (
       <DesktopSessionRowTitle
         session={session}
@@ -550,7 +551,7 @@ function SessionRowContent({
     <ReliableListItemButton
       disableRipple={desktop}
       key={s.id}
-      {...(desktop && !joinedSession(s.id) && !deleting && !ctx.movePicking ? sortable.rowDragProps(s.id) : {})}
+      {...(desktop && !deleting && !heldReason("session.move", s.id) && !ctx.movePicking ? sortable.rowDragProps(s.id) : {})}
       data-haptic="selection"
       data-desktop-item={s.id}
       data-desktop-session-row={desktop ? "true" : undefined}
@@ -609,14 +610,14 @@ function SessionRowContent({
         childrenExpanded={childrenExpanded}
         jumpLabel={jumpLabel}
       />
-      {!joinedSession(s.id) && <SessionRowTrailingControls
+      <SessionRowTrailingControls
         s={s}
         ctx={ctx}
         deleting={deleting}
         jumpLabel={jumpLabel}
         childSummary={childSummary}
         childrenExpanded={childrenExpanded}
-      />}
+      />
     </ReliableListItemButton>
   );
 }
@@ -632,7 +633,6 @@ export function renderSessionTreeRow(
 ): React.JSX.Element | null {
   const sharedLive = desktopRows?.live;
   if (row.kind === "pinned_doc") return <SidebarPinnedDocRow key={rowKey} row={row} ctx={ctx} />;
-  if (row.kind === "browser" && joinedSession(ctx.activeId ?? undefined)) return null;
   if (row.kind === "browser" && "browsers" in row) return <BrowserSection key={rowKey} row={row} ctx={ctx} />;
   if (row.kind === "browser") return <SidebarBrowserRow key={rowKey} row={row} ctx={ctx} />;
   if (row.kind === "session-child") return <SessionListChildRow key={rowKey} row={row} ctx={ctx} />;

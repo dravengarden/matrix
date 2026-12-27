@@ -19,11 +19,14 @@ const page = globalThis as typeof globalThis & {
 };
 const boot = page.matrixVisualBoot ?? {};
 
-installStorybookRuntime();
-installDesktopLiveCatalog();
-activateScenario(isLiveScenario(boot.scenario) ? boot.scenario : "workspace");
-seedSessions(mockMatrixServer, DEMO_NOW);
-if (boot.unstarted) seedUnstarted(mockMatrixServer, "sess-live-ui");
-else seedLongTranscript(mockMatrixServer, "sess-live-ui");
-if (boot.offline) mockMatrixServer.setConnection("offline");
-page.matrixVisual = createControls(mockMatrixServer);
+// Behind the adapter of the new service the real transport code runs instead.
+if (!("matrixNewService" in page)) {
+  installStorybookRuntime();
+  installDesktopLiveCatalog();
+  activateScenario(isLiveScenario(boot.scenario) ? boot.scenario : "workspace");
+  seedSessions(mockMatrixServer, DEMO_NOW);
+  if (boot.unstarted) seedUnstarted(mockMatrixServer, "sess-live-ui");
+  else seedLongTranscript(mockMatrixServer, "sess-live-ui");
+  if (boot.offline) mockMatrixServer.setConnection("offline");
+  page.matrixVisual = createControls(mockMatrixServer);
+}

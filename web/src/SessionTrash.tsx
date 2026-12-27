@@ -1,3 +1,4 @@
+import { serviceMark } from "./service/serviceFunctions";
 import { usePinnedDocLibrary } from "./pinnedDocs/library";
 import { dayLabel, rowTitle } from "./TrashItemDetails";
 // Sessions Trash chrome (docs/sessions-folders.md#trash), shared by the Mobile
@@ -278,6 +279,7 @@ export function SessionTrashSection({
       <ReliableListItemButton
         data-desktop-item={TRASH_ROOT_KEY}
         data-session-trash-root
+        {...serviceMark("page.trash")}
         aria-expanded={open}
         onActivate={(): void => onToggle(TRASH_ROOT_KEY)}
         sx={[rowSx(0) as object, { mt: 0.5, borderTop: 1, borderColor: "divider" }]}

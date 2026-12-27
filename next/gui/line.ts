@@ -2,6 +2,8 @@ import { Actions, type Outcome } from "./actions.ts";
 // The GUI keeps its connection code. This object stands where its server line was
 // and answers from the new service instead.
 import { array } from "../crates/service/contract.generated.ts";
+import { LATER } from "./held.ts";
+import { editQueue, inOrder, queueOffer, type Edit, type Edited } from "./queue.ts";
 import { prepare } from "./uploads.ts";
 import type {
   T_Approval,
@@ -212,6 +214,7 @@ export class Matrix {
     if (summary.worker?.reason !== undefined) reasons.add(summary.worker.reason);
     return {
       ...this.#actions.show(summary),
+      ...queueOffer(this.#sessions.get(summary.session)?.record),
       id: summary.session,
       provider: summary.provider,
       machine_id: "local",
@@ -266,7 +269,7 @@ export class Matrix {
       version: this.#version,
       value: {
         queue: await Promise.all(
-          record.items.filter(queued).map((item) => row(item, this.#service)),
+          inOrder(record.items.filter(queued), record).map((item) => row(item, this.#service)),
         ),
         drafts: await Promise.all(
           record.items.filter(kept).map((item) => row(item, this.#service)),
@@ -570,7 +573,7 @@ export class Matrix {
         return;
       default:
         // Never silent: what the service cannot do yet is said, not swallowed.
-        return this.#error(session, "Not available in the new system yet.");
+        return this.#error(session, LATER);
     }
   }
 
@@ -586,6 +589,13 @@ export class Matrix {
     } catch {
       return { state: "unclear", reason: "Could not confirm Steer. Keep the text." };
     }
+  }
+  /** Reads the queue again whatever the answer was: it shows what is true. */
+  async edit(session: string, edit: Edit): Promise<Edited> {
+    if (!newSession(session)) return { state: "refused", reason: "Not a new session." };
+    const result = await editQueue(this.#service, session, this.#known(session).record, edit);
+    await this.changed(session).catch(() => undefined);
+    return result;
   }
   async #submit(session: string, message: Json): Promise<void> {
     const operation = message["cmid"];

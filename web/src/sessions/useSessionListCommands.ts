@@ -26,6 +26,7 @@ import { requestPickSession } from "../sessionPickRequest";
 import { openSessionSettings, requestNewFrom } from "../sessionSettingsOpen";
 import type { useTrashTree } from "../SessionTrash";
 import { folderIdFromRowKey, type SessionTree } from "../sessionTree";
+import { heldReason, heldRow } from "../service/serviceFunctions";
 import { notify, organizeSessionsByProject } from "../store";
 import { TRASH_ROOT_KEY, type TrashRow } from "../trashModel";
 import { useSessionDeleteFocusRestore } from "./useSessionDeleteFocusRestore";
@@ -198,6 +199,7 @@ export function executeSessionRowCommand(
   const folderId = folderIdFromRowKey(rowKey);
   const folder = folderId ? sessionFolderById(ctx.sessionFolders, folderId) : undefined;
   const session = folderId ? undefined : ctx.byId.get(rowKey);
+  if (heldRow(command, session?.id)) return;
   const draft = ctx.drafts.find((entry) => `draft:${entry.id}` === rowKey);
   if (draft) {
     if (command === "open") {
@@ -314,11 +316,15 @@ export function executeSessionRowCommand(
   }
 }
 
+const HELD_FOLDER_ACTIONS: ReadonlySet<string> = new Set(["newFolder", "organize", "move"]);
+
 export function executeFoldersAction(
   ctx: SessionListCommandContext,
   action: string,
   rowKey: string | null,
 ): void {
+  // A folder action without a row creates or arranges folders.
+  if (HELD_FOLDER_ACTIONS.has(action) && heldReason("page.folders")) return;
   if (action === "move" && ctx.desktop) {
     ctx.startMovePick(rowKey ?? ctx.activeId);
     return;

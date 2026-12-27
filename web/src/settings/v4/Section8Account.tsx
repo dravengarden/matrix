@@ -1,3 +1,5 @@
+import { ServiceGate } from "../../service/ServiceGate";
+import { heldReason } from "../../service/serviceFunctions";
 import {
   DevicesOutlined,
   LogoutRounded,
@@ -176,9 +178,10 @@ function AccountIdentityCardBody(): React.JSX.Element {
         : "Password";
   const protectionRows = currentSessionProtectionItems(me, passkeys, session, serverNowMs);
   const passkeysEnabled = corePasskeysEnabled(passkeys);
+  const held = heldReason("settings.security");
 
   const handleVerifyNow = (): void => {
-    if (verifying) return;
+    if (verifying || held) return;
     setVerifying(true);
     setVerifyError(null);
     void reauthenticate({ resumeLabel: "Verify this browser" })
@@ -213,6 +216,7 @@ function AccountIdentityCardBody(): React.JSX.Element {
         </Box>
         <Stack direction="row" alignItems="center" spacing={0.75}>
           <StatusBadge tone="success" label="Signed in" />
+          <ServiceGate fn="settings.security">
           <Action
             variant="secondary"
             icon={<VerifiedUserOutlined fontSize="inherit" />}
@@ -222,6 +226,7 @@ function AccountIdentityCardBody(): React.JSX.Element {
           >
             Verify session
           </Action>
+          </ServiceGate>
         </Stack>
       </Stack>
       <Box
@@ -398,6 +403,7 @@ export function Section8Account(): React.JSX.Element {
     );
   }
   const passkeysEnabled = corePasskeysEnabled(passkeys);
+  const held = heldReason("settings.security");
   return (
     <Stack spacing={0} data-section-8-account>
       <SettingsGroup title="Account & security" shortcuts="ipsdo">
@@ -413,6 +419,7 @@ export function Section8Account(): React.JSX.Element {
         <SettingsCard
           title="Passkeys & periodic verification"
           shortcut="P"
+          held={held}
           description="Passkeys and session protection policy"
           icon={<KeyOutlined />}
         >
@@ -427,6 +434,7 @@ export function Section8Account(): React.JSX.Element {
         <SettingsCard
           title="Session capacity"
           shortcut="S"
+          held={held}
           description="Manage signed-in browsers and limits"
           icon={<LockClockOutlined />}
         >
@@ -435,11 +443,14 @@ export function Section8Account(): React.JSX.Element {
         <SettingsCard
           title="CLI & ACP devices"
           shortcut="D"
+          held={held}
           description="Client credentials and connected devices"
           icon={<DevicesOutlined />}
         >
           <ProductDevicesPanel />
         </SettingsCard>
+        {/* The sign-out of the present server. The new Matrix has its own below. */}
+        {!held && (
         <SettingsCard
           title="Sign out"
           shortcut="O"
@@ -448,6 +459,7 @@ export function Section8Account(): React.JSX.Element {
         >
           <SignOutCardBody />
         </SettingsCard>
+        )}
       </SettingsGroup>
     </Stack>
   );

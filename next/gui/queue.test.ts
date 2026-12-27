@@ -1,0 +1,135 @@
+import { expect, test } from "bun:test";
+import { record } from "../crates/service/contract.generated.ts";
+import { Matrix } from "./line.ts";
+import { Service } from "./service.ts";
+import type { Json } from "./wire.ts";
+
+const session = "n-queue";
+const summary = {
+  title: "queue",
+  created_ms: 1,
+  changed_ms: 2,
+  activity: "idle",
+  approvals: 0,
+  questions: 0,
+  queued: 3,
+  last: 0,
+  session,
+  provider: "codex",
+  start: { tag: "ready" },
+};
+const waiting = (prompt: string, extra: Json = {}): Json => ({
+  prompt,
+  text: `text ${prompt}`,
+  state: { tag: "waiting", reason: { tag: "queued" } },
+  ...extra,
+});
+type Reply = (body: Json) => Response;
+function open(items: readonly Json[], queue: Json | undefined, change: Reply) {
+  const sent: Json[] = [];
+  const messages: Json[] = [];
+  const history = { tag: "record", summary, items, ...(queue === undefined ? {} : { queue }) };
+  const line = new Matrix(
+    new Service(async (path, init) => {
+      const body: unknown = JSON.parse(typeof init.body === "string" ? init.body : "{}");
+      if (!record(body)) throw new Error("expected object");
+      if (path === "/v1/transcript") return Response.json({ events: [], first: 0, last: 0 });
+      if (body["tag"] === "list") return Response.json({ tag: "listing", sessions: [summary] });
+      if (body["tag"] === "history") return Response.json(history);
+      sent.push(body);
+      return change(body);
+    }),
+  );
+  const ready = line.connect((m) => messages.push(m)).then(() => line.changed(session));
+  return { line, sent, messages, ready, history };
+}
+const accept: Reply = (body) =>
+  Response.json({ tag: "accepted", session, operation: body["operation"] });
+const three = [waiting("a"), waiting("b"), waiting("c")];
+
+test("the row offers the running order and names texts that stay", async () => {
+  const origin = { call: "o-1", child: "n-child" };
+  const items = [waiting("a", { origin }), waiting("b"), waiting("c")];
+  const { messages, ready } = open(items, { prompts: ["c", "a"] }, accept);
+  await ready;
+  const updated = messages.find((m) => m["type"] === "session_updated");
+  expect(JSON.stringify(updated)).toContain('"next_queue":{"prompts":["c","a"],"fixed":["a"]}');
+  const patch = messages.findLast((m) => m["type"] === "sync_patch");
+  // "b" has left the editable queue: it is on its way and stands first.
+  expect(JSON.stringify(patch).match(/text [abc]/g)).toEqual(["text b", "text c", "text a"]);
+});
+
+test("without a queue from the service nothing is offered and nothing is sent", async () => {
+  const { line, messages, sent, ready } = open(three, undefined, accept);
+  await ready;
+  expect(JSON.stringify(messages)).not.toContain("next_queue");
+  const result = await line.edit(session, { kind: "withdraw", prompt: "a" });
+  expect(result.state).toBe("refused");
+  expect(sent).toEqual([]);
+});
+
+test("each change is one command with its own operation", async () => {
+  const { line, sent, ready } = open(three, { prompts: ["a", "b", "c"] }, accept);
+  await ready;
+  for (const edit of [
+    { kind: "replace", prompt: "a", text: "new words" },
+    { kind: "reorder", expected: ["a", "b", "c"], prompts: ["b", "a", "c"] },
+    { kind: "withdraw", prompt: "c" },
+  ] as const)
+    expect(await line.edit(session, edit)).toEqual({ state: "done" });
+  expect(sent.map((body): Json => ({ ...body, operation: "" }))).toEqual([
+    { tag: "replace", operation: "", session, prompt: "a", text: "new words" },
+    { tag: "reorder", operation: "", session, expected: ["a", "b", "c"], prompts: ["b", "a", "c"] },
+    { tag: "withdraw", operation: "", session, prompt: "c" },
+  ]);
+  expect(new Set(sent.map((body) => body["operation"])).size).toBe(3);
+});
+
+test("a text that cannot be stored never leaves the page", async () => {
+  const { line, sent, ready } = open(three, { prompts: ["a"] }, accept);
+  await ready;
+  for (const [prompt, text] of [
+    ["a", "  "],
+    ["a", "x".repeat(8193)],
+    ["b", "already sent"],
+  ] as const)
+    expect((await line.edit(session, { kind: "replace", prompt, text })).state).toBe("refused");
+  expect(sent).toEqual([]);
+});
+
+test("a refusal is final, a lost answer is only looked up", async () => {
+  const refusal = open(three, { prompts: ["a"] }, () =>
+    Response.json(
+      { tag: "error", field: "prompt", rule: "not accepted: prompt already dispatched", value: "a" },
+      { status: 409 },
+    ),
+  );
+  await refusal.ready;
+  expect(await refusal.line.edit(session, { kind: "withdraw", prompt: "a" })).toEqual({
+    state: "refused",
+    reason: "This message is already on its way. Nothing was changed.",
+  });
+
+  let found = false;
+  const lost = open(three, { prompts: ["a"] }, (body) =>
+    body["tag"] === "lookup" && found
+      ? Response.json({
+          tag: "lookup_result",
+          operation: body["operation"],
+          record: { tag: "record", summary, items: three },
+        })
+      : new Response(null, { status: 502 }),
+  );
+  await lost.ready;
+  const first = await lost.line.edit(session, { kind: "replace", prompt: "a", text: "new" });
+  expect(first.state).toBe("unclear");
+  const operation = first.operation ?? "";
+  expect((await lost.line.edit(session, { kind: "check", operation })).state).toBe("unclear");
+  found = true;
+  expect(await lost.line.edit(session, { kind: "check", operation })).toEqual({ state: "done" });
+  expect(lost.sent.map((body) => [body["tag"], body["operation"]])).toEqual([
+    ["replace", operation],
+    ["lookup", operation],
+    ["lookup", operation],
+  ]);
+});

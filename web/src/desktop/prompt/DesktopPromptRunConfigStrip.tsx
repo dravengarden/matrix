@@ -1,4 +1,4 @@
-import { joinedSession } from "../../joinedSession";
+import { serviceMark } from "../../service/serviceFunctions";
 import { Tune } from "@mui/icons-material";
 import { Box, ButtonBase } from "@mui/material";
 import type { SessionMeta } from "../../protocol";
@@ -30,13 +30,11 @@ export function DesktopPromptRunConfigStrip({ session }: { session: SessionMeta 
       left.name.localeCompare(right.name),
   );
   const summary = options.map(compactOptionName).join(" · ");
-  if (joinedSession(session.id)) {
-    return summary ? <Text role="caption" truncate sx={{ px: uiSize(10) }}>{summary}</Text> : null;
-  }
   return (
     <ButtonBase
       data-desktop-topbar-action="config"
       data-ui-run-config-strip="bar"
+      {...serviceMark("session.settings", session.id)}
       aria-label="Open session run configuration"
       title={fullOptionSummary(options) || "Run configuration"}
       onPointerDown={(event) => {

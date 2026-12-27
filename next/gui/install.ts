@@ -11,6 +11,8 @@ import type { Json } from "./wire.ts";
 
 import { installPlacements, supported } from "./placements.ts";
 import { accountAction } from "./address.ts";
+import { LATER } from "./held.ts";
+import type { Edit, Edited } from "./queue.ts";
 import { signedTransport } from "./proof.ts";
 import {
   deviceRows,
@@ -31,6 +33,10 @@ const Native = globalThis.WebSocket;
 const json = (error: string, status = 503): Response => Response.json({ error }, { status });
 let active: Line | undefined;
 Object.assign(globalThis, {
+  // The page then keeps every function in its place and holds what is missing.
+  matrixOnlyNew: !migrating,
+  matrixQueue: async (session: string, edit: Edit): Promise<Edited> =>
+    (await active?.connected()?.edit(session, edit)) ?? { state: "refused", reason: away("new") },
   matrixSteer: async (session: string, prompt: string, text: string, operation: string) => {
     const matrix = active?.connected();
     return matrix === undefined
@@ -469,6 +475,11 @@ class Line extends EventTarget {
         session_id: target.session,
         message: "This conversation is read only. Nothing was sent.",
       });
+    if (!migrating && target.tag === "refused" && target.session === undefined) {
+      // Settings, folders and the like. The page holds them; this is the last guard.
+      if (message["type"] === "auth_activity") return;
+      return this.#emit({ type: "error", message: LATER });
+    }
     if (target.tag === "refused")
       return this.#emit({
         type: "error",

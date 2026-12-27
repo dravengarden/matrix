@@ -361,7 +361,7 @@ export function ComposerLeadingSlots(props: ComposerLeadingSlotsProps): React.JS
   return (
     <>
       <ComposerStatusAndApprovals {...props} />
-      {!props.desktop && joinedSession(props.sessionId) && <JoinedQueue retained items={props.draftList} />}
+      {!props.desktop && joinedSession(props.sessionId) && <JoinedQueue session={props.sessionId} retained items={props.draftList} />}
       {!props.desktop && <ComposerMobilePending {...props} />}
     </>
   );

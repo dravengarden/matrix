@@ -37,6 +37,8 @@ export interface ContextDockAction {
   label: string;
   icon: ReactNode;
   disabled?: boolean | undefined;
+  /** Why the action is held in its place: shown, reachable, never run. */
+  held?: string | undefined;
   active?: boolean | undefined;
   dropdown?: boolean | "open" | undefined;
   /** Optional shorter caption; accessible name always uses the full label. */
@@ -132,6 +134,9 @@ export function ContextDockActionStrip({
             aria-haspopup={action.dropdown ? "menu" : undefined}
             aria-expanded={action.dropdown ? action.dropdown === "open" : undefined}
             disabled={action.disabled}
+            data-service-later={action.held}
+            aria-disabled={action.held ? true : undefined}
+            aria-description={action.held}
             disableRipple
             tabIndex={-1}
             onClick={() => onInvoke(action.key)}
@@ -157,7 +162,7 @@ export function ContextDockActionStrip({
               keys={action.key}
               size="xs"
               state={
-                !focused || action.disabled ? "inactive" : action.active ? "active" : "available"
+                !focused || action.disabled || action.held ? "inactive" : action.active ? "active" : "available"
               }
               sx={{ px: uiSize(2) }}
             />
@@ -668,7 +673,7 @@ export function ContextDock(props: ContextDockProps) {
           (action) => action.key === key && !action.disabled,
         );
         if (!action) return false;
-        action.onInvoke(anchor);
+        if (!action.held) action.onInvoke(anchor);
         return true;
       },
     });

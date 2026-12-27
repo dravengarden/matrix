@@ -31,7 +31,7 @@ export {
 // Drafts sit BELOW the queue and above the composer (see the Composer render).
 export function PendingPanel(props: PendingPanelProps): React.JSX.Element | null {
   if (joinedSession(props.sessionId)) {
-    return props.kind === "queued" ? <JoinedQueue items={props.items} /> : null;
+    return props.kind === "queued" ? <JoinedQueue session={props.sessionId} items={props.items} /> : null;
   }
   return <EditablePendingPanel {...props} />;
 }
