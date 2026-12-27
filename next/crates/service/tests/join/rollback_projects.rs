@@ -24,6 +24,10 @@ pub(crate) async fn check(install: &Path) -> Result<()> {
         &binary,
         &install.join("share/matrix-next/session"),
     )?;
+    let page = install.join("share/matrix-next/page");
+    let mut installed: Value = serde_json::from_slice(&fs::read(&previous)?)?;
+    installed["page"] = json!(page);
+    fs::write(&previous, installed.to_string())?;
     let original = fs::read(&previous)?;
     let mut config: Value = serde_json::from_slice(&original)?;
     assert!(config.get("projects").is_none());
@@ -37,6 +41,16 @@ pub(crate) async fn check(install: &Path) -> Result<()> {
 
     // A binary upgrade alone must accept the exact previous configuration.
     let host = Process::start(&previous).await?;
+    for (route, file) in [
+        ("/", "index.html"),
+        ("/app.js", "app.js"),
+        ("/app.css", "app.css"),
+    ] {
+        assert_eq!(
+            host.http(route, None).await?,
+            (200, fs::read_to_string(page.join(file))?)
+        );
+    }
     history(&host, "n-before", &["legacy"]).await?;
     host.stop().await?;
 

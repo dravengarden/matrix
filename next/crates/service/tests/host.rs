@@ -819,3 +819,79 @@ async fn rollback_with_projects() -> Result<()> {
     let install = std::env::var_os("ROLLBACK_INSTALL").context("missing previous installation")?;
     websocket::accounts::rollback_projects::check(Path::new(&install)).await
 }
+
+#[tokio::test]
+async fn static_directory_switch_uses_one_binary() -> Result<()> {
+    use std::os::unix::fs::symlink;
+
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let cfg = setup(root)?;
+    ensure!(
+        Command::new(BIN)
+            .arg("--init")
+            .arg(&cfg)
+            .status()?
+            .success()
+    );
+    let page = root.join("page");
+    let original = root.join("original");
+    fs::rename(&page, &original)?;
+    symlink(&original, &page)?;
+    let host = Process::start(&cfg).await?;
+    assert_eq!(host.http("/app.js", None).await?.1, "app.js");
+    let gui = root.join("gui");
+    let files = [
+        ("index.html", "new index"),
+        ("assets/main-a1.js", "module"),
+        ("assets/theme-b2.css", "styles"),
+        ("assets/nested/font-c3.woff2", "font"),
+        ("app-icons/v1/icon.png", "icon"),
+        ("manifest.webmanifest", "manifest"),
+        ("sw.js", "worker"),
+        ("shellfmt.wasm", "wasm"),
+    ];
+    for (path, body) in files {
+        let file = gui.join(path);
+        fs::create_dir_all(file.parent().unwrap())?;
+        fs::write(file, body)?;
+    }
+    fs::create_dir(gui.join("v1"))?;
+    fs::write(gui.join("v1/other.js"), "private")?;
+    fs::write(gui.join("service.json"), "private")?;
+    symlink(&gui, root.join("swap"))?;
+    fs::rename(root.join("swap"), &page)?;
+    assert_eq!(host.http("/", None).await?.1, "index.html");
+    host.stop().await?;
+
+    let host = Process::start(&cfg).await?;
+    assert_eq!(host.http("/", None).await?.1, "new index");
+    for (path, body) in files {
+        assert_eq!(
+            host.http(&format!("/{path}"), None).await?,
+            (200, body.to_owned())
+        );
+    }
+    for path in [
+        "/app.js",
+        "/service.json",
+        "/v1/other.js",
+        "/assets/missing.js",
+        "/assets/../service.json",
+    ] {
+        assert_ne!(host.http(path, None).await?.0, 200, "{path}");
+    }
+    assert_eq!(host.http("/v1/commands", Some("{}")).await?.0, 401);
+    fs::remove_file(gui.join("assets/main-a1.js"))?;
+    symlink(&cfg, gui.join("assets/main-a1.js"))?;
+    assert_eq!(host.http("/assets/main-a1.js", None).await?.0, 404);
+    host.stop().await?;
+
+    assert!(Config::read(&cfg).is_err());
+    fs::remove_file(&page)?;
+    symlink(original, page)?;
+    let host = Process::start(&cfg).await?;
+    assert_eq!(host.http("/app.css", None).await?.1, "app.css");
+    assert_ne!(host.http("/assets/main-a1.js", None).await?.0, 200);
+    host.stop().await
+}

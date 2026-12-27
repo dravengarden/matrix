@@ -1,8 +1,8 @@
 # Matrix service installation
 
 Assemble the Linux package with `pkgs.callPackage ./next/install { inherit package page session; }`.
-Use the checked Rust output for `package`, the same revision's built web
-directory for `page`, and the staged session Pack directory for `session`.
+Use the checked Rust output for `package`, the currently installed
+`share/matrix-next/page` directory for `page`, and the staged session Pack directory for `session`.
 Use immutable store inputs. The install output reuses the binaries, includes
 the page, session Pack, replay data and Codex manifest, and contains no
 operator secrets. Test it with `import ./next/install/guest.nix { inherit pkgs installation; }`.
@@ -44,6 +44,22 @@ Investigate repeated restarts and check health after recovery.
    and upstream keepalive limits to 60 seconds. Preserve Host and WebSocket upgrades. Keep access
    and error logs containing callback queries or authorization headers off.
    Check the page, `/healthz`, the review block and local backup time.
+
+## Replace the public directory
+
+Keep the installed page unchanged for sign-in and tests until the replacement
+GUI is ready. The service binary and the public directory are independent
+inputs. Store only public files in this directory. Use an immutable directory
+with no internal symlinks. Keep the previous directory pinned.
+
+The service registers exact paths at startup. Include `index.html` and either
+`app.js` and `app.css` or bundled JavaScript and CSS under `assets/`. Nested
+assets and app icons, the web manifest and service worker travel together.
+To switch without rebuilding the service, change the absolute `page` path
+in the private configuration or atomically replace its top-level symlink.
+Restart the service and verify the index, its script and stylesheet URLs,
+sign-in and health. To return, restore the previous path and restart.
+Never overwrite files inside a running release.
 
 ## Upgrade and return
 

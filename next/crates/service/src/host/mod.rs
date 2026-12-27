@@ -4,6 +4,7 @@ mod config;
 pub use access::credential;
 pub use config::Config;
 mod machine;
+mod page;
 mod proof;
 mod storage;
 mod trust;
@@ -67,21 +68,10 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
     let api = http::router(service)
         .merge(account)
         .fallback(|| async { StatusCode::NOT_FOUND });
-    let mut router = access::protect(auth, api)
+    let router = access::protect(auth, api)
         .merge(routes)
         .route("/healthz", get(health));
-    for (route, file, mime) in [
-        ("/", "index.html", "text/html; charset=utf-8"),
-        ("/app.js", "app.js", "text/javascript"),
-        ("/app.css", "app.css", "text/css"),
-    ] {
-        let bytes = axum::body::Bytes::from(std::fs::read(cfg.page.join(file))?);
-        router = router.route(
-            route,
-            get(move || async move { ([(header::CONTENT_TYPE, mime)], bytes) }),
-        );
-    }
-    Ok(requests(router, name))
+    Ok(requests(page::mount(router, &cfg.page)?, name))
 }
 
 fn requests(router: Router, name: String) -> Router {
