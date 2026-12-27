@@ -1,4 +1,5 @@
 //! Scripted frames with real SQLite reservations, transcript and account authority.
+mod login;
 mod worker_events;
 use super::*;
 use a::Attempt;

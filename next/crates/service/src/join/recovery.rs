@@ -31,14 +31,21 @@ impl Joined {
         }
     }
 
-    pub(super) fn issue(&self, session: &str, provider: &str) -> Result<Option<InputIssue>> {
+    pub(super) fn issue(&self, session: &str, reg: &Registration) -> Result<Option<InputIssue>> {
         if let Some(v) = self.db.read_with(|tx| machine::view(tx, session))? {
-            if !Self::permits_launch(provider, &v.binding.launch.provider) {
+            if !Self::permits_launch(&reg.provider, &v.binding.launch.provider) {
                 return Ok(Some(InputIssue {
                     input_id: format!("provider:{}", v.binding.epoch),
                     state: IssueState::Held,
                     reason: "Check the worker route. This session cannot use its launch provider."
                         .into(),
+                }));
+            }
+            if let Some(reason) = self.login_reason(reg, &v.binding) {
+                return Ok(Some(InputIssue {
+                    input_id: format!("login:{}", v.binding.epoch),
+                    state: IssueState::Held,
+                    reason: reason.into(),
                 }));
             }
             if v.exited && v.missing_conversation() {
