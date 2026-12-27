@@ -111,6 +111,10 @@ def exercise(installed, base, source, ask):
 
         def observe(self, frame):
             super().observe(frame)
+            if frame.get("type") == "worker_event":
+                assert frame["session_id"] == "n-test"
+                with (self.root/"worker-events.jsonl").open("a") as recording:
+                    print(json.dumps(dict(type="runtime", frame=frame), separators=(",", ":")), file=recording)
             if self.ending and frame.get("type") == "snapshot":
                 w = frame["worker"]
                 if w["worker_epoch"] == self.old and w["state"] == "exited":

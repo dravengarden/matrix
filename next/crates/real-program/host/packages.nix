@@ -38,6 +38,9 @@ pkgs.testers.runNixOSTest {
         "${candidate}/bin/next-machine-copy ${worker} ${suite} ${packages.codex} ${pkgs.lib.optionalString (builtins.elem suite ["antigravity" "normal" "refusals"]) (toString packages.antigravity)}",
         timeout=300)
     print(output)
+    if "${suite}" in ("codex-thread", "codex-control"):
+        for frame in guest.succeed("cat /run/user/1000/story/codex/worker-events.jsonl").splitlines():
+            print("guest-worker-frame", frame)
     assert status == 0
   '';
 }

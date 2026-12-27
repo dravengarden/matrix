@@ -239,3 +239,37 @@ fn all_release_event_tags_have_a_path() {
             .eq(old_machine.lines())
     );
 }
+
+// Machine 38ca607887 and worker 95d9ccf1c8 in the offline codex-control
+// and codex-thread guests. Synthetic ACP only. Epochs renamed per capture.
+// These are samples by event kind, not a contiguous replay.
+#[test]
+fn real_worker_frames_preserve_the_acp_fields() {
+    let mut kinds = std::collections::BTreeSet::new();
+    for line in include_str!("data/worker-events.jsonl").lines() {
+        let packet: Value = serde_json::from_str(line).unwrap();
+        round_trip(FromPeer::Machine, &packet);
+        let event = &packet["frame"]["event"];
+        let kind = event["event"].as_str().unwrap();
+        if kind == "permission_request" {
+            assert_eq!(event["request_id"], r#""ask""#);
+            assert_eq!(event["options"][0]["optionId"], "yes");
+            assert_eq!(event["options"][1]["optionId"], "no");
+        }
+        kinds.insert(kind.to_owned());
+    }
+    assert_eq!(
+        kinds,
+        [
+            "agent_session_id",
+            "config_options",
+            "permission_request",
+            "status",
+            "turn_ended",
+            "turn_started",
+            "update",
+        ]
+        .map(str::to_owned)
+        .into()
+    );
+}
