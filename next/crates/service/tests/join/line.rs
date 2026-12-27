@@ -1,4 +1,5 @@
 //! Scripted frames with real SQLite reservations, transcript and account authority.
+mod worker_events;
 use super::*;
 use a::Attempt;
 use machine_link::{Action, Connection, Error, Ledger as _, Link};
