@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 
 from cuts import calls
+from guest import Refused
 
 SOURCE = Path("/home/fixture/projects/demo")
 TREES = Path("/home/fixture/trees")
@@ -230,13 +231,15 @@ def joined(workspace):
         def create(self, sid):
             result = self.api(sid, "create", operation="create-"+sid, provider="codex",
                               project="demo", first=sid)
-            assert result["tag"] == "accepted", result
+            assert result["tag"] == "accepted" and result["operation"] == "create-"+sid, result
+            print("Create receipt", sid, result, file=sys.stderr)
 
         def end(self, sid):
             def delivered():
                 self.state = self.api(sid, "history")
                 if not self.state["items"]:
                     return False
+                assert self.state["summary"]["project"] == "demo", self.state
                 item, = self.state["items"]
                 assert item["text"] == sid
                 if item["state"]["tag"] != "delivered":
@@ -260,6 +263,17 @@ def joined(workspace):
             choices = self.request("/v1/projects")
             assert choices["projects"] == [dict(name="demo", machine="fixture")], choices
             assert dict(scope="fixture",provider="codex",machine="fixture") in choices["accounts"]
+            try:
+                self.api("n-unknown", "create", operation="absent", provider="codex",
+                         project="absent", first="never")
+            except Refused as reason:
+                assert str(reason) == "not accepted: project unavailable on this Machine", reason
+                print("unknown project refused", reason, file=sys.stderr)
+            else:
+                raise AssertionError("unknown project accepted")
+            assert self.request("/accounts/fixture/v1/commands", '{"tag":"list"}')["sessions"] == []
+            assert not self.requests and not self.starts and not calls(self.root)
+            assert not (TREES/"n-unknown").exists()
             self.create("n-a")
             self.end("n-a")
             self.create("n-b")
@@ -268,6 +282,7 @@ def joined(workspace):
         def recover(self):
             assert self.driver.returncode == -signal.SIGKILL
             assert self.starts == self.prompts == ["n-a"]
+            print("service killed before preparation reply", self.identity, file=sys.stderr)
             self.restarted = True
             self.reused = False
             self.ws.close()
