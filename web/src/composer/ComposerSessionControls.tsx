@@ -1,3 +1,4 @@
+import { joinedSession } from "../joinedSession";
 import { cssTint, tokenVar } from "../ui/themes/variables";
 import { Compress, Stop, Tune, VerticalAlignBottom } from "@mui/icons-material";
 import {
@@ -552,6 +553,9 @@ export function SessionControls({
     clearAction,
     runSessionAction,
   } = useSessionControlsModel({ sessionId, status });
+  if (joinedSession(sessionId)) {
+    return <AutoScrollAndStop sessionId={sessionId} status={status} projection={projection} />;
+  }
   return (
     <>
       {session && (

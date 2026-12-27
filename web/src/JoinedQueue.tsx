@@ -1,0 +1,60 @@
+import { Box, Button, Typography } from "@mui/material";
+import { useEffect, useState } from "react";
+import { copyText } from "./clipboard";
+import type { QueuedMessage } from "./store/types";
+
+const delivery = {
+  committing: "Saving on this device",
+  pending: "Waiting for connection",
+  sending: "Waiting for confirmation",
+  failed: "Delivery unconfirmed",
+};
+
+export function promptReason(reason: string | undefined, text: string): string {
+  if (reason === "text: Body" && Array.from(text).length > 8192) {
+    return "Not sent. Shorten the prompt to 8192 characters or fewer.";
+  }
+  return reason || "Not confirmed. Check the conversation before sending again.";
+}
+
+export function CopyPrompt({ text }: { text: string }) {
+  const [result, setResult] = useState<{ text: string; ok: boolean }>();
+  useEffect(() => {
+    if (!result) return;
+    const timer = setTimeout(() => setResult(undefined), 1400);
+    return () => clearTimeout(timer);
+  }, [result]);
+  return (
+    <Button size="small" onClick={async () => setResult({ text, ok: await copyText(text) })}>
+      {result?.text !== text ? "Copy" : result.ok ? "Copied" : "Copy failed. Try again"}
+    </Button>
+  );
+}
+
+/** Recovery drafts stay beside the editor on both layouts, even with no panel open.
+ * Their local sync status says nothing about delivery of the original prompt. */
+export function JoinedQueue({ items, retained = false }: {
+  items: readonly QueuedMessage[];
+  retained?: boolean;
+}) {
+  if (!items.length) return null;
+  const title = retained ? "Kept messages" : "Queued messages";
+  return (
+    <Box aria-label={title} role="region" sx={{ flexShrink: 0, maxHeight: "20vh", overflow: "auto", px: 1 }}>
+      <Typography variant="caption" color="text.secondary">{title} ({items.length})</Typography>
+      {items.map((item) => (
+        <Box key={item.id} sx={{ overflowWrap: "anywhere" }}>
+          <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+            <Typography variant="caption" color={!retained && item.failure ? "error" : "text.secondary"}>
+              {retained
+                ? promptReason(item.retainedReason, item.text)
+                : item.failure || (item.status ? delivery[item.status] : "Queued")}
+            </Typography>
+            {retained && <CopyPrompt text={item.text} />}
+          </Box>
+          <Typography variant="body2" sx={{ whiteSpace: "pre-wrap", userSelect: "text" }}>{item.text}</Typography>
+        </Box>
+      ))}
+    </Box>
+  );
+}

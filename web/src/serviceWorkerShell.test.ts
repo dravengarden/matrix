@@ -696,3 +696,26 @@ test("canonical matrix service-worker commands, boot assets, and matrix-v caches
   assertEquals(rollbackReplies.at(-1), { ok: true, version: "matrix-v1", attempts: 1 });
   assertEquals(await cachedText(worker.caches, SHELL, "/"), "previous matrix shell");
 });
+
+test("sign-in, callback and sign-out navigations bypass a warm shell exactly", async () => {
+  const worker = startWorker();
+  await (await worker.caches.open(SHELL)).put("/", basic("cached app"));
+  for (const url of ["/auth/sign-in", "/auth/callback?state=offline&code=fake", "/auth/sign-out"]) {
+    let bypassed = false;
+    try {
+      await worker.navigate(url).response;
+    } catch (error) {
+      bypassed = String(error).includes("the worker did not answer");
+    }
+    assert(bypassed, url);
+  }
+  assertEquals(await worker.navigate("/auth/sign-in-extra").response.then((r) => r.text()), "cached app");
+});
+
+test("the controlling worker explicitly confirms the sign-in exception", async () => {
+  const worker = startWorker();
+  assertEquals(await Promise.race([
+    worker.message({ type: "matrix.auth-navigation" }),
+    new Promise((resolve) => setTimeout(() => resolve(null), 100)),
+  ]), [{ ready: true }]);
+});

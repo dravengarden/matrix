@@ -1,3 +1,4 @@
+import { joinedSession } from "./joinedSession";
 import type { SessionMeta } from "./protocol";
 
 export interface WorkspaceBinding {
@@ -12,7 +13,7 @@ export function resolveWorkspaceBinding(
   selectedSessionId: string | null,
 ): WorkspaceBinding | null {
   const session = sessions.find(({ id }) => id === selectedSessionId) ??
-    sessions[0];
+    (joinedSession(selectedSessionId ?? undefined) ? undefined : sessions[0]);
   return session
     ? {
       sessionId: session.id,

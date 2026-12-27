@@ -13,12 +13,14 @@ import { DesktopPromptDeliveryContext } from "../../DeliveryPicker";
 import { PlatformComposerEditor } from "../../composer/PlatformComposerEditor";
 import { DesktopPromptCompanionLayout } from "../DesktopPromptCompanionRail";
 import { PromptChip } from "./PromptChip";
+import { rt } from "../../store/state";
 
 const noop = () => {};
 // Use the real React reconciler, controller, workbench, and toolbar. Strip DOM
 // and unrelated UI leaves at the JSX boundary so Bun needs no browser layout.
 // Wrap each counted component once, preserving the canvas memo boundary.
 test("[ci-count] first character and clear update Send without rendering the editor, pending list or format row", () => {
+  const presented = rt.presentedState;
   const counts = {
     PersistentCanvas: 0,
     NewPromptCanvas: 0,
@@ -121,6 +123,8 @@ test("[ci-count] first character and clear update Send without rendering the edi
   ];
   const root = createRoot(host);
   try {
+    // The composer sends only for a session that a list has.
+    rt.presentedState = { ...presented, sessionsById: new Map([["test-typing", {}]]) };
     act(() =>
       root.render(
         createElement(
@@ -159,6 +163,7 @@ test("[ci-count] first character and clear update Send without rendering the edi
     assert.equal(send.disabled, true);
     assert.equal(layout.hasUnsentPrompt, false);
   } finally {
+    rt.presentedState = presented;
     act(() => root.unmount());
     for (const spy of spies) spy.mockRestore();
     for (const [key, descriptor] of globals) {

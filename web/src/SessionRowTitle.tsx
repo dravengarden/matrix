@@ -1,3 +1,4 @@
+import { unavailableLabel } from "./joinedSession";
 import { RenameLabel, renameSlot, renameSlotSx, sidebarRenameSlot } from "./rename/renameSlots";
 import { createContext, type ReactNode, useContext } from "react";
 import {
@@ -401,6 +402,7 @@ export function DesktopSessionRowTitle({
 }): React.JSX.Element {
   const facts = useDesktopSessionRowFacts({ session: s, active, accounts, foldedChildren });
   const configuredModel = useSessionModelOption(s.id);
+  const away = unavailableLabel(s.history_unavailable);
   const meta = compactDesktopSessionMeta(s, configuredModel);
   const title = s.title.startsWith(`${s.provider} · `)
     ? s.title.slice(s.provider.length + 3)
@@ -440,7 +442,7 @@ export function DesktopSessionRowTitle({
           actions={actions}
         />
       </Box>
-      <DesktopSessionFactLine
+      {away ? <Typography variant="caption">{away}</Typography> : <DesktopSessionFactLine
         badges={badges}
         fold={foldControl}
         meta={meta}
@@ -454,7 +456,7 @@ export function DesktopSessionRowTitle({
             tooltipContent={() => info(true)}
           />
         )}
-      />
+      />}
     </Stack>
   );
 }

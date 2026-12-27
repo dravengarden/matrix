@@ -1,3 +1,4 @@
+import { joinedSession } from "../../joinedSession";
 import { knownPinnedDoc, useSessionPinnedDocs, useSessionPinnedDocLists } from "../../pinnedDocs/library";
 import { showSessionReview } from "./usePinnedStageRoutes";
 import { pinnedReviewTab } from "./stageModel";
@@ -192,7 +193,7 @@ function MainWorkTab({
       fontSize="inherit"
     />
   );
-  if (root.system)
+  if (root.system || joinedSession(root.id))
     return (
       <Stack
         direction="row"
@@ -379,7 +380,7 @@ export function WorkTabStripContent({ pane, width, stripRef }: {
         <PaneHeaderBadge pane={pane} />
         <MainWorkTab pane={pane} root={root} active={current?.id === MAIN_TAB} />
       </Stack>
-      {!root.system && (
+      {!root.system && !joinedSession(root.id) && (
         <>
           <OpenWorkTabs pane={pane} tabs={unique} />
           <DesktopAgentsGroup
@@ -397,7 +398,7 @@ export function WorkTabStripContent({ pane, width, stripRef }: {
         gap={uiSize(compact ? 2 : 4)}
         sx={{ ml: "auto", flexShrink: 0 }}
       >
-        {!root.system && (
+        {!root.system && !joinedSession(root.id) && (
           <>
             <WorkTabPicker pane={pane} />
             <PaneHeaderChrome pane={pane} fold={fold} />

@@ -316,6 +316,8 @@ function handleSessionsMessage(msg: Extract<Outbound, { type: "sessions" }>): vo
       const prev = rt.rawSessions;
       seededCreatedLineage.clear();
       rt.rawSessions = msg.sessions;
+      const joinedList = !msg.partial ? "complete" : rt.state.joinedList === "pending" ? "pending" : "partial";
+      if (joinedList !== rt.state.joinedList) setState({ ...rt.state, joinedList });
       if (!rt.state.sessionsLoaded || rt.state.sessionsSource !== "live") {
         setState({ ...withoutReplicaSyncedAt(rt.state), sessionsLoaded: true, sessionsSource: "live" });
       }
@@ -332,10 +334,13 @@ function handleSessionsMessage(msg: Extract<Outbound, { type: "sessions" }>): vo
       );
       for (const s of prev) if (!validSessions.has(s.id)) clearBoundaries.delete(s.id);
       for (const s of msg.sessions) clearSessionRemoved(s.id);
-      pruneDrafts(validSessions, scanDraftKeys(validSessions));
-      prunePendingEdits(validSessions);
-      retainTranscriptSessions(validSessions);
-      retainReplicaSessions(validSessions);
+      // A partial list proves presence, never absence.
+      if (!msg.partial) {
+        pruneDrafts(validSessions, scanDraftKeys(validSessions));
+        prunePendingEdits(validSessions);
+        retainTranscriptSessions(validSessions);
+        retainReplicaSessions(validSessions);
+      }
       // An opened transcript with neither history nor a fetch in progress has
       // no other way back from its skeleton; the list proves it still exists.
       if (

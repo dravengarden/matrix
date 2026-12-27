@@ -172,6 +172,7 @@ device-cache web/src/composerToolbarConfig.ts | persisted "matrix:composer-toolb
 device-cache web/src/controlPlane.ts | key "cowboy:active-session"
 device-cache web/src/controlPlane.ts | key "matrix:active-session"
 device-cache web/src/controlPlane.ts | key "matrix:active-session"
+device-cache web/src/controlPlane.ts | key "matrix:tab-session"
 device-cache web/src/controlPlane.ts | persisted "matrix:active-session"
 device-cache web/src/crashRecovery.ts | getItem LEDGER_KEY = "matrix:crash-recovery"
 device-cache web/src/crashRecovery.ts | getItem LEDGER_KEY = "matrix:crash-recovery"
@@ -179,6 +180,8 @@ device-cache web/src/crashRecovery.ts | key "matrix.clean-shell"
 device-cache web/src/crashRecovery.ts | key "matrix:active-session"
 device-cache web/src/crashRecovery.ts | key "matrix:crash-recovery"
 device-cache web/src/crashRecovery.ts | key "matrix:mobile-product"
+device-cache web/src/crashRecovery.ts | key "matrix:tab-session"
+device-cache web/src/crashRecovery.ts | removeItem "matrix:tab-session"
 device-cache web/src/crashRecovery.ts | removeItem LEDGER_KEY = "matrix:crash-recovery"
 device-cache web/src/crashRecovery.ts | setItem "matrix:active-session"
 device-cache web/src/crashRecovery.ts | setItem "matrix:mobile-product"
@@ -307,22 +310,23 @@ device-cache web/src/draftStore.ts | access globalThis.localStorage
 device-cache web/src/draftStore.ts | key "cowboy:composer-draft:"
 device-cache web/src/draftStore.ts | key "cowboy:product-sign-out"
 device-cache web/src/draftStore.ts | key "matrix:composer-draft:"
+device-cache web/src/draftStore.ts | key "matrix:joined-draft:"
 device-cache web/src/draftStore.ts | localStorage
 device-cache web/src/draftStore.ts | localStorage
 device-cache web/src/draftStore.ts | localStorage
 device-cache web/src/draftStore.ts | localStorage
 device-cache web/src/draftStore.ts | localStorage
 device-cache web/src/draftStore.ts | localStorage
-device-cache web/src/draftStore.ts | removeItem KEY_PREFIX + id
-device-cache web/src/draftStore.ts | removeItem KEY_PREFIX + sessionId
+device-cache web/src/draftStore.ts | removeItem draftKey(id)
+device-cache web/src/draftStore.ts | removeItem draftKey(sessionId)
 device-cache web/src/draftStore.ts | removeItem k = ls.key(i)
-device-cache web/src/draftStore.ts | removeItem key = KEY_PREFIX + sessionId
-device-cache web/src/draftStore.ts | setItem key = KEY_PREFIX + sessionId
-device-cache web/src/draftStore.ts | setItem key = KEY_PREFIX + sessionId
-device-cache web/src/draftStore.ts | setItem key = KEY_PREFIX + sessionId
-device-cache web/src/draftStore.ts | setItem key = KEY_PREFIX + sessionId
-device-cache web/src/draftStore.ts | setItem key = KEY_PREFIX + sessionId
-device-cache web/src/draftStore.ts | setItem key = KEY_PREFIX + sessionId
+device-cache web/src/draftStore.ts | removeItem key = draftKey(sessionId)
+device-cache web/src/draftStore.ts | setItem key = draftKey(sessionId)
+device-cache web/src/draftStore.ts | setItem key = draftKey(sessionId)
+device-cache web/src/draftStore.ts | setItem key = draftKey(sessionId)
+device-cache web/src/draftStore.ts | setItem key = draftKey(sessionId)
+device-cache web/src/draftStore.ts | setItem key = draftKey(sessionId)
+device-cache web/src/draftStore.ts | setItem key = draftKey(sessionId)
 device-cache web/src/extensions/WorkspaceExtensions.tsx | setItem null
 device-cache web/src/extensions/WorkspaceExtensions.tsx | setItem null
 device-cache web/src/extensions/WorkspaceExtensions.tsx | setItem null
@@ -448,8 +452,6 @@ device-cache web/src/reviewContextBrowserConformance.tsx | removeItem "cowboy:mo
 device-cache web/src/reviewContextBrowserConformance.tsx | setItem "cowboy:mobile-product"
 device-cache web/src/reviewContextBrowserConformance.tsx | setItem "cowboy:mobile-product"
 durable-local web/src/reviewRequestBrowserConformance.tsx | useThemeMode
-device-cache web/src/sessionFocusLifecycle.ts | key "cowboy:stall-reloaded"
-device-cache web/src/sessionFocusLifecycle.ts | key "matrix:stall-reloaded"
 device-cache web/src/sessionFoldBrowserConformance.tsx | getItem storageKey = "cowboy:session-children:expanded"
 device-cache web/src/sessionFoldBrowserConformance.tsx | getItem storageKey = "cowboy:session-children:expanded"
 device-cache web/src/sessionFoldBrowserConformance.tsx | key "cowboy:reveal-delegated-inputs"

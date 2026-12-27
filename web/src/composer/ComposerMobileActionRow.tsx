@@ -1,3 +1,5 @@
+import { joinedSession } from "../joinedSession";
+import { useComposerSessionStoreSlice } from "./useComposerStoreController";
 import { MobileBtwButton } from "../btw/MobileBtwSheet";
 import {
   AlternateEmail,
@@ -38,6 +40,26 @@ const TOOLBAR_MIN_H = {
   "@media (pointer: coarse)": { minHeight: 40 },
 } as const;
 
+function JoinedActionRow(props: ComposerMobileCardProps) {
+  const { sessionId, compactContext } = props;
+  const { configOptions } = useComposerSessionStoreSlice(sessionId);
+  const reading = configOptions
+    .filter((option) => option.id === "model" || option.id.includes("effort"))
+    .map((option) => option.currentValue)
+    .join(" · ");
+  return (
+    <Stack direction="row" alignItems="center" sx={TOOLBAR_MIN_H}>
+      <Box sx={{ typography: "caption", flex: 1, minWidth: 0, overflowWrap: "anywhere" }}>
+        {reading}
+      </Box>
+      {compactContext.size > 0 && !compactContext.stale && (
+        <CompactIcon used={compactContext.used} size={compactContext.size} active={false} />
+      )}
+      <ComposerMobileSendAndSecondary {...props} />
+    </Stack>
+  );
+}
+
 export function ComposerMobileActionRow(props: ComposerMobileCardProps): React.JSX.Element {
   const {
     desktop,
@@ -59,6 +81,7 @@ export function ComposerMobileActionRow(props: ComposerMobileCardProps): React.J
     compactContext,
     contextRecordedAtMs,
   } = props;
+  if (joinedSession(props.sessionId)) return <JoinedActionRow {...props} />;
   const sessionState = { contextRecordedAtMs };
   return (
     <>
@@ -336,7 +359,7 @@ function ComposerMobileSendAndSecondary(props: ComposerMobileCardProps): React.J
   };
   return (
     <>
-      {!desktop && <MobileBtwButton id={sessionId} beforeOpen={beforeOpen} />}
+      {!desktop && !joinedSession(sessionId) && <MobileBtwButton id={sessionId} beforeOpen={beforeOpen} />}
       {busy || starting ? (
         <MobileBusySendButton {...props} />
       ) : (
@@ -374,7 +397,7 @@ function ComposerMobileSendAndSecondary(props: ComposerMobileCardProps): React.J
           </span>
         </Tooltip>
       )}
-      {!desktop && (
+      {!desktop && !joinedSession(sessionId) && (
         <MobileSessionActivityButton
           sessionId={sessionId}
           showTasks

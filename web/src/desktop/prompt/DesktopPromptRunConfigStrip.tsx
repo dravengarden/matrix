@@ -1,3 +1,4 @@
+import { joinedSession } from "../../joinedSession";
 import { Tune } from "@mui/icons-material";
 import { Box, ButtonBase } from "@mui/material";
 import type { SessionMeta } from "../../protocol";
@@ -29,6 +30,9 @@ export function DesktopPromptRunConfigStrip({ session }: { session: SessionMeta 
       left.name.localeCompare(right.name),
   );
   const summary = options.map(compactOptionName).join(" · ");
+  if (joinedSession(session.id)) {
+    return summary ? <Text role="caption" truncate sx={{ px: uiSize(10) }}>{summary}</Text> : null;
+  }
   return (
     <ButtonBase
       data-desktop-topbar-action="config"

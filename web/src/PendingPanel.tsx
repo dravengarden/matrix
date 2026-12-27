@@ -1,3 +1,5 @@
+import { JoinedQueue } from "./JoinedQueue";
+import { joinedSession } from "./joinedSession";
 import { Box } from "@mui/material";
 import { mobileComposerPanelFrameSx } from "./mobileComposerPrimitives";
 import { PendingPanelDialogs, PendingPanelHeader } from "./pending/PendingPanelHeader";
@@ -27,7 +29,14 @@ export {
 // Collapsible header for queued messages and recovered drafts.
 // Clear/Trash all live in the header kebab so the collapsed bar stays one line.
 // Drafts sit BELOW the queue and above the composer (see the Composer render).
-export function PendingPanel(props: PendingPanelProps): React.JSX.Element {
+export function PendingPanel(props: PendingPanelProps): React.JSX.Element | null {
+  if (joinedSession(props.sessionId)) {
+    return props.kind === "queued" ? <JoinedQueue items={props.items} /> : null;
+  }
+  return <EditablePendingPanel {...props} />;
+}
+
+function EditablePendingPanel(props: PendingPanelProps): React.JSX.Element {
   const { desktop, kind, sessionId, items } = props;
   const c = usePendingPanelController(props);
   const { mobileFloatingEdit } = c;

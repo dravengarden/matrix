@@ -31,6 +31,7 @@ export async function qAdd(
   opts: WrapUpOutboxFields & {
     mode?: "back" | "front" | "force"; origin?: DeliveryOrigin; schedule?: DraftSchedule;
     cmid?: string; sourceCmid?: string; currentTurn?: boolean; nativeDelivery?: QueuedMessage["nativeDelivery"];
+    retainedReason?: string;
     nativeConsumeSource?: CurrentTurnConsumeSource;
     /** Continues a send that was already authored and saved. Runs once this
      * row is durable, to retire the row it replaces. */
@@ -58,6 +59,7 @@ export async function qAdd(
     ...(opts.currentTurn ? { currentTurn: true } : {}),
     ...(opts.nativeDelivery ? { nativeDelivery: opts.nativeDelivery } : {}),
     ...(opts.nativeConsumeSource ? { nativeConsumeSource: opts.nativeConsumeSource } : {}),
+    ...(opts.retainedReason && { retainedReason: opts.retainedReason }),
     ...wrapUpOutboxPatch(opts),
     ...(opts.schedule !== undefined ? { schedule: opts.schedule } : {}),
   };

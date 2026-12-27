@@ -78,10 +78,14 @@ export function recoveryProbeDelayMs(failures: number): number {
 /** Leave the screen that crashed. Queued messages, drafts and every setting
  *  stay; only which session and page open next is forgotten. The legacy keys
  *  are read when a canonical one is absent, so write values, never remove. */
-export function resetCrashedView(storage: StorageLike | undefined = safeLocalStorage()): void {
+export function resetCrashedView(
+  storage: StorageLike | undefined = safeLocalStorage(),
+  tab: Pick<StorageLike, "removeItem"> | undefined = safeSessionStorage(),
+): void {
   try {
     storage?.setItem("matrix:active-session", "");
     storage?.setItem("matrix:mobile-product", "agent");
+    tab?.removeItem("matrix:tab-session");
   } catch {
     // The restart still loads fresh code on the same screen.
     return;

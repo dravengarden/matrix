@@ -1,3 +1,4 @@
+import { joinedSession } from "../../joinedSession";
 import { presentUiResponse } from "@cowboy/app-shell";
 import { noteStallInteraction } from "../../stallContext";
 import { useDraftRoute } from "../../documents/navigation";
@@ -8,6 +9,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { navigationHaptic, prepareNavigationHaptic } from "../../haptic";
 import {
   controlPlaneConnection,
+  useActiveSessionId,
   useActiveWorkspaceBinding,
 } from "../../controlPlane";
 import { NativeReleaseUpdatePrompt } from "@cowboy/app-shell";
@@ -167,10 +169,12 @@ export function MobileProductShell(
   const agentPageRef = useRef<HTMLDivElement>(null);
   const reviewPageRef = useRef<HTMLDivElement>(null);
   const workspace = useActiveWorkspaceBinding();
-  useReviewOpenRequest(workspace?.sessionId, () => openMobileProduct("review"));
-  const draftActiveRef = useRef(draft.active);
-  draftActiveRef.current = draft.active;
-  useEffect(() => { if (draft.active) openMobileProduct("agent"); }, [draft.active]);
+  const joined = joinedSession(useActiveSessionId() ?? undefined);
+  const agentOnly = draft.active || joined;
+  useReviewOpenRequest(joined ? undefined : workspace?.sessionId, () => openMobileProduct("review"));
+  const draftActiveRef = useRef(agentOnly);
+  draftActiveRef.current = agentOnly;
+  useEffect(() => { if (agentOnly) openMobileProduct("agent"); }, [agentOnly]);
   const onAgentDrawerOpenChange = useCallback((open: boolean): void => {
     agentDrawerOpenRef.current = open;
     setSessionsDrawerOpen(open);
@@ -640,7 +644,7 @@ export function MobileProductShell(
               : "translate3d(100%, 0, 0)",
           }}
         >
-          {renderReviewPage ? renderReviewPage(product === "review", onReviewDrawerOpenChange) : (
+          {joined ? null : renderReviewPage ? renderReviewPage(product === "review", onReviewDrawerOpenChange) : (
             <MobileReviewPage active={product === "review"} onDrawerOpenChange={onReviewDrawerOpenChange} />
           )}
         </Box>

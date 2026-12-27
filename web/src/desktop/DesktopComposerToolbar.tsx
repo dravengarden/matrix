@@ -1,3 +1,4 @@
+import { joinedSession } from "../joinedSession";
 import { flushSync } from "react-dom";
 import {
   type ReactNode,
@@ -96,13 +97,15 @@ export function DesktopComposerToolbar(props: DesktopComposerToolbarProps): Reac
       session={confirmation
         ? { stop, dialogs: <PromptSessionConfirm key={confirmation.sessionId} data={confirmation} /> }
         : { stop, dialogs: <></> }}
-      cacheCue={<DesktopCacheGlanceButton sessionId={props.sessionId} />}
+      limited={joinedSession(props.sessionId)}
+      cacheCue={!joinedSession(props.sessionId) && <DesktopCacheGlanceButton sessionId={props.sessionId} />}
     />
   ), [props, stop, confirmation]);
 }
 
 type ToolbarViewProps = Omit<DesktopComposerToolbarProps, "sessionId" | "status"> & {
   session: DesktopSessionActions;
+  limited?: boolean;
   cacheCue?: ReactNode;
 };
 
@@ -203,9 +206,9 @@ function PromptDeliveryRow({
     saveReady,
     saveTitle,
     canInsert: props.canInsert,
-    canJumpFront: ready && props.canJumpFront,
+    canJumpFront: !props.limited && ready && props.canJumpFront,
     canForce: ready && props.primaryAction !== "save",
-    canSteer: Boolean(ready && session.stop.busy && props.canCurrentTurn && props.onCurrentTurn),
+    canSteer: Boolean(!props.limited && ready && session.stop.busy && props.canCurrentTurn && props.onCurrentTurn),
     submit: primarySubmit(props),
     steer: () => props.onCurrentTurn?.(),
     save: () => onSave?.(),
@@ -238,7 +241,7 @@ function PromptDeliveryRow({
           ref={start}
           sx={{ display: "flex", alignItems: "center", gap: uiSize(3), flexShrink: 0 }}
         >
-          <PromptChip
+          {!props.limited && <PromptChip
             spec={{
               id: props.onSave ? "save-edit" : "save-draft",
               label: saveTitle,
@@ -248,7 +251,7 @@ function PromptDeliveryRow({
               onClick: () => onSave?.(),
             }}
             inScope={scoped}
-          />
+          />}
           {props.onDiscard && (
             <PromptChip
               spec={{
@@ -373,7 +376,7 @@ function FileMenu({
 export function DesktopComposerToolbarView(props: ToolbarViewProps): React.JSX.Element {
   const { session } = props;
   const { onSaveDraft, stagedDraft } = useContext(DesktopPromptDeliveryContext);
-  const onSave = props.onSave ?? onSaveDraft;
+  const onSave = props.limited ? undefined : props.onSave ?? onSaveDraft;
   const saveTitle = !props.onSave
     ? "Save to Draft"
     : stagedDraft
@@ -417,7 +420,7 @@ export function DesktopComposerToolbarView(props: ToolbarViewProps): React.JSX.E
           "& [data-composer-action-label]": { display: "none" },
         }}
       >
-        <DesktopEditorFormatRow
+        {!props.limited && <DesktopEditorFormatRow
           kind="session"
           ariaLabel="Prompt editing"
           menuId="desktop-composer-formatting"
@@ -437,7 +440,7 @@ export function DesktopComposerToolbarView(props: ToolbarViewProps): React.JSX.E
           onAttach={props.onAttach}
           onFormat={format}
           onToggleSourceMode={toggleComposerSourceMode}
-        />
+        />}
         <PromptDeliveryRow
           props={props}
           editing={{

@@ -1,3 +1,5 @@
+import { AskedSessionNotice } from "../../askedSessionNotice";
+import { joinedSession } from "../../joinedSession";
 import { ReaderLifecycle } from "../reader/DesktopConversationReader";
 import { Box, Stack } from "@mui/material";
 import {
@@ -217,7 +219,11 @@ function SessionTile({
       <ApprovalOverReader
         request={<DesktopApprovalDock sessionId={session.id} paneId={paneId} />}
       >
-        <StageReader session={session} paneId={paneId} onOpenBranches={onOpenBranches} />
+        {session.provider === "" ? (
+          <AskedSessionNotice sessionId={session.id} />
+        ) : (
+          <StageReader session={session} paneId={paneId} onOpenBranches={onOpenBranches} />
+        )}
       </ApprovalOverReader>
     </>
   );
@@ -233,6 +239,9 @@ function PaneBody({
   const stage = useDesktopStage();
   const surface = activePaneSurface(pane);
   const session = surface?.sessionId ? stage.sessions.get(surface.sessionId) : undefined;
+  if (session && joinedSession(session.id) && surface?.kind !== "session") {
+    return <SessionTile session={session} paneId={pane.id} onOpenBranches={onOpenBranches} />;
+  }
   const reviewAllowed =
     surface?.kind === "review" &&
     !!session &&

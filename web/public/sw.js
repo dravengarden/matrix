@@ -432,6 +432,10 @@ function refreshDeployedShell() {
 
 self.addEventListener("message", (event) => {
   const message = event.data;
+  if (message?.type === "matrix.auth-navigation") {
+    event.ports[0]?.postMessage({ ready: true });
+    return;
+  }
   // The page asks for the deployed shell the moment it detects a deploy, long
   // before it reloads: the reload then boots the new build from cache instead of
   // racing the network, and the control that brings it forward can promise that.
@@ -573,6 +577,10 @@ self.addEventListener("fetch", (event) => {
   if (request.method !== "GET") return;
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
+
+  // A redirect or callback must reach the server even with a warm shell.
+  if (url.pathname === "/auth/sign-in" || url.pathname === "/auth/callback" ||
+      url.pathname === "/auth/sign-out") return;
 
   // The public challenge is already fetched with no-store by the page's
   // signer. A second fetch through respondWith adds no value and in WebKit

@@ -1,3 +1,4 @@
+import { permissionVerdict } from "./permissionVerdict";
 import { WidgetOpenRefContext } from "./widgets/widgetOpenRefContext";
 import { Box, Stack, Typography } from "@mui/material";
 import { CheckCircleOutline, ErrorOutline, WarningAmberRounded } from "@mui/icons-material";
@@ -11,21 +12,18 @@ import { TRANSCRIPT_FIRST_LINE_GLYPH_SX } from "./transcript/transcriptRowChrome
 
 function ReadOnlyPermission({
   item,
+  sessionId,
 }: {
+  sessionId: string;
   item: Extract<RenderItem, { kind: "permission" }>;
 }): React.JSX.Element {
   const question = item.requestKind === "question";
   const prefix = item.subagent ? `${item.subagent}: ` : "";
   if (item.resolved) {
-    const rejected = item.chosen?.toLowerCase().startsWith("reject") ?? false;
-    const verdict = question
-      ? rejected ? "Declined" : "Answered"
-      : rejected ? "Rejected" : "Allowed";
-    const choice = !question && item.chosen ? `: ${item.chosen}` : "";
     return (
       <Stack direction="row" spacing={1} alignItems="center" sx={{ color: "text.secondary", px: 0.5 }}>
         <Typography variant="caption" noWrap sx={{ fontStyle: "italic", minWidth: 0 }}>
-          {verdict}{choice} · {prefix}{item.title}
+          {permissionVerdict(item, sessionId)} · {prefix}{item.title}
         </Typography>
       </Stack>
     );
@@ -99,7 +97,7 @@ export const ReadOnlyAncestorItemView = memo(function ReadOnlyAncestorItemView({
 }): React.JSX.Element | null {
   switch (item.kind) {
     case "permission":
-      return <ReadOnlyPermission item={item} />;
+      return <ReadOnlyPermission item={item} sessionId={originSessionId} />;
     case "subagent":
       return (
         <Box sx={{ ...LIFECYCLE_ROW_SX, color: "text.secondary" }} data-readonly-task-row="subagent">

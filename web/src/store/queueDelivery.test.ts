@@ -10,7 +10,7 @@ import {
   SENDING_STALL_MS,
 } from "../localFirstDelivery";
 import type { Envelope, Inbound } from "../protocol";
-import type { ReplicaDelivery } from "../replica";
+import { decodeReplicaDelivery, type ReplicaDelivery } from "../replica";
 import { addDraft, queuedToDraft } from "./queueActions";
 import { handle } from "./inbound";
 import {
@@ -23,7 +23,7 @@ import {
   retireEchoedRecoveryDrafts,
 } from "./queueCore";
 import { applyQueuePatch, discardQueued, patchMessage, retryQueued } from "./queueRecovery";
-import { saveHeldDeliveryAsDraft } from "./replica";
+import { persistHeld, restoreHeld, saveHeldDeliveryAsDraft } from "./replica";
 import {
   clearOptTimers,
   currentTurnRequests,
@@ -895,4 +895,33 @@ test("a refused edit is shown with its reason, keeps its text and is not sent ag
   expect(sent).toHaveLength(1);
   await discardQueued(sessionId, edit);
   expect(shown()?.text).toBe("as stored");
+});
+
+test("a joined refusal survives a reload and a later move into retained text", async () => {
+  const joined = "n-refusal";
+  const reason = "Sign in again. Your prompt was not sent.";
+  const row = { id: cmid, cmid, text: "preserve", attachments: [] };
+  const original = replica.session;
+  const client = queue();
+  qClients.set(joined, client);
+  replica.session = (id) => original(id === joined ? sessionId : id);
+  try {
+    await client.mutateDurably("submitPrompt", { row }, cmid);
+    qStatus.set(cmid, "failed");
+    qFailure.set(cmid, reason);
+    persistHeld(joined);
+    held = decodeReplicaDelivery(held);
+    qStatus.delete(cmid);
+    qFailure.delete(cmid);
+    await restoreHeld(joined);
+    expect(qFailure.get(cmid)).toBe(reason);
+    const copies: unknown[] = [];
+    rt.ops.qAdd = async (...args: unknown[]) => { copies.push(args); };
+    rt.ops.discardQueued = async () => {};
+    await saveHeldDeliveryAsDraft(joined, cmid);
+    expect(copies).toEqual([["drafts", joined, row.text, [], expect.objectContaining({ retainedReason: reason })]]);
+  } finally {
+    replica.session = original;
+    qClients.delete(joined);
+  }
 });

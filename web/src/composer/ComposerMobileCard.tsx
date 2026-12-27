@@ -1,3 +1,4 @@
+import { joinedSession } from "../joinedSession";
 import { cssTint, tokenVar } from "../ui/themes/variables";
 import { ComposerMobileActionRow } from "./ComposerMobileActionRow";
 import { CloseFullscreen, KeyboardHide, OpenInFull } from "@mui/icons-material";
@@ -536,7 +537,9 @@ export function ComposerMobileCard(props: ComposerMobileCardProps): React.JSX.El
                 <MobileComposerEditingBar
                   actions={
                     <MobileComposerFormatActions
-                      commandIds={mobileToolbarIds}
+                      commandIds={joinedSession(sessionId)
+                        ? mobileToolbarIds.filter((id) => !["mention", "slash", "attach"].includes(id))
+                        : mobileToolbarIds}
                       editorRef={editorRef}
                       onAttach={(): void => fileInputRef.current?.click()}
                       onPasteImages={pasteClipboardImages}

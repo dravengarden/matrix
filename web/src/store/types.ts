@@ -32,6 +32,8 @@ export interface ErrorNotice {
 /// daemon; `attachments` are reconstructed from the wire content blocks for
 /// display / re-edit.
 export interface QueuedMessage extends WrapUpOutboxFields, NativeDeliveryState {
+  /** Original prompt outcome, independent of the local draft's sync status. */
+  retainedReason?: string;
   /** Local-only native delivery intent; restored outboxes only read its receipt. */
   nativeDelivery?: "current_turn" | "next_checkpoint" | "interrupt";
   id: string;
@@ -136,6 +138,9 @@ export interface State {
   // `replica` is the last list the Hub sent to this device, painted before the
   // socket answers; `live` once the Hub broadcasts; `none` while nothing is known.
   sessionsSource: "none" | "replica" | "live";
+  /** What the latest live list says about `n-` sessions: `pending` until their
+   *  service listed them once, `partial` while a later list lacks its answer. */
+  joinedList: "pending" | "partial" | "complete";
   // When the replica list was recorded, while `sessionsSource` is `replica`.
   replicaSyncedAt?: number;
   // session_id → transcript provenance: drives the cached caption and guards

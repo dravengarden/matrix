@@ -498,6 +498,8 @@ export type WireDeliveryOrigin =
   | { kind: "cowboy"; source: string };
 
 export interface WireQueued {
+  /** Reason supplied by the joined history for a kept prompt. */
+  kept_reason?: string;
   id: string;
   text: string;
   content: ContentBlock[];
@@ -542,7 +544,7 @@ export type Outbound =
   | { type: "btw_event"; session_id: string; request_id: string; conversation_id: string; event: BtwEventPayload }
   | { type: "auth_session"; session: unknown }
   | { type: "client_capacity"; capacity: ClientCapacity }
-  | { type: "sessions"; sessions: SessionMeta[] }
+  | { type: "sessions"; sessions: SessionMeta[]; /** Rows of `n-` sessions come from this device, not from their service. */ partial?: boolean }
   | { type: "session_updated"; session: SessionMeta }
   | { type: "session_removed"; session_id: string }
   | { type: "session_tasks_updated"; session_id: string; controller_boot_epoch: string; controller_watermark_seq: number }

@@ -561,7 +561,7 @@ export const ItemView = memo(function ItemView({
         />
       );
     case "permission":
-      return <PermissionCard item={item} />;
+      return <PermissionCard item={item} sessionId={sessionId} />;
     case "subagent": {
       const task = tasks?.byKey.get(subagentKey(item.subagent.id));
       return task

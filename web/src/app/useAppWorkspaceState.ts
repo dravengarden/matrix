@@ -257,7 +257,6 @@ export function useAppSessionEffects(args: {
   themeMode: ThemeMode;
   mobile: boolean;
   sessions: SessionMeta[];
-  trashedSessions: SessionMeta[];
   sessionsLoaded: boolean;
   sessionsSource: "none" | "replica" | "live";
   active: SessionMeta | null;
@@ -265,8 +264,6 @@ export function useAppSessionEffects(args: {
   setPendingCreatedSession: React.Dispatch<React.SetStateAction<SessionMeta | null>>;
   draftRoute: ReturnType<typeof useDraftRoute>;
   draftBeforeLeave: React.MutableRefObject<DraftFlush>;
-  restoredFocusRef: React.MutableRefObject<string | null>;
-  goneCheckedRef: React.MutableRefObject<boolean>;
   drawerOpenRef: React.MutableRefObject<boolean>;
   onMobileDrawerOpenChange?: ((open: boolean) => void) | undefined;
   settleMobileDrawerRef: React.MutableRefObject<
@@ -281,7 +278,6 @@ export function useAppSessionEffects(args: {
     themeMode,
     mobile,
     sessions,
-    trashedSessions,
     sessionsLoaded,
     sessionsSource,
     active,
@@ -289,8 +285,6 @@ export function useAppSessionEffects(args: {
     setPendingCreatedSession,
     draftRoute,
     draftBeforeLeave,
-    restoredFocusRef,
-    goneCheckedRef,
     drawerOpenRef,
     onMobileDrawerOpenChange,
     settleMobileDrawerRef,
@@ -345,12 +339,8 @@ export function useAppSessionEffects(args: {
 
   useSessionFocusLifecycle({
     active,
-    sessions,
-    trashedSessions,
     sessionsSource,
     draftActive: draftRoute.active || isPinnedDocHash(globalThis.location?.hash ?? "") || isEvalsHash(globalThis.location?.hash ?? ""),
-    restoredFocusRef,
-    goneCheckedRef,
   });
 
   // A surface outside this app (the Mobile connection sheet) opens a session

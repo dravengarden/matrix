@@ -2,6 +2,7 @@ import { Add } from "@mui/icons-material";
 import { Button, Typography } from "@mui/material";
 import type React from "react";
 import { type ComponentProps, lazy, memo, useCallback, useMemo, useState } from "react";
+import { AskedSessionNotice } from "../askedSessionNotice";
 import type { SettingsProductFocus } from "../appSettings";
 import { ExploreTranscript } from "../explore/ExploreSurface";
 import { resolveProjectionAnchor, useExploreSessionState } from "../explore/exploreStore";
@@ -155,6 +156,11 @@ export const StoreTranscript = memo(function StoreTranscript({
     reasoning: currentConfigOptionName(reasoning),
   };
   const { projection, transitionAnchorKey } = useExploreSessionState(sessionId);
+
+  // A row no list has carries no provider: see `askedRow`.
+  if (provider === "") {
+    return <AskedSessionNotice sessionId={sessionId} topInset={topInset} bottomInset={bottomInset} />;
+  }
 
   // Only the session's own transcript, whose Composer is reachable, offers
   // Back to Prompt; a view-only system session has none.
