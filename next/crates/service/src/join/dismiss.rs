@@ -43,6 +43,14 @@ impl Joined {
             )?;
             Ok(())
         };
+        if let Some(ticket) = q.input_id.strip_prefix("execution:") {
+            self.execution
+                .as_ref()
+                .context("execution unavailable")?
+                .acknowledge(session, ticket, record)?;
+            self.wake_dispatch();
+            return Ok(receipt);
+        }
         if q.input_id.starts_with("end:")
             || q.input_id.starts_with("cancel:end:")
             || q.input_id.starts_with("sleep:cancel:end:")
@@ -52,10 +60,10 @@ impl Joined {
         }
         // An unbound frame has already advanced the transcript. There is no
         // Pack input to discard and no command to repeat.
-        if q.input_id.starts_with("unbound:") {
+        if q.input_id.starts_with("unbound:") || q.input_id.starts_with("refusal:") {
             self.db.write_with(|tx| {
                 ensure!(
-                    machine::unbound(tx, session)?.as_ref() == Some(&q.input_id),
+                    machine::pending_review(tx, session)?.as_ref() == Some(&q.input_id),
                     "wrong held input"
                 );
                 record(tx)

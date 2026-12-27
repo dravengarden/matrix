@@ -1,6 +1,8 @@
 //! Native intake, followed by Pack decisions and separate, numbered dispatch.
 //! Only the fixture transport is enabled until the Machine can prove a start.
 mod account;
+mod placement;
+pub(crate) mod project;
 pub use account::{AccountRefusal, PrivatePlacement, account_policy, account_refusal};
 mod actor;
 mod answers;
@@ -43,6 +45,8 @@ pub enum StartGate {
     Held,
     /// Keep a first start pending until the authority opens.
     AccountHold,
+    /// A configured account still needs a matching Machine login receipt.
+    LoginPending,
     Spacing,
     Brake,
 }
@@ -52,15 +56,22 @@ pub struct Joined {
     db: Journal,
     catalog: Arc<Catalog>,
     scope: String,
+    original: String,
+    members: Arc<BTreeMap<String, (String, Joined)>>,
+    selected: Option<String>,
+    directory_root: bool,
+    projects: Option<Arc<BTreeMap<String, project::Project>>>,
     provider_kinds: Arc<BTreeMap<String, ProviderKind>>,
     idle_plugins: std::collections::BTreeSet<String>,
     login_generation: Arc<dyn Fn() -> Option<u64> + Send + Sync>,
     gate: Arc<dyn Fn(&str) -> StartGate + Send + Sync>,
     now: Arc<dyn Fn() -> u64 + Send + Sync>,
     recovered: Option<Arc<tokio::sync::Notify>>,
+    pub(crate) floor: Arc<std::sync::OnceLock<machine_link::FloorCheck>>,
     absence: Arc<std::sync::Mutex<Option<machine_link::CheckGone>>>,
     dispatch: Arc<tokio::sync::Notify>,
     active: Arc<Active>,
+    pub(crate) execution: Option<Arc<crate::execution::Network>>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
@@ -83,6 +94,10 @@ enum Principal {
 }
 
 impl Principal {
+    fn signed_in(&self) -> bool {
+        matches!(self, Self::Person(subject) if !subject.trim().is_empty() && subject.len() <= 512)
+    }
+
     fn sender(&self) -> &'static str {
         match self {
             Self::Person(_) => "person",
@@ -96,6 +111,9 @@ impl Principal {
         }
     }
 }
+
+const BUSY: &str = "not accepted: session busy, retry with the same operation ID";
+const CHANGED: &str = "not accepted: session changed, retry with the same operation ID";
 
 fn key(session: &str) -> String {
     format!("session:{session}")
@@ -113,6 +131,7 @@ struct Intake {
     id: String,
     create: bool,
     stop: Option<String>,
+    choice: Option<QueueChoice>,
 }
 
 impl Joined {
@@ -127,13 +146,20 @@ impl Joined {
                     .try_into()
                     .unwrap_or(u64::MAX)
             }),
+            floor: Default::default(),
             absence: Default::default(),
             dispatch: Arc::default(),
             recovered: None,
             active: Arc::default(),
+            execution: None,
             db,
             catalog,
+            original: scope.clone(),
             scope,
+            members: Default::default(),
+            selected: None,
+            directory_root: false,
+            projects: None,
             provider_kinds: Arc::default(),
             idle_plugins: Default::default(),
             login_generation: Arc::new(|| None),
@@ -142,7 +168,36 @@ impl Joined {
         service.check_pending();
         service
     }
-    pub(crate) fn hosted(mut self) -> Self {
+    /// Select a fixed route before creating any Machine journals.
+    pub fn with_execution(mut self, target: crate::execution::Target) -> Result<Self> {
+        ensure!(self.execution.is_none(), "execution already configured");
+        let network =
+            crate::execution::Network::new(self.db.clone(), target, self.original.clone())?;
+        network.register(&self.scope, self.dispatch.clone())?;
+        self.execution = Some(Arc::new(network));
+        Ok(self)
+    }
+    pub(crate) fn attach_execution(
+        mut self,
+        target: &crate::execution::Target,
+        machine: &str,
+        provider: &str,
+        shared: &mut Option<Arc<crate::execution::Network>>,
+    ) -> Result<Self> {
+        if !target.routes(machine, provider) {
+            return Ok(self);
+        }
+        if let Some(network) = shared {
+            network.register(&self.scope, self.dispatch.clone())?;
+            self.execution = Some(network.clone());
+        } else {
+            self = self.with_execution(target.clone())?;
+            *shared = self.execution.clone();
+        }
+        Ok(self)
+    }
+    pub(crate) fn hosted(mut self, original: &str) -> Self {
+        self.original = original.to_owned();
         self.recovered = Some(Arc::default());
         self
     }
@@ -188,12 +243,6 @@ impl Joined {
         self
     }
 
-    fn foreign(&self, session: &str) -> Result<bool> {
-        Ok(self
-            .find_registration(session)?
-            .is_some_and(|r| r.scope.as_ref().is_some_and(|scope| scope != &self.scope)))
-    }
-
     fn find_registration(&self, session: &str) -> Result<Option<Registration>> {
         self.db.read_with(|tx| Self::registration_in(tx, session))
     }
@@ -235,7 +284,8 @@ impl Joined {
             )?)
         })?;
         ensure!(
-            previous.input == command.input
+            (!command.create || self.registration(session)?.scope == command.registration.scope)
+                && previous.input == command.input
                 && serde_json::from_slice::<Principal>(&recorded)? == command.caller,
             "operation conflict"
         );
@@ -253,10 +303,14 @@ impl Joined {
                 session.starts_with("n-") && session.len() > 2,
                 "invalid session"
             );
+            ensure!(
+                caller.signed_in() || !self.person_only(&c.provider, None),
+                "person required"
+            );
             Self::check_name(&c.provider)?;
             let provider = self.catalog.pin(&c.provider)?;
             registration = Some(Registration {
-                scope: None,
+                scope: self.create_scope(c)?,
                 owner: caller.clone(),
                 provider: c.provider.clone(),
                 digest: provider.digest().into(),
@@ -280,6 +334,10 @@ impl Joined {
             request,
             Request::Create(_) | Request::Prompt(_) | Request::Resume(_) | Request::Approve(_)
         ) {
+            ensure!(
+                caller.signed_in() || !self.person_only(&reg.provider, Some(&reg.digest)),
+                "person required"
+            );
             self.check_provider(reg)?;
         }
         let by = caller.sender();
@@ -288,7 +346,9 @@ impl Joined {
         let message = match request {
             Request::Create(c) => {
                 ensure!(
-                    reg.creation == op && reg.provider == c.provider,
+                    reg.creation == op
+                        && reg.provider == c.provider
+                        && reg.project() == c.project.as_deref(),
                     "session already exists"
                 );
                 // Host-selected start data belongs to the original receipt.
@@ -308,6 +368,10 @@ impl Joined {
             }
             Request::Prompt(c) => {
                 let mut body = json!({"tag":"submit","prompt":submit(&c.text)});
+                if let Some(choice) = &c.after_stop {
+                    ensure!(by == "person", "person required");
+                    body["after_stop"] = json!(choice);
+                }
                 let start = if self.db.item(&key(session), &command(op))?.is_some() {
                     self.message(session, &command(op))?.get("start").cloned()
                 } else {
@@ -352,6 +416,10 @@ impl Joined {
             caller,
             id: command(op),
             create,
+            choice: match request {
+                Request::Prompt(c) => c.after_stop.clone(),
+                _ => None,
+            },
             stop: match request {
                 Request::Stop(q) => Some(q.prompt.clone()),
                 _ => None,
@@ -364,7 +432,7 @@ impl Joined {
                     matches!(request, Request::Stop(_)) || !self.blocked(session)?,
                     "session held"
                 );
-                if !self.blocked(session)? {
+                if !matches!(request, Request::Resume(_)) && !self.blocked(session)? {
                     self.wait_for_input(&key(session)).await?;
                 }
                 self.check_action(session, request)?;
@@ -372,10 +440,7 @@ impl Joined {
             let result = self
                 .run_input(session, (self.now)(), None, Some(intake))
                 .await?;
-            ensure!(
-                result != a::Commit::Stale,
-                "not accepted: session changed, retry with the same operation ID"
-            );
+            ensure!(result != a::Commit::Stale, CHANGED);
         }
         Ok(Response::Accepted(Accepted {
             tag: AcceptedTag::Accepted,
@@ -425,17 +490,6 @@ impl Joined {
                 None => return Ok(None),
             },
         };
-        if request.key().is_some()
-            && self
-                .foreign(session)
-                .map_err(|_| problem("operation", "unavailable", ""))?
-        {
-            return Err(problem(
-                "operation",
-                "not accepted: session belongs to another account",
-                "",
-            ));
-        }
         let key = (session.to_owned(), op.to_owned());
         let mut active = self.active.lock().expect("active operations");
         if let Some(first) = active.get(&key) {
@@ -462,6 +516,24 @@ impl Backend for Joined {
             Caller::Person { subject } => Principal::Person(subject),
             Caller::AgentSession { session } => Principal::Agent(session),
         };
+        if self.directory_root
+            && matches!(owner, Principal::Agent(_))
+            && matches!(request, Request::Approve(_) | Request::Resume(_))
+        {
+            return Err(problem("operation", "not accepted: person required", ""));
+        }
+        let service = self.select_account(&request).map_err(|_| {
+            problem(
+                "account",
+                "not accepted: account unavailable or ambiguous",
+                "",
+            )
+        })?;
+        service.execute_here(owner, request).await
+    }
+}
+impl Joined {
+    async fn execute_here(&self, owner: Principal, request: Request) -> Result<Response, Problem> {
         let _submission = self.entering(&owner, &request)?;
         let result = if let Request::EndAnyway(q) = &request {
             self.end_anyway(&owner, q).await
@@ -507,4 +579,88 @@ impl Backend for Joined {
             problem("operation", &rule.chars().take(256).collect::<String>(), "")
         })
     }
+}
+
+#[tokio::test]
+async fn relay_response_wakes_the_registered_account() -> Result<()> {
+    use machine_link::{Execution, Line};
+    use machine_wire::execution::{Control, Event, Frame, Response, RuntimeLocation};
+    let dir = tempfile::tempdir()?;
+    let db = Journal::create(&dir.path().join("db"), &dir.path().join("witness"))?;
+    Joined::install_events(&db)?;
+    db.write_with(|tx|{
+        let reg=json!({"scope":"second","owner":{"Agent":"creator"},"provider":"codex","digest":"codex","creation":"setup"});
+        tx.execute("INSERT INTO service_sessions VALUES('n-test',?)",[serde_json::to_vec(&reg)?])?;
+        Ok(())
+    })?;
+    let target = crate::execution::Target {
+        service: "service".into(),
+        worker: "node".into(),
+        code: "code".into(),
+        workspace: "project".into(),
+        source_path: "/project".into(),
+        executor_digest: format!("sha256:{}", "a".repeat(64)),
+    };
+    let mut shared = None;
+    let mut account = |scope: &str| {
+        Joined::new(db.clone(), Arc::default(), scope.into())
+            .hosted("first")
+            .attach_execution(&target, "node", "codex", &mut shared)
+    };
+    let first = account("first")?;
+    let second = account("second")?;
+    let router = shared.unwrap();
+    let line = |m: &str| Line {
+        machine: m.into(),
+        generation: 1,
+    };
+    let (tx, _rx) = std::sync::mpsc::sync_channel(1);
+    router.online(line("node"), tx.clone()).unwrap();
+    router.online(line("code"), tx).unwrap();
+    let mut launch = machine_wire::StartSession {
+        session_id: "n-test".into(),
+        provider: "codex".into(),
+        ..Default::default()
+    };
+    assert!(router.place("node", &mut launch).is_err());
+    let mut id = None;
+    router
+        .flush(&line("node"), &mut |text| {
+            let Frame::Command {
+                command: Control::Execution { request_id, .. },
+            } = serde_json::from_str(text).unwrap()
+            else {
+                panic!()
+            };
+            id = Some(request_id);
+            Ok(())
+        })
+        .unwrap();
+    let wake = |service: &Joined| {
+        tokio::time::timeout(
+            std::time::Duration::from_millis(10),
+            service.dispatch.clone().notified_owned(),
+        )
+    };
+    let _ = wake(&first).await;
+    let _ = wake(&second).await;
+    router
+        .accept(
+            &line("node"),
+            Frame::Event {
+                event: Event::ExecutionResponse {
+                    request_id: id.unwrap(),
+                    response: Box::new(Response::RuntimePrepared {
+                        runtime: RuntimeLocation {
+                            machine_id: "node".into(),
+                            cwd: "/runtime".into(),
+                        },
+                    }),
+                },
+            },
+        )
+        .unwrap();
+    assert!(wake(&second).await.is_ok(), "no wake for session owner");
+    assert!(wake(&first).await.is_err(), "unrelated account was woken");
+    Ok(())
 }

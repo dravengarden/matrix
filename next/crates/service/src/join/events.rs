@@ -17,6 +17,7 @@ impl Joined {
         db.write_with(|tx|{
             transcript::install(tx)?;
             machine::install(tx)?;
+            project::install(tx)?;
             obsolete::install(tx)?;
             tx.execute_batch("CREATE TABLE IF NOT EXISTS service_sessions(session TEXT PRIMARY KEY,registration BLOB NOT NULL) STRICT;
             CREATE TABLE IF NOT EXISTS service_runs (
@@ -26,6 +27,7 @@ impl Joined {
             CREATE TABLE IF NOT EXISTS service_reviews(session TEXT NOT NULL,operation TEXT NOT NULL,input_id TEXT NOT NULL,principal BLOB NOT NULL,PRIMARY KEY(session,operation)) STRICT;
             CREATE TABLE IF NOT EXISTS service_skips(session TEXT NOT NULL,sequence INTEGER NOT NULL,skipped INTEGER NOT NULL,PRIMARY KEY(session,sequence)) STRICT;
             CREATE TABLE IF NOT EXISTS service_ops(session TEXT NOT NULL,id TEXT NOT NULL,principal BLOB NOT NULL,attempt TEXT UNIQUE,PRIMARY KEY(session,id)) STRICT;
+            CREATE TABLE IF NOT EXISTS service_dropped(session TEXT NOT NULL,id TEXT NOT NULL,decision TEXT NOT NULL,PRIMARY KEY(session,id)) STRICT;
             CREATE TABLE IF NOT EXISTS service_cursor (
                 session TEXT PRIMARY KEY, seq INTEGER NOT NULL, active TEXT
             ) STRICT;

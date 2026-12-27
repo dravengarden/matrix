@@ -197,7 +197,7 @@ impl Joined {
                 return Ok(());
             };
             cursor = index;
-            if self.foreign(&session)? {
+            if !self.owns(&session)? {
                 continue;
             }
             if self.finish_one(&session, &id, proof).is_err() {
@@ -239,7 +239,7 @@ impl Joined {
                 else {
                     continue;
                 };
-                if self.foreign(session)? {
+                if !self.owns(session)? {
                     continue;
                 }
                 match self.retire(session, &p) {

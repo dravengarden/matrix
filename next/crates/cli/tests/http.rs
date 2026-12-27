@@ -764,7 +764,20 @@ async fn wait_follows_only_its_prompt_and_never_sends() {
 }
 
 #[tokio::test]
-async fn prompt_retries_only_explicit_contention_and_stops_after_three_posts() {
+async fn prompt_and_resume_retry_only_explicit_contention_and_stop_after_three_posts() {
+    check_contention(
+        FIRST,
+        json!({"tag":"prompt","operation":"p","session":"s","text":FIRST[3]}),
+    )
+    .await;
+    check_contention(
+        &["resume", "p", "s"],
+        json!({"tag":"resume","operation":"p","session":"s"}),
+    )
+    .await;
+}
+
+async fn check_contention(args: &[&str], request: Value) {
     for (status, reason, succeed, expected) in [
         (409, "session busy", true, 3),
         (409, "session changed", false, 3),
@@ -773,11 +786,11 @@ async fn prompt_retries_only_explicit_contention_and_stops_after_three_posts() {
     ] {
         let seen = Arc::new(AtomicUsize::new(0));
         let count = seen.clone();
+        let request = request.clone();
         let server = Server::serve(Router::new().route(PATH, post(move |body: String| {
             let n = count.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(serde_json::from_str::<Value>(&body).unwrap(), request);
             async move {
-                assert_eq!(serde_json::from_str::<Value>(&body).unwrap(),
-                    json!({"tag":"prompt","operation":"p","session":"s","text":FIRST[3]}));
                 if succeed && n == 2 {
                     return (axum::http::StatusCode::OK, json!({"tag":"accepted","session":"s","operation":"p"}).to_string());
                 }
@@ -785,7 +798,7 @@ async fn prompt_retries_only_explicit_contention_and_stops_after_three_posts() {
                     json!({"tag":"error","field":"operation","value":"","rule":format!("not accepted: {reason}, retry with the same operation ID")}).to_string())
             }
         }))).await;
-        let result = server.cli(FIRST).execute().await;
+        let result = server.cli(args).execute().await;
         assert_eq!(seen.load(Ordering::SeqCst), expected);
         match (status, succeed) {
             (500, _) => assert!(result.is_err()),
@@ -793,4 +806,15 @@ async fn prompt_retries_only_explicit_contention_and_stops_after_three_posts() {
             _ => assert!(matches!(result, Ok(Response::Problem(_)))),
         }
     }
+}
+
+#[tokio::test]
+async fn create_sends_the_project_separately_from_the_first_prompt() {
+    let s = Server::fixture(Fixture::Normal).await;
+    // A fixture has no Machine, so project Create must reach its explicit refusal.
+    s.refuse(
+        &["create", "c", "s", "fixture", "--project", "demo", "first"],
+        "project",
+    )
+    .await;
 }

@@ -9,6 +9,13 @@ fn unknown(session: &str, id: &str) -> Unknown {
         link: format!("/sessions/{session}"),
     }
 }
+fn starting(id: &str) -> Start {
+    Start::Starting(Starting {
+        tag: StartingTag::Starting,
+        reason: "Waiting for worker readiness.".into(),
+        attempt_id: id.into(),
+    })
+}
 fn waiting(reason: Wait) -> Visible {
     Visible::Waiting(Waiting {
         tag: WaitingTag::Waiting,
@@ -21,27 +28,10 @@ fn can_read(owner: &Principal, reg: &Registration) -> bool {
 
 impl Joined {
     pub(super) fn summary(&self, session: &str, reg: &Registration) -> Result<Summary> {
-        if reg.scope.as_ref().is_some_and(|s| s != &self.scope) {
-            let reason =
-                "This session belongs to another account. Open it in the multi-account service.";
-            return Ok(Summary {
-                session: session.into(),
-                provider: reg.provider.clone(),
-                worker: None,
-                start: Start::Held(Held {
-                    tag: HeldTag::Held,
-                    reason: reason.into(),
-                }),
-                issue: Some(InputIssue {
-                    input_id: "account".into(),
-                    state: IssueState::Held,
-                    reason: reason.into(),
-                }),
-            });
-        }
         let first = self
             .db
             .read(&key(session), Some(self.run_revision(session)?))?;
+        let floor = self.floor_reason(reg);
         let start = match first {
             None => Start::Pending(Pending {
                 tag: PendingTag::Waiting,
@@ -92,23 +82,45 @@ impl Joined {
                     Some((_, _, Some(Outcome::Unknown(_)))) => {
                         Start::Unknown(unknown(session, &e.effect_id))
                     }
-                    None if matches!((self.gate)(session), StartGate::AccountHold) => {
-                        Start::Held(Held {
+                    None if floor.is_some() => Start::Held(Held {
+                        tag: HeldTag::Held,
+                        reason: floor.clone().unwrap_or_default(),
+                    }),
+                    None => match (self.gate)(session) {
+                        StartGate::LoginPending => Start::Held(Held {
+                            tag: HeldTag::Held,
+                            reason: "Waiting for login confirmation before starting.".into(),
+                        }),
+                        StartGate::AccountHold => Start::Held(Held {
                             tag: HeldTag::Held,
                             reason: "Account is on hold.".into(),
-                        })
-                    }
-                    None | Some((_, _, None)) => Start::Starting(Starting {
-                        tag: StartingTag::Starting,
-                        reason: "Waiting for worker readiness.".into(),
-                        attempt_id: e.effect_id.clone(),
-                    }),
+                        }),
+                        _ => starting(&e.effect_id),
+                    },
+                    Some((_, _, None)) => starting(&e.effect_id),
                 },
             },
         };
+        let start = if let Some(reason) =
+            self.project_reason(session, reg, matches!(start, Start::Starting(_)))?
+        {
+            Start::Held(Held {
+                tag: HeldTag::Held,
+                reason,
+            })
+        } else {
+            start
+        };
         Ok(Summary {
+            project: reg.project().map(str::to_owned),
             worker: None,
-            issue: self.issue(session, reg)?,
+            issue: self.issue(session, reg)?.or_else(|| {
+                floor.map(|reason| InputIssue {
+                    input_id: "floor".into(),
+                    state: IssueState::Held,
+                    reason,
+                })
+            }),
             session: session.into(),
             provider: reg.provider.clone(),
             start,
@@ -224,9 +236,6 @@ impl Joined {
     }
 
     pub(super) fn prompt_status(&self, session: &str, id: &str) -> Result<Status> {
-        self.status_in(session, id, &self.scope)
-    }
-    fn status_in(&self, session: &str, id: &str, scope_id: &str) -> Result<Status> {
         let effect: Option<String> = self.db.read_with(|tx| {
             Ok(tx.query_row(
                 "SELECT attempt FROM service_ops WHERE session=? AND id=?",
@@ -238,7 +247,7 @@ impl Joined {
             && let Some((scope, attempt, result)) = self.db.attempt(&effect)?
         {
             ensure!(
-                scope == scope_id && attempt.session == session,
+                scope == self.scope && attempt.session == session,
                 "wrong scope"
             );
             return Ok(match result {
@@ -255,8 +264,8 @@ impl Joined {
 
     fn page(&self, session: &str, reg: &Registration, after: u64) -> Result<RecordPage> {
         let mut operations=self.db.read_with(|tx|{
-            let mut stmt=tx.prepare("SELECT rowid,id FROM service_ops WHERE session=? AND rowid>? ORDER BY rowid LIMIT 33")?;
-            Ok(stmt.query_map((session,after),|row|Ok((row.get::<_,u64>(0)?,row.get::<_,String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?)
+            let mut stmt=tx.prepare("SELECT o.rowid,o.id,d.id IS NOT NULL FROM service_ops o LEFT JOIN service_dropped d USING(session,id) WHERE o.session=? AND o.rowid>? ORDER BY o.rowid LIMIT 33")?;
+            Ok(stmt.query_map((session,after),|row|Ok((row.get::<_,u64>(0)?,row.get::<_,String>(1)?,row.get::<_,bool>(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?)
         })?;
         let next = (operations.len() > 32).then(|| PageCursor {
             position: operations[31].0,
@@ -274,7 +283,7 @@ impl Joined {
             .filter(|i| i.state == IssueState::Held)
             .map(|i| i.reason.clone());
         let mut items = Vec::new();
-        for (_, id) in operations {
+        for (_, id, dropped) in operations {
             let op = id.strip_prefix("command:").context("invalid operation")?;
             let data = self.message(session, &id)?;
             let Some(text) = data["first"]["text"]
@@ -283,8 +292,18 @@ impl Joined {
             else {
                 continue;
             };
-            let mut status =
-                self.status_in(session, &id, reg.scope.as_deref().unwrap_or(&self.scope))?;
+            if dropped {
+                items.push(Entry {
+                    prompt: op.into(),
+                    text: text.into(),
+                    state: Visible::Kept(Kept {
+                        tag: KeptTag::Kept,
+                        reason: "Dropped from the stopped queue by a person.".into(),
+                    }),
+                });
+                continue;
+            }
+            let mut status = self.prompt_status(session, &id)?;
             if let Some(reason) = &held
                 && matches!(status, Status::Waiting)
             {
@@ -314,6 +333,10 @@ impl Joined {
                         (session,v.binding.epoch,&v.binding.worker,&v.turn),|r|r.get::<_,bool>(0))?)
                     })?;
             if let Some(reason) = &held
+                && !summary
+                    .issue
+                    .as_ref()
+                    .is_some_and(|i| i.input_id == "floor")
                 && !question_during_cancel
                 && matches!(visible, Visible::Running(_))
             {
@@ -328,7 +351,16 @@ impl Joined {
                 state: visible,
             });
         }
+        let stopped_queue = if state["paused_by_stop"] == true && state["cursor"]["stopped"] == true
+        {
+            Some(QueueView {
+                prompts: serde_json::from_value(state["cursor"]["queue"].clone())?,
+            })
+        } else {
+            None
+        };
         Ok(RecordPage {
+            stopped_queue,
             next,
             tag: RecordTag::Record,
             summary,
@@ -420,7 +452,7 @@ impl Joined {
             let mut out=Vec::new();
             while let Some(row)=rows.next()?{
                 let reg=serde_json::from_slice(&row.get::<_,Vec<u8>>(2)?)?;
-                if can_read(owner,&reg){
+                if can_read(owner,&reg) && (self.selected.is_none() || self.member(&reg).is_some()){
                     out.push((row.get::<_,u64>(0)?,row.get::<_,String>(1)?,reg));
                     if out.len()==65 {break;}
                 }
@@ -434,7 +466,8 @@ impl Joined {
         let sessions = directory
             .into_iter()
             .map(|(_, session, reg)| {
-                let mut summary = self.summary(&session, &reg)?;
+                let service = self.reader(&reg);
+                let mut summary = service.summary(&session, &reg)?;
                 Self::private_issue(owner, &mut summary);
                 Ok(summary)
             })
@@ -513,11 +546,14 @@ impl Joined {
             _ => 0,
         };
         let mut page = self.page(session, &reg, after)?;
-        if reg.scope.as_ref().is_none_or(|s| s == &self.scope)
-            && matches!(owner, Principal::Person(_))
-            && matches!(r, Request::History(_))
-        {
+        if matches!(owner, Principal::Person(_)) && matches!(r, Request::History(_)) {
             page.summary.worker = self.worker_view(session)?;
+            if let Some(worker) = &mut page.summary.worker
+                && worker.state == WorkerState::Ended
+                && self.finishing_end(session)?
+            {
+                worker.state = WorkerState::Ending;
+            }
         }
         Self::private_issue(owner, &mut page.summary);
         if matches!(owner, Principal::Agent(_)) {
@@ -564,7 +600,8 @@ impl Joined {
             }
             let end: Option<String> = tx
                 .query_row(
-                    "SELECT target FROM service_ends WHERE session=? AND epoch=? AND worker=?",
+                    "SELECT target FROM service_ends e JOIN service_runs USING(session,epoch)
+                     WHERE session=? AND epoch=? AND e.worker=?",
                     (s, v.binding.epoch, w),
                     |row| row.get(0),
                 )

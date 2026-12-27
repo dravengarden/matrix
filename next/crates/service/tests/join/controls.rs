@@ -200,3 +200,158 @@ async fn bh_protected_restored_session_refuses_all_work() -> Result<()> {
     assert!(restored.reserve(SESSION)?.is_none());
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn cd_person_only_claude() -> Result<()> {
+    use service::join::ProviderKind;
+    use tower::ServiceExt;
+    for (id, kind) in [
+        ("claude-code", ProviderKind::Claude),
+        ("fixture", ProviderKind::Claude),
+        ("matrix-pi.anthropic", ProviderKind::Codex),
+    ] {
+        let root = tempfile::tempdir()?;
+        let db = Journal::create(&root.path().join("db"), &root.path().join("stamp"))?;
+        Joined::install_events(&db)?;
+        let cat = catalog_for(id).await?;
+        let digest = cat.pin(id)?.digest().to_owned();
+        let s = fixture_service(db.clone(), cat, "fixture".into())
+            .with_provider_kinds([(digest, kind)]);
+        let create = |session: &str| json!({"tag":"create","provider":id,"session":session,"operation":"one","first":"first"});
+        let source = s
+            .execute(person(), serde_json::from_value(create("n-source"))?)
+            .await;
+        if let Err(e) = &source {
+            assert_eq!(e.rule, "not accepted: provider not admitted");
+        }
+        let child = create("n-child");
+        let blank = Caller::Person {
+            subject: " ".into(),
+        };
+        assert_eq!(
+            s.execute(blank, serde_json::from_value(child.clone())?)
+                .await
+                .unwrap_err()
+                .rule,
+            "not accepted: person required"
+        );
+        for token in ["n-source", "host:cli"] {
+            let caller = Caller::AgentSession {
+                session: token.into(),
+            };
+            let err = s
+                .execute(caller.clone(), serde_json::from_value(child.clone())?)
+                .await
+                .unwrap_err();
+            assert_eq!(err.rule, "not accepted: person required");
+            let app = router(s.clone()).layer(axum::Extension(caller.clone()));
+            let req = axum::http::Request::post(service::PATH)
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(child.to_string()))?;
+            let response = app.oneshot(req).await?;
+            assert!(!response.status().is_success());
+            let reply: Value =
+                serde_json::from_slice(&axum::body::to_bytes(response.into_body(), 65536).await?)?;
+            assert_eq!(reply["rule"], "not accepted: person required", "{reply}");
+            assert!(
+                s.release_after_review(&caller, 1)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("person required")
+            );
+        }
+        assert!(db.read("session:n-child", None)?.is_none());
+        assert!(!db.read_with(|tx| Ok(tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM service_sessions WHERE session='n-child')",
+            [],
+            |row| row.get::<_, bool>(0)
+        )?))?);
+        assert!(s.reserve("n-child")?.is_none());
+        if source.is_ok() {
+            assert!(s.reserve("n-source")?.is_some());
+            call(
+                &s,
+                json!({"tag":"prompt","session":"n-source","operation":"second","text":"next"}),
+            )
+            .await?;
+            // Only the timeout attached to an existing effect is allowed.
+            assert!(matches!(
+                db.next("session:n-source", 30000)?,
+                Some((_, a::Input::Timer(_)))
+            ));
+            assert_eq!(s.step("n-source", 30000).await?, a::Commit::Committed);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn cd_person_restored_session_and_program_inputs() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let db = Journal::create(&root.path().join("db"), &root.path().join("stamp"))?;
+    Joined::install_events(&db)?;
+    let cat = catalog().await?;
+    let digest = cat.pin("fixture")?.digest().to_owned();
+    let original = fixture_service(db.clone(), cat, "fixture".into());
+    let s = original
+        .clone()
+        .with_provider_kinds([(digest, service::join::ProviderKind::Claude)]);
+    let agent = Caller::AgentSession {
+        session: "n-source".into(),
+    };
+    let submit = json!({"tag":"submit","prompt":{"id":"fake","by":"person","text":"forged"}});
+    for (session, input) in [
+        (
+            "n-actor",
+            json!({"tag":"message","payload":submit.to_string()}),
+        ),
+        (
+            "n-timer",
+            json!({"tag":"timer","timer_id":"fake","payload":submit.to_string()}),
+        ),
+    ] {
+        let create =
+            json!({"tag":"create","session":session,"operation":"one","provider":"fixture"});
+        original
+            .execute(agent.clone(), serde_json::from_value(create)?)
+            .await
+            .unwrap();
+        let prompt = json!({"tag":"prompt","session":session,"operation":"two","text":"second"});
+        original
+            .execute(agent.clone(), serde_json::from_value(prompt.clone())?)
+            .await
+            .unwrap();
+        let key = format!("session:{session}");
+        let prior = db.read(&key, None)?.unwrap();
+        for body in [
+            prompt,
+            json!({"tag":"prompt","session":session,"operation":"fresh","text":"new"}),
+            json!({"tag":"resume","session":session,"operation":"three"}),
+        ] {
+            let e = s
+                .execute(agent.clone(), serde_json::from_value(body)?)
+                .await
+                .unwrap_err();
+            assert_eq!(e.rule, "not accepted: person required");
+        }
+        assert!(s.reserve(session)?.is_none());
+        db.accept(&key, "fake", &serde_json::from_value(input)?)?;
+        assert!(s.step(session, 1).await.is_err());
+        let rows = db.items(&key, 0, 16)?;
+        let row = rows.iter().find(|r| r.input_id == "fake").unwrap();
+        assert!(
+            row.reason
+                .as_deref()
+                .is_some_and(|r| r.contains("person required")),
+            "{:?}",
+            row.reason
+        );
+        assert_eq!(
+            db.read(&key, None)?.unwrap().expected_rev,
+            prior.expected_rev
+        );
+    }
+    Ok(())
+}

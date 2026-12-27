@@ -1,6 +1,9 @@
 mod absence;
 mod delivery;
 mod evidence;
+mod floor;
+pub use floor::vendor;
+pub mod execution;
 mod silence;
 mod snapshot;
 use super::{Channel, Error, Ledger, wire};
@@ -9,7 +12,7 @@ use machine_wire::{
     ConnectionMode, Frame, MACHINE_PROTOCOL_VERSION as VERSION, MAX_FRAME_BYTES,
     MachineEnrollRequest, MachineEnrollResponse, MachineFrame, MachineHello, WorkerSnapshot,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -55,11 +58,12 @@ struct SentStart {
 const MAX_WORKERS: usize = 64;
 pub(super) struct Inner<L> {
     pub ledger: L,
-    machine: String,
+    pub(super) machine: String,
     trust: Box<dyn Trust>,
     socket: Option<Box<dyn Channel>>,
     connection: Connection,
     serial: u64,
+    execution_wake: Option<std::sync::mpsc::SyncSender<()>>,
     candidate: Option<Candidate>,
     clock: Box<dyn Fn() -> Instant + Send>,
     last_frame: Instant,
@@ -68,6 +72,7 @@ pub(super) struct Inner<L> {
     phase: Phase,
     tested_build: bool,
     starts: BTreeMap<String, SentStart>,
+    starting: BTreeSet<String>,
     workers: BTreeMap<String, WorkerSnapshot>,
     pending: Option<String>,
     controls: std::collections::VecDeque<delivery::Control>,
@@ -116,6 +121,7 @@ impl<L: Ledger> Link<L> {
                 socket: None,
                 connection: Connection(0),
                 serial: 0,
+                execution_wake: None,
                 candidate: None,
                 last_frame: clock(),
                 clock: Box::new(clock),
@@ -124,6 +130,7 @@ impl<L: Ledger> Link<L> {
                 phase: Phase::Closed,
                 tested_build: false,
                 starts: BTreeMap::new(),
+                starting: BTreeSet::new(),
                 workers: BTreeMap::new(),
                 pending: None,
                 controls: Default::default(),
@@ -173,6 +180,7 @@ impl<L: Ledger> Link<L> {
                 return Err(Error::Untrusted);
             }
             self.arm(i)?;
+            self.arm_execution(i)?;
             self.register(i);
             i.serial = i.serial.checked_add(1).ok_or(Error::Limit)?;
             let id = Connection(i.serial);
@@ -216,6 +224,17 @@ impl<L: Ledger> Link<L> {
                 return Err(Error::Closed);
             }
             i.last_frame = (i.clock)();
+            if text.len() <= MAX_FRAME_BYTES && text.starts_with(crate::FLOOR_PREFIX) {
+                if !i
+                    .socket
+                    .as_mut()
+                    .ok_or(Error::Closed)?
+                    .floor_reply(text, now)
+                {
+                    i.ledger.keep("unknown frame")?;
+                }
+                return Ok(());
+            }
             let result = i.receive(text);
             if result.is_err() {
                 i.close()?;
@@ -242,9 +261,15 @@ impl<L: Ledger> Inner<L> {
         let authenticated = matches!(self.phase, Phase::Online | Phase::Inventory);
         self.pending = None;
         self.controls.clear();
+        if self.phase == Phase::Online
+            && let Some(router) = self.ledger.execution()
+        {
+            router.offline(&self.line());
+        }
         self.phase = Phase::Closed;
         self.socket = None;
         self.starts.clear();
+        self.starting.clear();
         self.workers.clear();
         if authenticated {
             self.recover()?;
@@ -372,6 +397,7 @@ impl<L: Ledger> Inner<L> {
     }
 
     fn retire(&mut self, id: &str) {
+        self.starting.remove(id);
         self.workers.remove(id);
         self.evidence.ended(id);
     }
@@ -488,11 +514,17 @@ impl<L: Ledger> Inner<L> {
             self.ledger.hibernated(&bound, worker.last_runtime_seq)?;
             self.retry_reports()?;
         }
+        if let Some(router) = self.ledger.execution()
+            && bound.binding.launch.execution_binding.is_some()
+        {
+            router.worker(&self.line(), &bound)?;
+        }
         if bound.exited || !wire::live(&worker) {
             self.retire(&id);
             self.ledger.observe(&bound, worker.last_runtime_seq)?;
             return self.replay(&id, worker.worker_epoch, bound.cursor());
         }
+        self.starting.remove(&id);
         self.workers.insert(id.clone(), worker);
         self.replay_bound(&id, &bound)
     }
@@ -505,6 +537,9 @@ impl<L: Ledger> Inner<L> {
         // Optional protocol messages must not tear down an authenticated line.
         // Retain only a fixed marker. Unknown data may contain private fields.
         match &frame {
+            _ if self.phase == Phase::Online && execution::routes(&frame, text) => {
+                return self.execution_frame(text);
+            }
             Err(_) if machine_wire::extension(text, &self.machine) => {
                 return self.ledger.keep("unknown frame");
             }
@@ -515,15 +550,34 @@ impl<L: Ledger> Inner<L> {
             }
             _ => {}
         }
+        if self
+            .ledger
+            .execution()
+            .is_some_and(|r| r.code_only(&self.machine))
+        {
+            match &frame {
+                Ok(MachineFrame::Runtime {
+                    frame: Frame::Welcome { workers, .. },
+                }) if workers.is_empty() => {}
+                Ok(MachineFrame::Event { .. }) => return self.ledger.keep(text),
+                Ok(
+                    MachineFrame::Runtime {
+                        frame: Frame::Heartbeat {},
+                    }
+                    | MachineFrame::Heartbeat { .. },
+                ) => return Ok(()),
+                _ => return Err(Error::Untrusted),
+            }
+        }
         // Even a sealed epoch can report a refusal. Fence the account before
         // consuming the event as late evidence or advancing its stream.
-        if let Ok(ref decoded) = frame
-            && let Some((account, signal)) = self.ledger.refusal(&self.machine, decoded)?
-        {
-            self.ledger
-                .authority()
-                .signal(&account, signal)
-                .map_err(|_| Error::Account)?;
+        if let Ok(ref decoded) = frame {
+            for (account, signal) in self.ledger.refusals(&self.machine, decoded)? {
+                self.ledger
+                    .authority()
+                    .signal(&account, signal)
+                    .map_err(|_| Error::Account)?;
+            }
         }
         if let Ok(MachineFrame::Runtime {
             frame:
@@ -548,6 +602,12 @@ impl<L: Ledger> Inner<L> {
                 self.evidence.inventory(self.last_frame, &workers);
                 self.ledger.inventory(&workers)?;
                 self.phase = Phase::Online;
+                if let Some(router) = self.ledger.execution() {
+                    router.online(
+                        self.line(),
+                        self.execution_wake.clone().ok_or(Error::Closed)?,
+                    )?;
+                }
                 for worker in workers {
                     let id = worker.session_id.clone();
                     let result = self.snapshot(worker, true);
@@ -723,6 +783,11 @@ impl<L: Ledger> Inner<L> {
     ) -> Result<(), Error> {
         if let Some(start) = self.starts.get_mut(&session_id) {
             start.saw_worker = true;
+        }
+        if !self.workers.contains_key(&session_id)
+            && let Some(event) = event
+        {
+            self.execution_event(&session_id, agent_no, &worker_epoch, event)?;
         }
         let Some(stream) = self.ledger.view(&session_id)? else {
             return self.ledger.keep(text);

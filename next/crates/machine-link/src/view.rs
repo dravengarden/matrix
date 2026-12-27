@@ -122,11 +122,11 @@ impl View {
             unreachable: false,
             start_failure: None,
             end_refusal: None,
+            uncertain_effect: false,
             position: 0,
             turn: None,
             permissions: BTreeSet::new(),
             crashed: false,
-            uncertain_effect: false,
             uncertain_sequence: None,
             drain_ack: None,
             exited: false,
@@ -160,7 +160,7 @@ impl View {
     pub(crate) fn observe_controls(&mut self, s: &WorkerSnapshot) {
         self.crashed = s.state == machine_wire::WorkerState::Crashed;
         self.uncertain_sequence = s.uncertain_effect.as_ref().map(|x| x.sequence.max(1));
-        if !self.crashed || self.drain_ack.as_ref().map(|(_, n)| *n) != self.uncertain_sequence {
+        if self.drain_ack.as_ref().map(|(_, n)| *n) != self.uncertain_sequence {
             self.drain_ack = None;
         }
         self.uncertain_effect = s.uncertain_effect.is_some();
@@ -189,8 +189,11 @@ impl View {
         self.position
     }
     pub fn accepts(&self, s: &WorkerSnapshot) -> bool {
-        self.binding.worker.as_ref() == Some(&s.worker_epoch)
-            && s.session_id == self.binding.launch.session_id
+        self.binding.worker.as_ref() == Some(&s.worker_epoch) && self.matches_launch(s)
+    }
+    /// Broker crash placeholders carry the launch but no real worker epoch.
+    pub fn matches_launch(&self, s: &WorkerSnapshot) -> bool {
+        s.session_id == self.binding.launch.session_id
             && s.agent_no == self.binding.launch.agent_no
             && s.generation == self.binding.launch.generation
             && s.launch.as_ref().is_some_and(|l| {

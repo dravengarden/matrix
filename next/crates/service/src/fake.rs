@@ -280,6 +280,7 @@ impl Session {
 
     fn summary(&self, attempts: &Attempts) -> Summary {
         Summary {
+            project: None,
             worker: None,
             issue: None,
             session: self.id.clone(),
@@ -341,6 +342,7 @@ impl Session {
         }
         RecordPage {
             tag: RecordTag::Record,
+            stopped_queue: None,
             next: None,
             summary,
             items,
@@ -422,6 +424,9 @@ impl Memory {
     }
 
     fn create(&mut self, caller: &Caller, x: &Create, fixture: Fixture) -> Result<(), Problem> {
+        if x.project.is_some() {
+            return Err(problem("project", "projects require a Machine", ""));
+        }
         if self.sessions.contains_key(&x.session) || self.sessions.len() >= 64 {
             return Err(problem(
                 "session",
@@ -478,6 +483,13 @@ impl Memory {
         }
         match request {
             Request::Prompt(x) => {
+                if x.after_stop.is_some() {
+                    return Err(problem(
+                        "after_stop",
+                        "Queue decisions require the joined service.",
+                        "unsupported",
+                    ));
+                }
                 if s.items.len() >= 32 {
                     return Err(problem(
                         "text",

@@ -64,8 +64,10 @@ impl Broker {
                 w["last_runtime_seq"] = f["runtime_seq"].clone();
                 let e = &f["event"];
                 match e["event"].as_str() {
-                    Some("turn_started") => {
-                        w["current_turn_id"] = e["turn_id"].clone();
+                    Some("turn_started" | "undelivered_prompt") => {
+                        if e["event"] == "turn_started" {
+                            w["current_turn_id"] = e["turn_id"].clone();
+                        }
                         w["pending_prompt_count"] = json!(
                             w["pending_prompt_count"]
                                 .as_u64()
@@ -77,9 +79,23 @@ impl Broker {
                         w["current_turn_id"] = Value::Null
                     }
                     Some("permission_request") => {
-                        w["pending_permissions"] = json!([e["request_id"]])
+                        if let Some(open) = w["pending_permissions"].as_array_mut()
+                            && !open.contains(&e["request_id"])
+                        {
+                            open.push(e["request_id"].clone());
+                        }
                     }
-                    Some("permission_resolved") => w["pending_permissions"] = json!([]),
+                    Some("permission_resolved") => {
+                        if let Some(open) = w["pending_permissions"].as_array_mut() {
+                            open.retain(|id| id != &e["request_id"]);
+                        }
+                    }
+                    Some("update") if e["update"]["sessionUpdate"] == "cowboy_background_tasks" => {
+                        w["background_tasks"] = e["update"]["count"].clone();
+                        if w["reports_worker_pins"] == true {
+                            w["worker_pinned_background_tasks"] = e["update"]["workerPins"].clone();
+                        }
+                    }
                     Some("status") => w["state"] = e["state"].clone(),
                     _ => {}
                 }
@@ -256,4 +272,24 @@ fn a_control_needs_the_matching_idle_worker_and_known_pins() {
         assert!(!b.workers.contains_key("n-a"));
         assert!(b.deleted.is_empty());
     }
+}
+
+#[test]
+fn worker_controls_follow_events_without_new_snapshots() {
+    let mut b = Broker::default();
+    b.snapshot(&json!({"session_id":"n-a","worker_epoch":"w","state":"running","pending_permissions":[],"background_tasks":0,"pending_prompt_count":1}));
+    let mut send = |e: Value| {
+        b.observe(&frame(
+            json!({"type":"worker_event","session_id":"n-a","worker_epoch":"w","event":e}),
+        ))
+    };
+    send(json!({"event":"undelivered_prompt","command_id":"one"}));
+    send(json!({"event":"permission_request","request_id":"one"}));
+    send(json!({"event":"permission_request","request_id":"two"}));
+    send(json!({"event":"permission_resolved","request_id":"one"}));
+    send(json!({"event":"update","update":{"sessionUpdate":"cowboy_background_tasks","count":1}}));
+    let w = &b.workers["n-a"];
+    assert_eq!(w["pending_prompt_count"], 0);
+    assert_eq!(w["pending_permissions"], json!(["two"]));
+    assert_eq!(w["background_tasks"], 1);
 }

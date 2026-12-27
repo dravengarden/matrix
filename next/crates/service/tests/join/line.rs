@@ -998,3 +998,94 @@ mod obsolete;
 
 #[path = "controls.rs"]
 mod controls;
+
+#[test]
+#[ignore = "staged Pack"]
+fn released_crash_survives_inventory_and_restart() {
+    for (provider, detail) in [
+        ("claude-code", "failed before readiness"),
+        (
+            "codex",
+            r#"Internal error: {"codexErrorInfo":"usageLimitExceeded"}"#,
+        ),
+        (
+            "antigravity",
+            r#"antigravity_backend_refusal:verification_required: {"cowboy":{"antigravity_backend":{"class":"verification_required"}}}"#,
+        ),
+    ] {
+        let (lab, _) = claimed_start();
+        let mut adapter = account::adapter(lab.db.clone(), lab.service.clone(), lab.store.clone());
+        let prior = adapter.view(SESSION).unwrap().unwrap();
+        let mut v = prior.clone();
+        v.binding.launch.provider = provider.into();
+        adapter.bind(&v, Some(&prior), None).unwrap();
+        let authority = adapter.authority();
+        let link = Link::new("node".into(), adapter, lab.store.clone());
+        let peer = lab.peer();
+        let mut w = worker(0);
+        w["launch"] = json!(v.binding.launch);
+        w["worker_epoch"] = json!("broker-n-a");
+        w["state"] = json!("crashed");
+        w["last_runtime_seq"] = json!(0);
+        w["exit_detail"] = json!(detail);
+        let c = open(&link, &peer, "first", vec![w.clone()]);
+        let release = || {
+            let holds = lab.state().holds;
+            assert_eq!(holds.len(), 1, "{provider}");
+            authority
+                .release("fixture", holds[0].id, account_authority::By::Person)
+                .unwrap();
+            assert!(lab.state().holds.is_empty());
+        };
+        release();
+        link.disconnect(c).unwrap();
+        let c = open(&link, &peer, "again", vec![w.clone()]);
+        assert!(
+            lab.state().holds.is_empty(),
+            "old inventory held {provider} again"
+        );
+        link.disconnect(c).unwrap();
+        drop(link);
+        drop(authority);
+        let lab = lab.reopen();
+        let adapter = account::adapter(lab.db.clone(), lab.service.clone(), lab.store.clone());
+        let authority = adapter.authority();
+        let link = Link::new("node".into(), adapter, lab.store.clone());
+        let c = open(&link, &peer, "restart", vec![w.clone()]);
+        assert!(
+            lab.state().holds.is_empty(),
+            "old inventory held {provider} after restart"
+        );
+        w["exit_detail"] = json!(format!("acp connection: {detail}"));
+        peer.deliver(&link, c, &frame(json!({"type":"snapshot","worker":w})), 3)
+            .unwrap();
+        let holds = lab.state().holds;
+        assert_eq!(holds.len(), 1, "new crash {provider}");
+        authority
+            .release("fixture", holds[0].id, account_authority::By::Person)
+            .unwrap();
+        w["worker_epoch"] = json!("another-worker");
+        peer.deliver(&link, c, &frame(json!({"type":"snapshot","worker":w})), 4)
+            .unwrap();
+        let holds = lab.state().holds;
+        assert_eq!(holds.len(), 1, "new worker {provider}");
+        authority
+            .release("fixture", holds[0].id, account_authority::By::Person)
+            .unwrap();
+        link.disconnect(c).unwrap();
+        drop(link);
+
+        // A later start may fail with the same broker name and same text.
+        let mut adapter = account::adapter(lab.db.clone(), lab.service.clone(), lab.store.clone());
+        let prior = adapter.view(SESSION).unwrap().unwrap();
+        let mut next = prior.clone();
+        next.binding.epoch += 1;
+        adapter.bind(&next, Some(&prior), None).unwrap();
+        w["worker_epoch"] = json!("broker-n-a");
+        w["exit_detail"] = json!(detail);
+        let link = Link::new("node".into(), adapter, lab.store.clone());
+        open(&link, &peer, "new-start", vec![w]);
+        assert_eq!(lab.state().holds.len(), 1, "new start {provider}");
+        assert!(peer.commands().is_empty());
+    }
+}

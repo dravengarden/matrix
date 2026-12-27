@@ -147,6 +147,11 @@ impl<L: Ledger> Inner<L> {
                 .exit(&mut next)?
                 .map(|(a, what)| Self::report(v, &a, what));
             self.ledger.bind(&next, Some(v), report)?;
+            if next.binding.launch.execution_binding.is_some()
+                && let Some(router) = self.ledger.execution()
+            {
+                router.worker(&self.line(), &next)?;
+            }
         }
         self.retry_reports()
     }
@@ -255,6 +260,9 @@ impl<L: Ledger> Inner<L> {
         reason: &str,
         ack: Option<&str>,
     ) -> Result<(), Error> {
+        if ack.is_some() {
+            self.starting.remove(session);
+        }
         let sent = ack.and_then(|_| self.starts.remove(session));
         let Some(v) = self.ledger.view(session)? else {
             return Ok(());
@@ -434,6 +442,13 @@ impl<L: Ledger> Inner<L> {
             .commit_with(source, v, &next, written, pending)?;
         if next.exited {
             self.retire(&v.binding.launch.session_id);
+        }
+        if next.exited
+            && !v.exited
+            && next.binding.launch.execution_binding.is_some()
+            && let Some(router) = self.ledger.execution()
+        {
+            router.worker(&self.line(), &next)?;
         }
         self.retry_reports()
     }

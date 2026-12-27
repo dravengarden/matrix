@@ -149,7 +149,10 @@ struct Process {
 }
 impl Process {
     async fn start(config: &Path) -> Result<Self> {
-        let mut child = tokio::process::Command::new(BIN)
+        Self::start_with(config, Path::new(BIN)).await
+    }
+    async fn start_with(config: &Path, binary: &Path) -> Result<Self> {
+        let mut child = tokio::process::Command::new(binary)
             .arg("--config")
             .arg(config)
             .kill_on_drop(true)
@@ -217,7 +220,12 @@ async fn read(socket: &mut Socket) -> Result<Value> {
     if frame["type"] == "command" {
         assert!(matches!(
             frame["command"]["command"].as_str(),
-            Some("begin_native_login" | "query_native_profile" | "cancel_login_request")
+            Some(
+                "begin_native_login"
+                    | "query_native_profile"
+                    | "cancel_login_request"
+                    | "adapter_request"
+            )
         ));
     }
     assert_ne!(frame["frame"]["command"]["command"], "stop_session");
@@ -270,16 +278,26 @@ async fn dial(process: &Process, key: &Path, encryption: &str) -> Result<Socket>
     prove(process, key, encryption, false).await
 }
 async fn prove(process: &Process, key: &Path, encryption: &str, large: bool) -> Result<Socket> {
+    prove_on(process, key, encryption, large, "fixture").await
+}
+async fn prove_on(
+    process: &Process,
+    key: &Path,
+    encryption: &str,
+    large: bool,
+    machine: &str,
+) -> Result<Socket> {
     let (mut socket, challenge) = challenge(process).await?;
     let id = challenge["challenge_id"].as_str().unwrap();
     let nonce = challenge["nonce"].as_str().unwrap();
     let expiry = challenge["expires_at_ms"].to_string();
     let mut hello = frame("hello");
+    hello["hello"]["machine_id"] = json!(machine);
     let fields = [
         id,
         nonce,
         &expiry,
-        "fixture",
+        machine,
         "linux",
         "test",
         "outbound_tls",
@@ -762,6 +780,14 @@ async fn sign_in_requires_registration_counters_and_the_matching_export() -> Res
 
 #[path = "join/websocket.rs"]
 mod websocket;
+
+#[tokio::test]
+#[ignore = "requires the staged session Pack and the previous service with the rollback reader"]
+async fn previous_service_reads_every_message() -> Result<()> {
+    let binary =
+        PathBuf::from(std::env::var_os("ROLLBACK_SERVICE").context("missing rollback binary")?);
+    websocket::accounts::way_back(&binary).await
+}
 
 #[test]
 fn enrollment_requires_a_separate_canonical_service_id() -> Result<()> {

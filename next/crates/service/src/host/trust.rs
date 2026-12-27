@@ -166,7 +166,7 @@ impl Keys {
         })
     }
 
-    pub fn check(&self, c: &Challenge, h: &MachineHello) -> Result<Access> {
+    pub fn check(&self, c: &Challenge, h: &MachineHello) -> Result<(Access, String)> {
         let entries = self.read()?;
         let id = entries.get(&h.machine_id).context("not enrolled")?;
         ensure!(
@@ -222,10 +222,13 @@ impl Keys {
         let keys = self.clone();
         let machine = h.machine_id.clone();
         let enrolled = id.clone();
-        Ok(Access(Arc::new(move || {
-            keys.read()
-                .is_ok_and(|records| records.get(&machine) == Some(&enrolled))
-        })))
+        Ok((
+            Access(Arc::new(move || {
+                keys.read()
+                    .is_ok_and(|records| records.get(&machine) == Some(&enrolled))
+            })),
+            id.public_key.clone(),
+        ))
     }
 }
 

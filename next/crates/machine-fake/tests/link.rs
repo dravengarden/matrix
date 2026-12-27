@@ -1998,6 +1998,7 @@ fn optional_frames_and_private_replies_do_not_break_a_proven_line() {
          "verification_url":"https://example.invalid","user_code":"synthetic","input_required":false,"secret_input":false,"expires_at_ms":1}}).to_string();
     peer.deliver(&link, c, &secret, 2).unwrap();
     assert!(store.kept().is_empty());
+    peer.allow_google();
     for text in [
         "matrix.egress_facts.v1:{}",
         r#"{"type":"future"}"#,
@@ -2005,7 +2006,8 @@ fn optional_frames_and_private_replies_do_not_break_a_proven_line() {
     ] {
         peer.deliver(&link, c, text, 3).unwrap();
     }
-    assert_eq!(store.kept(), ["unknown frame"; 3]);
+    assert_eq!(store.kept(), ["unknown frame"; 2]);
+    assert!(link.floor_reader()(machine_link::Vendor::Google).is_err());
     let request = || machine_wire::MachineCommand::CancelLoginRequest {
         request_id: "cancel".into(),
         login_request_id: "first".into(),
@@ -2077,8 +2079,8 @@ fn pre_spawn_refusal_requires_the_exact_launch_and_line() {
         store.route(launch);
         w["generation"] = json!(launch.generation);
         w["launch"] = json!(launch);
-        link.bind(binding).unwrap();
         let peer = Machine::new(&store, None);
+        peer.allow_google();
         let connect = |id: &str| {
             let c = link.connect(peer.clone(), challenge(id), 0).unwrap();
             let mut h = hello(id);
@@ -2090,6 +2092,7 @@ fn pre_spawn_refusal_requires_the_exact_launch_and_line() {
             c
         };
         let mut c = connect("start");
+        link.bind(binding).unwrap();
         let reason = match case {
             "prefix" => "unhanded: refused",
             "suffix" => "session Provider auth replica is missing ",
@@ -2131,6 +2134,179 @@ fn pre_spawn_refusal_requires_the_exact_launch_and_line() {
             "{case}"
         );
     }
+}
+
+#[test]
+fn floor_follows_the_live_socket_before_declaration_and_each_start() {
+    for provider in [
+        "antigravity",
+        "antigravity.google",
+        "matrix-pi-gemini",
+        "matrix-pi.google",
+    ] {
+        let store = Store::default();
+        let link = store.link();
+        link.enroll(enrollment()).unwrap();
+        let mut binding = session("n-a", None);
+        binding.launch.provider = provider.into();
+        store.route(&binding.launch);
+        let peer = Machine::new(&store, None);
+        let c = open(&link, &peer, "old", vec![]).unwrap();
+        let check = link.floor_reader();
+        let read = || check(machine_link::Vendor::Google);
+        assert_eq!(link.bind(binding.clone()), Err(Error::Untrusted));
+        peer.allow_google();
+        link.bind(binding).unwrap();
+        assert!(read().is_ok());
+        let next = Machine::new(&store, None);
+        let live = open(&link, &next, "new", vec![]).unwrap();
+        assert!(read().is_err());
+        let a = commit(&store, "a", Action::Start);
+        waiting(run(link.start(&a)), "waiting-floor");
+        assert!(store.receipt("a").unwrap().is_none());
+        assert!(next.commands().is_empty());
+        next.allow_google();
+        assert_eq!(
+            link.receive(c, machine_link::FLOOR_PREFIX, 4),
+            Err(Error::Stale)
+        );
+        assert!(read().is_ok());
+        unknown(run(link.start(&a)));
+        assert_eq!(next.commands().len(), 1);
+        link.disconnect(live).unwrap();
+        assert!(read().is_err());
+    }
+}
+
+#[test]
+fn floor_revocation_during_a_blocked_prompt_stops_the_first_byte() {
+    let store = Store::default();
+    let link = store.link();
+    link.enroll(enrollment()).unwrap();
+    let peer = Machine::new(&store, None);
+    let c = open(&link, &peer, "google", vec![]).unwrap();
+    let mut binding = session("n-a", None);
+    binding.launch.provider = "antigravity".into();
+    store.route(&binding.launch);
+    peer.allow_google();
+    link.bind(binding.clone()).unwrap();
+    unknown(run(link.start(&commit(&store, "launch", Action::Start))));
+    binding.worker = Some("w".into());
+    link.bind(binding.clone()).unwrap();
+    let mut w = worker(0);
+    w["launch"] = json!(binding.launch);
+    peer.deliver(&link, c, &frame(json!({"type":"snapshot","worker":w})), 3)
+        .unwrap();
+    peer.deliver(
+        &link,
+        c,
+        &event(0, json!({"event":"status","state":"running"})),
+        4,
+    )
+    .unwrap();
+    let bytes = peer.bytes();
+    let a = commit(&store, "p", Action::Prompt("text".into()));
+    link.receive(c, machine_link::FLOOR_PREFIX, 5).unwrap();
+    waiting(run(link.write(&a, "text")), "waiting-floor");
+    assert!(store.receipt("p").unwrap().is_none());
+    peer.allow_google();
+    peer.stall_after(bytes);
+    let result = run(async {
+        let mut p = std::pin::pin!(link.write(&a, "text"));
+        std::future::poll_fn(|cx| {
+            assert!(p.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        link.receive(c, machine_link::FLOOR_PREFIX, 6).unwrap();
+        peer.resume();
+        p.await
+    });
+    assert!(matches!(result, Outcome::NotWritten(_)));
+    assert_eq!(peer.bytes(), bytes);
+    assert_eq!(peer.commands().len(), 1);
+}
+
+#[test]
+fn anthropic_is_closed_in_the_link_even_with_google_evidence() {
+    for provider in [
+        "claude-code",
+        "claude-code.anthropic",
+        "claude-code.anthropic.subscription",
+        "matrix-pi-anthropic",
+        "matrix-pi.anthropic",
+        "Claude",
+        "Claude-DeepSeek",
+        "ANTHROPIC",
+    ] {
+        let store = Store::default();
+        let link = store.link();
+        link.enroll(enrollment()).unwrap();
+        let mut binding = session("n-a", None);
+        binding.launch.provider = provider.into();
+        store.route(&binding.launch);
+        let peer = Machine::new(&store, None);
+        open(&link, &peer, "line", vec![]).unwrap();
+        peer.allow_google();
+        assert_eq!(
+            link.bind(binding.clone()),
+            Err(Error::Untrusted),
+            "{provider}"
+        );
+        binding.worker = Some("w".into());
+        assert_eq!(link.bind(binding), Err(Error::Untrusted), "{provider}");
+        assert!(peer.commands().is_empty());
+    }
+}
+
+#[test]
+fn anthropic_pin_and_restored_start_cannot_use_google_or_bypass_cutover() {
+    use machine_link::Vendor;
+    let (store, link) = setup(None);
+    let peer = Machine::new(&store, None);
+    open(&link, &peer, "line", vec![]).unwrap();
+    store.pin_vendor(Vendor::Anthropic);
+    let check = link.floor_reader();
+    peer.allow_google();
+    assert!(check(Vendor::Google).is_ok());
+    assert_eq!(check(Vendor::Anthropic), Err("No fresh observation".into()));
+    peer.allow_anthropic();
+    assert_eq!(
+        check(Vendor::Anthropic),
+        Err("Provider not admitted".into())
+    );
+    assert_eq!(link.bind(session("n-a", None)), Err(Error::Untrusted));
+    let a = commit(&store, "start", Action::Start);
+    waiting(run(link.start(&a)), "waiting-floor");
+    assert!(store.receipt("start").unwrap().is_none());
+    assert!(peer.commands().is_empty());
+}
+
+#[test]
+fn google_login_checks_the_current_floor_for_begin_and_code() {
+    let (store, link) = setup(None);
+    let peer = Machine::new(&store, None);
+    let conn = open(&link, &peer, "a", vec![]).unwrap();
+    let begin = |method: &str| {
+        serde_json::from_value(json!({"command":"begin_native_login","provider":"antigravity","request_id":"first","account_id":"11111111-2222-3333-4444-555555555555","spec":{"generation":1,"method":method,"provider_version":"v","generation_digest":"d"}})).unwrap()
+    };
+    let code = || machine_wire::MachineCommand::SubmitLoginCode {
+        request_id: "first".into(),
+        code: "sample".into(),
+    };
+    assert!(link.login(conn, begin("google-subscription")).is_err());
+    peer.allow_google();
+    assert!(link.login(conn, begin("chatgpt-subscription")).is_err());
+    link.login(conn, begin("google-subscription")).unwrap();
+    peer.deliver(&link, conn, "matrix.egress_facts.v1:{}", 3)
+        .unwrap();
+    assert!(link.login(conn, code()).is_err());
+    peer.allow_google();
+    link.login(conn, code()).unwrap();
+    assert_eq!(
+        peer.sent().last().unwrap()["command"]["command"],
+        "submit_login_code"
+    );
 }
 
 #[test]
@@ -2220,4 +2396,38 @@ fn full_live_worker_table_holds_start_until_a_slot_opens() {
     unknown(run(link.start(&a)));
     assert!(!store.view("n-a").unwrap().unwrap().worker_limit);
     assert_eq!(peer.commands().len(), 1);
+}
+
+#[test]
+fn ck_inflight_start_reserves_the_last_slot_until_refusal() {
+    let (store, link) = setup(None);
+    link.bind(session("n-b", None)).unwrap();
+    let peer = Machine::new(&store, None);
+    let workers = (0..63)
+        .map(|i| {
+            let mut w = worker(0);
+            let id = format!("n-{i}");
+            w["session_id"] = json!(id);
+            w["launch"] = json!(session(&id, None).launch);
+            w
+        })
+        .collect();
+    let c = open(&link, &peer, "line", workers).unwrap();
+    let a = commit(&store, "first", Action::Start);
+    unknown(run(link.start(&a)));
+    let b = store.approve(Request {
+        attempt: Attempt {
+            number: 0,
+            attempt_id: "second".into(),
+            session: "n-b".into(),
+            epoch: 2,
+        },
+        action: Action::Start,
+    });
+    waiting(run(link.start(&b)), "waiting-worker-limit");
+    assert!(store.view("n-b").unwrap().unwrap().worker_limit);
+    assert_eq!(peer.commands().len(), 1);
+    peer.deliver(&link,c,&frame(json!({"type":"command_ack","session_id":"n-a","command_id":"ensure:n-a","accepted":false,"reason":"provider package missing"})),5).unwrap();
+    unknown(run(link.start(&b)));
+    assert_eq!(peer.commands().len(), 2);
 }

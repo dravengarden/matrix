@@ -742,3 +742,139 @@ async fn cb_crash_is_live_until_drain_proof() -> Result<()> {
 
 #[path = "approval_cut.rs"]
 mod approval_cut;
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn resume_at_drain_boundary() -> Result<()> {
+    drain_boundary(true).await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn resume_at_drain_with_concurrent_input() -> Result<()> {
+    drain_boundary(false).await
+}
+
+async fn drain_boundary(queued: bool) -> Result<()> {
+    let (lab, link, peer, c, id) = prompt().await?;
+    let s = &lab.service;
+    peer.deliver(&link, c, &started(1, &id), 5).unwrap();
+    peer.deliver(&link, c, &ended(2, &id), 6).unwrap();
+    peer.deliver(
+        &link,
+        c,
+        &event(3, json!({"event":"status","state":"crashed"})),
+        7,
+    )
+    .unwrap();
+    s.recover(8).await?;
+    if queued {
+        call(
+            s,
+            json!({"tag":"prompt","session":SESSION,"operation":"queued","text":"keep me"}),
+        )
+        .await?;
+    }
+    call(
+        s,
+        json!({"tag":"end_worker","operation":"end","session":SESSION,"attempt_id":id}),
+    )
+    .await?;
+    unknown(s.reserve(SESSION)?.unwrap().send(&link).await?);
+    let replies = peer.replies();
+    assert_eq!(replies.len(), 2, "{replies:?}");
+    let resume = json!({"tag":"resume","session":SESSION,"operation":"continue"});
+    peer.deliver(&link, c, &replies[0], 9).unwrap();
+    let ack = post(s, resume.clone()).await?;
+    peer.deliver(&link, c, &replies[1], 10).unwrap();
+    let worker = history(s).await?["summary"]["worker"].clone();
+    let early = post(s, resume.clone()).await?;
+    assert_eq!(worker["state"], "ending");
+    for (status, reply) in [ack, early] {
+        assert_eq!(status, 409);
+        assert_eq!(
+            serde_json::to_value(reply)?["rule"],
+            "not accepted: session busy, retry with the same operation ID"
+        );
+    }
+    assert_eq!(peer.commands().len(), 3);
+    if queued {
+        // Apply the terminal event but stop before retire_closed settles the
+        // prompt that could never be sent to the crashed worker.
+        s.follow(SESSION, "w", 11).await?;
+        assert_eq!(history(s).await?["summary"]["worker"]["state"], "ending");
+        let (status, reply) = post(s, resume.clone()).await?;
+        assert_eq!(status, 409);
+        assert_eq!(
+            serde_json::to_value(reply)?["rule"],
+            "not accepted: session busy, retry with the same operation ID"
+        );
+    }
+    s.recover(11).await?;
+    if queued {
+        let receipt = call(
+            s,
+            json!({"tag":"lookup","session":SESSION,"operation":"queued"}),
+        )
+        .await?;
+        assert_eq!(receipt["not_written"], "worker-exited");
+    }
+    assert_eq!(history(s).await?["summary"]["worker"]["state"], "ended");
+    if !queued {
+        race_resume(s, &resume).await?;
+    }
+    assert!(
+        lab.db
+            .item(&format!("session:{SESSION}"), "command:continue")?
+            .is_none()
+    );
+    let accepted = call(s, resume.clone()).await?;
+    assert_eq!(call(s, resume).await?, accepted);
+    assert!(history(s).await?["summary"]["worker"].is_null());
+    let start = s.reserve(SESSION)?.unwrap();
+    assert_eq!(start.request().attempt.epoch, 2);
+    link.bind(next_epoch()).unwrap();
+    unknown(start.send(&link).await?);
+    assert!(s.reserve(SESSION)?.is_none());
+    assert_eq!(peer.commands().len(), 4);
+    assert_eq!(peer.commands()[3]["command"], "ensure_session");
+    Ok(())
+}
+
+async fn race_resume(s: &Joined, resume: &Value) -> Result<()> {
+    // Hold the caller between reading the cold revision and entering the
+    // actor lane. A separate accepted input wins that lane.
+    let (entered, waiting) = tokio::sync::oneshot::channel();
+    let (release, released) = std::sync::mpsc::channel();
+    let pause = std::sync::Mutex::new(Some((entered, released)));
+    let delayed = s.clone().with_admission(move |_| {
+        if let Some((entered, released)) = pause.lock().unwrap().take() {
+            entered.send(()).unwrap();
+            released
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap();
+        }
+        service::join::StartGate::Open
+    });
+    let request = resume.clone();
+    let raced = tokio::task::spawn_blocking(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(post(&delayed, request))
+    });
+    waiting.await?;
+    call(
+        s,
+        json!({"tag":"prompt","session":SESSION,"operation":"queued","text":"keep me"}),
+    )
+    .await?;
+    release.send(())?;
+    let (status, reply) = raced.await??;
+    assert_eq!(status, 409, "{reply:?}");
+    assert_eq!(
+        serde_json::to_value(reply)?["rule"],
+        "not accepted: session changed, retry with the same operation ID"
+    );
+    Ok(())
+}

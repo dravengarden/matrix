@@ -93,7 +93,13 @@ impl Joined {
             if let Some(v)=machine::view(tx,s)?.filter(|v|!v.exited)
                 && let Some(id)=tx.query_row("SELECT effect FROM service_ends WHERE session=? AND epoch=? AND worker=?
                   AND NOT EXISTS(SELECT 1 FROM attempts WHERE attempt_id=effect)",(s,v.binding.epoch,v.end_epoch()),|r|r.get::<_,String>(0)).optional()? {
-                return Ok(held(id,if super::end::suspended(tx,&self.scope)? {
+                let suspended=super::end::suspended(tx,&self.scope)?;
+                if !v.unreachable && let Some(n)=v.uncertain_sequence
+                    && !v.drain_ack.as_ref().is_some_and(|(effect,seq)|effect==&id && *seq==n) {
+                    let option=if suspended {"Account suspension requires End."} else {"Dismiss to withdraw this End request."};
+                    return Ok(held(id,&format!("Action {n} has an uncertain outcome. Check the workspace, then choose End to acknowledge it. {option}")));
+                }
+                return Ok(held(id,if suspended {
                     "Account suspended. Waiting for the worker to end."
                 }else{
                     "End has not been sent. Dismiss it to withdraw the request and allow queued prompts."
@@ -228,6 +234,49 @@ impl Joined {
         self.wake_dispatch();
         Ok(response)
     }
+}
+
+// A missing-worker reply refused this exact End. Once its worker is back,
+// withdraw the refused request without interpreting it as an exit.
+pub(super) fn reattached(tx: &Transaction<'_>, v: &View) -> Result<()> {
+    let s = &v.binding.launch.session_id;
+    let Some((id, waiting)) = tx
+        .query_row(
+            "SELECT effect,proof IS NULL FROM service_ends JOIN link_targets ON id=effect
+         WHERE session=? AND epoch=? AND service_ends.worker=? AND action=?",
+            (
+                s,
+                v.binding.epoch,
+                v.end_epoch(),
+                serde_json::to_vec(&Action::Hibernate)?,
+            ),
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)),
+        )
+        .optional()?
+    else {
+        return Ok(());
+    };
+    if waiting {
+        // Only a claimed Hibernate can have a reply in flight. Keep at most
+        // one return per session and never transfer it to a newer command.
+        tx.execute(
+            "INSERT OR REPLACE INTO service_end_returns VALUES(?,?)",
+            (s, id),
+        )?;
+        return Ok(());
+    }
+    withdraw_missing(tx, v, &id)
+}
+
+pub(super) fn withdraw_missing(tx: &Transaction<'_>, v: &View, id: &str) -> Result<()> {
+    let s = &v.binding.launch.session_id;
+    if acknowledged(tx, &v.binding.account, s, id, v)? {
+        tx.execute(
+            "DELETE FROM service_ends WHERE session=? AND epoch=? AND effect=?",
+            (s, v.binding.epoch, id),
+        )?;
+    }
+    Ok(())
 }
 
 fn acknowledged(tx: &Transaction<'_>, scope: &str, s: &str, id: &str, v: &View) -> Result<bool> {

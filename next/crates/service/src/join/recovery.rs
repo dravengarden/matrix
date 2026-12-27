@@ -32,7 +32,112 @@ impl Joined {
     }
 
     pub(super) fn issue(&self, session: &str, reg: &Registration) -> Result<Option<InputIssue>> {
+        use crate::execution::{Reason, State};
+        let state = if let Some(router) = &self.execution {
+            router.state(session)?
+        } else if crate::execution::reserved(&self.db, session)? {
+            Some(State::Held(Reason::Interrupted))
+        } else {
+            None
+        };
+        if state == Some(State::Recovering) {
+            return Ok(Some(InputIssue {
+                input_id: format!("execution:{session}"),
+                state: IssueState::Held,
+                reason: "Recovering the original workspace on the code Machine.".into(),
+            }));
+        }
+        if state == Some(State::Verifying) {
+            return Ok(Some(InputIssue {
+                input_id: format!("execution:{session}"),
+                state: IssueState::Held,
+                reason: "Checking the original workspace on the code Machine before continuing."
+                    .into(),
+            }));
+        }
+        if let Some(State::Held(reason)) = state {
+            let ticket = self
+                .execution
+                .as_ref()
+                .map(|r| r.ticket(session))
+                .transpose()?
+                .flatten();
+            if reason == Reason::Lost
+                && ticket.is_none()
+                && let Some(router) = &self.execution
+                && let Some(id) = router.recovery_id(session)?
+            {
+                let ended = self
+                    .db
+                    .read_with(|tx| machine::view(tx, session))?
+                    .is_some_and(|v| v.exited);
+                let detail = if ended {
+                    "Code Machine lost the workspace process. With both Machines online, use Reevaluate to replace it on the original worktree. In-memory state will be lost. No tool command will be repeated."
+                } else {
+                    "Code Machine lost the workspace process. End the worker first, then use Reevaluate to recover the original worktree."
+                };
+                return Ok(Some(InputIssue {
+                    input_id: format!("recover:{id}"),
+                    state: IssueState::Held,
+                    reason: detail.into(),
+                }));
+            }
+            let detail = match reason {
+                Reason::Lost => "Code Machine lost the workspace process.",
+                Reason::Capacity => {
+                    "Execution is full (64 sessions). End an idle worker to free a place."
+                }
+                Reason::Proof => {
+                    "Code workspace ownership is unconfirmed. Restore the original workspace and reconnect the Machines."
+                }
+                Reason::UnknownCall => "Execution paused.",
+                Reason::CodeOffline => {
+                    "Code Machine offline. An open tool call may have run. Nothing will run locally."
+                }
+                Reason::WorkerOffline => {
+                    "Worker Machine offline. Reconnect it to verify the worker."
+                }
+                Reason::InvalidBinding => {
+                    "Code workspace preparation was refused or did not match. Check the original workspace and reconnect both Machines."
+                }
+                Reason::UnconfirmedClose => "Code Machine closure is unconfirmed.",
+                Reason::Storage => "Execution storage unavailable or full.",
+                _ => {
+                    "Execution interrupted. Reconnect both Machines to verify the original worker and workspace."
+                }
+            };
+            return Ok(Some(InputIssue {
+                input_id: format!("execution:{}", ticket.as_deref().unwrap_or(session)),
+                state: IssueState::Held,
+                reason: if ticket.is_some() {
+                    format!(
+                        "{detail} A command outcome is unknown. Check the workspace, then dismiss this warning to acknowledge it. The command will not run again."
+                    )
+                } else {
+                    detail.into()
+                },
+            }));
+        }
+        if let Some(input_id) = self
+            .db
+            .read_with(|tx| machine::answer_refusal(tx, session))?
+        {
+            return Ok(Some(InputIssue {
+                input_id,
+                state: IssueState::Held,
+                reason:
+                    "The model refused to answer. Review this session before continuing its queue."
+                        .into(),
+            }));
+        }
         if let Some(v) = self.db.read_with(|tx| machine::view(tx, session))? {
+            if v.uncertain_effect
+                && !v.exited
+                && !v.unreachable
+                && let Some(issue) = self.end_issue(session)?
+            {
+                return Ok(Some(issue));
+            }
             if v.crashed && !v.exited && !v.unreachable {
                 if let Some(n) = v.uncertain_sequence {
                     return Ok(Some(InputIssue {
@@ -49,19 +154,19 @@ impl Joined {
                     reason: "Worker crashed, still running. End the worker before resuming.".into(),
                 }));
             }
-            if v.uncertain_effect && !v.exited && !v.unreachable {
-                return Ok(Some(InputIssue {
-                    input_id: format!("uncertain:{}",v.binding.epoch),
-                    state: IssueState::Held,
-                    reason: "The outcome of a worker action is uncertain. Check the worker before continuing.".into(),
-                }));
-            }
             if !Self::permits_launch(&reg.provider, &v.binding.launch.provider) {
                 return Ok(Some(InputIssue {
                     input_id: format!("provider:{}", v.binding.epoch),
                     state: IssueState::Held,
                     reason: "Check the worker route. This session cannot use its launch provider."
                         .into(),
+                }));
+            }
+            if v.uncertain_effect && !v.exited && !v.unreachable {
+                return Ok(Some(InputIssue {
+                    input_id: format!("uncertain:{}",v.binding.epoch),
+                    state: IssueState::Held,
+                    reason: "The outcome of a worker action is uncertain. Check the workspace, then choose End to acknowledge the action and end the worker.".into(),
                 }));
             }
             if let Some(reason) = self.login_reason(reg, &v.binding) {
@@ -159,7 +264,7 @@ impl Joined {
     pub(super) fn blocked(&self, session: &str) -> Result<bool> {
         if self
             .db
-            .read_with(|tx| machine::unbound(tx, session))?
+            .read_with(|tx| machine::pending_review(tx, session))?
             .is_some()
         {
             return Ok(true);
@@ -206,6 +311,9 @@ impl Joined {
         })?;
         if let Some((id, by)) = prior {
             ensure!(id == q.input_id && by == principal, "operation conflict");
+            if id.starts_with("recover:") {
+                return Ok(receipt);
+            }
             ensure!(
                 self.db.item(&actor, &id)?.is_some_and(|i| matches!(
                     i.status,
@@ -216,6 +324,39 @@ impl Joined {
             return Ok(receipt);
         }
         ensure!(!self.db.needs_review(), "review required");
+        let record = |tx: &rusqlite::Transaction<'_>| -> Result<()> {
+            ensure!(
+                !tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM service_ops WHERE session=? AND id=?)",
+                    (session, command(&q.operation)),
+                    |r| r.get::<_, bool>(0)
+                )?,
+                "operation conflict"
+            );
+            tx.execute(
+                "INSERT INTO service_reviews VALUES(?,?,?,?)",
+                (session, &q.operation, &q.input_id, principal),
+            )?;
+            Ok(())
+        };
+        if let Some(id) = q.input_id.strip_prefix("recover:") {
+            let router = self.execution.as_ref().context("execution unavailable")?;
+            if let Some(v) = self.db.read_with(|tx| machine::view(tx, session))? {
+                ensure!(v.exited, "worker not resolved");
+                router
+                    .ended(&v)
+                    .map_err(|_| anyhow::anyhow!("worker not resolved"))?;
+            }
+            router.recover_workspace(session, id, |tx| {
+                ensure!(
+                    machine::view(tx, session)?.is_some_and(|v| v.exited),
+                    "worker not resolved"
+                );
+                record(tx)
+            })?;
+            self.wake_dispatch();
+            return Ok(receipt);
+        }
         let row = self.failure(session)?.context("wrong held input")?;
         ensure!(
             row.input_id == q.input_id && matches!(row.item.status, Status::Held(_)),
@@ -254,21 +395,7 @@ impl Joined {
         };
         // A receipt authorizes one review only. Replaying it must never reopen
         // an input that the replacement Pack has itself refused.
-        self.db.write_with(|tx| {
-            ensure!(
-                !tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM service_ops WHERE session=? AND id=?)",
-                    (session, command(&q.operation)),
-                    |r| r.get::<_, bool>(0)
-                )?,
-                "operation conflict"
-            );
-            tx.execute(
-                "INSERT INTO service_reviews VALUES(?,?,?,?)",
-                (session, &q.operation, &row.input_id, principal),
-            )?;
-            Ok(())
-        })?;
+        self.db.write_with(record)?;
         self.db.resume(&actor, &row.input_id)?;
         ensure!(
             self.db
@@ -299,11 +426,13 @@ impl Joined {
                 break;
             }
             for actor in actors {
-                if let Some(session) = actor.strip_prefix("session:") {
+                if let Some(session) = actor.strip_prefix("session:")
+                    && self.owns(session)?
+                {
                     work.entry(session.into()).or_default();
                 }
                 if let Some(session) = actor.strip_prefix("end:")
-                    && !self.foreign(session)?
+                    && self.owns(session)?
                     && self.drain_control(&actor, now).is_err()
                 {
                     self.dispatch_status(session, true)?;
@@ -327,14 +456,14 @@ impl Joined {
             }
             for entry in page {
                 cursor = entry.ordinal;
+                if !self.owns(&entry.session)? {
+                    continue;
+                }
                 work.entry(entry.session).or_default().push(entry.epoch);
             }
         }
         let mut jobs = tokio::task::JoinSet::new();
         for (session, workers) in work {
-            if self.foreign(&session)? {
-                continue;
-            }
             let s = self.clone();
             jobs.spawn(async move {
                 let result = s.drain(&session, workers, now).await;
@@ -391,4 +520,109 @@ impl Joined {
         }
         Ok(())
     }
+}
+
+#[test]
+fn execution_offline_is_visible() -> Result<()> {
+    use machine_link::{Execution, Line};
+    let dir = tempfile::tempdir()?;
+    let db = Journal::create(&dir.path().join("ledger"), &dir.path().join("witness"))?;
+    let joined = Joined::new(db, Arc::new(Catalog::default()), "scope".into()).with_execution(
+        crate::execution::Target {
+            service: "service".into(),
+            worker: "worker".into(),
+            code: "code".into(),
+            workspace: "project".into(),
+            source_path: "/project".into(),
+            executor_digest: format!("sha256:{}", "a".repeat(64)),
+        },
+    )?;
+    let network = joined.execution.as_ref().unwrap();
+    let (tx, _rx) = std::sync::mpsc::sync_channel(1);
+    network
+        .online(
+            Line {
+                machine: "worker".into(),
+                generation: 1,
+            },
+            tx,
+        )
+        .unwrap();
+    let mut launch = machine_wire::StartSession {
+        session_id: "n-test".into(),
+        ..Default::default()
+    };
+    assert!(network.place("worker", &mut launch).is_err());
+    let reg = Registration {
+        scope: None,
+        owner: Principal::Person("owner".into()),
+        provider: "fixture".into(),
+        digest: "digest".into(),
+        creation: "first".into(),
+        idle_restart: false,
+    };
+    let issue = joined
+        .issue("n-test", &reg)?
+        .context("missing execution hold")?;
+    assert!(matches!(issue.state, IssueState::Held));
+    assert!(issue.reason.contains("Code Machine offline"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_a_person_can_dismiss_the_exact_unknown_tool_result() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = Journal::create(&dir.path().join("ledger"), &dir.path().join("witness"))?;
+    Joined::install_events(&db)?;
+    let joined = Joined::new(db, Arc::new(Catalog::default()), "scope".into()).with_execution(
+        crate::execution::Target {
+            service: "service".into(),
+            worker: "worker".into(),
+            code: "code".into(),
+            workspace: "project".into(),
+            source_path: "/project".into(),
+            executor_digest: format!("sha256:{}", "a".repeat(64)),
+        },
+    )?;
+    let person = Principal::Person("owner".into());
+    let agent = Principal::Agent("n-other".into());
+    let reg = Registration {
+        scope: None,
+        owner: person.clone(),
+        provider: "fixture".into(),
+        digest: "digest".into(),
+        creation: "first".into(),
+        idle_restart: false,
+    };
+    joined.db.write_with(|tx|{
+        tx.execute("INSERT INTO service_sessions VALUES('n-test',?)",[serde_json::to_vec(&reg)?])?;
+        tx.execute("INSERT INTO execution_pending VALUES('n-test','one','first'),('n-test','two','second')",[])?;
+        Ok(())
+    })?;
+    let issue = joined.issue("n-test", &reg)?.unwrap();
+    assert_eq!(issue.input_id, "execution:first");
+    assert!(issue.reason.contains("dismiss"));
+    let mut q = Dismiss {
+        tag: DismissTag::Dismiss,
+        session: "n-test".into(),
+        operation: "review".into(),
+        input_id: issue.input_id,
+    };
+    assert!(joined.dismiss(&agent, &q).is_err());
+    joined.dismiss(&person, &q)?;
+    joined.dismiss(&person, &q)?;
+    q.operation = "another".into();
+    assert!(joined.dismiss(&person, &q).is_err());
+    assert_eq!(
+        joined.issue("n-test", &reg)?.unwrap().input_id,
+        "execution:second"
+    );
+    let recovery = Reevaluate {
+        tag: ReevaluateTag::Reevaluate,
+        session: q.session,
+        operation: q.operation,
+        input_id: "recover:wrong".into(),
+    };
+    assert!(joined.reevaluate(&agent, &recovery).await.is_err());
+    Ok(())
 }

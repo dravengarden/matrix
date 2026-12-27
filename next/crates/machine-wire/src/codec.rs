@@ -180,7 +180,7 @@ pub fn decode_enroll_response(text: &str) -> Result<MachineEnrollResponse, Rejec
     parse(text)
 }
 
-fn parse<T: DeserializeOwned>(text: &str) -> Result<T, Rejected<'_>> {
+pub(super) fn parse<T: DeserializeOwned>(text: &str) -> Result<T, Rejected<'_>> {
     check_json(text)
         .and_then(|()| serde_json::from_str(text).map_err(|_| Rule::Shape))
         .map_err(|rule| Rejected { rule, raw: text })
@@ -258,7 +258,7 @@ fn validate(frame: &MachineFrame) -> Result<(), Rule> {
 
 // Serde maps (including open content blocks) otherwise silently replace keys.
 // Count values before the internally tagged enums buffer any of the tree.
-fn check_json(text: &str) -> Result<(), Rule> {
+pub(super) fn check_json(text: &str) -> Result<(), Rule> {
     if text.len() > MAX_FRAME_BYTES {
         return Err(Rule::Size);
     }
@@ -404,7 +404,8 @@ impl MachineEvent {
     pub fn private_reply(&self) -> bool {
         matches!(
             self,
-            Self::NativeProfileCompleted { .. }
+            Self::AdapterResponse { .. }
+                | Self::NativeProfileCompleted { .. }
                 | Self::NativeProfileObserved { .. }
                 | Self::LoginState { .. }
                 | Self::LoginChallenge { .. }

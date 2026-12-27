@@ -11,11 +11,32 @@ pub(super) struct Restart {
 }
 
 impl Joined {
+    // Exit is applied before recovery retires unsent writes to that worker.
+    // Their NotWritten results also advance the revision used by Resume.
+    pub(super) fn finishing_end(&self, session: &str) -> Result<bool> {
+        let pending = self.db.read_with(|tx| {
+            Ok(tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM service_runs r JOIN service_ends USING(session,epoch)
+                 WHERE session=?1 AND (r.exited=0
+                   OR EXISTS(SELECT 1 FROM service_ops o WHERE o.session=?1 AND o.attempt IS NOT NULL
+                     AND NOT EXISTS(SELECT 1 FROM attempts WHERE attempt_id=o.attempt))
+                   OR EXISTS(SELECT 1 FROM service_retired WHERE session=?1 AND pending=1)))",
+                [session],
+                |r| r.get::<_, bool>(0),
+            )?)
+        })?;
+        Ok(pending || self.db.next(&key(session), (self.now)())?.is_some())
+    }
+
     pub(super) fn resume_start(
         &self,
         session: &str,
         reg: &mut Registration,
     ) -> Result<Option<Restart>> {
+        if self.finishing_end(session)? {
+            self.wake_dispatch();
+            bail!(BUSY);
+        }
         let turn = self
             .db
             .read(&key(session), None)?
@@ -71,7 +92,7 @@ impl Restart {
         state: &mut String,
         input: &mut a::Input,
     ) -> Result<()> {
-        ensure!(revision == self.revision, "session changed");
+        ensure!(revision == self.revision, CHANGED);
         let payload = if let Some(resumed) = self.resumed.get() {
             state.clone_from(resumed);
             self.start.to_string()

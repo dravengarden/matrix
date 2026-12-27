@@ -1,5 +1,7 @@
 //! Public HTTP contract shared by the transport and its clients.
 mod account_client;
+#[cfg(feature = "server")]
+pub mod execution;
 pub mod generated;
 pub use account_client::account;
 pub use account_client::generated as account_contract;
@@ -89,6 +91,9 @@ impl Request {
         match self {
             Self::Create(x) => {
                 id("provider", &x.provider)?;
+                if let Some(project) = &x.project {
+                    id("project", project)?;
+                }
                 if let Some(first) = &x.first {
                     text("first", first)?;
                 }
@@ -145,6 +150,9 @@ impl Request {
 fn valid_summary(s: &Summary) -> bool {
     id("session", &s.session).is_ok()
         && id("provider", &s.provider).is_ok()
+        && s.project
+            .as_deref()
+            .is_none_or(|p| id("project", p).is_ok())
         && match &s.start {
             Start::Ready(_) => true,
             Start::Starting(x) => id("attempt", &x.attempt_id).is_ok() && valid_detail(&x.reason),
@@ -206,6 +214,7 @@ impl Response {
                 request.key() == Some((&x.operation, &x.session))
                     && match (&x.start, request) {
                         (Some(start), Request::Create(q)) => valid_summary(&Summary {
+                            project: q.project.clone(),
                             worker: None,
                             issue: None,
                             session: q.session.clone(),

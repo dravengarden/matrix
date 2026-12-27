@@ -121,6 +121,8 @@ pub struct StartSession {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_behavior: Option<ProviderBehaviorContract>,
     pub cwd: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_binding: Option<Box<crate::execution::BindingV1>>,
     pub agent_session_id: Option<String>,
     pub system: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]

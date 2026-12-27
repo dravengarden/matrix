@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 mod codec;
 mod connection;
+pub mod execution;
 mod plugin;
 mod runtime;
 mod usage;
@@ -59,6 +60,11 @@ pub enum MachineFrame {
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
 #[allow(clippy::large_enum_variant)]
 pub enum MachineCommand {
+    AdapterRequest {
+        request_id: String,
+        adapter: WorkspaceAdapter,
+        payload: WorkspaceRequest,
+    },
     InstallPluginStep {
         request_id: String,
         step: Box<InstallStep>,
@@ -119,6 +125,16 @@ pub enum MachineCommand {
 #[serde(tag = "event", rename_all = "snake_case", deny_unknown_fields)]
 #[allow(clippy::large_enum_variant)]
 pub enum MachineEvent {
+    AdapterResponse {
+        request_id: String,
+        accepted: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        payload: Option<serde_json::Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        refusal: Option<serde_json::Value>,
+    },
     NativeProfileCompleted {
         profile: NativeProfileReceipt,
     },
@@ -256,4 +272,19 @@ impl std::fmt::Debug for MachineFrame {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("MachineFrame(..)")
     }
+}
+
+// Protocol 81 AdapterRequest subset for session-owned Git worktrees only.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceAdapter {
+    Workspace,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceRequest {
+    pub root: String,
+    pub session_id: String,
+    pub base_session_id: Option<String>,
 }

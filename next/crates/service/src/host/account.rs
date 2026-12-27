@@ -1,7 +1,7 @@
 //! One live authority for browser and local administration. No second ledger open.
 use super::{Config, Machines, Route, ac};
 use crate::{
-    account_client::generated::{AccountCommand as Command, AccountHold, AccountView},
+    account_client::generated::{AccountCommand as Command, AccountHold, AccountView, LoginView},
     http::Caller,
 };
 use axum::{Extension, Json, Router, http::StatusCode as Code, routing::post};
@@ -26,10 +26,23 @@ fn checked(result: Result<ac::Answer, ac::Failed>) -> Result<(), Code> {
 }
 
 impl Route {
-    fn operate(&self, machines: &Machines, who: &str, cmd: Command) -> Result<AccountView, Code> {
+    pub(super) fn operate(
+        &self,
+        who: &str,
+        cmd: Command,
+        login_command: impl FnOnce(Command) -> anyhow::Result<Option<LoginView>>,
+    ) -> Result<AccountView, Code> {
         let a = self.account.as_ref().ok_or(Code::SERVICE_UNAVAILABLE)?;
         if !self.guard.valid() {
             return Err(Code::SERVICE_UNAVAILABLE);
+        }
+        if matches!(cmd, Command::ReleaseHold(_) | Command::BrakeSeen(_))
+            && who
+                .strip_prefix("person:")
+                .is_none_or(|s| s.trim().is_empty())
+            && self.service.person_only_account(&a.provider)
+        {
+            return Err(Code::FORBIDDEN);
         }
         let auth = &self.authority;
         let key = &self.scope;
@@ -46,12 +59,13 @@ impl Route {
                     },
                 ))?;
             }
-            Command::BeginLogin(_) | Command::LoginStatus(_) | Command::CancelLogin(_) => {
-                login = machines
-                    .login(&self.machine, cmd, who)
-                    .map_err(|_| Code::CONFLICT)?;
+            Command::AdoptLogin(_)
+            | Command::BeginLogin(_)
+            | Command::LoginStatus(_)
+            | Command::SubmitLoginCode(_)
+            | Command::CancelLogin(_) => {
+                login = login_command(cmd).map_err(|_| Code::CONFLICT)?;
             }
-            Command::SubmitLoginCode(_) => return Err(Code::BAD_REQUEST),
             Command::ReleaseHold(q) => {
                 let state = read()?;
                 let h = state
@@ -110,9 +124,11 @@ impl Route {
         who: String,
         cmd: Command,
     ) -> Result<AccountView, Code> {
-        tokio::task::spawn_blocking(move || self.operate(&machines, &who, cmd))
-            .await
-            .map_err(|_| Code::SERVICE_UNAVAILABLE)?
+        tokio::task::spawn_blocking(move || {
+            self.operate(&who, cmd, |cmd| machines.login(&self, cmd, &who))
+        })
+        .await
+        .map_err(|_| Code::SERVICE_UNAVAILABLE)?
     }
 }
 
@@ -126,7 +142,7 @@ async fn local(
     let mut data = Vec::new();
     (&mut stream).take(65537).read_to_end(&mut data).await?;
     anyhow::ensure!(data.len() <= 65536, "request too large");
-    if let Ok(reply) = route
+    match route
         .apply(
             machines,
             "local".into(),
@@ -134,7 +150,13 @@ async fn local(
         )
         .await
     {
-        stream.write_all(&serde_json::to_vec(&reply)?).await?;
+        Ok(reply) => stream.write_all(&serde_json::to_vec(&reply)?).await?,
+        Err(Code::FORBIDDEN) => {
+            stream
+                .write_all(crate::account_client::PERSON_REQUIRED)
+                .await?
+        }
+        Err(_) => {}
     }
     Ok(())
 }
@@ -147,7 +169,11 @@ pub(super) fn routes(
     if route.account.is_some() {
         let dir = &cfg.signin.state_dir;
         let uid = dir.metadata()?.uid();
-        let path = dir.join("account.sock");
+        let path = dir.join(if cfg.scope == route.scope {
+            "account.sock".into()
+        } else {
+            format!("account-{}.sock", route.scope)
+        });
         if let Ok(meta) = path.symlink_metadata() {
             anyhow::ensure!(
                 meta.file_type().is_socket()
@@ -178,7 +204,11 @@ pub(super) fn routes(
         });
     }
     Ok(Router::new().route(
-        "/v1/account",
+        &if cfg.scope == route.scope {
+            "/v1/account".into()
+        } else {
+            format!("/v1/account/{}", route.scope)
+        },
         post(
             move |Extension(caller): Extension<Caller>, body: axum::body::Bytes| async move {
                 let (who, cmd) = person_command(caller, &body)?;
@@ -205,6 +235,8 @@ fn person_command(caller: Caller, body: &[u8]) -> Result<(String, Command), Code
 #[test]
 fn login_requires_a_person_and_has_no_manual_confirmation() {
     for body in [
+        r#"{"tag":"release","id":"1","reason":"hold"}"#,
+        r#"{"tag":"adopt","account_id":"fixture","generation":1,"request_id":"a"}"#,
         r#"{"tag":"begin_login","operation":"a"}"#,
         r#"{"tag":"login_status"}"#,
         r#"{"tag":"cancel_login","request_id":"a"}"#,

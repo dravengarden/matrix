@@ -13,6 +13,8 @@ use std::{
 const RETRY: Duration = Duration::from_millis(1);
 
 struct Write<L: Ledger> {
+    execution: Option<std::sync::Arc<dyn crate::Execution>>,
+    floor: Option<crate::Vendor>,
     guard: L::Guard,
     authority: std::sync::Arc<Authority<L::Accounts, L::Time>>,
     account: String,
@@ -26,6 +28,8 @@ struct Writer<'a, L: Ledger> {
     link: &'a Link<L>,
     conn: Connection,
     finished: bool,
+    execution: Option<std::sync::Arc<dyn crate::Execution>>,
+    floor: Option<crate::Vendor>,
     started: bool,
     start: Option<&'a Attempt>,
 }
@@ -52,6 +56,9 @@ impl<L: Ledger> Stream for Writer<'_, L> {
             || i.silent((i.clock)());
         // A frame may arrive between the last look and this poll. Yield
         // without writing so the lease can refuse at the next last look.
+        if !self.started && !disconnected && i.floor(self.floor).is_err() {
+            i.changed = true;
+        }
         if !self.started && (disconnected || i.changed) {
             drop(waiter);
             cx.waker().wake_by_ref();
@@ -60,11 +67,33 @@ impl<L: Ledger> Stream for Writer<'_, L> {
         if disconnected {
             return Poll::Ready(Err(io::ErrorKind::NotConnected.into()));
         }
-        let result = i
-            .socket
-            .as_mut()
-            .ok_or(io::ErrorKind::NotConnected)?
-            .poll_write(cx, bytes);
+        let result = if !self.started
+            && let Some(router) = &self.execution
+        {
+            let session = i
+                .pending
+                .as_ref()
+                .ok_or(io::ErrorKind::NotConnected)?
+                .clone();
+            let socket = i.socket.as_mut().ok_or(io::ErrorKind::NotConnected)?;
+            let mut poll = Poll::Pending;
+            if let Err(error) = router.first_byte(&session, self.start.is_some(), &mut || {
+                poll = socket.poll_write(cx, bytes)
+            }) {
+                if error != Error::Busy {
+                    i.changed = true;
+                }
+                drop(waiter);
+                cx.waker().wake_by_ref();
+                return Poll::Pending;
+            }
+            poll
+        } else {
+            i.socket
+                .as_mut()
+                .ok_or(io::ErrorKind::NotConnected)?
+                .poll_write(cx, bytes)
+        };
         if result.is_pending() {
             // A disconnect must wake us even if the socket never wakes again.
             *waiter = Some(cx.waker().clone());
@@ -76,6 +105,7 @@ impl<L: Ledger> Stream for Writer<'_, L> {
             if n == bytes.len()
                 && let Some(a) = self.start
             {
+                i.starting.insert(a.session.clone());
                 i.starts.insert(
                     a.session.clone(),
                     super::SentStart {
@@ -114,6 +144,8 @@ impl<L: Ledger> Link<L> {
         };
         let pending = self.with(|i| i.prepare(&req));
         let Write {
+            execution,
+            floor,
             guard,
             authority,
             account,
@@ -127,9 +159,11 @@ impl<L: Ledger> Link<L> {
             Err(_) => return unknown(),
         };
         let mut writer = Writer {
+            execution,
             link: self,
             conn,
             finished: false,
+            floor,
             started: false,
             start: (req.action == Action::Start).then_some(attempt),
         };
@@ -155,6 +189,7 @@ impl<L: Ledger> Link<L> {
                                     || i.phase != Phase::Online
                                     || i.silent((i.clock)())
                                     || i.changed
+                                    || i.floor(floor).is_err()
                             }) {
                                 return None;
                             }
@@ -193,6 +228,7 @@ impl<L: Ledger> Link<L> {
                 }
             }?;
             i.flush()?;
+            i.flush_execution()?;
             Ok(outcome)
         });
         writer.finished = result.is_ok();
@@ -272,6 +308,19 @@ impl<L: Ledger> Inner<L> {
         if stream.unreachable && req.action != Action::Hibernate {
             return Ok(Err(not_written("waiting-worker")));
         }
+        let execution = if matches!(req.action, Action::Cancel | Action::Hibernate) {
+            None
+        } else {
+            let route = self.ledger.session_execution(&stream.binding)?;
+            if route.is_some() != stream.binding.launch.execution_binding.is_some()
+                || route
+                    .as_ref()
+                    .is_some_and(|r| !r.allowed(session, req.action == Action::Start))
+            {
+                return Ok(Err(not_written("waiting-execution")));
+            }
+            route
+        };
         let account = stream.binding.account.clone();
         let kind = match req.action {
             Action::Start => Some(Kind::Start),
@@ -282,7 +331,9 @@ impl<L: Ledger> Inner<L> {
             return Ok(Err(not_written("waiting-offline")));
         }
         if kind == Some(Kind::Start) {
-            let full = self.workers.len() >= super::MAX_WORKERS;
+            // A successful Ensure write occupies a slot before its first snapshot.
+            // A snapshot and the corresponding start represent the same worker.
+            let full = self.workers.len() + self.starting.len() >= super::MAX_WORKERS;
             if stream.worker_limit != full {
                 let mut next = stream.clone();
                 next.worker_limit = full;
@@ -341,6 +392,14 @@ impl<L: Ledger> Inner<L> {
             }
             grant = Some((attempt, info.write_ms));
         }
+        let floor = if kind.is_some() {
+            self.required(&stream.binding.launch)?
+        } else {
+            None
+        };
+        if self.floor(floor).is_err() {
+            return Ok(Err(not_written("waiting-floor")));
+        }
         let guard = match self.ledger.claim(req, &stream) {
             Ok(guard) => guard,
             Err(Error::Busy) => return Ok(Err(not_written("waiting-attempt"))),
@@ -376,6 +435,8 @@ impl<L: Ledger> Inner<L> {
         self.pending = Some(session.clone());
         self.changed = false;
         Ok(Ok(Box::new(Write {
+            execution,
+            floor,
             guard,
             authority: self.ledger.authority(),
             account,
@@ -387,7 +448,7 @@ impl<L: Ledger> Inner<L> {
     }
 }
 impl<L: Ledger> Link<L> {
-    /// Send only native device-login controls on the exact proven line.
+    /// Send only native login controls on the exact proven line.
     /// Never queue a begin behind a partially written attempt.
     pub fn login(
         &self,
@@ -402,24 +463,44 @@ impl<L: Ledger> Link<L> {
                 spec,
                 ..
             } => {
-                provider == "codex"
-                    && !account_id.is_default()
+                !account_id.is_default()
                     && spec.generation > 0
-                    && spec.method == "chatgpt-subscription"
+                    && matches!(
+                        (provider.as_str(), spec.method.as_str()),
+                        ("codex", "chatgpt-subscription") | ("antigravity", "google-subscription")
+                    )
             }
             QueryNativeProfile {
                 provider,
                 account_id,
                 generation,
                 ..
-            } => provider == "codex" && !account_id.is_default() && *generation > 0,
+            } => {
+                matches!(provider.as_str(), "codex" | "antigravity")
+                    && !account_id.is_default()
+                    && *generation > 0
+            }
+            SubmitLoginCode { code, .. } => {
+                code.len() <= 4096 && !code.trim().is_empty() && !code.contains(['\r', '\n', '\0'])
+            }
             CancelLoginRequest { .. } => true,
             _ => false,
         };
-        if !allowed {
-            return Err(Error::Protocol);
-        }
         self.with(|i| {
+            // The code frame carries no provider. Only the Google flow takes input.
+            let vendor = match &command {
+                BeginNativeLogin { provider, .. } | QueryNativeProfile { provider, .. } => {
+                    super::vendor(provider)
+                }
+                SubmitLoginCode { .. } => Some(crate::Vendor::Google),
+                _ => None,
+            };
+            if i.floor(vendor).is_err() {
+                return Err(Error::Untrusted);
+            }
+            if !allowed {
+                return Err(Error::Protocol);
+            }
             if i.connection != conn {
                 return Err(Error::Stale);
             }
@@ -427,6 +508,38 @@ impl<L: Ledger> Link<L> {
                 return Err(Error::Busy);
             }
             i.send(machine_wire::MachineFrame::Command { command })
+        })
+    }
+}
+
+impl<L: Ledger> Link<L> {
+    /// Session preparation is idempotent at the Machine for a given root
+    /// and session. Do not expose a generic adapter or interrupt a write.
+    pub fn prepare_workspace(
+        &self,
+        conn: Connection,
+        request_id: String,
+        session: &str,
+        root: &str,
+    ) -> Result<(), Error> {
+        self.with(|i| {
+            if i.connection != conn {
+                return Err(Error::Stale);
+            }
+            if i.phase != Phase::Online || i.pending.is_some() {
+                return Err(Error::Busy);
+            }
+            i.send(machine_wire::MachineFrame::Command {
+                command: machine_wire::MachineCommand::AdapterRequest {
+                    request_id,
+                    adapter: machine_wire::WorkspaceAdapter::Workspace,
+                    payload: machine_wire::WorkspaceRequest {
+                        root: root.into(),
+                        session_id: session.into(),
+                        base_session_id: None,
+                    },
+                },
+            })
         })
     }
 }

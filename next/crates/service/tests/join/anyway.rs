@@ -540,3 +540,180 @@ async fn cf_uncertain_drain() -> Result<()> {
     );
     Ok(())
 }
+
+async fn ck_pending(case: &str) -> Result<()> {
+    let (lab, old, peer, _, id) = prompt().await?;
+    drop(old);
+    let s = &lab.service;
+    let adapter = account::adapter(lab.db.clone(), s.clone(), lab.store.clone());
+    let authority = adapter.authority();
+    let link = Link::new("node".into(), adapter, lab.store.clone());
+    let c = open(&link, &peer, "again", vec![worker(0)]);
+    let end =
+        |op: &str| json!({"tag":"end_worker","session":SESSION,"operation":op,"attempt_id":id});
+    peer.deliver(&link, c, &started(1, &id), 5).unwrap();
+    s.recover(6).await?;
+    if case == "suspended" {
+        authority
+            .signal(
+                "fixture",
+                account_authority::Signal {
+                    name: "suspended".into(),
+                    group: None,
+                    login: None,
+                    for_ms: None,
+                },
+            )
+            .unwrap();
+        s.recover(7).await?;
+    } else if case != "changed" {
+        call(s, end("initial")).await?;
+    }
+    if matches!(case, "sent" | "suspended") {
+        unknown(s.reserve(SESSION)?.unwrap().send(&link).await?);
+        assert_eq!(peer.commands().last().unwrap()["command"], "cancel_turn");
+    }
+    let effect = |n| json!({"event":"update","update":{"sessionUpdate":"cowboy_uncertain_effect","method":"fixture","sequence":n}});
+    peer.deliver(&link, c, &event(2, effect(7)), 8).unwrap();
+    peer.deliver(&link, c, &ended(3, &id), 9).unwrap();
+    peer.deliver(
+        &link,
+        c,
+        &event(4, json!({"event":"status","state":"crashed"})),
+        10,
+    )
+    .unwrap();
+    s.recover(11).await?;
+    if case == "changed" {
+        call(s, end("initial")).await?;
+        peer.deliver(&link, c, &event(5, effect(8)), 12).unwrap();
+        s.recover(13).await?;
+    }
+    let r = s.reserve(SESSION)?.unwrap();
+    let pending = r.request().attempt.attempt_id.clone();
+    let before = peer.commands().len();
+    let _ = r.send(&link).await?;
+    assert_eq!(peer.commands().len(), before);
+    let shown = history(s).await?["summary"]["issue"]["input_id"].clone();
+    if case == "dismiss" {
+        assert_eq!(shown, pending);
+        call(
+            s,
+            json!({"tag":"dismiss","session":SESSION,"operation":"withdraw","input_id":shown}),
+        )
+        .await?;
+        assert!(s.reserve(SESSION)?.is_none());
+        return Ok(());
+    }
+    call(s, end("acknowledge")).await?;
+    let r = s.reserve(SESSION)?.unwrap();
+    assert_eq!(r.request().attempt.attempt_id, pending);
+    unknown(r.send(&link).await?);
+    let commands = peer.commands();
+    assert_eq!(commands.len(), before + 1);
+    assert_eq!(commands.last().unwrap()["command"], "drain_crashed_worker");
+    assert_eq!(
+        commands.last().unwrap()["acknowledged_uncertain_sequence"],
+        if case == "changed" { 8 } else { 7 }
+    );
+    assert!(s.reserve(SESSION)?.is_none());
+    Ok(())
+}
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn ck_cancel_sent() -> Result<()> {
+    ck_pending("sent").await
+}
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn ck_unsent() -> Result<()> {
+    ck_pending("unsent").await
+}
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn ck_changed_sequence() -> Result<()> {
+    ck_pending("changed").await
+}
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn ck_suspended() -> Result<()> {
+    ck_pending("suspended").await
+}
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn ck_dismiss_shown() -> Result<()> {
+    ck_pending("dismiss").await
+}
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn ck_running_uncertain() -> Result<()> {
+    let (lab, link, peer, c, id) = prompt().await?;
+    let s = &lab.service;
+    peer.deliver(&link, c, &started(1, &id), 5).unwrap();
+    peer.deliver(&link, c, &ended(2, &id), 6).unwrap();
+    let mut w = worker(2);
+    w["uncertain_effect"] = json!({"method":"fixture","sequence":9});
+    peer.deliver(&link, c, &frame(json!({"type":"snapshot","worker":w})), 7)
+        .unwrap();
+    s.recover(8).await?;
+    call(
+        s,
+        json!({"tag":"end_worker","session":SESSION,"operation":"end","attempt_id":id}),
+    )
+    .await?;
+    unknown(s.reserve(SESSION)?.unwrap().send(&link).await?);
+    assert_eq!(
+        peer.commands().last().unwrap()["command"],
+        "hibernate_session"
+    );
+    Ok(())
+}
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn ck_local_gap() -> Result<()> {
+    gap(false).await
+}
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn ck_local_gap_late_reply() -> Result<()> {
+    gap(true).await
+}
+async fn gap(late: bool) -> Result<()> {
+    let (lab, link, peer, c, id) = prompt().await?;
+    let s = &lab.service;
+    peer.deliver(&link, c, &started(1, &id), 5).unwrap();
+    peer.deliver(&link, c, &ended(2, &id), 6).unwrap();
+    peer.deliver(&link, c, &snap("w", 3, "crashed"), 7).unwrap();
+    peer.deliver(&link, c, &snap("broker-n-a", 0, "crashed"), 8)
+        .unwrap();
+    s.recover(9).await?;
+    call(
+        s,
+        json!({"tag":"end_worker","session":SESSION,"operation":"end","attempt_id":id}),
+    )
+    .await?;
+    let r = s.reserve(SESSION)?.unwrap();
+    let end = r.request().attempt.attempt_id.clone();
+    unknown(r.send(&link).await?);
+    let missing =
+        ack(&end, false).replace("provider package missing", "session has no live worker");
+    let returned = snap("w", 3, "running");
+    let (first, second) = if late {
+        (&returned, &missing)
+    } else {
+        (&missing, &returned)
+    };
+    peer.deliver(&link, c, first, 10).unwrap();
+    peer.deliver(&link, c, second, 11).unwrap();
+    s.recover(12).await?;
+    refused(s, person(), confirm(&end)).await?;
+    assert!(history(s).await?["summary"]["issue"].is_null());
+    call(
+        s,
+        json!({"tag":"prompt","operation":"two","session":SESSION,"text":"next"}),
+    )
+    .await?;
+    unknown(s.reserve(SESSION)?.unwrap().send(&link).await?);
+    assert_eq!(peer.commands().last().unwrap()["command"], "prompt");
+    Ok(())
+}

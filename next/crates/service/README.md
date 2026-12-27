@@ -124,21 +124,48 @@ must keep the request's Access extension through the upgrade and close
 on revocation. Machine connections independently recheck their enrolled
 identity every second.
 
-An installation without `account` can enroll a Machine but cannot start
-work. This version supports one placement per service scope. Set these
-fields in the private `account` object.
+## Account placement
+
+The required top-level `service_id` fixes the enrollment identity independently
+of the HTTP name. Use `svc-` followed by 32 lowercase hexadecimal digits. Keep it, the
+original `scope` and all Machine IDs stable. Each Machine authenticates once
+and shares its line among the accounts assigned to it. Losing that line makes
+only that Machine unavailable.
+
+The original `account` object belongs to `scope`. Add more placements in
+`accounts`, an object keyed by distinct scope names. In this configuration
+use 1–48 letters, digits, underscores or dashes for each scope. Each account
+has a unique named UUID and one Machine. An installation without placements
+can enroll Machines and keep work on hold. The following fields apply to
+each placement.
 
 | Field | Value |
 | --- | --- |
 | policy | Complete account-authority Policy, including explicit `places` and `own_login_allowed` |
 | plugin | Provider's additional policy restrictions (Extra) |
-| place | One effective place with `machine`, `exit` and `network`. Its Machine must be the sole configured peer. |
+| place | One effective place with `machine`, `exit` and `network`. Its Machine must appear in `machines`. |
 | admitted | Explicit host admission decision, reapplied after a verified login |
 | provider_directory | Absolute directory of the native package wrapper (manifest.json, program.json, release.json) |
 | provider_policy | Absolute path to the independent provider-plugins grant for that wrapper |
 | auth_contract_fingerprint | Expected native authentication contract from the installed release |
-| provider, provider_account_id, provider_version | codex, named lowercase account UUID and installed manifest version |
+| provider, provider_account_id, provider_version | `codex` or `antigravity`, named lowercase account UUID and installed manifest version |
 | provider_generation_digest, generation, cwd | Machine provider digest, worker build and absolute working directory on that Machine |
+
+When one scope serves a provider, use `/v1/commands` as before. With
+multiple scopes serving the same provider, create via
+`/accounts/SCOPE/v1/commands`. An ambiguous create is refused even if only
+one account is usable. The create transaction records the scope. Later
+requests follow that binding. Removing the placement leaves history readable
+and prevents dispatch. Reassigning its UUID, Machine or provider closes
+that placement. Existing single-account sessions retain the original scope.
+
+Before switching back to the first version, finish or cancel every open login
+while the multi-account service is still running.
+
+The original administrative route and socket are `/v1/account` and
+`account.sock`. Additional scopes use `/v1/account/SCOPE` and
+`account-SCOPE.sock`. Select the corresponding local socket with
+`service account FILE --scope SCOPE ACTION`.
 
 Configuration never performs a handover or sign-in. The authority must
 already own the account and recognize the login. The host uses its own
@@ -330,6 +357,7 @@ socket under the sign-in state directory. As the service user, run
 ```
 status
 open NUMBER APPROVAL
+adopt UUID GENERATION REQUEST_ID
 login OPERATION
 login-status [REQUEST_ID]
 login-cancel REQUEST_ID
@@ -341,7 +369,26 @@ brake-seen
 
 Use `open` only for an approved first independent login. Both the catalog and
 the package grant must allow `start_worker` and `login`. The Machine must
-report the exact active release. Use the native `chatgpt-subscription` method.
+report the exact active release. Codex uses `chatgpt-subscription`.
+Antigravity uses `google-subscription` with a fresh Machine floor observation.
+Only the signed-in person who started that request can submit the Google
+code through the page. The local socket cannot operate this login.
+The challenge expires on disconnect, cancellation or timeout. The service
+consumes it before sending the code once with the original request ID.
+A code acknowledgement leaves login pending until verified profile evidence
+arrives. After a lost response use **Check status**.
+Receipt adoption remains separate. Live use requires network policy and handover approvals.
+After an approved handover, a person can adopt a named login already on
+its Machine. Send `{"tag":"adopt","account_id":"UUID","generation":7,"request_id":"ORIGINAL_ID"}`
+with the original values. This queries the native receipt only. A missing,
+unrelated or mismatched receipt leaves admission closed. The same requester
+can check again with `login-status`. Reconnect also queries the receipt.
+To correct an unconfirmed adoption, the original requester can use
+`login-cancel REQUEST_ID` even while the Machine is offline. This discards
+only the local adoption request. The original ID and correct generation can
+then be used again. The service never reads a credential file or starts a
+login to recover an adoption. Antigravity uses receipt adoption with `google-subscription`.
+Its live use also requires the separate network policy and handover approvals.
 
 **Before signing in again**, old Codex conversations remain readable but
 cannot resume with a changed login. Start a new session after changing it.
@@ -472,3 +519,28 @@ current provider versions must opt in. The service checks fresh admission
 and requires the old stream to be drained before recording the new epoch.
 The writer must still obtain account authority before sending. In this
 fixture the tests supply the shutdown evidence and admission snapshot.
+
+### Machine floor at admission
+
+The optional private `floors` map is keyed by Machine ID. Each entry has
+`path` (an absolute path to an immutable root-owned store file on the
+service) and `digest` (the independently pinned lowercase SHA-256 of the
+exact Machine policy bytes). A missing entry, failed verification or stale
+observation holds protected work and gives the person a reason in history.
+The host still accepts only Codex account placements and logins.
+
+Each authenticated socket has its own verifier bound to its enrolled key
+and hello challenge. A WebSocket Ping requests evidence at connect and
+every 30 seconds. A withdrawal after proof schedules a check within 250 ms
+when the socket is free. Replacement discards all evidence. The link checks
+the current grant at declaration, before claiming a start or prompt and at
+the first byte. A positive view never authorizes a write. The Machine
+continues to apply its own policy.
+
+A floor entry can set `anthropic` to true on just one Machine. The
+default is false. Without a selected Machine no Anthropic placement is
+valid. Selecting one cannot enable the provider. The service and link
+each refuse Anthropic before cutover, even with fresh evidence. The link
+checks the vendor of both the launch name and the registered plugin.
+Conflicting protected vendors are refused. Google evidence never grants
+Anthropic permission.

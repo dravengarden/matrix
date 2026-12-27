@@ -13,10 +13,7 @@ pub enum ProviderKind {
 const BEFORE_CUTOVER: bool = true;
 
 fn protected(id: &str) -> bool {
-    matches!(
-        id.to_ascii_lowercase().as_str(),
-        "claude" | "claude-code" | "claude-deepseek" | "matrix-pi-anthropic" | "anthropic"
-    )
+    machine_link::vendor(id) == Some(machine_link::Vendor::Anthropic)
 }
 
 impl Joined {
@@ -28,6 +25,18 @@ impl Joined {
     ) -> Self {
         self.provider_kinds = Arc::new(kinds.into_iter().collect());
         self
+    }
+
+    // Independent of the temporary cutover gate. A host-approved digest
+    // can identify Claude even when the plugin uses a different name.
+    pub(crate) fn person_only(&self, provider: &str, digest: Option<&str>) -> bool {
+        protected(provider)
+            || digest.is_some_and(|d| self.provider_kinds.get(d) == Some(&ProviderKind::Claude))
+    }
+
+    pub(crate) fn person_only_account(&self, provider: &str) -> bool {
+        let pin = self.catalog.pin(provider).ok();
+        self.person_only(provider, pin.as_ref().map(|p| p.digest()))
     }
 
     pub(super) fn check_name(id: &str) -> Result<()> {
@@ -66,6 +75,29 @@ impl Joined {
     // selects a different home. Never look for this thread in that home.
     pub(super) fn pins_login(&self, reg: &Registration) -> bool {
         self.provider_kinds.get(&reg.digest) != Some(&ProviderKind::Antigravity)
+    }
+
+    pub(super) fn plugin_vendor(&self, reg: &Registration) -> Option<machine_link::Vendor> {
+        match self.provider_kinds.get(&reg.digest) {
+            Some(ProviderKind::Claude) => Some(machine_link::Vendor::Anthropic),
+            Some(ProviderKind::Antigravity) => Some(machine_link::Vendor::Google),
+            _ => None,
+        }
+    }
+    pub(super) fn floor_reason(&self, reg: &Registration) -> Option<String> {
+        let named = machine_link::vendor(&reg.provider);
+        let pinned = self.plugin_vendor(reg);
+        if named.is_some() && pinned.is_some() && named != pinned {
+            return Some("Provider vendor mismatch".into());
+        }
+        let vendor = named.or(pinned)?;
+        match self.floor.get() {
+            Some(check) => check(vendor).err(),
+            None if self.recovered.is_some() => {
+                Some("No Machine configured for the floor check".into())
+            }
+            None => None,
+        }
     }
 
     pub(super) fn login_reason(
@@ -112,6 +144,13 @@ mod tests {
     #[test]
     fn matching_registration_cannot_admit_a_protected_launch() {
         assert!(Joined::permits_launch("fixture", "fixture"));
-        assert!(!Joined::permits_launch("claude-code", "claude-code"));
+        for name in [
+            "claude-code",
+            "claude-code.anthropic",
+            "claude-code.anthropic.subscription",
+            "matrix-pi.anthropic",
+        ] {
+            assert!(!Joined::permits_launch(name, name));
+        }
     }
 }

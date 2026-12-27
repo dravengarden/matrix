@@ -16,8 +16,8 @@ test("only a current challenge may show a verification URL and code", () => {
   expect(shown.challenge?.code).toBe("SAMPLE");
   expect(shown.challenge?.input).toBe(false);
   expect(
-    readLogin({ ...pending, input_required: true }, 1000).challenge?.input,
-  ).toBe(true);
+    readLogin({ ...pending, input_required: true }, 1000).challenge,
+  ).toBeUndefined();
   for (const state of ["completed", "cancelled", "failed"]) {
     expect(readLogin({ ...pending, state }, 1000).challenge).toBeUndefined();
   }
@@ -94,4 +94,23 @@ test("only the signed-in owner's scoped status proves completion", async () => {
   expect(
     (await login(q, "person", async () => Response.json(status))).state,
   ).toBe("completed");
+});
+
+test("Google code entry requires a current browser challenge", () => {
+  const google = {
+    ...pending,
+    verification_url: "https://accounts.google.com/o/oauth2/v2/auth?state=sample",
+    input_required: true,
+    user_code: null,
+  };
+  expect(readLogin(google, 1000).challenge?.input).toBe(true);
+  expect(readLogin(google, 5000).challenge).toBeUndefined();
+  for (const change of [
+    { input_required: false },
+    { user_code: "unexpected" },
+    { verification_url: "https://accounts.google.com.example.invalid/o/oauth2/v2/auth?state=sample" },
+    { verification_url: "https://accounts.google.com/other?state=sample" },
+  ]) {
+    expect(readLogin({ ...google, ...change }, 1000).challenge).toBeUndefined();
+  }
 });

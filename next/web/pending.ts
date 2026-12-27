@@ -101,3 +101,34 @@ export function description(q: Write): string {
       return "End anyway. The worker may still be running. Unknown prompts will not be resent.";
   }
 }
+
+type FormFields<T> = {
+  readonly [K in keyof T as K extends "operation" | "session"
+    ? never
+    : K]: T[K] extends number
+    ? number
+    : K extends "after_stop"
+      ? T[K]
+      : T[K] extends string
+        ? K extends "tag"
+          ? T[K]
+          : string
+        : string;
+};
+export type Change =
+  | FormFields<
+      Extract<
+        T_Request,
+        { tag: "stop" | "approve" | "prompt" | "resume" | "end_worker" }
+      >
+    >
+  | (FormFields<Extract<T_Request, { tag: "create" }>> & {
+      readonly session: string;
+    });
+
+export function sameAction(old: Write, q: Write): boolean {
+  if (old.tag !== q.tag) return false;
+  return (
+    JSON.stringify({ ...old, operation: q.operation }) === JSON.stringify(q)
+  );
+}
