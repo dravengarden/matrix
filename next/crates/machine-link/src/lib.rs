@@ -54,6 +54,9 @@ pub struct Source<'a> {
 /// Remove only after the authority has accepted this exact report.
 pub type PendingReport = (String, account_authority::Report);
 
+/// Run the Journal decision under the current Machine connection lock.
+pub type CheckGone = Arc<dyn Fn(&str, &str, &mut dyn FnMut() -> bool) -> bool + Send + Sync>;
+
 /// Native adapter over the one attempts table and the transcript. Each
 /// mutation must compare the supplied binding and position in its transaction.
 /// A recorded outcome and its actor inbox entry always commit together.
@@ -61,6 +64,16 @@ pub trait Ledger: Send {
     type Guard: Gate;
     type Accounts: Store;
     type Time: Clock;
+    fn register_check(&self, _check: CheckGone) {}
+    fn late(&self, _session: &str, _epoch: &str, _text: &str) -> Result<bool, Error> {
+        Ok(false)
+    }
+    fn hibernated(&self, _view: &View, _last: u64) -> Result<(), Error> {
+        Ok(())
+    }
+    fn inventory(&self, _workers: &[machine_wire::WorkerSnapshot]) -> Result<(), Error> {
+        Ok(())
+    }
     fn authority(&self) -> Arc<Authority<Self::Accounts, Self::Time>>;
     /// All accounts placed here, including ones with no current worker.
     fn accounts(&self, machine: &str) -> Result<Vec<String>, Error>;

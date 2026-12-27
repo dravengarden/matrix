@@ -68,6 +68,7 @@ impl Request {
             Self::Prompt(x) => Some((&x.operation, &x.session)),
             Self::Dismiss(x) => Some((&x.operation, &x.session)),
             Self::Reevaluate(x) => Some((&x.operation, &x.session)),
+            Self::EndAnyway(x) => Some((&x.operation, &x.session)),
             Self::EndWorker(x) => Some((&x.operation, &x.session)),
             Self::Resume(x) => Some((&x.operation, &x.session)),
             Self::Stop(x) => Some((&x.operation, &x.session)),
@@ -102,6 +103,7 @@ impl Request {
                     Err(problem("input_id", "expected held input", ""))
                 }
             }
+            Self::EndAnyway(x) => id("end_id", &x.end_id),
             Self::EndWorker(x) => id("attempt_id", &x.attempt_id),
             Self::Resume(_) => Ok(()),
             Self::Stop(x) => id("prompt", &x.prompt),

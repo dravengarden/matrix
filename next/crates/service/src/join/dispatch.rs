@@ -30,7 +30,7 @@ impl Reservation {
         let result = match self.request.action {
             Action::Start => link.start(&attempt).await,
             Action::Prompt(text) => link.write(&attempt, &text).await,
-            Action::StopSession => link.stop_session(&attempt),
+            Action::Hibernate => link.hibernate(&attempt),
             Action::Cancel => link.stop(&attempt).await,
             Action::Permission {
                 request,
@@ -338,7 +338,8 @@ impl Joined {
         };
         let checked = if let Some((epoch, id, _)) = &ending {
             ensure!(
-                effect.kind == "end_worker" && effect.class == EffectClass::NeverRepeat,
+                matches!(effect.kind.as_str(), "end_worker" | "end_cancel")
+                    && effect.class == EffectClass::NeverRepeat,
                 "wrong control"
             );
             Checked {
@@ -347,7 +348,11 @@ impl Joined {
                     epoch: *epoch,
                     attempt_id: id.clone(),
                 },
-                action: Action::StopSession,
+                action: if effect.kind == "end_cancel" {
+                    Action::Cancel
+                } else {
+                    Action::Hibernate
+                },
                 item: None,
             }
         } else {
@@ -371,16 +376,14 @@ impl Joined {
             },
             actor,
             item: pending.item,
-            target: if let Some((_, _, worker)) = ending {
-                Some(worker)
+            target: if let Some((_, _, worker)) = &ending {
+                Some(worker.clone())
             } else if effect.kind == "stop" {
                 Some(string(&serde_json::from_str(&effect.payload)?, "running")?.into())
             } else {
                 None
             },
-            by: if effect.kind == "end_worker" && turn.input_id.starts_with("account:") {
-                account_authority::By::Program
-            } else if effect.kind == "end_worker"
+            by: if ending.is_some()
                 || effect.kind == "start_worker"
                     && self.message(session, &turn.input_id)?["tag"] == "resume"
             {
@@ -484,12 +487,7 @@ impl Joined {
         let Some(candidate) = self.reserve(session)? else {
             return Ok(());
         };
-        if held
-            && !matches!(
-                candidate.request.action,
-                Action::Cancel | Action::StopSession
-            )
-        {
+        if held && !matches!(candidate.request.action, Action::Cancel | Action::Hibernate) {
             return Ok(());
         }
         if !bind(candidate.request()) {
@@ -510,7 +508,7 @@ impl Joined {
         link: &machine_link::Link<MachineJournal<R>>,
         stop: tokio::sync::watch::Receiver<bool>,
     ) -> Result<()> {
-        self.dispatch_bound(link, stop, |_| true, || false).await
+        self.dispatch_bound(link, stop, |_| true).await
     }
 
     pub(crate) async fn dispatch_bound<R: MachineRoute>(
@@ -518,14 +516,9 @@ impl Joined {
         link: &machine_link::Link<MachineJournal<R>>,
         mut stop: tokio::sync::watch::Receiver<bool>,
         bind: impl Fn(&machine_link::Request) -> bool,
-        suspended: impl Fn() -> bool,
     ) -> Result<()> {
         while !*stop.borrow() && stop.has_changed().is_ok() {
             if !self.db.needs_review() {
-                // Hosted suspension waits for a non-deleting link control.
-                if suspended() && self.recovered.is_none() {
-                    self.end_account_workers()?;
-                }
                 let pending = self.recover((self.now)()).await?;
                 self.recovered();
                 for session in self.pending_sessions()? {

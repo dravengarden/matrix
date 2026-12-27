@@ -490,7 +490,10 @@ impl Memory {
                     stage: Stage::Pending,
                 });
             }
-            Request::EndWorker(_) | Request::Dismiss(_) | Request::Reevaluate(_) => {
+            Request::EndAnyway(_)
+            | Request::EndWorker(_)
+            | Request::Dismiss(_)
+            | Request::Reevaluate(_) => {
                 return Err(problem("operation", "requires joined service", session));
             }
             Request::Resume(_) => {

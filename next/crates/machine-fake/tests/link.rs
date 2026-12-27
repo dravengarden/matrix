@@ -367,8 +367,8 @@ fn scenario(link: &Link<Store>, peer: &Machine, store: &Store) -> Result<(), Err
     let sleep = commit(store, "sleep", Action::Hibernate);
     unknown(link.hibernate(&sleep));
     send(&ack("sleep", false))?;
-    let stop = commit(store, "stop", Action::StopSession);
-    unknown(link.stop_session(&stop));
+    let stop = commit(store, "stop", Action::Hibernate);
+    unknown(link.hibernate(&stop));
     send(&ack("stop", true))?;
     Ok(())
 }
@@ -389,7 +389,7 @@ fn every_frame_cut_preserves_one_write_and_only_committed_positions() {
             "permission",
             "cancel_turn",
             "hibernate_session",
-            "stop_session"
+            "hibernate_session"
         ]
     );
     assert_eq!(commands[0]["expected_worker_epoch"], "w");
@@ -445,8 +445,7 @@ fn every_frame_cut_preserves_one_write_and_only_committed_positions() {
                         Action::Permission { .. } => run(restarted.answer(&permission(&store))),
                         Action::Cancel => run(restarted.stop(&req.attempt)),
                         Action::Hibernate => restarted.hibernate(&req.attempt),
-                        Action::StopSession => restarted.stop_session(&req.attempt),
-                        Action::Start => unreachable!(),
+                        Action::Start | Action::StopSession => unreachable!(),
                     };
                     assert_eq!(outcome, row.outcome);
                 }
@@ -1552,6 +1551,8 @@ mod recovery {
         let a = commit(&store, "a", Action::Prompt("t".into()));
         unknown(run(link.write(&a, "t")));
         peer.deliver(&link, c, &snap("w", 1, "crashed"), 3).unwrap();
+        assert!(!store.view("n-a").unwrap().unwrap().exited);
+        link.confirm_gone(&session("n-a", Some("w"))).unwrap();
         let mut next = session("n-a", None);
         next.epoch += 1;
         link.bind(next).unwrap();
@@ -1651,6 +1652,8 @@ mod recovery {
         let peer = Machine::new(&store, None);
         let c = open(&link, &peer, "x", vec![worker(0)]).unwrap();
         peer.deliver(&link, c, &snap("w", 1, "crashed"), 3).unwrap();
+        assert!(!store.view("n-a").unwrap().unwrap().exited);
+        link.confirm_gone(&session("n-a", Some("w"))).unwrap();
         let mut next = session("n-a", None);
         next.epoch += 1;
         let bound = link.bind(next);
@@ -1695,6 +1698,8 @@ mod recovery {
         let a = commit(&store, "a", Action::Prompt("t".into()));
         unknown(run(link.write(&a, "t")));
         peer.deliver(&link, c, &snap("w", 3, "crashed"), 3).unwrap();
+        assert!(!store.view("n-a").unwrap().unwrap().exited);
+        link.confirm_gone(&session("n-a", Some("w"))).unwrap();
         link.disconnect(c).unwrap();
         drop(link);
         let link = store.link();
@@ -1892,6 +1897,8 @@ fn a_worker_lost_before_ready_can_be_reviewed_after_binding_its_snapshot() {
     peer.deliver(&link, c, &frame(json!({"type":"snapshot","worker":w})), 3)
         .unwrap();
 
+    assert!(account(&store).sessions["n-a"].start.is_some());
+    link.confirm_gone(&session("n-a", Some("w"))).unwrap();
     assert!(account(&store).sessions["n-a"].start.is_none());
     let mut next = session("n-a", None);
     next.epoch += 1;

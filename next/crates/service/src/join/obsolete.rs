@@ -76,7 +76,7 @@ impl Joined {
     fn proof(&self, session: &str, p: &Pending) -> Result<Option<(u64, &'static str)>> {
         let e = &p.effect;
         let (epoch, turn, question) = match e.kind.as_str() {
-            "end_worker" if p.actor.starts_with("end:") => {
+            "end_worker" | "end_cancel" if p.actor.starts_with("end:") => {
                 // A late turn result cannot retire a worker-scoped request.
                 let epoch = self.db.read_with(|tx| {
                     Ok(tx.query_row(
@@ -85,7 +85,12 @@ impl Joined {
                         |r| r.get::<_, u64>(0),
                     )?)
                 })?;
-                (epoch, None, None)
+                let turn = if e.kind == "end_cancel" {
+                    Some(serde_json::from_str::<super::EndWorker>(&e.payload)?.attempt_id)
+                } else {
+                    None
+                };
+                (epoch, turn, None)
             }
             "answer_permission" => {
                 let answer: a::AnswerIntent = a::decode(e.payload.as_bytes())?;

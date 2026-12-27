@@ -542,12 +542,12 @@ impl Wire {
                 attempt_id: "end".into(),
                 number: 0,
             },
-            action: machine_link::Action::StopSession,
+            action: machine_link::Action::Hibernate,
         });
-        assert!(matches!(self.link.stop_session(&stop), Outcome::Unknown(_)));
+        assert!(matches!(self.link.hibernate(&stop), Outcome::Unknown(_)));
         assert_eq!(
             self.peer.commands().last().unwrap()["command"],
-            "stop_session"
+            "hibernate_session"
         );
         self.feed(&frame(
             json!({"type":"command_ack","command_id":"end","session_id":"n-a","accepted":true}),

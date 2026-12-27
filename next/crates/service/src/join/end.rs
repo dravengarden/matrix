@@ -52,6 +52,8 @@ fn target(
             && r.request.attempt.session == session
             && !r.reviewed
             && (repeat
+                || (v.unreachable
+                    && super::anyway::latest(tx, session, &v)?.as_deref() == Some(id))
                 || ((active || v.exited)
                     && (dismissed || stopping || matches!(r.outcome, a::Outcome::Unknown(_)))))
             && (r.request.action == Action::Start
@@ -110,44 +112,19 @@ pub(super) fn exited(tx: &Transaction<'_>, v: &View) -> Result<()> {
     Ok(())
 }
 
-// An unanswered prompt owns a separate account reservation. Point the
-// exit report at it, exactly as for a person ending an unknown write.
-fn suspension_target(tx: &Transaction<'_>, b: &machine_link::Session) -> Result<String> {
-    let mut query = tx.prepare(
-        "SELECT id,action FROM attempts JOIN link_targets ON id=attempt_id
-         WHERE scope=? AND destination=? AND epoch=? AND worker=? AND reviewed=0
-         AND (outcome IS NULL OR outcome=?) ORDER BY number DESC",
-    )?;
-    let unknown = a::Outcome::Unknown(a::Unknown {
-        tag: a::UnknownTag::Unknown,
-    });
-    let mut rows = query.query((
-        &b.account,
-        &b.launch.session_id,
-        b.epoch,
-        &b.worker,
-        serde_json::to_vec(&unknown)?,
-    ))?;
-    while let Some(row) = rows.next()? {
-        if matches!(
-            serde_json::from_slice::<Action>(&row.get::<_, Vec<u8>>(1)?)?,
-            Action::Prompt(_)
-        ) {
-            return Ok(row.get(0)?);
-        }
-    }
-    machine::start_id(tx, b)?.context("missing launch")
-}
-
 impl Joined {
+    pub(super) fn unreachable_epoch(&self, session: &str) -> Result<Option<u64>> {
+        self.db.read_with(|tx| {
+            Ok(machine::view(tx, session)?
+                .filter(|v| v.unreachable)
+                .map(|v| v.binding.epoch))
+        })
+    }
+
     pub(super) fn end_worker(&self, owner: &Principal, q: &EndWorker) -> Result<Response> {
         ensure!(matches!(owner, Principal::Person(_)), "person required");
-        ensure!(
-            self.recovered.is_none(),
-            "not accepted: worker end unavailable"
-        );
         let s = &q.session;
-        self.registration(s)?;
+        let reg = self.registration(s)?;
         let principal = serde_json::to_vec(&("end_worker", owner))?;
         let receipt = Response::Accepted(Accepted {
             tag: AcceptedTag::Accepted,
@@ -167,89 +144,26 @@ impl Joined {
         let current = self.db.read(&key(s), None)?.context("unknown session")?;
         let state: Value = serde_json::from_str(&current.proposal.state)?;
         let active = state["cursor"]["attempt_id"] == q.attempt_id;
-        self.enqueue_end(s, command(&q.operation), serde_json::to_string(q)?, |tx| {
-            let v = target(tx, &self.scope, s, &q.attempt_id, active)?;
-
-            ensure!(
-                !tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM service_ops WHERE session=? AND id=?)",
-                    (s, command(&q.operation)),
-                    |r| r.get::<_, bool>(0)
-                )?,
-                "operation conflict"
-            );
-            tx.execute(
-                "INSERT INTO service_reviews VALUES(?,?,?,?)",
-                (s, &q.operation, &q.attempt_id, principal),
-            )?;
-            Ok((v, q.attempt_id.clone()))
-        })?;
-        Ok(receipt)
-    }
-
-    // Use the same single-use control as a manual end. A launch without
-    // a worker identity waits for its snapshot. Never retarget an old end.
-    pub(super) fn end_account_workers(&self) -> Result<()> {
-        let workers = self.db.read_with(|tx| {
-            let mut query = tx.prepare(
-                "SELECT r.session, r.epoch, body FROM link_views JOIN service_runs r USING(session)
-                WHERE r.exited=0 AND NOT EXISTS (SELECT 1 FROM service_ends e
-                WHERE e.session=r.session AND e.epoch=r.epoch)",
-            )?;
-            Ok(query
-                .query_map([], |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, u64>(1)?,
-                        row.get::<_, Vec<u8>>(2)?,
-                    ))
-                })?
-                .collect::<rusqlite::Result<Vec<_>>>()?)
-        })?;
-        for (session, epoch, body) in workers {
-            // Retry a failed worker on the next sweep. Its siblings can stop now.
-            if self.end_suspended_worker(&session, epoch, &body).is_err() {
-                eprintln!("Suspended worker end pending for {session}");
-            }
-        }
-        Ok(())
-    }
-
-    fn end_suspended_worker(&self, s: &str, epoch: u64, body: &[u8]) -> Result<()> {
-        let v: View = serde_json::from_slice(body)?;
-        let b = &v.binding;
-        ensure!(b.launch.session_id == s && b.epoch == epoch, "wrong worker");
-        if b.account != self.scope || v.exited || b.worker.is_none() {
-            return Ok(());
-        }
-        let input =
-            json!({"session":s,"epoch":b.epoch,"worker":b.worker,"reason":"account suspension"});
-        self.enqueue_end(s, format!("account:{}", b.epoch), input.to_string(), |tx| {
-            let current = machine::view(tx, s)?.context("missing worker")?;
-            ensure!(current.binding == *b && !current.exited, "worker changed");
-            let target = suspension_target(tx, b)?;
-            Ok((current, target))
-        })
-    }
-
-    fn enqueue_end(
-        &self,
-        s: &str,
-        input_id: String,
-        input: String,
-        select: impl FnOnce(&Transaction<'_>) -> Result<(View, String)>,
-    ) -> Result<()> {
         let actor = format!("end:{s}");
         let rev = self
             .db
             .read(&actor, None)?
             .map_or(0, |t| t.expected_rev + 1);
+        let cancel = self.db.read_with(|tx| {
+            let v = target(tx, &self.scope, s, &q.attempt_id, active)?;
+            Ok(!v.unreachable && v.turn.as_ref() == Some(&q.attempt_id))
+        })?;
         let id = format!("end:{s}:{}", rev + 1);
-
+        let (id, kind) = if cancel {
+            (format!("cancel:{id}"), "end_cancel")
+        } else {
+            (id, "end_worker")
+        };
+        let input = serde_json::to_string(q)?;
         let turn = serde_json::from_value(
             json!({"actor":actor,"expected_rev":rev,"source_pos":rev+1,
-            "input_id":input_id,"proposal":{"state":"{}","log":[],"messages":[],"timers":[],
-            "answer":{"tag":"accepted"},"effects":[{"effect_id":id,"kind":"end_worker","class":"never_repeat","payload":input}]}}),
+            "input_id":command(&q.operation),"proposal":{"state":"{}","log":[],"messages":[],"timers":[],
+            "answer":{"tag":"accepted"},"effects":[{"effect_id":id,"kind":kind,"class":"never_repeat","payload":input}]}}),
         )?;
         let result = self.db.clone().command_with(
             turn,
@@ -258,23 +172,42 @@ impl Joined {
                 payload: input,
             }),
             |tx| {
-                let (v, target) = select(tx)?;
+                let v = target(tx, &self.scope, s, &q.attempt_id, active)?;
+                ensure!(
+                    cancel == (!v.unreachable && v.turn.as_ref() == Some(&q.attempt_id)),
+                    "worker changed"
+                );
+                if v.unreachable {
+                    self.check_end_provider(&reg, &v)?;
+                }
                 let worker = v.binding.worker.as_ref().context("no matching worker")?;
+                ensure!(
+                    !tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM service_ops WHERE session=? AND id=?)",
+                        (s, command(&q.operation)),
+                        |r| r.get::<_, bool>(0)
+                    )?,
+                    "operation conflict"
+                );
+                tx.execute(
+                    "INSERT INTO service_reviews VALUES(?,?,?,?)",
+                    (s, &q.operation, &q.attempt_id, principal),
+                )?;
                 // Repoint only after the prior control has a durable attempt.
                 // Its receipt remains available under the original operation.
                 ensure!(tx.execute(
                     "INSERT INTO service_ends(session,epoch,worker,target,effect) VALUES(?,?,?,?,?)
                      ON CONFLICT(session,epoch) DO UPDATE SET effect=excluded.effect
-                     WHERE worker=excluded.worker AND target=excluded.target AND ?
+                     WHERE worker=excluded.worker AND target=excluded.target AND NOT ?
                      AND EXISTS(SELECT 1 FROM attempts WHERE attempt_id=service_ends.effect)",
-                    (s, v.binding.epoch, worker, target, &id, input_id.starts_with("command:") && !v.exited),
+                    (s, v.binding.epoch, worker, &q.attempt_id, &id, v.exited),
                 )?==1, "worker not resolved");
                 exited(tx, &v)
             },
         )?;
         ensure!(result == a::Commit::Committed, "concurrent change");
         self.wake_dispatch();
-        Ok(())
+        Ok(receipt)
     }
 
     // Retire native control results without passing them to the session Pack.
@@ -297,6 +230,88 @@ impl Joined {
         Ok(())
     }
 
+    // Cancellation and hibernation require distinct never-repeat claims.
+    // Once cancellation has a receipt and the turn is over, publish the
+    // second control atomically with the worker it belongs to.
+    fn after_cancel(&self, session: &str, epoch: u64, cancel: &str, worker: &str) -> Result<()> {
+        let actor = format!("end:{session}");
+        let rev = self
+            .db
+            .read(&actor, None)?
+            .context("missing End")?
+            .expected_rev
+            + 1;
+        let id = format!("sleep:{cancel}");
+        let input = serde_json::to_string(&json!({"session":session,"worker":worker}))?;
+        let turn = serde_json::from_value(
+            json!({"actor":actor,"expected_rev":rev,"source_pos":rev+1,
+            "input_id":id,"proposal":{"state":"{}","log":[],"messages":[],"timers":[],
+            "answer":{"tag":"accepted"},"effects":[{"effect_id":id,"kind":"end_worker","class":"never_repeat","payload":input}]}}),
+        )?;
+        self.db.clone().command_with(
+            turn,
+            &a::Input::Message(a::Message {
+                tag: a::MessageTag::Message,
+                payload: input,
+            }),
+            |tx| {
+                let v = machine::view(tx, session)?.context("missing worker")?;
+                ensure!(
+                    !v.exited
+                        && v.binding.epoch == epoch
+                        && v.binding.worker.as_deref() == Some(worker)
+                        && (v.turn.is_none() || v.unreachable),
+                    "worker changed"
+                );
+                ensure!(
+                    tx.execute(
+                        "UPDATE service_ends SET effect=? WHERE session=? AND epoch=? AND effect=?",
+                        (&id, session, epoch, cancel)
+                    )? == 1,
+                    "End changed"
+                );
+                Ok(())
+            },
+        )?;
+        Ok(())
+    }
+
+    // A claimed cancel disappears from the unclaimed sweep. Recover the
+    // next step from the durable End even when no other effects are waiting.
+    pub(super) fn continue_ends(&self, pending: &mut Vec<String>) -> Result<()> {
+        let controls = self.db.read_with(|tx| {
+            let mut stmt = tx.prepare(
+                "SELECT e.session,e.epoch,e.effect,e.worker FROM service_ends e
+                JOIN service_runs r USING(session,epoch) JOIN attempts a ON a.attempt_id=e.effect
+                WHERE r.exited=0 AND e.effect GLOB 'cancel:*' AND a.scope=?",
+            )?;
+            let mut controls = Vec::new();
+            for row in stmt.query_map([&self.scope], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, u64>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            })? {
+                let entry = row?;
+                if machine::view(tx, &entry.0)?
+                    .is_some_and(|v| !v.exited && (v.turn.is_none() || v.unreachable))
+                {
+                    controls.push(entry);
+                }
+            }
+            Ok(controls)
+        })?;
+        for (session, epoch, id, worker) in controls {
+            if self.after_cancel(&session, epoch, &id, &worker).is_err() {
+                self.dispatch_status(&session, true)?;
+                pending.push(session);
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn pending_end(&self, session: &str) -> Result<Option<(u64, String, String)>> {
         self.db.read_with(|tx| {
             let Some(v) = machine::view(tx, session)? else {
@@ -305,15 +320,13 @@ impl Joined {
             if v.exited {
                 return Ok(None);
             }
-            Ok(tx
-                .query_row(
-                    "SELECT epoch,effect,worker FROM service_ends
-                 WHERE session=? AND epoch=? AND worker=?
+            Ok(tx.query_row(
+                "SELECT epoch,effect,CASE WHEN effect GLOB 'cancel:*' THEN target ELSE worker END
+                 FROM service_ends WHERE session=? AND epoch=? AND worker=?
                  AND NOT EXISTS(SELECT 1 FROM attempts WHERE attempt_id=effect)",
-                    (session, v.binding.epoch, v.binding.worker),
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-                )
-                .optional()?)
+                (session,v.binding.epoch,v.binding.worker),
+                |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))
+            ).optional()?)
         })
     }
 }

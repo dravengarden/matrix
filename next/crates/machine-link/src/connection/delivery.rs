@@ -254,6 +254,9 @@ impl<L: Ledger> Inner<L> {
         if stream.binding.epoch != req.attempt.epoch || stream.held || stream.worker_fault {
             return Ok(Err(not_written("waiting-binding")));
         }
+        if stream.unreachable && req.action != Action::Hibernate {
+            return Ok(Err(not_written("waiting-worker")));
+        }
         let account = stream.binding.account.clone();
         let kind = match req.action {
             Action::Start => Some(Kind::Start),

@@ -161,16 +161,26 @@ impl Joined {
                         reason: "sent, turn ended without a reply".into(),
                     }));
                 }
-                let open = state["decisions"].as_array().and_then(|all| {
-                    all.iter().find(|d| {
-                        (d["closed"].is_null() || d["closed"] == false)
-                            && d["answer_id"].is_null()
-                            && d["question"]["source"]["attempt_id"] == id
-                    })
-                });
+                // A question the worker closed itself must not hide a later one.
+                let mut open = None;
+                for d in state["decisions"].as_array().into_iter().flatten() {
+                    let q = &d["question"];
+                    if (d["closed"].is_null() || d["closed"] == false)
+                        && d["answer_id"].is_null()
+                        && q["source"]["attempt_id"] == id
+                        && !self.closed(
+                            session,
+                            &id,
+                            q["request"].as_str().unwrap_or_default(),
+                            q["source"]["sequence"].as_u64().unwrap_or(u64::MAX),
+                        )?
+                    {
+                        open = Some(d);
+                        break;
+                    }
+                }
                 let approval = match open {
                     Some(d) => match self.approval(session, &id, &d["question"]) {
-                        Ok(q) if self.closed(session, &id, &q.request, q.sequence)? => None,
                         Ok(q) => Some(q),
                         Err(_) => {
                             return Ok(Visible::Held(Held {
@@ -320,7 +330,10 @@ impl Joined {
         match r {
             Request::Prompt(x) => return self.check_prompt(session, &x.text),
             Request::Resume(_) => return Ok(()),
-            Request::Stop(_) | Request::Approve(_) => {}
+            Request::Stop(_) | Request::Approve(_) => ensure!(
+                self.unreachable_epoch(session)?.is_none(),
+                "not accepted: Worker is not reachable. Use End to check whether the worker stopped."
+            ),
             _ => bail!("invalid action"),
         }
         let latest = self
@@ -415,11 +428,36 @@ impl Joined {
                 .map(Response::ReplyPage)
                 .context("missing reply");
         }
-        let after=match r {
-            Request::History(q)=>q.after.as_ref().map_or(0,|c|c.position),
-            Request::Reasons(q)=>q.after.as_ref().map_or(0,|c|c.position),
-            Request::Lookup(q)=>self.db.read_with(|tx|Ok(tx.query_row("SELECT coalesce(min(rowid)-1,0) FROM service_ops WHERE session=? AND (attempt=? OR id=?)",(session,&q.operation,command(&q.operation)),|row|row.get(0))?))?,
-            _=>0,
+        let after = match r {
+            Request::History(q) => q.after.as_ref().map_or(0, |c| c.position),
+            Request::Reasons(q) => q.after.as_ref().map_or(0, |c| c.position),
+            Request::Lookup(q) => {
+                // Check receipt existence before reading the page. A restored
+                // journal awaiting review cannot prove non-acceptance.
+                let known = q.operation == reg.creation
+                    || self.review_exists(session, &q.operation)?
+                    || self
+                        .db
+                        .item(&key(session), &command(&q.operation))?
+                        .is_some()
+                    || self
+                        .db
+                        .attempt(&q.operation)?
+                        .is_some_and(|(_, a, _)| a.session == *session);
+                if !known {
+                    ensure!(!self.db.needs_review(), "review required");
+                    bail!("never accepted");
+                }
+                self.db.read_with(|tx| {
+                    Ok(tx.query_row(
+                        "SELECT coalesce(min(rowid)-1,0) FROM service_ops
+                         WHERE session=? AND (attempt=? OR id=?)",
+                        (session, &q.operation, command(&q.operation)),
+                        |row| row.get(0),
+                    )?)
+                })?
+            }
+            _ => 0,
         };
         let mut page = self.page(session, &reg, after)?;
         Self::private_issue(owner, &mut page.summary);
@@ -431,19 +469,6 @@ impl Joined {
             }
         }
         if let Request::Lookup(x) = r {
-            ensure!(
-                x.operation == reg.creation
-                    || self.review_exists(session, &x.operation)?
-                    || self
-                        .db
-                        .item(&key(session), &command(&x.operation))?
-                        .is_some()
-                    || self
-                        .db
-                        .attempt(&x.operation)?
-                        .is_some_and(|(_, a, _)| a.session == *session),
-                "unknown attempt"
-            );
             return Ok(Response::LookupResult(LookupResult {
                 not_written: self.not_written(session, &x.operation)?,
                 tag: LookupResultTag::LookupResult,

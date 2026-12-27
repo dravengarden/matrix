@@ -320,6 +320,7 @@ impl Machine {
         let value: Value = serde_json::from_str(text).map_err(|_| Error::Protocol)?;
         if value["frame"]["type"] == "core_command" {
             assert!(self.store.leased());
+            assert_ne!(value["frame"]["command"]["command"], "stop_session");
         }
         if self
             .trace

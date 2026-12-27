@@ -172,8 +172,10 @@ Every command uses `POST /v1/commands` with a JSON body. See
 both languages with `bun contract/build.ts crates/service` and verify with
 `bun contract/build.ts crates/service --check`. The CLI prints one JSON reply
 and exits unsuccessfully on refusal. A transport failure during a change
-leaves its outcome unknown. Inspect the session before acting. The CLI never
-retries a change or follows a redirect.
+leaves its outcome unknown. Inspect the session before acting. The CLI refuses
+redirects. The CLI and page repeat a prompt only when HTTP 409 explicitly
+confirms that a busy or changed session prevented acceptance. They use the
+same operation ID and text for at most two retries, after 50 and 150 ms.
 
 Choose a fresh operation ID for each change. Exact repeats reuse the original
 operation. A repeated create reports the current start state. Reusing an accepted ID with different input fails. Create can take

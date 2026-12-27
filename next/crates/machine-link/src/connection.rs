@@ -1,3 +1,4 @@
+mod absence;
 mod delivery;
 mod evidence;
 mod silence;
@@ -54,6 +55,7 @@ pub(super) struct Inner<L> {
     clock: Box<dyn Fn() -> Instant + Send>,
     last_frame: Instant,
     alarm: Option<std::sync::mpsc::SyncSender<()>>,
+    evidence: absence::Evidence,
     phase: Phase,
     workers: BTreeMap<String, WorkerSnapshot>,
     pending: Option<String>,
@@ -107,6 +109,7 @@ impl<L: Ledger> Link<L> {
                 last_frame: clock(),
                 clock: Box::new(clock),
                 alarm: None,
+                evidence: Default::default(),
                 phase: Phase::Closed,
                 workers: BTreeMap::new(),
                 pending: None,
@@ -157,6 +160,7 @@ impl<L: Ledger> Link<L> {
                 return Err(Error::Untrusted);
             }
             self.arm(i)?;
+            self.register(i);
             i.serial = i.serial.checked_add(1).ok_or(Error::Limit)?;
             let id = Connection(i.serial);
             socket.control(&wire::encode(&MachineFrame::Challenge {
@@ -274,9 +278,6 @@ impl<L: Ledger> Inner<L> {
             && stream.accepts(worker)
         {
             self.ledger.observe(stream, worker.last_runtime_seq)?;
-            if !wire::live(worker) && !stream.exited {
-                self.worker_gone(stream)?;
-            }
             self.replay(id, stream.cursor())?;
         }
         Ok(())
@@ -355,10 +356,20 @@ impl<L: Ledger> Inner<L> {
     }
 
     fn snapshot(&mut self, worker: WorkerSnapshot, initial: bool) -> Result<(), Error> {
+        self.evidence.snapshot(&worker);
         let id = worker.session_id.clone();
         if worker.worker_epoch == format!("broker-{id}") {
             self.invalidate(&id);
             self.workers.remove(&id);
+            if let Some(old) = self.ledger.view(&id)?
+                && old.binding.worker.is_some()
+                && !old.exited
+                && !old.unreachable
+            {
+                let mut missing = old.clone();
+                missing.unreachable = true;
+                self.ledger.bind(&missing, Some(&old), None)?;
+            }
             return Ok(());
         }
         let Some(old) = self.ledger.view(&id)? else {
@@ -401,8 +412,17 @@ impl<L: Ledger> Inner<L> {
             return self.isolate(&id);
         }
         bound.worker_fault = false;
+        bound.unreachable = !bound.exited && !wire::live(&worker);
         if bound != old {
             self.ledger.bind(&bound, Some(&old), None)?;
+        }
+        if !initial
+            && !bound.exited
+            && worker.state == machine_wire::WorkerState::Exited
+            && worker.exit_detail.as_deref() == Some("hibernated")
+        {
+            self.ledger.hibernated(&bound, worker.last_runtime_seq)?;
+            self.retry_reports()?;
         }
         self.workers.insert(id.clone(), worker);
         self.replay_bound(&id, &bound)
@@ -413,6 +433,20 @@ impl<L: Ledger> Inner<L> {
             return Err(Error::Limit);
         }
         let frame = machine_wire::decode_from(machine_wire::FromPeer::Machine, text);
+        if let Ok(MachineFrame::Runtime {
+            frame:
+                Frame::WorkerEvent {
+                    session_id,
+                    worker_epoch,
+                    ..
+                },
+        }) = &frame
+        {
+            self.evidence.seen(session_id);
+            if self.ledger.late(session_id, worker_epoch, text)? {
+                return Ok(());
+            }
+        }
         if let Ok(ref decoded) = frame
             && let Some((account, signal)) = self.ledger.refusal(&self.machine, decoded)?
         {
@@ -427,6 +461,8 @@ impl<L: Ledger> Inner<L> {
             }) if self.phase == Phase::Inventory => {
                 // The link lock covers the complete inventory. Enable replay
                 // for each matched worker before accepting further frames.
+                self.evidence.inventory(self.last_frame, &workers);
+                self.ledger.inventory(&workers)?;
                 self.phase = Phase::Online;
                 for worker in workers {
                     let id = worker.session_id.clone();
@@ -487,9 +523,12 @@ impl<L: Ledger> Inner<L> {
                 ..
             } => {
                 if accepted {
-                    return self.accepted_control(&session_id, &command_id, text);
+                    return self.control_reply(&session_id, &command_id, false, text);
                 }
                 self.ledger.keep(text)?;
+                if reason.as_deref() == Some("session has no live worker") {
+                    return self.control_reply(&session_id, &command_id, true, text);
+                }
                 if !reason
                     .as_deref()
                     .is_some_and(|r| r.starts_with("unhanded:"))
