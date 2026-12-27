@@ -16,20 +16,26 @@ fn end(op: &str, id: &str) -> Value {
 #[tokio::test]
 #[ignore = "staged Pack"]
 async fn bh_lost_stop_only_a_new_person_command_repeats_the_same_turn() -> Result<()> {
-    lost_control(true, false).await
+    lost_control(true, false, false).await
 }
 #[tokio::test]
 #[ignore = "staged Pack"]
 async fn bh_end_worker_after_lost_stop() -> Result<()> {
-    lost_control(true, true).await
+    lost_control(true, true, false).await
 }
 #[tokio::test]
 #[ignore = "staged Pack"]
 async fn bh_lost_end_only_a_new_person_command_repeats_the_same_worker() -> Result<()> {
-    lost_control(false, true).await
+    lost_control(false, true, false).await
 }
 
-async fn lost_control(running: bool, ending: bool) -> Result<()> {
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn bh_late_prompt_evidence_does_not_cancel_the_worker_end_request() -> Result<()> {
+    lost_control(false, true, true).await
+}
+
+async fn lost_control(running: bool, ending: bool, late: bool) -> Result<()> {
     let root = tempfile::tempdir()?;
     let db = Journal::create(&root.path().join("db"), &root.path().join("stamp"))?;
     Joined::install_events(&db)?;
@@ -68,7 +74,10 @@ async fn lost_control(running: bool, ending: bool) -> Result<()> {
     let prior = claim.request().attempt.attempt_id.clone();
     unknown(claim.send(&link).await?);
     link.disconnect(c).unwrap();
-    open(&link, &peer, "again", vec![worker(u64::from(running))]);
+    let c = open(&link, &peer, "again", vec![worker(u64::from(running))]);
+    if late {
+        peer.deliver(&link, c, &started(1, &id), 7).unwrap();
+    }
     s.recover(8).await?;
     call(&s, first).await?;
     assert!(s.reserve(SESSION)?.is_none());

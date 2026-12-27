@@ -4,9 +4,24 @@ use super::*;
 use machine_link::{Action, View};
 use rusqlite::{OptionalExtension, Transaction};
 
-fn target(tx: &Transaction<'_>, scope: &str, session: &str, id: &str) -> Result<View> {
+fn target(
+    tx: &Transaction<'_>,
+    scope: &str,
+    session: &str,
+    id: &str,
+    active: bool,
+) -> Result<View> {
     let v = machine::view(tx, session)?.context("no matching worker")?;
     let r = machine::receipt(tx, scope, id)?.context("no matching worker")?;
+    // Late prompt or Stop evidence cannot undo a person's request for
+    // this worker to end. The original worker and target remain pinned.
+    let repeat = !v.exited
+        && tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM service_ends
+         WHERE session=? AND epoch=? AND worker=? AND target=?)",
+            (session, v.binding.epoch, &v.binding.worker, id),
+            |row| row.get::<_, bool>(0),
+        )?;
     // A dismissed finish is in history, but the Pack still names that
     // prompt as current. Never use an older turn to stop a later one.
     let dismissed = matches!(r.outcome,a::Outcome::Written(_)) && tx.query_row(
@@ -36,7 +51,9 @@ fn target(tx: &Transaction<'_>, scope: &str, session: &str, id: &str) -> Result<
             && v.binding.epoch == r.request.attempt.epoch
             && r.request.attempt.session == session
             && !r.reviewed
-            && (dismissed || stopping || matches!(r.outcome, a::Outcome::Unknown(_)))
+            && (repeat
+                || ((active || v.exited)
+                    && (dismissed || stopping || matches!(r.outcome, a::Outcome::Unknown(_)))))
             && (r.request.action == Action::Start
                 || (matches!(r.request.action, Action::Prompt(_)) && r.worker == v.binding.worker)),
         "no matching worker"
@@ -136,8 +153,7 @@ impl Joined {
                 payload: input,
             }),
             |tx| {
-                let v = target(tx, &self.scope, s, &q.attempt_id)?;
-                ensure!(active || v.exited, "no matching worker");
+                let v = target(tx, &self.scope, s, &q.attempt_id, active)?;
                 let worker = v.binding.worker.as_ref().context("no matching worker")?;
                 ensure!(
                     !tx.query_row(
