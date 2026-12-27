@@ -36,9 +36,9 @@ status first. Only **Start sign-in** begins a login. After a lost answer,
 challenge locally. **Cancel sign-in** requests cancellation and waits for
 the service to confirm it.
 
-The verification address and code are selectable text. The page never
-navigates to the address or saves the challenge in session history or
-browser storage. Code entry appears only when the service asks for input.
+The verified address opens in a separate tab on a click. Copy buttons write
+the address or code to the clipboard only on request. The page clears the
+challenge locally when closed. Clear your clipboard after use. Code entry appears only when the service asks for input.
 A newer login requires a new session to continue working. Earlier Codex
 conversations stay readable.
 
@@ -65,11 +65,11 @@ caller identity or plugin version. Stop both processes when finished.
 Create a session with a first prompt. Send another while the first awaits
 approval. Stop the queued item, check that the first is held, choose Resume in Queue,
 answer the first request, then check History
-and Reasons. Changes from another fixture client appear on the next read.
+and Needs attention. Changes from another fixture client appear on the next read.
 Ctrl+Enter or Command+Enter sends a prompt. Enter inserts a line break.
 
 The visible page reads the list and selected history every 1.5 seconds and
-backs off on a history read failure. Queue and Reasons filter that same
+backs off on a history read failure. Queue and Needs attention filter that same
 snapshot. Earlier scroll positions are preserved while reading. Unsent drafts
 stay in the tab until reload. Check status looks up a service attempt.
 This preview does not follow links to a previous service.
@@ -111,7 +111,14 @@ Use separate private browser profiles until then.
 ## Page sign-in check
 
 The host serves the browser sign-in route at `/auth/sign-in`. Keep it and
-the callback on the same origin. The command API has no provider discovery
+the callback and `POST /auth/sign-out` on the same origin. The session
+cookie is private to the server. The page estimates the one-hour warning
+from the last Sign in click, with a reminder when that time is unknown.
+Locked tabs check for a completed sign-in on focus and every five seconds
+while visible. A successful check reloads the page without sending changes.
+Session titles use the first prompt when available. With no title in list
+responses, the page reads one additional history per poll until it has
+checked the listed sessions. The command API has no provider discovery
 request yet. This page offers only the configured Codex provider. The
 session ID starts with the required `n-` prefix and can be edited.
 

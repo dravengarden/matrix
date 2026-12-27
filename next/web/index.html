@@ -42,7 +42,10 @@
       <h2>Sessions <span id="total"></span></h2>
       <nav id="list"></nav>
       <button id="loginOpen" hidden>Codex sign-in</button>
-      <footer>Matrix · Sessions</footer>
+      <footer>
+        <span id="person"></span>
+        <button id="signOut">Sign out</button>
+      </footer>
     </aside>
     <button id="shade" aria-label="Dismiss session list" tabindex="-1"></button>
     <main>
@@ -64,6 +67,11 @@
         <strong id="title">Sessions</strong><span id="provider"></span
         ><span id="live" role="status">Connecting</span>
       </header>
+      <div id="expiry" class="reminder" role="status" hidden></div>
+      <div id="needsLogin" class="reminder" hidden>
+        Codex sign-in isn’t confirmed.
+        <button id="connect">Sign in to Codex</button>
+      </div>
       <div id="account" role="status" hidden></div>
       <div id="notice" role="alert" hidden></div>
       <div id="uncertain" role="status" hidden></div>
@@ -102,7 +110,7 @@
         <div class="tabs">
           <button id="history" aria-pressed="true">History</button
           ><button id="queue" aria-pressed="false">Queue</button
-          ><button id="reasons" aria-pressed="false">Reasons</button>
+          ><button id="reasons" aria-pressed="false">Needs attention</button>
         </div>
         <div id="scroll" tabindex="0" aria-label="Conversation">
           <div id="thread"></div>
@@ -135,8 +143,11 @@
           Open this address in your browser. Only use a code for a sign-in you
           started.
         </p>
-        <div id="loginUrl" dir="ltr"></div>
+        <a id="loginUrl" dir="ltr" target="_blank" rel="noopener noreferrer"></a>
+        <button id="copyAddress" type="button">Copy address</button>
         <div id="loginCode" dir="ltr" hidden></div>
+        <button id="copyCode" type="button" hidden>Copy code</button>
+        <span role="status" id="copyResult"></span>
         <small id="loginExpiry"></small>
         <form id="loginForm" hidden autocomplete="off">
           <label

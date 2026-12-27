@@ -13,8 +13,8 @@ for (const [name, file] of await assets()) {
   if (name === "index.html") {
     const preview = (await file.text())
       .replace(
-        "Matrix · Sessions</footer>",
-        "Local fixture · Temporary data</footer>",
+        "Welcome to Matrix",
+        "Local preview",
       )
       .replace(
         "You can edit the session ID. Keep the n- prefix.",

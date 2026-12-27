@@ -621,3 +621,35 @@ article:last-child {
   color: var(--warn);
   padding: 10px;
 }
+footer, .reminder {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  overflow-wrap: anywhere;
+}
+.reminder {
+  padding: 8px 16px;
+  background: var(--tint);
+  font-size: 13px;
+}
+.reminder button, #loginChallenge button {
+  color: var(--brand);
+  background: var(--paper);
+  border: 1px solid var(--line);
+}
+#loginUrl, #loginCode {
+  display: block;
+  margin-top: 12px;
+}
+#copyResult {
+  margin-inline-start: 8px;
+}
+nav strong {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.tabs button {
+  padding-inline: 8px;
+}

@@ -10,11 +10,12 @@ const root = process.argv[2] ?? resolve(__dirname, "../target/web");
 
 async function flow(browser, width) {
   const phone = width < 720;
-  const page = await browser.newPage({
+  const context = await browser.newContext({
     viewport: { width, height: phone ? 740 : 900 },
     hasTouch: phone,
     serviceWorkers: "block",
   });
+  const page = await context.newPage();
   page.setDefaultTimeout(3500);
   const failures = [];
   const creates = [];
@@ -31,7 +32,16 @@ async function flow(browser, width) {
   };
   page.on("pageerror", (error) => failures.push(error.message));
   const origin = "https://fixture.invalid";
-  await page.route("**/*", async (route) => {
+  const address = "https://auth.openai.com/codex/device";
+  let confirmed = false;
+  let signOuts = 0;
+  await page.context().addInitScript(() => {
+    window.copies = [];
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: async value => window.copies.push(value) },
+    });
+  });
+  await page.context().route("**/*", async (route) => {
     const request = route.request();
     const url = new URL(request.url());
     const path = url.pathname;
@@ -46,9 +56,19 @@ async function flow(browser, width) {
           body: '<script>location.replace("/")</script>',
         });
       }
-      if (path === "/v1/account") return route.fulfill(signedIn ? {
-        json: { owner, login_confirmed: true, brake_unseen: false, holds: [] },
-      } : refused);
+      if (path === "/auth/sign-out" && request.method() === "POST") {
+        signedIn = false;
+        signOuts++;
+        return route.fulfill({status: 204});
+      }
+      if (path === "/v1/account") {
+        const status = { owner, login_confirmed: confirmed, brake_unseen: false, holds: [] };
+        if (request.postDataJSON().tag === "login_status") {
+          status.login = { state: "sent", request_id: "sample", generation: 2,
+            verification_url: address, user_code: "SAMPLE", expires_at_ms: Date.now()+120000 };
+        }
+        return route.fulfill(signedIn ? { json: status } : refused);
+      }
       if (path === "/v1/commands") {
         const q = request.postDataJSON();
         if (q.tag === "list") {
@@ -62,7 +82,7 @@ async function flow(browser, width) {
         if (q.tag === "history") {
           if (!signedIn) return route.fulfill(refused);
           const summary = sessions.find(s => s.session === q.session);
-          return route.fulfill(summary ? { json: { tag: "record", summary, items: [] } } :
+          return route.fulfill(summary ? { json: { tag: "record", summary, items: [{prompt:"start",text:"Build a clock",state:{tag:"running"}}] } } :
             { status: 400, json: { tag: "error", field: "session", rule: "missing", value: "" } });
         }
         writes.push(q);
@@ -96,6 +116,21 @@ async function flow(browser, width) {
   const name = page.getByLabel("Session ID");
   await name.waitFor();
   assert.equal(visits, 1);
+  assert.equal(await page.locator("#expiry").isVisible(), false);
+  await page.evaluate(() => {
+    localStorage.setItem("matrix.signin.started", String(Date.now() - 56 * 60000));
+    window.dispatchEvent(new Event("online"));
+  });
+  await page.locator("#expiry").filter({hasText: "may end soon"}).waitFor();
+  await page.getByRole("button",{name:"Sign in to Codex"}).click();
+  await page.locator("#loginUrl").waitFor();
+  assert.equal(await page.locator("#loginUrl").getAttribute("href"), address);
+  await page.getByRole("button", {name:"Copy address"}).click();
+  await page.getByRole("button", {name:"Copy code"}).click();
+  assert.deepEqual(await page.evaluate(() => window.copies), [address,"SAMPLE"]);
+  await page.locator("#loginClose").click();
+  assert.equal(await page.locator("#loginUrl").getAttribute("href"), null);
+  confirmed = true;
   const generated = await name.inputValue();
   assert.match(generated, /^n-[a-z0-9-]+$/);
   assert.equal(await name.evaluate((input) => input.checkValidity()), true);
@@ -146,9 +181,15 @@ async function flow(browser, width) {
   await page.locator("#list button").first().waitFor({state:"attached"});
   await sidebar();
   await page.locator("#list button").first().click();
+  await page.locator("#title").filter({hasText:"Build a clock"}).waitFor();
   await text.fill("private draft");
   await expire();
-  await link.click();
+  const other = await page.context().newPage();
+  await other.goto(origin + "/auth/sign-in", {waitUntil:"commit"});
+  await other.locator("#text").waitFor();
+  await other.close();
+  await page.bringToFront();
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await text.waitFor();
   assert.equal(await text.inputValue(), "private draft");
   await text.fill("private prompt just sent");
@@ -182,8 +223,13 @@ async function flow(browser, width) {
   await page.getByText("Send again").waitFor();
   assert.match(await page.innerText("#uncertain"), /private first prompt/);
   assert.equal(writes.length, 4);
+  assert.doesNotMatch(await page.innerText("#uncertain"), /Outcome unknown|create ·/);
+  await sidebar();
+  await page.getByRole("button", {name:"Sign out", exact:true}).click();
+  await link.waitFor();
+  assert.equal(signOuts, 1);
   assert.deepEqual(failures, []);
-  await page.close();
+  await context.close();
 }
 
 async function run() {
