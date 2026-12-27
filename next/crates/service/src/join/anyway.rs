@@ -51,6 +51,7 @@ impl Joined {
                 for w in workers {
                     super::answers::inventory(tx, &self.scope, w)?;
                 }
+                super::waking::absent(tx, &self.scope, workers)?;
                 let mut stmt = tx.prepare("SELECT session FROM service_runs WHERE exited=0")?;
                 for s in stmt.query_map([], |r| r.get::<_, String>(0))? {
                     let s = s?;

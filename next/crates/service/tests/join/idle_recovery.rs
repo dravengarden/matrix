@@ -396,6 +396,38 @@ async fn child_wakes_for_person_after_confirmed_idle() -> Result<()> {
     resume_after_confirmation(lab_owned(100, true).await?).await
 }
 
+/// The report was sent while the line was down. The worker may still be
+/// stopping in the first inventory.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn lost_hibernation_report_is_proven_by_the_next_inventory() -> Result<()> {
+    for stopping in [false, true] {
+        let mut l = lab(100).await?;
+        workers::next(&mut l.ws, "hibernate_session").await?;
+        api(&l.host, &more("later")).await?;
+        event(&mut l.ws, 5, json!({"event":"status","state":"exited"})).await?;
+        quiet(&mut l.ws).await?;
+        if stopping {
+            l.host.child.kill().await?;
+            l.host = Process::start(&l.cfg).await?;
+            l.ws = line(&l.host, &l.key, &l.enc, vec![worker(&l.start, 5)]).await?;
+            quiet(&mut l.ws).await?;
+        }
+        l.host.child.kill().await?;
+        l.host = Process::start(&l.cfg).await?;
+        l.ws = line(&l.host, &l.key, &l.enc, vec![]).await?;
+        let next = workers::next(&mut l.ws, "ensure_session").await?;
+        assert_eq!(next["session"]["agent_session_id"], "thread");
+        assert_eq!(
+            workers::ready(&mut l.ws, &next, "w2").await?["content"][0]["text"],
+            "later"
+        );
+        quiet(&mut l.ws).await?;
+        l.host.stop().await?;
+    }
+    Ok(())
+}
+
 async fn resume_after_confirmation(mut l: Lab) -> Result<()> {
     workers::next(&mut l.ws, "hibernate_session").await?;
     api(&l.host, &more("later")).await?;

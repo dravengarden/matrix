@@ -9,6 +9,37 @@ pub(super) fn unconfirmed(tx: &Transaction<'_>, s: &str) -> Result<Option<String
         SELECT 1 FROM service_hibernated h WHERE h.session=e.session AND h.worker=e.worker AND h.effect=e.effect))",
         [s],|r|r.get(0)).optional()?)
 }
+/// The Machine reports a hibernation once, perhaps while the line is down.
+/// The worker's own exit and a later inventory without it prove the same.
+pub(super) fn absent(
+    tx: &Transaction<'_>,
+    scope: &str,
+    workers: &[machine_wire::WorkerSnapshot],
+) -> Result<()> {
+    let mut stmt = tx.prepare(
+        "SELECT session,e.worker,effect FROM service_ends e JOIN service_runs USING(session,epoch)
+         JOIN link_targets t ON t.id=effect AND t.worker=e.worker
+         WHERE effect GLOB 'end:idle:*' AND exited=1 AND NOT EXISTS(
+         SELECT 1 FROM service_hibernated h WHERE h.session=e.session AND h.worker=e.worker)",
+    )?;
+    let lost = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<Vec<(String, String, String)>>>()?;
+    for (s, worker, effect) in lost {
+        if let Some(v) = machine::view(tx, &s)?
+            && v.binding.account == scope
+            && v.exited
+            && v.binding.worker.as_deref() == Some(&worker)
+            && !workers.iter().any(|w| w.session_id == s)
+        {
+            tx.execute(
+                "INSERT INTO service_hibernated VALUES(?,?,?,?)",
+                (&s, worker, effect, v.position),
+            )?;
+        }
+    }
+    Ok(())
+}
 pub(super) fn pending(tx: &Transaction<'_>, s: &str) -> Result<Option<u64>> {
     let waiting = unconfirmed(tx, s)?.is_some();
     Ok(tx.query_row("SELECT epoch FROM service_runs r WHERE session=? AND
