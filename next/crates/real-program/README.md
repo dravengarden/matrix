@@ -291,3 +291,18 @@ Turn events then carry progress without a synthetic idle snapshot. Older
 runs with an explicit ready event cannot establish prompt delivery with
 this protocol. A session stuck before the first prompt fails the story
 even if the broker successfully admitted the worker.
+
+### Search runs and packaged units
+
+For an uncounted Codex cut sweep, pass `search = true;` to
+`host/vm.nix` with `codex-stop` or `codex-drain`. Each cut gets fresh
+state. The guest logs the individual failures and fails the sweep at
+the end if any case failed. Acceptance keeps the default of stopping
+on the first failure. A control story must complete to enumerate cuts.
+
+For the packaged login test, supply the matching service output and
+`installation` output to `host/packaged.nix`, with `unit = null;`.
+The guest uses the installation's systemd unit, temporary initialization
+drop-in and credential paths. The drop-in is removed before normal startup.
+The sign-in key and provider login are synthetic. The older standalone
+unit fixture remains available by omitting `installation`.

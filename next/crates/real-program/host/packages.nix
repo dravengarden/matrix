@@ -1,4 +1,4 @@
-{ pkgs, host, python, acpWorker, candidate, packages, suite, setup }:
+{ search ? false, pkgs, host, python, acpWorker, candidate, packages, suite, setup }:
 assert builtins.elem suite [ "codex" "startup" "antigravity" "normal" "refusals" "codex-refusals" "codex-login" "codex-thread" "codex-number" "codex-control" "codex-stop" "codex-drain" "codex-hold" "codex-background" ];
 assert acpWorker != null;
 let
@@ -48,16 +48,23 @@ pkgs.testers.runNixOSTest {
     if "${suite}" in ("antigravity", "normal"):
         guest.succeed("bash /etc/floor.sh")
     cuts = "${suite}" in ("codex-stop", "codex-drain")
+    if cuts and ${if search then "True" else "False"}:
+        guest.succeed("touch /run/search-cuts")
     status, output = guest.execute(
         "set -o pipefail; "
         "runuser -u fixture -- env XDG_RUNTIME_DIR=/run/user/1000 "
         "${pkgs.lib.optionalString (suite == "codex-login") "systemd-run --user --pipe --wait --collect -p Delegate=yes "}"
         "${python}/bin/python3 -u /etc/installed.py "
         "${candidate}/bin/next-machine-copy ${worker} ${suite} ${packages.codex} ${pkgs.lib.optionalString (builtins.elem suite ["antigravity" "normal" "refusals"]) (toString packages.antigravity)}"
-        + (" 2>&1 | tee /dev/console" if cuts else ""),
+        + (" 2>&1 | tee /dev/ttyS0" if cuts else ""),
         timeout=2400)
     if not cuts:
         print(output)
+    else:
+        # /dev/console can select tty0. Keep a compact, clean summary too.
+        for line in output.splitlines():
+            if line.startswith(("failed cut", "held unknown", "first visible", "codex-", "AssertionError")):
+                print("summary", line[:320])
     guest.succeed("test ! -e /run/user/1000/story/codex/overlap")
     if "${suite}" in ("codex-thread", "codex-number", "codex-control"):
         for frame in guest.succeed("cat /run/user/1000/story/codex/worker-events.jsonl").splitlines():

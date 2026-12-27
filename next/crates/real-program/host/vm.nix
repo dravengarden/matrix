@@ -1,4 +1,4 @@
-{ pkgs, candidate, binaries, pack, workerd, suite ? "both", edge ? null, packages ? null, acpWorker ? null }:
+{ pkgs, candidate, binaries, pack, workerd, search ? false, suite ? "both", edge ? null, packages ? null, acpWorker ? null }:
 let
   python = pkgs.python3.withPackages (ps: [ ps.websockets ]);
   worker = pkgs.writeShellScript "guest-worker" ''
@@ -27,7 +27,7 @@ let
 in if edge != null then
   import ./tls.nix { inherit pkgs common host python worker candidate pack suite edge acpWorker packages; }
 else if packages != null then
-  import ./packages.nix { inherit pkgs host python acpWorker candidate packages suite setup; }
+  import ./packages.nix { inherit search pkgs host python acpWorker candidate packages suite setup; }
 else if suite == "wide" || suite == "silent" then
   import ./remote.nix { inherit pkgs common host python worker candidate pack suite; }
 else pkgs.testers.runNixOSTest {

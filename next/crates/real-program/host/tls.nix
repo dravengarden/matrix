@@ -47,7 +47,9 @@ in pkgs.testers.runNixOSTest {
       NEXT_UPSTREAM=127.0.0.1:8100
     '';
   };
-  nodes.peer.imports = [ common network ];
+  nodes.peer.imports = [ common network (pkgs.lib.optionalAttrs real {
+    environment.etc."story.py".source = ../story.py;
+  }) ];
   testScript = ''
     import time
     case = "${suite}"
@@ -91,8 +93,11 @@ in pkgs.testers.runNixOSTest {
         mark(peer, "remote")
         if loss:
             mark(peer, "loss")
+        start_resident("resident", first)
+
+    def start_resident(unit, first):
         root = home + "/codex" if real else home
-        peer.succeed(launch + "resident ${candidate}/bin/next-machine-copy --no-browser "
+        peer.succeed(launch + unit + " ${candidate}/bin/next-machine-copy --no-browser "
                      "--machine-id fixture --service-id ${name} "
                      "--socket " + root + "/broker --provider-usage-socket " + root + "/usage "
                      "--state-dir " + root + "/state --workspace fixture=" + home + "/workspace "
@@ -157,7 +162,9 @@ in pkgs.testers.runNixOSTest {
             if case == "restart":
                 peer.succeed(user + "systemctl --user is-failed resident")
                 peer.succeed(user + "rm -f " + home + "/codex/broker " + home + "/codex/usage")
-                peer.succeed(user + "systemctl --user restart resident")
+                # The transient unit retains the first launch's one-use token.
+                # Reuse only the enrolled state and leave the worker running.
+                start_resident("resident-restarted", False)
             elif case != "tls":
                 duration = 36 if case == "silent" else 300
                 time.sleep(max(0, duration - (time.monotonic() - start)))
@@ -204,6 +211,8 @@ in pkgs.testers.runNixOSTest {
             print("TLS verified",case,calls)
         mark(service,"finish")
     finally:
+        if real and peer.booted:
+            print("ACP calls at teardown", peer.execute("cat " + home + "/codex/provider-calls")[1].splitlines())
         print(service.succeed("journalctl -b -u matrix-next-edge --no-pager -n 8"))
         for node in (service,peer):
             if node.booted:

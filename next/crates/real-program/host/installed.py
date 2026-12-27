@@ -164,7 +164,7 @@ class Installed(Host):
               plugin["materialization_state"], file=sys.stderr)
         assert plugin["state"] == "active"
         if self.mode == "normal":
-            if sys.argv[3] == "startup":
+            if self.local and sys.argv[3] == "startup":
                 self.call("create", "one", first="one", provider=self.provider)
                 self.until(lambda: self.snapshot and self.snapshot["state"] == "running"
                            and any(e["event"] == "status" and e["state"] == "running"

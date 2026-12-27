@@ -120,7 +120,12 @@ def endpoint():
             self.pump(1)
             assert self.snapshot["agent_session_id"] == "guest-thread-codex"
             assert [i["text"] for i in self.state["items"]] == ["one"]
-            assert self.state["items"][0]["state"]["tag"] in ("unknown","held","ended")
+            print("after End anyway", self.case, self.state["items"][0]["state"]["tag"],
+                  "answers",len(self.answers()),"commands",[w.split()[0] for w in self.writes],flush=True)
+            # This story waited for a reply before the kill. Closing that
+            # written turn must preserve the reply, including in HTTP history.
+            result = self.state["items"][0]["state"]
+            assert result["tag"] == "delivered" and result["reply"] == "answer first", result["tag"]
             assert self.answers() == ["answer first"]
             self.verify_calls()
 

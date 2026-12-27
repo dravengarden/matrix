@@ -21,8 +21,10 @@ from login import CODE, MARKER, URL, package
 
 SERVICE = "matrix-next"
 BIN = Path("/opt/matrix-next/current/service/bin")
-STATE = Path("/var/lib/matrix-next")
-AUTH = Path("/var/lib/matrix-next-signin")
+SHIPPED = Path("/run/guest-shipped-unit").exists()
+BASE_STATE = Path("/var/lib/matrix-next")
+STATE = BASE_STATE/"store" if SHIPPED else BASE_STATE
+AUTH = BASE_STATE/"signin" if SHIPPED else Path("/var/lib/matrix-next-signin")
 SOCKET = AUTH/"account.sock"
 ROOT = BASE/"codex"
 CONTENT = ROOT/"package"
@@ -84,8 +86,12 @@ def as_service(*args):
 def configure():
     # Matches service/tests/host.rs and tests/join/websocket.rs, without
     # seeding a login, person, authority or ledger row.
-    for directory in (STATE, AUTH, Path("/var/lib/matrix-next-witness")):
-        directory.mkdir(mode=0o700, exist_ok=True)
+    if SHIPPED:
+        BASE_STATE.mkdir(mode=0o700, exist_ok=True)
+        shutil.chown(BASE_STATE, SERVICE, SERVICE)
+    witness = BASE_STATE/"witness" if SHIPPED else Path("/var/lib/matrix-next-witness")
+    for directory in (STATE, AUTH, witness):
+        directory.mkdir(mode=0o700, exist_ok=True, parents=True)
         shutil.chown(directory, SERVICE, SERVICE)
     config = Path("/etc/matrix-next")
     config.mkdir(mode=0o700)
@@ -134,12 +140,20 @@ def configure():
                ledger=str(STATE/"ledger"), witness="/var/lib/matrix-next-witness/head",
                backup=str(STATE/"copies"), page=str(page), account=account, plugins=[session,program],
                provider_kinds={program["digest"]:"codex"}, machines={"fixture":sha(TOKEN.encode())[7:]})
-    (STATE/"copies").mkdir()
-    shutil.chown(STATE/"copies", SERVICE, SERVICE)
+    if SHIPPED:
+        shutil.copyfile(admin/"client", config/"signin-key.json")
+        (admin/"client").unlink()
+        signin["client_secret_file"] = "/run/credentials/matrix-next.service/signin-key.json"
+        cfg.update(witness=str(witness/"generation"), backup=str(BASE_STATE/"backups"))
+    else:
+        (STATE/"copies").mkdir()
+        shutil.chown(STATE/"copies", SERVICE, SERVICE)
     for path in [admin, *admin.rglob("*")]:
         shutil.chown(path, SERVICE, SERVICE)
     settings = config/"service.json"
     settings.write_text(json.dumps(cfg))
+    if SHIPPED:
+        return  # The unit initializes with its own credentials and init.conf.
     initial = STATE/"init.json"
     shutil.copyfile(settings, initial)
     shutil.chown(initial, SERVICE, SERVICE)
