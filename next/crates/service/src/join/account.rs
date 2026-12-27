@@ -77,9 +77,7 @@ pub fn account_refusal(
         || binding.launch.session_id != *session_id
         || binding.launch.agent_no != *agent_no
         || binding.worker.as_ref() != Some(worker_epoch)
-        || view.worker_fault
         || view.exited
-        || matches!(event, RuntimeEvent::TurnEnded { turn_id, .. } if view.turn() != Some(turn_id))
         || *runtime_seq <= view.cursor()
     {
         return Ok(None);

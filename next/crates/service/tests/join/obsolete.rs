@@ -314,3 +314,69 @@ async fn worker_exit_retires_unsent_person_end() -> Result<()> {
     assert_eq!(s.peer.commands().len(), 3);
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn next_question_after_worker_resolution() -> Result<()> {
+    answer_next_question(false).await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn next_question_after_offline_approval_retired() -> Result<()> {
+    answer_next_question(true).await
+}
+
+async fn answer_next_question(offline: bool) -> Result<()> {
+    let mut s = Scene::new().await?;
+    let ask = |n, id: &str| {
+        event(
+            n,
+            json!({
+                "event":"permission_request","request_id":id,
+                "tool_call":{"title":id},"options":[{"option_id":"yes"}]
+            }),
+        )
+    };
+    let approve = |id: &str, sequence| {
+        json!({
+            "tag":"approve","session":SESSION,"operation":format!("approve-{id}"),
+            "request":id,"option":"yes","epoch":1,"sequence":sequence
+        })
+    };
+    s.feed(&ask(2, "q1"));
+    s.lab.service.recover(7).await?;
+    if offline {
+        s.link.disconnect(s.c).unwrap();
+        call(&s.lab.service, approve("q1", 1)).await?;
+        s.reconnect(2);
+    }
+    let service = &s.lab.service;
+    s.feed(&event(
+        3,
+        json!({"event":"permission_resolved","request_id":"q1","option_id":null}),
+    ));
+    service.recover(8).await?;
+    if offline {
+        let receipt = call(
+            service,
+            json!({"tag":"lookup","session":SESSION,"operation":"approve-q1"}),
+        )
+        .await?;
+        assert_eq!(receipt["not_written"], "question-closed");
+    }
+    s.feed(&ask(4, "q2"));
+    service.recover(9).await?;
+    let h = history(service).await?;
+    let card = &h["items"][0]["state"]["approval"];
+    assert_eq!(card["request"], "q2");
+    assert_eq!(card["sequence"], 2);
+    call(service, approve("q2", 2)).await?;
+    let answer = service.reserve(SESSION)?.expect("second answer");
+    assert!(
+        matches!(&answer.request().action,Action::Permission{request,option,..} if request=="q2" && option=="yes")
+    );
+    answer.send(&s.link).await?;
+    assert_eq!(s.peer.commands().len(), 3);
+    Ok(())
+}

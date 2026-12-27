@@ -1,0 +1,216 @@
+use super::*;
+async fn codex_line() -> Result<(Lab, Line, Machine, Connection, String)> {
+    let (lab, link, peer, _, id) = prompt().await?;
+    drop(link);
+    let mut adapter = account::adapter(lab.db.clone(), lab.service.clone(), lab.store.clone());
+    let old = adapter.view(SESSION).unwrap().unwrap();
+    let mut v = old.clone();
+    v.binding.launch.provider = "codex".into();
+    adapter.bind(&v, Some(&old), None).unwrap();
+    let link = Link::new("node".into(), adapter, lab.store.clone());
+    let c = open(&link, &peer, "again", {
+        let mut w = worker(0);
+        w["launch"]["provider"] = json!("codex");
+        vec![w]
+    });
+    Ok((lab, link, peer, c, id))
+}
+fn failed(n: u64, id: &str) -> String {
+    event(
+        n,
+        json!({"event":"turn_ended","turn_id":id,"stop_reason":"error: Internal error: {\"codexErrorInfo\":\"usageLimitExceeded\"}"}),
+    )
+}
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn foreign_turn_failure_holds_the_account() -> Result<()> {
+    for kind in ["foreign", "two-ids", "returned"] {
+        let (lab, link, peer, c, id) = codex_line().await?;
+        let mut n = 1;
+        let turn = if kind == "returned" { id.as_str() } else { "x" };
+        if kind == "returned" {
+            peer.deliver(&link, c, &event(n, returned(&id)), 4).unwrap();
+            n += 1;
+        }
+        let cmd = if kind == "two-ids" { id.as_str() } else { turn };
+        let r = peer.deliver(
+            &link,
+            c,
+            &event(
+                n,
+                json!({"event":"turn_started","turn_id":turn,"command_id":cmd}),
+            ),
+            5,
+        );
+        let e = peer.deliver(&link, c, &failed(n + 1, turn), 6);
+        r.unwrap();
+        e.unwrap();
+        assert_eq!(lab.state().holds.len(), 1, "{kind}");
+    }
+    Ok(())
+}
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn foreign_turn_question_then_exit() -> Result<()> {
+    for q in [false, true] {
+        let (lab, link, peer, c, _) = prompt().await?;
+        let mut n = 1;
+        let mut put = |b: Value| {
+            peer.deliver(&link, c, &event(n, b), 5).unwrap();
+            n += 1;
+        };
+        put(json!({"event":"turn_started","turn_id":"x","command_id":"x"}));
+        if q {
+            put(
+                json!({"event":"permission_request","request_id":"r","tool_call":{"title":"t"},"options":[{"option_id":"y"}]}),
+            );
+        }
+        put(json!({"event":"turn_ended","turn_id":"x","stop_reason":"done"}));
+        put(json!({"event":"status","state":"exited"}));
+        lab.service.recover(6).await?;
+        assert_eq!(through(&lab)?, if q { 5 } else { 4 });
+        for i in 0..if q { 3 } else { 2 } {
+            let h = history(&lab.service).await?;
+            let issue = h["summary"]["issue"]["input_id"].as_str().unwrap();
+            call(&lab.service,json!({"tag":"dismiss","session":SESSION,"operation":format!("rev{i}"),"input_id":issue})).await?;
+            lab.service.recover(9).await?;
+        }
+        assert!(history(&lab.service).await?["summary"]["issue"].is_null());
+        call(
+            &lab.service,
+            json!({"tag":"resume","operation":"res","session":SESSION}),
+        )
+        .await?;
+        assert_eq!(peer.commands().len(), 2);
+    }
+    Ok(())
+}
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn faulted_worker_refusal() -> Result<()> {
+    let (lab, link, peer, c, id) = codex_line().await?;
+    let codex = |s: String| s.replace("\"provider\":\"fixture\"", "\"provider\":\"codex\"");
+    peer.deliver(&link, c, &started(1, &id), 5).unwrap();
+    let bad = codex(snap("w", 1, "running")).replace("\"cwd\":\"/\"", "\"cwd\":\"/other\"");
+    peer.deliver(&link, c, &bad, 6).unwrap();
+    let fault = lab.db.read_with(|tx| {
+        let raw: Vec<u8> = tx.query_row(
+            "SELECT body FROM link_views WHERE session=?",
+            [SESSION],
+            |r| r.get(0),
+        )?;
+        Ok(serde_json::from_slice::<machine_link::View>(&raw)?.worker_fault)
+    })?;
+    assert!(fault);
+    peer.deliver(&link, c, &failed(2, &id), 7).unwrap();
+    assert_eq!(lab.state().holds.len(), 1);
+    Ok(())
+}
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn new_launch_after_refused_start() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let db = Journal::create(&root.path().join("db"), &root.path().join("stamp"))?;
+    Joined::install_events(&db)?;
+    let cat = catalog().await?;
+    let service = fixture_service(db.clone(), cat.clone(), "fixture".into());
+    let lab = Lab {
+        root,
+        db,
+        cat,
+        service,
+        store: Store::default(),
+    };
+    let link = lab.line();
+    link.enroll(enrollment()).unwrap();
+    link.bind(session(SESSION, None)).unwrap();
+    let peer = lab.peer();
+    let c = open(&link, &peer, "one", vec![]);
+    call(&lab.service,json!({"tag":"create","provider":"fixture","session":SESSION,"operation":"one","first":"first"})).await?;
+    let s = lab.service.reserve(SESSION)?.unwrap();
+    let id = s.request().attempt.attempt_id.clone();
+    unknown(s.send(&link).await?);
+    let nack = frame(
+        json!({"type":"command_ack","session_id":SESSION,"command_id":format!("ensure:{SESSION}"),"accepted":false,"reason":"unhanded: provider package missing"}),
+    );
+    peer.deliver(&link, c, &nack, 3).unwrap();
+    assert!(matches!(lab.receipt(&id), Some(Outcome::NotWritten(_))));
+    lab.service.recover(4).await?;
+    call(
+        &lab.service,
+        json!({"tag":"resume","operation":"res","session":SESSION}),
+    )
+    .await?;
+    let mut same = session(SESSION, None);
+    same.epoch = 2;
+    let mut fresh = same.clone();
+    fresh.launch.provider_version = "2".into();
+    fresh.launch.generation = "build2".into();
+    link.bind(fresh).unwrap();
+    assert_eq!(link.bind(same), Err(Error::Conflict));
+    Ok(())
+}
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn altered_launch_provider_holds_without_claiming() -> Result<()> {
+    for provider in ["claude-code", "other"] {
+        let root = tempfile::tempdir()?;
+        let db = Journal::create(&root.path().join("db"), &root.path().join("stamp"))?;
+        Joined::install_events(&db)?;
+        let cat = catalog().await?;
+        let service = fixture_service(db.clone(), cat.clone(), "fixture".into());
+        let lab = Lab {
+            root,
+            db,
+            cat,
+            service,
+            store: Store::default(),
+        };
+        let link = lab.line();
+        link.enroll(enrollment()).unwrap();
+        let mut route = session(SESSION, None);
+        route.launch.provider = provider.into();
+        link.bind(route).unwrap();
+        let peer = lab.peer();
+        let _c = open(&link, &peer, "one", vec![]);
+        call(&lab.service,json!({"tag":"create","provider":"fixture","session":SESSION,"operation":"one","first":"first"})).await?;
+        let start = lab.service.reserve(SESSION)?.unwrap();
+        let id = start.request().attempt.attempt_id.clone();
+        let outcome = start.send(&link).await?;
+        assert!(peer.commands().is_empty(), "{provider}");
+        assert!(lab.db.attempt(&id)?.is_none());
+        assert!(matches!(outcome, Outcome::NotWritten(_)));
+        let h = history(&lab.service).await?;
+        assert_eq!(h["summary"]["issue"]["state"], "held");
+        assert!(
+            h["summary"]["issue"]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("provider")
+        );
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "staged Pack"]
+fn journal_refuses_altered_provider_before_claim() {
+    for provider in ["claude-code", "other"] {
+        let (lab, _link) = setup(false);
+        lab.effect("start", Action::Start);
+        let mut adapter = account::adapter(lab.db.clone(), lab.service.clone(), lab.store.clone());
+        let old = adapter.view(SESSION).unwrap().unwrap();
+        let mut v = old.clone();
+        v.binding.launch.provider = provider.into();
+        adapter.bind(&v, Some(&old), None).unwrap();
+        let candidate = lab.service.reserve(SESSION).unwrap().unwrap();
+        assert!(
+            matches!(
+                adapter.claim(candidate.request(), &v),
+                Err(Error::Untrusted)
+            ),
+            "{provider}"
+        );
+        assert!(lab.db.attempt("start").unwrap().is_none());
+    }
+}

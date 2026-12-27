@@ -541,6 +541,12 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                         refused = Some(Error::Unclaimed);
                         anyhow::bail!("stale preview");
                     }
+                    if !Joined::registration_in(tx, &a.session)?.is_some_and(|reg| {
+                        Joined::permits_launch(&reg.provider, &v.binding.launch.provider)
+                    }) {
+                        refused = Some(Error::Untrusted);
+                        anyhow::bail!("launch provider not admitted");
+                    }
                     if !available(tx, request, v, &candidate.item)? {
                         refused = Some(Error::Busy);
                         anyhow::bail!("pending attempt");

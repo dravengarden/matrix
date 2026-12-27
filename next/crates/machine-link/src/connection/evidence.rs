@@ -19,9 +19,7 @@ impl<L: Ledger> Inner<L> {
                 || old.binding.launch.provider_account_id != next.binding.launch.provider_account_id
                 || old.binding.launch.agent_no != next.binding.launch.agent_no
                 || (old.binding.launch != next.binding.launch
-                    && !(old.exited
-                        && old.binding.worker.is_some()
-                        && next.binding.epoch > old.binding.epoch))
+                    && !(old.exited && next.binding.epoch > old.binding.epoch))
             {
                 return Err(Error::Conflict);
             }
