@@ -2,7 +2,7 @@ import { isBrowserHash } from "./standaloneBrowser/route";
 import { createNotificationPresence } from "./notificationPresence";
 import { isPinnedDocHash, usePinnedDocRoute } from "./pinnedDocs/navigation";
 import { isEvalsHash } from "./evals/route";
-import { useDraftRoute } from "./documents/navigation";
+import { isDraftsHash, useDraftRoute } from "./documents/navigation";
 import { useEffect, useSyncExternalStore } from "react";
 import { persisted } from "@cowboy/state-store";
 import { createDualKeyStorage, readDualStorage, safeSessionStorage, writeDualStorage } from "./storageCompat";
@@ -55,7 +55,7 @@ rememberSession(activeSessionId);
 
 // Hash routes for workspace items that are not a Session.
 function standaloneWorkspaceHash(hash: string): boolean {
-  return /^#drafts(?:\/|$)/.test(hash) || isPinnedDocHash(hash) || isEvalsHash(hash) || isBrowserHash(hash);
+  return isDraftsHash(hash) || isPinnedDocHash(hash) || isEvalsHash(hash) || isBrowserHash(hash);
 }
 
 function presentSession(): string | null {

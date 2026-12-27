@@ -1,6 +1,7 @@
 import { SvgIcon, type SvgIconProps } from "@mui/material";
 import type { ProviderCatalogEntry } from "@cowboy/provider-ui";
 import { memo, useId } from "react";
+import { bundledMark } from "./service/serviceProviderMarks";
 import {
   cachedProviderPresentationEntry,
   useProviderCatalogSnapshot,
@@ -32,9 +33,9 @@ export const ProviderIcon = memo(function ProviderIcon({
   const manifest = presentationEntry?.manifest;
   const asset = manifest?.ui.assets.find((candidate) =>
     candidate.id === manifest.display.icon_asset
-  );
+  ) ?? bundledMark(provider);
   const gradientId = `provider-icon-gradient-${useId().replaceAll(":", "")}`;
-  if (!asset || !manifest) return null;
+  if (!asset) return null;
   if (asset.content.kind === "vector_path") {
     const gradient = asset.content.gradient;
     return (

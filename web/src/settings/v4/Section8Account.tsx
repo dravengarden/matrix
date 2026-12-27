@@ -24,6 +24,7 @@ import { createPortal } from "react-dom";
 import type { ProductLogoutScope } from "../../auth/authApi";
 import { corePasskeysEnabled } from "../../auth/coreSecurity";
 import { ProductAccountSecurity } from "../../auth/ProductAccountSecurity";
+import { personName } from "../../auth/authTypes";
 import { useProductAuth } from "../../auth/ProductAuthGate";
 import { ProductDevicesPanel } from "../../auth/ProductDevicesPanel";
 import { ProductSessionCapacityPanel } from "../../auth/ProductSessionCapacityPanel";
@@ -176,6 +177,7 @@ function AccountIdentityCardBody(): React.JSX.Element {
       : me.primary_auth_method && me.primary_auth_method !== "password"
         ? me.primary_auth_method
         : "Password";
+  const name = personName(me);
   const protectionRows = currentSessionProtectionItems(me, passkeys, session, serverNowMs);
   const passkeysEnabled = corePasskeysEnabled(passkeys);
   const held = heldReason("settings.security");
@@ -198,6 +200,7 @@ function AccountIdentityCardBody(): React.JSX.Element {
     <Stack spacing={1.5} data-section-8-identity>
       <Stack direction="row" alignItems="center" justifyContent="space-between" spacing={1.25}>
         <Box sx={{ minWidth: 0 }}>
+          {name !== undefined && <>
           <Box
             sx={{
               fontSize: UI_TYPE.md,
@@ -205,7 +208,7 @@ function AccountIdentityCardBody(): React.JSX.Element {
               color: tokens.text.primary,
             }}
           >
-            {me.account}
+            {name}
           </Box>
           <Box sx={{ fontSize: UI_TYPE.xs, color: tokens.text.secondary }}>
             Primary sign-in · {methodLabel}
@@ -213,6 +216,7 @@ function AccountIdentityCardBody(): React.JSX.Element {
               ? ` · ${me.passkey_count} ${me.passkey_count === 1 ? "Passkey" : "Passkeys"}`
               : ""}
           </Box>
+          </>}
         </Box>
         <Stack direction="row" alignItems="center" spacing={0.75}>
           <StatusBadge tone="success" label="Signed in" />

@@ -63,6 +63,8 @@ export interface NewServiceBoot {
   readonly running?: boolean;
   /** Prompts that wait in the open session. */
   readonly queued?: number;
+  /** No answer comes back when the page asks for push. */
+  readonly pushLost?: boolean;
 }
 
 export interface NewServiceControls {

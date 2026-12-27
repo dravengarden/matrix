@@ -64,3 +64,8 @@ opens the page against a stand-in service whose list can be late. On phone and
 desktop, in Chromium and WebKit, it creates, opens and reloads a conversation
 that the saved list lacks. It compares the session of each arriving prompt with
 the conversation on the screen. Run it for every changed page.
+
+In the pinned WebKit a second navigation during the first installation of a
+service worker leaves that installation stuck until the browser restarts. A
+page without any code of ours does the same. A check that opens the page twice
+in a cold profile waits for `navigator.serviceWorker.ready` in between.

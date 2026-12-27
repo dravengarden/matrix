@@ -9,20 +9,25 @@ import type { Call } from "./service.ts";
 
 const path = "/v1/push";
 const ENABLE = "Enable new session notifications";
+export const AWAY =
+  "Connection problem: the new Matrix did not answer. Open this page again when it is back.";
 const init = (): RequestInit => ({
   cache: "no-store",
   redirect: "error",
   credentials: "same-origin",
   signal: AbortSignal.timeout(10000),
 });
-export async function sender(call: Call): Promise<string | undefined> {
+/** The key when the service offers push, undefined when it does not, and
+ * `away` when no answer says which. */
+export async function sender(call: Call): Promise<{ key: string } | "away" | undefined> {
   try {
     const response = await call(path, init());
-    if (!response.ok) return undefined;
+    if (response.status === 404) return undefined;
+    if (!response.ok) return "away";
     const key = decodeServerKey(await response.json());
-    return key instanceof Refusal ? undefined : key.public_key;
+    return key instanceof Refusal ? undefined : { key: key.public_key };
   } catch {
-    return undefined;
+    return "away";
   }
 }
 export async function updateSubscription(
@@ -64,15 +69,24 @@ function sameSender(sub: PushSubscription, key: Uint8Array): boolean {
 // Browser permission is requested only by an explicit press.
 export async function mountPush(box: HTMLElement, call: Call): Promise<void> {
   const able = "PushManager" in window && "serviceWorker" in navigator;
-  const raw = able ? await sender(call) : undefined;
+  const offer = able ? await sender(call) : undefined;
   if (!box.isConnected) return;
-  if (raw === undefined) {
+  if (offer === "away") {
+    if (Reflect.get(globalThis, "matrixOnlyNew") === true) {
+      const lost = document.createElement("p");
+      lost.setAttribute("role", "status");
+      lost.textContent = AWAY;
+      box.append(heldButton(ENABLE, AWAY), lost);
+    }
+    return;
+  }
+  if (offer === undefined) {
     // Beside the old server its own notification settings are still there.
     if (Reflect.get(globalThis, "matrixOnlyNew") === true)
       box.append(heldButton(ENABLE, able ? LATER : "This browser cannot receive notifications"));
     return;
   }
-  const key = Uint8Array.from(atob(raw.replaceAll("-", "+").replaceAll("_", "/")), (c) =>
+  const key = Uint8Array.from(atob(offer.key.replaceAll("-", "+").replaceAll("_", "/")), (c) =>
     c.charCodeAt(0),
   );
   if (key.length !== 65 || key[0] !== 4) return;

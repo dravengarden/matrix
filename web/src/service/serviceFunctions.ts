@@ -82,6 +82,7 @@ export const SERVICE_RULES = {
   "page.trash": page,
   "page.browsers": page,
   "page.documents": page,
+  "page.drafts": page,
   "page.undo": page,
   "page.evals": page,
   "settings.agents": page,

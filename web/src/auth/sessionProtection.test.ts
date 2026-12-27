@@ -52,6 +52,17 @@ test("session protection formats service policy without hiding configured fields
   ]);
 });
 
+test("the page of the new Matrix shows no name and no state it was not told", () => {
+  Object.assign(globalThis, { matrixOnlyNew: true });
+  try {
+    assertEquals(currentSessionProtectionItems(me, undefined, undefined, 0), [
+      { label: "Full sign-in", value: "Due in 30d" },
+    ]);
+  } finally {
+    Object.assign(globalThis, { matrixOnlyNew: false });
+  }
+});
+
 test("current session protection distinguishes browser, Passkey, and full sign-in state", () => {
   assertEquals(currentSessionProtectionItems(me, passkeys, session, 0), [
     { label: "This browser", value: "Signed in as draven" },

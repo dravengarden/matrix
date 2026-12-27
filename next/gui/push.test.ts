@@ -1,5 +1,12 @@
 import { test, expect } from "bun:test";
 import { sender, updateSubscription } from "./push.ts";
+test("no answer about push is a lost connection, not a missing function", async () => {
+  expect(await sender(async () => new Response("", { status: 404 }))).toBeUndefined();
+  for (const status of [401, 502, 503])
+    expect(await sender(async () => new Response("", { status }))).toBe("away");
+  expect(await sender(() => Promise.reject(new TypeError("offline")))).toBe("away");
+  expect(await sender(async () => new Response("<html>"))).toBe("away");
+});
 test("push needs a service offer and a matching receipt, with no retry after a cut", async () => {
   const writes: unknown[] = [];
   const sub = { endpoint: "https://push.invalid/example", keys: { auth: "one", p256dh: "two" } };

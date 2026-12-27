@@ -235,6 +235,8 @@ test("no shortcut, address or event gets around a held function", async ({ page 
   for (const path of [
     "/?session=n-first#evals",
     "/?session=n-first&evals=1",
+    "/?session=n-first#drafts",
+    "/?session=n-first#drafts/d-1",
     "/?session=n-first#browser/b-1",
     "/?session=n-first#pinned-docs/doc-1",
     "/?session=n-first&automation=a-1&run=r-1",
@@ -245,6 +247,31 @@ test("no shortcut, address or event gets around a held function", async ({ page 
     await settle(page, 1_000);
     await expectQuiet(page);
   }
+});
+
+test("the list shows the mark of each provider", async ({ page }) => {
+  await start(page);
+  await openList(page);
+  for (const name of ["Codex", "Antigravity"])
+    await expect(page.getByRole("img", { name, exact: true }).last()).toBeVisible();
+});
+
+test("a lost connection is not called a missing function", async ({ page }) => {
+  await start(page, { pushLost: true });
+  await SURFACES["account"]?.(page);
+  await expect(page.getByText(/^Connection problem: the new Matrix did not answer/)).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Enable new session notifications" }),
+  ).toHaveAttribute("data-service-later", /^Connection problem/);
+});
+
+test("the account card invents nothing", async ({ page }) => {
+  test.skip(!desktop(), "the phone has no such card");
+  await start(page);
+  await SURFACES["account"]?.(page);
+  const card = page.locator("[data-section-8-identity]");
+  await expect(card).toContainText("Full sign-in");
+  await expect(card).not.toContainText(/Signed in as|Primary sign-in|Passkey|Idle/);
 });
 
 test("a waiting message is edited, moved and withdrawn, one command each", async ({ page }) => {

@@ -3,6 +3,7 @@ import type {
   ProductPasskeyServerPolicy,
   ProductSessionServerPolicy,
 } from "./authApi.ts";
+import { personName } from "./authTypes.ts";
 
 const MINUTE_MS = 60 * 1_000;
 const HOUR_MS = 60 * MINUTE_MS;
@@ -54,6 +55,13 @@ export function currentSessionProtectionItems(
   session: ProductSessionServerPolicy | undefined,
   serverNowMs = me.session_server_now_ms ?? Date.now(),
 ): SessionProtectionItem[] {
+  const name = personName(me);
+  const signIn = {
+    label: "Full sign-in",
+    value: sessionDeadlineLabel(me.primary_reauth_due_at_ms, serverNowMs),
+  };
+  // The new Matrix reports nothing but the end of the sign-in.
+  if (name === undefined) return [signIn];
   const passkeyCount = me.passkey_count ?? 0;
   let passkeyValue = "Policy unavailable";
   if (passkeys?.enabled === false) {
@@ -74,7 +82,7 @@ export function currentSessionProtectionItems(
   }
 
   return [
-    { label: "This browser", value: `Signed in as ${me.account}` },
+    { label: "This browser", value: `Signed in as ${name}` },
     {
       label: "Idle sign-out",
       value: session?.activity_sliding_enabled === false
@@ -82,10 +90,7 @@ export function currentSessionProtectionItems(
         : sessionDeadlineLabel(me.session_idle_due_at_ms, serverNowMs),
     },
     { label: "Passkey check", value: passkeyValue },
-    {
-      label: "Full sign-in",
-      value: sessionDeadlineLabel(me.primary_reauth_due_at_ms, serverNowMs),
-    },
+    signIn,
   ];
 }
 

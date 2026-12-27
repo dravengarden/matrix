@@ -240,6 +240,7 @@ async function serve(path: string, init: RequestInit | undefined): Promise<Respo
       projects: [],
       ...(boot.offers === true ? { session_options: true, uploads: true } : {}),
     });
+  if (path === "/v1/push" && boot.pushLost === true) throw new TypeError("offline");
   if (path === "/v1/watch") return watch(init?.signal);
   if (path === "/v1/transcript") {
     const all = conversations.get(String(body["session"]))?.events ?? [];

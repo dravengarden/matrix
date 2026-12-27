@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { isDraftsHash } from "../documents/navigation";
+import { bundledMark } from "./serviceProviderMarks";
 import {
   commandCanBeHeld,
   commandHeld,
@@ -44,6 +46,23 @@ describe("against the present server", () => {
 });
 
 describe("in the page of the new service", () => {
+  test("the Drafts address is held", () => {
+    for (const hash of ["#drafts", "#drafts/d-1"]) {
+      expect(isDraftsHash(hash)).toBe(true);
+      alone(true);
+      expect(isDraftsHash(hash)).toBe(false);
+      alone(false);
+    }
+  });
+
+  test("provider marks come from the page, only where no catalog exists", () => {
+    expect(bundledMark("codex")).toBeUndefined();
+    alone(true);
+    for (const [provider, name] of [["codex", "Codex"], ["antigravity", "Antigravity"]] as const)
+      expect(bundledMark(provider)?.accessible_label).toBe(name);
+    expect(bundledMark("other")).toBeUndefined();
+  });
+
   test("every listed function is held and says why", () => {
     alone(true);
     for (const fn of all) {
