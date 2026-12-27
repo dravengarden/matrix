@@ -41,6 +41,7 @@ impl Access {
                             "attempts",
                             "snapshots",
                             "reviews",
+                            "backup_history",
                         ]
                         .iter()
                         .any(|name| table_name.eq_ignore_ascii_case(name))
