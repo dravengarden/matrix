@@ -3,9 +3,8 @@
 use actor_contract::{ActorInput, Proposal, decode};
 use anyhow::Result;
 
-pub fn input(bytes: &[u8]) -> Result<()> {
-    decode::<ActorInput>(bytes)?;
-    Ok(())
+pub fn input(bytes: &[u8]) -> Result<String> {
+    Ok(decode::<ActorInput>(bytes)?.input_id)
 }
 
 pub fn manifest(bytes: &[u8]) -> Result<actor_contract::Manifest> {
