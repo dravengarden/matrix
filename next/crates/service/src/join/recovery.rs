@@ -79,9 +79,11 @@ impl Joined {
         }
         if let Some(input_id) = self.db.read_with(|tx| machine::unbound(tx, session))? {
             return Ok(Some(InputIssue {
+                reason: self
+                    .db
+                    .read_with(|tx| machine::issue_reason(tx, &input_id))?,
                 input_id,
                 state: IssueState::Held,
-                reason: "Worker reported an unrecognized command. Review this session.".into(),
             }));
         }
         if let Some(issue) = self.end_issue(session)? {

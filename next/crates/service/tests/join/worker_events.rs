@@ -558,3 +558,71 @@ mod suspension;
 
 #[path = "worker_review.rs"]
 mod worker_review;
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn invalid_worker_bodies_are_durable_session_issues() -> Result<()> {
+    for body in [
+        json!({"event":"permission_request","request_id":"ask","tool_call":{"title":"Continue?"},"options":[{"option_id":"yes"}]}),
+        json!({"event":"update","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text"}}}),
+        json!({"event":"turn_ended","stop_reason":"cancelled"}),
+    ] {
+        let (lab, link, peer, c, id) = prompt().await?;
+        peer.deliver(&link, c, &started(1, &id), 5).unwrap();
+        let raw = event(2, body);
+        peer.deliver(&link, c, &raw, 6).unwrap();
+        peer.deliver(
+            &link,
+            c,
+            &event(3, json!({"event":"status","state":"busy"})),
+            7,
+        )
+        .unwrap();
+        assert!(lab.service.recover(2).await?.is_empty());
+        assert_eq!(through(&lab)?, 4);
+        let h = history(&lab.service).await?;
+        let issue = &h["summary"]["issue"];
+        assert_eq!(issue["state"], "held");
+        assert!(issue["reason"].as_str().unwrap().contains("decode"));
+        assert!(h["approvals"].as_array().is_none_or(Vec::is_empty));
+        lab.db.read_with(|tx| {
+            let page = transcript::Stream::new(SESSION, "w")?.page(tx, 2, 1)?;
+            assert_eq!(page.events[0].raw(), raw);
+            Ok(())
+        })?;
+        call(&lab.service,json!({"tag":"create","provider":"fixture","session":"n-b","operation":"other","first":"second"})).await?;
+        assert!(lab.service.reserve("n-b")?.is_some());
+        drop(link);
+        let lab = lab.reopen();
+        assert_eq!(history(&lab.service).await?["summary"]["issue"], *issue);
+        assert_eq!(peer.commands().len(), 2);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn recorded_question_answers_the_exact_worker_request() -> Result<()> {
+    let (lab, link, peer, c, id) = prompt().await?;
+    peer.deliver(&link, c, &started(1, &id), 5).unwrap();
+    let recording = include_str!("../../../machine-wire/tests/data/worker-events.jsonl");
+    let question = recording
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|raw| raw["frame"]["event"]["event"] == "permission_request")
+        .unwrap();
+    peer.deliver(&link, c, &event(2, question["frame"]["event"].clone()), 6)
+        .unwrap();
+    assert!(lab.service.recover(2).await?.is_empty());
+    let page = history(&lab.service).await?;
+    let ask = &page["items"][0]["state"]["approval"];
+    assert_eq!(ask["options"], json!(["yes", "no"]));
+    call(&lab.service,json!({"tag":"approve","session":SESSION,"operation":"decide","request":ask["request"],"epoch":1,"sequence":1,"option":"yes"})).await?;
+    unknown(lab.service.reserve(SESSION)?.unwrap().send(&link).await?);
+    let commands = peer.commands();
+    let answer = commands.last().unwrap();
+    assert_eq!(answer["command"], "permission");
+    assert_eq!(answer["request_id"], r#""ask""#);
+    assert_eq!(answer["option_id"], "yes");
+    Ok(())
+}

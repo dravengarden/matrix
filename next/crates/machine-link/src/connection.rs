@@ -466,7 +466,7 @@ impl<L: Ledger> Inner<L> {
         if text.len() > MAX_FRAME_BYTES {
             return Err(Error::Limit);
         }
-        let frame = machine_wire::decode_from(machine_wire::FromPeer::Machine, text);
+        let frame = machine_wire::decode_report(text);
         // Optional protocol messages must not tear down an authenticated line.
         // Retain only a fixed marker. Unknown data may contain private fields.
         match &frame {
