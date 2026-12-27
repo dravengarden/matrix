@@ -1,7 +1,46 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part1.generated.ts";
-import { Refusal, record, refusal, type T_Cursor, decodeCursor, type T_Code, decodeCode, type T_Action, decodeAction, type T_Source, decodeSource, type T_Flag, decodeFlag, type T_ReplyRef, decodeReplyRef, brand, type T_Key, decodeKey, array, type T_Body, decodeBody, type T_Accepted, decodeAccepted, type T_Decisions, decodeDecisions, type T_Count, decodeCount, type T_Provider, decodeProvider, type T_Question, decodeQuestion } from "./contract.part1.generated.ts";
+import { Refusal, record, refusal, type T_Operation, decodeOperation, type T_Key, decodeKey, type T_Source, decodeSource, type T_Cursor, decodeCursor, type T_Admission, decodeAdmission, type T_Code, decodeCode, type T_Action, decodeAction, type T_Flag, decodeFlag, type T_ReplyRef, decodeReplyRef, brand, array, type T_Body, decodeBody, type T_Accepted, decodeAccepted, type T_Decisions, decodeDecisions, type T_Count, decodeCount, type T_Provider, decodeProvider, type T_Question, decodeQuestion } from "./contract.part1.generated.ts";
 
+
+export type T_Step = { readonly operation: T_Operation; readonly attempt_id: T_Key; readonly item?: T_Key; readonly source?: T_Source };
+
+export function decodeStep(raw: unknown): T_Step | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["operation", "attempt_id", "item", "source"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "operation")) return new Refusal("operation", "required");
+  const v_operation = decodeOperation(raw["operation"]);
+  if (v_operation instanceof Refusal) return v_operation.at("operation");
+  if (!Object.hasOwn(raw, "attempt_id")) return new Refusal("attempt_id", "required");
+  const v_attempt_id = decodeKey(raw["attempt_id"]);
+  if (v_attempt_id instanceof Refusal) return v_attempt_id.at("attempt_id");
+  const v_item = Object.hasOwn(raw, "item") ? decodeKey(raw["item"]) : undefined;
+  if (v_item instanceof Refusal) return v_item.at("item");
+  const v_source = Object.hasOwn(raw, "source") ? decodeSource(raw["source"]) : undefined;
+  if (v_source instanceof Refusal) return v_source.at("source");
+  return { operation: v_operation, attempt_id: v_attempt_id, ...(v_item === undefined ? {} : { item: v_item }), ...(v_source === undefined ? {} : { source: v_source }) };
+}
+
+export type T_CoreCall = { readonly state: T_Cursor; readonly step: T_Step; readonly next: T_Key; readonly admission?: T_Admission };
+
+export function decodeCoreCall(raw: unknown): T_CoreCall | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["state", "step", "next", "admission"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "state")) return new Refusal("state", "required");
+  const v_state = decodeCursor(raw["state"]);
+  if (v_state instanceof Refusal) return v_state.at("state");
+  if (!Object.hasOwn(raw, "step")) return new Refusal("step", "required");
+  const v_step = decodeStep(raw["step"]);
+  if (v_step instanceof Refusal) return v_step.at("step");
+  if (!Object.hasOwn(raw, "next")) return new Refusal("next", "required");
+  const v_next = decodeKey(raw["next"]);
+  if (v_next instanceof Refusal) return v_next.at("next");
+  const v_admission = Object.hasOwn(raw, "admission") ? decodeAdmission(raw["admission"]) : undefined;
+  if (v_admission instanceof Refusal) return v_admission.at("admission");
+  return { state: v_state, step: v_step, next: v_next, ...(v_admission === undefined ? {} : { admission: v_admission }) };
+}
 
 export type T_CoreReply = { readonly state: T_Cursor; readonly code: T_Code; readonly action?: T_Action };
 

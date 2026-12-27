@@ -354,8 +354,33 @@ export function command(ctx: Context, s: S.T_State, c: S.T_Command): Result {
   switch (c.tag) {
     case "create":
       return decline(s, "Session already exists.");
-    case "submit":
-      return afterStop(ctx, s, c);
+    case "submit": {
+      if (c.defer === undefined) return afterStop(ctx, s, c);
+      if (c.defer !== s.cursor.epoch || c.after_stop !== undefined ||
+          (s.cursor.phase !== "ready" && s.cursor.phase !== "cold"))
+        return decline(s, "Worker changed during hibernation.");
+      // Queue through the usual core limits without dispatching to a worker
+      // whose final state is unknown. Preserve the person's Stop decision.
+      const queued = submit(ctx, { ...s, cursor: { ...s.cursor, stopped: true } }, c.prompt);
+      if (queued instanceof S.Refusal || queued.declined === true) return queued;
+      return change({ ...queued.state, cursor: { ...queued.state.cursor, stopped: s.cursor.stopped } },
+        "Waiting for worker hibernation evidence.");
+    }
+    case "idle_wake": {
+      if (s.cursor.epoch !== c.epoch || s.cursor.queue[0] !== c.head ||
+          s.paused_by_stop === true || s.restored || s.cursor.missing_until !== 0)
+        return decline(s, "Queue changed during hibernation.");
+      if (c.start === undefined)
+        return s.cursor.phase === "ready" && !s.cursor.stopped
+          ? advance(ctx, s, { operation: "resume" })
+          : decline(s, "Worker is unavailable.");
+      if (s.normal_idle !== true || s.provider.idle_restart !== true ||
+          c.start.provider.idle_restart !== true || s.cursor.phase !== "cold")
+        return decline(s, "Automatic restart unavailable.");
+      const resumed = advance(ctx, { ...s, normal_idle: false }, { operation: "resume" });
+      if (resumed instanceof S.Refusal || resumed.declined === true) return resumed;
+      return startWorker(ctx, resumed.state, c.start);
+    }
     case "start":
       return startWorker(ctx, s, c);
     case "resume":
@@ -453,7 +478,6 @@ export function worker(ctx: Context, s: S.T_State, w: S.T_Worker): Result {
     s.cursor.phase === "ready" &&
     !s.cursor.stopped &&
     s.cursor.missing_until === 0 &&
-    s.cursor.queue.length === 0 &&
     s.cursor.current === undefined;
   const next = apply(
     {

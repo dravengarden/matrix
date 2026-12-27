@@ -62,7 +62,7 @@ impl Joined {
     // A terminal event can precede the broker snapshot. A planned exit
     // alone cannot authorize a new process. Check the exact control again
     // when committing the proposed start.
-    fn confirmed_idle(tx: &Transaction<'_>, s: &str) -> Result<bool> {
+    pub(super) fn confirmed_idle(tx: &Transaction<'_>, s: &str) -> Result<bool> {
         Ok(tx.query_row(
           "SELECT EXISTS(SELECT 1 FROM service_runs r WHERE r.session=? AND restart=1 AND exited=1
            AND (idle_position IS NOT NULL OR EXISTS(
@@ -204,7 +204,11 @@ impl Joined {
         } else if let a::Input::Message(m) = &i.input {
             let body: Value = serde_json::from_str(&m.payload)?;
             if body["tag"] == "submit" {
-                ensure!(!tx.query_row("SELECT EXISTS(SELECT 1 FROM service_ends JOIN service_runs USING(session,epoch) WHERE session=? AND exited=0 AND effect GLOB 'end:idle:*')",[session],|r|r.get::<_,bool>(0))?, BUSY);
+                if let Some(epoch) = body["defer"].as_u64() {
+                    ensure!(tx.execute("INSERT OR REPLACE INTO service_idle_queue SELECT session,epoch FROM service_runs WHERE session=? AND epoch=?", (session,epoch))?==1,CHANGED);
+                    return Ok(());
+                }
+                ensure!(waking::pending(tx, session)?.is_none(), BUSY);
             }
             if body["tag"] == "submit" || body["tag"] == "resume" {
                 tx.execute(

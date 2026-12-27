@@ -1,0 +1,108 @@
+//! A prompt may arrive between the idle decision and the broker's answer.
+//! The queue is the Pack's ordinary queue. Only its wake needs a durable marker.
+use super::*;
+use rusqlite::{OptionalExtension, Transaction};
+
+pub(super) fn unconfirmed(tx: &Transaction<'_>, s: &str) -> Result<Option<String>> {
+    Ok(tx.query_row("SELECT effect FROM service_ends e JOIN service_runs r USING(session,epoch)
+        WHERE session=? AND effect GLOB 'end:idle:*' AND (r.exited=0 OR NOT EXISTS(
+        SELECT 1 FROM service_hibernated h WHERE h.session=e.session AND h.worker=e.worker AND h.effect=e.effect))",
+        [s],|r|r.get(0)).optional()?)
+}
+pub(super) fn pending(tx: &Transaction<'_>, s: &str) -> Result<Option<u64>> {
+    let waiting = unconfirmed(tx, s)?.is_some();
+    Ok(tx.query_row("SELECT epoch FROM service_runs r WHERE session=? AND
+        (? OR EXISTS(SELECT 1 FROM service_idle_queue q WHERE q.session=r.session AND q.epoch=r.epoch))",
+        (s,waiting),|r|r.get(0)).optional()?)
+}
+
+impl Joined {
+    pub(super) async fn wake_queues(&self) -> Result<()> {
+        let queues = self.db.read_with(|tx| {
+            let mut stmt = tx.prepare("SELECT session,epoch FROM service_idle_queue")?;
+            Ok(stmt
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, u64>(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?)
+        })?;
+        for (session, epoch) in queues {
+            if self.owns(&session)?
+                && let Err(error) = self.wake_queue(&session, epoch).await
+                && !matches!(error.to_string().as_str(), BUSY | CHANGED)
+            {
+                self.dispatch_status(&session, true)?;
+            }
+        }
+        Ok(())
+    }
+    async fn wake_queue(&self, s: &str, epoch: u64) -> Result<()> {
+        if self.blocked(s)? || !matches!((self.gate)(s), StartGate::Open) {
+            return Ok(());
+        }
+        let Some(cold) =
+            self.db.read_with(|tx| {
+                if unconfirmed(tx, s)?.is_some() {
+                    return Ok(None);
+                }
+                let Some(v) = machine::view(tx, s)? else {
+                    return Ok(None);
+                };
+                if v.binding.epoch != epoch || v.binding.account != self.scope || v.worker_fault {
+                    return Ok(None);
+                }
+                if Self::confirmed_idle(tx, s)? {
+                    return Ok(Some(true));
+                }
+                // Never cross a person or account End that replaced the idle one.
+                if tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM service_ends WHERE session=? AND epoch=?)",
+                    (s, epoch),
+                    |r| r.get::<_, bool>(0),
+                )? {
+                    return Ok(None);
+                }
+                Ok((!v.unreachable
+                    && !v.crashed
+                    && !v.exited
+                    && v.turn.is_none()
+                    && v.ready.is_some())
+                .then_some(false))
+            })?
+        else {
+            return Ok(());
+        };
+        let prior = self.db.read(&key(s), None)?.context("missing queue")?;
+        let state: Value = serde_json::from_str(&prior.proposal.state)?;
+        let Some(head) = state["cursor"]["queue"][0].as_str() else {
+            return Ok(());
+        };
+        let mut reg = self.registration(s)?;
+        if !self.host_idle(&reg) || self.login_block(s, &reg)?.is_some() {
+            return Ok(());
+        }
+        let mut body = json!({"tag":"idle_wake","epoch":epoch,"head":head});
+        if cold {
+            let Some(start) = self.restart_gate(s, &mut reg)? else {
+                return Ok(());
+            };
+            body["start"] = start;
+        }
+        // Slash is outside the user operation alphabet. The actor revision
+        // and epoch check make a stale wake harmless after an edit or restart.
+        let i = Intake {
+            edit: None,
+            restart: None,
+            choice: None,
+            stop: None,
+            create: false,
+            input: a::Input::Message(a::Message {
+                tag: a::MessageTag::Message,
+                payload: body.to_string(),
+            }),
+            caller: reg.owner.clone(),
+            registration: reg,
+            id: command(&format!("idle-wake/{epoch}")),
+        };
+        self.run_input(s, (self.now)(), None, Some(i)).await?;
+        Ok(())
+    }
+}

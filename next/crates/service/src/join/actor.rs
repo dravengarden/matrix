@@ -257,6 +257,8 @@ impl Ledger for Host {
                         .context("missing start epoch")
                 })
                 .transpose()?;
+            let emptied = matches!(i.edit, Some(Request::Withdraw(_)))
+                && serde_json::from_str::<Value>(&p.state)?["cursor"]["queue"] == json!([]);
             let revision = turn.expected_rev + 1;
             let service = self.service.clone();
             return self.service.db.command_with(turn, &i.input, |tx| {
@@ -285,6 +287,12 @@ impl Ledger for Host {
                             SELECT session,id,? FROM service_ops WHERE session=? AND id=? AND attempt IS NULL",
                             (&i.id,session,command(op)))?==1,"not accepted: prompt already dispatched");
                     }
+                }
+                if let Some(epoch)=i.id.strip_prefix("command:idle-wake/") {
+                    ensure!((start.is_some() || link.is_some()) && waking::unconfirmed(tx,session)?.is_none()
+                        && tx.execute("DELETE FROM service_idle_queue WHERE session=? AND epoch=?", (session,epoch.parse::<u64>()?))?==1,CHANGED);
+                } else if start.is_some() || emptied {
+                    tx.execute("DELETE FROM service_idle_queue WHERE session=?",[session])?;
                 }
                 Joined::record_start(tx, session, i, revision, start)?;
                 save(tx)

@@ -161,7 +161,9 @@ impl Joined {
                         } else {
                             ensure!(
                                 (idle::permits_idle(&reg.provider)
-                                    && input["tag"] == "submit"
+                                    && (input["tag"] == "submit"
+                                        || (input["tag"] == "idle_wake"
+                                            && turn.input_id.starts_with("command:idle-wake/")))
                                     && reg.idle_restart)
                                     || (input["tag"] == "resume" && input["by"] == "person"),
                                 "unauthorized restart"
@@ -572,6 +574,7 @@ impl Joined {
             if !self.db.needs_review() {
                 let pending = self.recover((self.now)()).await?;
                 self.recovered();
+                self.wake_queues().await?;
                 let sessions = self.pending_sessions()?;
                 let mut waiting = Vec::new();
                 for session in sessions {

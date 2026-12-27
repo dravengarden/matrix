@@ -19,6 +19,7 @@ mod obsolete;
 mod provider;
 mod sleep;
 mod wait;
+mod waking;
 pub use provider::ProviderKind;
 mod queue;
 mod recovery;
@@ -56,6 +57,8 @@ pub enum StartGate {
     LoginPending,
     Spacing,
     Brake,
+    /// UTC deadline for a timed crash brake.
+    CrashUntil(u64),
 }
 
 #[derive(Clone)]
@@ -395,10 +398,19 @@ impl Joined {
                     body["after_stop"] = json!(choice);
                 }
                 let start = if self.db.item(&key(session), &command(op))?.is_some() {
-                    self.message(session, &command(op))?.get("start").cloned()
+                    let old = self.message(session, &command(op))?;
+                    if let Some(epoch) = old.get("defer") {
+                        body["defer"] = epoch.clone();
+                    }
+                    old.get("start").cloned()
                 } else {
                     self.check_login(session, reg)?;
-                    self.restart_gate(session, reg)?
+                    if let Some(epoch) = self.db.read_with(|tx| waking::pending(tx, session))? {
+                        body["defer"] = json!(epoch);
+                        None
+                    } else {
+                        self.restart_gate(session, reg)?
+                    }
                 };
                 if let Some(start) = start {
                     body["start"] = start;

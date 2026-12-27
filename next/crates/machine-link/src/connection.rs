@@ -506,10 +506,19 @@ impl<L: Ledger> Inner<L> {
         if bound != old {
             self.ledger.bind(&bound, Some(&old), None)?;
         }
+        // A routine snapshot on the original line could have been sent
+        // before the command. Use reconnect inventory or a returning worker.
+        if (initial || old.unreachable)
+            && worker.state == machine_wire::WorkerState::Running
+            && worker.last_runtime_seq >= bound.position
+            && !bound.exited
+            && !bound.crashed
+        {
+            self.ledger.idle_returned(&bound, None)?;
+        }
         // The worker can publish Exited before the broker confirms hibernation.
-        // The latter still proves which idle End can resume automatically.
-        if !initial
-            && worker.state == machine_wire::WorkerState::Exited
+        // The matching terminal snapshot is proof even in a new inventory.
+        if worker.state == machine_wire::WorkerState::Exited
             && worker.exit_detail.as_deref() == Some("hibernated")
         {
             self.ledger.hibernated(&bound, worker.last_runtime_seq)?;
@@ -708,6 +717,25 @@ impl<L: Ledger> Inner<L> {
                     return self.control_reply(&session_id, &command_id, false, text);
                 }
                 self.ledger.keep(text)?;
+                // Only the broker's pre-stop refusals establish that this
+                // hibernation did not proceed. Missing and ambiguous stay open.
+                if command_id.starts_with("end:idle:")
+                    && matches!(
+                        reason.as_deref(),
+                        Some(
+                            "session is busy"
+                                | "session has queued prompts"
+                                | "session is starting"
+                                | "session is waiting for a permission decision"
+                                | "session has background work in progress"
+                                | "session has a queued prompt"
+                        )
+                    )
+                    && let Some(v) = self.ledger.view(&session_id)?
+                {
+                    self.ledger.idle_returned(&v, Some(&command_id))?;
+                    return Ok(());
+                }
                 if let Some(old) = self.ledger.view(&session_id)?
                     && (reason.as_deref() == Some("no live worker attached for session")
                         || (old.unreachable

@@ -93,6 +93,18 @@ impl Joined {
                         reason: floor.clone().unwrap_or_default(),
                     }),
                     None => match (self.gate)(session) {
+                        StartGate::CrashUntil(ms) => Start::Pending(Pending {
+                            tag: PendingTag::Waiting,
+                            reason: format!(
+                                "waiting after crashes until {:02}:{:02} UTC",
+                                ms / 3_600_000 % 24,
+                                ms / 60_000 % 60
+                            ),
+                        }),
+                        StartGate::Brake => Start::Held(Held {
+                            tag: HeldTag::Held,
+                            reason: "Crash brake needs a person to review it.".into(),
+                        }),
                         StartGate::LoginPending => Start::Held(Held {
                             tag: HeldTag::Held,
                             reason: "Waiting for login confirmation before starting.".into(),

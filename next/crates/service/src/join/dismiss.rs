@@ -55,7 +55,7 @@ impl Joined {
             || q.input_id.starts_with("cancel:end:")
             || q.input_id.starts_with("sleep:cancel:end:")
         {
-            self.withdraw_end(q, record)?;
+            self.withdraw_end(session, &q.input_id, record)?;
             return Ok(receipt);
         }
         // An unbound frame has already advanced the transcript. There is no
