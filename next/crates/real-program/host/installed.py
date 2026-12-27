@@ -151,6 +151,9 @@ class Installed(Host):
         calls = (self.root/"provider-calls").read_text().splitlines()
         print("release worker", executable.resolve().name, "ACP", calls, file=sys.stderr)
         assert calls[:3] == ["initialize", "initialize", "session/new"]
+        self.check_acp(calls)
+
+    def check_acp(self, calls):
         assert calls[3:] == [w.split()[0] for w in self.writes[1:]], calls
 
     def story(self):
@@ -225,6 +228,10 @@ if __name__ == "__main__":
     BASE.mkdir()
     (BASE/"workspace").mkdir()
     failed = []
+    if sys.argv[3] in ("codex-thread", "codex-control"):
+        from conversation import exercise
+        exercise(Installed, BASE, Path(sys.argv[4]), sys.argv[3] == "codex-thread")
+        sys.exit(0)
     if sys.argv[3] == "codex-login":
         from login import exercise
         exercise(Installed, BASE, Path(sys.argv[4]))

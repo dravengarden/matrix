@@ -217,7 +217,7 @@ class Trial:
         self.call("stop", "cancel", prompt="one" if self.stop_first else "two")
         self.until(lambda: self.events().count("turn_ended") == (1 if self.stop_first else 2))
         ended = [e for e in self.state["events"] if e["event"] == "turn_ended"]
-        assert ended[-1]["stop_reason"] == "cancelled"
+        assert ended[-1]["stop_reason"] == ("cancelled" if self.provider == "fixture" else "Cancelled")
         self.until(lambda: self.state["items"][int(not self.stop_first)]["state"]["tag"] == "delivered")
         self.check_history()
         self.verify_calls()

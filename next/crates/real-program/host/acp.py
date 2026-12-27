@@ -41,25 +41,34 @@ for line in sys.stdin:
         text, = [block["text"] for block in params["prompt"] if block["type"] == "text"]
         name = {"one": "first", "two": "second"}[text]
         record(name)
-        if name == "first":
+        if name == "first" and not (root/"no-question").exists():
             deadline = time.monotonic() + 15
             while not (root/"queued").exists():
                 assert time.monotonic() < deadline
                 time.sleep(.02)
         send(method="session/update", params=dict(sessionId=session, update=dict(
             sessionUpdate="agent_message_chunk", content=dict(type="text", text="answer " + name))))
-        if name == "first":
+        if name == "first" and not (root/"no-question").exists():
             send(method="session/request_permission", id="ask", params=dict(
                 sessionId=session, toolCall=dict(toolCallId="fixture-tool", title="fixture"),
                 options=[dict(kind="allow_once", optionId="yes", name="Allow once"),
                          dict(kind="reject_once", optionId="no", name="Reject")]))
+        elif name == "second" and (root/"thread-story").exists():
+            send(id=turn, result=dict(stopReason="end_turn"))
+            turn = None
     elif method is None and ident == "ask":
         assert turn is not None and frame["result"]["outcome"]["optionId"] == "yes"
         record("approve")
+        if (root/"thread-story").exists():
+            continue
         send(id=turn, result=dict(stopReason="end_turn"))
         turn = None
     elif method == "session/cancel":
-        assert turn is not None and params["sessionId"] == session
+        assert params["sessionId"] == session
+        if turn is None:
+            # Keep every notification. An already completed RPC has no second response.
+            record("cancel-after-finish")
+            continue
         record("stop")
         send(id=turn, result=dict(stopReason="cancelled"))
         turn = None

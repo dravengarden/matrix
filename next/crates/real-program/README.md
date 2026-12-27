@@ -222,6 +222,18 @@ The old scripted broker peer is restricted to the separate fixture provider.
   the process executable and the Machine snapshot with the pinned release.
   ACP v1 negotiation starts two adapter processes and creates one session.
 
+* `suite = "codex-thread";` uses the synthetic named profile and the
+  host fixture's confirmed generation. The person approves the first
+  question, stops that turn, queues a second prompt, explicitly
+  resumes the stopped queue, ends the worker
+  by its HTTP history target and resumes the same native thread.
+  `"codex-control"` omits only the question and approval to isolate
+  later steps. Neither scenario exercises service login. The relay
+  forwards the worker's original options and request ID unchanged.
+  The call list distinguishes an active Stop from a late ACP cancellation
+  after the first turn or during idle shutdown. Only the active Stop
+  completes a prompt. Both prompts must reach ACP exactly once, with
+  no second session/new, and the old PID must disappear before Resume.
 * `suite = "codex-refusals";` checks the exact acknowledgement and
   process evidence for a missing, revoked or logout-reserved profile,
   two deliberately incomplete launch frames and an early worker exit.

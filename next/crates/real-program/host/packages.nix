@@ -1,5 +1,5 @@
 { pkgs, host, python, acpWorker, candidate, packages, suite, setup }:
-assert builtins.elem suite [ "codex" "startup" "antigravity" "normal" "refusals" "codex-refusals" "codex-login" ];
+assert builtins.elem suite [ "codex" "startup" "antigravity" "normal" "refusals" "codex-refusals" "codex-login" "codex-thread" "codex-control" ];
 assert acpWorker != null;
 let
   worker = pkgs.writeShellScript "guest-acp-worker" ''
@@ -19,6 +19,7 @@ pkgs.testers.runNixOSTest {
     virtualisation.diskSize = 6000;
     environment.etc."release-worker".source = "${acpWorker}/bin/matrix-acp-worker";
     environment.etc."installed.py".source = ./installed.py;
+    environment.etc."conversation.py".source = ./conversation.py;
     environment.etc."login.py".source = ./login.py;
     environment.etc."refusals.py".source = ./refusals.py;
     environment.etc."worker.py".source = ./worker.py;
