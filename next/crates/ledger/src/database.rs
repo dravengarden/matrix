@@ -158,6 +158,7 @@ impl Journal {
         let held = is_blocked(&db)?;
         ensure!(!restore || held, "restore requires a blocked copy");
         let blocked = held || !witness.reconcile(&generation(&db)?)?;
+        crate::hold::install(&db)?;
         let owners = crate::snapshots::Owners::default();
         let mut inner = Database {
             owners: owners.clone(),
@@ -190,7 +191,7 @@ impl Journal {
     }
 
     pub fn needs_review(&self) -> bool {
-        self.0.lock().map_or(true, |db| db.blocked)
+        self.lock().map_or(true, |db| db.blocked)
     }
 
     /// Only after authenticated human review. Supply a verified upper bound
@@ -229,6 +230,10 @@ impl Journal {
     }
 
     pub(crate) fn lock(&self) -> Result<MutexGuard<'_, Database>> {
+        ensure!(
+            !crate::attached::reentered(),
+            "journal callback cannot re-enter"
+        );
         ensure!(self.2 == std::process::id(), "process changed");
         self.0
             .lock()
