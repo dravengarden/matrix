@@ -2,8 +2,17 @@ use anyhow::{Result, bail};
 use service::host::{Config, credential, serve};
 use std::path::Path;
 
-#[tokio::main(flavor = "current_thread")]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let result = runtime.block_on(run());
+    // A blocking task cannot extend the HTTP drain indefinitely.
+    runtime.shutdown_timeout(std::time::Duration::from_secs(2));
+    result
+}
+
+async fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if let [cmd, file, action, kind, name] = args.as_slice()
         && cmd == "credentials"

@@ -5,9 +5,9 @@ use generated::*;
 #[cfg(feature = "server")]
 pub mod fake;
 #[cfg(feature = "server")]
-pub mod http;
-#[cfg(feature = "server")]
 pub mod host;
+#[cfg(feature = "server")]
+pub mod http;
 #[cfg(feature = "server")]
 pub mod join;
 

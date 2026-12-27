@@ -70,8 +70,10 @@ fn setup(root: &Path) -> Result<PathBuf> {
         r#"{"now_ms":0,"input_id":"test","state":"","input":{"tag":"message","payload":"test"}}
 {"state":"","log":[],"messages":[],"timers":[],"effects":[]}"#,
     )?;
+    fs::create_dir(root.join("page"))?;
+    fs::create_dir(root.join("backups"))?;
     for f in ["index.html", "app.js", "app.css"] {
-        fs::write(root.join(f), f)?;
+        fs::write(root.join("page").join(f), f)?;
     }
     use std::os::unix::fs::PermissionsExt;
     let secret = root.join("client");
@@ -82,7 +84,7 @@ fn setup(root: &Path) -> Result<PathBuf> {
         "listen":SocketAddr::from((Ipv4Addr::LOCALHOST,0)),"public_name":NAME,"scope":"fixture",
         "signin":{"issuer":"https://issuer.invalid","client_id":"fixture","owner":"person",
         "public_origin":format!("https://{NAME}"),"client_secret_file":secret,"session_seconds":600,"state_dir":root.join("auth")},
-        "ledger":root.join("ledger"),"witness":root.join("witness"),"page":root,
+        "ledger":root.join("ledger"),"witness":root.join("witness"),"page":root.join("page"),"backup":root.join("backups"),
         "plugins":[{"directory":session,"digest":Directory::read(&session)?.digest(),"replay":replay},
             {"directory":provider,"digest":Directory::read(&provider)?.digest()}],
         "machines":{"fixture":format!("{:x}",Sha256::digest(TOKEN.as_bytes()))}
@@ -120,9 +122,9 @@ async fn fail_closed_start() -> Result<()> {
     let cfg = Config::read(&config)?;
     assert!(service::host::serve(cfg).await.is_err());
     for f in ["app.js", "index.html", "app.css"] {
-        fs::remove_file(temp.path().join(f))?;
+        fs::remove_file(temp.path().join("page").join(f))?;
         assert!(Config::read(&config).is_err(), "{f}");
-        fs::write(temp.path().join(f), f)?;
+        fs::write(temp.path().join("page").join(f), f)?;
     }
     Ok(())
 }
@@ -245,12 +247,16 @@ fn frame(kind: &str) -> Value {
         .next()
         .unwrap()
 }
-async fn dial(process: &Process, key: &Path, encryption: &str) -> Result<Socket> {
+async fn challenge(process: &Process) -> Result<(Socket, Value)> {
     let mut req = format!("ws://{}/api/machine/connect", process.addr).into_client_request()?;
     req.headers_mut().insert("host", NAME.parse()?);
     let (mut socket, _) = connect_async(req).await?;
     let challenge = read(&mut socket).await?;
     assert_eq!(challenge["proof_version"], 3);
+    Ok((socket, challenge))
+}
+async fn dial(process: &Process, key: &Path, encryption: &str) -> Result<Socket> {
+    let (mut socket, challenge) = challenge(process).await?;
     let id = challenge["challenge_id"].as_str().unwrap();
     let nonce = challenge["nonce"].as_str().unwrap();
     let expiry = challenge["expires_at_ms"].to_string();
@@ -341,7 +347,7 @@ async fn enrolled_identity_reconnect_health_and_sigterm() -> Result<()> {
     let state = first.health().await?;
     assert_eq!(state["blocked"], false);
     assert!(state["machine_away_since_ms"]["fixture"].is_number());
-    assert!(state["last_backup_ms"].is_null());
+
     assert_eq!(first.http("/app.js", None).await?.1, "app.js");
     assert_eq!(first.http("/v1/commands", Some("{}")).await?.0, 401);
     let key = root.join("key");
@@ -376,11 +382,18 @@ async fn enrolled_identity_reconnect_health_and_sigterm() -> Result<()> {
     let backup = db.last_backup_ms()?.unwrap();
     drop(db);
     let second = Process::start(&cfg).await?;
-    assert_eq!(second.health().await?["last_backup_ms"], backup);
+    assert!(second.health().await?["last_backup_ms"].as_u64().unwrap() >= backup);
     assert_eq!(second.http(path, Some(&body)).await?.0, 403);
     let mut a = online(&second, &key, &encryption).await?;
     closed(&mut dial(&second, &other, &encryption).await?).await?;
     closed(&mut dial(&second, &key, &STANDARD.encode([2; 32])).await?).await?;
+    a.send(Message::Ping(b"still here".to_vec().into())).await?;
+    assert_eq!(
+        timeout(Duration::from_secs(2), a.next())
+            .await?
+            .context("live socket cut")??,
+        Message::Pong(b"still here".to_vec().into())
+    );
     assert!(second.health().await?["machine_away_since_ms"]["fixture"].is_null());
     let mut b = online(&second, &key, &encryption).await?;
     closed(&mut a).await?;
@@ -578,5 +591,115 @@ async fn even_the_owning_agent_cannot_resume_or_approve() -> Result<()> {
             );
         }
     }
+    host.stop().await
+}
+
+#[test]
+fn copies_are_required() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let cfg = setup(temp.path())?;
+    let mut data: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
+    data.as_object_mut().unwrap().remove("backup");
+    fs::write(&cfg, data.to_string())?;
+    assert!(Config::read(&cfg).is_err());
+    Ok(())
+}
+
+#[test]
+fn listen_only_on_loopback() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let cfg = setup(temp.path())?;
+    let mut data: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
+    for bind in ["0.0.0.0:0", "[::]:0", "192.0.2.1:0", "[::1]:0"] {
+        data["listen"] = json!(bind);
+        fs::write(&cfg, data.to_string())?;
+        assert_eq!(Config::read(&cfg).is_ok(), bind == "[::1]:0");
+    }
+    Ok(())
+}
+
+async fn fresh(root: &Path) -> Result<Process> {
+    let cfg = setup(root)?;
+    service::host::initialize(&Config::read(&cfg)?).await?;
+    Process::start(&cfg).await
+}
+
+#[tokio::test]
+async fn removal_never_reopens_a_spent_token() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let host = fresh(root).await?;
+    let body=json!({"token":TOKEN,"public_key":keypair(&root.join("key"))?,"encryption_public_key":STANDARD.encode([7;32])}).to_string();
+    let path = "/api/machine/enroll";
+    assert_eq!(host.http(path, Some(&body)).await?.0, 200);
+    fs::write(root.join("witness.machines"), "{}")?;
+    host.stop().await?;
+    let next = Process::start(&root.join("config")).await?;
+    assert_eq!(next.http(path, Some(&body)).await?.0, 403);
+    next.stop().await
+}
+
+async fn partial(host: &Process) -> Result<TcpStream> {
+    let mut stream = TcpStream::connect(host.addr).await?;
+    stream.write_all(format!("POST /api/machine/enroll HTTP/1.1\r\nHost: {NAME}\r\nContent-Length: 99\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n").as_bytes()).await?;
+    let mut response = [0; 25];
+    timeout(Duration::from_secs(2), stream.read_exact(&mut response)).await??;
+    assert_eq!(&response, b"HTTP/1.1 100 Continue\r\n\r\n");
+    stream.write_all(b"{").await?;
+    Ok(stream)
+}
+
+#[tokio::test]
+async fn incomplete_body_times_out() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let host = fresh(temp.path()).await?;
+    let mut stream = partial(&host).await?;
+    let mut text = String::new();
+    timeout(Duration::from_secs(7), stream.read_to_string(&mut text)).await??;
+    assert!(text.starts_with("HTTP/1.1 408"), "{text}");
+    host.stop().await
+}
+
+#[tokio::test]
+async fn stop_with_an_incomplete_request() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let host = fresh(temp.path()).await?;
+    let _body = partial(&host).await?;
+    let mut head = TcpStream::connect(host.addr).await?;
+    head.write_all(b"GET /healthz HTTP/1.1\r\nHost: ").await?;
+    host.stop().await
+}
+
+#[tokio::test]
+async fn silent_machine_has_only_seconds_to_prove_identity() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let host = fresh(temp.path()).await?;
+    let (mut socket, _) = challenge(&host).await?;
+    closed(&mut socket).await?;
+    host.stop().await
+}
+
+#[tokio::test]
+async fn one_small_hello_frame_before_proof() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let host = fresh(temp.path()).await?;
+    for header in [[0x81, 0xfe, 0x60, 0x00], [0x01, 0xfe, 0x01, 0x00]] {
+        let (mut socket, _) = challenge(&host).await?;
+        // Only the header. Rejection must precede buffering the advertised payload.
+        socket.get_mut().write_all(&header).await?;
+        timeout(Duration::from_secs(1), closed(&mut socket)).await??;
+    }
+    host.stop().await
+}
+
+#[tokio::test]
+async fn incomplete_headers_time_out() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let host = fresh(temp.path()).await?;
+    let mut head = TcpStream::connect(host.addr).await?;
+    head.write_all(b"GET /healthz HTTP/1.1\r\nHost: ").await?;
+    let mut reply = String::new();
+    timeout(Duration::from_secs(5), head.read_to_string(&mut reply)).await??;
+    assert!(!reply.contains("200 OK"));
     host.stop().await
 }

@@ -31,6 +31,7 @@ struct Identity {
 pub(super) struct Keys {
     service: String,
     path: PathBuf,
+    spent: PathBuf,
     allowed: BTreeMap<String, String>,
     lock: Arc<Mutex<()>>,
 }
@@ -65,6 +66,7 @@ impl Keys {
         let mut temp = NamedTempFile::new_in(dir)?;
         temp.write_all(b"{}")?;
         temp.as_file().sync_all()?;
+        fs::create_dir(path.with_extension("spent"))?;
         temp.persist_noclobber(&path)?;
         File::open(dir)?.sync_all()?;
         Ok(())
@@ -72,10 +74,15 @@ impl Keys {
     pub fn open(cfg: &Config) -> Result<Self> {
         let keys = Self {
             path: Self::registry(cfg),
+            spent: Self::registry(cfg).with_extension("spent"),
             service: cfg.public_name.clone(),
             allowed: cfg.machines.clone(),
             lock: Arc::default(),
         };
+        ensure!(
+            keys.spent.symlink_metadata()?.is_dir(),
+            "missing spent-token directory"
+        );
         keys.read()?;
         ensure!(
             Command::new("ssh-keygen")
@@ -121,6 +128,10 @@ impl Keys {
                     .any(|e| e.token_hash == token_hash || e.public_key == req.public_key),
             "already enrolled"
         );
+        // Reserve permanently before publishing the key. A crash in between
+        // requires a new token, even if the registry is later edited.
+        File::create_new(self.spent.join(&token_hash))?.sync_all()?;
+        File::open(&self.spent)?.sync_all()?;
         entries.insert(
             machine.clone(),
             Identity {

@@ -14,7 +14,7 @@ use std::{
 pub struct Config {
     pub listen: SocketAddr,
     pub ledger: PathBuf,
-    pub backup: Option<PathBuf>,
+    pub backup: PathBuf,
     pub witness: PathBuf,
     pub public_name: String,
     pub page: PathBuf,
@@ -68,7 +68,9 @@ impl Config {
             !cfg.plugins.is_empty() && !cfg.machines.is_empty(),
             "missing plugins or Machines"
         );
-        if let Some(dir) = &cfg.backup {
+        ensure!(cfg.listen.ip().is_loopback(), "listen must be loopback");
+        {
+            let dir = &cfg.backup;
             ensure!(
                 dir.is_absolute() && dir.is_dir(),
                 "invalid backup directory"

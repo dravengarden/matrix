@@ -2,15 +2,25 @@ use super::{Config, now, trust::Keys};
 use anyhow::{Context, Result, ensure};
 use axum::{
     Json, Router,
-    extract::{
-        DefaultBodyLimit, State,
-        ws::{Message, WebSocket, WebSocketUpgrade},
-    },
+    extract::{DefaultBodyLimit, Request, State},
     http::StatusCode,
     response::IntoResponse,
     routing::{get, post},
 };
+use futures_util::{SinkExt, StreamExt};
+use hyper_util::rt::TokioIo;
 use ledger::Journal;
+use tokio::io::AsyncReadExt;
+use tokio_tungstenite::{
+    WebSocketStream,
+    tungstenite::{
+        Message,
+        handshake::server::create_response_with_body,
+        protocol::{Role, WebSocketConfig},
+    },
+};
+type Socket = TokioIo<hyper::upgrade::Upgraded>;
+type WebSocket = WebSocketStream<Socket>;
 use machine_link::{Challenge, Channel, Connection, Error, Ledger, Link, Trust};
 use machine_wire::{FromPeer, MAX_FRAME_BYTES, MachineEnrollResponse, MachineFrame};
 use std::{
@@ -26,6 +36,8 @@ use tokio::{
     time::timeout,
 };
 
+const PROOF: Duration = Duration::from_secs(2);
+const HELLO_BYTES: usize = 16 * 1024;
 const HANDSHAKE: Duration = Duration::from_secs(15);
 const SILENCE: Duration = Duration::from_secs(30);
 
@@ -117,7 +129,7 @@ impl<L: Ledger + 'static> Machines<L> {
             .with_state(self)
     }
 
-    async fn serve(&self, mut ws: WebSocket) -> Result<()> {
+    async fn serve(&self, io: Socket) -> Result<()> {
         let random = || -> Result<String> {
             let mut bytes = [0; 32];
             getrandom::fill(&mut bytes).map_err(|_| anyhow::anyhow!("no randomness"))?;
@@ -126,7 +138,7 @@ impl<L: Ledger + 'static> Machines<L> {
         let challenge = Challenge {
             id: random()?,
             nonce: random()?,
-            expires_at_ms: (now() + 15000) as i64,
+            expires_at_ms: (now() + PROOF.as_millis() as u64) as i64,
         };
         let sent = machine_wire::encode(&MachineFrame::Challenge {
             challenge_id: challenge.id.clone(),
@@ -135,10 +147,7 @@ impl<L: Ledger + 'static> Machines<L> {
             proof_version: 3,
         })
         .map_err(|_| anyhow::anyhow!("challenge"))?;
-        ws.send(Message::Text(sent.clone().into())).await?;
-        let Some(Ok(Message::Text(text))) = timeout(HANDSHAKE, ws.recv()).await? else {
-            anyhow::bail!("expected hello")
-        };
+        let (mut ws, text) = timeout(PROOF, hello_frame(io, &sent)).await??;
         let (tx, mut rx) = mpsc::channel(96);
         let keys = self.keys.clone();
         let MachineFrame::Hello { hello, .. } = machine_wire::decode_from(FromPeer::Machine, &text)
@@ -198,7 +207,7 @@ impl<L: Ledger + 'static> Machines<L> {
                     let Some(text)=output else { break };
                     timeout(HANDSHAKE,ws.send(Message::Text(text.into()))).await??;
                 }
-                frame=ws.recv()=>{
+                frame=ws.next()=>{
                     match frame {
                         Some(Ok(Message::Text(text)))=>{
                             deadline=tokio::time::Instant::now()+SILENCE;
@@ -256,21 +265,65 @@ async fn enroll<L: Ledger + 'static>(
     .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
 }
 
+// Check the first frame header before tungstenite reserves its declared
+// payload. Replay the header to the normal decoder, preserving read-ahead.
+async fn hello_frame(io: Socket, challenge: &str) -> Result<(WebSocket, String)> {
+    let mut ws = WebSocket::from_raw_socket(
+        io,
+        Role::Server,
+        Some(WebSocketConfig::default().read_buffer_size(4096)),
+    )
+    .await;
+    ws.send(Message::Text(challenge.to_owned().into())).await?;
+    let mut io = ws.into_inner();
+    let mut prefix = vec![0; 2];
+    io.read_exact(&mut prefix).await?;
+    // FIN, text, no extensions, masked. A 64-bit length cannot be a small hello.
+    ensure!(
+        prefix[0] == 0x81 && prefix[1] & 0x80 != 0,
+        "expected one text frame"
+    );
+    match prefix[1] & 0x7f {
+        127 => anyhow::bail!("large hello"),
+        126 => {
+            let length = io.read_u16().await?;
+            ensure!(usize::from(length) <= HELLO_BYTES, "large hello");
+            prefix.extend(length.to_be_bytes());
+        }
+        _ => {}
+    }
+    let config = WebSocketConfig::default()
+        .read_buffer_size(4096)
+        .max_frame_size(Some(MAX_FRAME_BYTES))
+        .max_message_size(Some(MAX_FRAME_BYTES));
+    let mut ws = WebSocket::from_partially_read(io, prefix, Role::Server, Some(config)).await;
+    let Some(Ok(Message::Text(text))) = ws.next().await else {
+        anyhow::bail!("expected hello")
+    };
+    Ok((ws, text.to_string()))
+}
+
 async fn connect<L: Ledger + 'static>(
     State(host): State<Arc<Machines<L>>>,
-    upgrade: WebSocketUpgrade,
+    mut request: Request,
 ) -> impl IntoResponse {
     if host.db.needs_review() || *host.stop.borrow() {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
-    upgrade
-        .max_frame_size(MAX_FRAME_BYTES)
-        .max_message_size(MAX_FRAME_BYTES)
-        .on_upgrade(move |ws| async move {
-            let mut stop = host.stop.clone();
-            tokio::select! {
-                _=stop.wait_for(|v|*v)=>{},
-                _=host.serve(ws)=>{},
-            }
-        })
+    let Ok(response) = create_response_with_body(&request, axum::body::Body::empty) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let upgrade = hyper::upgrade::on(&mut request);
+    tokio::spawn(async move {
+        let mut stop = host.stop.clone();
+        tokio::select! {
+            _=stop.wait_for(|v|*v)=>{},
+            _=async {
+                if let Ok(Ok(io))=timeout(PROOF,upgrade).await{
+                    let _=host.serve(TokioIo::new(io)).await;
+                }
+            }=>{},
+        }
+    });
+    response
 }

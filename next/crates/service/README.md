@@ -10,8 +10,9 @@ FILE is a private JSON object with these required fields.
 
 | Field | Value |
 | --- | --- |
-| listen | Socket address and port for the private HTTP listener |
+| listen | Loopback address and port for the private HTTP listener |
 | public_name | Public HTTP authority without a scheme, also the enrollment service ID |
+| backup | Absolute path to an existing, separate, private directory for ledger copies |
 | ledger | Absolute directory for the ledger, absent on first initialization |
 | witness | Absolute filename in a separate existing private directory |
 | page | Absolute directory containing index.html, app.js and app.css |
@@ -20,10 +21,9 @@ FILE is a private JSON object with these required fields.
 | machines | Object mapping Machine IDs to distinct lowercase SHA-256 hex digests of random single-use tokens |
 | plugins | Array of approved directories, including the session actor and a Machine program manifest |
 
-The optional `backup` field names an existing, separate, private absolute
-directory. The service requests a local ledger copy at startup, hourly
-and on SIGUSR1. It skips blocked ledgers and finishes an active copy
-before shutdown. Health reports local completion only.
+The service requests a local ledger copy at startup, hourly and on
+SIGUSR1. It skips blocked ledgers. Health reports local completion only.
+Arrange retention separately.
 
 Each plugin entry requires `directory` (absolute) and `digest` (approved
 Pack directory digest). For actors supply `replay`, the absolute path
@@ -35,15 +35,22 @@ actors. Both grants default to empty.
 
 Deliver the token separately to the intended Machine. Its one-time
 `POST /api/machine/enroll` pins its SSH and encryption public keys.
-Keep the adjacent `.machines` registry with the witness across restarts
-and restores. A lost registry needs operator recovery. Every connection
+Keep both the adjacent `.machines` registry and the permanent `.spent`
+directory with the witness across restarts and restores. Removing an
+identity never releases its token. If enrollment stops after reserving
+the token but before saving the identity, supply a fresh token. Missing
+enrollment state requires operator recovery. Every connection
 to `/api/machine/connect` must prove its own fresh challenge. The same
 Machine may replace its connection without waiting for a dead socket.
 
 `GET /healthz` reports the ledger review block, last completed local
 backup in Unix milliseconds (null before the first) and the time each
 Machine was first observed away since startup (null while online).
-A blocked ledger returns 503. SIGTERM stops admission and closes links.
+A blocked ledger returns 503. Headers and request bodies each have a
+three-second deadline. The first Machine message must be one text
+frame of at most 16 KiB within two seconds. SIGTERM stops admission,
+closes links and allows ten seconds for draining, then up to two seconds
+for remaining blocking work.
 
 The `signin` object requires `issuer`, `client_id`, `client_secret_file`,
 `public_origin`, `owner`, `session_seconds` and `state_dir`. Use an absolute

@@ -21,7 +21,7 @@ use axum::{
 use ledger::Journal;
 use std::{
     sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::watch;
 
@@ -94,11 +94,20 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
                 if !valid {
                     return StatusCode::MISDIRECTED_REQUEST.into_response();
                 }
-                next.run(req).await
+                let (parts, body) = req.into_parts();
+                let bytes =
+                    match tokio::time::timeout(READ, axum::body::to_bytes(body, 64 * 1024)).await {
+                        Err(_) => return StatusCode::REQUEST_TIMEOUT.into_response(),
+                        Ok(Err(_)) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+                        Ok(Ok(data)) => data,
+                    };
+                next.run(Request::from_parts(parts, bytes.into())).await
             }
         })),
     )
 }
+
+const READ: Duration = Duration::from_secs(3);
 
 pub async fn serve(cfg: Config) -> Result<()> {
     ensure!(cfg.witness.is_file(), "missing witness");
@@ -106,12 +115,12 @@ pub async fn serve(cfg: Config) -> Result<()> {
     let (shutdown, stop) = watch::channel(false);
     let app = application(&cfg, db.clone(), stop.clone()).await?;
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-    let listener = tokio::net::TcpListener::bind(cfg.listen).await?;
+    let mut listener = tokio::net::TcpListener::bind(cfg.listen).await?;
     let mut request =
         tokio::signal::unix::signal(tokio::signal::unix::SignalKind::user_defined1())?;
     let mut stopping = stop;
     tokio::spawn(async move {
-        let Some(directory) = cfg.backup else { return };
+        let directory = cfg.backup;
         let mut hourly = backup_schedule();
         loop {
             tokio::select! {
@@ -133,15 +142,55 @@ pub async fn serve(cfg: Config) -> Result<()> {
         }
     });
     println!("{}", listener.local_addr()?);
-    let drain = shutdown.clone();
-    axum::serve(listener, app)
-        .with_graceful_shutdown(async move {
-            term.recv().await;
-            shutdown.send_replace(true);
-        })
-        .await?;
-    drain.closed().await;
+    loop {
+        let (tcp, _) = tokio::select! {
+            biased;
+            _=term.recv()=>break,
+            accepted=axum::serve::Listener::accept(&mut listener)=>accepted,
+        };
+        let mut closing = shutdown.subscribe();
+        let router = hyper_util::service::TowerToHyperService::new(app.clone());
+        tokio::spawn(async move {
+            let connection = hyper::server::conn::http1::Builder::new()
+                .timer(hyper_util::rt::TokioTimer::new())
+                .header_read_timeout(READ)
+                .serve_connection(hyper_util::rt::TokioIo::new(tcp), router)
+                .with_upgrades();
+            tokio::pin!(connection);
+            tokio::select! {
+                _=&mut connection=>{},
+                _=closing.changed()=>{
+                    connection.as_mut().graceful_shutdown();
+                    let _=connection.await;
+                }
+            }
+        });
+    }
+    drop(listener);
+    drop(app);
+    drain(shutdown).await;
     Ok(())
+}
+
+async fn drain(shutdown: watch::Sender<bool>) {
+    shutdown.send_replace(true);
+    if tokio::time::timeout(Duration::from_secs(10), shutdown.closed())
+        .await
+        .is_err()
+    {
+        eprintln!("service drain timed out");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stuck_receiver_cannot_extend_the_drain() {
+    let (signal, receiver) = watch::channel(false);
+    let start = tokio::time::Instant::now();
+    tokio::time::timeout(Duration::from_secs(12), drain(signal))
+        .await
+        .unwrap();
+    assert!(*receiver.borrow());
+    assert_eq!(start.elapsed(), Duration::from_secs(10));
 }
 
 fn backup_schedule() -> tokio::time::Interval {
