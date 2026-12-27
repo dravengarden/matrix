@@ -287,6 +287,7 @@ impl Ledger for Host {
                         "INSERT INTO service_sessions VALUES(?,?)",
                         (session, serde_json::to_vec(&i.registration)?),
                     )?;
+                    options::create(tx, session, &i.initial)?;
                     service.pin_project(tx,session,&i.registration)?;
                 }
                 tx.execute(

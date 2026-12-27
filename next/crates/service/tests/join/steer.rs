@@ -1,0 +1,288 @@
+use super::*;
+#[tokio::test]
+#[ignore = "staged session"]
+async fn steer_delivery() -> Result<()> {
+    for case in [
+        "injected",
+        "unsupported",
+        "not_delivered",
+        "unknown",
+        "refusal",
+        "google-stop",
+        "google-cancel",
+    ] {
+        scenario(case).await?;
+    }
+    Ok(())
+}
+#[tokio::test]
+#[ignore = "staged session"]
+async fn steer_cuts() -> Result<()> {
+    for case in ["end", "held", "lost", "restart", "timeout", "exit", "late"] {
+        scenario(case).await?;
+    }
+    Ok(())
+}
+async fn scenario(case: &str) -> Result<()> {
+    eprintln!("case {case}");
+    let root = tempfile::tempdir()?;
+    let path = std::env::var_os("STEER_TEST_PATH")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| root.path().to_owned())
+        .join("db");
+    let db = Journal::create(&path, &path.with_extension("witness"))?;
+    Joined::install_events(&db)?;
+    let plugins = catalog().await?;
+    let service = fixture_service(db.clone(), plugins.clone(), "fixture".into()).with_steer(true);
+    let service = if case.starts_with("google") {
+        service.with_provider_kinds([(
+            plugins.pin("fixture")?.digest().to_owned(),
+            service::join::ProviderKind::Antigravity,
+        )])
+    } else {
+        service
+    };
+    let create = json!({"tag":"create","provider":"fixture","session":"n-a","operation":"one","first":"first text"});
+    call(&service, create.clone()).await?;
+    assert_eq!(history(&service).await?["items"][0]["text"], "first text");
+
+    let store = Store::default();
+    let account = account::adapter(db.clone(), service.clone(), store.clone());
+    let link = machine_link::Link::new("node".into(), account, store.clone());
+    let peer = Machine::new(&store, None);
+    link.enroll(enrollment()).unwrap();
+    let c = link.connect(peer.clone(), challenge("first"), 0).unwrap();
+    let feed = |text: String| link.receive(c, &text, 1).unwrap();
+    feed(hello("first").to_string());
+    feed(inventory(vec![]));
+    peer.allow_google();
+    link.bind(session("n-a", None)).unwrap();
+    let send = || async {
+        let claim = service.reserve("n-a")?.expect("expected committed effect");
+        let attempt = claim.request().attempt.clone();
+        assert_eq!(&attempt, &claim.request().attempt);
+        assert_eq!(claim.by(), account_authority::By::Person);
+        assert!(db.attempt(&attempt.attempt_id)?.is_none());
+        assert!(matches!(claim.send(&link).await?, Outcome::Unknown(_)));
+        assert!(service.reserve("n-a")?.is_none());
+        Ok::<_, anyhow::Error>(attempt)
+    };
+    let start = send().await?;
+    assert_eq!(peer.commands().len(), 1);
+    link.bind(session("n-a", Some("w"))).unwrap();
+    feed(frame(json!({"type":"snapshot","worker":worker(0)})));
+    feed(event(0, json!({"event":"status","state":"running"})));
+    let state = account::state(&db)?;
+    let entry = state.sessions["n-a"].start.as_ref().unwrap();
+    assert_eq!(entry.attempt.id, start.attempt_id);
+    assert_eq!(entry.stage, account_authority::Stage::Began);
+    service.record_result(
+        &start,
+        &Outcome::Written(a::Written {
+            tag: a::WrittenTag::Written,
+        }),
+    )?;
+    service.step("n-a", 1).await?;
+    service.step("n-a", 1).await?;
+    // A later committed turn cannot hide the previous turn's unsent effect.
+    let second = json!({"tag":"prompt","session":"n-a","operation":"two","text":"queued"});
+    call(&service, second.clone()).await?;
+
+    let prompt = send().await?;
+    feed(started(1, &prompt.attempt_id));
+    let proof = link.lookup(&prompt.attempt_id).await;
+    assert!(matches!(proof, Outcome::Written(_)));
+    service.record_result(&prompt, &proof)?;
+    service.step("n-a", 2).await?;
+    service.step("n-a", 2).await?;
+    assert!(service.reserve("n-a")?.is_none());
+    let page = history(&service).await?;
+    assert_eq!(page["items"][0]["state"]["tag"], "running");
+    service.follow("n-a", "w", 3).await?;
+    let page = history(&service).await?;
+    assert_eq!(page["summary"]["steer"]["prompt"], "one");
+    let q = json!({"tag":"steer","session":"n-a","operation":"edit","prompt":"one","text":"additional"});
+
+    let disabled = service.clone().with_steer(false);
+    assert!(history(&disabled).await?["summary"]["steer"].is_null());
+    assert!(!post(&disabled, q.clone()).await?.0.is_success());
+    for (k, v) in [("prompt", "two"), ("text", " /option")] {
+        let mut wrong = q.clone();
+        wrong[k] = json!(v);
+        assert!(!post(&service, wrong).await?.0.is_success());
+    }
+    use service::http::Backend;
+    assert!(
+        service
+            .execute(
+                Caller::AgentSession {
+                    session: "n-a".into()
+                },
+                serde_json::from_value(q.clone())?
+            )
+            .await
+            .is_err()
+    );
+    let receipt = call(&service, q.clone()).await?;
+    assert_eq!(receipt, call(&service, q.clone()).await?);
+    let mut wrong = q.clone();
+    wrong["text"] = json!("different");
+    assert!(!post(&service, wrong).await?.0.is_success());
+    let state = || async {
+        let answer = call(
+            &service,
+            json!({"tag":"lookup","operation":"edit","session":"n-a"}),
+        )
+        .await?;
+        let item = &answer["record"]["items"][0]["steers"][0];
+        assert_eq!(item["text"], "additional");
+        Ok::<_, anyhow::Error>(item["state"].clone())
+    };
+    assert_eq!(state().await?, "waiting");
+    let end = |reason: &str| {
+        event(
+            2,
+            json!({"event":"turn_ended","turn_id":prompt.attempt_id,"stop_reason":reason}),
+        )
+    };
+    if matches!(case, "held" | "end") {
+        if case == "held" {
+            service
+                .clone()
+                .with_admission(|_| service::join::StartGate::AccountHold)
+                .recover(5)
+                .await?;
+        } else {
+            feed(end("end_turn"));
+            service.recover(5).await?;
+        }
+        assert_eq!(state().await?, "not_delivered");
+        assert_eq!(peer.commands().len(), 2);
+        return Ok(());
+    }
+    let more = send().await?;
+    assert_eq!(peer.commands()[2]["next_checkpoint"], false);
+    assert_eq!(state().await?, "sending");
+    if case == "kill" {
+        std::process::Command::new("kill")
+            .args(["-KILL", &std::process::id().to_string()])
+            .status()?;
+        anyhow::bail!("kill failed")
+    }
+    let result = |id: &str, value: &str| json!({"event":"update","update":{"sessionUpdate":"cowboy_steering_result","cmid":id,"outcome":value}});
+    let expected = match case {
+        "lost" => {
+            link.disconnect(c).unwrap();
+            "unclear"
+        }
+        "restart" => {
+            Joined::install_events(&db)?;
+            link.flush_reports().unwrap();
+            "unclear"
+        }
+        "exit" => {
+            feed(event(2, json!({"event":"status","state":"exited"})));
+            "unclear"
+        }
+        "timeout" | "late" => {
+            feed(end("end_turn"));
+            service.recover(59999).await?;
+            assert_eq!(state().await?, "sending");
+
+            service.recover(60000).await?;
+            link.flush_reports().unwrap();
+            assert_eq!(state().await?, "unclear");
+            assert!(account::state(&db)?.sessions["n-a"].more.is_none());
+            if case == "late" {
+                feed(event(3, result(&more.attempt_id, "injected")));
+                "taken"
+            } else {
+                let next = send().await?;
+                assert_ne!(next.attempt_id, more.attempt_id);
+                "unclear"
+            }
+        }
+        "google-stop" => {
+            call(
+                &service,
+                json!({"tag":"stop","session":"n-a","operation":"stop","prompt":"one"}),
+            )
+            .await?;
+            send().await?;
+            feed(event(2, result(&more.attempt_id, "not_delivered")));
+            "unclear"
+        }
+        "google-cancel" => {
+            feed(end("cancelled"));
+            feed(event(3, result(&more.attempt_id, "not_delivered")));
+            "unclear"
+        }
+        "refusal" => {
+            feed(event(
+                2,
+                json!({"event":"command_rejected","command_id":more.attempt_id,"message":"rejected"}),
+            ));
+            "not_delivered"
+        }
+        _ => {
+            feed(event(2, result("other", "injected")));
+            assert_eq!(state().await?, "sending");
+
+            feed(event(3, result(&more.attempt_id, case)));
+            match case {
+                "injected" => "taken",
+                "unknown" => "unclear",
+                _ => "not_delivered",
+            }
+        }
+    };
+    assert_eq!(state().await?, expected);
+    if expected == "taken" {
+        assert!(matches!(
+            link.lookup(&more.attempt_id).await,
+            Outcome::Written(_)
+        ));
+    }
+    if expected == "not_delivered" {
+        assert!(matches!(
+            link.lookup(&more.attempt_id).await,
+            Outcome::NotWritten(_)
+        ));
+    }
+    assert_eq!(receipt, call(&service, q).await?);
+    assert_eq!(
+        peer.commands()
+            .iter()
+            .filter(|v| v["command"] == "steer")
+            .count(),
+        1
+    );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged session"]
+async fn steer_kill_after_write() -> Result<()> {
+    use std::os::unix::process::ExitStatusExt;
+    if std::env::var_os("STEER_TEST_PATH").is_some() {
+        return scenario("kill").await;
+    }
+    let root = tempfile::tempdir()?;
+    let status = std::process::Command::new(std::env::current_exe()?)
+        .args(["--ignored", "--exact", "steer::steer_kill_after_write"])
+        .env("STEER_TEST_PATH", root.path())
+        .status()?;
+    assert_eq!(status.signal(), Some(9));
+    let path = root.path().join("db");
+    let db = Journal::open(&path, &path.with_extension("witness"))?;
+    Joined::install_events(&db)?;
+    let service = fixture_service(db, catalog().await?, "fixture".into()).with_steer(true);
+    for t in 4..7 {
+        service.recover(t).await?;
+        let page = history(&service).await?;
+        assert_eq!(page["items"][0]["steers"][0]["state"], "unclear");
+        assert_eq!(page["items"][0]["steers"][0]["text"], "additional");
+        assert!(service.reserve("n-a")?.is_none());
+    }
+    Ok(())
+}

@@ -409,6 +409,8 @@ pub async fn invoke(
                 session: child,
                 project,
                 provider: q.provider,
+                model: None,
+                effort: None,
                 first: Some(text.clone()),
             });
             (

@@ -86,6 +86,7 @@ impl Request {
 
     pub fn key(&self) -> Option<(&str, &str)> {
         match self {
+            Self::SetOption(x) => Some((&x.operation, &x.session)),
             Self::Create(x) => Some((&x.operation, &x.session)),
             Self::Prompt(x) => Some((&x.operation, &x.session)),
             Self::Dismiss(x) => Some((&x.operation, &x.session)),
@@ -96,6 +97,7 @@ impl Request {
             Self::Reorder(x) => Some((&x.operation, &x.session)),
             Self::Replace(x) => Some((&x.operation, &x.session)),
             Self::Withdraw(x) => Some((&x.operation, &x.session)),
+            Self::Steer(x) => Some((&x.operation, &x.session)),
             Self::Stop(x) => Some((&x.operation, &x.session)),
             Self::Approve(x) => Some((&x.operation, &x.session)),
             Self::ReadReply(_)
@@ -133,6 +135,7 @@ impl Request {
             }
             Self::EndAnyway(x) => id("end_id", &x.end_id),
             Self::EndWorker(x) => id("attempt_id", &x.attempt_id),
+            Self::SetOption(x) => id("option", &x.option),
             Self::Resume(_) => Ok(()),
             Self::Withdraw(x) => id("prompt", &x.prompt),
             Self::Replace(x) => {
@@ -149,6 +152,10 @@ impl Request {
                     }
                 }
                 Ok(())
+            }
+            Self::Steer(x) => {
+                id("prompt", &x.prompt)?;
+                text("text", &x.text)
             }
             Self::Stop(x) => id("prompt", &x.prompt),
             Self::Approve(x) => {
@@ -248,10 +255,16 @@ impl Response {
     pub fn matches_request(&self, request: &Request) -> bool {
         let mut seen = std::collections::HashSet::new();
         match self {
+            Self::Stored(x) => {
+                matches!(request,Request::SetOption(q) if x.operation==q.operation && x.session==q.session)
+            }
             Self::ReplyPage(x) => {
                 matches!(request, Request::ReadReply(q) if x.session==q.session && x.reference==q.reference && x.offset==q.offset && !x.text.is_empty() && x.text.chars().count()<=8192 && (x.next==0 || x.next<=MAX_COUNT && Some(x.next)==q.offset.checked_add(x.text.chars().count() as u64)))
             }
             Self::Accepted(x) => {
+                if matches!(request, Request::SetOption(_)) {
+                    return false;
+                }
                 request.key() == Some((&x.operation, &x.session))
                     && match (&x.start, request) {
                         (Some(start), Request::Create(q)) => valid_summary(&Summary {

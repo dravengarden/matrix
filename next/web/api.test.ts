@@ -343,3 +343,13 @@ test("in-progress writes and lookups stay unconfirmed without a retry", async ()
   }
   expect(calls).toBe(2);
 });
+
+test("stored confirms only the requested session option", async () => {
+  const edit = { tag: "set_option", session: "s", operation: "op", option: "model", value: "small" };
+  const stored = { ...receipt, tag: "stored" };
+  expect<unknown>(await command(edit, answer(stored))).toEqual(stored);
+  for (const wrong of [receipt, { ...stored, session: "other" }, { ...stored, operation: "other" }]) {
+    await expect(command(edit, answer(wrong))).rejects.toThrow();
+  }
+  await expect(command(prompt, answer(stored))).rejects.toThrow();
+});

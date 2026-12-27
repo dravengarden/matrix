@@ -91,6 +91,7 @@ impl Joined {
         let i = Intake {
             call: None,
             notice: None,
+            initial: Default::default(),
             edit: None,
             restart: None,
             choice: None,

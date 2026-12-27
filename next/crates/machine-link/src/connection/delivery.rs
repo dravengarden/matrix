@@ -277,7 +277,10 @@ impl<L: Ledger> Inner<L> {
         Ok(())
     }
     pub(crate) fn control(&mut self, req: &Request) -> Result<Outcome, Error> {
-        if matches!(req.action, Action::Prompt(_) | Action::Start) {
+        if matches!(
+            req.action,
+            Action::Prompt(_) | Action::Start | Action::Steer { .. }
+        ) {
             return Err(Error::Protocol);
         }
         match self.prepare(req)? {
@@ -325,6 +328,7 @@ impl<L: Ledger> Inner<L> {
         let kind = match req.action {
             Action::Start => Some(Kind::Start),
             Action::Prompt(_) => Some(Kind::Turn),
+            Action::Steer { .. } => Some(Kind::More),
             _ => None,
         };
         if self.phase != Phase::Online {
@@ -344,10 +348,22 @@ impl<L: Ledger> Inner<L> {
                 return Ok(Err(not_written("waiting-worker-limit")));
             }
         }
-        if kind == Some(Kind::Turn) && stream.ready.is_none() {
+        if matches!(kind, Some(Kind::Turn | Kind::More)) && stream.ready.is_none() {
             return Ok(Err(not_written("waiting-worker")));
         }
-        let Ok(frame) = wire::command(req, &stream, self.workers.get(session)) else {
+        // Initial preferences exist only on the outbound Ensure. The broker
+        // strips them from the retained launch used for identity checks.
+        let mut start;
+        let wire_view = if kind == Some(Kind::Start)
+            && let Some(options) = self.ledger.initial_options(session)?
+        {
+            start = stream.clone();
+            start.binding.launch.initial_config_preferences = Some(options);
+            &start
+        } else {
+            &stream
+        };
+        let Ok(frame) = wire::command(req, wire_view, self.workers.get(session)) else {
             return Ok(Err(not_written("waiting-worker")));
         };
         if self.pending.is_some() {
@@ -402,6 +418,20 @@ impl<L: Ledger> Inner<L> {
         }
         if req.action == Action::Start {
             self.install_calls(&stream)?;
+        }
+        if kind == Some(Kind::Turn) {
+            match self.ledger.before_prompt(req, &stream) {
+                Ok(None) => {}
+                Ok(Some((guard, command))) => {
+                    if matches!(&command, machine_wire::CoreCommand::SetConfigOption {session_id,..} if session_id == session)
+                        && guard.valid()
+                    {
+                        self.send(wire::runtime(machine_wire::Frame::CoreCommand { command }))?;
+                    }
+                    return Ok(Err(not_written("waiting-options")));
+                }
+                Err(_) => return Ok(Err(not_written("waiting-options"))),
+            }
         }
         let guard = match self.ledger.claim(req, &stream) {
             Ok(guard) => guard,

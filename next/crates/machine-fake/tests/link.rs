@@ -450,7 +450,9 @@ fn every_frame_cut_preserves_one_write_and_only_committed_positions() {
                         Action::Permission { .. } => run(restarted.answer(&permission(&store))),
                         Action::Cancel => run(restarted.stop(&req.attempt)),
                         Action::Hibernate => restarted.hibernate(&req.attempt),
-                        Action::Start | Action::StopSession => unreachable!(),
+                        Action::Steer { .. } | Action::Start | Action::StopSession => {
+                            unreachable!()
+                        }
                     };
                     assert_eq!(outcome, row.outcome);
                 }
@@ -2433,3 +2435,72 @@ fn ck_inflight_start_reserves_the_last_slot_until_refusal() {
 }
 #[path = "link/gateway.rs"]
 mod gateway;
+
+#[test]
+fn steer_is_numbered_once_for_the_exact_live_turn() {
+    for (epoch, turn, able, held) in [
+        ("other", "a", true, false),
+        ("w", "other", true, false),
+        ("w", "a", false, false),
+        ("w", "a", true, true),
+        ("w", "a", true, false),
+    ] {
+        let (store, link) = setup(Some("w"));
+        let peer = Machine::new(&store, None);
+        let mut w = worker(0);
+        w["supports_current_turn"] = json!(able);
+        let c = open(&link, &peer, "active", vec![w]).unwrap();
+        let a = commit(&store, "a", Action::Prompt("hello".into()));
+        unknown(run(link.write(&a, "hello")));
+        peer.deliver(&link, c, &started(1, "a"), 3).unwrap();
+        let action: Action =
+            serde_json::from_value(json!({"Steer":{"worker":epoch,"turn":turn,"text":"more"}}))
+                .unwrap();
+        let b = commit(&store, "b", action);
+        if held {
+            store.pause();
+        }
+        let before = peer.bytes();
+        let outcome = run(link.steer(&b, epoch, turn, "more"));
+        if epoch != "w" || turn != "a" || !able || held {
+            assert!(matches!(outcome, Outcome::NotWritten(_)));
+            assert_eq!(peer.bytes(), before);
+            continue;
+        }
+        unknown(outcome);
+        peer.deliver(&link, c, &ack("b", true), 4).unwrap();
+        unknown(run(link.steer(&b, epoch, turn, "more")));
+        assert_eq!(peer.commands().len(), 2);
+        let command = &peer.commands()[1];
+        assert_eq!(command["command"], "steer");
+        assert_eq!(command["turn_id"], "a");
+        assert_eq!(command["worker_epoch"], "w");
+        assert_eq!(command["cmid"], "b");
+        assert_eq!(
+            account(&store).sessions["n-a"]
+                .more
+                .as_ref()
+                .unwrap()
+                .attempt
+                .number,
+            b.number
+        );
+        peer.deliver(&link, c, &ack("other", false), 5).unwrap();
+        unknown(run(link.lookup("b")));
+        peer.deliver(&link, c, &ack("b", false), 6).unwrap();
+        assert!(matches!(run(link.lookup("b")), Outcome::NotWritten(_)));
+        assert!(account(&store).sessions["n-a"].more.is_none());
+    }
+}
+
+#[test]
+fn steer_capability_requires_live_evidence() {
+    let mut view = machine_link::View::new(session("n-a", Some("w"))).unwrap();
+    view.steer_turn = Some("current".into());
+    assert!(
+        serde_json::to_value(view)
+            .unwrap()
+            .get("steer_turn")
+            .is_none()
+    );
+}

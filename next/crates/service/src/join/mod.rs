@@ -30,7 +30,9 @@ mod resume;
 pub use dispatch::Reservation;
 #[cfg(test)]
 mod gui_read;
+mod options;
 mod reads;
+mod steer;
 mod summary;
 mod view;
 
@@ -76,6 +78,8 @@ pub struct Joined {
     projects: Option<Arc<BTreeMap<String, project::Project>>>,
     provider_kinds: Arc<BTreeMap<String, ProviderKind>>,
     person_prompts: bool,
+    session_options: bool,
+    steering: bool,
     idle_delay: Option<std::time::Duration>,
     runtime: Arc<std::sync::Mutex<wait::Runtime>>,
     idle_plugins: std::collections::BTreeSet<String>,
@@ -143,6 +147,7 @@ fn command(id: &str) -> String {
 struct Intake {
     call: Option<calls::Record>,
     notice: Option<calls_notice::Notice>,
+    initial: serde_json::Map<String, Value>,
     edit: Option<Request>,
     restart: Option<resume::Restart>,
     input: a::Input,
@@ -184,6 +189,8 @@ impl Joined {
             projects: None,
             provider_kinds: Arc::default(),
             person_prompts: false,
+            session_options: false,
+            steering: false,
             idle_delay: None,
             runtime: Default::default(),
             idle_plugins: Default::default(),
@@ -467,9 +474,15 @@ impl Joined {
             Request::Stop(c) => json!({"tag":"stop","prompt":c.prompt}),
             _ => bail!("not a command"),
         };
+        let initial = if let Request::Create(c) = request {
+            self.creation_options(&caller, reg, c)?
+        } else {
+            Default::default()
+        };
         let intake = Intake {
             call,
             notice,
+            initial,
             edit: editing.then(|| request.clone()),
             restart,
             input: a::Input::Message(a::Message {
@@ -599,7 +612,11 @@ impl Backend for Joined {
 impl Joined {
     async fn execute_here(&self, owner: Principal, request: Request) -> Result<Response, Problem> {
         let _submission = self.entering(&owner, &request)?;
-        let result = if let Request::EndAnyway(q) = &request {
+        let result = if let Request::SetOption(q) = &request {
+            self.store_option(&owner, q)
+        } else if let Request::Steer(q) = &request {
+            self.steer(&owner, q)
+        } else if let Request::EndAnyway(q) = &request {
             self.end_anyway(&owner, q).await
         } else if let Request::EndWorker(q) = &request {
             self.end_worker(&owner, q)
