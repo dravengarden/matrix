@@ -1,11 +1,12 @@
-{ repetition ? 1, pkgs, candidate, binaries, pack, workerd, search ? false, suite ? "both", edge ? null, packages ? null, acpWorker ? null }:
+{ repetition ? 1, pkgs, candidate, binaries, pack, workerd, previous ? null, search ? false, suite ? "both", edge ? null, packages ? null, acpWorker ? null }:
 let
   python = pkgs.python3.withPackages (ps: [ ps.websockets ]);
   worker = pkgs.writeShellScript "guest-worker" ''
     exec ${python}/bin/python3 -u /etc/provider.py "$@"
   '';
-  program = name: pkgs.runCommand "guest-${name}" { nativeBuildInputs = [ pkgs.patchelf ]; } ''
-    cp ${binaries}/${name} "$out"
+  program = name: programFrom binaries name;
+  programFrom = source: name: pkgs.runCommand "guest-${name}" { nativeBuildInputs = [ pkgs.patchelf ]; } ''
+    cp ${source}/${name} "$out"
     chmod +wx "$out"
     patchelf --set-interpreter ${pkgs.stdenv.cc.bintools.dynamicLinker}       --set-rpath ${pkgs.lib.makeLibraryPath [ pkgs.stdenv.cc.cc.lib pkgs.glibc pkgs.sqlite pkgs.openssl ]} "$out"
   '';
@@ -22,6 +23,9 @@ let
     environment.etc."story.py".source = ../story.py;
     environment.etc."guest.py".source = ./guest.py;
     environment.etc."as-service".source = program "service";
+    environment.etc."previous-service" = pkgs.lib.mkIf (suite == "codex-upgrade") {
+      source = programFrom previous "service";
+    };
     environment.etc."prepare".source = program "prepare";
   };
   setup = "touch /run/real-program-guest && cp -r ${pack} /etc/session-fixture";

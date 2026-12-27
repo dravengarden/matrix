@@ -54,12 +54,23 @@ for line in sys.stdin:
         turn = ident
         text, = [block["text"] for block in params["prompt"] if block["type"] == "text"]
         if short:
-            assert text == guest_id
+            assert text == guest_id or (text == "more" and (root/"codex-timer").exists())
             if projects and Path("z-bulk").is_dir():
                 (root/"file-count").write_text(str(sum(1 for _ in Path("z-bulk").iterdir())))
-            record(guest_id)
-            send(method="session/update", params=dict(sessionId=session, update=dict(
-                sessionUpdate="agent_message_chunk", content=dict(type="text", text="answer " + text))))
+            record(text)
+            if text == "n-a" and any((root/name).exists() for name in ("codex-timer","codex-pressure")):
+                deadline = time.monotonic() + 45
+                while not (root/"finish").exists():
+                    assert time.monotonic() < deadline
+                    time.sleep(.02)
+            if (root/"codex-messages").exists():
+                for message, chunk in [("a","hello"), ("a","!"), ("b","next")]:
+                    send(method="session/update", params=dict(sessionId=session, update=dict(
+                        sessionUpdate="agent_message_chunk", messageId=message,
+                        content=dict(type="text", text=chunk))))
+            else:
+                send(method="session/update", params=dict(sessionId=session, update=dict(
+                    sessionUpdate="agent_message_chunk", content=dict(type="text", text="answer " + text))))
             send(id=turn, result=dict(stopReason="end_turn"))
             turn = None
             continue

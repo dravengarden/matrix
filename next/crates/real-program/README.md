@@ -341,3 +341,25 @@ under the fixture user's home, separate from runtime state.
   Fresh must see all files in a different tree with the original session
   ID. Both preserve the original checkout and dirty source, deliver
   the prompt once and end the worker.
+
+### Start and place checks
+
+Use the installed Codex fixture above with a real Machine and worker. Each
+case has its own guest, account policy and call log. The provider is offline.
+
+* `codex-timer` sets a 1,800 ms idle delay. After the worker hibernates,
+  an ordinary second prompt must load its thread and see the same draft.
+* `codex-pressure` holds the first provider turn open with one place.
+  The wait reason must name its occupant. Once the turn ends, require the
+  matching hibernated snapshot before dispatching the other start.
+* `codex-pacing` restarts the service during an initial pacing wait and
+  checks both wait messages and the one eventual delivery.
+* `codex-start-loss` reads the in-flight start, then cuts the Machine
+  line before forwarding Ensure. On reconnect the same attempt must be
+  unknown and the retained prompt must have no provider call.
+* `codex-messages` sends three chunks with two message IDs and checks
+  history and the referenced reply, including a read inside the separator.
+* `codex-upgrade` also takes `previous`, a directory containing the
+  guest service built from the earlier project revision without refusal
+  handling. Keep the Machine and ledger, replace only the service and check
+  that the stored refusal keeps the prompt until explicit Resume.

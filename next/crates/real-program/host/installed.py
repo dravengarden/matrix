@@ -228,7 +228,7 @@ if __name__ == "__main__":
     BASE.mkdir()
     (BASE/"workspace").mkdir()
     failed = []
-    if sys.argv[3] in ("codex-empty", "codex-empty-hold", "codex-workspace", "codex-projects", "codex-adapter", "codex-use", "codex-fresh", "codex-roots-refusal"):
+    if sys.argv[3] in ("codex-empty", "codex-empty-hold", "codex-workspace", "codex-projects", "codex-adapter", "codex-use", "codex-fresh", "codex-roots-refusal", "codex-timer", "codex-pressure", "codex-messages", "codex-pacing", "codex-start-loss", "codex-upgrade"):
         from projects import exercise
         exercise(Installed, BASE, Path(sys.argv[4]), sys.argv[3])
         sys.exit(0)

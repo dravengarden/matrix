@@ -13,6 +13,7 @@ TREES = Path("/home/fixture/trees")
 
 def exercise(installed, base, source, suite):
     class Workspace(installed):
+        service_binary = "/etc/previous-service" if suite == "codex-upgrade" else "/etc/as-service"
         machine_options = ("--worktree-root", str(TREES))
 
         welcomes = 0
@@ -47,14 +48,16 @@ def exercise(installed, base, source, suite):
             TREES.mkdir()
             config = self.root/"config"
             data = json.loads(config.read_text())
-            data["account"]["cwd"] = str(SOURCE/"absent" if suite == "codex-roots-refusal" else SOURCE)
+            data["account"]["cwd"] = str(SOURCE/"absent" if suite in ("codex-roots-refusal", "codex-upgrade") else SOURCE)
+            if suite == "codex-upgrade":
+                data["account"]["policy"]["limits"]["sessions_at_once"] = 1
             config.write_text(json.dumps(data))
 
         def story(self):
             (self.root/"no-question").touch()
             (self.root/"idle").touch()
-            if suite == "codex-roots-refusal":
-                return roots_refusal(self)
+            if suite in ("codex-roots-refusal", "codex-upgrade"):
+                return roots_refusal(self, suite == "codex-upgrade")
             self.call("create", "one", first="one", provider="codex")
             if suite == "codex-empty-hold":
                 self.pump(1)
@@ -90,6 +93,9 @@ def exercise(installed, base, source, suite):
     if suite in ("codex-use", "codex-fresh"):
         from interrupted import probe
         Workspace = probe(joined(Workspace), suite.removeprefix("codex-"))
+    if suite in ("codex-timer", "codex-pressure", "codex-messages", "codex-pacing", "codex-start-loss"):
+        from places import cases
+        Workspace = cases(joined(Workspace), suite)
     trial = Workspace(base/"codex", "prepare" if suite == "codex-projects" else None, False)
     trial.provider, trial.account, trial.content = "codex","11111111-1111-4111-8111-111111111111",source
     trial.run()
@@ -364,17 +370,32 @@ def joined(workspace):
     return Projects
 
 
-def roots_refusal(trial):
+def roots_refusal(trial, upgrade):
     # The advertised parent passes placement. Only the Machine knows
     # that this subdirectory cannot yet be canonicalized.
     path = SOURCE/"absent"
     expected = f"session workspace is outside this Machine's trusted roots: {path}"
     trial.order = ["start", "start", "first"]
+    if upgrade:
+        cfg = trial.root/"config"
+        data = json.loads(cfg.read_text())
+        assert data["account"]["policy"]["limits"]["sessions_at_once"] == 1
     trial.call("create", "one", first="one", provider="codex")
     trial.wait_for(lambda: trial.refusal)
     trial.pump(1)
     print("pre-broker refusal", trial.refusal, trial.state, file=sys.stderr)
     assert trial.welcomes == 1 and trial.refusal == expected and not trial.snapshot
+    if upgrade:
+        assert trial.state["sessions"][0]["start"]["tag"] == "unknown"
+        trial.ready.clear()
+        trial.driver.kill()
+        trial.driver.wait(timeout=8)
+        trial.ws.close()
+        trial.service_binary = "/etc/as-service"
+        trial.start()
+        trial.connect()
+        trial.pump(1)
+        print("first start after upgrade", trial.state, trial.writes, calls(trial.root), file=sys.stderr)
     summary, = trial.state["sessions"]
     item, = trial.state["items"]
     assert summary["start"] == dict(tag="refused", reason=expected)
@@ -386,7 +407,7 @@ def roots_refusal(trial):
     assert not calls(trial.root)
     trial.call("resume", "fixed")
     trial.until(lambda: trial.state["items"][0]["state"]["tag"] == "delivered")
-    assert trial.snapshot["launch"]["cwd"] == str(path) and trial.welcomes == 1
+    assert trial.snapshot["launch"]["cwd"] == str(path) and trial.welcomes == 1 + upgrade
     assert [w.split()[0] for w in trial.writes] == trial.order
     assert calls(trial.root) == ["initialize","initialize","session/new","first"]
     print("corrected directory, explicit Resume", trial.writes, calls(trial.root), file=sys.stderr)

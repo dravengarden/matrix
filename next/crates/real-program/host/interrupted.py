@@ -74,11 +74,13 @@ def probe(projects, choice):
             assert dest.stat().st_ino == inode and set(bulk.iterdir()) == partial
             assert checkout() == self.before
             seen = int((self.root/"file-count").read_text())
+            entries = set(TREES.iterdir())
+            print("checkout entries", entries, "ACP file count", seen, file=sys.stderr)
             if choice == "fresh":
                 assert self.fresh and seen == TOTAL and not (dest/"draft").exists()
-                assert set(TREES.iterdir()) == {dest, TREES/self.fresh}
+                assert entries == {TREES/".locks", dest, TREES/self.fresh}
             else:
-                assert not self.fresh and seen == len(partial) and set(TREES.iterdir()) == {dest}
+                assert not self.fresh and seen == len(partial) and entries == {TREES/".locks", dest}
             print("after decision", choice, self.destination(sid), seen, calls(self.root), file=sys.stderr)
 
     return Interrupted

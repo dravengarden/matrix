@@ -69,7 +69,7 @@ class Host(story.Trial):
     def start(self):
         self.killed = threading.Event()
         child = self.driver = self.stack.enter_context(subprocess.Popen(
-            ["/etc/as-service","--config","config"], cwd=self.root,
+            [getattr(self, "service_binary", "/etc/as-service"),"--config","config"], cwd=self.root,
             start_new_session=True, text=True, stdout=subprocess.PIPE))
         self.stack.callback(lambda: child.poll() is None and os.killpg(child.pid, signal.SIGKILL))
         self.port = None
