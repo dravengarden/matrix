@@ -1,9 +1,4 @@
-import {
-  requestOf,
-  responseOf,
-  type Reply,
-  type Request as T_Request,
-} from "./worker.ts";
+import { responseOf, type Reply } from "./worker.ts";
 import {
   decodePromptState,
   decodeCommandAnswer,
@@ -13,7 +8,9 @@ import {
   type T_StartState,
 } from "../contract/contract.generated.ts";
 import {
+  decodeRequest,
   type T_RecordPage,
+  type T_Request,
   type T_Response,
   type T_Entry,
   type T_Approve,
@@ -90,6 +87,15 @@ function matches(q: T_Request, r: T_Response): boolean {
   switch (r.tag) {
     case "error":
       return r.rule.trim() !== "" && r.field.trim() !== "";
+    case "reply":
+      return (
+        q.tag === "reply" &&
+        q.session === r.session &&
+        q.reference === r.reference &&
+        q.offset === r.offset &&
+        r.text.length > 0 &&
+        (r.next === 0 || r.next === q.offset + Array.from(r.text).length)
+      );
     case "listing":
       return (
         q.tag === "list" &&
@@ -110,6 +116,7 @@ function matches(q: T_Request, r: T_Response): boolean {
         q.tag === "lookup" ||
         q.tag === "history" ||
         q.tag === "reasons" ||
+        q.tag === "reply" ||
         q.session !== r.session ||
         q.operation !== r.operation
       )
@@ -127,7 +134,7 @@ export async function command(
   raw: unknown,
   send: (url: string, options: RequestInit) => Promise<Response> = fetch,
 ): Promise<Reply> {
-  const request = requestOf(raw);
+  const request = decodeRequest(raw);
   if (request instanceof Refusal)
     throw new Refused(
       "Check " +
@@ -170,10 +177,8 @@ export async function command(
       value.tag === "error" &&
       value.field === "operation" &&
       value.value === "" &&
-      (value.rule ===
-        "not accepted: session busy, retry with the same operation ID" ||
-        value.rule ===
-          "not accepted: session changed, retry with the same operation ID")
+      (value.rule === "not accepted: session busy, retry with the same operation ID" ||
+        value.rule === "not accepted: session changed, retry with the same operation ID")
     ) {
       const delay = delays.shift();
       if (delay !== undefined) {

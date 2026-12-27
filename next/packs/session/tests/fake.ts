@@ -43,13 +43,13 @@ export function fake({
       if (g === undefined || g.held) return no("held");
       if (!g.spaced) return no("spacing");
       if (g.brake) return no("brake");
-      if (s.starts >= 6) return no("limit");
+      if (s.epoch === Number.MAX_SAFE_INTEGER) return no("limit");
       return yes(
         {
           ...s,
           phase: "starting",
           epoch: s.epoch + 1,
-          starts: s.starts + 1,
+          starts: Math.min(s.starts + 1, Number.MAX_SAFE_INTEGER),
           attempt_id: next,
         },
         "start_worker",
@@ -58,7 +58,7 @@ export function fake({
       if (stop_id !== undefined) return no("busy");
       return dispatch({ ...s, stopped: false }, next);
     case "stop":
-      if (stop_id !== undefined) return no("duplicate");
+      if (stop_id !== undefined && s.phase !== "running") return no("duplicate");
       if (current === undefined || s.missing_until !== 0)
         return yes({ ...s, stopped: true });
       return yes({ ...s, stopped: true, stop_id: next }, "stop");

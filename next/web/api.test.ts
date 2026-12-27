@@ -276,8 +276,7 @@ test("prompt retries only explicit contention and stops after three posts", asyn
       );
     });
     if (succeed) expect<unknown>(await result).toEqual(receipt);
-    else if (status === 409)
-      await expect(result).rejects.toBeInstanceOf(Refused);
+    else if (status === 409) await expect(result).rejects.toBeInstanceOf(Refused);
     else await expect(result).rejects.toThrow("No confirmed response");
     expect(calls).toBe(expected);
   }
@@ -292,7 +291,8 @@ test("End uses the selected worker attempt and accepts only a matching receipt",
   };
   expect<unknown>(
     await command(end, async (_, init) => {
-      expect(init.body).toBe(JSON.stringify(end));
+      if (typeof init.body !== "string") throw new Error("Expected JSON");
+      expect<unknown>(strictJson(init.body, 1024, 4)).toEqual(end);
       return Response.json(receipt);
     }),
   ).toEqual(receipt);

@@ -30,9 +30,13 @@ busy
 {"state":{"phase":"starting","queue":["a","b"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"attempt_id":"s","starts":1},"step":{"operation":"start","attempt_id":"n"},"next":"n","admission":{"held":false,"spaced":true,"brake":false}}
 {"state":{"phase":"starting","queue":["a","b"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"attempt_id":"s","starts":1},"code":"busy"}
 
-start limit
+seventh start with admission
 {"state":{"phase":"cold","queue":["a","b"],"stopped":false,"epoch":6,"through":0,"missing_until":0,"starts":6},"step":{"operation":"start","attempt_id":"n"},"next":"n","admission":{"held":false,"spaced":true,"brake":false}}
-{"state":{"phase":"cold","queue":["a","b"],"stopped":false,"epoch":6,"through":0,"missing_until":0,"starts":6},"code":"limit"}
+{"state":{"phase":"starting","queue":["a","b"],"stopped":false,"epoch":7,"through":0,"missing_until":0,"attempt_id":"n","starts":7},"code":"accepted","action":"start_worker"}
+
+later start still needs crash clearance
+{"state":{"phase":"cold","queue":["a","b"],"stopped":false,"epoch":7,"through":0,"missing_until":0,"starts":7},"step":{"operation":"start","attempt_id":"n"},"next":"n","admission":{"held":false,"spaced":true,"brake":true}}
+{"state":{"phase":"cold","queue":["a","b"],"stopped":false,"epoch":7,"through":0,"missing_until":0,"starts":7},"code":"brake"}
 
 epoch limit
 {"state":{"phase":"cold","queue":["a","b"],"stopped":false,"epoch":9007199254740991,"through":0,"missing_until":0,"starts":0},"step":{"operation":"start","attempt_id":"n"},"next":"n","admission":{"held":false,"spaced":true,"brake":false}}
@@ -110,9 +114,13 @@ stop targets running
 {"state":{"phase":"running","queue":["b"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","starts":1},"step":{"operation":"stop","attempt_id":"z"},"next":"z"}
 {"state":{"phase":"running","queue":["b"],"stopped":true,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","stop_id":"z","starts":1},"code":"accepted","action":"stop"}
 
-duplicate stop
+fresh stop for the same running turn
 {"state":{"phase":"running","queue":["b"],"stopped":true,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","stop_id":"z","starts":1},"step":{"operation":"stop","attempt_id":"n"},"next":"n"}
-{"state":{"phase":"running","queue":["b"],"stopped":true,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","stop_id":"z","starts":1},"code":"duplicate"}
+{"state":{"phase":"running","queue":["b"],"stopped":true,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","stop_id":"n","starts":1},"code":"accepted","action":"stop"}
+
+same stop id cannot repeat
+{"state":{"phase":"running","queue":["b"],"stopped":true,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","stop_id":"z","starts":1},"step":{"operation":"stop","attempt_id":"n"},"next":"z"}
+{"state":{"phase":"running","queue":["b"],"stopped":true,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","stop_id":"z","starts":1},"code":"stale"}
 
 stop uncertainty
 {"state":{"phase":"running","queue":["b"],"stopped":true,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","stop_id":"z","starts":1},"step":{"operation":"timeout","attempt_id":"z"},"next":"n"}

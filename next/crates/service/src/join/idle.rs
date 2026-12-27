@@ -1,0 +1,228 @@
+//! A worker's ordinary status text is never evidence of planned shutdown.
+use super::*;
+use rusqlite::{OptionalExtension, Transaction};
+use transcript::Stream;
+
+pub(super) fn permits_idle(id: &str) -> bool {
+    // Only a provider already admitted to the host catalog can be selected.
+    matches!(id, "codex" | "antigravity")
+}
+
+pub(super) fn provider_data(reg: &Registration) -> Value {
+    let mut provider = json!({"id":reg.provider,"enabled":true,"digest":reg.digest});
+    if reg.idle_restart && permits_idle(&reg.provider) {
+        provider["idle_restart"] = json!(true)
+    }
+    provider
+}
+
+impl Joined {
+    /// Supply the digests whose trusted provider data opts into idle restart.
+    /// A newly admitted version needs its own grant.
+    pub fn with_idle_plugins(mut self, digests: impl IntoIterator<Item = String>) -> Self {
+        self.idle_plugins = digests.into_iter().collect();
+        self
+    }
+
+    pub(super) fn admission(&self, session: &str) -> Value {
+        let gate = (self.gate)(session);
+        json!({"held":matches!(gate,StartGate::Held),"spaced":!matches!(gate,StartGate::Spacing),"brake":matches!(gate,StartGate::Brake)})
+    }
+
+    /// Called only by the authenticated adapter with positive confirmation
+    /// of an idle shutdown for this exact worker and start epoch.
+    pub fn receive_idle_exit(
+        db: &Journal,
+        source: &machine_link::Source<'_>,
+        epoch: u64,
+    ) -> Result<()> {
+        let stream = Stream::new(source.session, source.epoch)?;
+        let event = stream.decode(source.raw.to_owned())?;
+        let raw: Value = serde_json::from_str(event.raw())?;
+        let body = &raw["frame"]["event"];
+        ensure!(
+            event.sequence() == source.position
+                && !event.is_opaque()
+                && body["event"] == "status"
+                && body["state"] == "exited",
+            "expected worker exit"
+        );
+        db.write_with(|tx|{
+            let pos=stream.position(tx)?;
+            ensure!(pos.received+1==source.position && pos.observed<=source.position,"stale idle report");
+            ensure!(tx.execute("UPDATE service_runs SET idle_position=? WHERE session=? AND worker=? AND epoch=? AND exited=0 AND idle_position IS NULL",
+                (source.position,source.session,source.epoch,epoch))?==1,"wrong idle worker");
+            stream.receive(tx,source.raw.into())?;
+            Ok(())
+        })
+    }
+
+    pub(super) fn restart_gate(
+        &self,
+        session: &str,
+        reg: &mut Registration,
+    ) -> Result<Option<Value>> {
+        if !reg.idle_restart || !permits_idle(&reg.provider) {
+            return Ok(None);
+        }
+        let eligible = self.db.read_with(|tx| {
+            Ok(tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM service_runs WHERE session=? AND restart=1 AND exited=1)",
+            [session],|r|r.get::<_,bool>(0))?)
+        })?;
+        if !eligible {
+            return Ok(None);
+        }
+        let Ok(pin) = self.catalog.pin(&reg.provider) else {
+            return Ok(None);
+        };
+        if pin.manifest().machine_program.is_none() || !self.idle_plugins.contains(pin.digest()) {
+            return Ok(None);
+        }
+        reg.digest = pin.digest().into();
+        Ok(Some(
+            json!({"provider":provider_data(reg),"admission":self.admission(session)}),
+        ))
+    }
+
+    pub(super) fn run_revision(&self, session: &str) -> Result<u64> {
+        self.db.read_with(|tx| {
+            Ok(tx
+                .query_row(
+                    "SELECT revision FROM service_runs WHERE session=?",
+                    [session],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .unwrap_or(1))
+        })
+    }
+
+    pub(super) fn record_start(
+        tx: &Transaction<'_>,
+        session: &str,
+        i: &Intake,
+        revision: u64,
+        epoch: Option<u64>,
+    ) -> Result<()> {
+        if let Some(epoch) = epoch {
+            if !i.create {
+                let explicit = i.restart.is_some() && matches!(i.caller, Principal::Person(_));
+                let old = tx
+                    .query_row(
+                        "SELECT epoch,worker,exited,restart FROM service_runs WHERE session=?",
+                        [session],
+                        |r| {
+                            Ok((
+                                r.get::<_, u64>(0)?,
+                                r.get::<_, Option<String>>(1)?,
+                                r.get::<_, bool>(2)?,
+                                r.get::<_, bool>(3)?,
+                            ))
+                        },
+                    )
+                    .optional()?;
+                match old {
+                    Some((prior, Some(worker), true, auto)) if explicit || auto => {
+                        tx.execute(
+                            "INSERT OR IGNORE INTO service_exits VALUES(?,?)",
+                            (session, prior),
+                        )?;
+                        let pos = Stream::new(session, &worker)?.position(tx)?;
+                        ensure!(
+                            prior + 1 == epoch
+                                && pos.through == pos.received
+                                && pos.received == pos.observed,
+                            "old worker not drained"
+                        );
+                        // Review can release a write guard only after processing
+                        // every old frame, including any late proof of delivery.
+                        tx.execute("UPDATE link_targets SET reviewed=1 WHERE id IN
+                          (SELECT target FROM service_ends WHERE session=? AND epoch=? AND worker=?)",
+                          (session,prior,worker))?;
+                    }
+                    Some((prior, None, false, _)) if explicit && prior + 1 == epoch => {
+                        let result:Vec<u8>=tx.query_row("SELECT outcome FROM attempts WHERE destination=? AND epoch=? ORDER BY number LIMIT 1",(session,prior),|r|r.get(0))?;
+                        ensure!(
+                            matches!(a::decode::<a::Outcome>(&result)?, a::Outcome::NotWritten(_)),
+                            "worker not resolved"
+                        );
+                    }
+                    None if explicit && epoch == 1 => {}
+                    _ => bail!("worker not resolved"),
+                }
+                tx.execute(
+                    "UPDATE service_sessions SET registration=? WHERE session=?",
+                    (serde_json::to_vec(&i.registration)?, session),
+                )?;
+            } else {
+                ensure!(epoch == 1, "wrong initial epoch");
+            }
+            tx.execute("INSERT INTO service_runs(session,revision,epoch) VALUES(?,?,?) ON CONFLICT(session) DO UPDATE SET revision=excluded.revision,epoch=excluded.epoch,worker=NULL,exited=0,idle_position=NULL,restart=0",(session,revision,epoch))?;
+        } else if let a::Input::Message(m) = &i.input {
+            let body: Value = serde_json::from_str(&m.payload)?;
+            if body["tag"] == "submit" || body["tag"] == "resume" {
+                tx.execute(
+                    "UPDATE service_runs SET restart=0 WHERE session=?",
+                    [session],
+                )?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Joined {
+    pub(super) async fn idle_event(
+        &self,
+        session: &str,
+        worker: &str,
+        event: transcript::Event,
+        now: u64,
+    ) -> Result<()> {
+        let stream = Stream::new(session, worker)?;
+        let binding=self.db.read_with(|tx|Ok(tx.query_row(
+            "SELECT epoch,revision,idle_position FROM service_runs WHERE session=? AND worker=? AND exited=0",
+            (session,worker),|r|Ok((r.get::<_,u64>(0)?,r.get::<_,u64>(1)?,r.get::<_,Option<u64>>(2)?))
+        ).optional()?))?;
+        let Some((epoch, revision, planned)) = binding else {
+            return self.db.write_with(|tx| Ok(stream.advance(tx, &event)?));
+        };
+        let start = self
+            .db
+            .read(&key(session), Some(revision))?
+            .context("missing start")?;
+        let effect = start
+            .proposal
+            .effects
+            .first()
+            .context("missing start effect")?;
+        let proven = self
+            .db
+            .attempt(&effect.effect_id)?
+            .is_some_and(|(scope, a, result)| {
+                scope == self.scope
+                    && a.epoch == epoch
+                    && a.session == session
+                    && matches!(result, Some(a::Outcome::Written(_)))
+            });
+        let normal = proven && planned == Some(event.sequence());
+        let sequence = self.db.read_with(|tx| Ok(stream.candidate(tx)?))?;
+        let payload = json!({"tag":"exit","source":{"session":session,"epoch":epoch,"sequence":sequence},"normal_idle":normal});
+        let pos = events::Position {
+            input_id: self
+                .db
+                .read_with(|tx| events::event_id(tx, session, sequence))?,
+            worker: worker.into(),
+            event,
+            payload,
+            sequence,
+            ended: None,
+        };
+        ensure!(
+            self.run_input(session, now, Some(pos), None).await? == a::Commit::Committed,
+            "uncommitted idle exit"
+        );
+        Ok(())
+    }
+}

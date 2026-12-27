@@ -1,8 +1,4 @@
-import type {
-  Request as T_Request,
-  History as T_RecordPage,
-  WorkerView,
-} from "./worker.ts";
+import type { History as T_RecordPage, WorkerView } from "./worker.ts";
 import { accountPanel } from "./account.ts";
 import {
   type Write,
@@ -14,6 +10,7 @@ import {
   confirmed,
 } from "./pending.ts";
 import type {
+  T_Request,
   T_Entry,
   T_Approval,
   T_Summary,

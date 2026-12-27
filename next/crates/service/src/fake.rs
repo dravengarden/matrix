@@ -132,6 +132,18 @@ impl Fake {
 impl Backend for Fake {
     async fn execute(&self, caller: Caller, request: Request) -> Result<Response, Problem> {
         request.validate()?;
+        let command = request.key().is_some();
+        self.execute_inner(caller, request).map_err(|mut e| {
+            // The in-memory fixture returns domain errors before inserting its receipt.
+            if command && e.field != "state" && !e.rule.starts_with("not accepted: ") {
+                e.rule = format!("not accepted: {}", e.rule);
+            }
+            e
+        })
+    }
+}
+impl Fake {
+    fn execute_inner(&self, caller: Caller, request: Request) -> Result<Response, Problem> {
         let mut memory = self
             .state
             .lock()
@@ -223,6 +235,7 @@ fn waiting(reason: Wait) -> Visible {
 fn approval(request: &str, sequence: u64) -> Approval {
     Approval {
         tag: ApprovalTag::Approval,
+        reference: None,
         request: request.into(),
         epoch: 1,
         sequence,
@@ -267,6 +280,7 @@ impl Session {
 
     fn summary(&self, attempts: &Attempts) -> Summary {
         Summary {
+            issue: None,
             session: self.id.clone(),
             provider: self.provider.clone(),
             start: self.start(attempts),
@@ -326,6 +340,7 @@ impl Session {
         }
         RecordPage {
             tag: RecordTag::Record,
+            next: None,
             summary,
             items,
         }
@@ -355,6 +370,7 @@ impl Memory {
             Request::ListSessions(_) => {
                 return Ok(Response::Listing(Listing {
                     tag: ListingTag::Listing,
+                    next: None,
                     sessions: self
                         .sessions
                         .values()
@@ -387,11 +403,13 @@ impl Memory {
                 }
                 let session = &self.sessions[&x.session];
                 return Ok(Response::LookupResult(LookupResult {
+                    not_written: None,
                     tag: LookupResultTag::LookupResult,
                     operation: x.operation.clone(),
                     record: session.page(self, false),
                 }));
             }
+            Request::ReadReply(x) => return Err(missing(&x.session)),
             Request::History(x) => &x.session,
             Request::Reasons(x) => &x.session,
             _ => unreachable!("mutation"),
@@ -471,6 +489,9 @@ impl Memory {
                     text: x.text.clone(),
                     stage: Stage::Pending,
                 });
+            }
+            Request::EndWorker(_) | Request::Dismiss(_) | Request::Reevaluate(_) => {
+                return Err(problem("operation", "requires joined service", session));
             }
             Request::Resume(_) => {
                 if !s.stopped {

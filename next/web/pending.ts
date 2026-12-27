@@ -1,6 +1,7 @@
-import { requestOf, type Request as T_Request } from "./worker.ts";
 import {
+  decodeRequest,
   Refusal,
+  type T_Request,
   type T_RecordPage,
 } from "../crates/service/contract.generated.ts";
 import { strictJson } from "../contract/strict-json.ts";
@@ -16,7 +17,7 @@ type Local = Pick<
 >;
 
 export function writeRequest(raw: unknown): Write | undefined {
-  const q = requestOf(raw);
+  const q = decodeRequest(raw);
   if (q instanceof Refusal || !("operation" in q) || q.tag === "lookup")
     return undefined;
   return q;
@@ -69,8 +70,10 @@ export function confirmed(record: T_RecordPage, q: Write): boolean {
       );
     // Neither a missing approval nor an empty queue identifies this operation.
     case "approve":
-    case "end_worker":
     case "resume":
+    case "dismiss":
+    case "reevaluate":
+    case "end_worker":
       return false;
   }
 }
@@ -85,9 +88,13 @@ export function description(q: Write): string {
       return q.prompt;
     case "approve":
       return q.request + " · " + q.option;
-    case "end_worker":
-      return "End worker for attempt " + q.attempt_id;
     case "resume":
       return "Resume queue";
+    case "dismiss":
+      return "Dismiss input " + q.input_id;
+    case "reevaluate":
+      return "Re-evaluate input " + q.input_id;
+    case "end_worker":
+      return "End worker for attempt " + q.attempt_id;
   }
 }

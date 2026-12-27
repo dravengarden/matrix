@@ -161,8 +161,11 @@ for (const cut of ["during", "after"]) {
     s.command(submit("four"));
     const stopped = s.command(stop);
     expect<unknown>(stopped.effects.map((e) => e.kind)).toEqual(["stop"]);
-    expect<unknown>(s.command(stop).effects).toHaveLength(0);
+    const repeated = s.command(stop);
+    expect<unknown>(repeated.effects.map((e) => e.kind)).toEqual(["stop"]);
     s.result(stopped.effects[0]?.effect_id);
+    expect<unknown>(s.data.cursor.stop_id).toBe(repeated.effects[0]?.effect_id);
+    s.result(repeated.effects[0]?.effect_id);
     const settled = s.state;
     s.send(stopped.timers[0]?.timer);
     expect<unknown>(s.state).toBe(settled);
@@ -437,7 +440,7 @@ test("empty creation accepts the first text later, stale stop cannot stop it", (
   expect<unknown>(s.data.prompts).toHaveLength(1);
 });
 
-test("the start limit survives restart", () => {
+test("admitted starts continue across restarts until the authority brakes", () => {
   const s = new Story();
   s.command(create);
   for (let i = 1; i <= 6; i++) {
@@ -447,13 +450,13 @@ test("the start limit survives restart", () => {
     });
     s.command(restart);
     const a = s.command(start);
-    expect<unknown>(a.effects.length).toBe(i === 6 ? 0 : 1);
-    if (i === 6) {
-      expect<unknown>(a.answer?.tag).toBe("not_accepted");
-      if (a.answer?.tag === "not_accepted")
-        expect<unknown>(a.answer.reason).toContain("limit");
-    }
+    expect<unknown>(a.effects.length).toBe(1);
+    expect<unknown>(a.answer?.tag).toBe("accepted");
   }
+  s.result(s.data.cursor.attempt_id, { tag: "not_written", proof: "no_worker" });
+  const blocked = s.command({ ...start, admission: { ...admission, brake: true } });
+  expect<unknown>(blocked.effects).toHaveLength(0);
+  expect<unknown>(blocked.answer?.tag).toBe("not_accepted");
 });
 
 test("an old decision cannot answer a reused request after worker replacement", () => {

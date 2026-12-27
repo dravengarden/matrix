@@ -5,7 +5,6 @@
 mod generated;
 use generated::{Action, Code, CoreCall, CoreReply, Cursor, Operation, Phase};
 
-const MAX_STARTS: u64 = 6;
 const MAX_QUEUE: usize = 128;
 const MAX_COUNT: u64 = 9_007_199_254_740_991;
 
@@ -38,7 +37,6 @@ impl Cursor {
             && (self.stop_id.is_none() || (item && self.stop_id != self.attempt_id))
             && (self.missing_until == 0
                 || (self.phase != Phase::Cold && self.missing_until > self.through))
-            && self.starts <= MAX_STARTS
             && self.queue.iter().enumerate().all(|(i, key)| {
                 Some(key) != self.current.as_ref() && !self.queue[..i].contains(key)
             })
@@ -125,10 +123,11 @@ impl CoreCall {
                 if gate.brake {
                     return s.reply(Code::Brake);
                 }
-                if s.starts >= MAX_STARTS || s.epoch == MAX_COUNT {
+                if s.epoch == MAX_COUNT {
                     return s.reply(Code::Limit);
                 }
-                s.starts += 1;
+                // Informational only. Account admission owns spacing and crash limits.
+                s.starts = (s.starts + 1).min(MAX_COUNT);
                 s.epoch += 1;
                 // The transcript sequence belongs to the session across epochs.
                 s.phase = Phase::Starting;
@@ -144,7 +143,7 @@ impl CoreCall {
             }
             Stop => {
                 // A queue hold can outlive a refused or deferred stop.
-                if s.stop_id.is_some() {
+                if s.stop_id.is_some() && s.phase != Phase::Running {
                     return s.reply(Code::Duplicate);
                 }
                 s.stopped = true;

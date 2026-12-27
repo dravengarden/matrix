@@ -15,8 +15,6 @@ cargo run -p cli -- --endpoint "$endpoint" prompt p s 'First question'
 cargo run -p cli -- --endpoint "$endpoint" prompt q s 'Second question'
 cargo run -p cli -- --endpoint "$endpoint" list
 cargo run -p cli -- --endpoint "$endpoint" history s
-cargo run -p cli -- --endpoint "$endpoint" approve a s p allow 1 1
-cargo run -p cli -- --endpoint "$endpoint" lookup s a
 cargo run -p cli -- --endpoint "$endpoint" stop b s q
 cargo run -p cli -- --endpoint "$endpoint" reasons s
 cargo run -p cli -- --endpoint "$endpoint" resume r s
@@ -28,8 +26,10 @@ Every command uses `POST /v1/commands` with a JSON body. See
 both languages with `bun contract/build.ts crates/service` and verify with
 `bun contract/build.ts crates/service --check`. The CLI prints one JSON reply
 and exits unsuccessfully on refusal. A transport failure during a change
-leaves its outcome unknown. Inspect the session before acting. The CLI never
-retries a change or follows a redirect.
+leaves its outcome unknown. Inspect the session before acting. The CLI refuses
+redirects. The CLI and page repeat a prompt only when HTTP 409 explicitly
+confirms that a busy or changed session prevented acceptance. They use the
+same operation ID and text for at most two retries, after 50 and 150 ms.
 
 Choose a fresh operation ID for each change. Exact repeats reuse the original
 operation. A repeated create reports the current start state. Reusing an accepted ID with different input fails. Create can take
@@ -102,3 +102,172 @@ version when its turn begins. A lost start also keeps its original version.
 Removing a plugin leaves history readable and blocks its pending actions.
 A different version cannot resume the pinned turn. Restoring the original
 version allows the person to continue. Other providers remain available.
+
+## Joined fixture
+
+From `next/` in the pinned shell with the Wasm target available, run
+`bash crates/service/test-join.sh`. This stages the session Pack and its
+compiled core in a temporary directory. The test sends requests through
+the HTTP router with a fixture identity. It uses the SQLite journal,
+Pack host, account authority, transcript and Machine link. The tests
+use a scripted Machine with both individual steps and continuous dispatch.
+The standalone `--fake` server still uses memory.
+
+Build one `MachineJournal` with the same `Joined`, route and account
+authority as the dispatcher. Keep the `Link` across socket replacements.
+Run `service.dispatch_until(&link, stop_receiver)` once per account, with
+a Tokio watch channel initially set to false. Signal true and await the
+loop to shut down. The default clock is service Unix time in milliseconds.
+For a controlled clock install `with_clock` before cloning the service.
+
+On reconnect, authenticate the peer, feed inventory and call
+`service.wake_dispatch()`. Bind each session to its authenticated worker.
+Commits, worker events and outcomes wake the loop. It processes due
+inputs and pending streams before scanning unclaimed effects. A one-second
+fallback covers timers and admission changes. Only the link claims a write.
+The test `line::continuous_dispatch_after_reconnect` disconnects after the
+first prompt write, reopens SQLite, replays worker evidence, then sends
+a second prompt and checks the Machine command list.
+
+The story queues another prompt before claiming the first prompt's write,
+answers a permission request and stops the turn. On reopening the journal,
+the service can finish reading the known worker stream without a connection.
+A held input shows its reason in history. An absent command answer cannot
+create an accepted item.
+
+For the crash checks, set `SESSION_FIXTURE` to the staged session directory
+and run `python3 crates/service/test-kills.py` before removing that directory.
+It instruments a disposable workspace, kills the process after each journal
+commit in turn, and checks visibility and request replay on reopen. This
+does not establish the worker's call history across a reconnect.
+
+The CLI command `wait SESSION PROMPT --seconds N` only reads history.
+It prints the item as JSON and exits with 0 for delivered, 2 for ended or
+kept, and 3 for a hold, uncertainty, unavailability or timeout. Errors
+exit with 1. Waiting never resubmits the prompt.
+
+### Account admission and provider errors
+
+The host must load the account policy and plugin limits for the selected
+provider and pass an explicit private placement to `join::account_policy`.
+Both `places` and `own_login_allowed` are required. Install the admission
+callback only after opening the authority with the resulting policy.
+The join defaults to held and rechecks the gate before claiming a start.
+The Machine writer still makes the final authority check.
+
+The Machine journal calls `join::account_refusal` from its refusal hook. This join reports a failure once at the error ending of the
+current turn. The binding supplies the provider. The [shared classifier](../provider-signals/README.md)
+lists local errors, including bad requests, tool and sandbox failures,
+and Codex context exhaustion. Display text and arbitrary update fields
+cannot set account policy. An unknown error ending reaches the authority
+as `unknown_refusal`. A suspension or policy violation also requires the
+host to stop the account's workers. The scripted adapter can only pause
+its fake transport.
+
+## Reading joined sessions
+
+A trusted admission snapshot supplies hold, spacing and brake decisions.
+The account authority checks again at the writer. A create receipt can
+report held, waiting, starting, ready, refused or unknown. Lookup uses
+the session and original attempt. A refusal before acceptance has no
+waiting entry. A lost HTTP response leaves the turn running independently.
+
+After a stop, the person uses `resume OPERATION SESSION` to release the
+queue once the stop is settled. A completed turn leaves the worker ready.
+An exit closes that worker. Neither event makes a sent prompt unsent.
+
+For an unknown prompt or start with a bound worker, a person can use
+`end-worker OPERATION SESSION ATTEMPT_ID` (HTTP tag `end_worker`). Use
+the original attempt ID from history or lookup. Repeating the operation
+returns the same receipt. Acceptance records a request for that worker
+only. Wait for its exit and the rest of its transcript before using
+`resume` with a fresh operation ID. An acknowledgement alone cannot
+release the session. The unknown text stays in history.
+
+On a cold session, including a held creation or a proven unwritten start,
+Resume asks the Pack to start under current admission and the current
+provider version. Resume and Start commit together. The host must bind
+the new epoch on the link before dispatch can leave the waiting state.
+
+The wire tags `waiting`, `sending`, `running`, `delivered`, `ended`,
+`kept` and `unknown` distinguish queued, being sent, running, answered,
+sent without a reply, unsent with text retained, and uncertain outcomes.
+A held item shows its reason. A history entry carries at most 8,192
+characters of an answer. Use `reply SESSION REFERENCE 0` with its exact
+reference, then pass each returned `next` character offset until zero.
+The service reads original text chunks from the transcript with the
+same access checks as history.
+
+## Inputs awaiting review
+
+The join persists the input before looking up the Pack. A failure before
+evaluation leaves the input waiting for another sweep. The third failure
+holds it. A failed evaluation or refused answer goes directly on hold.
+A worker event or effect result on hold blocks subsequent work for that
+session. The original transcript, prompt and attempt remain intact.
+
+The list and history show `summary.issue`. Only a verified person sees
+its bounded diagnostic. The raw Pack answer stays in the journal. After
+a fix, use `reevaluate OPERATION SESSION INPUT_ID` with the exact input ID
+shown there. This evaluates the stored input without calling the Machine.
+Replaying the same review operation cannot reopen the input a second time.
+If review fails, inspect the hold before choosing a new operation.
+
+A person can instead use `dismiss OPERATION SESSION INPUT_ID` to skip
+that input permanently. The receipt, diagnostic and original input stay
+in the journal. Dismissing a worker event advances its transcript position
+without evaluating it or assigning a session number. No replacement
+command is sent. Prefer re-evaluation when the Pack needs the event to
+finish a turn. Reuse the same operation ID after a lost response.
+
+During a critical hold, Stop can still target the exact running prompt.
+It leaves the held input untouched. No other effect can pass the hold.
+
+Call `Joined::recover(now)` on reopen to process unconsumed results and
+pending transcript streams independently of Machine connections. The
+crash harness also kills the process immediately before and after the
+transaction that places an input on hold.
+
+## Dispatch and recovery
+
+The join checks the journal for unclaimed effects on opening and after each
+actor commit. A single dispatcher can await `wait_pending()` and recheck
+`pending_sessions()` on reconnect. A wake carries no permission to write.
+The oldest unclaimed effect determines each session's position, including
+effects from earlier revisions. Reading this list never claims an attempt.
+The scripted fixture still drives individual reservations explicitly.
+
+Supply the journal directory and the independent generation witness path
+from trusted host configuration. Keep the witness outside all directory
+restores. A mismatch closes dispatch. The host may call
+`release_after_review` for a verified person only after establishing an
+upper bound on issued attempt numbers across all copies. Old effects remain
+ineligible after release.
+
+A transcript wake drains the prefix present at the start of the sweep.
+Batches yield to other work. Unknown frames are retained in transcript
+history and never become actor input or reply text.
+
+### Questions and idle exits
+
+The native transcript retains the complete question. The session Pack
+receives its request ID, source and answer options. A decision stays pending
+until the answer has a written receipt.
+
+Keep one shared catalog alive for the process. The Pack host owns the
+launcher thread. Its sandbox needs `setpriv` and `bash` on PATH. The
+journal allows two retries for an input the Pack did not see. The third
+such failure holds it for review.
+
+Pass the provider digests that opt into idle restart through
+`Joined::with_idle_plugins`. The default set is empty. Only the authenticated
+adapter may use `Joined::receive_idle_exit`, with evidence that the exact
+worker was shut down normally while idle. Ordinary status events, including
+ones that say “idle” in their detail, go through `Joined::receive`.
+
+The exit starts nothing. The next accepted prompt from the owner (person
+or agent) can request a fresh start for Codex or Antigravity. The old and
+current provider versions must opt in. The service checks fresh admission
+and requires the old stream to be drained before recording the new epoch.
+The writer must still obtain account authority before sending. In this
+fixture the tests supply the shutdown evidence and admission snapshot.

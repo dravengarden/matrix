@@ -1,42 +1,15 @@
-// Temporary boundary until the joined service's command and worker view
-// reach the generated contract here. Never derive a worker from a prompt ID.
+// Only the optional worker status is pending in the generated history.
+// Never infer an End target from a prompt ID.
 import {
   array,
   decodeId,
-  decodeRequest,
   decodeResponse,
   record,
   Refusal,
-  type T_Request,
   type T_Response,
   type T_RecordPage,
-  type T_Id,
 } from "../crates/service/contract.generated.ts";
 
-type End = {
-  readonly tag: "end_worker";
-  readonly session: T_Id;
-  readonly operation: T_Id;
-  readonly attempt_id: T_Id;
-};
-export type Request = T_Request | End;
-export function requestOf(raw: unknown): Request | Refusal {
-  if (record(raw) && raw["tag"] === "end_worker") {
-    const session = decodeId(raw["session"]),
-      operation = decodeId(raw["operation"]),
-      attempt_id = decodeId(raw["attempt_id"]);
-    if (
-      !(
-        session instanceof Refusal ||
-        operation instanceof Refusal ||
-        attempt_id instanceof Refusal
-      ) &&
-      Object.keys(raw).length === 4
-    )
-      return { tag: "end_worker", session, operation, attempt_id };
-  }
-  return decodeRequest(raw);
-}
 export interface WorkerView {
   readonly attempt_id: string;
   readonly state: "available" | "ending" | "ended" | "unknown";

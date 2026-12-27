@@ -78,34 +78,48 @@ async fn command<B: Backend>(
             Json(Response::Problem(error)),
         );
     }
-    let answer = if request.key().is_some() {
-        // Dropping this handler detaches the turn. A lost answer must never cancel it.
-        let command = request.clone();
-        match tokio::spawn(async move { backend.execute(caller, command).await }).await {
-            Ok(result) => result,
-            Err(_) => return unknown(),
+    // Once dispatched, the turn has its own lifetime. Losing the socket
+    // cannot cancel it. A failed task gives no evidence of a refusal.
+    let input = request.clone();
+    let outcome = if request.key().is_some() {
+        match tokio::spawn(async move { backend.execute(caller, input).await }).await {
+            Ok(response) => response,
+            Err(_) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(Response::Problem(problem(
+                        "operation",
+                        "outcome unknown, inspect history before acting",
+                        "",
+                    ))),
+                );
+            }
         }
     } else {
-        backend.execute(caller, request.clone()).await
+        backend.execute(caller, input).await
     };
-    match answer.map(crate::presentation::bounded) {
+    match outcome.map(crate::presentation::bounded) {
         Ok(response)
             if response.matches_request(&request) && !matches!(response, Response::Problem(_)) =>
         {
             (StatusCode::OK, Json(response))
         }
+        Err(error) if request.key().is_some() && !error.rule.starts_with("not accepted: ") => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(Response::Problem(problem(
+                "operation",
+                "outcome unknown, look up the same operation ID before acting",
+                "",
+            ))),
+        ),
         Err(error) => (StatusCode::CONFLICT, Json(Response::Problem(error))),
-        Ok(_) => unknown(),
+        Ok(_) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(Response::Problem(problem(
+                "response",
+                "outcome unknown, inspect history before acting",
+                "unmatched reply",
+            ))),
+        ),
     }
-}
-
-fn unknown() -> (StatusCode, Json<Response>) {
-    (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(Response::Problem(problem(
-            "response",
-            "outcome unknown, inspect history before acting",
-            "unmatched reply",
-        ))),
-    )
 }

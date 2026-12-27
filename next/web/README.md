@@ -17,16 +17,14 @@ The static assets require only same-origin scripts, styles and connections.
 Before sending, the page saves each session change, including its full text and
 operation ID, in this origin's local storage. Use a private browser profile.
 If storage cannot be written, the page keeps the input and refuses to send.
-Reload and reconnect only read history. When the outcome remains unknown,
+Reload and reconnect only read status and history. When the outcome remains unknown,
 **Send again** repeats the exact request with its original ID. **Dismiss**
 removes the saved copy after confirmation and cannot cancel work that
 already reached the service. Stop and approvals remain available while
 another change is unresolved. Clearing site data removes saved copies.
 
-Only the two explicit prompt contention refusals allow automatic retries.
-The page makes at most three identical attempts and keeps refused text in
-the composer. Account holds come from signed-in account status. Release
-sends the displayed ID and reason once, then checks status on uncertainty.
+Account holds come from signed-in account status. Release
+sends the hold ID and displayed reason once, then checks status on uncertainty.
 End targets the worker attempt supplied by the service. An accepted request
 does not prove the worker has exited.
 
