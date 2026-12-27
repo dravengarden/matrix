@@ -18,7 +18,7 @@ export type Answer =
   | { readonly tag: "refused"; readonly reason: string }
   | { readonly tag: "signed_out" }
   /** No evidence either way. The caller keeps the text and shows it as unconfirmed. */
-  | { readonly tag: "unknown" };
+  | { readonly tag: "unknown"; readonly canStopChecking?: boolean };
 
 const post = (body: unknown): RequestInit => ({
   method: "POST",
@@ -57,6 +57,20 @@ export class Service {
       }
       if (body.tag !== "error")
         return reply.ok ? { tag: "ok", response: body } : { tag: "unknown" };
+      if (request.tag === "lookup" && (reply.status === 409 || reply.status === 422)) {
+        if (
+          body.field === "operation" &&
+          body.rule === "unavailable, inspect history before acting"
+        )
+          return { tag: "unknown", canStopChecking: true };
+        if (
+          (body.field === "operation" && body.rule === "never accepted") ||
+          (body.field === "session" &&
+            body.rule === "expected an existing session" &&
+            String(body.value) === request.session)
+        )
+          return { tag: "refused", reason: "never accepted" };
+      }
       return (reply.status === 409 || reply.status === 422) &&
         body.rule.startsWith("not accepted: ")
         ? { tag: "refused", reason: body.rule }

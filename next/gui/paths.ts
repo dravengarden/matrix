@@ -55,7 +55,7 @@ export function classify(path: string): Kind {
 }
 
 const namesSession = /(^|[_-])sessions?([_-]?ids?)?$|sessionIds?$/i;
-const mentions = (text: string): boolean => /(?:^|[^a-zA-Z0-9_-])n-/.test(text);
+const mentions = (text: string): boolean => /^n-[^\s/]+$/.test(text);
 function encoded(text: string): boolean {
   for (let i = 0; i < 4; i++) {
     if (mentions(text)) return true;
@@ -63,10 +63,10 @@ function encoded(text: string): boolean {
     try {
       text = decodeURIComponent(text);
     } catch {
-      return true;
+      return mentions(text);
     }
   }
-  return true;
+  return mentions(text);
 }
 
 // Account for IDs used as keys too (for example placement and title maps).
@@ -75,7 +75,7 @@ export function namesNew(value: unknown, unknownPath = false, key = ""): boolean
   if (typeof value === "string") {
     if (
       !unknownPath &&
-      /^(text|content|message|title|initial_prompt|prompt|description)$/.test(key)
+      /^(body|text|content|message|title|initial_prompt|prompt|description)$/.test(key)
     )
       return false;
     return encoded(value);
@@ -129,7 +129,12 @@ export async function inspect(req: Request): Promise<Destination> {
         return "refused";
       return "new";
     }
-    if (parts.some(encoded) || namesNew(query, true)) return "refused";
+    const file = path.startsWith("/api/code/sessions/") && parts[4] === "file";
+    if (
+      parts.some(encoded) ||
+      query.some(([k, v]) => encoded(k) || (!(file && k === "path") && encoded(v)))
+    )
+      return "refused";
     const body = await payload(req);
     if (namesNew(body, kind === "unknown")) return "refused";
     if (kind === "create" && req.method === "POST") return "create";

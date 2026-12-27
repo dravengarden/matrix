@@ -47,3 +47,20 @@ test("present history version queries and mixed socket addresses", async () => {
   expect(await ask("history/n-a?before_seq=8&v=1")).toBe("new");
   expect(await ask("history/n-a?before_seq=8&v=n-b")).toBe("refused");
 });
+test("ordinary prose, drafts and file names are not session destinations", async () => {
+  for (const body of ["n-th", "fib(n-1)", "100%ab", "the n-th item"]) {
+    expect(await ask("drafts/mutations", JSON.stringify({ change: { type: "write", body } }))).toBe(
+      "old",
+    );
+    expect(await ask("sessions/sess-a/info", JSON.stringify({ caption: "take " + body }))).toBe(
+      "old",
+    );
+  }
+  expect(await ask("code/sessions/sess-a/file?path=src/n-gram.ts")).toBe("old");
+  expect(await ask("code/sessions/sess-a/file?path=n-gram.ts&target_session_id=n-2")).toBe(
+    "refused",
+  );
+  expect(
+    await ask("sessions/sess-a/info", JSON.stringify({ text: "n-x", other: { target: "n-x" } })),
+  ).toBe("refused");
+});

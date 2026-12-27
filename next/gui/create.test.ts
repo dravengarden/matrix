@@ -207,3 +207,55 @@ test("expiry before the chooser keeps the first prompt and pinned destination, n
   expect((await run("old").handle(post(payload))).status).toBe(409);
   expect(attempts).toBe(0);
 });
+test("a missing create releases the dialog only on a definitive lookup, never by resending", async () => {
+  const store = new Map<string, string>();
+  const sent: unknown[] = [];
+  let choices = 0;
+  const c = new Creation({
+    stopChecking: async () => ++choices === 2,
+    read: (k) => store.get(k) ?? null,
+    write: (k, v) => {
+      store.set(k, v);
+    },
+    side: () => "new",
+    old: async () => {
+      throw new Error("old");
+    },
+    call: async (path, init) => {
+      if (path === "/v1/projects")
+        return Response.json({
+          projects: [{ name: "demo", machine: "m" }],
+          accounts: [{ scope: "a", provider: "codex", machine: "m" }],
+        });
+      const q: unknown = JSON.parse(typeof init.body === "string" ? init.body : "");
+      if (!record(q)) throw new Error("bad request");
+      sent.push(q["tag"]);
+      if (sent.length === 1) throw new Error("cut");
+      return Response.json(
+        {
+          tag: "error",
+          field: "operation",
+          rule:
+            sent.length === 2
+              ? "still in progress"
+              : sent.length < 5
+                ? "unavailable, inspect history before acting"
+                : "never accepted",
+          value: "",
+        },
+        { status: 409 },
+      );
+    },
+  });
+  expect((await c.handle(post(payload))).status).toBe(503);
+  expect((await c.handle(post("", true))).status).toBe(503);
+  expect(choices).toBe(0);
+  expect((await c.handle(post("", true))).status).toBe(503);
+  expect((await c.handle(post("", true))).headers.get("matrix-creation-final")).toBe("1");
+  expect(choices).toBe(2);
+  expect(store.get("create:operation")).not.toContain("refusal");
+  expect((await c.handle(post("", true))).headers.get("matrix-creation-final")).toBe("1");
+  expect((await c.handle(post(payload))).ok).toBe(false);
+  expect(sent).toEqual(["create", "lookup", "lookup", "lookup", "lookup"]);
+  expect(JSON.stringify([...store.values()])).toContain("first");
+});

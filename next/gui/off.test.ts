@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { Saved } from "./shelf.ts";
-import { deviceDataset, Archive } from "./off.ts";
+import { validDataset, deviceDataset, Archive } from "./off.ts";
 import { Both } from "./both.ts";
 import type { Json } from "./wire.ts";
 
@@ -103,4 +103,16 @@ test("R11 keeps missing rows, refuses writes and rejects mixed envelopes", async
     expect((await ask(path)).ok).toBe(false);
   expect((await ask("sessions/sess-a/bootstrap", "POST")).ok).toBe(false);
   expect(seen).toEqual(["/v1/archive", "/v1/archive/sess-a", "/v1/archive/sess-a?before=2"]);
+});
+test("a stored dataset must belong to the current principal and match the GUI schema", () => {
+  expect(validDataset(descriptor, "u")).toBe(true);
+  expect(validDataset(descriptor, "other")).toBe(false);
+  for (const change of [
+    { database_version: 1 },
+    { schema: "old" },
+    { dataset_id: "broken" },
+    { outbox_contract: "old" },
+  ]) {
+    expect(validDataset({ ...descriptor, ...change }, "u")).toBe(false);
+  }
 });

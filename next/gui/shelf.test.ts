@@ -25,3 +25,17 @@ test("expired sign-in hides new actions and preserves drafts across reload for t
   expect(open("one").read("new")).toEqual([{ id: "n-x" }]);
   expect(data.get("matrix:composer-draft:n-x")).toBe("unsent");
 });
+test("a full shelf never stops a live list or silently accepts a new binding", () => {
+  const saved = new Saved(
+    {
+      getItem: () => null,
+      setItem: () => {
+        throw new Error("quota");
+      },
+    },
+    "id",
+  );
+  expect(() => saved.write("old", [{ id: "sess-x" }])).not.toThrow();
+  expect(access(saved, { person: "first", expires_ms: 5 }, 1)).toBe("away");
+  expect(() => saved.save("create:key", "pending")).toThrow();
+});

@@ -32,7 +32,11 @@ export class Saved implements Shelf {
     return rows;
   }
   write(side: Side, rows: readonly Json[]): void {
-    this.save(side, JSON.stringify(rows));
+    try {
+      this.save(side, JSON.stringify(rows));
+    } catch {
+      /* Cache only. Keep the connected side and its live list. */
+    }
   }
 }
 
@@ -49,7 +53,12 @@ export function access(saved: Saved, raw: unknown, now: number): Access {
     return "away";
   if (raw["expires_ms"] <= now) return "signed-out";
   const bound = saved.load("person");
-  if (bound === null) saved.save("person", raw["person"]);
-  else if (bound !== raw["person"]) return "away";
+  if (bound === null) {
+    try {
+      saved.save("person", raw["person"]);
+    } catch {
+      return "away";
+    } // Never open a new identity without its durable binding.
+  } else if (bound !== raw["person"]) return "away";
   return "ready";
 }

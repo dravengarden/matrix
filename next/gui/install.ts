@@ -12,7 +12,7 @@ import type { Json } from "./wire.ts";
 import { installPlacements, supported } from "./placements.ts";
 import { accountAction } from "./address.ts";
 import { signedTransport } from "./proof.ts";
-import { Archive, deviceDataset, localTransport, locked, openMain } from "./off.ts";
+import { Archive, deviceDataset, validDataset, localTransport, locked, openMain } from "./off.ts";
 const migrating = document.currentScript?.dataset["old"] !== "off";
 const main = document.currentScript?.dataset["main"];
 function archiveNotice(message: string): void {
@@ -22,8 +22,9 @@ function archiveNotice(message: string): void {
     box.dataset["archiveNotice"] = "";
     box.setAttribute("role", "status");
     box.style.cssText =
-      "position:fixed;top:env(safe-area-inset-top,0px);left:50%;transform:translateX(-50%);width:min(90%,32rem);padding:10px;background:Canvas;color:CanvasText;z-index:2147483646;border:1px solid;border-radius:6px";
+      "pointer-events:none;position:fixed;top:env(safe-area-inset-top,0px);left:50%;transform:translateX(-50%);width:min(90%,32rem);padding:10px;background:Canvas;color:CanvasText;z-index:2147483646;border:1px solid;border-radius:6px";
     const close = document.createElement("button");
+    close.style.pointerEvents = "auto";
     close.textContent = "Dismiss";
     close.onclick = () => box.remove();
     box.append(document.createElement("div"), close);
@@ -56,7 +57,7 @@ function signedOut(): void {
   expires = 0;
   publish("signed-out");
 }
-function publish(next: Access): void {
+function publish(next: Access, finishReply = false): void {
   if (next === state) return;
   state = next;
   unmount?.();
@@ -66,7 +67,13 @@ function publish(next: Access): void {
       : undefined;
   Object.assign(globalThis, { matrixNewAccess: state });
   globalThis.dispatchEvent(new CustomEvent("matrix-new-access", { detail: { state } }));
-  if (next !== "ready") active?.expired();
+  if (next !== "ready") {
+    const line = active;
+    // Block new work immediately. Let the command handler deliver its
+    // definitive refusal before closing the socket it arrived on.
+    if (finishReply) setTimeout(() => line?.expired(), 0);
+    else line?.expired();
+  }
   if (!migrating && next === "signed-out") locked(true);
 }
 
@@ -94,7 +101,23 @@ function bind(raw: unknown): void {
 function saved(): Saved {
   if (identity === undefined) {
     const user = principal();
-    if (user !== undefined) bind(JSON.parse(localStorage.getItem(cached(dataset, user)) ?? "null"));
+    if (user !== undefined) {
+      const key = cached(dataset, user);
+      // A previously used GUI can open its database without another dataset GET.
+      for (const source of ["matrix:sync-dataset:" + user, "cowboy:sync-dataset:" + user, key]) {
+        const text = localStorage.getItem(source);
+        if (text === null) continue;
+        const row: unknown = JSON.parse(text);
+        if (!validDataset(row, user)) break;
+        bind(row);
+        try {
+          if (source !== key) localStorage.setItem(key, text);
+        } catch {
+          /* The GUI's existing record is still readable at quota. */
+        }
+        break;
+      }
+    }
   }
   if (identity === undefined) throw new Error("Waiting for the session dataset.");
   return new Saved(localStorage, identity);
@@ -104,7 +127,7 @@ async function old(req: Request): Promise<Response> {
   const path = new URL(req.url).pathname;
   if (!migrating) {
     if (state !== "ready" || descriptor === undefined || Date.now() >= expires)
-      return json("Sign in to open sessions.", 401);
+      return state === "away" ? json(away("new")) : json("Sign in to open sessions.", 401);
     if (req.method === "GET") {
       const me = {
         user_id: descriptor["user_id"],
@@ -199,8 +222,38 @@ async function call(path: string, init: RequestInit): Promise<Response> {
   if (state !== "ready" || Date.now() >= expires)
     return json("New service unavailable.", state === "away" ? 503 : 401);
   const reply = await network(path, { ...init, cache: "no-store", redirect: "error" });
-  if (reply.status === 401) publish("signed-out");
+  if (reply.status === 401) publish("signed-out", true);
   return reply;
+}
+
+// A missing registration can also mean the service cannot read its ledger.
+// Let the person leave the check without erasing or repeating the operation.
+function stopChecking(session: string, signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted || state !== "ready") return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const dialog = document.createElement("dialog");
+    const text = document.createElement("p");
+    text.textContent =
+      "Creation of " +
+      session +
+      " is unconfirmed. It may still appear in Sessions. Stop checking to free this tab without sending again.";
+    const keep = document.createElement("button"),
+      stop = document.createElement("button");
+    keep.textContent = "Keep checking";
+    stop.textContent = "Stop checking";
+    const cancel = () => dialog.close();
+    keep.onclick = cancel;
+    stop.onclick = () => dialog.close("stop");
+    dialog.onclose = () => {
+      signal.removeEventListener("abort", cancel);
+      dialog.remove();
+      resolve(!signal.aborted && dialog.returnValue === "stop");
+    };
+    signal.addEventListener("abort", cancel, { once: true });
+    dialog.append(text, keep, stop);
+    document.body.append(dialog);
+    dialog.showModal();
+  });
 }
 
 async function create(req: Request, onSaved?: () => void): Promise<Response> {
@@ -215,6 +268,7 @@ async function create(req: Request, onSaved?: () => void): Promise<Response> {
       remember = undefined;
     },
     old,
+    stopChecking,
     side: migrating ? destination : (p) => (supported(p) ? "new" : "old"),
     call,
   });

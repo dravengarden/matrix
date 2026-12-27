@@ -6,6 +6,21 @@ import { Saved } from "./shelf.ts";
 import type { Json } from "./wire.ts";
 
 const schema = "dravengarden.cowboy.product-sync-dataset/v1";
+export function validDataset(row: unknown, user: unknown): row is Json {
+  if (
+    !record(row) ||
+    row["schema"] !== schema ||
+    row["user_id"] !== user ||
+    typeof row["user_id"] !== "string" ||
+    !/^[A-Za-z0-9_-]{1,128}$/.test(row["user_id"]) ||
+    typeof row["dataset_id"] !== "string" ||
+    !/^dataset-[0-9a-f]{64}$/.test(row["dataset_id"]) ||
+    row["database_version"] !== 2 ||
+    row["outbox_contract"] !== "atomic-delta-v1"
+  )
+    return false;
+  return true;
+}
 type Store = Pick<Storage, "getItem" | "setItem" | "length" | "key">;
 export async function deviceDataset(storage: Store, person: string): Promise<Json> {
   let match: Json | undefined;
@@ -15,18 +30,7 @@ export async function deviceDataset(storage: Store, person: string): Promise<Jso
     const pair: unknown = JSON.parse(key.slice("matrix.boot.".length));
     if (!array(pair) || pair[1] !== "/api/sync/dataset") continue;
     const row: unknown = JSON.parse(storage.getItem(key) ?? "null");
-    if (
-      !record(row) ||
-      row["schema"] !== schema ||
-      row["user_id"] !== pair[0] ||
-      typeof row["user_id"] !== "string" ||
-      !/^[A-Za-z0-9_-]{1,128}$/.test(row["user_id"]) ||
-      typeof row["dataset_id"] !== "string" ||
-      !/^dataset-[0-9a-f]{64}$/.test(row["dataset_id"]) ||
-      row["database_version"] !== 2 ||
-      row["outbox_contract"] !== "atomic-delta-v1"
-    )
-      continue;
+    if (!validDataset(row, pair[0])) continue;
     const shelf = new Saved(storage, JSON.stringify([row["user_id"], row["dataset_id"]]));
     if (shelf.load("person") !== person) continue;
     if (match !== undefined) throw new Error("More than one matching device dataset.");

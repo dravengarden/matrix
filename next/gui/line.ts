@@ -44,6 +44,7 @@ const row = (item: T_Entry): Json => ({
   text: item.text,
   content: [],
   cmid: item.prompt,
+  ...(item.state.tag === "kept" ? { kept_reason: item.state.reason } : {}),
 });
 
 // A doubtful send is neither a draft nor a queued prompt. Keep its text
@@ -54,12 +55,12 @@ function waitingReason({ state, text }: T_Entry): string[] {
     case "unknown":
       return ["Delivery unconfirmed. Check before sending again. " + text];
     case "held":
+    case "kept":
     case "unavailable":
       return [evidence.reason];
     case "queued":
     case "approval":
     case "delivered":
-    case "kept":
     case "sending":
     case "running":
     case "ended":
@@ -83,7 +84,7 @@ function status(summary: T_Summary): string {
   }
 }
 
-type Receipts = Pick<Storage, "getItem" | "setItem">;
+type Receipts = Pick<Storage, "getItem" | "setItem"> & Partial<Pick<Storage, "removeItem">>;
 
 export class Matrix {
   readonly #receipts: Receipts | undefined;
@@ -506,6 +507,12 @@ export class Matrix {
         ? { tag: "lookup", operation, session }
         : { tag: "prompt", operation, session, text: message["text"] },
     );
+    if (!already && answer.tag === "signed_out") {
+      this.#posted.delete(key);
+      if (storage?.removeItem !== undefined) storage.removeItem(key);
+      else storage?.setItem(key, "");
+      return reject("Sign in again. Your prompt was not sent.");
+    }
     if (!already && answer.tag === "refused") return reject(answer.reason);
     const response = answer.tag === "ok" ? answer.response : undefined;
     const confirmed = already

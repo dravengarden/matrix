@@ -19,6 +19,7 @@ interface Ports {
   side(provider: string): Side;
   old(req: Request): Promise<Response>;
   call: Call;
+  stopChecking?: (session: string, signal: AbortSignal) => Promise<boolean>;
 }
 
 export const destination = (provider: string): Side => (provider === "codex" ? "new" : "old");
@@ -106,7 +107,7 @@ export class Creation {
         return pending();
       if (entry["done"] === true) return Response.json({ session_id: session });
       if (typeof entry["refusal"] === "string") return refuse(entry["refusal"]);
-      return this.#send(key, entry, session, operation, true);
+      return this.#send(key, entry, session, operation, true, req.signal);
     }
     // A receipt from before the adapter was installed can only be
     // checked on the old side, never reconstituted from a payload.
@@ -188,7 +189,7 @@ export class Creation {
     } catch {
       return refuse("Cannot save the project. Nothing was sent.");
     }
-    return this.#send(key, entry, session, operation, false);
+    return this.#send(key, entry, session, operation, false, req.signal);
   }
 
   async #send(
@@ -197,6 +198,7 @@ export class Creation {
     session: string,
     operation: string,
     read: boolean,
+    signal: AbortSignal,
   ): Promise<Response> {
     const account = entry["account"];
     if (typeof account !== "string" || !/^[A-Za-z0-9_-]{1,48}$/.test(account)) return pending();
@@ -206,6 +208,19 @@ export class Creation {
     const answer = await service.command(
       read ? { tag: "lookup", session, operation } : entry["request"],
     );
+    if (read && answer.tag === "refused" && answer.reason === "never accepted") {
+      const refusal =
+        "No creation was found for this request. Check Sessions before creating another.";
+      this.#ports.write(key, JSON.stringify({ ...entry, refusal }));
+      return refuse(refusal);
+    }
+    if (
+      read &&
+      answer.tag === "unknown" &&
+      answer.canStopChecking === true &&
+      (await this.#ports.stopChecking?.(session, signal)) === true
+    )
+      return refuse("Creation still unconfirmed. Check Sessions before creating another.");
     if (!read && (answer.tag === "refused" || answer.tag === "signed_out")) {
       const refusal =
         answer.tag === "refused" ? answer.reason : "Sign in again. The session was not created.";

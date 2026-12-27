@@ -550,3 +550,46 @@ test("a page starting with repeated busy does not reintroduce the phase", async 
   if (!Array.isArray(messages)) throw new Error("missing snapshot");
   expect(object(messages[0])["events"]).toEqual(previous["events"]);
 });
+
+test("a prompt 401 releases only its own mark, a lookup 401 cannot permit replay", async () => {
+  const calls: unknown[] = [];
+  const sent: Json[] = [];
+  const marks = new Map<string, string>();
+  const line = new Matrix(
+    new Service(async (_, init) => {
+      const req = parse(init.body);
+      if (req["tag"] === "list") return Response.json(listing);
+      calls.push(req["tag"]);
+      return new Response(null, { status: calls.length === 2 ? 502 : 401 });
+    }),
+    {
+      getItem: (k) => marks.get(k) ?? null,
+      setItem: (k, v) => {
+        marks.set(k, v);
+      },
+    },
+  );
+  await line.connect((m) => sent.push(m));
+  const submit = { type: "submit", session_id: session, cmid: "first", text: "hello" };
+  for (let i = 0; i < 4; i++) await line.receive(submit);
+  expect(calls).toEqual(["prompt", "prompt", "lookup", "lookup"]);
+  expect(sent).toContainEqual({
+    type: "command_result",
+    session_id: session,
+    cmid: "first",
+    outcome: "rejected",
+    message: "Sign in again. Your prompt was not sent.",
+  });
+});
+test("kept text carries the service reason in its draft and session", async () => {
+  const items = [
+    { prompt: "op", text: "full text", state: { tag: "kept", reason: "Start refused" } },
+  ];
+  const line = client((body) =>
+    body["tag"] === "list" ? listing : body["tag"] === "history" ? { ...history, items } : page([]),
+  );
+  await line.connect(() => undefined);
+  const value = JSON.stringify(await line.bootstrap(session));
+  expect(value).toContain('"kept_reason":"Start refused"');
+  expect(value).toContain("full text");
+});
