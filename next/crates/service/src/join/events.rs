@@ -1,0 +1,122 @@
+//! Keep the Machine cursor separate from the sequence used for session decisions.
+use super::*;
+use transcript::{Event, Stream};
+
+pub(super) struct Position {
+    pub worker: String,
+    pub event: Event,
+    pub payload: Value,
+    pub sequence: u64,
+    pub ended: Option<String>,
+}
+
+impl Joined {
+    pub fn install_events(db: &Journal) -> Result<()> {
+        db.write_with(|tx|{
+            transcript::install(tx)?;
+            tx.execute_batch("CREATE TABLE IF NOT EXISTS service_cursor (
+                session TEXT PRIMARY KEY, seq INTEGER NOT NULL, active TEXT
+            ) STRICT;
+            CREATE TABLE IF NOT EXISTS service_end (
+                attempt TEXT PRIMARY KEY, session TEXT NOT NULL, worker TEXT NOT NULL, position INTEGER NOT NULL
+            ) STRICT;")?;
+            Ok(())
+        })
+    }
+
+    /// The link supplies a checked session and worker binding. Process a bounded
+    /// page, preserving the raw frame before applying its actor consequence.
+    pub async fn follow(
+        &self,
+        link: &impl a::WorkerLink,
+        session: &str,
+        worker: &str,
+        now: u64,
+    ) -> Result<()> {
+        let stream = Stream::new(session, worker)?;
+        let position = self.db.read_with(|tx| Ok(stream.position(tx)?))?;
+        let page = link
+            .follow(session, &position.through.to_string())
+            .await
+            .map_err(|_| anyhow::anyhow!("link read failed"))?;
+        for frame in page.events {
+            let event = self
+                .db
+                .write_with(|tx| {
+                    stream.receive(tx, frame.payload)?;
+                    Ok(stream.next(tx)?)
+                })?
+                .context("gap in worker stream")?;
+            let raw: Value = serde_json::from_str(event.raw())?;
+            let body = &raw["frame"]["event"];
+            let (seq, active) = self.db.read_with(|tx| {
+                Ok(tx.query_row(
+                    "SELECT coalesce(max(seq),0),max(active) FROM service_cursor WHERE session=?",
+                    [session],
+                    |row| Ok((row.get::<_, u64>(0)?, row.get::<_, Option<String>>(1)?)),
+                )?)
+            })?;
+            let tag = body["event"].as_str().context("missing event type")?;
+            if tag == "turn_started" {
+                let id = body["command_id"].as_str().context("missing command")?;
+                ensure!(
+                    body["turn_id"] == id && active.is_none(),
+                    "unexpected running turn"
+                );
+                let (scope, attempt, result) = self.db.attempt(id)?.context("unbound turn")?;
+                ensure!(
+                    scope == self.scope
+                        && attempt.session == session
+                        && matches!(result, Some(a::Outcome::Written(_))),
+                    "missing turn evidence"
+                );
+                self.db.write_with(|tx|{
+                    stream.advance(tx,&event)?;
+                    tx.execute("INSERT INTO service_cursor VALUES(?1,?2,?3) ON CONFLICT(session) DO UPDATE SET active=?3",(session,seq,id))?;
+                    Ok(())
+                })?;
+                continue;
+            }
+            if !matches!(tag, "permission_request" | "turn_ended") {
+                ensure!(
+                    matches!(tag, "ready" | "permission_resolved"),
+                    "unsupported worker event"
+                );
+                self.db.write_with(|tx| Ok(stream.advance(tx, &event)?))?;
+                continue;
+            }
+            let id = active.context("no running attempt")?;
+            let (_, attempt, _) = self.db.attempt(&id)?.context("missing attempt")?;
+            let sequence = seq + 1;
+            let source = json!({"session":session,"attempt_id":id,"sequence":sequence,"epoch":attempt.epoch});
+            let (payload, ended) = if tag == "turn_ended" {
+                ensure!(body["turn_id"] == id, "foreign end");
+                (json!({"tag":"exit","source":source}), Some(id))
+            } else {
+                let options = body["options"]
+                    .as_array()
+                    .context("missing options")?
+                    .iter()
+                    .map(|opt| opt["option_id"].as_str().context("missing option ID"))
+                    .collect::<Result<Vec<_>>>()?;
+                ensure!(!options.is_empty(), "no options");
+                (
+                    json!({"tag":"question","source":source,"request":body["request_id"],"text":body["tool_call"]["title"],"options":options}),
+                    None,
+                )
+            };
+            let pos = Position {
+                worker: worker.into(),
+                event,
+                payload,
+                sequence,
+                ended,
+            };
+            ensure!(
+                self.run_input(session, now, Some(pos)).await? == a::Commit::Committed,
+                "uncommitted event"
+            );
+        }
+        Ok(())
+    }
+}

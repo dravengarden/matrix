@@ -8,6 +8,7 @@ struct Host {
     revision: u64,
     input: String,
     pin: Pinned,
+    event: Option<events::Position>,
 }
 
 impl TurnHost for Host {
@@ -43,7 +44,17 @@ impl TurnHost for Host {
         );
         let db = &self.service.db;
         ensure!(!db.needs_review(), "review required");
-        let Some((id, input)) = db.next(actor, self.now)? else {
+        let (id, input) = if let Some(pos) = &self.event {
+            (
+                format!("event:{}", pos.sequence),
+                a::Input::WorkerEvent(a::WorkerEvent {
+                    tag: a::WorkerEventTag::WorkerEvent,
+                    payload: pos.payload.to_string(),
+                }),
+            )
+        } else if let Some(next) = db.next(actor, self.now)? {
+            next
+        } else {
             return Ok(None);
         };
         self.input = id.clone();
@@ -92,13 +103,34 @@ impl Ledger for Host {
             );
             self.service.validate_effect(&self.session, &turn)?;
         }
-        self.service.db.commit(turn)
+        let Some(pos) = &self.event else {
+            return self.service.db.commit(turn);
+        };
+        let session = &self.session;
+        self.service.db.commit_with(turn,|tx|{
+            transcript::Stream::new(session,&pos.worker)?.advance(tx,&pos.event)?;
+            let updated=tx.execute("UPDATE service_cursor SET seq=?1,active=CASE WHEN ?2 THEN NULL ELSE active END WHERE session=?3 AND seq=?4",
+                (pos.sequence,pos.ended.is_some(),session,pos.sequence-1))?;
+            ensure!(updated==1,"stale worker position");
+            if let Some(id)=&pos.ended {
+                tx.execute("INSERT INTO service_end VALUES(?,?,?,?)",(id,session,&pos.worker,pos.event.sequence()))?;
+            }
+            Ok(())
+        })
     }
 }
 
 impl Joined {
     /// One input per call. No automatic resend or replay of a failed Pack call.
     pub async fn step(&self, session: &str, now: u64) -> Result<a::Commit> {
+        self.run_input(session, now, None).await
+    }
+    pub(super) async fn run_input(
+        &self,
+        session: &str,
+        now: u64,
+        event: Option<events::Position>,
+    ) -> Result<a::Commit> {
         let registration = self.registration(session)?;
         let _provider = self.provider(&registration)?;
         let host = Host {
@@ -108,6 +140,7 @@ impl Joined {
             revision: 0,
             input: String::new(),
             pin: self.catalog.pin("session")?,
+            event,
         };
         self.catalog
             .run(

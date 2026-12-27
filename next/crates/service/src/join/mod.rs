@@ -2,6 +2,7 @@
 //! Only the fixture transport is enabled until the Machine can prove a start.
 mod actor;
 mod dispatch;
+mod events;
 pub use dispatch::Reservation;
 mod view;
 

@@ -10,6 +10,7 @@ workspace = true
 [dependencies]
 actor-contract = { workspace = true, optional = true }
 ledger = { path = "../ledger", optional = true }
+transcript = { path = "../transcript", optional = true }
 anyhow = { version = "1", optional = true }
 pack-host = { path = "../pack-host", optional = true }
 account-authority = { path = "../account-authority", optional = true }
@@ -21,13 +22,14 @@ tokio = { version = "1", features = ["rt", "macros", "net"], optional = true }
 
 [features]
 default = ["server"]
-server = ["dep:axum", "dep:tokio", "dep:actor-contract", "dep:anyhow", "dep:pack-host", "dep:account-authority", "dep:machine-link", "dep:ledger"]
+server = ["dep:axum", "dep:tokio", "dep:actor-contract", "dep:anyhow", "dep:pack-host", "dep:account-authority", "dep:machine-link", "dep:ledger", "dep:transcript"]
 
 [[bin]]
 name = "service"
 required-features = ["server"]
 
 [dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
 machine-fake = { path = "../machine-fake" }
 machine-wire = { path = "../machine-wire" }
 tempfile = "3"

@@ -91,18 +91,14 @@ impl Joined {
             }),
             Status::Recorded(attempt, Outcome::Written(_)) => {
                 let id = attempt.attempt_id;
-                if let Some(item) = self.db.item(&key(session), &format!("end:{id}"))? {
-                    let a::Input::WorkerEvent(w) = item.input else {
-                        bail!("missing worker event")
-                    };
-                    let data: Value = serde_json::from_str(&w.payload)?;
-                    if let Some(text) = data["text"].as_str() {
-                        return Ok(Visible::Delivered(Delivered {
-                            tag: DeliveredTag::Delivered,
-                            reply: text.chars().take(8192).collect(),
-                            reference: None,
-                        }));
-                    }
+                let ended = self.db.read_with(|tx| {
+                    Ok(tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM service_end WHERE session=? AND attempt=?)",
+                        (session, &id),
+                        |r| r.get::<_, bool>(0),
+                    )?)
+                })?;
+                if ended {
                     return Ok(Visible::Ended(Ended {
                         tag: EndedTag::Ended,
                         reason: "worker ended the turn without a reply".into(),

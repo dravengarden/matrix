@@ -1,15 +1,17 @@
 //! Real native/Pack path with a scripted Machine. Run with test-join.sh.
+#[path = "join/account.rs"]
+mod account;
 use actor_contract::{self as a, EffectClass, Outcome, WorkerLink};
 use anyhow::Result;
 use ledger::Journal;
 use machine_fake::{Machine, Store};
-use machine_link::{Challenge, Ledger, Session};
+use machine_link::{Challenge, Session};
 use machine_wire::{MachineEnrollRequest, StartSession};
 use pack_host::{Catalog, Directory, Limits, Runtime, Sample};
 use serde_json::{Value, json};
 use service::{
     generated::*,
-    http::{Backend, Caller},
+    http::{Caller, router},
     join::Joined,
 };
 use std::{fs, path::Path, sync::Arc};
@@ -70,16 +72,19 @@ async fn catalog() -> Result<Arc<Catalog>> {
 }
 
 async fn call(service: &Joined, body: Value) -> Result<Value> {
-    let request: Request = serde_json::from_value(body)?;
-    let result = service
-        .execute(
-            Caller::Person {
-                subject: "reader".into(),
-            },
-            request.clone(),
-        )
-        .await
-        .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    use tower::ServiceExt;
+    let request: Request = serde_json::from_value(body.clone())?;
+    let app = router(service.clone()).layer(axum::Extension(Caller::Person {
+        subject: "reader".into(),
+    }));
+    let http = axum::http::Request::post(service::PATH)
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(body.to_string()))?;
+    let response = app.oneshot(http).await?;
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), service::MAX_RESPONSE).await?;
+    let result: Response = serde_json::from_slice(&bytes)?;
+    assert!(status.is_success(), "{result:?}");
     assert!(result.matches_request(&request), "{result:?}");
     Ok(serde_json::to_value(result)?)
 }
@@ -160,6 +165,7 @@ async fn story() -> Result<()> {
         .unwrap_or_else(|| root.path().into())
         .join("db");
     let db = Journal::create(&path)?;
+    Joined::install_events(&db)?;
     let plugins = catalog().await?;
     let service = Joined::new(db.clone(), plugins.clone(), "fixture".into());
     let create = json!({"tag":"create","provider":"fixture","session":"n-a","operation":"one","first":"first text"});
@@ -167,12 +173,13 @@ async fn story() -> Result<()> {
     assert_eq!(history(&service).await?["items"][0]["text"], "first text");
     service.step("n-a", 0).await?;
     let store = Store::default();
-    let link = store.link();
+    let account = account::Adapter::new(db.clone(), store.clone());
+    let link = machine_link::Link::new("node".into(), account, store.clone());
     let peer = Machine::new(&store, None);
     link.enroll(enrollment()).unwrap();
     link.bind(session("n-a", None)).unwrap();
     let c = link.connect(peer.clone(), challenge("first"), 0).unwrap();
-    let feed = |text: String| peer.deliver(&link, c, &text, 1).unwrap();
+    let feed = |text: String| link.receive(c, &text, 1).unwrap();
     feed(hello("first").to_string());
     feed(inventory(vec![]));
     let send = || async {
@@ -189,7 +196,7 @@ async fn story() -> Result<()> {
     link.bind(session("n-a", Some("w"))).unwrap();
     feed(frame(json!({"type":"snapshot","worker":worker(0)})));
     feed(event(0, json!({"event":"ready"})));
-    let state = store.authority().state("fixture").unwrap();
+    let state = account::state(&db)?;
     let entry = state.sessions["n-a"].start.as_ref().unwrap();
     assert_eq!(entry.attempt.id, start.attempt_id);
     assert_eq!(entry.stage, account_authority::Stage::Began);
@@ -215,11 +222,9 @@ async fn story() -> Result<()> {
     assert_eq!(page["items"][1]["state"]["reason"]["tag"], "queued");
     feed(event(
         2,
-        json!({"event":"permission_request","request_id":"request","tool_call":{},"options":[]}),
+        json!({"event":"permission_request","request_id":"request","tool_call":{"title":"Continue?"},"options":[{"option_id":"yes"},{"option_id":"no"}]}),
     ));
-    let source = json!({"session":"n-a","attempt_id":prompt.attempt_id,"sequence":1,"epoch":1});
-    db.accept("session:n-a","question",&a::Input::WorkerEvent(a::WorkerEvent{tag:a::WorkerEventTag::WorkerEvent,payload:json!({"tag":"question","source":source,"request":"request","text":"Continue?","options":["yes","no"]}).to_string()}))?;
-    service.step("n-a", 4).await?;
+    service.follow(&link, "n-a", "w", 4).await?;
     call(&service,json!({"tag":"approve","session":"n-a","operation":"approval","request":"request","epoch":1,"sequence":1,"option":"yes"})).await?;
     service.step("n-a", 5).await?;
     send().await?;
@@ -239,8 +244,9 @@ async fn story() -> Result<()> {
         4,
         json!({"event":"turn_ended","turn_id":prompt.attempt_id,"stop_reason":"cancelled"}),
     ));
-    db.accept("session:n-a",&format!("end:{}",prompt.attempt_id),&a::Input::WorkerEvent(a::WorkerEvent{tag:a::WorkerEventTag::WorkerEvent,payload:json!({"tag":"exit","source":{"session":"n-a","attempt_id":prompt.attempt_id,"sequence":2,"epoch":1}}).to_string()}))?;
-    service.step("n-a", 7).await?;
+    service.follow(&link, "n-a", "w", 7).await?;
+    service.follow(&link, "n-a", "w", 8).await?;
+    drop(link);
     drop(service);
     drop(db);
     let restored = Joined::new(Journal::open(&path)?, plugins, "fixture".into());
@@ -259,7 +265,22 @@ async fn story() -> Result<()> {
 async fn recovery() -> Result<()> {
     let path = std::path::PathBuf::from(std::env::var_os("JOIN_TEST_ROOT").unwrap()).join("db");
     let db = Journal::open(&path)?;
+    assert!(!db.needs_review());
+    if let Some(bytes) =
+        account_authority::Store::load(&db, "fixture").map_err(anyhow::Error::msg)?
+    {
+        account_authority::State::read(&bytes).unwrap();
+    }
     let service = Joined::new(db.clone(), catalog().await?, "fixture".into());
+    if db.item("session:n-a", "command:one")?.is_none() {
+        assert!(db.read("directory", None)?.is_none());
+        assert!(db.read("session:n-a", None)?.is_none());
+        assert_eq!(
+            call(&service, json!({"tag":"list"})).await?["sessions"],
+            json!([])
+        );
+        return Ok(());
+    }
     let page = history(&service).await?;
     let items = page["items"].as_array().unwrap();
     let second = db.item("session:n-a", "command:two")?.is_some();
