@@ -24,6 +24,9 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
             id INTEGER PRIMARY KEY, session TEXT NOT NULL, worker TEXT NOT NULL,
             position INTEGER NOT NULL, UNIQUE(session,worker,position)
         ) STRICT;
+        CREATE TABLE IF NOT EXISTS service_invalid_events(
+            issue INTEGER PRIMARY KEY REFERENCES service_unbound(id)
+        ) STRICT;
         CREATE TABLE IF NOT EXISTS link_views(
             session TEXT PRIMARY KEY, body BLOB NOT NULL
         ) STRICT;
@@ -205,6 +208,31 @@ pub(super) fn flag(tx: &Transaction<'_>, session: &str, worker: &str, position: 
         (session, worker, position),
     )?;
     Ok(())
+}
+
+pub(super) fn flag_invalid(
+    tx: &Transaction<'_>,
+    session: &str,
+    worker: &str,
+    position: u64,
+) -> Result<()> {
+    flag(tx, session, worker, position)?;
+    tx.execute("INSERT OR IGNORE INTO service_invalid_events SELECT id FROM service_unbound WHERE session=? AND worker=? AND position=?",(session,worker,position))?;
+    Ok(())
+}
+
+pub(super) fn issue_reason(tx: &Transaction<'_>, input_id: &str) -> Result<String> {
+    let invalid: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM service_invalid_events WHERE 'unbound:'||issue=?)",
+        [input_id],
+        |r| r.get(0),
+    )?;
+    Ok(if invalid {
+        "Could not decode a worker event. Review this session."
+    } else {
+        "Worker reported an unrecognized command. Review this session."
+    }
+    .into())
 }
 
 pub(super) const UNDELIVERED: &str = "undelivered_prompt";
@@ -663,7 +691,7 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         self.db()
             .write_with(|tx| {
                 Ok(Stream::new(s.session, s.epoch)?
-                    .receive(tx, s.raw.into())?
+                    .receive_report(tx, s.raw.into(), s.position, false)?
                     .received
                     >= s.position)
             })
@@ -680,17 +708,22 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         let evidence = command_evidence(self.db(), &self.service.scope, &s, prior)?;
         let apply = |tx: &Transaction<'_>| {
             let stream = Stream::new(s.session, s.epoch)?;
-            ensure!(
-                stream.decode(s.raw.into())?.sequence() == s.position,
-                "position mismatch"
-            );
-            // receive checks the original bytes even on a replay. The view
-            // records which frames have already queued their account reports.
-            stream.receive(tx, s.raw.into())?;
+            // Even malformed reports consume their exact position. Never
+            // authorize an effect from them, including after a decoder upgrade.
+            let invalid = s
+                .event
+                .is_some_and(|e| super::body::Body::from_wire(e).is_err());
+            stream.receive_report(tx, s.raw.into(), s.position, invalid)?;
             if view(tx, s.session)?.is_some_and(|current| {
                 current.binding == next.binding && current.position >= s.position
             }) {
                 return Ok(());
+            }
+            if invalid {
+                flag_invalid(tx, s.session, s.epoch, s.position)?;
+                let mut unchanged = prior.clone();
+                unchanged.position = s.position;
+                return save(tx, Some(prior), &unchanged);
             }
             if matches!(evidence, Evidence::Unbound) {
                 flag(tx, s.session, s.epoch, s.position)?;

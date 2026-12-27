@@ -114,6 +114,15 @@ impl<'a> Stream<'a> {
     }
 
     pub fn decode(self, raw: String) -> Result<Event> {
+        self.decode_inner(raw, false)
+    }
+
+    fn decode_inner(self, raw: String, report: bool) -> Result<Event> {
+        let frame = if report {
+            machine_wire::decode_report(&raw)
+        } else {
+            machine_wire::decode_from(FromPeer::Machine, &raw)
+        };
         let Ok(MachineFrame::Runtime {
             frame:
                 Frame::WorkerEvent {
@@ -123,11 +132,14 @@ impl<'a> Stream<'a> {
                     event,
                     ..
                 },
-        }) = machine_wire::decode_from(FromPeer::Machine, &raw)
+        }) = frame
         else {
             return Err(Error::Invalid);
         };
-        let opaque = matches!(event, RuntimeEvent::Unknown { .. });
+        let opaque = matches!(
+            event,
+            RuntimeEvent::Unknown { .. } | RuntimeEvent::Malformed
+        );
         if session_id != self.session || worker_epoch != self.epoch {
             return Err(Error::Foreign);
         }
@@ -190,7 +202,27 @@ impl<'a> Stream<'a> {
 
     /// Buffer a frame without consuming it. Equal replays do nothing.
     pub fn receive(self, tx: &Transaction<'_>, raw: String) -> Result<Position> {
-        let event = self.decode(raw)?;
+        self.buffer(tx, self.decode(raw)?)
+    }
+
+    /// Preserve a validated worker envelope with a broken body as opaque
+    /// evidence. The caller records a session issue in this transaction.
+    pub fn receive_report(
+        self,
+        tx: &Transaction<'_>,
+        raw: String,
+        position: u64,
+        invalid: bool,
+    ) -> Result<Position> {
+        let mut event = self.decode_inner(raw, true)?;
+        if event.sequence != position {
+            return Err(Error::Invalid);
+        }
+        event.opaque |= invalid;
+        self.buffer(tx, event)
+    }
+
+    fn buffer(self, tx: &Transaction<'_>, event: Event) -> Result<Position> {
         let seq = event.sequence;
         let mut pos = self.position(tx)?;
         if let Some(old) = self.stored(tx, seq)? {
@@ -267,7 +299,9 @@ impl<'a> Stream<'a> {
     }
 
     fn checked(self, was_opaque: bool, sequence: u64, raw: String) -> Result<Event> {
-        let mut event = self.decode(raw).map_err(|_| Error::Damaged)?;
+        let mut event = self
+            .decode_inner(raw, was_opaque)
+            .map_err(|_| Error::Damaged)?;
         if event.sequence != sequence {
             return Err(Error::Damaged);
         }

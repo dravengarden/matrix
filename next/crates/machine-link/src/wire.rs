@@ -117,15 +117,19 @@ pub fn command(
                 answer,
                 request,
                 option,
-            } if !answer.is_empty()
-                && !option.is_empty()
-                && !request.is_empty()
-                && stream.requested(request) =>
-            {
+            } if !answer.is_empty() && !option.is_empty() && !request.is_empty() => {
+                let mut ids = stream
+                    .permissions
+                    .iter()
+                    .filter(|raw| crate::question_key(raw) == *request);
+                let original = ids.next().ok_or(Error::Conflict)?;
+                if ids.next().is_some() {
+                    return Err(Error::Conflict);
+                }
                 CoreCommand::Permission {
                     session_id,
                     command_id,
-                    request_id: request.clone(),
+                    request_id: original.clone(),
                     option_id: Some(option.clone()),
                 }
             }
