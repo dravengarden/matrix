@@ -99,6 +99,54 @@ async fn a_worker_back_after_the_inventory_still_asks() -> Result<()> {
     }
     Ok(())
 }
+// The inventory can name a worker that has not reported its state yet.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn a_worker_listed_before_its_state_still_asks() -> Result<()> {
+    for (pending, launch) in [(true, true), (true, false), (false, true), (false, false)] {
+        let (lab, peer, id, request) = cut().await?;
+        let link = lab.line();
+        let mut bare = worker(0);
+        bare["state"] = json!("starting");
+        if !launch {
+            bare.as_object_mut().unwrap().remove("launch");
+        }
+        let c = open(&link, &peer, "return", vec![bare.clone()]);
+        let s = &lab.service;
+        s.recover(9).await?;
+        assert!(history(s).await?["items"][0]["state"]["approval"].is_null());
+        let deliver = |w: &Value, now| {
+            let frame = json!({"type":"runtime","frame":{"type":"snapshot","worker":w}});
+            peer.deliver(&link, c, &frame.to_string(), now).unwrap();
+        };
+        // The Machine may repeat the entry before the worker reports.
+        deliver(&bare, 10);
+        s.recover(10).await?;
+        assert!(history(s).await?["items"][0]["state"]["approval"].is_null());
+        let full = snapshot(&id, pending);
+        deliver(&full, 11);
+        s.recover(11).await?;
+        let h = history(s).await?;
+        assert!(h["summary"]["issue"].is_null(), "{h}");
+        let state = &h["items"][0]["state"];
+        assert_eq!(state["tag"], "running");
+        assert_eq!(peer.commands().len(), 3, "nothing is sent by itself");
+        if !pending {
+            assert!(state["approval"].is_null());
+            assert!(s.reserve(SESSION)?.is_none());
+            continue;
+        }
+        assert_eq!(state["approval"]["request"], request);
+        call(s, answer(&request, "second-choice")).await?;
+        unknown(s.reserve(SESSION)?.unwrap().send(&link).await?);
+        assert_eq!(peer.commands().len(), 4);
+        deliver(&full, 12);
+        s.recover(13).await?;
+        assert!(history(s).await?["items"][0]["state"]["approval"].is_null());
+        assert!(s.reserve(SESSION)?.is_none());
+    }
+    Ok(())
+}
 #[tokio::test]
 #[ignore = "staged Pack"]
 async fn worker_closed_question() -> Result<()> {

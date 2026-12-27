@@ -209,6 +209,13 @@ impl View {
     pub fn accepts(&self, s: &WorkerSnapshot) -> bool {
         self.binding.worker.as_ref() == Some(&s.worker_epoch) && self.matches_launch(s)
     }
+    /// A worker that just reattached is listed before it reports its state.
+    /// Behind the stored cursor that entry proves only that a process exists.
+    pub fn outruns(&self, s: &WorkerSnapshot) -> bool {
+        self.binding.worker.as_ref() == Some(&s.worker_epoch)
+            && crate::wire::live(s)
+            && s.last_runtime_seq < self.cursor()
+    }
     /// Broker crash placeholders carry the launch but no real worker epoch.
     pub fn matches_launch(&self, s: &WorkerSnapshot) -> bool {
         s.session_id == self.binding.launch.session_id

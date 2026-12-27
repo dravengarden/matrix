@@ -461,6 +461,10 @@ impl<L: Ledger> Inner<L> {
             start.saw_worker = true;
         }
         self.invalidate(&id);
+        // Wait for its full snapshot, like for a worker the inventory missed.
+        if old.unreachable && old.outruns(&worker) {
+            return Ok(());
+        }
         if worker.worker_epoch.is_empty()
             || self.workers.get(&id).is_some_and(|prior| {
                 initial

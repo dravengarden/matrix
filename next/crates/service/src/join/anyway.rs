@@ -45,10 +45,6 @@ impl Joined {
     }
 
     pub(super) fn missing(&self, workers: &[machine_wire::WorkerSnapshot]) -> Result<()> {
-        let seen = workers
-            .iter()
-            .map(|w| w.session_id.as_str())
-            .collect::<std::collections::BTreeSet<_>>();
         self.db
             .write_with(|tx| {
                 let mut changed = Vec::new();
@@ -58,8 +54,8 @@ impl Joined {
                 let mut stmt = tx.prepare("SELECT session FROM service_runs WHERE exited=0")?;
                 for s in stmt.query_map([], |r| r.get::<_, String>(0))? {
                     let s = s?;
-                    if !seen.contains(s.as_str())
-                        && let Some(v) = machine::view(tx, &s)?
+                    if let Some(v) = machine::view(tx, &s)?
+                        && !workers.iter().any(|w| w.session_id == s && !v.outruns(w))
                         && v.binding.account == self.scope
                         && v.binding.worker.is_some()
                         && !v.exited
