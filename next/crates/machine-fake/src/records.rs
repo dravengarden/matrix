@@ -386,14 +386,15 @@ impl Ledger for Store {
                     None,
                 )?;
             }
+            let usable = s.event.filter(|e| !matches!(e, RuntimeEvent::Malformed));
             d.records
                 .events
                 .entry(key)
                 .or_default()
-                .push((s.raw.into(), s.event.is_none()));
+                .push((s.raw.into(), usable.is_none()));
             d.records.reports.extend(report);
             d.records.views.insert(s.session.into(), next.clone());
-            if let Some(event) = s.event {
+            if let Some(event) = usable {
                 if matches!(
                     event,
                     RuntimeEvent::TurnStarted { .. }

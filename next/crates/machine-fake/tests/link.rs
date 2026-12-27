@@ -1089,7 +1089,7 @@ fn opaque_events_still_require_an_intact_frame_and_the_right_worker() {
     for bad in [
         future.replace("\"key\":1", "\"key\":1,\"key\":2"),
         future.replace("\"runtime_seq\":2", "\"runtime_seq\":0"),
-        event(1, json!({"event":"turn_started","command_id":"p"})),
+        future.replace("\"worker_epoch\":\"w\"", "\"worker_epoch\":\"\""),
         json!({"type":"event","event":{"event":"host_resources"}}).to_string(),
     ] {
         let (store, link) = setup(Some("w"));
@@ -1101,6 +1101,26 @@ fn opaque_events_still_require_an_intact_frame_and_the_right_worker() {
         assert_eq!(link.receive(c, &future, 5), Err(Error::Closed));
         assert_eq!(store.kept(), ["invalid frame"]);
     }
+}
+
+#[test]
+fn malformed_worker_body_keeps_its_position_without_proving_delivery() {
+    let (store, link) = setup(Some("w"));
+    let peer = Machine::new(&store, None);
+    let c = open(&link, &peer, "check", vec![worker(0)]).unwrap();
+    let broken = event(1, json!({"event":"turn_started","command_id":"p"}));
+    peer.deliver(&link, c, &broken, 4).unwrap();
+    assert_eq!(store.kept(), [broken]);
+    assert_eq!(peer.sent().last().unwrap()["frame"]["runtime_seq"], 2);
+    assert!(store.view("n-a").unwrap().unwrap().turn().is_none());
+    peer.deliver(
+        &link,
+        c,
+        &event(2, json!({"event":"status","state":"busy"})),
+        5,
+    )
+    .unwrap();
+    assert_eq!(peer.sent().last().unwrap()["frame"]["runtime_seq"], 3);
 }
 
 #[test]
