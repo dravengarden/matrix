@@ -54,3 +54,14 @@ in-memory state. It cannot clear an unknown result or repeat a command.
 After a lost recovery reply, use Reevaluate on the same issue with a new
 review operation. The Machine receives the original recovery ID. A retry
 of the same review operation only returns its existing receipt.
+
+For the two-VM trial pass `--reboot-break` first and require the bridge
+to report `changed recovery intent`. Then use a fresh harness copy and
+`--reboot`. Both VMs share only the isolated test network. The worker
+and service remain up while the test driver cuts power to the code VM,
+boots it from its original disk and checks its boot ID. Enrollment runs
+only on the first boot. The bridge drops the first successful Recover
+reply and cuts the line. The session must remain held until a second
+person request sends the same recovery intent with a new transport ID.
+Both replies must name exactly the same replacement binding. The driver
+checks the file on the code VM before and after the reboot and Resume.
