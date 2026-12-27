@@ -1,0 +1,149 @@
+use super::*;
+use serde_json::json;
+use std::os::unix::fs::PermissionsExt;
+
+fn fixture() -> Result<(tempfile::TempDir, Journal, Config)> {
+    let root = tempfile::tempdir()?;
+    let db = Journal::create(&root.path().join("db"), &root.path().join("stamp"))?;
+    let key = root.path().join("key");
+    std::fs::write(&key, [7; 32])?;
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600))?;
+    Ok((
+        root,
+        db,
+        Config {
+            private_key_file: key,
+            subject: "mailto:push@example.invalid".into(),
+            origins: vec!["https://push.invalid".into()],
+        },
+    ))
+}
+fn subscription() -> serde_json::Value {
+    let secret = p256::SecretKey::from_slice(&[8; 32]).unwrap();
+    json!({"tag":"subscribe","operation":"sub","endpoint":"https://push.invalid/a",
+     "keys":{"p256dh":URL_SAFE_NO_PAD.encode(secret.public_key().to_sec1_bytes()),"auth":URL_SAFE_NO_PAD.encode([1;16])}})
+}
+fn edit(p: &Push, body: serde_json::Value) -> Result<Stored> {
+    p.edit(serde_json::from_value(body)?)
+}
+fn record(p: &Push, attempt: &str, request: Option<&str>) -> Result<()> {
+    p.db.write_with(|tx| {
+        p.record(
+            tx,
+            "n-test",
+            attempt,
+            request,
+            if request.is_some() {
+                Kind::Approval
+            } else {
+                Kind::Finished
+            },
+        )
+    })
+}
+#[test]
+fn subscription_replay_and_removal() -> Result<()> {
+    let (_root, db, cfg) = fixture()?;
+    let p = Push::open(db, &cfg, "scope")?;
+    for endpoint in [
+        "http://push.invalid/a",
+        "https://other.invalid/a",
+        "https://push.invalid:444/a",
+        "https://id@push.invalid/a",
+        "https://push.invalid/a#x",
+    ] {
+        let mut bad = subscription();
+        bad["endpoint"] = json!(endpoint);
+        assert!(edit(&p, bad).is_err());
+    }
+    let mut bad = subscription();
+    bad["keys"]["p256dh"] = json!("invalid");
+    assert!(edit(&p, bad).is_err());
+    let receipt = edit(&p, subscription())?;
+    assert_eq!(receipt, edit(&p, subscription())?);
+    let mut conflict = subscription();
+    conflict["endpoint"] = json!("https://push.invalid/b");
+    assert!(edit(&p, conflict).is_err());
+    record(&p, "first", None)?;
+    let remove = json!({"tag":"remove","operation":"remove","endpoint":"https://push.invalid/a"});
+    edit(&p, remove.clone())?;
+    edit(&p, subscription())?;
+    record(&p, "second", None)?;
+    assert!(p.take()?.is_none());
+    let mut again = subscription();
+    again["operation"] = json!("again");
+    edit(&p, again)?;
+    edit(&p, remove)?;
+    record(&p, "third", None)?;
+    assert!(p.take()?.is_some());
+    Ok(())
+}
+#[tokio::test]
+async fn claim_survives_loss_and_payload_is_minimal() -> Result<()> {
+    let (root, db, cfg) = fixture()?;
+    let p = Push::open(db, &cfg, "scope")?;
+    edit(&p, subscription())?;
+    let lost: Result<()> = p.db.write_with(|tx| {
+        p.record(tx, "n-test", "first", None, Kind::Finished)?;
+        anyhow::bail!("rollback")
+    });
+    assert!(lost.is_err());
+    assert!(p.take()?.is_none());
+    for _ in 0..2 {
+        record(&p, "first", Some("private question"))?;
+        record(&p, "first", None)?;
+    }
+    let item = p.take()?.unwrap();
+    let request = p.build(&item)?;
+    assert!(
+        request.headers()["authorization"]
+            .to_str()?
+            .starts_with("vapid t=")
+    );
+    let body = web_push_native::decrypt(
+        request.body().unwrap().as_bytes().unwrap().to_vec(),
+        &p256::SecretKey::from_slice(&[8; 32])?,
+        &[1; 16].into(),
+    )?;
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&body)?,
+        json!({"session":"n-test","kind":"approval"})
+    );
+    drop(p);
+    let db = Journal::open(&root.path().join("db"), &root.path().join("stamp"))?;
+    let p = Push::open(db, &cfg, "scope")?;
+    record(&p, "first", Some("private question"))?;
+    record(&p, "first", None)?;
+    assert_eq!(p.take()?.unwrap().notice.kind, Kind::Finished);
+    assert!(p.take()?.is_none());
+    Ok(())
+}
+#[tokio::test]
+async fn failed_and_stalled_delivery_never_lock_the_journal_or_retry() -> Result<()> {
+    let (_root, db, cfg) = fixture()?;
+    let p = Push::open(db, &cfg, "scope")?;
+    edit(&p, subscription())?;
+    record(&p, "first", None)?;
+    let (started, ready) = tokio::sync::oneshot::channel();
+    let worker = p.clone();
+    let task = tokio::spawn(async move {
+        worker
+            .once(|_| async move {
+                started.send(()).unwrap();
+                std::future::pending().await
+            })
+            .await
+    });
+    ready.await?;
+    record(&p, "second", Some("request"))?;
+    task.abort();
+    let _ = task.await;
+    assert!(
+        p.once(|_| async { anyhow::bail!("offline") })
+            .await
+            .is_err()
+    );
+    record(&p, "second", Some("request"))?;
+    assert!(p.take()?.is_none());
+    Ok(())
+}
