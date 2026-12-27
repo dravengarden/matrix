@@ -23,6 +23,7 @@ fn directory(path: &Path, id: &str, version: &str, contract: &str, rights: &[&st
         export function turn(input){
             const id=input.input_id;
             if(id==="timeout") while(true){}
+            if(id==="throw") throw new Error("bad input");
             if(id==="refused") return {refused:true};
             if(id==="large") return {state:"x".repeat(512)};
             const effects=id==="request"?[{effect_id:"e1",kind:"publish",class:"lookup",payload:"data"}]:[];
@@ -257,6 +258,135 @@ async fn external_program_uses_only_its_directory() -> Result<()> {
 }
 
 mod ordering {
+
+    #[derive(Default)]
+    struct Session {
+        commits: Vec<String>,
+        failures: Vec<(Vec<u8>, String)>,
+    }
+
+    struct Operation(
+        &'static str,
+        Arc<Mutex<Session>>,
+        Option<oneshot::Sender<()>>,
+    );
+
+    impl TurnHost for Operation {
+        fn set_aside(&mut self, snapshot: &Snapshot, reason: &str) -> Result<()> {
+            self.1
+                .lock()
+                .unwrap()
+                .failures
+                .push((snapshot.input.clone(), reason.to_owned()));
+            Ok(())
+        }
+        fn prepare(&mut self, _: &str, _: &str) -> Result<Option<Snapshot>> {
+            if let Some(tx) = self.2.take() {
+                tx.send(()).unwrap();
+            }
+            Ok(Some(Snapshot {
+                input: input(self.0),
+                source_pos: 1,
+                expected_rev: 0,
+            }))
+        }
+    }
+
+    impl Ledger for Operation {
+        type Error = anyhow::Error;
+        fn commit(&mut self, turn: Turn) -> Result<Commit> {
+            self.1.lock().unwrap().commits.push(turn.input_id);
+            Ok(Commit::Committed)
+        }
+    }
+
+    #[tokio::test]
+    async fn three_concurrent_sessions_commit() -> Result<()> {
+        let (c, _) = installed().await?;
+        let rows = Arc::new(Mutex::new(Session::default()));
+        let run = |key| {
+            c.run(
+                "p",
+                "demo",
+                key,
+                Priority::Foreground,
+                Operation(key, rows.clone(), None),
+            )
+        };
+        let (a, b, d) = tokio::join!(run("a"), run("b"), run("c"));
+        assert_eq!(
+            [a?, b?, d?],
+            [Commit::Committed, Commit::Committed, Commit::Committed]
+        );
+        let mut commits = rows.lock().unwrap().commits.clone();
+        commits.sort();
+        assert_eq!(commits, ["a", "b", "c"]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn throw_does_not_stop_next_session() -> Result<()> {
+        let (c, _) = installed().await?;
+        let rows = Arc::new(Mutex::new(Session::default()));
+        let err = c
+            .run(
+                "p",
+                "demo",
+                "a",
+                Priority::Foreground,
+                Operation("throw", rows.clone(), None),
+            )
+            .await
+            .unwrap_err();
+        c.run(
+            "p",
+            "demo",
+            "b",
+            Priority::Foreground,
+            Operation("ok", rows.clone(), None),
+        )
+        .await?;
+        let rows = rows.lock().unwrap();
+        assert_eq!(rows.commits, ["ok"]);
+        assert_eq!(rows.failures, [(input("throw"), err.to_string())]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn disconnected_slow_session_finishes_without_blocking_another() -> Result<()> {
+        let (c, _) = installed().await?;
+        let rows = Arc::new(Mutex::new(Session::default()));
+        let (tx, rx) = oneshot::channel();
+        let a = Operation("timeout", rows.clone(), Some(tx));
+        let first = c.clone();
+        let task =
+            tokio::spawn(async move { first.run("p", "demo", "a", Priority::Foreground, a).await });
+        rx.await?;
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        c.run(
+            "p",
+            "demo",
+            "b",
+            Priority::Foreground,
+            Operation("ok", rows.clone(), None),
+        )
+        .await?;
+        assert!(rows.lock().unwrap().failures.is_empty());
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while rows.lock().unwrap().failures.is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await?;
+        let r = rows.lock().unwrap();
+        assert_eq!(r.commits, ["ok"]);
+        assert_eq!(r.failures.len(), 1);
+        assert_eq!(r.failures[0].0, input("timeout"));
+        assert!(r.failures[0].1.contains("timeout"));
+        Ok(())
+    }
     use super::*;
     use actor_contract::{Commit, Ledger, Turn};
     use pack_host::{Priority, Snapshot, TurnHost};
@@ -302,6 +432,9 @@ mod ordering {
     }
 
     impl TurnHost for Fake {
+        fn set_aside(&mut self, _: &Snapshot, reason: &str) -> Result<()> {
+            panic!("unexpected refusal {reason}")
+        }
         fn prepare(&mut self, key: &str, digest: &str) -> Result<Option<Snapshot>> {
             assert_eq!(key, "item");
             assert_eq!(digest.len(), 64);
@@ -451,5 +584,40 @@ fn requires_release_javascript() -> Result<()> {
     directory(path, "third", "one", "1", &[])?;
     fs::rename(path.join("index.js"), path.join("index.ts"))?;
     assert!(Directory::read(path).is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn no_native_target_grant() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(dir.path().join("manifest.json"),json!({"id":"p","version":"1","actors":["demo"],"contract_version":"1","requested_rights":[],"settings_schema":"{}"}).to_string())?;
+    fs::write(
+        dir.path().join("index.js"),
+        r#"
+        export function turn({input_id}) {
+            const messages=input_id==="probe"?[]:[{actor:"account-authority",
+                input_id:"i",input:{tag:"message",payload:"request"}}];
+            return {state:"ready",log:[],messages,timers:[],effects:[]};
+        }"#,
+    )?;
+    let catalog = Catalog::default();
+    let plugin = Directory::read(dir.path())?;
+    let digest = plugin.digest().to_owned();
+    catalog
+        .install(
+            plugin,
+            &digest,
+            None,
+            Runtime::pinned().await?,
+            Limits::default(),
+            &samples(),
+        )
+        .await?;
+    let err = catalog
+        .pin("p")?
+        .turn("demo", &input("send"))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("messages[0].actor"), "{err}");
     Ok(())
 }
