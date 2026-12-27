@@ -3,7 +3,11 @@ use service::http::Backend;
 const ACTOR: &str = "session:n-a";
 async fn fixture() -> Result<(tempfile::TempDir, Journal, Arc<Catalog>, Joined)> {
     let dir = tempfile::tempdir()?;
-    let db = Journal::create(&dir.path().join("db"), &dir.path().join("witness"))?;
+    let (db, plugins, s) = fixture_at(dir.path()).await?;
+    Ok((dir, db, plugins, s))
+}
+async fn fixture_at(path: &Path) -> Result<(Journal, Arc<Catalog>, Joined)> {
+    let db = Journal::create(&path.join("db"), &path.join("witness"))?;
     Joined::install_events(&db)?;
     let plugins = catalog().await?;
     let s = Joined::new(db.clone(), plugins.clone(), "fixture".into());
@@ -16,7 +20,7 @@ async fn fixture() -> Result<(tempfile::TempDir, Journal, Arc<Catalog>, Joined)>
     )
     .await
     .unwrap();
-    Ok((dir, db, plugins, s))
+    Ok((db, plugins, s))
 }
 fn written(s: &Joined) -> Result<String> {
     let c = s.reserve("n-a")?.unwrap();
@@ -61,14 +65,14 @@ fn remove(plugins: &Catalog) -> Result<()> {
     let hash = plugins.pin("session")?.digest().to_owned();
     plugins.remove("session", &hash)
 }
-async fn broken(plugins: &Catalog) -> Result<()> {
+async fn broken(plugins: &Catalog, returned: &str) -> Result<()> {
     let tmp = tempfile::tempdir()?;
     fs::write(tmp.path().join("manifest.json"),json!({"id":"session","version":"broken","actors":["session"],"requested_rights":[],"settings_schema":"{}","contract_version":"1"}).to_string())?;
     let answer = r#"{"state":"ok","log":[],"messages":[],"timers":[],"effects":[]}"#;
     fs::write(
         tmp.path().join("index.js"),
         format!(
-            "export function turn(input){{return input.input_id==='create'?{answer}:{{unexpected:'private-answer'}}}}"
+            "export function turn(input){{return input.input_id==='create'?{answer}:{returned}}}"
         ),
     )?;
     let plugin = Directory::read(tmp.path())?;
@@ -131,7 +135,7 @@ async fn removal_retries_then_holds_result() -> Result<()> {
 async fn rejected_end_survives_and_requires_person() -> Result<()> {
     let (dir, db, plugins, s) = fixture().await?;
     running(&db, &s).await?;
-    broken(&plugins).await?;
+    broken(&plugins, "{unexpected:'private-answer'}").await?;
     assert!(s.follow("n-a", "w", 4).await.is_err());
     let rows = db.items(ACTOR, 0, 16)?;
     let held = rows.iter().find(|r| r.blocks).unwrap();
@@ -212,5 +216,93 @@ async fn diagnostic_private_and_bounded() -> Result<()> {
     let reason = h["summary"]["issue"]["reason"].as_str().unwrap();
     assert!(reason.starts_with("secret") && reason.chars().count() <= 512);
     assert!(!h.to_string().contains("private bytes"));
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn open_input_found_without_link() -> Result<()> {
+    let (dir, db, plugins, s) = fixture().await?;
+    running(&db, &s).await?;
+    remove(&plugins)?;
+    assert!(s.follow("n-a", "w", 4).await.is_err());
+    let prior = db.next(ACTOR, 4)?.unwrap();
+    assert!(matches!(prior.1, a::Input::WorkerEvent(_)));
+    drop(s);
+    drop(db);
+    let db = Journal::open(&dir.path().join("db"), &dir.path().join("witness"))?;
+    let restored = Joined::new(db.clone(), catalog().await?, "fixture".into());
+    assert!(restored.recover(5).await?.is_empty());
+    assert_eq!(db.read(ACTOR, None)?.unwrap().input_id, prior.0);
+    assert!(restored.recover(6).await?.is_empty());
+    assert_eq!(
+        history(&restored).await?["items"][0]["state"]["tag"],
+        "ended"
+    );
+    assert!(restored.reserve("n-a")?.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn rejected_valid_proposal_does_not_loop() -> Result<()> {
+    let (_dir, db, plugins, s) = fixture().await?;
+    written(&s)?;
+    broken(&plugins,r#"{answer:{tag:"not_accepted",reason:"declined"},state:"bad",log:[],messages:[],timers:[],effects:[]}"#).await?;
+    assert!(s.step("n-a", 1).await.is_err());
+    assert!(db.next(ACTOR, 1)?.is_none());
+    let row = db
+        .items(ACTOR, 0, 16)?
+        .into_iter()
+        .find(|r| r.blocks)
+        .unwrap();
+    assert!(row.reason.unwrap().contains("declined"));
+    let raw: Value = serde_json::from_slice(&row.raw.unwrap())?;
+    assert_eq!(raw["answer"]["reason"], "declined");
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "killed by test-kills.py"]
+async fn recovery_interrupt() -> Result<()> {
+    let path = std::path::PathBuf::from(std::env::var_os("JOIN_TEST_ROOT").unwrap());
+    let (db, plugins, s) = fixture_at(&path).await?;
+    running(&db, &s).await?;
+    broken(&plugins, "{unexpected:'private-answer'}").await?;
+    let _ = s.follow("n-a", "w", 4).await;
+    anyhow::bail!("did not reach the cut")
+}
+
+#[tokio::test]
+#[ignore = "reopens the journal from test-kills.py"]
+async fn recovery_check() -> Result<()> {
+    let path = std::path::PathBuf::from(std::env::var_os("JOIN_TEST_ROOT").unwrap());
+    let db = Journal::open(&path.join("db"), &path.join("witness"))?;
+    let service = Joined::new(db.clone(), catalog().await?, "fixture".into());
+    let row = db
+        .items(ACTOR, 0, 16)?
+        .into_iter()
+        .find(|r| r.input_id == "event:1")
+        .unwrap();
+    assert!(matches!(row.item.input, a::Input::WorkerEvent(_)));
+    if path.ends_with("before") {
+        assert!(!row.blocks && row.reason.is_none() && row.raw.is_none());
+        assert_eq!(db.next(ACTOR, 4)?.unwrap().0, row.input_id);
+        assert!(service.recover(5).await?.is_empty());
+        assert_eq!(
+            history(&service).await?["items"][0]["state"]["tag"],
+            "ended"
+        );
+    } else {
+        assert!(row.blocks && row.reason.is_some());
+        assert_eq!(
+            row.raw.as_deref(),
+            Some(br#"{"unexpected":"private-answer"}"#.as_slice())
+        );
+        assert!(db.next(ACTOR, 4)?.is_none());
+        assert_eq!(service.recover(5).await?, ["n-a"]);
+        assert_eq!(history(&service).await?["items"][0]["state"]["tag"], "held");
+    }
+    assert!(service.reserve("n-a")?.is_none());
     Ok(())
 }

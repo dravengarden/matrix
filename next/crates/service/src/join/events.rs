@@ -15,6 +15,7 @@ impl Joined {
         db.write_with(|tx|{
             transcript::install(tx)?;
             tx.execute_batch("CREATE TABLE IF NOT EXISTS service_sessions(session TEXT PRIMARY KEY,registration BLOB NOT NULL) STRICT;
+            CREATE TABLE IF NOT EXISTS service_reviews(session TEXT NOT NULL,operation TEXT NOT NULL,input_id TEXT NOT NULL,principal BLOB NOT NULL,PRIMARY KEY(session,operation)) STRICT;
             CREATE TABLE IF NOT EXISTS service_ops(session TEXT NOT NULL,id TEXT NOT NULL,principal BLOB NOT NULL,attempt TEXT UNIQUE,PRIMARY KEY(session,id)) STRICT;
             CREATE TABLE IF NOT EXISTS service_cursor (
                 session TEXT PRIMARY KEY, seq INTEGER NOT NULL, active TEXT
@@ -40,8 +41,17 @@ impl Joined {
 
     /// Use only the durable transcript, including on the first call after restart.
     pub async fn follow(&self, session: &str, worker: &str, now: u64) -> Result<()> {
+        self.follow_limit(session, worker, now, 64).await
+    }
+    pub(super) async fn follow_limit(
+        &self,
+        session: &str,
+        worker: &str,
+        now: u64,
+        limit: usize,
+    ) -> Result<()> {
         let stream = Stream::new(session, worker)?;
-        for _ in 0..64 {
+        for _ in 0..limit {
             let Some(event) = self.db.read_with(|tx| Ok(stream.next(tx)?))? else {
                 break;
             };
