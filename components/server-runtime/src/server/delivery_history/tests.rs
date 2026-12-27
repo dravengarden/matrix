@@ -253,6 +253,23 @@ fn park_preserves_budget_and_stop_is_exact() {
 }
 
 #[test]
+fn parking_preserves_charged_count() {
+    let receipt = example::receipt();
+    let park = Park {
+        item: receipt.item.clone(),
+        reason: "Waiting for review".into(),
+        due_ms: None,
+        charged: 4,
+    };
+    let mut fake = fixtures::Fake {
+        receipt: Some(receipt),
+        ..Default::default()
+    };
+    fake.park(park).unwrap();
+    assert_eq!(fake.parked.unwrap().charged, 4);
+}
+
+#[test]
 fn shared_example_round_trips_through_fake() {
     use crate::matrix_session_rules::delivery_history::example::receipt;
     let fake = admitted();
