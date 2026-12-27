@@ -57,6 +57,16 @@ pub struct View {
     /// A snapshot lost this route. Only positive exit evidence releases the worker.
     #[serde(default)]
     pub unreachable: bool,
+    /// Observed provider identity, kept separate from the immutable launch.
+    #[serde(default)]
+    pub(crate) native: Option<String>,
+    #[serde(default)]
+    pub(crate) materialized: bool,
+    #[serde(default)]
+    pub(crate) conversation: bool,
+    /// Private diagnostic for the current launch. Never evidence of delivery.
+    #[serde(default)]
+    pub start_failure: Option<(String, String)>,
     pub position: u64,
     pub turn: Option<String>,
     pub permissions: BTreeSet<String>,
@@ -84,10 +94,14 @@ impl View {
         }
 
         Ok(Self {
+            native: session.launch.agent_session_id.clone(),
+            materialized: session.launch.agent_session_id.is_some(),
+            conversation: session.launch.agent_session_id.is_some(),
             binding: session,
             previous_worker: None,
             worker_fault: false,
             unreachable: false,
+            start_failure: None,
             position: 0,
             turn: None,
             permissions: BTreeSet::new(),
@@ -96,6 +110,20 @@ impl View {
             ready: None,
         })
     }
+    pub fn missing_conversation(&self) -> bool {
+        self.conversation
+            && (!self.materialized || self.native.as_ref().is_none_or(|id| id.trim().is_empty()))
+    }
+
+    pub(crate) fn thread(&mut self, id: &str, materialized: bool) {
+        if self.native.as_deref() != Some(id) {
+            self.native = Some(id.to_owned());
+            self.materialized = false;
+        }
+        self.materialized |= materialized;
+        self.conversation |= materialized;
+    }
+
     pub fn cursor(&self) -> u64 {
         self.position
     }

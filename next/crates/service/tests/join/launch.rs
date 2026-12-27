@@ -112,7 +112,7 @@ async fn new_launch_after_refused_start() -> Result<()> {
     let root = tempfile::tempdir()?;
     let db = Journal::create(&root.path().join("db"), &root.path().join("stamp"))?;
     Joined::install_events(&db)?;
-    let cat = catalog().await?;
+    let cat = catalog_for("codex").await?;
     let service = fixture_service(db.clone(), cat.clone(), "fixture".into());
     let lab = Lab {
         root,
@@ -123,25 +123,38 @@ async fn new_launch_after_refused_start() -> Result<()> {
     };
     let link = lab.line();
     link.enroll(enrollment()).unwrap();
-    link.bind(session(SESSION, None)).unwrap();
+    link.bind(named(&lab.store)).unwrap();
     let peer = lab.peer();
     let c = open(&link, &peer, "one", vec![]);
-    call(&lab.service,json!({"tag":"create","provider":"fixture","session":SESSION,"operation":"one","first":"first"})).await?;
+    call(&lab.service,json!({"tag":"create","provider":"codex","session":SESSION,"operation":"one","first":"first"})).await?;
     let s = lab.service.reserve(SESSION)?.unwrap();
     let id = s.request().attempt.attempt_id.clone();
+    peer.refuse_start(MISSING, true);
     unknown(s.send(&link).await?);
-    let nack = frame(
-        json!({"type":"command_ack","session_id":SESSION,"command_id":format!("ensure:{SESSION}"),"accepted":false,"reason":"unhanded: provider package missing"}),
+    let frames = peer.replies();
+    assert_eq!(frames.len(), 2);
+    peer.deliver(&link, c, &frames[0], 3).unwrap();
+    unknown(lab.receipt(&id).unwrap());
+    assert!(
+        history(&lab.service).await?["summary"]["issue"]["reason"]
+            .as_str()
+            .unwrap_or_default()
+            .contains(MISSING)
     );
-    peer.deliver(&link, c, &nack, 3).unwrap();
+    peer.deliver(&link, c, &frames[1], 4).unwrap();
     assert!(matches!(lab.receipt(&id), Some(Outcome::NotWritten(_))));
     lab.service.recover(4).await?;
+    assert_eq!(
+        history(&lab.service).await?["summary"]["start"]["reason"],
+        MISSING
+    );
+    assert!(lab.service.reserve(SESSION)?.is_none());
     call(
         &lab.service,
         json!({"tag":"resume","operation":"res","session":SESSION}),
     )
     .await?;
-    let mut same = session(SESSION, None);
+    let mut same = named(&lab.store);
     same.epoch = 2;
     let mut fresh = same.clone();
     fresh.launch.provider_version = "2".into();

@@ -103,6 +103,21 @@ impl Joined {
                 let id=latest(tx,s,&v)?.unwrap_or_else(|| format!("worker:{}",v.binding.epoch));
                 return Ok(held(id,"Worker is not reachable. Choose End to ask the Machine to hibernate the worker."));
             }
+            if let Some(v) = machine::view(tx, s)?.filter(|v| !v.exited)
+                && let Some((target, cancel)) = tx.query_row(
+                    "SELECT target, effect GLOB 'cancel:*' FROM service_ends
+                     WHERE session=? AND epoch=? AND worker=?",
+                    (s, v.binding.epoch, &v.binding.worker),
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)),
+                ).optional()?
+            {
+                let reason = if cancel && v.turn.as_ref() == Some(&target) {
+                    "Turn cancellation is pending. Check the worker and any open questions. Hibernation waits for the turn to end."
+                } else {
+                    "Worker has not ended. Check the running turn, questions and background work before asking to end it again."
+                };
+                return Ok(held(target, reason));
+            }
             let late=tx.query_row(
                 "SELECT id FROM service_late_events WHERE session=? ORDER BY id DESC LIMIT 1",
                 [s], |r|r.get::<_,u64>(0),

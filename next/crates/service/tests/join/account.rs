@@ -1,6 +1,6 @@
 //! Fixture policy and clock adapted from machine-fake at 9362e1cecc.
 //! Exercise account authority on the very same ledger as the session.
-use account_authority::{Authority, Carried, Clock, Login, Now, Policy, Step};
+use account_authority::{Authority, Carried, Clock, Login, Now, Place, Policy, Step};
 use ledger::Journal;
 use machine_fake::{Guard, Store};
 use machine_link::{Admission, Error, Ledger, Request};
@@ -10,7 +10,7 @@ use std::sync::{
 };
 
 const ACCOUNT: &str = "fixture";
-
+const WRITE_MS: u64 = 40;
 #[derive(Clone)]
 pub struct Time(Arc<AtomicU64>);
 impl Clock for Time {
@@ -23,9 +23,73 @@ impl Clock for Time {
         }
     }
 }
-#[path = "policy.rs"]
-mod settings;
-use settings::policy;
+pub fn place() -> Place {
+    Place {
+        machine: "node".into(),
+        exit: "exit".into(),
+        network: "network".into(),
+    }
+}
+fn policy() -> Policy {
+    let host = Policy {
+        start_gap_ms: 1,
+        first_start_ms: 1,
+        recovered_ms: 1000,
+        brake_crashes: 3,
+        brake_window_ms: 10000,
+        brake_lets_person: false,
+        limits: account_authority::Limits {
+            sessions_at_once: 8,
+            turns_at_once: 2,
+            starts_per_hour: 16,
+            sessions_kept: 16,
+        },
+        alone: account_authority::Alone {
+            account: account_authority::Points {
+                full: 8,
+                back_ms: 100,
+            },
+            session: account_authority::Points {
+                full: 4,
+                back_ms: 100,
+            },
+            recovery_gap_ms: 1,
+            unasked_gap_ms: 1,
+            unasked_in_row: 2,
+            restarts: 1,
+        },
+        aside: account_authority::Aside {
+            gap_ms: 1,
+            after_failure_ms: 1,
+            per_hour: 1,
+        },
+        admission_needed: true,
+        confirm_needed: false,
+        places: Default::default(),
+        signals: [(
+            "suspended".into(),
+            vec![account_authority::SignalRule {
+                reason: "end_account_workers".into(),
+                lift: account_authority::Lift::Person,
+                least_ms: 0,
+                untold_ms: 0,
+                by_group: false,
+            }],
+        )]
+        .into(),
+        unlisted_signal_holds: true,
+        longest_hold_ms: 10000,
+        own_login_allowed: false,
+        lease_ms: 1000,
+        write_ms: WRITE_MS,
+        cut_ms: 5,
+    };
+    let private = service::join::PrivatePlacement {
+        places: [place()].into(),
+        own_login_allowed: false,
+    };
+    service::join::account_policy(host, &Default::default(), Some(private)).unwrap()
+}
 pub fn adapter(db: Journal, service: service::join::Joined, transport: Store) -> Adapter {
     // Each reopen advances the fixture clock on the same simulated boot.
     static START: AtomicU64 = AtomicU64::new(1000);
@@ -109,6 +173,6 @@ impl service::join::MachineRoute for Route {
     }
     fn stop_workers(&self, account: &str) {
         assert_eq!(account, ACCOUNT);
-        self.transport.pause();
+        // The authority holds launches. The route must still admit cancellation and hibernation.
     }
 }

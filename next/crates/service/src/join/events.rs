@@ -153,7 +153,7 @@ impl Joined {
                 })?;
                 continue;
             }
-            if tag == "ready" {
+            if tag == "ready" || (tag == "status" && body["state"] == "running") {
                 self.db.write_with(|tx|{
                     ensure!(tx.execute("UPDATE service_runs SET worker=?1 WHERE session=?2 AND (worker IS NULL OR worker=?1) AND exited=0",(worker,session))?==1,"unexpected ready worker");
                     Ok(stream.advance(tx,&event)?)

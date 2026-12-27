@@ -128,6 +128,10 @@ impl Joined {
                     .optional()?;
                 match old {
                     Some((prior, Some(worker), true, auto)) if explicit || auto => {
+                        ensure!(
+                            !machine::view(tx, session)?.is_some_and(|v| v.missing_conversation()),
+                            "not accepted: the previous provider conversation cannot be resumed"
+                        );
                         tx.execute(
                             "INSERT OR IGNORE INTO service_exits VALUES(?,?)",
                             (session, prior),

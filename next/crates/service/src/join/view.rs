@@ -462,7 +462,7 @@ impl Joined {
         };
         let mut page = self.page(session, &reg, after)?;
         if matches!(owner, Principal::Person(_)) && matches!(r, Request::History(_)) {
-            page.summary.worker = self.worker_view(session, &reg)?;
+            page.summary.worker = self.worker_view(session)?;
         }
         Self::private_issue(owner, &mut page.summary);
         if matches!(owner, Principal::Agent(_)) {
@@ -485,5 +485,64 @@ impl Joined {
                 .retain(|i| !matches!(i.state, Visible::Delivered(_)))
         }
         Ok(Response::RecordPage(page))
+    }
+}
+
+impl Joined {
+    // Use the same target check as End. A prompt ID from the page alone
+    // cannot identify a worker. The command checks again inside its commit.
+    pub(super) fn worker_view(&self, s: &str) -> Result<Option<WorkerView>> {
+        if self.db.needs_review() {
+            return Ok(None);
+        }
+        use rusqlite::OptionalExtension;
+        let target = self.end_target(s)?;
+        self.db.read_with(|tx| {
+            let Some(v) = machine::view(tx, s)? else {
+                return Ok(None);
+            };
+            let Some(w) = &v.binding.worker else {
+                return Ok(None);
+            };
+            if v.binding.account != self.scope || v.worker_fault {
+                return Ok(None);
+            }
+            let end: Option<String> = tx
+                .query_row(
+                    "SELECT target FROM service_ends WHERE session=? AND epoch=? AND worker=?",
+                    (s, v.binding.epoch, w),
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if v.exited {
+                let confirmed = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM service_hibernated WHERE session=? AND worker=?)",
+                    (s, w),
+                    |r| r.get::<_, bool>(0),
+                )?;
+                if !confirmed && anyway::closed(tx, s, w)? {
+                    return Ok(None);
+                }
+                return Ok(end.map(|attempt_id| WorkerView {
+                    attempt_id,
+                    state: WorkerState::Ended,
+                    reason: None,
+                }));
+            }
+            let Some(id) = target else {return Ok(None)};
+            if anyway::latest(tx,s,&v)?.as_ref()!=Some(&id){return Ok(None)}
+            let state = if v.unreachable {
+                WorkerState::Unknown
+            } else if end.is_some() {
+                WorkerState::Ending
+            } else {
+                WorkerState::Available
+            };
+            Ok(Some(WorkerView {
+                attempt_id: id,
+                state,
+                reason: None,
+            }))
+        })
     }
 }

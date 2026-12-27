@@ -11,6 +11,32 @@ impl<L: Ledger> Inner<L> {
         let id = next.binding.launch.session_id.clone();
         let prior = self.ledger.view(&id)?;
         if let Some(old) = &prior {
+            // The host constructs the launch from placement. Supply only the
+            // thread from the same persisted session and provider binding.
+            let resume = old.exited && next.binding.epoch > old.binding.epoch;
+            let thread = if resume {
+                if old.missing_conversation() {
+                    return Err(Error::Conflict);
+                }
+                old.native.as_ref().filter(|_| old.materialized)
+            } else {
+                old.binding.launch.agent_session_id.as_ref()
+            };
+            if let Some(id) = thread {
+                if next
+                    .binding
+                    .launch
+                    .agent_session_id
+                    .as_ref()
+                    .is_some_and(|other| other != id)
+                {
+                    return Err(Error::Conflict);
+                }
+                next.binding.launch.agent_session_id = Some(id.clone());
+                next.thread(id, true);
+            } else if resume && next.binding.launch.agent_session_id.is_some() {
+                return Err(Error::Conflict);
+            }
             if old.binding == next.binding {
                 return self.replay_bound(&id, old);
             }
@@ -219,31 +245,82 @@ impl<L: Ledger> Inner<L> {
         }))
     }
 
+    // The broker uses one ensure:<session> key across launches. Only a
+    // complete write on this line can own its first negative reply. A
+    // placeholder on reconnect is useful to the person, never a receipt.
+    pub(super) fn start_failure(
+        &mut self,
+        session: &str,
+        reason: &str,
+        ack: Option<&str>,
+    ) -> Result<(), Error> {
+        let sent = ack.and_then(|_| self.starts.remove(session));
+        let Some(v) = self.ledger.view(session)? else {
+            return Ok(());
+        };
+        if v.binding.worker.is_some()
+            || v.worker_fault
+            || v.exited
+            || v.ready.is_some()
+            || self.workers.get(session).is_some_and(super::wire::live)
+        {
+            return Ok(());
+        }
+        let Some(r) = self.ledger.start_for(&v.binding)? else {
+            return Ok(());
+        };
+        let a = &r.request.attempt;
+        if r.reviewed || r.worker.is_some() || !matches!(r.outcome, Outcome::Unknown(_)) {
+            return Ok(());
+        }
+        let mut next = v.clone();
+        next.start_failure = Some((a.attempt_id.clone(), reason.chars().take(384).collect()));
+        if next != v {
+            self.ledger.bind(&next, Some(&v), None)?;
+        }
+        let launch = &v.binding.launch;
+        // Offline guest probes with Machine copy 38ca607887, protocol 81.
+        // A different generation requires new probes before enabling proof.
+        if let Some(raw) = ack
+            && sent.as_ref() == Some(&a.attempt_id)
+            && self.tested_build
+            && launch.generation == "fixture"
+            && !launch.provider_account_id.is_default()
+            && launch.provider_auth_generation.is_some_and(|n| n > 0)
+            && matches!(
+                (launch.provider.as_str(), reason),
+                ("codex", "session Provider auth replica is missing")
+                    | ("antigravity", "machine_floor_missing_policy")
+            )
+        {
+            self.ledger.settle(
+                a,
+                &super::delivery::not_written(&a.attempt_id),
+                raw,
+                Some(Self::report(&v, a, Reported::NotWritten)),
+            )?;
+            self.retry_reports()?;
+        }
+        Ok(())
+    }
+
     pub(super) fn unhanded(&mut self, session: &str, id: &str, text: &str) -> Result<(), Error> {
         let Some(view) = self.ledger.view(session)? else {
             return Ok(());
         };
-        let start = id == format!("ensure:{session}");
-        let receipt = if start {
-            if view.ready.is_some() || view.binding.worker.is_some() {
-                return Ok(());
-            }
-            self.ledger.start_for(&view.binding)?
-        } else {
-            self.ledger.receipt(id)?
-        };
+        let receipt = self.ledger.receipt(id)?;
         let Some(r) = receipt else { return Ok(()) };
         let a = &r.request.attempt;
         if a.session != session
             || a.epoch != view.binding.epoch
-            || start != (r.request.action == Action::Start)
+            || r.request.action == Action::Start
             || r.worker != view.binding.worker
             || !matches!(r.outcome, Outcome::Unknown(_))
             || r.reviewed
         {
             return Ok(());
         }
-        let report = matches!(r.request.action, Action::Prompt(_) | Action::Start)
+        let report = matches!(r.request.action, Action::Prompt(_))
             .then(|| Self::report(&view, a, Reported::NotWritten));
         self.ledger.settle(
             a,
@@ -259,7 +336,25 @@ impl<L: Ledger> Inner<L> {
         next.position = source.position;
         let mut report = None;
         match source.event {
-            Some(Event::Ready { .. }) if !v.exited => {
+            Some(Event::AgentSessionId {
+                agent_session_id,
+                materialized,
+            }) if !v.exited => {
+                next.thread(agent_session_id, *materialized);
+            }
+            Some(
+                Event::Ready { .. }
+                | Event::Status {
+                    state: WorkerState::Running,
+                    ..
+                },
+            ) if !v.exited && v.ready.is_none() => {
+                if let Some(Event::Ready {
+                    agent_session_id: Some(id),
+                }) = source.event
+                {
+                    next.thread(id, false);
+                }
                 if let Some(start) = self.ledger.start_for(&v.binding)?
                     && !start.reviewed
                     && !matches!(start.outcome, Outcome::NotWritten(_))
@@ -276,6 +371,8 @@ impl<L: Ledger> Inner<L> {
                     next.held = true;
                 }
                 next.turn = Some(turn_id.clone());
+                next.conversation = true;
+                next.materialized = next.native.is_some();
                 if turn_id == command_id
                     && let Some(r) = self.prompt(v, command_id)?
                 {

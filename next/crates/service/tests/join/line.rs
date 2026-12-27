@@ -197,8 +197,13 @@ fn setup(ready: bool) -> (Lab, Line) {
         assert_eq!(peer.commands().len(), 1);
         link.bind(session(SESSION, Some("w"))).unwrap();
         peer.deliver(&link, c, &snap("w", 1, "running"), 3).unwrap();
-        peer.deliver(&link, c, &event(0, json!({"event":"ready"})), 4)
-            .unwrap();
+        peer.deliver(
+            &link,
+            c,
+            &event(0, json!({"event":"status","state":"running"})),
+            4,
+        )
+        .unwrap();
         link.disconnect(c).unwrap();
     }
     (lab, link)
@@ -226,6 +231,19 @@ fn ack(id: &str, accepted: bool) -> String {
     frame(
         json!({"type":"command_ack","session_id":SESSION,"command_id":id,"accepted":accepted,"reason":if accepted{None}else{Some("provider package missing")}}),
     )
+}
+const MISSING: &str = "session Provider auth replica is missing";
+fn named(store: &Store) -> Session {
+    let mut s = session(SESSION, None);
+    s.launch.provider = "codex".into();
+    s.launch.provider_account_id = "00000000-0000-0000-0000-000000000001"
+        .to_string()
+        .try_into()
+        .unwrap();
+    s.launch.provider_auth_generation = Some(1);
+    s.launch.generation = "fixture".into();
+    store.route(&s.launch);
+    s
 }
 fn next_epoch() -> Session {
     let mut v = session(SESSION, None);
@@ -594,8 +612,13 @@ async fn continuous_dispatch_after_reconnect() -> Result<()> {
         until(|| !peer.commands().is_empty()).await;
         link.bind(session(SESSION, Some("w"))).unwrap();
         peer.deliver(&link, c, &snap("w", 0, "running"), 3).unwrap();
-        peer.deliver(&link, c, &event(0, json!({"event":"ready"})), 4)
-            .unwrap();
+        peer.deliver(
+            &link,
+            c,
+            &event(0, json!({"event":"status","state":"running"})),
+            4,
+        )
+        .unwrap();
         until(|| peer.commands().len() >= 2).await;
         assert_eq!(peer.commands().len(), 2);
         let id: String = db.read_with(|tx| {
@@ -796,9 +819,9 @@ async fn bb_cold_resume_requires_fresh_admission() -> Result<()> {
     let root = tempfile::tempdir()?;
     let db = Journal::create(&root.path().join("db"), &root.path().join("stamp"))?;
     Joined::install_events(&db)?;
-    let s = fixture_service(db.clone(), catalog().await?, "fixture".into());
+    let s = fixture_service(db.clone(), catalog_for("codex").await?, "fixture".into());
     let held = s.clone().with_admission(|_| service::join::StartGate::Held);
-    call(&held,json!({"tag":"create","provider":"fixture","session":SESSION,"operation":"one","first":"first"})).await?;
+    call(&held,json!({"tag":"create","provider":"codex","session":SESSION,"operation":"one","first":"first"})).await?;
     assert!(held.reserve(SESSION)?.is_none());
     let resume = json!({"tag":"resume","session":SESSION,"operation":"resume"});
     call(&s, resume.clone()).await?;
@@ -811,12 +834,12 @@ async fn bb_cold_resume_requires_fresh_admission() -> Result<()> {
     );
     let peer = Machine::new(&store, None);
     link.enroll(enrollment()).unwrap();
-    link.bind(session(SESSION, None)).unwrap();
+    link.bind(named(&store)).unwrap();
     let c = open(&link, &peer, "one", vec![]);
     let first = s.reserve(SESSION)?.unwrap();
     assert!(first.request().action == Action::Start);
     unknown(first.send(&link).await?);
-    let refusal = ack("ensure:n-a", false).replace("provider package missing", "unhanded: refused");
+    let refusal = ack("ensure:n-a", false).replace("provider package missing", MISSING);
     peer.deliver(&link, c, &refusal, 3).unwrap();
     s.recover(10).await?;
     call(
@@ -827,7 +850,9 @@ async fn bb_cold_resume_requires_fresh_admission() -> Result<()> {
     let second = s.reserve(SESSION)?.unwrap();
     assert!(second.request().action == Action::Start);
     assert_eq!(second.request().attempt.epoch, 2);
-    link.bind(next_epoch()).unwrap();
+    let mut next = named(&store);
+    next.epoch = 2;
+    link.bind(next).unwrap();
     Ok(())
 }
 
@@ -857,8 +882,13 @@ async fn bb_person_ends_one_unknown_worker() -> Result<()> {
         link.bind(session(SESSION, Some("w"))).unwrap();
         peer.deliver(&link, c, &snap("w", 0, "running"), 3).unwrap();
         if prompt {
-            peer.deliver(&link, c, &event(0, json!({"event":"ready"})), 4)
-                .unwrap();
+            peer.deliver(
+                &link,
+                c,
+                &event(0, json!({"event":"status","state":"running"})),
+                4,
+            )
+            .unwrap();
             s.recover(5).await?;
             let p = s.reserve(SESSION)?.unwrap();
             id = p.request().attempt.attempt_id.clone();
