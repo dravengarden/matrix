@@ -15,14 +15,17 @@ inspection. Do not log their contents.
    On arrival call `receive(tx, raw)`, including on replay. A repeated
    sequence must have identical bytes. Keep the original on conflict.
    Buffering leaves the applied position unchanged.
-3. Read `next(tx)` in a snapshot. Only the immediate successor is eligible.
-   Evaluate outside the writer. Bind the resulting turn to the stream
-   and sequence with a stable input ID. Actor input positions and worker
-   sequence numbers have independent clocks.
-4. For a new turn call `advance(tx, &event)` inside the same transaction
-   as the input receipt, state and effects. Propagate every error to abort
-   that transaction. A stale or repeated turn must skip this callback.
-   A contiguous frame can also be received inside this transaction.
+3. Read `next(tx)` and `candidate(tx)` in one snapshot. Only the immediate
+   successor is eligible. Evaluate outside the writer. The join binds the
+   turn to this stream and frame with a stable input ID. For an echo,
+   question, finished or exit accepted by the session, pass the candidate
+   as `Source.sequence`. Never pass the Machine position to session-core.
+4. For that turn call `advance_accepted(tx, &event, candidate)` in the
+   same transaction as the receipt, state and effects. This records the
+   session number alongside the Machine position. The number increases
+   across worker replacements. A stale candidate aborts the commit.
+   For a link-only frame use `advance(tx, &event)` without a number.
+   Propagate every error. A duplicate or stale turn skips the callback.
 5. Send an acknowledgement only after successful commit. On an ambiguous
    answer read the committed position again. Never repeat an effect to
    reconstruct a missing answer.
@@ -36,7 +39,8 @@ after `received`. Silence, a lower snapshot and a restart cannot clear a gap.
 
 `page(tx, after, limit)` reads committed frames in ascending order from
 one snapshot, excluding `after`. Start at zero and continue with the last
-returned sequence on the same stream. Use a fresh authorized snapshot to
+returned Machine position (`Event::sequence`) on the same stream.
+`Event::session_sequence` is present only for session events. Use a fresh authorized snapshot to
 follow later commits. Pages contain up to 128 frames and normally up to
 1 MiB of original text. A larger frame travels alone and intact. This is
 a native storage API. A transport with a smaller limit must provide its own

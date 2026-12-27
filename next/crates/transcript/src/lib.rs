@@ -44,12 +44,19 @@ pub struct Stream<'a> {
 /// A complete, validated frame. Preserve original bytes on replay.
 pub struct Event {
     sequence: u64,
+    number: Option<u64>,
     raw: String,
 }
 
 impl Event {
+    /// Machine position for replay and raw page cursors only.
     pub fn sequence(&self) -> u64 {
         self.sequence
+    }
+
+    /// Committed session number on a page. Link-only frames have none.
+    pub fn session_sequence(&self) -> Option<u64> {
+        self.number
     }
 
     pub fn raw(&self) -> &str {
@@ -109,6 +116,7 @@ impl<'a> Stream<'a> {
         }
         Ok(Event {
             sequence: runtime_seq,
+            number: None,
             raw,
         })
     }
@@ -239,7 +247,35 @@ impl<'a> Stream<'a> {
         self.checked(seq, raw).map(Some)
     }
 
-    /// Call inside the turn commit. A stale proposal must abort that commit.
+    /// Read with next() in one snapshot. The candidate is provisional
+    /// until advance_accepted commits with this event's turn and effects.
+    pub fn candidate(self, tx: &Transaction<'_>) -> Result<u64> {
+        let last: u64 = tx.query_row(
+            "SELECT coalesce(max(number),0) FROM transcript_numbers WHERE session=?",
+            [self.session],
+            |row| row.get(0),
+        )?;
+        if last >= 9_007_199_254_740_991 {
+            return Err(Error::Limit);
+        }
+        Ok(last + 1)
+    }
+
+    /// Accept exactly the event and number evaluated by the session.
+    /// Return every error to the ledger so that the whole turn rolls back.
+    pub fn advance_accepted(self, tx: &Transaction<'_>, event: &Event, number: u64) -> Result<()> {
+        if self.candidate(tx)? != number {
+            return Err(Error::OutOfOrder);
+        }
+        self.advance(tx, event)?;
+        tx.execute(
+            "INSERT INTO transcript_numbers(session,epoch,seq,number) VALUES(?,?,?,?)",
+            params![self.session, self.epoch, event.sequence, number],
+        )?;
+        Ok(())
+    }
+
+    /// Advance a link-only frame without consuming a session number.
     pub fn advance(self, tx: &Transaction<'_>, event: &Event) -> Result<()> {
         if tx.execute(
             "UPDATE transcript_heads SET applied=?3,bytes=bytes-?5 WHERE session=?1 AND epoch=?2
@@ -269,8 +305,10 @@ impl<'a> Stream<'a> {
             return Err(Error::Invalid);
         }
         let mut stmt = tx.prepare(
-            "SELECT seq,frame FROM transcript_events WHERE session=? AND epoch=? AND seq>? AND seq<=?
-             ORDER BY seq LIMIT ?"
+            "SELECT seq,frame,number FROM transcript_events
+             LEFT JOIN transcript_numbers USING(session,epoch,seq)
+             WHERE session=? AND epoch=? AND seq>? AND seq<=?
+             ORDER BY seq LIMIT ?",
         )?;
         let mut rows = stmt.query(params![
             self.session,
@@ -291,7 +329,9 @@ impl<'a> Stream<'a> {
                 break;
             }
             bytes += raw.len();
-            events.push(self.checked(sequence, raw.to_owned())?);
+            let mut event = self.checked(sequence, raw.to_owned())?;
+            event.number = row.get(2)?;
+            events.push(event);
         }
         Ok(Page { events, position })
     }
