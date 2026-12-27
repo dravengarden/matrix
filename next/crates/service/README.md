@@ -46,9 +46,11 @@ Machine may replace its connection without waiting for a dead socket.
 `GET /healthz` reports the ledger review block, last completed local
 backup in Unix milliseconds (null before the first) and the time each
 Machine was first observed away since startup (null while online).
-A blocked ledger returns 503. Headers and request bodies each have a
-three-second deadline. The first Machine message must be one text
-frame of at most 16 KiB within two seconds. SIGTERM stops admission,
+A blocked ledger returns 503. Request bodies have 30 seconds to arrive.
+Set the proxy's idle timeout below the 75-second header deadline.
+A Machine has ten seconds to prove its identity in one text frame of
+at most 65,535 bytes. Its clock may be ten seconds ahead. Larger frames
+receive WebSocket close code 1009. SIGTERM stops admission,
 closes links and allows ten seconds for draining, then up to two seconds
 for remaining blocking work.
 

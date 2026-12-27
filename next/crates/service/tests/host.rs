@@ -198,7 +198,7 @@ impl Process {
                 .success()
         );
         ensure!(
-            timeout(Duration::from_secs(5), self.child.wait())
+            timeout(Duration::from_secs(15), self.child.wait())
                 .await??
                 .success(),
             "unclean exit"
@@ -257,6 +257,9 @@ async fn challenge(process: &Process) -> Result<(Socket, Value)> {
     Ok((socket, challenge))
 }
 async fn dial(process: &Process, key: &Path, encryption: &str) -> Result<Socket> {
+    prove(process, key, encryption, false).await
+}
+async fn prove(process: &Process, key: &Path, encryption: &str, large: bool) -> Result<Socket> {
     let (mut socket, challenge) = challenge(process).await?;
     let id = challenge["challenge_id"].as_str().unwrap();
     let nonce = challenge["nonce"].as_str().unwrap();
@@ -288,7 +291,21 @@ async fn dial(process: &Process, key: &Path, encryption: &str) -> Result<Socket>
     hello["hello"]["challenge_signature"] = json!(sign(key, proof.as_bytes())?);
     hello["hello"]["encryption_public_key"] = json!(encryption);
     tokio::time::sleep(Duration::from_millis(200)).await;
-    socket.send(Message::Text(hello.to_string().into())).await?;
+    let mut text = hello.to_string();
+    if large {
+        tokio::time::sleep(Duration::from_millis(2100)).await;
+        let ahead = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_millis()
+            + 10_000;
+        ensure!(
+            u128::from(challenge["expires_at_ms"].as_u64().unwrap()) > ahead,
+            "challenge expired on fast Machine"
+        );
+        // JSON whitespace keeps the same signed contents at the wire limit.
+        text.push_str(&" ".repeat(65_535 - text.len()));
+    }
+    socket.send(Message::Text(text.into())).await?;
     Ok(socket)
 }
 async fn online(process: &Process, key: &Path, encryption: &str) -> Result<Socket> {
@@ -385,6 +402,8 @@ async fn enrolled_identity_reconnect_health_and_sigterm() -> Result<()> {
     let second = Process::start(&cfg).await?;
     assert!(second.health().await?["last_backup_ms"].as_u64().unwrap() >= backup);
     assert_eq!(second.http(path, Some(&body)).await?.0, 403);
+    let mut full = prove(&second, &key, &encryption, true).await?;
+    assert_eq!(read(&mut full).await?["type"], "welcome");
     let mut a = online(&second, &key, &encryption).await?;
     closed(&mut dial(&second, &other, &encryption).await?).await?;
     closed(&mut dial(&second, &key, &STANDARD.encode([2; 32])).await?).await?;
@@ -656,7 +675,9 @@ async fn incomplete_body_times_out() -> Result<()> {
     let host = fresh(temp.path()).await?;
     let mut stream = partial(&host).await?;
     let mut text = String::new();
-    timeout(Duration::from_secs(7), stream.read_to_string(&mut text)).await??;
+    let start = tokio::time::Instant::now();
+    timeout(Duration::from_secs(35), stream.read_to_string(&mut text)).await??;
+    assert!(start.elapsed() >= Duration::from_secs(29));
     assert!(text.starts_with("HTTP/1.1 408"), "{text}");
     host.stop().await
 }
@@ -676,7 +697,12 @@ async fn silent_machine_has_only_seconds_to_prove_identity() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let host = fresh(temp.path()).await?;
     let (mut socket, _) = challenge(&host).await?;
-    closed(&mut socket).await?;
+    let start = tokio::time::Instant::now();
+    assert!(matches!(
+        timeout(Duration::from_secs(12), socket.next()).await?,
+        None | Some(Err(_)) | Some(Ok(Message::Close(_)))
+    ));
+    assert!(start.elapsed() >= Duration::from_secs(9));
     host.stop().await
 }
 
@@ -684,12 +710,25 @@ async fn silent_machine_has_only_seconds_to_prove_identity() -> Result<()> {
 async fn one_small_hello_frame_before_proof() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let host = fresh(temp.path()).await?;
-    for header in [[0x81, 0xfe, 0x60, 0x00], [0x01, 0xfe, 0x01, 0x00]] {
-        let (mut socket, _) = challenge(&host).await?;
-        // Only the header. Rejection must precede buffering the advertised payload.
-        socket.get_mut().write_all(&header).await?;
-        timeout(Duration::from_secs(1), closed(&mut socket)).await??;
-    }
+    let (mut socket, _) = challenge(&host).await?;
+    // Length 65536 with no payload. Reject before buffering it.
+    socket
+        .get_mut()
+        .write_all(&[0x81, 0xff, 0, 0, 0, 0, 0, 1, 0, 0])
+        .await?;
+    let Some(Ok(Message::Close(Some(close)))) =
+        timeout(Duration::from_secs(1), socket.next()).await?
+    else {
+        anyhow::bail!("expected a size refusal")
+    };
+    assert_eq!(u16::from(close.code), 1009);
+    assert!(close.reason.contains("65535"));
+    let (mut socket, _) = challenge(&host).await?;
+    socket
+        .get_mut()
+        .write_all(&[0x01, 0xfe, 0x01, 0x00])
+        .await?;
+    timeout(Duration::from_secs(1), closed(&mut socket)).await??;
     host.stop().await
 }
 
@@ -700,7 +739,9 @@ async fn incomplete_headers_time_out() -> Result<()> {
     let mut head = TcpStream::connect(host.addr).await?;
     head.write_all(b"GET /healthz HTTP/1.1\r\nHost: ").await?;
     let mut reply = String::new();
-    timeout(Duration::from_secs(5), head.read_to_string(&mut reply)).await??;
+    let start = tokio::time::Instant::now();
+    timeout(Duration::from_secs(80), head.read_to_string(&mut reply)).await??;
+    assert!(start.elapsed() >= Duration::from_secs(74));
     assert!(!reply.contains("200 OK"));
     host.stop().await
 }

@@ -91,7 +91,7 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
                 }
                 let (parts, body) = req.into_parts();
                 let bytes =
-                    match tokio::time::timeout(READ, axum::body::to_bytes(body, 64 * 1024)).await {
+                    match tokio::time::timeout(BODY, axum::body::to_bytes(body, 64 * 1024)).await {
                         Err(_) => return StatusCode::REQUEST_TIMEOUT.into_response(),
                         Ok(Err(_)) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
                         Ok(Ok(data)) => data,
@@ -102,7 +102,8 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
     )
 }
 
-const READ: Duration = Duration::from_secs(3);
+const BODY: Duration = Duration::from_secs(30);
+const HEADERS: Duration = Duration::from_secs(75);
 
 pub async fn serve(cfg: Config) -> Result<()> {
     ensure!(cfg.witness.is_file(), "missing witness");
@@ -148,7 +149,7 @@ pub async fn serve(cfg: Config) -> Result<()> {
         tokio::spawn(async move {
             let connection = hyper::server::conn::http1::Builder::new()
                 .timer(hyper_util::rt::TokioTimer::new())
-                .header_read_timeout(READ)
+                .header_read_timeout(HEADERS)
                 .serve_connection(hyper_util::rt::TokioIo::new(tcp), router)
                 .with_upgrades();
             tokio::pin!(connection);
