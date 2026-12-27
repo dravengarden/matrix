@@ -3,6 +3,7 @@
 mod account;
 pub use account::{AccountRefusal, PrivatePlacement, account_policy, account_refusal};
 mod actor;
+mod anyway;
 mod dismiss;
 mod dispatch;
 mod machine;
@@ -51,6 +52,7 @@ pub struct Joined {
     idle_plugins: std::collections::BTreeSet<String>,
     gate: Arc<dyn Fn(&str) -> StartGate + Send + Sync>,
     now: Arc<dyn Fn() -> u64 + Send + Sync>,
+    absence: Arc<std::sync::Mutex<Option<machine_link::CheckGone>>>,
     dispatch: Arc<tokio::sync::Notify>,
 }
 
@@ -116,6 +118,7 @@ impl Joined {
                     .try_into()
                     .unwrap_or(u64::MAX)
             }),
+            absence: Default::default(),
             dispatch: Arc::default(),
             db,
             catalog,
@@ -343,7 +346,9 @@ impl Backend for Joined {
             Caller::Person { subject } => Principal::Person(subject),
             Caller::AgentSession { session } => Principal::Agent(session),
         };
-        let result = if let Request::EndWorker(q) = &request {
+        let result = if let Request::EndAnyway(q) = &request {
+            self.end_anyway(&owner, q)
+        } else if let Request::EndWorker(q) = &request {
             self.end_worker(&owner, q)
         } else if let Request::Dismiss(q) = &request {
             self.dismiss(&owner, q)

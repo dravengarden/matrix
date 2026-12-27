@@ -108,7 +108,14 @@ async fn lost_control(running: bool, ending: bool, late: bool) -> Result<()> {
     let commands = peer.commands();
     assert_eq!(commands.len(), 4, "{commands:?}");
     if ending {
-        assert_eq!(commands[3]["command"], "stop_session");
+        assert_eq!(
+            commands[3]["command"],
+            if running || late {
+                "cancel_turn"
+            } else {
+                "hibernate_session"
+            }
+        );
     } else {
         assert_eq!(commands[3]["command"], "cancel_turn");
         assert_eq!(commands[3]["target"], commands[2]["target"]);

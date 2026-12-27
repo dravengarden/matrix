@@ -324,7 +324,10 @@ impl Joined {
         match r {
             Request::Prompt(x) => return self.check_prompt(session, &x.text),
             Request::Resume(_) => return Ok(()),
-            Request::Stop(_) | Request::Approve(_) => {}
+            Request::Stop(_) | Request::Approve(_) => ensure!(
+                self.unreachable_epoch(session)?.is_none(),
+                "not accepted: Worker is not reachable. Use End to check whether the worker stopped."
+            ),
             _ => bail!("invalid action"),
         }
         let latest = self

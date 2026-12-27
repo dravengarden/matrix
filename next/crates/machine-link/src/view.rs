@@ -54,6 +54,9 @@ pub struct View {
     /// Only a matching snapshot can re-establish this session's route.
     #[serde(default)]
     pub worker_fault: bool,
+    /// A snapshot lost this route. Only positive exit evidence releases the worker.
+    #[serde(default)]
+    pub unreachable: bool,
     pub position: u64,
     pub turn: Option<String>,
     pub permissions: BTreeSet<String>,
@@ -84,6 +87,7 @@ impl View {
             binding: session,
             previous_worker: None,
             worker_fault: false,
+            unreachable: false,
             position: 0,
             turn: None,
             permissions: BTreeSet::new(),

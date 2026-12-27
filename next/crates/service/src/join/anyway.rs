@@ -1,0 +1,295 @@
+//! A person's decision to close a missing worker never proves prompt delivery.
+//! Inventory is checked under the link lock through the Journal commit.
+use super::*;
+use machine_link::{Action, View};
+use rusqlite::{OptionalExtension, Transaction};
+use transcript::Stream;
+
+pub(super) fn closed(tx: &Transaction<'_>, s: &str, w: &str) -> Result<bool> {
+    Ok(tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM service_forced_ends WHERE session=? AND worker=?)",
+        (s, w),
+        |r| r.get(0),
+    )?)
+}
+
+pub(super) fn latest(tx: &Transaction<'_>, s: &str, v: &View) -> Result<Option<String>> {
+    let mut stmt = tx.prepare(
+        "SELECT id,action FROM link_targets JOIN attempts ON attempt_id=id
+        WHERE destination=? AND epoch=? AND reviewed=0 ORDER BY number DESC",
+    )?;
+    let mut rows = stmt.query((s, v.binding.epoch))?;
+    while let Some(row) = rows.next()? {
+        if matches!(
+            serde_json::from_slice(&row.get::<_, Vec<u8>>(1)?)?,
+            Action::Prompt(_) | Action::Start
+        ) {
+            return Ok(Some(row.get(0)?));
+        }
+    }
+    Ok(None)
+}
+
+impl Joined {
+    pub(super) fn check_end_provider(&self, reg: &Registration, v: &View) -> Result<()> {
+        self.check_provider(reg)?;
+        ensure!(
+            v.binding.launch.provider == reg.provider
+                && matches!(
+                    self.provider_kinds.get(&reg.digest),
+                    Some(ProviderKind::Codex | ProviderKind::Antigravity)
+                ),
+            "not accepted: provider not admitted"
+        );
+        Ok(())
+    }
+
+    pub(super) fn missing(&self, workers: &[machine_wire::WorkerSnapshot]) -> Result<()> {
+        let seen = workers
+            .iter()
+            .map(|w| w.session_id.as_str())
+            .collect::<std::collections::BTreeSet<_>>();
+        self.db.write_with(|tx| {
+            let mut stmt = tx.prepare("SELECT session FROM service_runs WHERE exited=0")?;
+            for s in stmt.query_map([], |r| r.get::<_, String>(0))? {
+                let s = s?;
+                if !seen.contains(s.as_str())
+                    && let Some(v) = machine::view(tx, &s)?
+                    && v.binding.account == self.scope
+                    && v.binding.worker.is_some()
+                    && !v.exited
+                    && !v.unreachable
+                {
+                    let mut next = v.clone();
+                    next.unreachable = true;
+                    machine::save(tx, Some(&v), &next)?;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    pub(super) fn late(&self, s: &str, w: &str, raw: &str) -> Result<bool> {
+        if !self.db.read_with(|tx| closed(tx, s, w))? {
+            return Ok(false);
+        }
+        self.db.write_with(|tx| {
+            tx.execute(
+                "INSERT INTO service_late_events(session,worker,raw) VALUES(?,?,?)",
+                (s, w, raw),
+            )?;
+            Ok(true)
+        })
+    }
+
+    pub(super) fn end_issue(&self, s: &str) -> Result<Option<InputIssue>> {
+        self.db.read_with(|tx| {
+            let held = |input_id, reason: &str| Some(InputIssue {
+                input_id, state: IssueState::Held, reason: reason.into(),
+            });
+            if let Some(v) = machine::view(tx,s)?.filter(|v| v.unreachable) {
+                let end = tx.query_row(
+                    "SELECT effect FROM service_ends WHERE session=? AND epoch=? AND worker=?",
+                    (s,v.binding.epoch,&v.binding.worker), |r| r.get::<_,String>(0),
+                ).optional()?;
+                if let Some(id)=end {
+                    let reason=if acknowledged(tx,&self.scope,s,&id,&v)? {
+                        "Worker is not reachable. After 60 seconds and a fresh Machine inventory, choose End anyway only if you accept that the worker may still be running. Unknown prompts stay unknown."
+                    } else {
+                        "Worker is not reachable. Waiting for the Machine to acknowledge End."
+                    };
+                    return Ok(held(id,reason));
+                }
+                let id=latest(tx,s,&v)?.unwrap_or_else(|| format!("worker:{}",v.binding.epoch));
+                return Ok(held(id,"Worker is not reachable. Choose End to ask the Machine to hibernate the worker."));
+            }
+            let late=tx.query_row(
+                "SELECT id FROM service_late_events WHERE session=? ORDER BY id DESC LIMIT 1",
+                [s], |r|r.get::<_,u64>(0),
+            ).optional()?;
+            Ok(late.map(|id|InputIssue {
+                input_id: format!("late:{id}"),
+                state: IssueState::Waiting,
+                reason:"A closed worker sent a late event. It was recorded and ignored.".into(),
+            }))
+        })
+    }
+
+    pub(super) fn end_anyway(&self, owner: &Principal, q: &EndAnyway) -> Result<Response> {
+        ensure!(matches!(owner, Principal::Person(_)), "person required");
+        let s = &q.session;
+        let reg = self.registration(s)?;
+        let by = serde_json::to_vec(&("end_anyway", owner))?;
+        let response = Response::Accepted(Accepted {
+            tag: AcceptedTag::Accepted,
+            session: s.clone(),
+            operation: q.operation.clone(),
+            start: None,
+        });
+        let previous = self.db.read_with(|tx| {
+            Ok(tx.query_row(
+                "SELECT input_id,principal FROM service_reviews WHERE session=? AND operation=?",
+                (s,&q.operation),|r|Ok((r.get::<_,String>(0)?,r.get::<_,Vec<u8>>(1)?)),
+            ).optional()?)
+        })?;
+        if let Some((id, p)) = previous {
+            ensure!(id == q.end_id && p == by, "operation conflict");
+            return Ok(response);
+        }
+        ensure!(!self.db.needs_review(), "review required");
+        let check = self
+            .absence
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .context("not accepted: Machine offline")?;
+        let mut result = None;
+        check(s, &q.end_id, &mut || {
+            let r = self.db.write_with(|tx| {
+                let v = machine::view(tx, s)?.context("no matching worker")?;
+                self.check_end_provider(&reg, &v)?;
+                ensure!(
+                    !v.exited
+                        && !v.worker_fault
+                        && v.unreachable
+                        && acknowledged(tx, &self.scope, s, &q.end_id, &v)?,
+                    "no matching worker"
+                );
+                ensure!(
+                    !tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM service_ops WHERE session=? AND id=?)",
+                        (s, command(&q.operation)),
+                        |r| r.get::<_, bool>(0)
+                    )?,
+                    "operation conflict"
+                );
+                tx.execute(
+                    "INSERT INTO service_reviews VALUES(?,?,?,?)",
+                    (s, &q.operation, &q.end_id, &by),
+                )?;
+                close(tx, s, &q.end_id, &v, false)
+            });
+            let ok = r.is_ok();
+            result = Some(r);
+            ok
+        });
+        result.context("not accepted: End anyway requires a missing-worker reply, 60 seconds and a fresh online inventory without this worker.")??;
+        self.wake_dispatch();
+        Ok(response)
+    }
+}
+
+fn acknowledged(tx: &Transaction<'_>, scope: &str, s: &str, id: &str, v: &View) -> Result<bool> {
+    let Some(r) = machine::receipt(tx, scope, id)? else {
+        return Ok(false);
+    };
+    if v.binding.account != scope
+        || r.request.attempt.session != s
+        || r.request.attempt.epoch != v.binding.epoch
+        || r.worker != v.binding.worker
+        || r.request.action != Action::Hibernate
+        || !matches!(r.outcome, a::Outcome::Unknown(_))
+        || r.reviewed
+    {
+        return Ok(false);
+    }
+    let proof: Option<String> = tx
+        .query_row(
+            "SELECT proof FROM service_ends JOIN link_targets ON id=effect
+        WHERE session=? AND epoch=? AND service_ends.worker=? AND effect=?",
+            (s, v.binding.epoch, &v.binding.worker, id),
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    let Some(raw) = proof else { return Ok(false) };
+    Ok(matches!(
+        machine_wire::decode_from(machine_wire::FromPeer::Machine,&raw),
+        Ok(machine_wire::MachineFrame::Runtime{frame:machine_wire::Frame::CommandAck{
+            accepted:false,session_id,command_id,reason:Some(reason),..
+        }}) if session_id==s && command_id==id && reason=="session has no live worker"
+    ))
+}
+
+pub(super) fn finish_hibernation(tx: &Transaction<'_>, v: &View) -> Result<()> {
+    let s = &v.binding.launch.session_id;
+    if !v.exited
+        && v.unreachable
+        && !v.worker_fault
+        && let Some(w) = &v.binding.worker
+        && let Some(id) = tx
+            .query_row(
+                "SELECT effect FROM service_hibernated WHERE session=? AND worker=? AND position=?",
+                (s, w, v.position),
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+        && Stream::new(s, w)?.position(tx)?.observed == v.position
+    {
+        close(tx, s, &id, v, true)?;
+    }
+    Ok(())
+}
+
+fn close(tx: &Transaction<'_>, s: &str, id: &str, v: &View, confirmed: bool) -> Result<()> {
+    let w = v.binding.worker.as_deref().context("no matching worker")?;
+    let stream = Stream::new(s, w)?;
+    let p = stream.position(tx)?;
+    ensure!(
+        p.received == v.position
+            && (confirmed || p.through == v.position)
+            && p.observed == v.position,
+        "not accepted: pending worker events"
+    );
+    let epoch = v.binding.epoch;
+    tx.execute(
+        "INSERT INTO service_forced_ends VALUES(?,?,?,?)",
+        (s, w, epoch, id),
+    )?;
+    let mut next = v.clone();
+    next.held = true;
+    next.exited = true;
+    next.ready = None;
+    next.unreachable = false;
+    next.position += 1;
+    // Reserve the next slot only after sealing this epoch. This is a local
+    // terminal record, attributed to the proof or decision, never sent or
+    // acknowledged on the wire. Recovery drains it like an interrupted exit.
+    let (state, detail) = if confirmed {
+        ("exited", "hibernated".to_owned())
+    } else {
+        (
+            "crashed",
+            format!("Service closed by person after {id}. Process exit unconfirmed."),
+        )
+    };
+    let terminal = json!({"type":"runtime","frame":{
+        "type":"worker_event","session_id":s,"worker_epoch":w,"runtime_seq":next.position,
+        "event":{"event":"status","state":state,"detail":detail}
+    }});
+    stream.receive(tx, terminal.to_string())?;
+    machine::save(tx, Some(v), &next)?;
+    let (start, number) = tx.query_row(
+        "SELECT id,number FROM attempts JOIN link_targets ON id=attempt_id
+        WHERE scope=? AND destination=? AND epoch=? AND action=? ORDER BY number DESC LIMIT 1",
+        (
+            &v.binding.account,
+            s,
+            epoch,
+            serde_json::to_vec(&Action::Start)?,
+        ),
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    machine::queue(
+        tx,
+        Some((
+            v.binding.account.clone(),
+            account_authority::Report {
+                session: s.into(),
+                id: start,
+                number,
+                what: account_authority::Reported::Ended,
+            },
+        )),
+    )
+}

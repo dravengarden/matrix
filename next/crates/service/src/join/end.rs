@@ -52,6 +52,8 @@ fn target(
             && r.request.attempt.session == session
             && !r.reviewed
             && (repeat
+                || (v.unreachable
+                    && super::anyway::latest(tx, session, &v)?.as_deref() == Some(id))
                 || ((active || v.exited)
                     && (dismissed || stopping || matches!(r.outcome, a::Outcome::Unknown(_)))))
             && (r.request.action == Action::Start
@@ -111,10 +113,18 @@ pub(super) fn exited(tx: &Transaction<'_>, v: &View) -> Result<()> {
 }
 
 impl Joined {
+    pub(super) fn unreachable_epoch(&self, session: &str) -> Result<Option<u64>> {
+        self.db.read_with(|tx| {
+            Ok(machine::view(tx, session)?
+                .filter(|v| v.unreachable)
+                .map(|v| v.binding.epoch))
+        })
+    }
+
     pub(super) fn end_worker(&self, owner: &Principal, q: &EndWorker) -> Result<Response> {
         ensure!(matches!(owner, Principal::Person(_)), "person required");
         let s = &q.session;
-        self.registration(s)?;
+        let reg = self.registration(s)?;
         let principal = serde_json::to_vec(&("end_worker", owner))?;
         let receipt = Response::Accepted(Accepted {
             tag: AcceptedTag::Accepted,
@@ -139,12 +149,21 @@ impl Joined {
             .db
             .read(&actor, None)?
             .map_or(0, |t| t.expected_rev + 1);
+        let cancel = self.db.read_with(|tx| {
+            let v = target(tx, &self.scope, s, &q.attempt_id, active)?;
+            Ok(!v.unreachable && v.turn.as_ref() == Some(&q.attempt_id))
+        })?;
         let id = format!("end:{s}:{}", rev + 1);
+        let (id, kind) = if cancel {
+            (format!("cancel:{id}"), "end_cancel")
+        } else {
+            (id, "end_worker")
+        };
         let input = serde_json::to_string(q)?;
         let turn = serde_json::from_value(
             json!({"actor":actor,"expected_rev":rev,"source_pos":rev+1,
             "input_id":command(&q.operation),"proposal":{"state":"{}","log":[],"messages":[],"timers":[],
-            "answer":{"tag":"accepted"},"effects":[{"effect_id":id,"kind":"end_worker","class":"never_repeat","payload":input}]}}),
+            "answer":{"tag":"accepted"},"effects":[{"effect_id":id,"kind":kind,"class":"never_repeat","payload":input}]}}),
         )?;
         let result = self.db.clone().command_with(
             turn,
@@ -154,6 +173,13 @@ impl Joined {
             }),
             |tx| {
                 let v = target(tx, &self.scope, s, &q.attempt_id, active)?;
+                ensure!(
+                    cancel == (!v.unreachable && v.turn.as_ref() == Some(&q.attempt_id)),
+                    "worker changed"
+                );
+                if v.unreachable {
+                    self.check_end_provider(&reg, &v)?;
+                }
                 let worker = v.binding.worker.as_ref().context("no matching worker")?;
                 ensure!(
                     !tx.query_row(
@@ -204,6 +230,88 @@ impl Joined {
         Ok(())
     }
 
+    // Cancellation and hibernation require distinct never-repeat claims.
+    // Once cancellation has a receipt and the turn is over, publish the
+    // second control atomically with the worker it belongs to.
+    fn after_cancel(&self, session: &str, epoch: u64, cancel: &str, worker: &str) -> Result<()> {
+        let actor = format!("end:{session}");
+        let rev = self
+            .db
+            .read(&actor, None)?
+            .context("missing End")?
+            .expected_rev
+            + 1;
+        let id = format!("sleep:{cancel}");
+        let input = serde_json::to_string(&json!({"session":session,"worker":worker}))?;
+        let turn = serde_json::from_value(
+            json!({"actor":actor,"expected_rev":rev,"source_pos":rev+1,
+            "input_id":id,"proposal":{"state":"{}","log":[],"messages":[],"timers":[],
+            "answer":{"tag":"accepted"},"effects":[{"effect_id":id,"kind":"end_worker","class":"never_repeat","payload":input}]}}),
+        )?;
+        self.db.clone().command_with(
+            turn,
+            &a::Input::Message(a::Message {
+                tag: a::MessageTag::Message,
+                payload: input,
+            }),
+            |tx| {
+                let v = machine::view(tx, session)?.context("missing worker")?;
+                ensure!(
+                    !v.exited
+                        && v.binding.epoch == epoch
+                        && v.binding.worker.as_deref() == Some(worker)
+                        && (v.turn.is_none() || v.unreachable),
+                    "worker changed"
+                );
+                ensure!(
+                    tx.execute(
+                        "UPDATE service_ends SET effect=? WHERE session=? AND epoch=? AND effect=?",
+                        (&id, session, epoch, cancel)
+                    )? == 1,
+                    "End changed"
+                );
+                Ok(())
+            },
+        )?;
+        Ok(())
+    }
+
+    // A claimed cancel disappears from the unclaimed sweep. Recover the
+    // next step from the durable End even when no other effects are waiting.
+    pub(super) fn continue_ends(&self, pending: &mut Vec<String>) -> Result<()> {
+        let controls = self.db.read_with(|tx| {
+            let mut stmt = tx.prepare(
+                "SELECT e.session,e.epoch,e.effect,e.worker FROM service_ends e
+                JOIN service_runs r USING(session,epoch) JOIN attempts a ON a.attempt_id=e.effect
+                WHERE r.exited=0 AND e.effect GLOB 'cancel:*' AND a.scope=?",
+            )?;
+            let mut controls = Vec::new();
+            for row in stmt.query_map([&self.scope], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, u64>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            })? {
+                let entry = row?;
+                if machine::view(tx, &entry.0)?
+                    .is_some_and(|v| !v.exited && (v.turn.is_none() || v.unreachable))
+                {
+                    controls.push(entry);
+                }
+            }
+            Ok(controls)
+        })?;
+        for (session, epoch, id, worker) in controls {
+            if self.after_cancel(&session, epoch, &id, &worker).is_err() {
+                self.dispatch_status(&session, true)?;
+                pending.push(session);
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn pending_end(&self, session: &str) -> Result<Option<(u64, String, String)>> {
         self.db.read_with(|tx| {
             let Some(v) = machine::view(tx, session)? else {
@@ -212,15 +320,13 @@ impl Joined {
             if v.exited {
                 return Ok(None);
             }
-            Ok(tx
-                .query_row(
-                    "SELECT epoch,effect,worker FROM service_ends
-                 WHERE session=? AND epoch=? AND worker=?
+            Ok(tx.query_row(
+                "SELECT epoch,effect,CASE WHEN effect GLOB 'cancel:*' THEN target ELSE worker END
+                 FROM service_ends WHERE session=? AND epoch=? AND worker=?
                  AND NOT EXISTS(SELECT 1 FROM attempts WHERE attempt_id=effect)",
-                    (session, v.binding.epoch, v.binding.worker),
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-                )
-                .optional()?)
+                (session,v.binding.epoch,v.binding.worker),
+                |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))
+            ).optional()?)
         })
     }
 }

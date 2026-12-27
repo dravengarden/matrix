@@ -125,3 +125,17 @@ test("damaged storage and read commands are never retry candidates", () => {
     expect(restore(store)).toEqual([]);
   }
 });
+
+test("End anyway names the risk and keeps the exact stop reference", () => {
+  const store = new BrowserStore();
+  const q = change({
+    tag: "end_anyway",
+    session: "n-a",
+    operation: "review",
+    end_id: "end:n-a:1",
+  });
+  remember(store, q);
+  expect(restore(store)).toEqual([q]);
+  expect(description(q)).toContain("may still be running");
+  expect(description(q)).toContain("will not be resent");
+});

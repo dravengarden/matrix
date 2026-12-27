@@ -14,7 +14,11 @@ use transcript::Stream;
 
 pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch(
-        "CREATE TABLE IF NOT EXISTS service_ends(session TEXT, epoch INTEGER, worker TEXT NOT NULL,
+        "CREATE TABLE IF NOT EXISTS service_hibernated(session TEXT, worker TEXT, effect TEXT NOT NULL, position INTEGER NOT NULL, PRIMARY KEY(session,worker)) STRICT;
+        CREATE TABLE IF NOT EXISTS service_forced_ends(session TEXT, worker TEXT, epoch INTEGER NOT NULL, effect TEXT UNIQUE NOT NULL,
+            PRIMARY KEY(session,worker)) STRICT;
+        CREATE TABLE IF NOT EXISTS service_late_events(id INTEGER PRIMARY KEY, session TEXT NOT NULL, worker TEXT NOT NULL, raw TEXT NOT NULL) STRICT;
+        CREATE TABLE IF NOT EXISTS service_ends(session TEXT, epoch INTEGER, worker TEXT NOT NULL,
             target TEXT NOT NULL, effect TEXT UNIQUE NOT NULL, reported INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(session,epoch)) STRICT;
         CREATE TABLE IF NOT EXISTS service_unbound(
             id INTEGER PRIMARY KEY, session TEXT NOT NULL, worker TEXT NOT NULL,
@@ -87,7 +91,7 @@ pub(super) fn view(tx: &Transaction<'_>, session: &str) -> Result<Option<View>> 
         .optional()?;
     raw.map(|b| Ok(serde_json::from_slice(&b)?)).transpose()
 }
-fn save(tx: &Transaction<'_>, prior: Option<&View>, next: &View) -> Result<()> {
+pub(super) fn save(tx: &Transaction<'_>, prior: Option<&View>, next: &View) -> Result<()> {
     let id = &next.binding.launch.session_id;
     super::end::exited(tx, next)?;
     ensure!(view(tx, id)?.as_ref() == prior, "binding changed");
@@ -254,7 +258,7 @@ fn person_stop(tx: &Transaction<'_>, session: &str, item: &str) -> Result<bool> 
 
 fn available(tx: &Transaction<'_>, request: &Request, v: &View, item: &str) -> Result<bool> {
     let a = &request.attempt;
-    if !matches!(request.action, Action::Cancel | Action::StopSession)
+    if !matches!(request.action, Action::Cancel | Action::Hibernate)
         && unbound(tx, &a.session)?.is_some()
     {
         return Ok(false);
@@ -312,15 +316,13 @@ fn available(tx: &Transaction<'_>, request: &Request, v: &View, item: &str) -> R
             (Action::Start, Action::Start) | (Action::Prompt(_), Action::Prompt(_)) => true,
             // Only end_worker issues this control after checking the
             // person and the worker binding in the command commit.
-            (Action::StopSession, Action::StopSession) => false,
-            (Action::Hibernate | Action::StopSession, Action::Hibernate | Action::StopSession) => {
-                a.epoch == r.get::<_, u64>(2)?
-                    && v.binding.worker == r.get::<_, Option<String>>(3)?
-            }
+            (Action::Hibernate, Action::Hibernate) => false,
             (Action::Cancel, Action::Cancel) => {
                 a.epoch == r.get::<_, u64>(2)?
                     && v.binding.worker == r.get::<_, Option<String>>(3)?
                     && v.turn == r.get::<_, Option<String>>(1)?
+                    && !tx.query_row("SELECT EXISTS(SELECT 1 FROM service_ends WHERE session=? AND epoch=? AND effect=? AND target=?)",
+                    (&a.session,a.epoch,&a.attempt_id,&v.turn), |row|row.get::<_,bool>(0))?
                     && !person_stop(tx, &a.session, item)?
             }
             _ => false,
@@ -336,6 +338,30 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
     type Guard = R::Guard;
     type Time = R::Time;
     type Accounts = Journal;
+    fn register_check(&self, check: machine_link::CheckGone) {
+        if let Ok(mut slot) = self.service.absence.lock() {
+            *slot = Some(check);
+        }
+    }
+    fn late(&self, session: &str, worker: &str, raw: &str) -> Result<bool, Error> {
+        self.service.late(session, worker, raw).map_err(storage)
+    }
+    fn hibernated(&self, v: &View, last: u64) -> Result<(), Error> {
+        let s = &v.binding.launch.session_id;
+        self.db().write_with(|tx|{
+            if v.binding.account!=self.service.scope || last<v.position || view(tx,s)?.as_ref()!=Some(v) {return Ok(())}
+            tx.execute("INSERT OR IGNORE INTO service_hibernated
+                SELECT session,service_ends.worker,effect,? FROM service_ends JOIN link_targets ON id=effect
+                WHERE session=? AND epoch=? AND service_ends.worker=? AND link_targets.worker=service_ends.worker AND action=?",
+                (last,s,v.binding.epoch,&v.binding.worker,serde_json::to_vec(&Action::Hibernate)?))?;
+            super::anyway::finish_hibernation(tx,v)
+        }).map_err(storage)?;
+        self.service.wake_dispatch();
+        Ok(())
+    }
+    fn inventory(&self, workers: &[machine_wire::WorkerSnapshot]) -> Result<(), Error> {
+        self.service.missing(workers).map_err(storage)
+    }
     fn authority(&self) -> Arc<ac::Authority<Journal, R::Time>> {
         self.authority.clone()
     }
@@ -444,6 +470,12 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                         "replay pending"
                     );
                 }
+                if let Some(worker) = &next.binding.worker
+                    && !next.exited
+                    && super::anyway::closed(tx, &next.binding.launch.session_id, worker)?
+                {
+                    return Err(transcript::Error::Conflict.into());
+                }
                 save(tx, prior, next)?;
                 queue(tx, report)
             })
@@ -487,7 +519,7 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         let candidate = self.candidate(request)?;
         let a = &request.attempt;
         if (request.action == Action::Cancel && candidate.target != v.turn)
-            || (request.action == Action::StopSession && candidate.target != v.binding.worker)
+            || (request.action == Action::Hibernate && candidate.target != v.binding.worker)
         {
             return Err(Error::Stale);
         }
@@ -644,6 +676,9 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                 return save(tx, Some(prior), &unchanged);
             }
             save(tx, Some(prior), next)?;
+            if next.unreachable {
+                super::anyway::finish_hibernation(tx, next)?;
+            }
             if let Evidence::Returned(a) = &evidence {
                 check_source(tx, a, s.epoch)?;
                 tx.execute(
