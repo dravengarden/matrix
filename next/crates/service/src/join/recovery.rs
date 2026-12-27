@@ -443,6 +443,7 @@ fn execution_offline_is_visible() -> Result<()> {
     };
     assert!(network.place("worker", &mut launch).is_err());
     let reg = Registration {
+        scope: None,
         owner: Principal::Person("owner".into()),
         provider: "fixture".into(),
         digest: "digest".into(),

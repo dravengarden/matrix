@@ -614,3 +614,51 @@ fn google_input_ends_with_the_line_or_challenge() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn google_challenge_is_local_to_one_machine_and_account() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (route, db) = provider_fixture(root.path(), "antigravity")?;
+    let send = |_| true;
+    op(&route, begin(), &send)?;
+    event(&route, challenge(GOOGLE, now() + 30000))?;
+    let mut other = route.account.as_deref().unwrap().clone();
+    other.provider_account_id =
+        serde_json::from_value(json!("22222222-3333-4444-5555-666666666666"))?;
+    let same = Login::open(&other, db.clone(), "other")?;
+    assert!(same.records.read(Some("first"))?.is_none());
+    assert!(
+        same.records
+            .reserve("first", "person:owner", &same.binding, 0, None)
+            .is_err()
+    );
+    other.place.machine = "second".into();
+    let second = Login::open(&other, db.clone(), "second")?;
+    second
+        .records
+        .reserve("first", "person:owner", &second.binding, 0, None)?;
+    assert_eq!(
+        second.records.read(Some("first"))?.unwrap().binding.machine,
+        "second"
+    );
+    for other in [same, second] {
+        assert!(
+            other
+                .operate(
+                    &route,
+                    serde_json::from_value(code())?,
+                    "person:owner",
+                    true,
+                    &|_| panic!("wrong target")
+                )
+                .is_err()
+        );
+    }
+    let n = std::cell::Cell::new(0);
+    op(&route, code(), &|_| {
+        n.set(n.get() + 1);
+        true
+    })?;
+    assert_eq!(n.get(), 1);
+    Ok(())
+}
