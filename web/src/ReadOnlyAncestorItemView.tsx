@@ -1,3 +1,4 @@
+import { permissionVerdict } from "./permissionVerdict";
 import { WidgetOpenRefContext } from "./widgets/widgetOpenRefContext";
 import { Box, Stack, Typography } from "@mui/material";
 import { CheckCircleOutline, ErrorOutline, WarningAmberRounded } from "@mui/icons-material";
@@ -17,15 +18,10 @@ function ReadOnlyPermission({
   const question = item.requestKind === "question";
   const prefix = item.subagent ? `${item.subagent}: ` : "";
   if (item.resolved) {
-    const rejected = item.chosen?.toLowerCase().startsWith("reject") ?? false;
-    const verdict = question
-      ? rejected ? "Declined" : "Answered"
-      : rejected ? "Rejected" : "Allowed";
-    const choice = !question && item.chosen ? `: ${item.chosen}` : "";
     return (
       <Stack direction="row" spacing={1} alignItems="center" sx={{ color: "text.secondary", px: 0.5 }}>
         <Typography variant="caption" noWrap sx={{ fontStyle: "italic", minWidth: 0 }}>
-          {verdict}{choice} · {prefix}{item.title}
+          {permissionVerdict(item)} · {prefix}{item.title}
         </Typography>
       </Stack>
     );

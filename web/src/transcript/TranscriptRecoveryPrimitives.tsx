@@ -1,3 +1,4 @@
+import { permissionVerdict } from "../permissionVerdict";
 import { ScrollEdges } from "@cowboy/app-shell";
 import { HelpOutlineRounded, WarningAmberRounded } from "@mui/icons-material";
 import { Box, Button, Stack, Typography } from "@mui/material";
@@ -35,7 +36,6 @@ export function PermissionCard({
   // long question here showed the same text three times.
   const question = item.requestKind === "question";
   if (item.resolved) {
-    const rejected = item.chosen?.toLowerCase().startsWith("reject") ?? false;
     return (
       <Stack
         data-transcript-focus-surface="true"
@@ -45,8 +45,7 @@ export function PermissionCard({
         sx={{ alignSelf: "stretch", minWidth: 0, color: "text.secondary", ...TRANSCRIPT_INLINE_FOCUS_SURFACE_SX }}
       >
         <Typography variant="caption" noWrap sx={{ fontStyle: "italic", minWidth: 0 }}>
-          {question ? (rejected ? "Declined" : "Answered") : rejected ? "Rejected" : "Allowed"}
-          {!question && item.chosen ? `: ${item.chosen}` : ""} ·{" "}
+          {permissionVerdict(item)} ·{" "}
           {item.subagent ? `${item.subagent}: ` : ""}
           {item.title}
         </Typography>
