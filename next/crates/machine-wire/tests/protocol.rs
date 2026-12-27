@@ -165,3 +165,11 @@ fn bounded_text_and_tree() {
         Rule::Size,
     );
 }
+
+#[test]
+fn resident_reports_unavailable_background_commands_after_welcome() {
+    let text = r#"{"type":"event","event":{"event":"background_command_capability","capability":{"ready":false,"max_concurrent":0},"observed_at_ms":1}}"#;
+    let frame = decode_from(FromPeer::Machine, text).unwrap();
+    assert_eq!(value(text), value(&encode(&frame).unwrap()));
+    reject(&text.replace("max_concurrent", "extra"), Rule::Shape);
+}
