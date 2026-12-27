@@ -234,6 +234,12 @@ export function decodeAccepted(raw: unknown): T_Accepted | Refusal {
   return { tag: v_tag, session: v_session, operation: v_operation, ...(v_start === undefined ? {} : { start: v_start }) };
 }
 
+export type T_Activity = "idle" | "busy" | "starting" | "stopping";
+
+export function decodeActivity(raw: unknown): T_Activity | Refusal {
+  return raw === "idle" || raw === "busy" || raw === "starting" || raw === "stopping" ? raw : new Refusal("", "idle | busy | starting | stopping", raw);
+}
+
 export type T_ApprovalTag = "approval";
 
 export function decodeApprovalTag(raw: unknown): T_ApprovalTag | Refusal {
@@ -782,10 +788,4 @@ export type T_LookupResultTag = "lookup_result";
 
 export function decodeLookupResultTag(raw: unknown): T_LookupResultTag | Refusal {
   return raw === "lookup_result" ? raw : refusal;
-}
-
-export type T_RecordTag = "record";
-
-export function decodeRecordTag(raw: unknown): T_RecordTag | Refusal {
-  return raw === "record" ? raw : refusal;
 }

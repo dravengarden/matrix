@@ -58,8 +58,17 @@ enum IssueState { waiting, held }
 model InputIssue { input_id: Detail; state: IssueState; reason: HeldReason; }
 enum WorkerState { available, ending, ended, `unknown` }
 model WorkerView { attempt_id: Id; state: WorkerState; reason?: Detail; }
-model Summary { session: Id; provider: Id; project?: Id; start: Start; issue?: InputIssue; worker?: WorkerView; }
-alias Sessions = List<Summary, 64>;
+alias TranscriptLimit = Int<1, 128>;
+model TranscriptAsk { session: Id; before?: Count; after?: Count; limit?: TranscriptLimit; }
+alias FrameText = Text<33554432>;
+model Event { position: Count; prompt?: Id; frame: FrameText; }
+alias Events = List<Event, 128>;
+model Transcript { events: Events; first: Count; last: Count; }
+model Notice { session?: Id; }
+enum Activity { idle, busy, starting, stopping }
+model UsageContext { used: Count; size: Count; }
+model Summary { title: Detail; created_ms: Count; changed_ms: Count; last: Count; activity: Activity; approvals: Count; questions: Count; queued: Count; context?: UsageContext; session: Id; provider: Id; project?: Id; start: Start; issue?: InputIssue; worker?: WorkerView; }
+alias Sessions = List<Summary, 200>;
 
 alias ApprovalTag = "approval";
 alias QueuedTag = "queued";
