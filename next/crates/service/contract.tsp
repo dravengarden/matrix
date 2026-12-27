@@ -13,7 +13,7 @@ alias LookupTag = "lookup";
 alias ListTag = "list";
 alias HistoryTag = "history";
 alias ReasonsTag = "reasons";
-model Create { tag: CreateTag; operation: Id; session: Id; provider: Id; project?: Id; first?: Body; }
+model Create { tag: CreateTag; operation: Id; session: Id; provider: Id; project?: Id; first?: Body; `model`?: Detail; effort?: Detail; }
 alias StoppedQueue = List<Id, 128>;
 enum QueueAction { send_all, drop }
 model QueueView { prompts: StoppedQueue; }
@@ -44,7 +44,10 @@ alias EndWorkerTag = "end_worker";
 model EndWorker { tag: EndWorkerTag; operation: Id; session: Id; attempt_id: Id; }
 alias EndAnywayTag = "end_anyway";
 model EndAnyway { tag: EndAnywayTag; operation: Id; session: Id; end_id: Id; }
-union Request { EndAnyway, EndWorker, Dismiss, Reevaluate, ReadReply, Resume, Create, Prompt, Withdraw, Replace, Reorder, Stop, Approve, Lookup, ListSessions, History, Reasons }
+alias SetOptionTag = "set_option";
+alias OptionValue = Json<512>;
+model SetOption { tag: SetOptionTag; operation: Id; session: Id; option: Id; `value`: OptionValue; }
+union Request { SetOption, Steer, EndAnyway, EndWorker, Dismiss, Reevaluate, ReadReply, Resume, Create, Prompt, Withdraw, Replace, Reorder, Stop, Approve, Lookup, ListSessions, History, Reasons }
 
 alias ReadyTag = "ready";
 alias UnknownTag = "unknown";
@@ -135,5 +138,7 @@ model RecordPage { tag: RecordTag; summary: Summary; items: Entries; next?: Page
 model Problem { tag: ErrorTag; field: Detail; rule: Detail; value: Detail; }
 alias LookupResultTag = "lookup_result";
 model LookupResult { tag: LookupResultTag; operation: Id; record: RecordPage; not_written?: Detail; }
-union Response { ReplyPage, Accepted, LookupResult, Listing, RecordPage, Problem }
+alias StoredTag = "stored";
+model Stored { tag: StoredTag; session: Id; operation: Id; }
+union Response { Stored, ReplyPage, Accepted, LookupResult, Listing, RecordPage, Problem }
 model Contract { command: Request; state: Response; }

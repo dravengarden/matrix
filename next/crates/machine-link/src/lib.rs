@@ -126,6 +126,19 @@ pub trait Ledger: Send {
     fn observe(&mut self, _view: &View, _position: u64) -> Result<(), Error> {
         Ok(())
     }
+    fn initial_options(
+        &self,
+        _session: &str,
+    ) -> Result<Option<serde_json::Map<String, serde_json::Value>>, Error> {
+        Ok(None)
+    }
+    fn before_prompt(
+        &self,
+        _request: &Request,
+        _view: &View,
+    ) -> Result<Option<(Self::Guard, machine_wire::CoreCommand)>, Error> {
+        Ok(None)
+    }
     fn admission(&self, request: &Request) -> Result<Admission, Error>;
     /// Classify against the pinned program rules. Check the source and
     /// placement, never interpret an arbitrary error string as authority.
@@ -134,6 +147,9 @@ pub trait Ledger: Send {
         machine: &str,
         frame: &machine_wire::MachineFrame,
     ) -> Result<Vec<(String, Signal)>, Error>;
+    fn line_closed(&self) -> Result<(), Error> {
+        Ok(())
+    }
     fn pending_report(&self) -> Result<Option<PendingReport>, Error>;
     fn reported(&mut self, report: &PendingReport) -> Result<(), Error>;
     fn bind(
@@ -243,6 +259,17 @@ impl<L: Ledger> Link<L> {
     }
     pub fn hibernate(&self, attempt: &Attempt) -> Outcome {
         self.perform(attempt, Action::Hibernate)
+    }
+    pub async fn steer(&self, a: &Attempt, worker: &str, turn: &str, text: &str) -> Outcome {
+        self.deliver(
+            a,
+            Action::Steer {
+                worker: worker.into(),
+                turn: turn.into(),
+                text: text.into(),
+            },
+        )
+        .await
     }
     pub fn stop_session(&self, attempt: &Attempt) -> Outcome {
         self.perform(attempt, Action::StopSession)

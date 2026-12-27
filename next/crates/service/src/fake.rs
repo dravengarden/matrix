@@ -152,6 +152,11 @@ impl Fake {
         let Some((operation, session)) = request.key() else {
             return memory.read(&caller, &request);
         };
+        if matches!(request, Request::SetOption(_))
+            || matches!(&request,Request::Create(c) if c.model.is_some() || c.effort.is_some())
+        {
+            return Err(problem("option", "not available", ""));
+        }
         let creating = matches!(request, Request::Create(_));
         let mut receipt = Accepted {
             start: None,
@@ -586,6 +591,7 @@ impl Memory {
                 });
             }
             Request::EndAnyway(_)
+            | Request::Steer(_)
             | Request::EndWorker(_)
             | Request::Dismiss(_)
             | Request::Reevaluate(_) => {

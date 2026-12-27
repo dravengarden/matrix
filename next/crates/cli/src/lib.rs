@@ -118,6 +118,8 @@ impl From<Action> for Request {
                 first,
             } => Self::Create(Create {
                 tag: CreateTag::Create,
+                model: None,
+                effort: None,
                 operation,
                 session,
                 provider,

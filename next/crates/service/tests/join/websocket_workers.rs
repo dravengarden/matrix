@@ -59,9 +59,13 @@ async fn h2_placeholder_does_not_bind() -> Result<()> {
     host.stop().await
 }
 
-async fn resume(change: bool) -> Result<()> {
+async fn resume(change: bool, preferences: bool) -> Result<()> {
     let root = tempfile::tempdir()?;
-    let cfg = prepare(root.path())?;
+    let cfg = if preferences {
+        options::config(root.path())?
+    } else {
+        prepare(root.path())?
+    };
     let mut host = Process::start(&cfg).await?;
     let (key, enc) = enroll(&host, root.path()).await?;
     let mut ws = online(&host, &key, &enc).await?;
@@ -121,6 +125,12 @@ async fn resume(change: bool) -> Result<()> {
     })
     .await
     .context("waiting for the worker exit to commit")??;
+    if preferences {
+        for value in ["low", "high", "low"] {
+            let q = json!({"tag":"set_option","session":"n-a","operation":value,"option":"effort","value":value});
+            assert_eq!(api(&host, &q).await?["tag"], "stored");
+        }
+    }
     let prompt = json!({"tag":"prompt","session":"n-a","operation":"two","text":"second"});
     timeout(Duration::from_secs(4), async {
         while api(&host, &prompt).await.is_err() {
@@ -144,7 +154,16 @@ async fn resume(change: bool) -> Result<()> {
         }
     })
     .await?;
-    let fresh = next(&mut ws, "ensure_session").await?;
+    let mut fresh = next(&mut ws, "ensure_session").await?;
+    if preferences {
+        assert_eq!(
+            fresh["session"]
+                .as_object_mut()
+                .unwrap()
+                .remove("initial_config_preferences"),
+            Some(json!({"reasoning_effort":"high"}))
+        );
+    }
     assert_eq!(fresh["session"]["agent_session_id"], "thread");
     if change {
         assert_eq!(fresh["session"]["generation"], "build2");
@@ -154,23 +173,43 @@ async fn resume(change: bool) -> Result<()> {
     old["state"] = json!("exited");
     old["last_runtime_seq"] = json!(5);
     let mut ws = inventory(&host, &key, &enc, old).await?;
-    assert_eq!(
-        ready(&mut ws, &fresh, "w2").await?["content"][0]["text"],
-        "second"
-    );
+    if preferences {
+        let mut w = snapshot(&fresh);
+        w["worker_epoch"] = json!("w2");
+        w["last_runtime_seq"] = json!(2);
+        send(&mut ws, json!({"type":"snapshot","worker":w})).await?;
+        for (n, e) in [
+            (
+                1,
+                json!({"event":"config_options","options":[{"id":"reasoning_effort","currentValue":"high"}]}),
+            ),
+            (2, json!({"event":"status","state":"running"})),
+        ] {
+            send(&mut ws,json!({"type":"worker_event","session_id":"n-a","worker_epoch":"w2","runtime_seq":n,"event":e})).await?;
+        }
+        assert_eq!(
+            next(&mut ws, "prompt").await?["content"][0]["text"],
+            "second"
+        );
+    } else {
+        assert_eq!(
+            ready(&mut ws, &fresh, "w2").await?["content"][0]["text"],
+            "second"
+        );
+    }
     host.stop().await
 }
 
 #[tokio::test]
 #[ignore = "staged session Pack"]
 async fn h3_resume_after_upgrade() -> Result<()> {
-    resume(true).await
+    resume(true, false).await
 }
 
 #[tokio::test]
 #[ignore = "staged session Pack"]
 async fn h4_old_exit_is_not_the_new_worker() -> Result<()> {
-    resume(false).await
+    resume(false, false).await
 }
 
 #[tokio::test]
@@ -206,4 +245,13 @@ async fn h5_untrusted_snapshot_is_local() -> Result<()> {
         host.stop().await?;
     }
     Ok(())
+}
+
+#[path = "options.rs"]
+mod options;
+
+#[tokio::test]
+#[ignore = "staged session Pack"]
+async fn r7_choice_survives_restart_and_resume() -> Result<()> {
+    resume(false, true).await
 }

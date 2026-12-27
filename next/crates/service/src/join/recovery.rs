@@ -451,7 +451,9 @@ impl Joined {
                 {
                     work.entry(session.into()).or_default();
                 }
-                if let Some(session) = actor.strip_prefix("end:")
+                if let Some(session) = actor
+                    .strip_prefix("end:")
+                    .or_else(|| actor.strip_prefix("steer:"))
                     && self.owns(session)?
                     && self.drain_control(&actor, now).is_err()
                 {
@@ -499,6 +501,7 @@ impl Joined {
             self.retire_closed(now, &mut pending).await?;
             self.end_account_workers(&mut pending)?;
             self.continue_ends(&mut pending)?;
+            self.recover_steers(now)?;
             self.call_notices(now).await?;
         }
         pending.sort();

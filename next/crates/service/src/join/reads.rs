@@ -85,6 +85,9 @@ fn prompt(
     if event["event"] != "update" || event["update"]["sessionUpdate"] != "user_message_chunk" {
         return Ok(None);
     }
+    if let Some(id) = event["cmid"].as_str().filter(|id| id.starts_with("steer:")) {
+        return Ok(tx.query_row("SELECT operation FROM service_steers WHERE session=? AND worker=? AND effect=? AND state!='waiting'",(session,epoch,id),|r|r.get(0)).optional()?);
+    }
     let op:Option<String>=tx.query_row("SELECT o.id FROM service_begin b JOIN service_ops o ON o.session=b.session AND o.attempt=b.attempt
  LEFT JOIN service_end e ON e.session=b.session AND e.worker=b.worker AND e.attempt=b.attempt
  WHERE b.session=?1 AND b.worker=?2 AND b.position<=?3 AND (e.position IS NULL OR e.position>=?3) AND (?4 IS NULL OR b.attempt=?4)

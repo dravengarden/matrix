@@ -277,7 +277,10 @@ fn choices(cfg: &Config, routes: &std::collections::BTreeMap<String, Route>) -> 
             Some(json!({"scope":r.scope,"provider":a.provider,"machine":r.machine}))
         })
         .collect();
-    let list = json!({"projects":projects,"accounts":accounts});
+    let mut list = json!({"projects":projects,"accounts":accounts});
+    if cfg.session_options {
+        list["session_options"] = json!(true);
+    }
     axum::Router::new().route(
         "/v1/projects",
         get(
@@ -349,9 +352,11 @@ pub(super) fn connect(
         let logins = account.clone();
         let clock = time.clone();
         let service = Joined::new(db.clone(), catalog, scope.clone())
+            .with_steer(cfg.steer)
             .with_projects(&cfg.projects, &machine)
             .with_idle_plugins(cfg.provider_kinds().map(|(digest, _)| digest))
             .with_idle_delay(cfg.idle_hibernate_ms)
+            .with_options(cfg.session_options)
             .with_login_generation(move || logins.as_ref()?.generation())
             .with_provider_kinds(cfg.provider_kinds())
             .with_clock(now)
@@ -429,6 +434,7 @@ pub(super) fn connect(
     let mut service = Joined::new(db.clone(), catalog, cfg.scope.clone())
         .with_provider_kinds(cfg.provider_kinds())
         .with_clock(now)
+        .with_options(cfg.session_options)
         .directory(members);
     if !db.needs_review()
         && !db.read_with(|tx| {

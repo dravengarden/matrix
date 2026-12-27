@@ -10,6 +10,11 @@ use std::collections::BTreeSet;
 pub enum Action {
     Start,
     Prompt(String),
+    Steer {
+        worker: String,
+        turn: String,
+        text: String,
+    },
     Cancel,
     Hibernate,
     StopSession,
@@ -84,6 +89,9 @@ pub struct View {
     pub drain_ack: Option<(String, u64)>,
     pub position: u64,
     pub turn: Option<String>,
+    // Only fresh controls on the authenticated line establish this capability.
+    #[serde(skip)]
+    pub steer_turn: Option<String>,
     pub permissions: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub crashed: bool,
@@ -125,6 +133,7 @@ impl View {
             uncertain_effect: false,
             position: 0,
             turn: None,
+            steer_turn: None,
             permissions: BTreeSet::new(),
             crashed: false,
             uncertain_sequence: None,
@@ -158,6 +167,15 @@ impl View {
     }
 
     pub(crate) fn observe_controls(&mut self, s: &WorkerSnapshot) {
+        self.steer_turn = s.current_turn_id.clone().filter(|_| {
+            s.supports_current_turn
+                && !s.drain_requested
+                && !s.native_cycle_active
+                && matches!(
+                    s.state,
+                    machine_wire::WorkerState::Busy | machine_wire::WorkerState::Running
+                )
+        });
         self.crashed = s.state == machine_wire::WorkerState::Crashed;
         self.uncertain_sequence = s.uncertain_effect.as_ref().map(|x| x.sequence.max(1));
         if self.drain_ack.as_ref().map(|(_, n)| *n) != self.uncertain_sequence {
