@@ -145,6 +145,7 @@ pub mod session_pinned_docs;
 pub(crate) mod session_presence;
 pub mod session_work;
 pub mod standalone_browsers;
+pub mod startup_observers;
 pub use native_conversation_purges::{
     NativeConversationPurgeConflictError, is_native_conversation_purge_conflict,
 };
