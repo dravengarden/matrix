@@ -4,7 +4,7 @@
 import { Box, CssBaseline } from "@mui/material";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { PREFERENCES_CHANGED } from "./aboutPreferences";
 import { AppErrorSnackbar } from "./app/AppDialogsHost";
 import { BrowserProductTheme } from "./browserProductTheme";
@@ -240,17 +240,11 @@ export async function runOutgoingDeliveryBrowserConformance(): Promise<string[]>
   function FocusOpenNotice({ desktop }: { desktop: boolean }) {
     const state = useStore();
     const active = resolveActiveSession(state.sessions, session.id, null);
-    const restoredFocusRef = useRef<string | null>(session.id);
-    const goneCheckedRef = useRef(false);
     const [shown, setShown] = useState(0);
     useSessionFocusLifecycle({
       active,
-      sessions: state.sessions,
-      trashedSessions: state.trashedSessions,
       sessionsSource: state.sessionsSource,
       draftActive: false,
-      restoredFocusRef,
-      goneCheckedRef,
     });
     return (
       <AppErrorSnackbar

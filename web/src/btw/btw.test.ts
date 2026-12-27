@@ -256,6 +256,9 @@ for (const surface of ["desktop", "mobile"])
       return null;
     }
     const root = createRoot(host);
+    const presented = rt.presentedState;
+    // The composer sends only for a session that a list has.
+    rt.presentedState = rt.state;
     try {
       act(() => root.render(createElement(Probe)));
       for (const text of ["/btw", "/btw Q"]) {
@@ -274,6 +277,7 @@ for (const surface of ["desktop", "mobile"])
       );
     } finally {
       act(() => root.unmount());
+      rt.presentedState = presented;
       for (const [key, desc] of saved)
         if (desc) Object.defineProperty(globalThis, key, desc);
         else delete globalThis[key];

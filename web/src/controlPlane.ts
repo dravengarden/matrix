@@ -5,7 +5,7 @@ import { isEvalsHash } from "./evals/route";
 import { useDraftRoute } from "./documents/navigation";
 import { useEffect, useSyncExternalStore } from "react";
 import { persisted } from "@cowboy/state-store";
-import { createDualKeyStorage } from "./storageCompat";
+import { createDualKeyStorage, readDualStorage, safeSessionStorage, writeDualStorage } from "./storageCompat";
 import { conn, useStoreSelector } from "./store";
 import {
   resolveWorkspaceBinding,
@@ -39,8 +39,19 @@ function notificationSessionDeepLink(): string | null {
   }
 }
 
-let activeSessionId = notificationSessionDeepLink() ?? activeSessionStore.get();
-if (activeSessionId !== activeSessionStore.get()) activeSessionStore.set(activeSessionId);
+// A reload reopens what THIS tab showed. The shared record above is only the
+// start of a new tab: another tab writes it too.
+const TAB_SESSION = "matrix:tab-session";
+function tabSession(): string | null {
+  return readDualStorage(TAB_SESSION, TAB_SESSION, safeSessionStorage()) || null;
+}
+function rememberSession(id: string | null): void {
+  writeDualStorage(TAB_SESSION, id ?? "", safeSessionStorage());
+  if (id !== activeSessionStore.get()) activeSessionStore.set(id);
+}
+
+let activeSessionId = notificationSessionDeepLink() ?? tabSession() ?? activeSessionStore.get();
+rememberSession(activeSessionId);
 
 // Hash routes for workspace items that are not a Session.
 function standaloneWorkspaceHash(hash: string): boolean {
@@ -68,7 +79,7 @@ export function setActiveSessionId(id: string | null): void {
   if (standaloneWorkspaceHash(globalThis.location?.hash ?? "")) globalThis.location.hash = "";
   if (id === activeSessionId) return;
   activeSessionId = id;
-  activeSessionStore.set(id);
+  rememberSession(id);
   presence.publish();
   for (const listener of activeSessionListeners) listener();
 }
