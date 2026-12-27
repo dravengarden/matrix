@@ -87,10 +87,10 @@ impl Joined {
             let held = |input_id, reason: &str| Some(InputIssue {
                 input_id, state: IssueState::Held, reason: reason.into(),
             });
-            if let Some(v) = machine::view(tx,s)?.filter(|v| v.unreachable) {
+            if let Some(v) = machine::view(tx,s)?.filter(|v| !v.exited && (v.unreachable || v.binding.worker.is_none())) {
                 let end = tx.query_row(
                     "SELECT effect FROM service_ends WHERE session=? AND epoch=? AND worker=?",
-                    (s,v.binding.epoch,&v.binding.worker), |r| r.get::<_,String>(0),
+                    (s,v.binding.epoch,v.end_epoch()), |r| r.get::<_,String>(0),
                 ).optional()?;
                 if let Some(id)=end {
                     let reason=if acknowledged(tx,&self.scope,s,&id,&v)? {
@@ -100,14 +100,15 @@ impl Joined {
                     };
                     return Ok(held(id,reason));
                 }
+                if v.unreachable {
                 let id=latest(tx,s,&v)?.unwrap_or_else(|| format!("worker:{}",v.binding.epoch));
-                return Ok(held(id,"Worker is not reachable. Choose End to ask the Machine to hibernate the worker."));
+                return Ok(held(id,"Worker is not reachable. Choose End to ask the Machine to hibernate the worker."));}
             }
             if let Some(v) = machine::view(tx, s)?.filter(|v| !v.exited)
                 && let Some((target, cancel)) = tx.query_row(
                     "SELECT target, effect GLOB 'cancel:*' FROM service_ends
                      WHERE session=? AND epoch=? AND worker=?",
-                    (s, v.binding.epoch, &v.binding.worker),
+                    (s, v.binding.epoch, v.end_epoch()),
                     |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)),
                 ).optional()?
             {
@@ -130,7 +131,7 @@ impl Joined {
         })
     }
 
-    pub(super) fn end_anyway(&self, owner: &Principal, q: &EndAnyway) -> Result<Response> {
+    pub(super) async fn end_anyway(&self, owner: &Principal, q: &EndAnyway) -> Result<Response> {
         ensure!(matches!(owner, Principal::Person(_)), "person required");
         let s = &q.session;
         let reg = self.registration(s)?;
@@ -159,35 +160,51 @@ impl Joined {
             .and_then(|g| g.clone())
             .context("not accepted: Machine offline")?;
         let mut result = None;
-        check(s, &q.end_id, &mut || {
-            let r = self.db.write_with(|tx| {
-                let v = machine::view(tx, s)?.context("no matching worker")?;
-                self.check_end_provider(&reg, &v)?;
-                ensure!(
-                    !v.exited
-                        && !v.worker_fault
-                        && v.unreachable
-                        && acknowledged(tx, &self.scope, s, &q.end_id, &v)?,
-                    "no matching worker"
-                );
-                ensure!(
-                    !tx.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM service_ops WHERE session=? AND id=?)",
-                        (s, command(&q.operation)),
-                        |r| r.get::<_, bool>(0)
-                    )?,
-                    "operation conflict"
-                );
-                tx.execute(
-                    "INSERT INTO service_reviews VALUES(?,?,?,?)",
-                    (s, &q.operation, &q.end_id, &by),
-                )?;
-                close(tx, s, &q.end_id, &v, false)
+        let mut first = true;
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let status = check(s, &q.end_id, first, &mut |commit| {
+                let r = self.db.write_with(|tx| {
+                    let v = machine::view(tx, s)?.context("no matching worker")?;
+                    self.check_end_provider(&reg, &v)?;
+                    ensure!(
+                        !v.exited
+                            && !v.worker_fault
+                            && (v.unreachable || v.binding.worker.is_none())
+                            && acknowledged(tx, &self.scope, s, &q.end_id, &v)?,
+                        "no matching worker"
+                    );
+                    ensure!(
+                        !tx.query_row(
+                            "SELECT EXISTS(SELECT 1 FROM service_ops WHERE session=? AND id=?)",
+                            (s, command(&q.operation)),
+                            |r| r.get::<_, bool>(0)
+                        )?,
+                        "operation conflict"
+                    );
+                    if !commit {
+                        return Ok(());
+                    }
+                    tx.execute(
+                        "INSERT INTO service_reviews VALUES(?,?,?,?)",
+                        (s, &q.operation, &q.end_id, &by),
+                    )?;
+                    close(tx, s, &q.end_id, &v, false)
+                });
+                let ok = r.is_ok();
+                if commit || !ok {
+                    result = Some(r);
+                }
+                ok
             });
-            let ok = r.is_ok();
-            result = Some(r);
-            ok
-        });
+            if matches!(status, machine_link::InventoryCheck::Finished)
+                || tokio::time::Instant::now() >= deadline
+            {
+                break;
+            }
+            first = false;
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
         result.context("not accepted: End anyway requires a missing-worker reply, 60 seconds and a fresh online inventory without this worker.")??;
         self.wake_dispatch();
         Ok(response)
@@ -212,7 +229,7 @@ fn acknowledged(tx: &Transaction<'_>, scope: &str, s: &str, id: &str, v: &View) 
         .query_row(
             "SELECT proof FROM service_ends JOIN link_targets ON id=effect
         WHERE session=? AND epoch=? AND service_ends.worker=? AND effect=?",
-            (s, v.binding.epoch, &v.binding.worker, id),
+            (s, v.binding.epoch, v.end_epoch(), id),
             |r| r.get(0),
         )
         .optional()?
@@ -247,7 +264,8 @@ pub(super) fn finish_hibernation(tx: &Transaction<'_>, v: &View) -> Result<()> {
 }
 
 fn close(tx: &Transaction<'_>, s: &str, id: &str, v: &View, confirmed: bool) -> Result<()> {
-    let w = v.binding.worker.as_deref().context("no matching worker")?;
+    let epoch_key = v.end_epoch();
+    let w = epoch_key.as_str();
     let stream = Stream::new(s, w)?;
     let p = stream.position(tx)?;
     ensure!(
@@ -262,6 +280,10 @@ fn close(tx: &Transaction<'_>, s: &str, id: &str, v: &View, confirmed: bool) -> 
         (s, w, epoch, id),
     )?;
     let mut next = v.clone();
+    // An unbound launch gets a local terminal stream only at the
+    // person's decision. It has never been a worker on the wire.
+    next.binding.worker = Some(w.into());
+    next.start_failure = None;
     next.held = true;
     next.exited = true;
     next.ready = None;

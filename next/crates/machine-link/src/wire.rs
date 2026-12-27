@@ -47,12 +47,11 @@ pub fn command(
             session: stream.binding.launch.clone(),
         }
     } else if req.action == Action::Hibernate
-        && stream.unreachable
-        && stream.binding.worker.is_some()
+        && (stream.unreachable || stream.binding.worker.is_none())
         && !snapshot.is_some_and(live)
     {
         CoreCommand::HibernateSession {
-            expected_worker_epoch: stream.binding.worker.clone(),
+            expected_worker_epoch: Some(stream.end_epoch()),
             session_id,
             command_id,
         }

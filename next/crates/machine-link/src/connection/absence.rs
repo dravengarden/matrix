@@ -2,6 +2,7 @@
 //! Protocol 81 supplies no host boot ID. A worker's optional account unit and
 //! a gateway's usage spool identify neither the current host nor its boot.
 use super::*;
+use crate::InventoryCheck::{Finished, Waiting};
 use std::{collections::BTreeSet, time::Duration};
 
 #[derive(Default)]
@@ -35,21 +36,21 @@ impl Evidence {
     pub(super) fn acknowledged(&mut self, session: &str, id: &str, now: Instant, line: Connection) {
         self.stops.insert(session.into(), (id.into(), now, line));
     }
-    fn permits(&self, session: &str, id: &str, now: Instant, line: Connection) -> bool {
-        let Some(at) = self.welcome else { return false };
-        if self.live.contains(session)
-            || now.saturating_duration_since(at) >= Duration::from_secs(30)
-        {
-            return false;
-        }
+    fn elapsed(&self, session: &str, id: &str, now: Instant) -> bool {
         let since = match self.stops.get(session) {
-            Some((stop, time, conn)) if stop == id && *conn != line => *time,
+            Some((stop, time, _)) if stop == id => *time,
             Some(_) => return false,
-            // Reopening loses the monotonic timestamp. A durable ACK is
-            // still mandatory in the Journal. Wait a full interval again.
             None => self.opened.unwrap_or(now),
         };
         now.saturating_duration_since(since) >= Duration::from_secs(60)
+    }
+    fn fresh(&self, session: &str, now: Instant, line: Connection) -> bool {
+        self.welcome
+            .is_some_and(|at| now.saturating_duration_since(at) < Duration::from_secs(30))
+            && self
+                .stops
+                .get(session)
+                .is_none_or(|(_, _, conn)| *conn != line)
     }
 }
 
@@ -58,30 +59,32 @@ impl<L: Ledger + 'static> Link<L> {
         let weak = Arc::downgrade(&self.0);
         i.evidence.opened.get_or_insert_with(|| (i.clock)());
         i.ledger
-            .register_check(Arc::new(move |session, id, commit| {
+            .register_check(Arc::new(move |session, id, first, decide| {
                 let Some(shared) = weak.upgrade() else {
-                    return false;
+                    return Finished;
                 };
                 shared
                     .with(|inner| {
-                        if inner.phase != Phase::Online
-                            || inner.pending.is_some()
-                            || !inner.evidence.permits(
-                                session,
-                                id,
-                                (inner.clock)(),
-                                inner.connection,
-                            )
-                        {
-                            return Ok(false);
+                        if inner.phase != Phase::Online {
+                            return Ok(if first { Finished } else { Waiting });
                         }
-                        if !commit() {
-                            return Ok(false);
+                        let now = (inner.clock)();
+                        if inner.pending.is_some() || !inner.evidence.elapsed(session, id, now) {
+                            return Ok(Finished);
                         }
-                        inner.retry_reports()?;
-                        Ok(true)
+                        if !inner.evidence.fresh(session, now, inner.connection) {
+                            if first && decide(false) {
+                                inner.close()?;
+                                return Ok(Waiting);
+                            }
+                            return Ok(Finished);
+                        }
+                        if !inner.evidence.live.contains(session) && decide(true) {
+                            inner.retry_reports()?;
+                        }
+                        Ok(Finished)
                     })
-                    .unwrap_or(false)
+                    .unwrap_or(Finished)
             }));
     }
 }

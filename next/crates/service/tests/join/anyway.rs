@@ -82,8 +82,6 @@ async fn end_anyway_requires_each_piece_of_evidence() -> Result<()> {
     peer.deliver(&link, c, &frame(json!({"type":"heartbeat"})), 9)
         .unwrap();
     time.store(150_020, Ordering::SeqCst);
-    refused(s, person(), q.clone()).await?;
-    let c = open(&link, &peer, "ready", vec![]);
     let h = history(s).await?;
     assert!(
         h["summary"]["issue"]["reason"]
@@ -92,6 +90,16 @@ async fn end_anyway_requires_each_piece_of_evidence() -> Result<()> {
             .contains("End anyway"),
         "{h}"
     );
+    let refresh = async {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        assert_eq!(
+            link.receive(c, &frame(json!({"type":"heartbeat"})), 10),
+            Err(Error::Closed)
+        );
+        open(&link, &peer, "ready", vec![])
+    };
+    let (response, c) = tokio::join!(call(s, q.clone()), refresh);
+    response?;
     call(s, q.clone()).await?;
     call(s, q.clone()).await?;
     s.recover(11).await?;
@@ -276,5 +284,88 @@ async fn end_anyway_requires_exact_missing_reply_even_after_a_minute() -> Result
         refused(&lab.service, person(), confirm(&id)).await?;
         assert!(link.bind(next_epoch()).is_err());
     }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn end_anyway_renews_for_an_unknown_start_without_an_epoch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let db = Journal::create(&root.path().join("db"), &root.path().join("stamp"))?;
+    Joined::install_events(&db)?;
+    let s = fixture_service(db.clone(), catalog().await?, "fixture".into());
+    let store = Store::default();
+    let peer = Machine::new(&store, None);
+    let base = Instant::now();
+    let time = Arc::new(AtomicU64::new(0));
+    let t = time.clone();
+    let link = Link::with_clock(
+        "node".into(),
+        account::adapter(db.clone(), s.clone(), store.clone()),
+        store.clone(),
+        move || base + Duration::from_secs(t.load(Ordering::SeqCst)),
+    );
+    link.enroll(enrollment()).unwrap();
+    link.bind(session(SESSION, None)).unwrap();
+    let c = open(&link, &peer, "first", vec![]);
+    call(&s,json!({"tag":"create","provider":"fixture","session":SESSION,"operation":"one","first":"first"})).await?;
+    let start = s.reserve(SESSION)?.unwrap();
+    let target = start.request().attempt.attempt_id.clone();
+    let reason = "worker exited before readiness";
+    peer.refuse_start(reason, true);
+    unknown(start.send(&link).await?);
+    for r in peer.replies() {
+        peer.deliver(&link, c, &r, 3).unwrap();
+    }
+    let h = history(&s).await?;
+    assert_eq!(h["summary"]["start"]["tag"], "unknown");
+    assert!(
+        h["summary"]["issue"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains(reason)
+    );
+    assert_eq!(s.end_target(SESSION)?, Some(target.clone()));
+    call(
+        &s,
+        json!({"tag":"end_worker","session":SESSION,"operation":"end","attempt_id":target}),
+    )
+    .await?;
+    let end = s.reserve(SESSION)?.unwrap();
+    let id = end.request().attempt.attempt_id.clone();
+    unknown(end.send(&link).await?);
+    assert!(peer.commands().last().unwrap()["expected_worker_epoch"].is_string());
+    for r in peer.replies() {
+        peer.deliver(&link, c, &r, 4).unwrap();
+    }
+    let beat = frame(json!({"type":"heartbeat"}));
+    for n in [20, 40, 59] {
+        time.store(n, Ordering::SeqCst);
+        peer.deliver(&link, c, &beat, 5).unwrap();
+    }
+    refused(&s, person(), confirm(&id)).await?;
+    time.store(60, Ordering::SeqCst);
+    refused(&s, agent(), confirm(&id)).await?;
+    peer.deliver(&link, c, &beat, 6).unwrap();
+    let renew = async {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        assert_eq!(link.receive(c, &beat, 7), Err(Error::Closed));
+        open(&link, &peer, "new", vec![]);
+    };
+    let (accepted, ()) = tokio::join!(call(&s, confirm(&id)), renew);
+    accepted?;
+    s.recover(8).await?;
+    assert!(matches!(
+        db.attempt(&target)?.unwrap().2,
+        Some(Outcome::Unknown(_))
+    ));
+    assert_eq!(peer.commands().len(), 2);
+    call(
+        &s,
+        json!({"tag":"resume","operation":"resume","session":SESSION}),
+    )
+    .await?;
+    link.bind(next_epoch()).unwrap();
+    assert_eq!(s.reserve(SESSION)?.unwrap().request().attempt.epoch, 2);
     Ok(())
 }

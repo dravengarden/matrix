@@ -106,6 +106,21 @@ impl Broker {
             return;
         }
         let reason = match cmd {
+            "prompt" => {
+                let Some(w) = self.workers.get_mut(s) else {
+                    return;
+                };
+                if w["worker_epoch"] != c["expected_worker_epoch"] || w["state"] != "running" {
+                    return;
+                }
+                // The worker reports the pending queue before accepting the
+                // command. Turn events follow independently, with no idle snapshot.
+                w["pending_prompt_count"] =
+                    json!(w["pending_prompt_count"].as_u64().unwrap_or_default() + 1);
+                self.replies
+                    .push(frame(json!({"type":"snapshot","worker":w})));
+                None
+            }
             "ensure_session" => {
                 let Some((reason, placeholder)) = self.refusal.take() else {
                     return;
