@@ -44,6 +44,7 @@ pub struct Joined {
     scope: String,
     idle_plugins: std::collections::BTreeSet<String>,
     gate: Arc<dyn Fn(&str) -> StartGate + Send + Sync>,
+    now: Arc<dyn Fn() -> u64 + Send + Sync>,
     dispatch: Arc<tokio::sync::Notify>,
 }
 
@@ -99,6 +100,14 @@ impl Joined {
     /// The fixture routes one host-approved account per journal.
     pub fn new(db: Journal, catalog: Arc<Catalog>, scope: String) -> Self {
         let service = Self {
+            now: Arc::new(|| {
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis()
+                    .try_into()
+                    .unwrap_or(u64::MAX)
+            }),
             dispatch: Arc::default(),
             db,
             catalog,
@@ -108,6 +117,11 @@ impl Joined {
         };
         service.check_pending();
         service
+    }
+    /// One service clock for command deadlines and the dispatcher.
+    pub fn with_clock(mut self, now: impl Fn() -> u64 + Send + Sync + 'static) -> Self {
+        self.now = Arc::new(now);
+        self
     }
     /// Install only after opening the authority with a checked private placement.
     /// Without a host-supplied gate, both new and recovered starts stay held.
@@ -259,7 +273,9 @@ impl Joined {
                     _ => None,
                 },
             };
-            let result = self.run_input(session, 0, None, Some(intake)).await?;
+            let result = self
+                .run_input(session, (self.now)(), None, Some(intake))
+                .await?;
             ensure!(result == a::Commit::Committed, "concurrent change");
         }
         Ok(Response::Accepted(Accepted {

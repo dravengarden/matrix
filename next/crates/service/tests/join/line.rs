@@ -521,3 +521,112 @@ fn lost_ack_still_blocks_a_second_stop_of_the_same_turn() {
     assert!(lab.db.attempt(&second.attempt_id).unwrap().is_none());
     assert_eq!(peer.commands().len(), 2);
 }
+
+async fn until(mut test: impl FnMut() -> bool) {
+    tokio::time::timeout(std::time::Duration::from_secs(4), async {
+        while !test() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("dispatch did not progress");
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn continuous_dispatch_after_reconnect() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("journal");
+    let witness = root.path().join("witness");
+    let db = Journal::create(&path, &witness)?;
+    Joined::install_events(&db)?;
+    let cat = catalog().await?;
+    let service = fixture_service(db.clone(), cat.clone(), "fixture".into());
+    let store = Store::default();
+    let link = Link::new(
+        "node".into(),
+        account::adapter(db.clone(), service.clone(), store.clone()),
+        store.clone(),
+    );
+    let peer = Machine::new(&store, None);
+    link.enroll(enrollment()).unwrap();
+    link.bind(session(SESSION, None)).unwrap();
+    let create = json!({"tag":"create","provider":"fixture","session":SESSION,"operation":"one","first":"first"});
+    call(&service, create.clone()).await?;
+    let first = service
+        .reserve(SESSION)?
+        .unwrap()
+        .request()
+        .attempt
+        .attempt_id
+        .clone();
+    let (stop, rx) = tokio::sync::watch::channel(false);
+    let drive = service.dispatch_until(&link, rx);
+    let input = async {
+        tokio::task::yield_now().await;
+        assert!(service.reserve(SESSION)?.is_some());
+        assert!(peer.commands().is_empty());
+        assert!(db.attempt(&first)?.is_none());
+        let c = open(&link, &peer, "one", vec![]);
+        service.wake_dispatch();
+        until(|| !peer.commands().is_empty()).await;
+        link.bind(session(SESSION, Some("w"))).unwrap();
+        peer.deliver(&link, c, &snap("w", 0, "running"), 3).unwrap();
+        peer.deliver(&link, c, &event(0, json!({"event":"ready"})), 4)
+            .unwrap();
+        until(|| peer.commands().len() >= 2).await;
+        assert_eq!(peer.commands().len(), 2);
+        let id: String = db.read_with(|tx| {
+            Ok(tx.query_row(
+                "SELECT attempt FROM service_ops WHERE session=? AND id='command:one'",
+                [SESSION],
+                |r| r.get(0),
+            )?)
+        })?;
+        link.disconnect(c).unwrap();
+        stop.send(true)?;
+        Ok::<_, anyhow::Error>(id)
+    };
+    let ((), id) = tokio::try_join!(drive, input)?;
+    drop(link);
+    drop(service);
+    drop(db);
+    let db = Journal::open(&path, &witness)?;
+    let service = fixture_service(db.clone(), cat, "fixture".into());
+    let link = Link::new(
+        "node".into(),
+        account::adapter(db.clone(), service.clone(), store.clone()),
+        store.clone(),
+    );
+    let c = open(&link, &peer, "two", vec![worker(1)]);
+    let (stop, rx) = tokio::sync::watch::channel(false);
+    let input = async {
+        peer.deliver(&link, c, &started(1, &id), 4).unwrap();
+        peer.deliver(&link, c, &ended(2, &id), 5).unwrap();
+        until(|| {
+            db.read_with(|tx| Ok(transcript::Stream::new(SESSION, "w")?.position(tx)?.through == 3))
+                .unwrap()
+        })
+        .await;
+        call(&service, create).await?;
+        assert_eq!(
+            history(&service).await?["items"].as_array().unwrap().len(),
+            1
+        );
+        assert_eq!(peer.commands().len(), 2);
+        let replayed = peer.commands();
+        call(
+            &service,
+            json!({"tag":"prompt","operation":"two","session":SESSION,"text":"second"}),
+        )
+        .await?;
+        until(|| peer.commands().len() >= 3).await;
+        assert_eq!(&peer.commands()[..2], replayed.as_slice());
+        assert_eq!(peer.commands().len(), 3);
+        assert!(peer.commands()[2].to_string().contains("second"));
+        stop.send(true)?;
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::try_join!(service.dispatch_until(&link, rx), input)?;
+    Ok(())
+}

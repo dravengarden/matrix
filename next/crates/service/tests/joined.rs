@@ -569,7 +569,9 @@ async fn missing_placement_cannot_start_or_recover_a_start() -> Result<()> {
 }
 
 fn fixture_service(db: Journal, catalog: Arc<Catalog>, scope: String) -> Joined {
-    Joined::new(db, catalog, scope).with_admission(|_| service::join::StartGate::Open)
+    Joined::new(db, catalog, scope)
+        .with_clock(|| 0)
+        .with_admission(|_| service::join::StartGate::Open)
 }
 
 #[test]

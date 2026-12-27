@@ -332,7 +332,9 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                 save(tx, prior, next)?;
                 queue(tx, report)
             })
-            .map_err(storage)
+            .map_err(storage)?;
+        self.service.wake_dispatch();
+        Ok(())
     }
     fn view(&self, session: &str) -> Result<Option<View>, Error> {
         self.db().read_with(|tx| view(tx, session)).map_err(storage)
@@ -427,7 +429,9 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                 );
                 queue(tx, report)
             })
-            .map_err(storage)
+            .map_err(storage)?;
+        self.service.wake_dispatch();
+        Ok(())
     }
     fn confirm_review(&mut self, a: &a::Attempt, report: PendingReport) -> Result<(), Error> {
         self.db()
@@ -493,7 +497,9 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                 .map_err(storage)
         } else {
             self.db().write_with(apply).map_err(storage)
-        }
+        }?;
+        self.service.wake_dispatch();
+        Ok(())
     }
     fn page(&self, session: &str, cursor: &str) -> Result<a::Page, Error> {
         let after = if cursor.is_empty() {
