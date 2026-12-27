@@ -647,8 +647,10 @@ impl<L: Ledger> Inner<L> {
                     return self.control_reply(&session_id, &command_id, false, text);
                 }
                 self.ledger.keep(text)?;
-                if reason.as_deref() == Some("no live worker attached for session")
-                    && let Some(old) = self.ledger.view(&session_id)?
+                if let Some(old) = self.ledger.view(&session_id)?
+                    && (reason.as_deref() == Some("no live worker attached for session")
+                        || (old.unreachable
+                            && reason.as_deref() == Some("session has no live worker")))
                     && !old.exited
                     && old.crashed
                     && self.ledger.receipt(&command_id)?.is_some_and(|r| {
