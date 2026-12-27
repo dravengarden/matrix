@@ -26,7 +26,8 @@ rustPlatform.buildRustPackage {
   passthru = { inherit workerd; };
   nativeBuildInputs = [ makeWrapper ];
   nativeCheckInputs = serviceTools ++ [ procps ];
-  cargoLock.lockFile = ./Cargo.lock;
+  # One dependency is a pinned private repository, fetched as the caller.
+  cargoLock = { lockFile = ./Cargo.lock; allowBuiltinFetchGit = true; };
   postInstall = ''
     install -Dm644 contract/descriptor.json "$out/share/actor-contract/descriptor.json"
     wrapProgram "$out/bin/service" --prefix PATH : "${lib.makeBinPath serviceTools}"

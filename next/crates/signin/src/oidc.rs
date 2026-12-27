@@ -1,8 +1,10 @@
-//! OpenID Connect code flow with PKCE, state and nonce, for one issuer and one
-//! owner. Protocol and signatures are the work of `openidconnect`.
+//! The browser's side of a sign-in: started in one browser, finished once in
+//! the same one, and turned into a session on this server.
 use crate::{
     CALLBACK, Config, Credentials, Error, Refusal, SESSION_COOKIE, SIGN_IN, SIGN_OUT, SignIn,
-    cookies, set_cookie,
+    cookies,
+    issuer::{Fetch, Issuer, Started},
+    set_cookie,
     store::{Person, Persons, Secret, digest},
 };
 use axum::{
@@ -12,124 +14,56 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use chrono::{DateTime, Utc};
-use openidconnect::{
-    AsyncHttpClient, AuthorizationCode, ClientId, ClientSecret, CsrfToken, HttpRequest,
-    HttpResponse, IssuerUrl, Nonce, PkceCodeChallenge, PkceCodeVerifier, RedirectUrl,
-    TokenResponse,
-    core::{
-        CoreAuthenticationFlow, CoreClient, CoreIdTokenVerifier, CoreJwsSigningAlgorithm,
-        CoreProviderMetadata,
-    },
-};
 use serde::Deserialize;
 use std::{
     collections::HashMap,
-    fs::File,
-    io::{self, Read},
-    os::unix::fs::MetadataExt,
-    path::Path,
-    pin::Pin,
+    io,
     sync::{Arc, Mutex, PoisonError},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
 use subtle::ConstantTimeEq;
-use tokio::sync::Semaphore;
 
 const PENDING_COOKIE: &str = "__Host-sign-in";
-/// Time to finish at the issuer.
+/// Time to finish at the issuer, which keeps a started sign-in as long.
 const PENDING_SECONDS: u64 = 300;
-/// Anyone can start a sign-in. The oldest gives way, so nobody can lock the
-/// owner out by leaving many open.
-const MAX_PENDING: usize = 10_000;
-const MAX_BODY: usize = 64 * 1024;
+/// Anyone can start a sign-in, and each one takes a place at the issuer. It has
+/// five for this service and locks the service out if we ask for more again and
+/// again, so we stop before that.
+const MAX_STARTS: usize = 4;
+/// A little longer than the issuer counts, because clocks differ.
+const START_WINDOW: u64 = 320;
 const MAX_LIFETIME: u64 = 30 * 24 * 3600;
-/// How long the start of a sign-in may use an earlier discovery, and how long
-/// it waits after a failed one.
-const DISCOVERY_SECONDS: u64 = 600;
-const RETRY_SECONDS: u64 = 5;
 
 pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
-pub type Fetched = Pin<Box<dyn Future<Output = io::Result<HttpResponse>> + Send>>;
-/// The only way out to the issuer.
-pub struct Fetch(pub Box<dyn Fn(HttpRequest) -> Fetched + Send + Sync>);
-
-impl<'c> AsyncHttpClient<'c> for Fetch {
-    type Error = io::Error;
-    type Future = Fetched;
-    fn call(&'c self, request: HttpRequest) -> Fetched {
-        (self.0)(request)
-    }
-}
-
 pub fn unix_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(u64::MAX, |d| d.as_secs())
 }
 
-/// No redirects, a time limit and a size limit. `only` is off in a test that
-/// has no certificate.
-pub fn https(only: bool) -> Result<Fetch, Error> {
-    let client = reqwest::Client::builder()
-        .https_only(only)
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(10))
-        .build()
-        .map_err(|e| Error::new("https", e))?;
-    Ok(Fetch(Box::new(move |request| {
-        let client = client.clone();
-        Box::pin(async move {
-            let request = reqwest::Request::try_from(request).map_err(io::Error::other)?;
-            let mut answer = client.execute(request).await.map_err(io::Error::other)?;
-            let mut body = Vec::new();
-            while let Some(chunk) = answer.chunk().await.map_err(io::Error::other)? {
-                if body.len() + chunk.len() > MAX_BODY {
-                    return Err(io::Error::other("answer too large"));
-                }
-                body.extend_from_slice(&chunk);
-            }
-            let mut response = HttpResponse::new(body);
-            *response.status_mut() = answer.status();
-            *response.headers_mut() = answer.headers().clone();
-            Ok(response)
-        })
-    })))
-}
-
 struct Pending {
-    state: CsrfToken,
-    nonce: Nonce,
-    verifier: PkceCodeVerifier,
+    started: Started,
     expires: u64,
 }
 
-struct Discovery {
-    at: u64,
-    found: Option<CoreProviderMetadata>,
+#[derive(Default)]
+struct Starts {
+    /// By digest of the browser's cookie. Lost in a restart: start again.
+    pending: HashMap<String, Pending>,
+    recent: Vec<u64>,
 }
 
 pub struct Inner {
     pub config: Config,
     pub credentials: Credentials,
     persons: Persons,
-    issuer: IssuerUrl,
-    callback: RedirectUrl,
-    fetch: Fetch,
+    issuer: Issuer,
     clock: Clock,
-    /// By digest of the browser's cookie. Lost in a restart: start again.
-    pending: Mutex<HashMap<String, Pending>>,
-    discovery: tokio::sync::Mutex<Option<Discovery>>,
-    /// Bounds the exchanges that callbacks cause at the issuer.
-    exchanges: Semaphore,
+    starts: Mutex<Starts>,
 }
 
 impl Inner {
     pub fn new(config: Config, fetch: Fetch, clock: Clock) -> Result<Self, Error> {
-        let issuer = url::Url::parse(&config.issuer).map_err(|e| Error::new("issuer", e))?;
-        if issuer.scheme() != "https" || issuer.query().is_some() || issuer.fragment().is_some() {
-            return Err(Error::new("issuer", "https without query or fragment"));
-        }
         let origin =
             url::Url::parse(&config.public_origin).map_err(|e| Error::new("public_origin", e))?;
         if origin.scheme() != "https"
@@ -140,29 +74,19 @@ impl Inner {
                 "https://name, nothing after the name",
             ));
         }
-        if config.client_id.trim().is_empty() {
-            return Err(Error::new("client_id", "nonblank"));
-        }
         if config.owner.trim().is_empty() || config.owner.len() > 512 {
             return Err(Error::new("owner", "nonblank, at most 512 bytes"));
         }
         if !(60..=MAX_LIFETIME).contains(&config.session_seconds) {
             return Err(Error::new("session_seconds", "60 to 2592000"));
         }
-        client_secret(&config.client_secret_file)
-            .map_err(|e| Error::new("client_secret_file", e))?;
         Ok(Self {
             credentials: Credentials::open(&config.state_dir)?,
             persons: Persons::open(&config.state_dir)?,
-            issuer: IssuerUrl::new(config.issuer.clone()).map_err(|e| Error::new("issuer", e))?,
-            callback: RedirectUrl::new(format!("{}{CALLBACK}", config.public_origin))
-                .map_err(|e| Error::new("public_origin", e))?,
+            issuer: Issuer::new(&config, fetch)?,
             config,
-            fetch,
             clock,
-            pending: Mutex::default(),
-            discovery: tokio::sync::Mutex::default(),
-            exchanges: Semaphore::new(4),
+            starts: Mutex::default(),
         })
     }
 
@@ -179,86 +103,30 @@ impl Inner {
         }
     }
 
-    fn pending(&self) -> std::sync::MutexGuard<'_, HashMap<String, Pending>> {
-        self.pending.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn remember(&self, pending: Pending) -> Secret {
-        let secret = Secret::random();
-        let now = (self.clock)();
-        let mut all = self.pending();
-        if all.len() >= MAX_PENDING {
-            all.retain(|_, p| p.expires > now);
-        }
-        if all.len() >= MAX_PENDING {
-            let oldest = all.iter().min_by_key(|(_, p)| p.expires);
-            if let Some(key) = oldest.map(|(key, _)| key.clone()) {
-                all.remove(&key);
-            }
-        }
-        all.insert(digest(secret.expose()), pending);
-        secret
-    }
-
-    async fn discover(&self) -> Result<CoreProviderMetadata, Refusal> {
-        // The library compares the issuer in the answer with ours.
-        let found = CoreProviderMetadata::discover_async(self.issuer.clone(), &self.fetch)
-            .await
-            .map_err(|_| Refusal::Unavailable("issuer discovery"))?;
-        if found.authorization_endpoint().url().scheme() != "https" {
-            return Err(Refusal::Unavailable("issuer without https"));
-        }
-        Ok(found)
-    }
-
-    /// For the start of a sign-in, which strangers can ask for at will.
-    async fn discovered(&self) -> Result<CoreProviderMetadata, Refusal> {
-        let mut kept = self.discovery.lock().await;
-        let now = (self.clock)();
-        if let Some(last) = &*kept {
-            let age = now.abs_diff(last.at);
-            match &last.found {
-                Some(found) if age < DISCOVERY_SECONDS => return Ok(found.clone()),
-                None if age < RETRY_SECONDS => {
-                    return Err(Refusal::Unavailable("issuer discovery"));
-                }
-                _ => {}
-            }
-        }
-        let found = self.discover().await;
-        *kept = Some(Discovery {
-            at: now,
-            found: found.as_ref().ok().cloned(),
-        });
-        found
+    fn starts(&self) -> std::sync::MutexGuard<'_, Starts> {
+        self.starts.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     async fn begin(&self) -> Result<Response, Refusal> {
-        let provider = self.discovered().await?;
-        let (challenge, verifier) = PkceCodeChallenge::new_random_sha256();
-        let client = CoreClient::from_provider_metadata(
-            provider,
-            ClientId::new(self.config.client_id.clone()),
-            None,
-        )
-        .set_redirect_uri(self.callback.clone());
-        // The library adds the scope `openid`; nothing else is needed.
-        let (address, state, nonce) = client
-            .authorize_url(
-                CoreAuthenticationFlow::AuthorizationCode,
-                CsrfToken::new_random,
-                Nonce::new_random,
-            )
-            .set_pkce_challenge(challenge)
-            .url();
-        let secret = self.remember(Pending {
-            state,
-            nonce,
-            verifier,
-            expires: (self.clock)().saturating_add(PENDING_SECONDS),
-        });
+        let now = (self.clock)();
+        {
+            let mut starts = self.starts();
+            starts.pending.retain(|_, p| p.expires > now);
+            starts.recent.retain(|at| now.abs_diff(*at) < START_WINDOW);
+            if starts.recent.len() >= MAX_STARTS {
+                return Err(Refusal::Unavailable("too many started, wait five minutes"));
+            }
+            // Counted before the issuer is asked, and also if that fails.
+            starts.recent.push(now);
+        }
+        let (address, started) = self.issuer.push(now).await?;
+        let secret = Secret::random().map_err(|_| Refusal::Unavailable("random numbers"))?;
         let cookie = set_cookie(PENDING_COOKIE, secret.expose(), PENDING_SECONDS)?;
-        redirect(address.as_str(), [cookie])
+        let expires = now.saturating_add(PENDING_SECONDS);
+        self.starts()
+            .pending
+            .insert(digest(secret.expose()), Pending { started, expires });
+        redirect(&address, [cookie])
     }
 
     async fn finish(
@@ -266,20 +134,21 @@ impl Inner {
         headers: &HeaderMap,
         answer: Answer,
     ) -> Result<Response, Refusal> {
-        let started = cookies(headers, PENDING_COOKIE)?;
-        let [token] = started.as_slice() else {
+        let sent = cookies(headers, PENDING_COOKIE)?;
+        let [token] = sent.as_slice() else {
             return Err(Refusal::SignIn("start again in this browser"));
         };
         // Taken out before anything else is looked at: one try each.
-        let pending = self.pending().remove(&digest(token));
-        let pending = pending
+        let pending = self.starts().pending.remove(&digest(token));
+        let started = pending
             .filter(|p| p.expires > (self.clock)())
+            .map(|p| p.started)
             .ok_or(Refusal::SignIn("expired or already used"))?;
         let state = answer.state.unwrap_or_default();
-        if !bool::from(state.as_bytes().ct_eq(pending.state.secret().as_bytes())) {
+        if !bool::from(state.as_bytes().ct_eq(started.state.as_bytes())) {
             return Err(Refusal::SignIn("state"));
         }
-        if answer.iss.as_deref() != Some(self.config.issuer.as_str()) {
+        if answer.iss.is_some_and(|iss| iss != self.config.issuer) {
             return Err(Refusal::SignIn("issuer"));
         }
         let code = match (answer.code, answer.error) {
@@ -287,9 +156,8 @@ impl Inner {
             _ => return Err(Refusal::SignIn("not approved")),
         };
 
-        let subject = self
-            .exchange(code, pending.verifier, &pending.nonce)
-            .await?;
+        let clock = &self.clock;
+        let subject = self.issuer.exchange(code, started, || clock()).await?;
         let earlier = cookies(headers, SESSION_COOKIE)?;
         let this = Arc::clone(self);
         let secret = tokio::task::spawn_blocking(move || this.open_session(subject, &earlier))
@@ -306,69 +174,6 @@ impl Inner {
         )
     }
 
-    /// The verified subject, which is always the owner.
-    async fn exchange(
-        &self,
-        code: String,
-        verifier: PkceCodeVerifier,
-        nonce: &Nonce,
-    ) -> Result<String, Refusal> {
-        let _slot = self
-            .exchanges
-            .acquire()
-            .await
-            .map_err(|_| Refusal::Unavailable("stopping"))?;
-        let secret = client_secret(&self.config.client_secret_file)
-            .map_err(|_| Refusal::Unavailable("client secret"))?;
-        // Always the issuer's present keys.
-        let provider = self.discover().await?;
-        let client_id = ClientId::new(self.config.client_id.clone());
-        let keys = provider.jwks().clone();
-        let client =
-            CoreClient::from_provider_metadata(provider, client_id.clone(), Some(secret.clone()))
-                .set_redirect_uri(self.callback.clone());
-        let tokens = client
-            .exchange_code(AuthorizationCode::new(code))
-            .map_err(|_| Refusal::Unavailable("issuer without token endpoint"))?
-            .set_pkce_verifier(verifier)
-            .request_async(&self.fetch)
-            .await
-            .map_err(|_| Refusal::SignIn("code"))?;
-
-        let now = (self.clock)();
-        let clock = self.clock.clone();
-        // Issuer, audience, signature, expiry and nonce are its default checks.
-        let check = CoreIdTokenVerifier::new_confidential_client(
-            client_id.clone(),
-            secret,
-            self.issuer.clone(),
-            keys,
-        )
-        .set_allowed_algs([CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256])
-        .set_time_fn(move || time(clock()))
-        .set_issue_time_verifier_fn(move |issued| {
-            let fresh = time(now.saturating_sub(PENDING_SECONDS))..=time(now.saturating_add(60));
-            if fresh.contains(&issued) {
-                Ok(())
-            } else {
-                Err("issue time".into())
-            }
-        });
-        let claims = tokens
-            .id_token()
-            .ok_or(Refusal::SignIn("no ID token"))?
-            .claims(&check, nonce)
-            .map_err(|_| Refusal::SignIn("ID token"))?;
-        if claims.authorized_party().is_some_and(|p| *p != client_id) {
-            return Err(Refusal::SignIn("ID token"));
-        }
-        let subject = claims.subject().as_str();
-        if subject != self.config.owner {
-            return Err(Refusal::SignIn("not the owner"));
-        }
-        Ok(subject.to_owned())
-    }
-
     fn open_session(&self, subject: String, earlier: &[String]) -> io::Result<Secret> {
         let now = (self.clock)();
         self.persons.sweep(now)?;
@@ -383,32 +188,8 @@ impl Inner {
     }
 }
 
-fn time(seconds: u64) -> DateTime<Utc> {
-    i64::try_from(seconds)
-        .ok()
-        .and_then(|s| DateTime::from_timestamp(s, 0))
-        .unwrap_or(DateTime::<Utc>::MAX_UTC)
-}
-
-/// The group may read it, as with credentials handed over by a service manager.
-fn client_secret(path: &Path) -> io::Result<ClientSecret> {
-    let mut file = File::open(path)?;
-    let about = file.metadata()?;
-    if !about.is_file() || about.mode() & 0o037 != 0 || about.len() > 4096 {
-        return Err(io::Error::other(
-            "a small regular file that others cannot read or write",
-        ));
-    }
-    let mut text = String::new();
-    file.read_to_string(&mut text)?;
-    let secret = text.trim_end_matches(['\r', '\n']);
-    if secret.trim().is_empty() {
-        return Err(io::Error::other("empty"));
-    }
-    Ok(ClientSecret::new(secret.to_owned()))
-}
-
-/// What the issuer sends back. A repeated field is refused.
+/// What the issuer sends back. A repeated field is refused. `iss` is optional
+/// because there is one issuer only; the ID token always names it.
 #[derive(Deserialize)]
 struct Answer {
     code: Option<String>,

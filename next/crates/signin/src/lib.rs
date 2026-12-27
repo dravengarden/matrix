@@ -15,6 +15,7 @@
 //!     .merge(signin.routes());
 //! # Ok(app) }
 //! ```
+mod issuer;
 mod oidc;
 mod store;
 
@@ -43,10 +44,15 @@ const SESSION_COOKIE: &str = "__Host-session";
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
-    /// Compared exactly with discovery, the callback and the ID token.
+    /// `https://name/oauth2/v4`. Compared exactly with the ID token.
     pub issuer: String,
     pub client_id: String,
-    /// Read again at each sign-in, so a rotation needs no restart.
+    /// Counters of the registration. The issuer refuses requests signed with
+    /// others, so a change there needs a change here.
+    pub account_epoch: u64,
+    pub key_generation: u64,
+    pub capability_generation: u64,
+    /// The private key, as the issuer's command line exported it.
     pub client_secret_file: PathBuf,
     /// Scheme and host as the browser sees them, without a trailing slash.
     pub public_origin: String,
@@ -137,10 +143,10 @@ impl SignIn {
     /// Checks the configuration. Does not contact the issuer, so agents work
     /// while it is away.
     pub fn open(config: Config) -> Result<Self, Error> {
-        Self::with(config, oidc::https(true)?, Arc::new(oidc::unix_now))
+        Self::with(config, issuer::https(true)?, Arc::new(oidc::unix_now))
     }
 
-    fn with(config: Config, fetch: oidc::Fetch, clock: oidc::Clock) -> Result<Self, Error> {
+    fn with(config: Config, fetch: issuer::Fetch, clock: oidc::Clock) -> Result<Self, Error> {
         Ok(Self(Arc::new(oidc::Inner::new(config, fetch, clock)?)))
     }
 
