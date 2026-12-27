@@ -461,3 +461,6 @@ fn refusal_scope() -> Result<()> {
 
 #[path = "join/review.rs"]
 mod review;
+
+#[path = "join/aside.rs"]
+mod aside;
