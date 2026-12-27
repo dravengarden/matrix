@@ -58,13 +58,24 @@ pub fn account_refusal(
         placed_machine,
         machine,
         frame,
-        &|s, _| ledger.view(s),
-        &|_, _, _| Ok(()),
+        Hooks {
+            lookup: &|s, _| ledger.view(s),
+            pause: &|_, _, _| Ok(()),
+            crash: &|_, _, _, report| Ok(Some(report)),
+        },
     )
 }
 
 type Lookup<'a> = dyn Fn(&str, &str) -> Result<Option<View>, Error> + 'a;
 type Pause<'a> = dyn Fn(&str, &str, u64) -> Result<(), Error> + 'a;
+
+type Crash<'a> =
+    dyn Fn(&View, &str, Option<&str>, AccountRefusal) -> Result<Option<AccountRefusal>, Error> + 'a;
+pub(super) struct Hooks<'a> {
+    pub lookup: &'a Lookup<'a>,
+    pub pause: &'a Pause<'a>,
+    pub crash: &'a Crash<'a>,
+}
 
 pub(super) fn classify(
     ledger: &impl Ledger,
@@ -72,8 +83,7 @@ pub(super) fn classify(
     placed_machine: &str,
     machine: &str,
     frame: &MachineFrame,
-    lookup: &Lookup<'_>,
-    pause: &Pause<'_>,
+    hooks: Hooks<'_>,
 ) -> Result<Option<AccountRefusal>, Error> {
     if machine != placed_machine {
         return Err(Error::Untrusted);
@@ -83,8 +93,7 @@ pub(super) fn classify(
     };
     let source = Source {
         ledger,
-        lookup,
-        pause,
+        hooks,
         account,
         machine,
     };
@@ -121,9 +130,14 @@ pub(super) fn classify(
             }
             let decision = provider_signals::event(&b.launch.provider, event);
             if decision == Some(Decision::HoldSession) {
-                (source.pause)(session_id, worker_epoch, *runtime_seq)?;
+                (source.hooks.pause)(session_id, worker_epoch, *runtime_seq)?;
             }
-            Ok(source.report(&view, decision, bound))
+            match (event, source.report(&view, decision, bound)) {
+                (RuntimeEvent::Status { detail, .. }, Some(report)) => {
+                    (source.hooks.crash)(&view, worker_epoch, detail.as_deref(), report)
+                }
+                (_, report) => Ok(report),
+            }
         }
         Frame::CommandAck {
             session_id,
@@ -183,15 +197,14 @@ pub(super) fn classify(
 
 struct Source<'a, L> {
     ledger: &'a L,
-    lookup: &'a Lookup<'a>,
-    pause: &'a Pause<'a>,
+    hooks: Hooks<'a>,
     account: &'a str,
     machine: &'a str,
 }
 
 impl<L: Ledger> Source<'_, L> {
     fn view(&self, id: &str, worker: &str) -> Result<Option<View>, Error> {
-        Ok((self.lookup)(id, worker)?
+        Ok((self.hooks.lookup)(id, worker)?
             .filter(|v| v.binding.account == self.account && v.binding.launch.session_id == id))
     }
 
@@ -238,9 +251,12 @@ impl<L: Ledger> Source<'_, L> {
             return Ok(None);
         };
         if decision == Decision::HoldSession {
-            (self.pause)(&w.session_id, &w.worker_epoch, w.last_runtime_seq)?;
+            (self.hooks.pause)(&w.session_id, &w.worker_epoch, w.last_runtime_seq)?;
         }
-        Ok(self.report(&v, Some(decision), true))
+        let Some(report) = self.report(&v, Some(decision), true) else {
+            return Ok(None);
+        };
+        (self.hooks.crash)(&v, &w.worker_epoch, w.exit_detail.as_deref(), report)
     }
 
     fn report(
