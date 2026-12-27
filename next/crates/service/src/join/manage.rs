@@ -27,6 +27,13 @@ pub(super) fn trashed(tx: &Transaction<'_>, session: &str) -> Result<Option<u64>
         .optional()?)
 }
 
+/// Joiners inside a word or an emoji stay allowed.
+fn readable(title: &str) -> bool {
+    let hidden = |c| matches!(c, '\u{200b}'..='\u{200f}' | '\u{2060}'..='\u{2064}' | '\u{feff}');
+    !title.contains(|c| matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+        && !title.chars().all(|c| hidden(c) || c.is_whitespace())
+}
+
 /// Nothing new goes to the worker of such a session.
 pub(super) fn resting(tx: &Transaction<'_>, session: &str) -> Result<bool> {
     Ok(trashed(tx, session)?.is_some() || machine::pending_review(tx, session)?.is_some())
@@ -98,6 +105,10 @@ impl Joined {
         ensure!(
             self.offers.rename,
             "not accepted: renaming is not available"
+        );
+        ensure!(
+            readable(&q.title),
+            "not accepted: the title has hidden characters only, or changes the text direction"
         );
         self.store_once(caller, ("rename", &q.operation, &q.session), q, |tx| {
             // The first prompt gives a title only to a session without one.

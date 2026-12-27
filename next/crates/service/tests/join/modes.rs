@@ -283,3 +283,162 @@ async fn modes_apply_to_every_new_worker() -> Result<()> {
     );
     host.stop().await
 }
+
+/// Two changes are on their way when the worker answers the first one, and
+/// then the person returns to that value. The old answer proves nothing.
+async fn answer_of_an_earlier_change(option: &str, first: &str, second: &str) -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let cfg = config(root.path())?;
+    let mut data: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
+    data["session_options"] = json!(true);
+    fs::write(&cfg, data.to_string())?;
+    let mut host = Process::start(&cfg).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut ws = online(&host, &key, &enc).await?;
+    let create = json!({"tag":"create","session":"n-a","provider":"codex","operation":"one","first":"first",option:first});
+    api(&host, &create).await?;
+    let mut start = next(&mut ws, "ensure_session").await?;
+    start["session"]
+        .as_object_mut()
+        .unwrap()
+        .remove("initial_config_preferences");
+    let set = |operation: &str, value: &str| json!({"tag":"set_option","session":"n-a","option":option,"operation":operation,"value":value});
+    let id = if option == "effort" {
+        "reasoning_effort"
+    } else {
+        option
+    };
+    let report = |value: &str| json!({"event":"config_options","options":[{"id":id,"currentValue":value,"options":[{"value":first},{"value":second},{"value":"third"}]}]});
+    send(
+        &mut ws,
+        json!({"type":"snapshot","worker":snapshot(&start)}),
+    )
+    .await?;
+    event(&mut ws, 1, report(second)).await?;
+    event(&mut ws, 2, json!({"event":"status","state":"running"})).await?;
+    let mut last = 2;
+    for (operation, value) in [("", first), ("two", second), ("three", first)] {
+        if !operation.is_empty() {
+            api(&host, &set(operation, value)).await?;
+        }
+        assert_eq!(next(&mut ws, "set_config_option").await?["value"], value);
+        if operation == "two" {
+            last += 1;
+            event(&mut ws, last, report(first)).await?;
+            no_prompt(&mut ws, last).await?;
+        }
+    }
+    // The worker reports a change more than once. This is still the first.
+    event(&mut ws, 4, report(first)).await?;
+    no_prompt(&mut ws, 4).await?;
+    until(&host, |p| {
+        p["summary"]["issue"]["reason"]
+            .as_str()
+            .is_some_and(|r| r.contains("an earlier change"))
+    })
+    .await?;
+    // The order also outlives the service.
+    host.child.kill().await?;
+    drop(ws);
+    let host = Process::start(&cfg).await?;
+    let mut w = snapshot(&start);
+    w["last_runtime_seq"] = json!(4);
+    let mut ws = inventory(&host, &key, &enc, w).await?;
+    event(&mut ws, 5, report(first)).await?;
+    no_prompt(&mut ws, 5).await?;
+    event(&mut ws, 6, report(second)).await?;
+    no_prompt(&mut ws, 6).await?;
+    event(&mut ws, 7, report(first)).await?;
+    let prompt = next(&mut ws, "prompt").await?;
+    assert_eq!(prompt["content"][0]["text"], "first");
+    host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged session Pack"]
+async fn modes_answer_of_an_earlier_change() -> Result<()> {
+    answer_of_an_earlier_change("mode", NAMES[0], NAMES[3]).await
+}
+
+#[tokio::test]
+#[ignore = "staged session Pack"]
+async fn modes_answer_of_an_earlier_model() -> Result<()> {
+    answer_of_an_earlier_change("model", "small", "large").await
+}
+
+#[tokio::test]
+#[ignore = "staged session Pack"]
+async fn modes_answer_of_an_earlier_effort() -> Result<()> {
+    answer_of_an_earlier_change("effort", "low", "high").await
+}
+
+/// A change that is never answered does not close the session: its failure
+/// is an answer, and so is one to a later value that nothing else reports.
+#[tokio::test]
+#[ignore = "staged session Pack"]
+async fn modes_change_without_an_answer() -> Result<()> {
+    for failed in [true, false] {
+        let root = tempfile::tempdir()?;
+        let host = Process::start(&config(root.path())?).await?;
+        let (key, enc) = enroll(&host, root.path()).await?;
+        let mut ws = online(&host, &key, &enc).await?;
+        api(&host, &creation()).await?;
+        let start = next(&mut ws, "ensure_session").await?;
+        send(
+            &mut ws,
+            json!({"type":"snapshot","worker":snapshot(&start)}),
+        )
+        .await?;
+        event(&mut ws, 1, report(NAMES[3], &NAMES)).await?;
+        event(&mut ws, 2, json!({"event":"status","state":"running"})).await?;
+        next(&mut ws, "set_config_option").await?;
+        if failed {
+            let error = json!({"event":"error","message":"set mode: refused"});
+            event(&mut ws, 3, error).await?;
+        } else {
+            event(&mut ws, 3, report(NAMES[3], &NAMES)).await?;
+        }
+        no_prompt(&mut ws, 3).await?;
+        api(&host, &set("two", NAMES[3])).await?;
+        assert_eq!(next(&mut ws, "set_config_option").await?["value"], NAMES[3]);
+        event(&mut ws, 4, report(NAMES[3], &NAMES)).await?;
+        if !failed {
+            no_prompt(&mut ws, 4).await?;
+            api(&host, &set("three", NAMES[1])).await?;
+            assert_eq!(next(&mut ws, "set_config_option").await?["value"], NAMES[1]);
+            event(&mut ws, 5, report(NAMES[1], &NAMES)).await?;
+        }
+        next(&mut ws, "prompt").await?;
+        host.stop().await?;
+    }
+    Ok(())
+}
+
+/// The first of three changes never reached the worker.
+#[tokio::test]
+#[ignore = "staged session Pack"]
+async fn modes_lost_change_before_two_others() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let host = Process::start(&config(root.path())?).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut ws = online(&host, &key, &enc).await?;
+    api(&host, &creation()).await?;
+    let start = next(&mut ws, "ensure_session").await?;
+    send(
+        &mut ws,
+        json!({"type":"snapshot","worker":snapshot(&start)}),
+    )
+    .await?;
+    event(&mut ws, 1, report(NAMES[3], &NAMES)).await?;
+    event(&mut ws, 2, json!({"event":"status","state":"running"})).await?;
+    next(&mut ws, "set_config_option").await?;
+    for (operation, value) in [("two", NAMES[1]), ("three", NAMES[0])] {
+        api(&host, &set(operation, value)).await?;
+        assert_eq!(next(&mut ws, "set_config_option").await?["value"], value);
+    }
+    event(&mut ws, 3, report(NAMES[1], &NAMES)).await?;
+    no_prompt(&mut ws, 3).await?;
+    event(&mut ws, 4, report(NAMES[0], &NAMES)).await?;
+    next(&mut ws, "prompt").await?;
+    host.stop().await
+}

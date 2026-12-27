@@ -36,7 +36,7 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
  FROM tails t JOIN transcript_events e ON e.session=t.session AND e.epoch=t.epoch AND e.seq>t.previous AND e.seq<=t.applied),
  bases AS MATERIALIZED (SELECT DISTINCT session,coalesce((SELECT max(position) FROM service_frames f WHERE f.session=m.session),0) AS base FROM missing m)
  INSERT INTO service_frames SELECT session,base+n,epoch,seq,0,
- CASE WHEN kind IN ('context_usage','config_options') THEN kind END FROM missing JOIN bases USING(session);")?;
+ CASE WHEN kind IN ('context_usage','config_options','error') THEN kind END FROM missing JOIN bases USING(session);")?;
     Ok(())
 }
 
@@ -50,7 +50,8 @@ pub(super) fn index(
     tx.execute("INSERT INTO service_frames
         SELECT ?1,(SELECT coalesce(max(position),0)+1 FROM service_frames WHERE session=?1),?2,?3,?4,
         CASE WHEN json_valid(frame) THEN CASE json_extract(frame,'$.frame.event.event')
-          WHEN 'context_usage' THEN 'context_usage' WHEN 'config_options' THEN 'config_options' END END
+          WHEN 'context_usage' THEN 'context_usage' WHEN 'config_options' THEN 'config_options'
+          WHEN 'error' THEN 'error' END END
         FROM transcript_events WHERE session=?1 AND epoch=?2 AND seq=?3",
         (session,worker,seq,now))?;
     Ok(())

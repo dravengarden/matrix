@@ -188,6 +188,12 @@ on every new worker, and a prompt waits until that worker reports exactly
 this mode. This holds after the flag is switched off as well. A running turn
 keeps the mode it started with and takes no additions after a change.
 
+A report names a value, not the change it belongs to. The worker handles
+changes in order, so a report confirms a choice only after the changes sent
+before it were answered, or when nothing sent earlier can report that value.
+A change that stays without an answer keeps the prompt; another value, or End
+and Resume, frees it. Model and effort follow the same rule.
+
 An agent cannot choose a mode. A session it creates or prompts runs with no
 more than the narrower of its own chosen and running mode. A provider without
 modes is refused in that case.

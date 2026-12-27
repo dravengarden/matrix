@@ -10,7 +10,16 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
         "CREATE TABLE IF NOT EXISTS service_options(
  session TEXT NOT NULL, name TEXT NOT NULL, initial TEXT, desired TEXT NOT NULL,
  revision INTEGER NOT NULL, sent TEXT, sent_revision INTEGER, after_seq INTEGER, PRIMARY KEY(session,name)
- ) STRICT;",
+ ) STRICT;
+ -- The changes a worker still has before it, in the order they were sent.
+ -- repeated: a report of this value can still come from before the change.
+ -- again: sent more than once, so a failure does not say which one it was.
+ CREATE TABLE IF NOT EXISTS service_changes(
+ id INTEGER PRIMARY KEY, session TEXT NOT NULL, worker TEXT NOT NULL, name TEXT NOT NULL,
+ value TEXT NOT NULL, after_seq INTEGER NOT NULL, repeated INTEGER NOT NULL,
+ again INTEGER NOT NULL DEFAULT 0
+ ) STRICT;
+ CREATE INDEX IF NOT EXISTS service_change_order ON service_changes(session,name,id);",
     )?;
     Ok(())
 }
@@ -189,6 +198,8 @@ impl Joined {
                 state: IssueState::Waiting,
                 reason: if change.missing {
                     "The worker does not offer the chosen access mode. Choose another one."
+                } else if change.behind {
+                    "The worker has not answered an earlier change yet. If this stays, choose another value, or end and resume the session."
                 } else if change.name == modes::OPTION {
                     "Waiting for the worker to confirm the access mode before the next prompt."
                 } else {
@@ -235,6 +246,7 @@ impl Joined {
                     (worker, v.position, s, &change.name, change.revision, worker),
                 )?;
                 ensure!(updated == 1, "stale preference");
+                write_change(tx, s, worker, &change, v.position)?;
                 Ok(
                     tx.query_row("SELECT 'option:'||lower(hex(randomblob(16)))", [], |r| {
                         r.get(0)
@@ -257,6 +269,123 @@ pub(super) struct Change {
     revision: u64,
     send: bool,
     missing: bool,
+    /// The worker reports this value already.
+    current: bool,
+    /// Everything was sent, and an earlier change has no answer.
+    behind: bool,
+}
+
+struct Sent {
+    id: i64,
+    value: Value,
+    after: u64,
+    repeated: bool,
+    again: bool,
+    answered: Option<u64>,
+}
+
+/// The changes sent to this worker, each with the position of its own answer.
+/// A report names a value, not a change, but the worker handles the changes in
+/// their order. A value that can have been reported before is therefore only an
+/// answer once the change before it was answered. A value that nothing earlier
+/// can report also proves that the changes before it are done or were lost.
+fn sent_changes(tx: &Transaction<'_>, s: &str, worker: &str, name: &str) -> Result<Vec<Sent>> {
+    let mut stmt = tx.prepare_cached(
+        "SELECT id,value,after_seq,repeated,again FROM service_changes
+         WHERE session=? AND name=? AND worker=? ORDER BY id",
+    )?;
+    let mut sent = Vec::new();
+    let mut rows = stmt.query((s, name, worker))?;
+    while let Some(row) = rows.next()? {
+        sent.push(Sent {
+            id: row.get(0)?,
+            value: serde_json::from_str(&row.get::<_, String>(1)?)?,
+            after: row.get(2)?,
+            repeated: row.get(3)?,
+            again: row.get(4)?,
+            answered: None,
+        });
+    }
+    let Some(first) = sent.first() else {
+        return Ok(sent);
+    };
+    let mut stmt = tx.prepare_cached(
+        "SELECT f.seq,e.frame FROM service_frames f JOIN transcript_events e USING(session,epoch,seq)
+         WHERE f.session=? AND f.epoch=? AND f.kind IN ('config_options','error') AND f.seq>?
+         ORDER BY f.position",
+    )?;
+    let failure = format!("set {name}: ");
+    let mut rows = stmt.query((s, worker, first.after))?;
+    while sent.last().is_some_and(|c| c.answered.is_none())
+        && let Some(row) = rows.next()?
+    {
+        let seq: u64 = row.get(0)?;
+        let frame: Value = serde_json::from_str(&row.get::<_, String>(1)?).unwrap_or_default();
+        let event = &frame["frame"]["event"];
+        let failed = event["message"]
+            .as_str()
+            .is_some_and(|m| m.starts_with(&failure));
+        let reported = option(event, name).map(|o| &o["currentValue"]);
+        let from = sent
+            .iter()
+            .rposition(|c| c.answered.is_some())
+            .map_or(0, |i| i + 1);
+        for (n, change) in sent[from..].iter_mut().enumerate() {
+            let next = n == 0;
+            if seq > change.after
+                && (reported == Some(&change.value) && (next || !change.repeated)
+                    || failed && next && !change.again)
+            {
+                change.answered = Some(seq);
+                break;
+            }
+        }
+    }
+    Ok(sent)
+}
+
+fn write_change(
+    tx: &Transaction<'_>,
+    s: &str,
+    worker: &str,
+    change: &Change,
+    position: u64,
+) -> Result<()> {
+    let sent = sent_changes(tx, s, worker, &change.name)?;
+    let done = sent
+        .iter()
+        .rfind(|c| c.answered.is_some())
+        .map_or(0, |c| c.id);
+    tx.execute(
+        "DELETE FROM service_changes WHERE session=? AND name=? AND (worker<>? OR id<=?)",
+        (s, &change.name, worker, done),
+    )?;
+    let open: Vec<_> = sent.iter().filter(|c| c.id > done).collect();
+    // The same value once more: an answer to either is one to both.
+    if let Some(last) = open.last().filter(|c| c.value == change.value) {
+        tx.execute("UPDATE service_changes SET again=1 WHERE id=?", [last.id])?;
+        return Ok(());
+    }
+    tx.execute(
+        "INSERT INTO service_changes(session,worker,name,value,after_seq,repeated)
+         VALUES(?,?,?,?,?,?)",
+        (
+            s,
+            worker,
+            &change.name,
+            change.value.to_string(),
+            position,
+            change.current || open.iter().any(|c| c.value == change.value),
+        ),
+    )?;
+    Ok(())
+}
+
+fn option<'a>(event: &'a Value, name: &str) -> Option<&'a Value> {
+    event["options"]
+        .as_array()?
+        .iter()
+        .find(|o| o["id"] == name)
 }
 pub(super) fn pending(tx: &Transaction<'_>, v: &View) -> Result<Option<Change>> {
     let s = &v.binding.launch.session_id;
@@ -291,14 +420,17 @@ pub(super) fn pending(tx: &Transaction<'_>, v: &View) -> Result<Option<Change>> 
                 ))
             },
         )?;
-        let found = frame["frame"]["event"]["options"]
-            .as_array()
-            .and_then(|list| list.iter().find(|o| o["id"] == name));
+        let found = option(&frame["frame"]["event"], &name);
         // Even if a person reselects the old value, a report preceding
-        // the previous write cannot confirm that it is still in effect.
+        // the previous write cannot confirm that it is still in effect,
+        // and neither can one that belongs to an earlier change.
+        let current = found.is_some_and(|o| o["currentValue"] == value);
         if caught_up
-            && found.is_some_and(|o| o["currentValue"] == value)
+            && current
             && (!same_worker || seq > after)
+            && sent_changes(tx, s, worker, &name)?
+                .last()
+                .is_none_or(|c| c.answered.is_some())
         {
             continue;
         }
@@ -309,6 +441,8 @@ pub(super) fn pending(tx: &Transaction<'_>, v: &View) -> Result<Option<Change>> 
             revision,
             send: caught_up && !(same_worker && same_revision) && found.is_some() && !missing,
             missing,
+            current,
+            behind: caught_up && current && same_worker && same_revision,
         }));
     }
     Ok(None)

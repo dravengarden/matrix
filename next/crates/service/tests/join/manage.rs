@@ -33,7 +33,14 @@ async fn manage_a_title_is_changed_once() -> Result<()> {
     assert!(api(&host, &rename("two", "Other")).await.is_err());
     // Neither the operation of the creation nor a title that is none.
     assert!(api(&host, &rename("one", "Mine")).await.is_err());
-    for title in ["", " Mine", "two\nlines", &"a".repeat(161)] {
+    for title in [
+        "",
+        " Mine",
+        "two\nlines",
+        &"a".repeat(161),
+        "\u{200b}\u{feff}",
+        "a\u{202e}b",
+    ] {
         assert!(api(&host, &rename("bad", title)).await.is_err());
     }
     let missing = json!({"tag":"rename","session":"n-b","operation":"two","title":"Mine"});
