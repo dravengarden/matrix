@@ -7,9 +7,9 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
 use account_authority::{
-    Alone, Answer, Aside, Attempt, Authority, By, Carried, Clock, Kind, Lift, Limits, Login, Now,
-    Place, Points, Policy, Refusal, Report, Reported, Sent, Signal, SignalRule, State, Step, Store,
-    Stream,
+    Alone, Answer, Aside, Attempt, Authority, By, Carried, Clock, Extra, Failed, Kind, Lift,
+    Limits, Login, Now, Place, Points, Policy, Refusal, Report, Reported, Sent, Signal, SignalRule,
+    State, Step, Store, Stream, Taken,
 };
 
 pub const ACCOUNT: &str = "account";
@@ -70,12 +70,15 @@ pub fn policy() -> Policy {
             per_hour: 3,
         },
         admission_needed: true,
-        confirm_needed: true,
+        confirm_needed: false,
         places: BTreeSet::from([place()]),
         signals: BTreeMap::from([
-            ("sign_in".into(), rule("sign_in_rejected", Lift::Login)),
-            ("verify".into(), rule("verification", Lift::Person)),
-            ("limit".into(), rule("usage_limit", Lift::Time)),
+            (
+                "sign_in".into(),
+                vec![rule("sign_in_rejected", Lift::Login)],
+            ),
+            ("verify".into(), vec![rule("verification", Lift::Person)]),
+            ("limit".into(), vec![rule("usage_limit", Lift::Time)]),
         ]),
         unlisted_signal_holds: false,
         longest_hold_ms: 8 * 24 * HOUR,
@@ -141,6 +144,8 @@ pub struct Kept {
     pub disk: Arc<Mutex<Disk>>,
     /// Runs while a save is on its way.
     pub during: Arc<Mutex<Option<Hook>>>,
+    /// Who opened each account last.
+    pub owners: Arc<Mutex<BTreeMap<String, u64>>>,
 }
 
 impl Kept {
@@ -163,28 +168,42 @@ impl Kept {
 }
 
 impl Store for Kept {
-    fn load(&self, account: &str) -> Result<Option<Vec<u8>>, String> {
-        Ok(self.disk.lock().unwrap().texts.get(account).cloned())
+    fn take(&self, account: &str) -> Result<Taken, String> {
+        let mut owners = self.owners.lock().unwrap();
+        let owner = owners.entry(account.into()).or_default();
+        *owner += 1;
+        Ok(Taken {
+            owner: *owner,
+            state: self.disk.lock().unwrap().texts.get(account).cloned(),
+        })
     }
 
-    fn save(&self, account: &str, was: u64, state: &[u8]) -> Result<(), String> {
+    fn save(&self, account: &str, owner: u64, state: &[u8]) -> Result<(), String> {
         if let Some(hook) = &*self.during.lock().unwrap() {
             hook();
+        }
+        let owners = self.owners.lock().unwrap();
+        if owners.get(account) != Some(&owner) {
+            return Err("another owner".into());
         }
         let mut disk = self.disk.lock().unwrap();
         if disk.fault == Fault::Before {
             return Err("disk".into());
-        }
-        let known = disk.texts.get(account);
-        let known = known.map_or(0, |text| State::read(text).unwrap().rev);
-        if known != was {
-            return Err("another revision".into());
         }
         disk.texts.insert(account.into(), state.to_vec());
         if disk.fault == Fault::After {
             return Err("disk".into());
         }
         Ok(())
+    }
+
+    fn while_owned(&self, account: &str, owner: u64, write: &mut dyn FnMut()) -> bool {
+        let owners = self.owners.lock().unwrap();
+        let owned = owners.get(account) == Some(&owner);
+        if owned {
+            write();
+        }
+        owned
     }
 }
 
@@ -248,7 +267,6 @@ pub fn attempt(kind: Kind, session: &str, number: u64) -> Attempt {
         place: place(),
         login: 1,
         groups: None,
-        confirms: true,
     }
 }
 
@@ -336,7 +354,7 @@ impl World {
     pub fn empty(policy: Policy) -> Self {
         let (kept, time) = (Kept::default(), Time::default());
         let accounts = Arc::new(Authority::new(kept.clone(), time.clone()));
-        accounts.open(ACCOUNT, policy.clone(), &[], false).unwrap();
+        accounts.open(ACCOUNT, policy.clone(), &[], None).unwrap();
         Self {
             kept,
             time,
@@ -349,7 +367,7 @@ impl World {
     pub fn with(policy: Policy) -> Self {
         let world = Self::empty(policy);
         for step in steps(carried()) {
-            world.accounts.handover(ACCOUNT, step).unwrap();
+            world.hand(1, step).unwrap();
         }
         world.time.pass(11 * MINUTE);
         world
@@ -357,6 +375,10 @@ impl World {
 
     pub fn new() -> Self {
         Self::with(policy())
+    }
+
+    pub fn hand(&self, number: u64, step: Step) -> Result<Answer, Failed> {
+        self.accounts.handover(ACCOUNT, number, step)
     }
 
     /// The process is gone, and another one opens the account.
@@ -367,7 +389,7 @@ impl World {
     pub fn reopen(&mut self, older: bool) {
         self.accounts = Arc::new(Authority::new(self.kept.clone(), self.time.clone()));
         self.accounts
-            .open(ACCOUNT, self.policy.clone(), &[], older)
+            .open(ACCOUNT, self.policy.clone(), &[], older.then_some(LOST))
             .unwrap();
         self.accounts.admission(ACCOUNT, Some(true)).unwrap();
     }
@@ -397,5 +419,15 @@ impl World {
 
     pub fn state(&self) -> State {
         self.accounts.state(ACCOUNT).unwrap()
+    }
+}
+
+/// What an older copy may have lost.
+pub const LOST: u64 = 1_000;
+
+pub fn extra_signal(name: &str, rule: SignalRule) -> Extra {
+    Extra {
+        signals: BTreeMap::from([(name.into(), rule)]),
+        ..Extra::default()
     }
 }
