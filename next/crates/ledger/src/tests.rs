@@ -1,3 +1,4 @@
+mod recovery;
 use crate::{Item, Journal, Status};
 use account_authority::{State, Store};
 use actor_contract::*;
@@ -8,10 +9,14 @@ use std::{
 };
 use tempfile::{TempDir, tempdir};
 
+fn witness(path: &Path) -> PathBuf {
+    path.parent().unwrap().join("stamp")
+}
+
 fn fixture() -> (TempDir, PathBuf, Journal) {
     let parent = tempdir().unwrap();
     let path = parent.path().join("journal");
-    let db = Journal::create(&path).unwrap();
+    let db = Journal::create(&path, &witness(&path)).unwrap();
     (parent, path, db)
 }
 
@@ -70,10 +75,10 @@ fn claim(db: &Journal) -> Attempt {
 #[test]
 fn replay_has_one_complete_receipt() {
     let (_dir, path, mut db) = fixture();
-    assert!(Journal::open(&path).is_err());
+    assert!(Journal::open(&path, &witness(&path)).is_err());
     prepared(&mut db);
     drop(db);
-    let mut db = Journal::open(&path).unwrap();
+    let mut db = Journal::open(&path, &witness(&path)).unwrap();
     assert_eq!(db.commit(turn()).unwrap(), Commit::AlreadyApplied);
     assert!(!db.accept("a", "i", &input()).unwrap());
     let mut changed = turn();
@@ -110,7 +115,7 @@ fn conflict_at_last_insert_rolls_everything_back() {
     t.proposal.effects.push(t.proposal.effects[0].clone());
     assert!(db.commit(t).is_err());
     drop(db);
-    let mut db = Journal::open(&path).unwrap();
+    let mut db = Journal::open(&path, &witness(&path)).unwrap();
     assert_eq!(db.read("a", None).unwrap(), None);
     assert_eq!(db.next("b", 20).unwrap(), None);
     assert_eq!(db.next("a", 20).unwrap(), Some(("i".into(), input())));
@@ -197,12 +202,13 @@ fn numbers_span_destinations_and_survive_restart() {
     prepared(&mut db);
     assert_eq!(claim(&db).number, 1);
     drop(db);
-    let mut db = Journal::open(&path).unwrap();
+    let mut db = Journal::open(&path, &witness(&path)).unwrap();
     for (key, scope, number) in [("q", "s", 2), ("r", "z", 1)] {
         let mut t = turn();
         t.actor = key.into();
         t.proposal.messages.clear();
         t.proposal.effects[0].effect_id = key.into();
+        db.accept(key, "i", &input()).unwrap();
         db.commit(t).unwrap();
         let mut dest = reference(key);
         dest.session = key.into();
@@ -224,7 +230,11 @@ fn snapshot_replace_requires_the_last_revision() {
     assert!(db.save("s", 2, b"{}").is_err());
     drop(db);
     assert_eq!(
-        Journal::open(&path).unwrap().load("s").unwrap().unwrap(),
+        Journal::open(&path, &witness(&path))
+            .unwrap()
+            .load("s")
+            .unwrap()
+            .unwrap(),
         snapshot(2)
     );
 }
@@ -242,7 +252,7 @@ fn old_copy_stays_closed_and_keeps_text() {
     drop(db);
     fs::copy(saved, file).unwrap();
     for _ in 0..2 {
-        let db = Journal::open(&path).unwrap();
+        let db = Journal::open(&path, &witness(&path)).unwrap();
         assert!(db.needs_review());
         assert_eq!(
             db.item("a", "i").unwrap(),
@@ -262,8 +272,8 @@ fn missing_witness_blocks_unclaimed_work() {
     let (_dir, path, mut db) = fixture();
     prepared(&mut db);
     drop(db);
-    fs::remove_file(path.join("generation")).unwrap();
-    let db = Journal::open(&path).unwrap();
+    fs::remove_file(witness(&path)).unwrap();
+    let db = Journal::open(&path, &witness(&path)).unwrap();
     assert!(db.needs_review());
     assert_eq!(db.item("a", "i").unwrap().unwrap().status, Status::Held);
     assert!(db.claim("s", "a", Some("i"), &reference("e")).is_err());
@@ -280,7 +290,7 @@ fn child() {
     let Ok(dir) = std::env::var("TEST_JOURNAL") else {
         return;
     };
-    let mut db = Journal::open(Path::new(&dir)).unwrap();
+    let mut db = Journal::open(Path::new(&dir), &witness(Path::new(&dir))).unwrap();
     match std::env::var("TEST_OP").unwrap().as_str() {
         "accept" => {
             db.accept("a", "i", &input()).unwrap();
@@ -306,7 +316,10 @@ fn child() {
 #[test]
 fn stop_at_each_boundary() {
     for op in ["accept", "commit", "claim", "recover", "settle", "save"] {
-        for point in ["before", "published", "after"] {
+        for point in ["before", "published", "committed", "after", "result"] {
+            if point == "result" && !matches!(op, "recover" | "settle") {
+                continue;
+            }
             let (_dir, path, mut db) = fixture();
             if op == "commit" {
                 db.accept("a", "i", &input()).unwrap();
@@ -331,9 +344,9 @@ fn stop_at_each_boundary() {
                 .unwrap()
                 .status;
             assert_eq!(status.code(), Some(91), "{op} {point}");
-            let db = Journal::open(&path).unwrap();
-            assert_eq!(db.needs_review(), point == "published", "{op} {point}");
-            let applied = point == "after";
+            let db = Journal::open(&path, &witness(&path)).unwrap();
+            assert!(!db.needs_review(), "{op} {point}");
+            let applied = matches!(point, "after" | "committed");
             match op {
                 "accept" => assert_eq!(db.item("a", "i").unwrap().is_some(), applied),
                 "commit" => {
@@ -383,7 +396,7 @@ fn independent_read_and_corrupt_records() {
 fn changed_witness_cannot_be_overwritten() {
     let (_dir, path, mut db) = fixture();
     prepared(&mut db);
-    let witness = path.join("generation");
+    let witness = witness(&path);
     fs::write(&witness, [0; 32]).unwrap();
     assert!(db.claim("s", "a", None, &reference("e")).is_err());
     assert!(db.needs_review());
@@ -401,7 +414,10 @@ fn earlier_item_has_one_attempt_even_across_turns() {
     next.proposal.timers.clear();
     next.proposal.messages.clear();
     next.proposal.effects[0].effect_id = "f".into();
-    assert_eq!(db.commit(next).unwrap(), Commit::Committed);
+    assert_eq!(
+        db.commit_for(next, &[("f", "i")], |_| Ok(())).unwrap(),
+        Commit::Committed
+    );
     db.claim("s", "a", Some("i"), &reference("f")).unwrap();
     assert!(db.claim("s", "a", Some("i"), &reference("e")).is_err());
     assert!(db.next("a", 12).unwrap().is_none());
@@ -426,6 +442,7 @@ fn pending_limit_is_per_recipient() {
 #[test]
 fn position_and_turn_commit_together() -> anyhow::Result<()> {
     let (_dir, path, mut db) = fixture();
+    db.accept("a", "i", &input())?;
     db.write_with(|tx| Ok(tx.execute_batch("CREATE TABLE positions(n INTEGER) STRICT;")?))?;
     db.write_with(|tx| Ok(tx.execute_batch("INSERT INTO positions VALUES(0);")?))?;
     let position = |db: &Journal| {
@@ -442,7 +459,7 @@ fn position_and_turn_commit_together() -> anyhow::Result<()> {
         .is_err()
     );
     drop(db);
-    let mut db = Journal::open(&path)?;
+    let mut db = Journal::open(&path, &witness(&path))?;
     assert_eq!(position(&db)?, 0);
     assert_eq!(db.read("a", None)?, None);
     assert_eq!(
@@ -462,6 +479,7 @@ fn position_and_turn_commit_together() -> anyhow::Result<()> {
 #[test]
 fn callback_cannot_finish_a_partial_turn() {
     let (_dir, _, mut db) = fixture();
+    db.accept("a", "i", &input()).unwrap();
     for statement in ["COMMIT", "DELETE FROM log", "UPDATE home SET blocked=0"] {
         assert!(
             db.commit_with(turn(), |tx| {
@@ -475,5 +493,103 @@ fn callback_cannot_finish_a_partial_turn() {
     assert!(
         db.read_with(|tx| Ok(tx.execute_batch("CREATE TABLE extra(k)")?))
             .is_err()
+    );
+}
+
+#[test]
+fn recorded_interface() {
+    let mut api = Vec::new();
+    for file in fs::read_dir("src").unwrap() {
+        let path = file.unwrap().path();
+        if path.extension().is_none_or(|ext| ext != "rs") || path.ends_with("tests.rs") {
+            continue;
+        }
+        let source = fs::read_to_string(path).unwrap();
+        let mut lines = source.lines().map(str::trim);
+        while let Some(line) = lines.next() {
+            let mut entry = line.to_owned();
+            if line.starts_with("pub fn ")
+                || (line.starts_with("impl ") && line.ends_with(" for Journal {"))
+            {
+                while !entry.ends_with('{') {
+                    entry.push(' ');
+                    entry.push_str(lines.next().unwrap());
+                }
+                entry = entry.trim_end_matches('{').trim_end().into();
+            } else if line.starts_with("pub struct Journal(") {
+                entry = "pub struct Journal".into();
+            } else if line.starts_with("pub enum ") || line.starts_with("pub struct ") {
+                while !entry.ends_with('}') {
+                    entry.push(' ');
+                    entry.push_str(lines.next().unwrap());
+                }
+            } else if !line.starts_with("pub ") {
+                continue;
+            }
+            api.push(entry);
+        }
+    }
+    api.sort();
+    assert_eq!(api.join("\n"), include_str!("../api.txt").trim_end());
+}
+
+#[test]
+fn command_requires_explicit_acceptance() {
+    let (_dir, _, mut db) = fixture();
+    let mut t = turn();
+    assert!(
+        db.command_with(t.clone(), &input(), |_| panic!("missing"))
+            .is_err()
+    );
+    t.proposal.answer = Some(decode(br#"{"tag":"not_accepted","reason":"full"}"#).unwrap());
+    assert!(
+        db.command_with(t.clone(), &input(), |_| panic!("refused"))
+            .is_err()
+    );
+    assert!(db.commit(t.clone()).is_err());
+    assert!(db.item("a", "i").unwrap().is_none());
+    t.proposal.answer = Some(decode(br#"{"tag":"accepted"}"#).unwrap());
+    assert!(
+        db.command_with(t.clone(), &input(), |_| anyhow::bail!("cancel"))
+            .is_err()
+    );
+    assert!(db.item("a", "i").unwrap().is_none());
+    assert_eq!(
+        db.command_with(t.clone(), &input(), |_| Ok(())).unwrap(),
+        Commit::Committed
+    );
+    assert_eq!(db.item("a", "i").unwrap().unwrap().input, input());
+    assert_eq!(
+        db.command_with(t.clone(), &input(), |_| panic!("duplicate"))
+            .unwrap(),
+        Commit::AlreadyApplied
+    );
+    let different = Input::Message(Message {
+        tag: MessageTag::Message,
+        payload: "other".into(),
+    });
+    assert!(
+        db.command_with(t, &different, |_| panic!("changed"))
+            .is_err()
+    );
+}
+
+#[test]
+fn one_destination_keeps_its_scope() {
+    let (_dir, _, mut db) = fixture();
+    prepared(&mut db);
+    claim(&db);
+    let mut t = turn();
+    t.input_id = "t".into();
+    t.source_pos = 2;
+    t.expected_rev = 1;
+    t.proposal.effects[0].effect_id = "f".into();
+    t.proposal.timers.clear();
+    t.proposal.messages.clear();
+    db.commit(t).unwrap();
+    assert!(db.claim("z", "a", None, &reference("f")).is_err());
+    assert_eq!(
+        db.claim("s", "a", None, &reference("f")).unwrap().0.number,
+        2
     );
 }

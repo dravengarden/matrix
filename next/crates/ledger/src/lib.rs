@@ -3,6 +3,8 @@
 mod attached;
 mod attempts;
 mod database;
+mod pages;
+pub use pages::{Cause, Entry, Pending, Unresolved};
 mod snapshots;
 mod turns;
 

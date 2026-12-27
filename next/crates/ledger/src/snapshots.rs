@@ -64,3 +64,29 @@ impl Store for Journal {
             .map_err(|e| e.to_string())
     }
 }
+
+pub(crate) fn restrict(tx: &rusqlite::Transaction<'_>) -> anyhow::Result<()> {
+    let mut stmt = tx.prepare("SELECT scope,revision,state FROM snapshots ORDER BY scope")?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let scope: String = row.get(0)?;
+        let revision: u64 = row.get(1)?;
+        let bytes: Vec<u8> = row.get(2)?;
+        checked(&bytes, revision).map_err(anyhow::Error::msg)?;
+        let mut state = State::read(&bytes).map_err(anyhow::Error::msg)?;
+        state.rev += 1;
+        state.looping = true;
+        state.strangers = true;
+        state.used.spent = true;
+        state.admitted = None;
+        state.owner = account_authority::Owner::Unknown;
+        for slot in state.sessions.values_mut() {
+            slot.used.spent = true;
+        }
+        tx.execute(
+            "UPDATE snapshots SET state=?,revision=? WHERE scope=?",
+            params![serde_json::to_vec(&state)?, state.rev, scope],
+        )?;
+    }
+    Ok(())
+}

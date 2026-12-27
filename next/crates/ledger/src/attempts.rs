@@ -1,13 +1,17 @@
 //! Adapted from actor_ledger/effects.rs at 68e580ad7ad79c634f211474a3e522253b27a265.
 //! All classes use one reservation. Only native reconciliation can resolve it.
 use crate::{Journal, MAX, decode, encode, id};
-use actor_contract::{Attempt, AttemptRef, Effect, Input, Outcome};
+use actor_contract::{
+    Attempt, AttemptRef, CommandAnswer, Effect, EffectResult, EffectResultTag, Input, Outcome,
+    Unknown, UnknownTag,
+};
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Status {
     Waiting,
+    Evaluated(Option<CommandAnswer>),
     Held,
     Possible(Attempt),
     Recorded(Attempt, Outcome),
@@ -19,10 +23,13 @@ pub struct Item {
     pub status: Status,
 }
 
-fn lookup(db: &Connection, key: &str) -> Result<Option<(String, Attempt, Option<Outcome>)>> {
+pub(crate) fn lookup(
+    db: &Connection,
+    key: &str,
+) -> Result<Option<(String, Attempt, Option<Outcome>)>> {
     let row = db
         .query_row(
-            "SELECT scope,session,epoch,number,outcome FROM attempts WHERE attempt_id=?",
+            "SELECT scope,destination,epoch,number,outcome FROM attempts WHERE attempt_id=?",
             [key],
             |r| {
                 Ok((
@@ -50,34 +57,7 @@ impl Journal {
     /// An accepted item's text and one native disposition, independent of state.
     pub fn item(&self, actor: &str, input_id: &str) -> Result<Option<Item>> {
         let db = self.lock()?;
-        let row = db
-            .db
-            .query_row(
-                "SELECT payload,attempt_id FROM deliveries d LEFT JOIN attempts a ON a.item=d.id
-            WHERE recipient=? AND input_id=?",
-                [actor, input_id],
-                |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Option<String>>(1)?)),
-            )
-            .optional()?;
-        row.map(|(bytes, key)| {
-            let status = match key {
-                Some(key) => {
-                    let (_, a, outcome) = lookup(&db.db, &key)?
-                        .ok_or_else(|| anyhow::anyhow!("missing reservation"))?;
-                    match outcome {
-                        None => Status::Possible(a),
-                        Some(result) => Status::Recorded(a, result),
-                    }
-                }
-                None if db.blocked => Status::Held,
-                None => Status::Waiting,
-            };
-            Ok(Item {
-                input: decode(&bytes)?,
-                status,
-            })
-        })
-        .transpose()
+        item(&db, actor, input_id)
     }
 
     /// The lookup path never grants another write.
@@ -115,11 +95,7 @@ impl Journal {
                 matches!(prior, None | Some(Outcome::Unknown(_))),
                 "already settled"
             );
-            tx.execute(
-                "UPDATE attempts SET outcome=? WHERE attempt_id=?",
-                params![bytes, attempt.attempt_id],
-            )?;
-            Ok(())
+            report(tx, &attempt.attempt_id, outcome, &bytes)
         })
     }
 }
@@ -132,26 +108,27 @@ fn reserve(
     reference: &AttemptRef,
 ) -> Result<(Attempt, Effect)> {
     let key = &reference.attempt_id;
-    let payload: Vec<u8> = tx.query_row(
-        "SELECT payload FROM effects JOIN log USING(receipt)
-                WHERE effect_id=? AND actor=?",
+    let (payload, bound, item_id): (Vec<u8>, i64, String) = tx.query_row(
+        "SELECT e.payload,e.item,d.input_id FROM effects e JOIN log l USING(receipt)
+         JOIN deliveries d ON d.id=e.item WHERE e.effect_id=?1 AND l.actor=?2 AND e.held=0
+         AND NOT EXISTS(SELECT 1 FROM deliveries WHERE recipient=?2 AND parked=1 AND critical=1)",
         [key.as_str(), actor],
-        |r| r.get(0),
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
+    ensure!(item.is_none_or(|s| s == item_id), "wrong item");
     let effect: Effect = decode(&payload)?;
     ensure!(effect.effect_id == *key, "invalid effect");
-    let item = item
-        .map(|input| {
-            tx.query_row(
-                "SELECT id FROM deliveries
-                WHERE recipient=? AND input_id=? AND consumed IS NOT NULL",
-                [actor, input],
-                |r| r.get::<_, i64>(0),
-            )
-        })
-        .transpose()?;
+    let item = bound;
+    ensure!(
+        !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM attempts WHERE destination=? AND scope<>?)",
+            params![reference.session, scope],
+            |r| r.get::<_, bool>(0)
+        )?,
+        "scope changed"
+    );
     let last: u64 = tx.query_row(
-        "SELECT coalesce(max(number),0) FROM attempts WHERE scope=?",
+        "SELECT max(coalesce(max(number),0),(SELECT coalesce(max(floor),0) FROM reviews)) FROM attempts WHERE scope=?",
         [scope],
         |r| r.get(0),
     )?;
@@ -163,7 +140,7 @@ fn reserve(
         number: last + 1,
     };
     tx.execute(
-        "INSERT INTO attempts(attempt_id,scope,number,session,epoch,item) VALUES(?,?,?,?,?,?)",
+        "INSERT INTO attempts(attempt_id,scope,number,destination,epoch,item) VALUES(?,?,?,?,?,?)",
         params![
             key,
             scope,
@@ -174,4 +151,115 @@ fn reserve(
         ],
     )?;
     Ok((attempt, effect))
+}
+
+fn report(
+    tx: &rusqlite::Transaction<'_>,
+    key: &str,
+    outcome: &Outcome,
+    bytes: &[u8],
+) -> Result<()> {
+    let tag = match outcome {
+        Outcome::Unknown(_) => "unknown",
+        Outcome::Written(_) => "written",
+        Outcome::NotWritten(_) => "refused",
+    };
+    let (actor, row): (String, i64) = tx.query_row(
+        "SELECT actor,e.rowid FROM effects e JOIN log USING(receipt) WHERE effect_id=?",
+        [key],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let mut input_id = format!("result:{tag}:{key}");
+    if input_id.len() > 256 {
+        input_id = format!("outcome:{tag}:{row}");
+    }
+    let input = Input::EffectResult(EffectResult {
+        tag: EffectResultTag::EffectResult,
+        attempt_id: key.into(),
+        outcome: outcome.clone(),
+    });
+    tx.execute(
+        "UPDATE attempts SET outcome=? WHERE attempt_id=?",
+        params![bytes, key],
+    )?;
+    #[cfg(test)]
+    crate::tests::cut("result");
+    // A result already has reserved work. Never discard it on inbox saturation.
+    tx.execute(
+        "INSERT INTO deliveries(recipient,input_id,payload,due_at_ms) VALUES(?,?,?,0)",
+        params![actor, input_id, encode(&input)?],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn recover(tx: &rusqlite::Transaction<'_>) -> Result<()> {
+    let outcome = Outcome::Unknown(Unknown {
+        tag: UnknownTag::Unknown,
+    });
+    let bytes = encode(&outcome)?;
+    while let Some(key) = tx
+        .query_row(
+            "SELECT attempt_id FROM attempts WHERE outcome IS NULL LIMIT 1",
+            [],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?
+    {
+        report(tx, &key, &outcome, &bytes)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn item(
+    db: &crate::database::Database,
+    actor: &str,
+    input_id: &str,
+) -> Result<Option<Item>> {
+    let row = db
+        .db
+        .query_row(
+            "SELECT d.payload,attempt_id,consumed,answer,parked,
+             EXISTS(SELECT 1 FROM effects WHERE item=d.id AND held=1)
+             FROM deliveries d LEFT JOIN attempts a ON a.item=d.id
+            WHERE recipient=? AND input_id=?",
+            [actor, input_id],
+            |r| {
+                Ok((
+                    r.get::<_, Vec<u8>>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, Option<i64>>(2)?,
+                    r.get::<_, Option<Vec<u8>>>(3)?,
+                    r.get::<_, bool>(4)? || r.get::<_, bool>(5)?,
+                ))
+            },
+        )
+        .optional()?;
+    row.map(|(bytes, key, consumed, answer, held)| {
+        let status = match key {
+            Some(key) => {
+                let (_, a, outcome) =
+                    lookup(&db.db, &key)?.ok_or_else(|| anyhow::anyhow!("missing reservation"))?;
+                match outcome {
+                    None => Status::Possible(a),
+                    Some(result) => Status::Recorded(a, result),
+                }
+            }
+            None if db.blocked || held => Status::Held,
+            None if consumed.is_some() => {
+                Status::Evaluated(answer.as_deref().map(decode).transpose()?)
+            }
+            None => Status::Waiting,
+        };
+        Ok(Item {
+            input: decode(&bytes)?,
+            status,
+        })
+    })
+    .transpose()
+}
+
+pub(crate) fn unknown() -> Result<Vec<u8>> {
+    encode(&Outcome::Unknown(Unknown {
+        tag: UnknownTag::Unknown,
+    }))
 }
