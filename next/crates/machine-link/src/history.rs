@@ -49,6 +49,7 @@ struct Record {
     worker: Option<String>,
     outcome: Outcome,
     refusal: Option<String>,
+    possible: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -140,7 +141,7 @@ impl History {
     pub(crate) fn stream(&self, id: &str) -> Result<&Stream, Error> {
         self.sessions.get(id).ok_or(Error::Stale)
     }
-    pub(crate) fn reserve(&mut self, req: &Request) -> Result<(), Error> {
+    pub(crate) fn reserve(&mut self, req: &Request, mut possible: bool) -> Result<bool, Error> {
         let a = &req.attempt;
         let stream = self.stream(&a.session)?;
         // The broker synthesizes ensure:<session> independently of our IDs.
@@ -186,7 +187,8 @@ impl History {
             if prior.request.attempt.session != a.session {
                 continue;
             }
-            if matches!(prior.outcome, Outcome::Unknown(_))
+            if prior.possible
+                && matches!(prior.outcome, Outcome::Unknown(_))
                 && matches!(
                     (&req.action, &prior.request.action),
                     (Action::Prompt(_), Action::Prompt(_))
@@ -198,7 +200,9 @@ impl History {
                         )
                 )
             {
-                return Err(Error::Conflict);
+                // Consume this ID even though another operation prevents I/O.
+                // A late refusal of the earlier one cannot grant a new send.
+                possible = false;
             }
         }
         self.attempts.insert(
@@ -208,17 +212,19 @@ impl History {
                 worker: stream.binding.worker.clone(),
                 outcome: unknown(),
                 refusal: None,
+                possible,
             },
         );
         self.bytes += size;
-        Ok(())
+        Ok(possible)
     }
 
     pub(crate) fn refuse(&mut self, session: &str, id: &str, proof: &str) -> Result<(), Error> {
         let Some(record) = self.attempts.get_mut(id) else {
             return Ok(());
         };
-        if record.request.attempt.session != session
+        if !record.possible
+            || record.request.attempt.session != session
             || matches!(record.request.action, Action::Start)
         {
             return Ok(());
@@ -270,6 +276,7 @@ impl History {
                 }
                 stream.turn = Some(turn_id.clone());
                 if let Some(record) = self.attempts.get_mut(command_id)
+                    && record.possible
                     && record.request.attempt.session == session
                     && record.worker.as_deref() == Some(worker)
                     && matches!(record.request.action, Action::Prompt(_))
@@ -358,7 +365,13 @@ impl Stream {
         seq.checked_sub(1)
             .and_then(|i| usize::try_from(i).ok())
             .and_then(|i| self.events.get(i))
-            .is_some_and(|old| old == text)
+            .is_some_and(|old| {
+                old == text
+                    || matches!(
+                        (machine_wire::decode(old),machine_wire::decode(text)),
+                        (Ok(original),Ok(replay)) if original==replay
+                    )
+            })
     }
     pub fn accepts(&self, s: &WorkerSnapshot) -> bool {
         self.binding.worker.as_ref() == Some(&s.worker_epoch)

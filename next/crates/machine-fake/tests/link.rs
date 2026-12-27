@@ -578,3 +578,48 @@ fn a_reserved_start_receipt_cannot_refuse_a_prompt() {
     unknown(run(link.lookup("ensure:n-a")));
     assert!(peer.commands().is_empty());
 }
+
+#[test]
+fn replay_ignores_layout_but_never_overwrites_a_committed_event() {
+    let (store, link) = setup(Some("w"));
+    let peer = Machine::new(&store, None);
+    let c = open(&link, &peer, "c", vec![worker(0)]).unwrap();
+    let text = event(1, json!({"event":"ready"}));
+    peer.deliver(&link, c, &text, 3).unwrap();
+    peer.deliver(&link, c, &format!("  {text}\n"), 4).unwrap();
+    let other = event(1, json!({"event":"error","message":"other"}));
+    assert_eq!(peer.deliver(&link, c, &other, 5), Err(Error::Conflict));
+    assert_eq!(store.kept(), [other]);
+    let page = run(link.follow("n-a", "")).unwrap();
+    assert_eq!(page.events.len(), 1);
+    assert_eq!(page.events[0].payload, text);
+}
+
+#[test]
+fn snapshot_behind_committed_events_cannot_authorize_another_prompt() {
+    let (store, link) = setup(Some("w"));
+    let peer = Machine::new(&store, None);
+    let c = open(&link, &peer, "c", vec![worker(0)]).unwrap();
+    peer.deliver(&link, c, &event(1, json!({"event":"ready"})), 3)
+        .unwrap();
+    link.disconnect(c).unwrap();
+    open(&link, &peer, "d", vec![worker(0)]).unwrap();
+    let a = commit(&store, "a", Action::Prompt("hi".into()));
+    unknown(run(link.write(&a, "hi")));
+    assert!(peer.commands().is_empty());
+}
+
+#[test]
+fn blocked_attempt_does_not_send_when_an_earlier_refusal_arrives() {
+    let (store, link) = setup(Some("w"));
+    let peer = Machine::new(&store, None);
+    let c = open(&link, &peer, "c", vec![worker(0)]).unwrap();
+    let a = commit(&store, "a", Action::Prompt("first".into()));
+    let b = commit(&store, "b", Action::Prompt("next".into()));
+    unknown(run(link.write(&a, "first")));
+    unknown(run(link.write(&b, "next")));
+    assert_eq!(peer.commands().len(), 1);
+    peer.deliver(&link, c, &ack("a", false), 3).unwrap();
+    unknown(run(link.write(&b, "next")));
+    assert_eq!(peer.commands().len(), 1);
+}

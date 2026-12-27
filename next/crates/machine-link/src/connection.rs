@@ -173,12 +173,12 @@ impl<L: Ledger> Inner<L> {
         // Even when there is no usable connection, an admitted attempt
         // returned as unknown must not become a deferred send on reconnect.
         let session = &req.attempt.session;
-        state.reserve(req)?;
         let text = if self.phase == Phase::Online {
             wire::command(req, state.stream(session)?, self.workers.get(session))
         } else {
             Err(Error::Closed)
         };
+        let possible = state.reserve(req, text.is_ok())?;
         let guard = match state.save(&mut self.ledger, Some(req)) {
             Ok(guard) => guard,
             Err(error) => {
@@ -186,6 +186,9 @@ impl<L: Ledger> Inner<L> {
                 return Err(error);
             }
         };
+        if !possible {
+            return Ok(unknown());
+        }
         let text = text?;
         let result = self.write(&text);
         drop(guard);

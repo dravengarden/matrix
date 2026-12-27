@@ -45,7 +45,7 @@ pub fn command(
     } else {
         let s = snapshot.ok_or(Error::Stale)?;
         if !stream.accepts(s)
-            || s.last_runtime_seq > stream.cursor()
+            || s.last_runtime_seq != stream.cursor()
             || s.uncertain_effect.is_some()
             || s.drain_requested
             || !matches!(s.state, WorkerState::Running | WorkerState::Busy)
