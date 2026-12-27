@@ -87,6 +87,15 @@ impl Joined {
             let held = |input_id, reason: &str| Some(InputIssue {
                 input_id, state: IssueState::Held, reason: reason.into(),
             });
+            if let Some(v)=machine::view(tx,s)?.filter(|v|!v.exited)
+                && let Some(id)=tx.query_row("SELECT effect FROM service_ends WHERE session=? AND epoch=? AND worker=?
+                  AND NOT EXISTS(SELECT 1 FROM attempts WHERE attempt_id=effect)",(s,v.binding.epoch,v.end_epoch()),|r|r.get::<_,String>(0)).optional()? {
+                return Ok(held(id,if super::end::suspended(tx,&self.scope)? {
+                    "Account suspended. Waiting for the worker to end."
+                }else{
+                    "End has not been sent. Dismiss it to withdraw the request and allow queued prompts."
+                }));
+            }
             if let Some(v) = machine::view(tx,s)?.filter(|v| !v.exited && (v.unreachable || v.binding.worker.is_none())) {
                 let end = tx.query_row(
                     "SELECT effect FROM service_ends WHERE session=? AND epoch=? AND worker=?",
@@ -118,6 +127,13 @@ impl Joined {
                     "Worker has not ended. Check the running turn, questions and background work before asking to end it again."
                 };
                 return Ok(held(target, reason));
+            }
+            if let Some((effect,first,last))=tx.query_row(
+                "SELECT effect,first,last FROM service_missing_output JOIN service_forced_ends USING(session,worker)
+                 WHERE session=? ORDER BY epoch DESC LIMIT 1",[s],
+                 |r|Ok((r.get::<_,String>(0)?,r.get::<_,u64>(1)?,r.get::<_,u64>(2)?))).optional()? {
+                return Ok(Some(InputIssue{input_id:effect,state:IssueState::Waiting,
+                    reason:format!("The last output of this worker may be missing (events {first}..={last}).")}));
             }
             let late=tx.query_row(
                 "SELECT id FROM service_late_events WHERE session=? ORDER BY id DESC LIMIT 1",
@@ -270,10 +286,21 @@ fn close(tx: &Transaction<'_>, s: &str, id: &str, v: &View, confirmed: bool) -> 
     let p = stream.position(tx)?;
     ensure!(
         p.received == v.position
-            && (confirmed || p.through == v.position)
-            && p.observed == v.position,
+            && (if confirmed {
+                p.observed == v.position
+            } else {
+                p.through == v.position
+            }),
         "not accepted: pending worker events"
     );
+    // The synthetic terminal occupies the first absent sequence locally.
+    // Keep the original Machine range separately across restart and rebinding.
+    if !confirmed && p.observed > v.position {
+        tx.execute(
+            "INSERT INTO service_missing_output VALUES(?,?,?,?)",
+            (s, w, v.position + 1, p.observed),
+        )?;
+    }
     let epoch = v.binding.epoch;
     tx.execute(
         "INSERT INTO service_forced_ends VALUES(?,?,?,?)",

@@ -457,6 +457,7 @@ impl<L: Ledger> Inner<L> {
         {
             bound.thread(native, worker.native_thread_materialized != Some(false));
         }
+        bound.observe_controls(&worker);
         bound.worker_fault = false;
         bound.unreachable = !bound.exited && !wire::live(&worker);
         if bound != old {
@@ -492,6 +493,16 @@ impl<L: Ledger> Inner<L> {
             }
             _ => {}
         }
+        // Even a sealed epoch can report a refusal. Fence the account before
+        // consuming the event as late evidence or advancing its stream.
+        if let Ok(ref decoded) = frame
+            && let Some((account, signal)) = self.ledger.refusal(&self.machine, decoded)?
+        {
+            self.ledger
+                .authority()
+                .signal(&account, signal)
+                .map_err(|_| Error::Account)?;
+        }
         if let Ok(MachineFrame::Runtime {
             frame:
                 Frame::WorkerEvent {
@@ -505,14 +516,6 @@ impl<L: Ledger> Inner<L> {
             if self.ledger.late(session_id, worker_epoch, text)? {
                 return Ok(());
             }
-        }
-        if let Ok(ref decoded) = frame
-            && let Some((account, signal)) = self.ledger.refusal(&self.machine, decoded)?
-        {
-            self.ledger
-                .authority()
-                .signal(&account, signal)
-                .map_err(|_| Error::Account)?;
         }
         match frame {
             Ok(MachineFrame::Runtime {

@@ -342,6 +342,9 @@ impl<L: Ledger> Inner<L> {
     pub(super) fn append(&mut self, v: &View, source: Source<'_>) -> Result<(), Error> {
         let mut next = v.clone();
         next.position = source.position;
+        if let Some(worker) = self.workers.get(source.session) {
+            next.observe_controls(worker);
+        }
         let mut report = None;
         match source.event {
             Some(Event::AgentSessionId {

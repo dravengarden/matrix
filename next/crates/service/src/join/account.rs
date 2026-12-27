@@ -52,6 +52,16 @@ pub fn account_refusal(
     machine: &str,
     frame: &MachineFrame,
 ) -> Result<Option<AccountRefusal>, Error> {
+    classify(ledger, account, placed_machine, machine, frame, &|s,_|ledger.view(s), &|_,_,_| Ok(()))
+}
+
+type Lookup<'a> = dyn Fn(&str,&str)->Result<Option<View>,Error> + 'a;
+type Pause<'a> = dyn Fn(&str,&str,u64)->Result<(),Error> + 'a;
+
+pub(super) fn classify(
+    ledger:&impl Ledger, account:&str,placed_machine:&str,machine:&str,frame:&MachineFrame,
+    lookup:&Lookup<'_>, pause:&Pause<'_>
+)->Result<Option<AccountRefusal>,Error>{
     if machine != placed_machine {
         return Err(Error::Untrusted);
     }
@@ -59,7 +69,7 @@ pub fn account_refusal(
         return Ok(None);
     };
     let source = Source {
-        ledger,
+        ledger,lookup,pause,
         account,
         machine,
     };
@@ -78,7 +88,7 @@ pub fn account_refusal(
                 }),
             ..
         } => {
-            let Some(view) = source.view(session_id)? else {
+            let Some(view) = source.view(session_id,worker_epoch)? else {
                 return Ok(None);
             };
             let b = &view.binding;
@@ -93,11 +103,11 @@ pub fn account_refusal(
             if !bound && !source.starting(&view)? {
                 return Ok(None);
             }
-            Ok(source.report(
-                &view,
-                provider_signals::event(&b.launch.provider, event),
-                bound,
-            ))
+            let decision=provider_signals::event(&b.launch.provider,event);
+            if decision==Some(Decision::HoldSession) {
+                (source.pause)(session_id,worker_epoch,*runtime_seq)?;
+            }
+            Ok(source.report(&view,decision,bound))
         }
         Frame::CommandAck {
             session_id,
@@ -106,7 +116,7 @@ pub fn account_refusal(
             reason,
             ..
         } if command_id == &format!("ensure:{session_id}") => {
-            let Some(view) = source.view(session_id)? else {
+            let Some(view) = source.view(session_id,"")? else {
                 return Ok(None);
             };
             if !source.starting(&view)? {
@@ -123,14 +133,11 @@ pub fn account_refusal(
             let mut newest = None;
             for worker in workers {
                 if let Some(report) = source.snapshot(worker)? {
-                    let Some(login) = &report.signal.login else {
-                        return Ok(Some(report));
-                    };
+                    let generation=report.signal.login.as_ref().map_or(u64::MAX,|login|login.generation);
                     if newest
                         .as_ref()
-                        .is_none_or(|(_, generation)| login.generation > *generation)
+                        .is_none_or(|(_, prior)| generation > *prior)
                     {
-                        let generation = login.generation;
                         newest = Some((report, generation));
                     }
                 }
@@ -143,14 +150,16 @@ pub fn account_refusal(
 
 struct Source<'a, L> {
     ledger: &'a L,
+    lookup:&'a Lookup<'a>,
+    pause:&'a Pause<'a>,
     account: &'a str,
     machine: &'a str,
 }
 
 impl<L: Ledger> Source<'_, L> {
-    fn view(&self, id: &str) -> Result<Option<View>, Error> {
-        Ok(self.ledger.view(id)?.filter(|v| {
-            !v.exited && v.binding.account == self.account && v.binding.launch.session_id == id
+    fn view(&self, id: &str,worker:&str) -> Result<Option<View>, Error> {
+        Ok((self.lookup)(id,worker)?.filter(|v| {
+            v.binding.account == self.account && v.binding.launch.session_id == id
         }))
     }
 
@@ -169,7 +178,7 @@ impl<L: Ledger> Source<'_, L> {
         let Some(decision) = claude::status(&w.state, w.exit_detail.as_deref()) else {
             return Ok(None);
         };
-        let Some(v) = self.view(&w.session_id)? else {
+        let Some(v) = self.view(&w.session_id,&w.worker_epoch)? else {
             return Ok(None);
         };
         let launch = &v.binding.launch;
@@ -189,6 +198,9 @@ impl<L: Ledger> Source<'_, L> {
             && !self.starting(&v)?
         {
             return Ok(None);
+        }
+        if decision==Decision::HoldSession {
+            (self.pause)(&w.session_id,&w.worker_epoch,w.last_runtime_seq)?;
         }
         Ok(self.report(&v, Some(decision), true))
     }

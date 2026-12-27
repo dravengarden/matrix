@@ -323,7 +323,7 @@ async fn dismissal_keeps_evidence_and_only_skips_the_reviewed_question() -> Resu
             n + 1,
             &event(
                 n,
-                json!({"event":"permission_request","request_id":format!("rq{n}"),"tool_call":{"title":"Continue?"},"options":[{"option_id":"yes"}]}),
+                json!({"event":"permission_request","request_id":format!("rq{n}"),"tool_call":{"title":"Continue?"},"options":[{"optionId":"yes"}]}),
             ),
         )?;
     }
