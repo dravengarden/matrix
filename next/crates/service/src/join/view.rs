@@ -152,6 +152,10 @@ impl Joined {
             });
         }
         let mut summary = Summary {
+            parent: None,
+            call: None,
+            calls_open: None,
+            steer: None,
             options: None,
             title: String::new(),
             created_ms: 0,
@@ -350,6 +354,8 @@ impl Joined {
             let text = self.effective_text(session, &id, text)?;
             if dropped {
                 items.push(Entry {
+                    origin: None,
+                    steers: None,
                     prompt: op.into(),
                     text,
                     state: Visible::Kept(Kept {
@@ -402,6 +408,8 @@ impl Joined {
                 });
             }
             items.push(Entry {
+                origin: None,
+                steers: None,
                 prompt: op.into(),
                 text,
                 state: visible,

@@ -255,6 +255,10 @@ impl Response {
                 request.key() == Some((&x.operation, &x.session))
                     && match (&x.start, request) {
                         (Some(start), Request::Create(q)) => valid_summary(&Summary {
+                            parent: None,
+                            call: None,
+                            calls_open: None,
+                            steer: None,
                             options: None,
                             title: String::new(),
                             created_ms: 0,

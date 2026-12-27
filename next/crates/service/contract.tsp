@@ -74,7 +74,31 @@ model Notice { session?: Id; }
 enum Activity { idle, busy, starting, stopping }
 model UsageContext { used: Count; size: Count; }
 alias SessionOptions = Json<8192>;
-model Summary { options?: SessionOptions; title: Detail; created_ms: Count; changed_ms: Count; last: Count; activity: Activity; approvals: Count; questions: Count; queued: Count; context?: UsageContext; session: Id; provider: Id; project?: Id; start: Start; issue?: InputIssue; worker?: WorkerView; }
+enum CallPurpose { task, review }
+enum CallState { open, finished, failed, stopped, unclear, needs_person }
+enum CallNotice { none, owed, queued, dropped }
+alias CallFlag = Bool;
+model CallStart { provider: Id; account?: Id; project?: Id; purpose: CallPurpose; title: Detail; text: Body; commit?: Id; base?: Id; }
+model CallContinue { call: Id; text: Body; }
+model CallGet { call: Id; }
+model CallList { after?: Count; }
+model CallResult { call: Id; offset?: Count; }
+model CallCancel { call: Id; }
+alias CallDomain = "calls";
+model CallReceipt { domain: CallDomain; operation: Id; }
+model Call { call: Id; child: Id; purpose: CallPurpose; state: CallState; reason?: Detail; approval_waiting: CallFlag; }
+model CallPage { calls: Calls; next?: Count; }
+alias Calls = List<Call, 64>;
+model CallText { text: Body; next?: Count; }
+model CallView { id: Id; purpose: CallPurpose; state: CallState; notice: CallNotice; }
+model CallOrigin { call: Id; }
+alias SteerTag = "steer";
+model Steer { tag: SteerTag; operation: Id; session: Id; prompt: Id; text: Body; }
+model SteerTarget { prompt: Id; }
+enum SteerState { waiting, sending, taken, not_delivered, unclear }
+model SteerView { operation: Id; text: Body; state: SteerState; reason?: Detail; }
+alias Steers = List<SteerView, 128>;
+model Summary { parent?: Id; call?: CallView; calls_open?: Count; steer?: SteerTarget; options?: SessionOptions; title: Detail; created_ms: Count; changed_ms: Count; last: Count; activity: Activity; approvals: Count; questions: Count; queued: Count; context?: UsageContext; session: Id; provider: Id; project?: Id; start: Start; issue?: InputIssue; worker?: WorkerView; }
 alias Sessions = List<Summary, 200>;
 
 alias ApprovalTag = "approval";
@@ -98,7 +122,7 @@ model Sending { tag: SendingTag; attempt_id: Id; }
 model Running { tag: RunningTag; approval?: Approval; }
 model Ended { tag: EndedTag; reason: HeldReason; }
 union Visible { Held, Waiting, Delivered, Kept, Sending, Running, Ended, Unknown }
-model Entry { prompt: Id; text: Body; state: Visible; }
+model Entry { origin?: CallOrigin; steers?: Steers; prompt: Id; text: Body; state: Visible; }
 alias Entries = List<Entry, 32>;
 
 alias AcceptedTag = "accepted";

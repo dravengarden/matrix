@@ -18,6 +18,12 @@ pub struct Request {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
+    InstallCallGateway {
+        grant: crate::Grant,
+    },
+    RevokeCallGateway {
+        grant: crate::Grant,
+    },
     Inventory,
     Recover {
         session_id: String,
@@ -45,6 +51,7 @@ pub enum Action {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Response {
+    CallGateway,
     Inventory { executor: Option<ExecutorInventory> },
     RuntimePrepared { runtime: RuntimeLocation },
     Prepared { binding: Box<BindingV1> },
