@@ -366,6 +366,34 @@ export function command(ctx: Context, s: S.T_State, c: S.T_Command): Result {
             { operation: "resume" },
           )
         : decline(s, "Only a person can resume.");
+    case "withdraw":
+    case "replace":
+    case "reorder": {
+      if (c.by !== "person") return decline(s, "Only a person can edit the queue.");
+      const queue = s.cursor.queue;
+      if (c.tag === "reorder") {
+        if (
+          c.expected.length !== queue.length ||
+          c.expected.some((id, i) => queue[i] !== id) ||
+          c.prompts.length !== queue.length ||
+          new Set(c.prompts).size !== queue.length ||
+          c.prompts.some((id) => !queue.includes(id))
+        ) return decline(s, "Review the current queue order.");
+        return change({ ...s, cursor: { ...s.cursor, queue: c.prompts } }, "Queue reordered.");
+      }
+      if (!queue.includes(c.prompt)) return decline(s, "Prompt is no longer queued.");
+      if (c.tag === "replace") {
+        // The native receipt owns the edited text under the same prompt ID.
+        return c.text.trim() !== ""
+          ? change(s, "Prompt replaced.")
+          : decline(s, "Empty prompt.");
+      }
+      return change({
+        ...s,
+        prompts: s.prompts.filter((p) => p.id !== c.prompt),
+        cursor: { ...s.cursor, queue: queue.filter((id) => id !== c.prompt) },
+      }, "Prompt withdrawn.");
+    }
     case "stop":
       return c.prompt === s.cursor.current
         ? advance(ctx, s, { operation: "stop" })

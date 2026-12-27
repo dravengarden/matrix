@@ -23,6 +23,12 @@ model Submit { tag: SubmitTag; prompt: Submission; start?: RestartGate; after_st
 alias StartTag = "start";
 model Start { tag: StartTag; admission: Admission; provider: Provider; }
 alias StopTag = "stop";
+alias WithdrawTag = "withdraw";
+model Withdraw { tag: WithdrawTag; by: Sender; prompt: Key; }
+alias ReplaceTag = "replace";
+model Replace { tag: ReplaceTag; by: Sender; prompt: Key; text: Body; }
+alias ReorderTag = "reorder";
+model Reorder { tag: ReorderTag; by: Sender; expected: Keys; prompts: Keys; }
 model Stop { tag: StopTag; prompt: Key; }
 alias ResumeTag = "resume";
 model Resume { tag: ResumeTag; by: Sender; }
@@ -30,7 +36,7 @@ alias AnswerTag = "approve";
 model Approve { tag: AnswerTag; by: Sender; epoch: Count; sequence: Count; request: Key; option: Key; }
 alias RestartTag = "restart";
 model Restart { tag: RestartTag; restored: Flag; }
-union Command { Create, Submit, Start, Stop, Resume, Approve, Restart }
+union Command { Create, Submit, Start, Withdraw, Replace, Reorder, Stop, Resume, Approve, Restart }
 
 // Native transcript assigns a dense per-session sequence across epochs.
 // Only an Exit may omit attempt_id. No Machine sequence crosses this port.

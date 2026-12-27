@@ -8,7 +8,7 @@ import { strictJson } from "../contract/strict-json.ts";
 
 export type Write = Exclude<
   Extract<T_Request, { operation: string }>,
-  { tag: "lookup" }
+  { tag: "lookup" | "withdraw" | "replace" | "reorder" }
 >;
 const prefix = "matrix.pending.v1.";
 type Local = Pick<
@@ -18,7 +18,14 @@ type Local = Pick<
 
 export function writeRequest(raw: unknown): Write | undefined {
   const q = decodeRequest(raw);
-  if (q instanceof Refusal || !("operation" in q) || q.tag === "lookup")
+  if (
+    q instanceof Refusal ||
+    !("operation" in q) ||
+    q.tag === "lookup" ||
+    q.tag === "withdraw" ||
+    q.tag === "replace" ||
+    q.tag === "reorder"
+  )
     return undefined;
   return q;
 }

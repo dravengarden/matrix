@@ -332,13 +332,14 @@ impl Joined {
             else {
                 continue;
             };
+            let text = self.effective_text(session, &id, text)?;
             if dropped {
                 items.push(Entry {
                     prompt: op.into(),
-                    text: text.into(),
+                    text,
                     state: Visible::Kept(Kept {
                         tag: KeptTag::Kept,
-                        reason: "Dropped from the stopped queue by a person.".into(),
+                        reason: "Removed from the queue by a person.".into(),
                     }),
                 });
                 continue;
@@ -387,7 +388,7 @@ impl Joined {
             }
             items.push(Entry {
                 prompt: op.into(),
-                text: text.into(),
+                text,
                 state: visible,
             });
         }
@@ -400,6 +401,9 @@ impl Joined {
             None
         };
         Ok(RecordPage {
+            queue: serde_json::from_value(state["cursor"]["queue"].clone())
+                .ok()
+                .map(|prompts| QueueView { prompts }),
             stopped_queue,
             next,
             tag: RecordTag::Record,
@@ -434,8 +438,12 @@ impl Joined {
                 })?;
                 if let Some(id) = id {
                     let body = self.message(session, &id)?;
+                    let original = body["first"]["text"]
+                        .as_str()
+                        .or_else(|| body["prompt"]["text"].as_str())
+                        .context("missing prompt")?;
                     ensure!(
-                        body["first"]["text"] != text && body["prompt"]["text"] != text,
+                        self.effective_text(session, &id, original)? != text,
                         "unknown attempt"
                     );
                 }
@@ -445,6 +453,8 @@ impl Joined {
 
     pub(super) fn check_action(&self, session: &str, r: &Request) -> Result<()> {
         match r {
+            Request::Withdraw(_) | Request::Reorder(_) => return Ok(()),
+            Request::Replace(x) => return self.check_prompt(session, &x.text),
             Request::Prompt(x) => return self.check_prompt(session, &x.text),
             Request::Resume(_) => {
                 ensure!(
@@ -560,12 +570,11 @@ impl Joined {
             Request::Lookup(q) => {
                 // Check receipt existence before reading the page. A restored
                 // journal awaiting review cannot prove non-acceptance.
+                let mut target = command(&q.operation);
+                let receipt = self.db.item(&key(session), &target)?;
                 let known = q.operation == reg.creation
                     || self.review_exists(session, &q.operation)?
-                    || self
-                        .db
-                        .item(&key(session), &command(&q.operation))?
-                        .is_some()
+                    || receipt.is_some()
                     || self
                         .db
                         .attempt(&q.operation)?
@@ -574,11 +583,21 @@ impl Joined {
                     ensure!(!self.db.needs_review(), "review required");
                     bail!("never accepted");
                 }
+                // An edit does not add a second prompt to history. Anchor
+                // lookup at the edited submission, even after later edits.
+                if let Some(item) = receipt
+                    && let a::Input::Message(m) = item.input
+                {
+                    let body: Value = serde_json::from_str(&m.payload)?;
+                    if matches!(body["tag"].as_str(), Some("replace" | "withdraw")) {
+                        target = command(body["prompt"].as_str().context("missing prompt")?);
+                    }
+                }
                 self.db.read_with(|tx| {
                     Ok(tx.query_row(
                         "SELECT coalesce(min(rowid)-1,0) FROM service_ops
                          WHERE session=? AND (attempt=? OR id=?)",
-                        (session, &q.operation, command(&q.operation)),
+                        (session, &q.operation, target),
                         |row| row.get(0),
                     )?)
                 })?

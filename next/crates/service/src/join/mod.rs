@@ -20,6 +20,7 @@ mod provider;
 mod sleep;
 mod wait;
 pub use provider::ProviderKind;
+mod queue;
 mod recovery;
 mod reply;
 mod resume;
@@ -129,6 +130,7 @@ fn command(id: &str) -> String {
 
 #[derive(Clone)]
 struct Intake {
+    edit: Option<Request>,
     restart: Option<resume::Restart>,
     input: a::Input,
     registration: Registration,
@@ -327,10 +329,16 @@ impl Joined {
                     && self.idle_plugins.contains(provider.digest()),
             });
         }
+        let editing = matches!(
+            request,
+            Request::Withdraw(_) | Request::Replace(_) | Request::Reorder(_)
+        );
+        ensure!(!editing || caller.signed_in(), "person required");
         let reg = registration
             .as_mut()
             .filter(|r| {
-                r.owner == caller
+                editing
+                    || r.owner == caller
                     || (matches!(caller, Principal::Person(_))
                         && matches!(
                             request,
@@ -411,10 +419,16 @@ impl Joined {
                 }
                 body
             }
+            Request::Withdraw(c) => json!({"tag":"withdraw","by":by,"prompt":c.prompt}),
+            Request::Replace(c) => json!({"tag":"replace","by":by,"prompt":c.prompt,"text":c.text}),
+            Request::Reorder(c) => {
+                json!({"tag":"reorder","by":by,"expected":c.expected,"prompts":c.prompts})
+            }
             Request::Stop(c) => json!({"tag":"stop","prompt":c.prompt}),
             _ => bail!("not a command"),
         };
         let intake = Intake {
+            edit: editing.then(|| request.clone()),
             restart,
             input: a::Input::Message(a::Message {
                 tag: a::MessageTag::Message,

@@ -173,6 +173,14 @@ impl Host {
         if let Some(a::CommandAnswer::NotAccepted(n)) = &p.answer {
             bail!("not accepted: {}", n.reason)
         }
+        if let Some(edit) = self.intake.as_ref().and_then(|i| i.edit.as_ref()) {
+            let prior = self
+                .service
+                .db
+                .read(&turn.actor, Some(self.revision))?
+                .context("missing session")?;
+            queue::validate(edit, &prior.proposal.state, p)?;
+        }
         if self.intake.as_ref().is_some_and(|i| i.stop.is_some()) {
             ensure!(
                 p.effects.first().is_some_and(|e| e.kind == "stop"),
@@ -266,6 +274,9 @@ impl Ledger for Host {
                     "INSERT INTO service_ops(session,id,principal) VALUES(?,?,?)",
                     (session, &i.id, serde_json::to_vec(&i.caller)?),
                 )?;
+                if let Some(edit)=&i.edit {
+                    queue::save(tx,session,&i.id,edit)?;
+                }
                 if let Some(choice)=&i.choice && choice.action==QueueAction::Drop {
                     for op in &choice.prompts{
                         ensure!(tx.execute("INSERT INTO service_dropped(session,id,decision)

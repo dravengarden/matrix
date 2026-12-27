@@ -133,6 +133,25 @@ must keep the request's Access extension through the upgrade and close
 on revocation. Machine connections independently recheck their enrolled
 identity every second.
 
+## Editing a prompt queue
+
+Only a signed-in person can edit queued prompts. Each history page lists
+items in receipt order. Use `queue.prompts` for the complete editable order
+across pages. If that field is absent, disable editing.
+
+Send `withdraw`, `replace` or `reorder` to `POST /v1/commands` with the
+session and a new operation ID. Withdraw and replace identify the original
+`prompt` ID. Replace supplies `text` and keeps the prompt in place.
+Withdraw retains its last text as `kept`. Reorder supplies the entire
+observed order in `expected` and a permutation in `prompts`. Refresh the
+queue after a conflict. If the response was lost, look up the edit's
+operation ID before acting.
+
+Once dispatch commits a write effect, the prompt leaves the editable
+queue even if the Machine has yet to acknowledge it. Before returning
+to a release without queue editing, finish or withdraw pending replacements
+and resolve outstanding writes. Earlier releases read the original text.
+
 ## Account placement
 
 The required top-level `service_id` fixes the enrollment identity independently

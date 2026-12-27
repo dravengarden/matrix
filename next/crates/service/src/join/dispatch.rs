@@ -194,8 +194,9 @@ impl Joined {
                         source["id"] == name && source["by"] == reg.owner.sender(),
                         "unbound prompt"
                     );
+                    let text = self.effective_text(session, &original, string(source, "text")?)?;
                     item = Some(original);
-                    Action::Prompt(string(source, "text")?.into())
+                    Action::Prompt(text)
                 }
                 "stop" => {
                     let input = message(&turn.input_id)?;

@@ -561,3 +561,6 @@ async fn separate_assistant_messages() -> Result<()> {
     assert_eq!(reply["text"], "\nnext");
     Ok(())
 }
+
+#[path = "queue.rs"]
+mod queue;
