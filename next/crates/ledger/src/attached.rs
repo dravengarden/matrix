@@ -40,6 +40,7 @@ impl Access {
                             "deliveries",
                             "attempts",
                             "snapshots",
+                            "reviews",
                         ]
                         .iter()
                         .any(|name| table_name.eq_ignore_ascii_case(name))
@@ -91,7 +92,7 @@ impl Journal {
         turn: Turn,
         apply: impl FnOnce(&Transaction<'_>) -> Result<()>,
     ) -> Result<Commit> {
-        self.apply(turn, None, apply)
+        self.apply(turn, None, &[], apply)
     }
 
     /// Retain a newly admitted input and all its outputs in one commit.
@@ -106,24 +107,38 @@ impl Journal {
             matches!(turn.proposal.answer, Some(CommandAnswer::Accepted(_))),
             "explicit acceptance required"
         );
-        self.apply(turn, Some(crate::encode(input)?), apply)
+        self.apply(turn, Some(crate::encode(input)?), &[], apply)
+    }
+
+    /// Bind effects to earlier items when the current input advances a queue.
+    pub fn commit_for(
+        &mut self,
+        turn: Turn,
+        bindings: &[(&str, &str)],
+        apply: impl FnOnce(&Transaction<'_>) -> Result<()>,
+    ) -> Result<Commit> {
+        self.apply(turn, None, bindings, apply)
     }
 
     fn apply(
         &mut self,
         turn: Turn,
         input: Option<Vec<u8>>,
+        bindings: &[(&str, &str)],
         apply: impl FnOnce(&Transaction<'_>) -> Result<()>,
     ) -> Result<Commit> {
         ensure!(
-            !matches!(turn.proposal.answer, Some(CommandAnswer::NotAccepted(_))),
+            !matches!(turn.proposal.answer, Some(CommandAnswer::NotAccepted(_)))
+                || (turn.proposal.effects.is_empty()
+                    && turn.proposal.messages.is_empty()
+                    && turn.proposal.timers.is_empty()),
             "refused input"
         );
         let bytes = crate::encode(&turn)?;
         let mut db = self.lock()?;
         let guard = db.access.clone();
         db.write(|tx| {
-            let decision = crate::turns::record(tx, &turn, &bytes, input.as_deref())?;
+            let decision = crate::turns::record(tx, &turn, &bytes, input.as_deref(), bindings)?;
             if decision == Commit::Committed {
                 guard.run(WRITE, || apply(tx))?;
             }

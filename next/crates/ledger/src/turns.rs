@@ -36,7 +36,8 @@ impl Journal {
             .db
             .query_row(
                 "SELECT input_id,payload FROM deliveries
-             WHERE recipient=? AND consumed IS NULL AND due_at_ms<=?
+             WHERE recipient=?1 AND consumed IS NULL AND parked=0 AND due_at_ms<=?2
+             AND NOT EXISTS(SELECT 1 FROM deliveries WHERE recipient=?1 AND parked=1 AND critical=1)
              ORDER BY due_at_ms,id LIMIT 1",
                 params![actor, now_ms],
                 |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?)),
@@ -91,6 +92,10 @@ fn enqueue(
     due: u64,
     origin: Option<i64>,
 ) -> Result<()> {
+    ensure!(
+        !key.starts_with("result:") && !key.starts_with("outcome:"),
+        "reserved key"
+    );
     let count: i64 = tx.query_row(
         "SELECT count(*) FROM deliveries WHERE recipient=? AND consumed IS NULL",
         [actor],
@@ -125,9 +130,18 @@ pub(crate) fn record(
     turn: &Turn,
     bytes: &[u8],
     input: Option<&[u8]>,
+    bindings: &[(&str, &str)],
 ) -> Result<Commit> {
     let actor = &turn.actor;
     let key = &turn.input_id;
+    let mut bound = std::collections::BTreeMap::new();
+    for &(effect, item) in bindings {
+        ensure!(
+            turn.proposal.effects.iter().any(|e| e.effect_id == effect)
+                && bound.insert(effect, item).is_none(),
+            "invalid binding"
+        );
+    }
     let previous = tx
         .query_row(
             "SELECT body FROM log WHERE actor=? AND input_id=?",
@@ -142,6 +156,14 @@ pub(crate) fn record(
                 WHERE recipient=? AND input_id=? AND payload=? AND origin IS NULL AND consumed IS NOT NULL)",
                 params![actor,key,input], |r|r.get(0))?;
             ensure!(same, "input conflict");
+        }
+        for e in &turn.proposal.effects {
+            let item:String=tx.query_row("SELECT d.input_id FROM effects e JOIN deliveries d ON d.id=e.item WHERE e.effect_id=?",
+                [&e.effect_id],|r|r.get(0))?;
+            ensure!(
+                item == bound.get(e.effect_id.as_str()).copied().unwrap_or(key),
+                "binding conflict"
+            );
         }
         return Ok(Commit::AlreadyApplied);
     }
@@ -166,10 +188,14 @@ pub(crate) fn record(
         params![actor, current + 1, key, turn.source_pos, bytes],
         |r| r.get(0),
     )?;
-    tx.execute(
-        "UPDATE deliveries SET consumed=? WHERE recipient=? AND input_id=? AND consumed IS NULL",
-        params![receipt, actor, key],
+    let answer = turn.proposal.answer.as_ref().map(encode).transpose()?;
+    let consumed = tx.execute(
+        "UPDATE deliveries SET consumed=?1,answer=?2 WHERE recipient=?3 AND input_id=?4
+          AND consumed IS NULL AND parked=0 AND NOT EXISTS
+          (SELECT 1 FROM deliveries WHERE recipient=?3 AND parked=1 AND critical=1)",
+        params![receipt, answer, actor, key],
     )?;
+    ensure!(consumed == 1, "missing or held input");
     for m in &turn.proposal.messages {
         enqueue(
             tx,
@@ -191,10 +217,13 @@ pub(crate) fn record(
         )?;
     }
     for effect in &turn.proposal.effects {
-        tx.execute(
-            "INSERT INTO effects VALUES(?,?,?)",
-            params![effect.effect_id, receipt, encode(effect)?],
+        let item = bound.get(effect.effect_id.as_str()).copied().unwrap_or(key);
+        let changed = tx.execute(
+            "INSERT INTO effects(effect_id,receipt,payload,item) SELECT ?1,?2,?3,id FROM deliveries
+             WHERE recipient=?4 AND input_id=?5 AND consumed IS NOT NULL AND parked=0",
+            params![effect.effect_id, receipt, encode(effect)?, actor, item],
         )?;
+        ensure!(changed == 1, "missing effect binding");
     }
     Ok(Commit::Committed)
 }

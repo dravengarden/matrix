@@ -1,41 +1,110 @@
-//! The directory is private to one open journal. Use a rollback journal so
-//! the database has a single durable image between transactions.
-use crate::{Journal, encode};
-use actor_contract::{Outcome, Unknown, UnknownTag};
+//! A single writer owns the database and an independent generation witness.
+use crate::Journal;
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 use std::fs::{self, File};
 use std::io::Write;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 pub(crate) struct Database {
     pub(crate) db: Connection,
     pub(crate) access: crate::attached::Access,
-    dir: File,
-    path: PathBuf,
+    _dir: File,
+    witness: Witness,
     pub(crate) blocked: bool,
 }
 
+struct Witness {
+    path: PathBuf,
+    parent: File,
+    _lock: File,
+}
+
+impl Witness {
+    fn outside(root: &Path, path: &Path) -> Result<Self> {
+        let dir = path
+            .parent()
+            .ok_or_else(|| anyhow::anyhow!("missing parent"))?;
+        let dir = if dir.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            dir
+        }
+        .canonicalize()?;
+        ensure!(!dir.starts_with(root), "witness must be outside");
+        let name = path
+            .file_name()
+            .ok_or_else(|| anyhow::anyhow!("missing file name"))?;
+        let path = dir.join(name);
+        if path.try_exists()? {
+            ensure!(path.symlink_metadata()?.is_file(), "invalid witness");
+        }
+        ensure!(!path.is_symlink(), "invalid witness");
+        let mut lock_name = name.to_os_string();
+        lock_name.push(".lock");
+        let lock = File::options()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(dir.join(lock_name))?;
+        lock.try_lock()?;
+        Ok(Self {
+            path,
+            parent: File::open(dir)?,
+            _lock: lock,
+        })
+    }
+
+    fn publish(&self, bytes: &[u8]) -> Result<()> {
+        let mut f = tempfile::NamedTempFile::new_in(self.path.parent().unwrap())?;
+        f.write_all(bytes)?;
+        f.as_file().sync_all()?;
+        f.persist(&self.path)?;
+        self.parent.sync_all()?;
+        Ok(())
+    }
+
+    // A prepared pair is durable before SQLite commits. Only the database
+    // can tell which of the two survived. Finish before returning any work.
+    fn reconcile(&self, current: &[u8]) -> Result<bool> {
+        let bytes = match fs::read(&self.path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e.into()),
+        };
+        if bytes == current {
+            return Ok(true);
+        }
+        if bytes.len() == 64 && (bytes.starts_with(current) || bytes.ends_with(current)) {
+            self.publish(current)?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+}
+
 impl Journal {
-    /// Create a new private directory. Never initialise an existing one.
-    pub fn create(path: &Path) -> Result<Self> {
-        use std::os::unix::fs::DirBuilderExt;
+    pub fn create(path: &Path, witness: &Path) -> Result<Self> {
         fs::DirBuilder::new().mode(0o700).create(path)?;
         let path = path.canonicalize()?;
         File::open(path.parent().unwrap())?.sync_all()?;
-        Self::connect(&path, true)
+        Self::connect(&path, witness, true)
     }
 
-    pub fn open(path: &Path) -> Result<Self> {
-        Self::connect(&path.canonicalize()?, false)
+    pub fn open(path: &Path, witness: &Path) -> Result<Self> {
+        Self::connect(&path.canonicalize()?, witness, false)
     }
 
-    fn connect(path: &Path, create: bool) -> Result<Self> {
+    fn connect(path: &Path, witness: &Path, create: bool) -> Result<Self> {
         let dir = File::open(path)?;
         dir.try_lock()?;
+        let witness = Witness::outside(path, witness)?;
         let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
         if create {
+            ensure!(!witness.path.try_exists()?, "witness exists");
             flags |= OpenFlags::SQLITE_OPEN_CREATE;
         }
         let mut db = Connection::open_with_flags(path.join("ledger.sqlite"), flags)?;
@@ -46,52 +115,74 @@ impl Journal {
             let tx = db.transaction()?;
             tx.execute_batch(include_str!("schema.sql"))?;
             tx.commit()?;
-            publish(&dir, path, &generation(&db)?)?;
+            witness.publish(&generation(&db)?)?;
         }
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        ensure!(version == 1, "unrecognized format");
+        ensure!(version == 2, "unrecognized format");
         let held: bool = db.query_row("SELECT blocked FROM home WHERE singleton=1", [], |r| {
             r.get(0)
         })?;
-        let blocked = held || !matches(path, &generation(&db)?);
+        let blocked = held || !witness.reconcile(&generation(&db)?)?;
         let mut inner = Database {
             access: crate::attached::Access::install(&mut db)?,
             db,
-            dir,
-            path: path.to_owned(),
+            _dir: dir,
+            witness,
             blocked,
         };
-        // The process that owned an outstanding reservation no longer exists.
-        // On mismatch preserve the external evidence and latch the closure.
-        let unknown = encode(&Outcome::Unknown(Unknown {
-            tag: UnknownTag::Unknown,
-        }))?;
         if blocked {
             let tx = inner.db.transaction()?;
             tx.execute("UPDATE home SET blocked=1", [])?;
             tx.execute(
-                "UPDATE attempts SET outcome=? WHERE outcome IS NULL",
-                [unknown],
+                "UPDATE effects SET held=1 WHERE NOT EXISTS
+                (SELECT 1 FROM attempts WHERE attempt_id=effect_id)",
+                [],
             )?;
+            crate::attempts::recover(&tx)?;
             tx.commit()?;
-        } else if inner.db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM attempts WHERE outcome IS NULL)",
-            [],
-            |r| r.get::<_, bool>(0),
-        )? {
-            inner.write(|tx| {
-                tx.execute(
-                    "UPDATE attempts SET outcome=? WHERE outcome IS NULL",
-                    [unknown],
-                )?;
-                Ok(())
-            })?;
+        } else {
+            inner.write(crate::attempts::recover)?;
         }
         Ok(Self(Arc::new(Mutex::new(inner))))
     }
 
     pub fn needs_review(&self) -> bool {
         self.0.lock().map_or(true, |db| db.blocked)
+    }
+
+    /// Only after authenticated human review. Supply a verified upper bound
+    /// for numbers issued on all copies. Never re-enable old pending effects.
+    pub fn release(&self, reviewer: &str, floor: u64) -> Result<()> {
+        crate::id(reviewer)?;
+        ensure!(floor <= crate::MAX, "invalid floor");
+        let mut inner = self.lock()?;
+        ensure!(
+            inner.blocked
+                && inner
+                    .db
+                    .query_row("SELECT blocked FROM home", [], |r| r.get::<_, bool>(0))?,
+            "reopen before review"
+        );
+        let Database { db, witness, .. } = &mut *inner;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        ensure!(
+            tx.query_row("SELECT coalesce(max(number),0) FROM attempts", [], |r| r
+                .get::<_, u64>(0))?
+                <= floor,
+            "low floor"
+        );
+        tx.execute(
+            "INSERT INTO reviews SELECT generation,?1,?2 FROM home",
+            rusqlite::params![reviewer, floor],
+        )?;
+        crate::snapshots::restrict(&tx)?;
+        tx.execute("UPDATE home SET blocked=0,generation=randomblob(32)", [])?;
+        let stamp = generation(&tx)?;
+        // Do not publish a trusted witness for the old, unreviewed image.
+        tx.commit()?;
+        witness.publish(&stamp)?;
+        inner.blocked = false;
+        Ok(())
     }
 
     pub(crate) fn lock(&self) -> Result<MutexGuard<'_, Database>> {
@@ -108,20 +199,6 @@ fn generation(db: &Connection) -> Result<Vec<u8>> {
         })?;
     ensure!(value.len() == 32, "invalid generation");
     Ok(value)
-}
-
-fn matches(path: &Path, expected: &[u8]) -> bool {
-    fs::read(path.join("generation")).is_ok_and(|v| v == expected)
-}
-
-fn publish(dir: &File, path: &Path, stamp: &[u8]) -> Result<()> {
-    let tmp = path.join("generation.new");
-    let mut f = File::create(&tmp)?;
-    f.write_all(stamp)?;
-    f.sync_all()?;
-    fs::rename(tmp, path.join("generation"))?;
-    dir.sync_all()?;
-    Ok(())
 }
 
 impl Database {
@@ -142,22 +219,25 @@ impl Database {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if !matches(&self.path, &generation(&tx)?) {
+        let old = generation(&tx)?;
+        if !self.witness.reconcile(&old)? {
             self.blocked = true;
             anyhow::bail!("generation changed");
         }
         let value = change(&tx)?;
         if force || tx.total_changes() != before {
-            // Publish first. If either durable step is uncertain, this handle
-            // stays closed. A cut between files is detected at the next open.
             tx.execute("UPDATE home SET generation=randomblob(32)", [])?;
+            let new = generation(&tx)?;
             self.blocked = true;
             #[cfg(test)]
             crate::tests::cut("before");
-            publish(&self.dir, &self.path, &generation(&tx)?)?;
+            self.witness.publish(&[old, new.clone()].concat())?;
             #[cfg(test)]
             crate::tests::cut("published");
             tx.commit()?;
+            #[cfg(test)]
+            crate::tests::cut("committed");
+            self.witness.publish(&new)?;
             #[cfg(test)]
             crate::tests::cut("after");
             self.blocked = false;
