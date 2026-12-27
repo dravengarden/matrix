@@ -2058,12 +2058,6 @@ impl Hub {
         Arc::clone(&self.inner.dispatch_places)
     }
 
-    /// Wire the background scheduler's hand-off channel (mirrors
-    /// [`Self::set_dispatch_tx`]). Until set, [`Self::schedule_wakeup`] is a no-op.
-    pub fn set_scheduler_tx(&self, tx: mpsc::Sender<crate::scheduler::ScheduleCmd>) {
-        *self.inner.scheduler_tx.lock() = Some(tx);
-    }
-
     pub fn set_artifacts(&self, artifacts: crate::artifacts::ArtifactStore) {
         *self.inner.artifacts.lock() = Some(artifacts);
     }

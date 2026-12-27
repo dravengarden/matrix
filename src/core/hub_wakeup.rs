@@ -58,6 +58,12 @@ const RETIRED_TITLE: &str = "Scheduled wakeup not sent";
 const RETIRED_DETAIL: &str = "The agent of this session wakes itself, so Matrix did not send a wakeup that was stored for it. Matrix knows of no running process that will wake for it. If the session does not go on, send it a message.";
 
 impl Hub {
+    /// Wire the background scheduler's hand-off channel (mirrors
+    /// [`Self::set_dispatch_tx`]). Until set, [`Self::schedule_wakeup`] is a no-op.
+    pub fn set_scheduler_tx(&self, tx: tokio::sync::mpsc::Sender<ScheduleCmd>) {
+        *self.inner.scheduler_tx.lock() = Some(tx);
+    }
+
     /// The Claude CLI wakes itself: a prompt of Matrix would be a second one.
     /// Whatever arms, moves or fires a wakeup asks this, also for one that an
     /// earlier release stored.
