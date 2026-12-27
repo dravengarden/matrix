@@ -546,7 +546,7 @@ compiler refuses a release with a provisional number or a gap.
 | One session makes the rules fail | That session stops with a clear error, Stop still works, others go on. Its last good states are kept for 72 hours |
 | Something is wrong with the actor path for a group | Its sessions go back to the Hub (below). No release change |
 | Both releases fail | A person selects a repair release, as today |
-| The ledger is damaged | Restore from backup, as for the main Store today |
+| The ledger is damaged | Ask the owner before any restore over the live files (see the runbook below) |
 
 **What is lost:** from the first floor on, no release from before the ledger can
 run on this data. That is the exact point after which going back that far needs
@@ -1264,6 +1264,11 @@ Slice 4 exists and Slice 5 does not:
 - A restored Hub has only the end of a transcript. Whether the last prompt of a session
   arrived is therefore looked up in the whole transcript before a move or a return.
   Without its echo the session stays, with the reason `prompt_unconfirmed`.
+- **Runbook: no restore over the live files yet.** Until a release holds every session
+  after a restore, do not put a backup in the place of the live main Store or the live
+  ledger. If one is ever needed, stop and ask the owner first. A backup does not know
+  what was sent after it was made. Backups go on, and a rehearsal on a separate copy is
+  allowed.
 - **Runbook: restore the main Store and the ledger together.** Before a Controller
   starts with a restored main Store, the ledger of the same Home must be there and
   readable. Never move the floor file away to get past a hold. If the ledger is lost for
