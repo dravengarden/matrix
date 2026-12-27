@@ -336,7 +336,9 @@ impl Joined {
 
     fn page(&self, session: &str, reg: &Registration, after: u64) -> Result<RecordPage> {
         let mut operations=self.db.read_with(|tx|{
-            let mut stmt=tx.prepare("SELECT o.rowid,o.id,d.id IS NOT NULL FROM service_ops o LEFT JOIN service_dropped d USING(session,id) WHERE o.session=? AND o.rowid>? ORDER BY o.rowid LIMIT 33")?;
+            let mut stmt=tx.prepare("SELECT o.rowid,o.id,d.id IS NOT NULL FROM service_ops o LEFT JOIN service_dropped d USING(session,id) WHERE o.session=? AND o.rowid>? AND o.id NOT GLOB 'command:notice-retry/*'
+             AND NOT EXISTS(SELECT 1 FROM agent_calls c WHERE c.caller=o.session AND c.call=substr(o.id,16) AND o.id GLOB 'command:notice:*' AND c.notice IN ('owed','dropped') AND EXISTS(SELECT 1 FROM service_retired WHERE session=o.session AND item=o.id AND reason='notice-deferred'))
+             ORDER BY o.rowid LIMIT 33")?;
             Ok(stmt.query_map((session,after),|row|Ok((row.get::<_,u64>(0)?,row.get::<_,String>(1)?,row.get::<_,bool>(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?)
         })?;
         let mut next = (operations.len() > 32).then(|| PageCursor {
@@ -355,8 +357,10 @@ impl Joined {
             .filter(|i| i.state == IssueState::Held)
             .map(|i| i.reason.clone());
         let mut items = Vec::new();
-        let mut bytes = 0;
-        for (rowid, id, dropped) in operations {
+        // Leave space for replies and approval details even on pages with
+        // long, heavily escaped prompts. Resume before the first omitted row.
+        let mut budget = crate::MAX_RESPONSE / 2;
+        for (position, id, dropped) in operations {
             let op = id.strip_prefix("command:").context("invalid operation")?;
             let data = self.message(session, &id)?;
             let Some(text) = data["first"]["text"]
@@ -365,7 +369,19 @@ impl Joined {
             else {
                 continue;
             };
-            let text = self.effective_text(session, &id, text)?;
+            let more = self.more(session, &id, text)?;
+            let text =
+                self.effective_text(session, &id, more.as_ref().map_or(text, |m| &m.text))?;
+            let content = more.and_then(|m| m.content);
+            let steers = self.steers(session, op)?;
+            let size = serde_json::to_vec(&(&text, &content, &steers))?.len();
+            if size > budget && !items.is_empty() {
+                next = Some(PageCursor {
+                    position: position - 1,
+                });
+                break;
+            }
+            budget = budget.saturating_sub(size);
             let origin = if op.starts_with("notice:") {
                 self.db
                     .read_with(|tx| calls_notice::origin(tx, session, op))?
@@ -374,6 +390,7 @@ impl Joined {
             };
             if dropped {
                 items.push(Entry {
+                    content,
                     origin,
                     steers: None,
                     prompt: op.into(),
@@ -427,17 +444,8 @@ impl Joined {
                     reason: reason.clone(),
                 });
             }
-            let steers = self.steers(session, op)?;
-            if let Some(extra) = &steers {
-                bytes += serde_json::to_vec(extra)?.len();
-                if bytes > crate::MAX_RESPONSE / 2 && !items.is_empty() {
-                    next = Some(PageCursor {
-                        position: rowid - 1,
-                    });
-                    break;
-                }
-            }
             items.push(Entry {
+                content,
                 origin,
                 steers,
                 prompt: op.into(),
@@ -496,7 +504,13 @@ impl Joined {
                         .or_else(|| body["prompt"]["text"].as_str())
                         .context("missing prompt")?;
                     ensure!(
-                        self.effective_text(session, &id, original)? != text,
+                        self.effective_text(
+                            session,
+                            &id,
+                            self.more(session, &id, original)?
+                                .as_ref()
+                                .map_or(original, |m| &m.text)
+                        )? != text,
                         "unknown attempt"
                     );
                 }

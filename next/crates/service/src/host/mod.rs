@@ -6,6 +6,7 @@ pub use access::credential;
 pub use config::Config;
 mod machine;
 mod proof;
+mod push;
 mod storage;
 mod trust;
 
@@ -47,8 +48,35 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
     if !db.needs_review() {
         Joined::install_events(&db)?;
     }
-    let (service, peers, account) = storage::connect(cfg, db.clone(), catalog, stop.clone())?;
+    let push = if db.needs_review() {
+        None
+    } else {
+        cfg.push
+            .as_ref()
+            .map(|c| {
+                session_push::Push::open(
+                    db.clone(),
+                    c,
+                    &serde_json::to_string(&(
+                        &cfg.signin.issuer,
+                        &cfg.signin.owner,
+                        &cfg.service_id,
+                    ))?,
+                )
+            })
+            .transpose()?
+    };
+    let (service, peers, account) =
+        storage::connect(push.clone(), cfg, db.clone(), catalog, stop.clone())?;
+    let notifications = if let Some(sender) = push {
+        let routes = push::routes(sender.clone());
+        tokio::spawn(sender.run(stop.clone()));
+        routes
+    } else {
+        Router::new()
+    };
     let hosts = auth.clone();
+    let cfg_uploads = cfg.uploads;
     let routes = peers.clone().routes();
     let health = move || async move {
         let blocked = db.needs_review();
@@ -67,8 +95,10 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
     };
     // Put the fallback behind the same guard as commands, including unknown paths.
     let api = http::router(service.clone())
+        .merge(service.upload_routes())
         .merge(service.read_routes().layer(axum::Extension(stop)))
         .merge(account)
+        .merge(notifications)
         .fallback(|| async { StatusCode::NOT_FOUND });
     let mut router = access::protect(auth, api)
         .merge(routes)
@@ -91,13 +121,21 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
                 if !valid {
                     return StatusCode::MISDIRECTED_REQUEST.into_response();
                 }
+                let path = req.uri().path();
+                let max = if cfg_uploads && path.starts_with("/v1/uploads/") {
+                    crate::join::uploads::LIMIT
+                } else if cfg_uploads && path.ends_with(crate::PATH) {
+                    crate::http::COMMAND_LIMIT
+                } else {
+                    65536
+                };
                 let (parts, body) = req.into_parts();
-                let bytes =
-                    match tokio::time::timeout(BODY, axum::body::to_bytes(body, 64 * 1024)).await {
-                        Err(_) => return StatusCode::REQUEST_TIMEOUT.into_response(),
-                        Ok(Err(_)) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
-                        Ok(Ok(data)) => data,
-                    };
+                let bytes = match tokio::time::timeout(BODY, axum::body::to_bytes(body, max)).await
+                {
+                    Err(_) => return StatusCode::REQUEST_TIMEOUT.into_response(),
+                    Ok(Err(_)) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+                    Ok(Ok(data)) => data,
+                };
                 next.run(Request::from_parts(parts, bytes.into())).await
             }
         })),

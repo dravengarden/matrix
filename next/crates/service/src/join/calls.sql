@@ -20,3 +20,8 @@ CREATE INDEX IF NOT EXISTS agent_call_children ON agent_calls(caller,child);
 CREATE INDEX IF NOT EXISTS agent_call_time ON agent_calls(created_ms);
 CREATE INDEX IF NOT EXISTS agent_call_budget ON agent_calls(caller,created_ms);
 CREATE INDEX IF NOT EXISTS agent_call_due ON agent_calls(notice) WHERE notice='owed';
+
+-- Per-attempt deadlines survive restart and unrelated session activity.
+CREATE TABLE IF NOT EXISTS agent_call_wait(
+ attempt TEXT PRIMARY KEY REFERENCES attempts(attempt_id), since_ms INTEGER NOT NULL
+) STRICT;

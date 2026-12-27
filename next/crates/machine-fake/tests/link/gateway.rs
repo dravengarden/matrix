@@ -167,3 +167,44 @@ fn protected_parent_cannot_use_a_previously_confirmed_grant() {
         assert_eq!(answer(&m, "changed")["state"], "error");
     });
 }
+
+#[test]
+fn reply_overflow_keeps_partial_prompt_on_the_line() {
+    for n in [8, 63, 66, 200] {
+        let (store, link) = setup(Some("w"));
+        run(async {
+            link.enable_calls("svc".into(), |_, _| async {
+                std::future::pending::<Value>().await
+            })
+            .unwrap();
+            let m = Machine::new(&store, None);
+            let c = open(&link, &m, "a", vec![worker(0)]).unwrap();
+            let g = ack(&link, c, &installed(&m, "n-a"), true);
+            let a = commit(&store, "prompt", Action::Prompt("hello".into()));
+            m.stall_after(m.bytes() + 5);
+            let mut write = Box::pin(link.write(&a, "hello"));
+            for _ in 0..5 {
+                let _ = tokio::time::timeout(Duration::from_millis(2), &mut write).await;
+            }
+            let mut failed = None;
+            for k in 0..n {
+                if let Err(e) = ask(&link, c, &g, &format!("q{k}")) {
+                    failed = Some((k, format!("{e:?}")));
+                    break;
+                }
+            }
+            m.resume();
+            let out = tokio::time::timeout(Duration::from_secs(3), write).await;
+            assert!(failed.is_none(), "{failed:?}");
+            assert!(m.attached());
+            unknown(out.unwrap());
+            assert_eq!(
+                m.commands()
+                    .iter()
+                    .filter(|c| c["command"] == "prompt")
+                    .count(),
+                1
+            );
+        });
+    }
+}

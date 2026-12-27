@@ -1,0 +1,329 @@
+// Acceptance probes. A pumping scripted Machine around the real host process.
+use super::*;
+use std::collections::BTreeMap;
+
+struct Rig {
+    host: Process,
+    ws: Socket,
+    grants: BTreeMap<String, Value>,
+    seq: BTreeMap<String, u64>,
+    prompts: Vec<(String, String, String)>, // session, text, id
+    replies: BTreeMap<String, Value>,
+    other: Vec<String>,
+    n: u64,
+    epoch: BTreeMap<String, u64>,
+    log: BTreeMap<String, Vec<(u64, Value)>>,
+    lag: u64, // ms between a prompt and turn_started
+}
+fn worker_of(start: &Value, seq: u64) -> Value {
+    let mut w = snapshot(start);
+    w["generation"] = start["session"]["generation"].clone();
+    w["last_runtime_seq"] = json!(seq);
+    w["agent_session_id"] = json!(format!(
+        "thread-{}",
+        start["session"]["session_id"].as_str().unwrap()
+    ));
+    w
+}
+impl Rig {
+    async fn new(root: &Path, mode: Option<Value>, tweak: impl Fn(&mut Value)) -> Result<Self> {
+        let cfg = config(root)?;
+        let mut v: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
+        if let Some(m) = mode {
+            v["agent_calls"] = m;
+        }
+        tweak(&mut v);
+        fs::write(&cfg, v.to_string())?;
+        let host = Process::start(&cfg).await?;
+        let (key, enc) = enroll(&host, root).await?;
+        let ws = online(&host, &key, &enc).await?;
+        Ok(Self {
+            host,
+            ws,
+            grants: Default::default(),
+            seq: Default::default(),
+            prompts: vec![],
+            replies: Default::default(),
+            other: vec![],
+            n: 0,
+            epoch: Default::default(),
+            log: Default::default(),
+            lag: 0,
+        })
+    }
+    fn ep(&self, s: &str) -> String {
+        format!("w-{s}-{}", self.epoch.get(s).copied().unwrap_or(0))
+    }
+    async fn ev(&mut self, s: &str, body: Value) -> Result<()> {
+        let q = self.seq.entry(s.into()).or_default();
+        *q += 1;
+        let q = *q;
+        self.log
+            .entry(s.into())
+            .or_default()
+            .push((q, body.clone()));
+        let e = self.ep(s);
+        send(&mut self.ws, json!({"type":"worker_event","session_id":s,"worker_epoch":e,"runtime_seq":q,"event":body})).await
+    }
+    // Handle everything that arrives within ms.
+    async fn pump(&mut self, ms: u64) -> Result<()> {
+        let end = tokio::time::Instant::now() + Duration::from_millis(ms);
+        loop {
+            let m = match tokio::time::timeout_at(end, self.ws.next()).await {
+                Err(_) => return Ok(()),
+                Ok(m) => m.context("line closed")??,
+            };
+            if !m.is_text() {
+                continue;
+            }
+            let v: Value = serde_json::from_str(m.to_text()?)?;
+            let c = &v["command"];
+            match c["command"].as_str() {
+                Some("adapter_request") => {
+                    let s = c["payload"]["session_id"].as_str().unwrap().to_owned();
+                    reply(
+                        &mut self.ws,
+                        c["request_id"].clone(),
+                        &format!("/worktrees/{s}"),
+                        true,
+                    )
+                    .await?;
+                }
+                Some("execution") => {
+                    let g = c["request"]["action"]["grant"].clone();
+                    self.grants
+                        .insert(g["parent_session_id"].as_str().unwrap().into(), g);
+                    let ack = json!({"type":"event","event":{"event":"execution_response","request_id":c["request_id"],"response":{"kind":"call_gateway"}}});
+                    self.ws.send(Message::Text(ack.to_string().into())).await?;
+                }
+                Some("managed_call_reply") => {
+                    self.replies.insert(
+                        c["request_id"].as_str().unwrap().into(),
+                        c["response"].clone(),
+                    );
+                }
+                _ => {}
+            }
+            if v["frame"]["type"] == "replay" {
+                let s = v["frame"]["session_id"].as_str().unwrap().to_owned();
+                let after = v["frame"]["after_runtime_seq"].as_u64().unwrap();
+                if v["frame"]["worker_epoch"] == json!(self.ep(&s)) {
+                    let e = self.ep(&s);
+                    for (q, body) in self.log.get(&s).cloned().unwrap_or_default() {
+                        if q > after {
+                            send(&mut self.ws, json!({"type":"worker_event","session_id":s,"worker_epoch":e,"runtime_seq":q,"event":body})).await?;
+                        }
+                    }
+                }
+            }
+            if v["frame"]["type"] == "core_command" {
+                let c = v["frame"]["command"].clone();
+                match c["command"].as_str().unwrap() {
+                    "ensure_session" => {
+                        let s = c["session"]["session_id"].as_str().unwrap().to_owned();
+                        *self.epoch.entry(s.clone()).or_default() += 1;
+                        self.log.remove(&s);
+                        let mut w = worker_of(&c, 1);
+                        w["worker_epoch"] = json!(self.ep(&s));
+                        send(&mut self.ws, json!({"type":"snapshot","worker":w})).await?;
+                        self.seq.insert(s.clone(), 0);
+                        self.ev(&s, json!({"event":"status","state":"running"}))
+                            .await?;
+                        self.ev(&s, json!({"event":"agent_session_id","agent_session_id":format!("thread-{s}"),"materialized":true})).await?;
+                    }
+                    "prompt" => {
+                        let s = c["session_id"].as_str().unwrap().to_owned();
+                        let id = c["command_id"].as_str().unwrap().to_owned();
+                        self.prompts.push((
+                            s.clone(),
+                            c["content"][0]["text"].as_str().unwrap().into(),
+                            id.clone(),
+                        ));
+                        if self.lag > 0 {
+                            tokio::time::sleep(Duration::from_millis(self.lag)).await;
+                        }
+                        self.ev(
+                            &s,
+                            json!({"event":"turn_started","command_id":id,"turn_id":id}),
+                        )
+                        .await?;
+                    }
+                    k => self.other.push(format!("{k} {c}")),
+                }
+            }
+        }
+    }
+    async fn finish(&mut self, s: &str, reason: &str) -> Result<()> {
+        let id = self
+            .prompts
+            .iter()
+            .rev()
+            .find(|p| p.0 == s)
+            .context("no turn")?
+            .2
+            .clone();
+        self.ev(
+            s,
+            json!({"event":"turn_ended","turn_id":id,"stop_reason":reason}),
+        )
+        .await
+    }
+    async fn raw(&mut self, g: Value, action: Value) -> Result<Value> {
+        self.n += 1;
+        let id = format!("q{}", self.n);
+        let f = json!({"type":"event","event":{"event":"managed_call","request_id":id,"grant":g,"action":action}});
+        self.ws.send(Message::Text(f.to_string().into())).await?;
+        for _ in 0..200 {
+            self.pump(25).await?;
+            if let Some(r) = self.replies.remove(&id) {
+                return Ok(r);
+            }
+        }
+        anyhow::bail!("no reply")
+    }
+    async fn ask(&mut self, s: &str, op: &str, name: &str, args: Value) -> Result<Value> {
+        let g = self.grants.get(s).context("no grant")?.clone();
+        let mut a = invoke(name, args);
+        if op.is_empty() {
+            a.as_object_mut().unwrap().remove("operation");
+        } else {
+            a["operation"] = json!(op);
+        }
+        self.raw(g, a).await
+    }
+    async fn hist(&mut self, s: &str) -> Result<Value> {
+        self.person(json!({"tag":"history","session":s})).await
+    }
+    async fn person(&mut self, body: Value) -> Result<Value> {
+        api(&self.host, &body).await
+    }
+    fn texts(&self, s: &str) -> Vec<&str> {
+        self.prompts
+            .iter()
+            .filter(|p| p.0 == s)
+            .map(|p| p.1.as_str())
+            .collect()
+    }
+}
+fn job(text: &str) -> Value {
+    json!({"provider":"codex","title":"t","purpose":"task","text":text})
+}
+fn tasks() -> Option<Value> {
+    Some(json!({"mode":"tasks"}))
+}
+async fn ready(root: &Path, tweak: impl Fn(&mut Value)) -> Result<Rig> {
+    let mut r = Rig::new(root, tasks(), tweak).await?;
+    r.person(create("n-a")).await?;
+    r.pump(1500).await?;
+    ensure!(r.texts("n-a") == ["keep"], "{:?} {:?}", r.prompts, r.other);
+    Ok(r)
+}
+async fn blocked_by_notice(root: &Path, tweak: impl Fn(&mut Value)) -> Result<(Rig, String)> {
+    let mut r = ready(root, tweak).await?;
+
+    for n in 0..4 {
+        r.finish("n-a", "end_turn").await?;
+        r.pump(600).await?;
+        let before = r.texts("n-a").len();
+        let a = r
+            .ask(
+                "n-a",
+                &format!("op{n}"),
+                "calls.start",
+                job(&format!("work {n}")),
+            )
+            .await?;
+        ensure!(a["state"] == "ok", "{n} {a}");
+        let child = a["value"]["child"].as_str().unwrap().to_owned();
+        r.pump(1500).await?;
+        ensure!(!r.texts(&child).is_empty(), "child did not start");
+        r.finish(&child, "end_turn").await?;
+        r.pump(1000).await?;
+
+        if r.texts("n-a").len() == before {
+            return Ok((r, a["value"]["call"].as_str().unwrap().into()));
+        }
+    }
+    anyhow::bail!("limit was not reached")
+}
+
+async fn person_after(mut r: Rig, last: String, retry: bool) -> Result<()> {
+    let count = r.texts("n-a").len();
+    let notice = format!("notice:{last}");
+    r.person(json!({"tag":"prompt","session":"n-a","operation":"human","text":"person"}))
+        .await?;
+    r.pump(1800).await?;
+    ensure!(
+        r.texts("n-a")[count..] == ["person"],
+        "a notice blocked the person"
+    );
+    let h = r.hist("n-a").await?;
+    ensure!(
+        !h["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["prompt"] == notice)
+    );
+    if retry {
+        r.finish("n-a", "end_turn").await?;
+        r.pump(1800).await?;
+        ensure!(r.texts("n-a").len() == count + 2 && r.texts("n-a")[count + 1].contains(&last));
+    } else {
+        r.person(json!({"tag":"withdraw","session":"n-a","operation":"drop","prompt":notice}))
+            .await?;
+    }
+    r.host.stop().await
+}
+#[tokio::test]
+#[ignore = "staged service"]
+async fn person_passes_consecutive_notice_limit() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (r, last) = blocked_by_notice(root.path(), |v| {
+        v["account"]["policy"]["alone"]["unasked_in_row"] = json!(1);
+    })
+    .await?;
+    person_after(r, last, true).await
+}
+
+// When does the notice of a normally running child leave?
+#[tokio::test]
+#[ignore = "staged service"]
+async fn running_child_waits_for_real_end() -> Result<()> {
+    for lag in [0, 50, 200, 1000] {
+        let root = tempfile::tempdir()?;
+        let mut r = ready(root.path(), |_| {}).await?;
+        r.finish("n-a", "end_turn").await?;
+        r.lag = lag;
+        let a = r
+            .ask("n-a", "one", "calls.start", job("child work"))
+            .await?;
+        let child = a["value"]["child"].as_str().unwrap().to_owned();
+        r.pump(2500).await?;
+        r.lag = 0;
+        // The child runs, nothing ended.
+        let early = r.texts("n-a").len();
+        let state = r
+            .ask("n-a", "x", "calls.get", json!({"call":a["value"]["call"]}))
+            .await?["value"]["state"]
+            .clone();
+        r.finish(&child, "end_turn").await?;
+        r.pump(2500).await?;
+        ensure!(state == "open" && early == 1, "premature notice");
+        ensure!(r.texts("n-a").len() == 2 && r.texts("n-a")[1].contains("ended: finished"));
+        r.host.stop().await?;
+    }
+
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged service"]
+async fn person_passes_spent_notice_points() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (r, last) = blocked_by_notice(root.path(), |v| {
+        v["account"]["policy"]["alone"]["account"] = json!({"full":5,"back_ms":600000});
+    })
+    .await?;
+    person_after(r, last, false).await
+}

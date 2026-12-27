@@ -881,3 +881,93 @@ mod projects;
 mod trusted;
 #[path = "waits.rs"]
 mod waits;
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn r8_off_and_person_only() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir()?;
+    let file = prepare(root.path())?;
+    let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+    let host = Process::start(&file).await?;
+    assert_eq!(host.request("/v1/push", None, &headers).await?.0, 404);
+    host.stop().await?;
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&file)?)?;
+    let key = root.path().join("private");
+    fs::write(&key, [9; 32])?;
+    fs::set_permissions(&key, fs::Permissions::from_mode(0o600))?;
+    cfg["push"] = json!({"private_key_file":key,"subject":"mailto:test@example.invalid","origins":["https://push.invalid"]});
+    fs::write(&file, cfg.to_string())?;
+    let host = Process::start(&file).await?;
+    let (status, body) = host.request("/v1/push", None, &headers).await?;
+    assert_eq!(status, 200);
+    let public = serde_json::from_str::<Value>(&body)?["public_key"].clone();
+    let q=json!({"tag":"subscribe","operation":"sub","endpoint":"https://push.invalid/device","keys":{"p256dh":public,"auth":"AAAAAAAAAAAAAAAAAAAAAA"}}).to_string();
+    let token = admin(&file, "issue", "session", "n-test").await?;
+    let agent = format!("Authorization: Bearer {token}\r\n");
+    assert_eq!(host.request("/v1/push", Some(&q), &agent).await?.0, 403);
+    assert_eq!(host.request("/v1/push", Some(&q), "").await?.0, 401);
+    for _ in 0..2 {
+        let (status, body) = host.request("/v1/push", Some(&q), &headers).await?;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(
+            serde_json::from_str::<Value>(&body)?,
+            json!({"tag":"stored","operation":"sub"})
+        );
+    }
+    let rm = json!({"tag":"remove","operation":"rm","endpoint":"https://push.invalid/device"})
+        .to_string();
+    assert_eq!(host.request("/v1/push", Some(&rm), &headers).await?.0, 200);
+    host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn uploads_and_push_are_independent() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir()?;
+    let file = prepare(root.path())?;
+    let base: Value = serde_json::from_slice(&fs::read(&file)?)?;
+    let key = root.path().join("private");
+    fs::write(&key, [9; 32])?;
+    fs::set_permissions(&key, fs::Permissions::from_mode(0o600))?;
+    let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+    for (uploads, push) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut cfg = base.clone();
+        if uploads {
+            cfg["uploads"] = json!(true);
+        }
+        if push {
+            cfg["push"] = json!({"private_key_file":key,"subject":"mailto:test@example.invalid","origins":["https://push.invalid"]});
+        }
+        fs::write(&file, cfg.to_string())?;
+        let host = Process::start(&file).await?;
+        assert_eq!(
+            host.request("/v1/push", None, &headers).await?.0,
+            if push { 200 } else { 404 }
+        );
+        let (code, choices) = host.request("/v1/projects", None, &headers).await?;
+        assert_eq!(code, 200);
+        let list: Value = serde_json::from_str(&choices)?;
+        assert_eq!(list.get("uploads"), uploads.then_some(&Value::Bool(true)));
+        assert!(list.get("session_options").is_none());
+        let session = format!("n-{uploads}-{push}");
+        let text = "x".repeat(8193);
+        let create = json!({"tag":"create","session":session,"operation":session,"provider":"codex","first":text});
+        let (status, _) = host
+            .request(service::PATH, Some(&create.to_string()), &headers)
+            .await?;
+        if uploads {
+            assert_eq!(status, 200);
+            let page = api(&host, &json!({"tag":"history","session":session})).await?;
+            assert_eq!(
+                page["items"][0]["text"].as_str().map(str::len),
+                Some(text.len())
+            );
+        } else {
+            assert!((400..500).contains(&status), "{status}");
+        }
+        host.stop().await?;
+    }
+    Ok(())
+}

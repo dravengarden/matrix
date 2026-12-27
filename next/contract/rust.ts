@@ -54,12 +54,12 @@ function validate(d: Descriptor, type: string, field: string, value: string, bor
 }
 
 function model(d: Descriptor, name: string, shape: Extract<Shape, {kind:"object"}>): string {
-  const fields = shape.fields;
-  const types = fields.map((f) => f.name + ": " + (f.optional ? "Option<" + f.type + ">" : f.type) + ",");
+  const fields = shape.fields.map((f) => ({ ...f, ident: f.name === "type" ? "r#type" : f.name }));
+  const types = fields.map((f) => f.ident + ": " + (f.optional ? "Option<" + f.type + ">" : f.type) + ",");
   const output = fields.map((f,i) => (f.optional ? '#[serde(skip_serializing_if="Option::is_none")] ' : "") + "pub " + types[i]);
   const input = fields.map((f,i) => (f.optional ? '#[serde(default, deserialize_with="present")] ' : "") + types[i]);
   const checks = fields.map((f) => {
-    const path = "wire." + f.name;
+    const path = "wire." + f.ident;
     const rule = validate(d, f.type, name + "." + f.name, f.optional ? "value" : path, f.optional);
     return f.optional && rule !== "" ? "for value in " + path + ".as_slice() {" + rule + "}" : rule;
   });
@@ -68,7 +68,7 @@ function model(d: Descriptor, name: string, shape: Extract<Shape, {kind:"object"
     "fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {\n" +
     "#[derive(serde::Deserialize)] #[serde(deny_unknown_fields)] struct Wire {" + input.join("\n") + "}\n" +
     "let wire: Wire = object(d)?;\n" + checks.join("\n") +
-    "Ok(Self {" + fields.map((f) => f.name + ": wire." + f.name + ",").join("\n") + "})}}";
+    "Ok(Self {" + fields.map((f) => f.ident + ": wire." + f.ident + ",").join("\n") + "})}}";
 }
 
 function declaration(d: Descriptor, name: string, shape: Shape): string {

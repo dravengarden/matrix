@@ -25,7 +25,23 @@ pub(super) fn record(
     now: u64,
     input: Option<&Intake>,
 ) -> Result<()> {
-    let name = input.map(|i| title(&i.input)).unwrap_or_default();
+    let name = input
+        .map(|i| {
+            i.more.as_ref().map_or_else(
+                || title(&i.input),
+                |m| {
+                    m.text
+                        .trim()
+                        .lines()
+                        .next()
+                        .unwrap_or_default()
+                        .chars()
+                        .take(80)
+                        .collect()
+                },
+            )
+        })
+        .unwrap_or_default();
     tx.execute(
         "INSERT INTO service_activity(session,created,changed,title) VALUES(?,?,?,?)
  ON CONFLICT(session) DO UPDATE SET changed=max(changed,excluded.changed),

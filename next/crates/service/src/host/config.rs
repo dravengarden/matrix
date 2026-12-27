@@ -13,6 +13,9 @@ use std::{
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
+    #[serde(default)]
+    pub(super) uploads: bool,
+    pub(super) push: Option<session_push::Config>,
     pub(super) agent_calls: Option<super::calls::Policy>,
     pub listen: SocketAddr,
     pub ledger: PathBuf,

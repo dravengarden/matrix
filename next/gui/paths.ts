@@ -1,0 +1,140 @@
+// Present GUI HTTP families at b509b09c71. Every descendant inherits its
+// family's policy. Only the two exact conversation reads have a translation.
+import { array, record } from "../crates/service/contract.generated.ts";
+import { strictJson } from "../contract/strict-json.ts";
+
+const legacy = new Set([
+  "admin",
+  "admission",
+  "agent-tools",
+  "agents",
+  "artifacts",
+  "auth",
+  "automations",
+  "browser-index",
+  "browsers",
+  "cards",
+  "code",
+  "cowboy-integration",
+  "doc-translation",
+  "drafts",
+  "evals",
+  "experiments",
+  "folders",
+  "logs",
+  "machines",
+  "metrics",
+  "notifications",
+  "observability",
+  "pinned-docs",
+  "plugins",
+  "policy-profiles",
+  "preferences",
+  "project-placements",
+  "project-policies",
+  "provider-accounts",
+  "providers",
+  "review-recognizers",
+  "session-maintenance",
+  "superagent",
+  "supply",
+  "sync",
+  "telemetry",
+  "trash",
+  "upgrades",
+  "usage",
+  "web-push",
+  "workspaces",
+]);
+type Kind = "old" | "session" | "read" | "create" | "unknown";
+export function classify(path: string): Kind {
+  if (path === "/api/sessions" || path === "/api/execution-sessions") return "create";
+  if (/^\/api\/(history\/[^/]+|sessions\/[^/]+\/bootstrap)$/.test(path)) return "read";
+  if (/^\/api\/(code\/)?(sessions|history)\//.test(path)) return "session";
+  return legacy.has(path.split("/")[2] ?? "") ? "old" : "unknown";
+}
+
+const namesSession = /(^|[_-])sessions?([_-]?ids?)?$|sessionIds?$/i;
+const mentions = (text: string): boolean => /(?:^|[^a-zA-Z0-9_-])n-/.test(text);
+function encoded(text: string): boolean {
+  for (let i = 0; i < 4; i++) {
+    if (mentions(text)) return true;
+    if (!/%[\da-f]{2}/i.test(text)) return false;
+    try {
+      text = decodeURIComponent(text);
+    } catch {
+      return true;
+    }
+  }
+  return true;
+}
+
+// Account for IDs used as keys too (for example placement and title maps).
+// Text is opaque on known routes. A new, unknown shape is conservative.
+export function namesNew(value: unknown, unknownPath = false, key = ""): boolean {
+  if (typeof value === "string") {
+    if (
+      !unknownPath &&
+      /^(text|content|message|title|initial_prompt|prompt|description)$/.test(key)
+    )
+      return false;
+    return encoded(value);
+  }
+  if (array(value)) return value.some((item) => namesNew(item, unknownPath, key));
+  return (
+    record(value) &&
+    Object.entries(value).some(([k, v]) => encoded(k) || namesNew(v, unknownPath, k))
+  );
+}
+
+export function sessionRefs(value: unknown, key = ""): string[] {
+  if (typeof value === "string") return namesSession.test(key) ? [value] : [];
+  if (array(value)) return value.flatMap((v) => sessionRefs(v, key));
+  if (!record(value)) return [];
+  return Object.entries(value).flatMap(([k, v]) => sessionRefs(v, k));
+}
+
+async function payload(req: Request): Promise<unknown> {
+  if (req.body === null) return null;
+  const type = req.headers.get("content-type") ?? "";
+  if (/^(multipart\/form-data|application\/x-www-form-urlencoded)/i.test(type))
+    return [...(await req.formData()).entries()];
+  const text = await req.text();
+  if (text === "") return null;
+  if (type.includes("json") || /^\s*[[{]/.test(text)) return strictJson(text, 16_777_216, 64);
+  return text;
+}
+
+export type Destination = "old" | "new" | "create" | "refused";
+export async function inspect(req: Request): Promise<Destination> {
+  try {
+    const url = new URL(req.url);
+    const parts = url.pathname.split("/").map(decodeURIComponent);
+    if (parts.some((p) => /[\\/?#%]/.test(p))) return "refused";
+    const path = parts.join("/");
+    const kind = classify(path);
+    const query = [...url.searchParams.entries()];
+    if (kind === "read" && parts[3]?.startsWith("n-") === true) {
+      const allowed = parts[2] === "history" ? "before_seq" : "since_seq";
+      if (
+        req.method !== "GET" ||
+        new Set(query.map(([k]) => k)).size !== query.length ||
+        namesNew(query, true) ||
+        query.some(([k, v]) =>
+          k === "v" && parts[2] === "history"
+            ? false
+            : k !== allowed || !/^\d+$/.test(v) || !Number.isSafeInteger(Number(v)),
+        )
+      )
+        return "refused";
+      return "new";
+    }
+    if (parts.some(encoded) || namesNew(query, true)) return "refused";
+    const body = await payload(req);
+    if (namesNew(body, kind === "unknown")) return "refused";
+    if (kind === "create" && req.method === "POST") return "create";
+    return "old";
+  } catch {
+    return "refused";
+  }
+}

@@ -878,3 +878,63 @@ async fn race_resume(s: &Joined, resume: &Value) -> Result<()> {
     );
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn r8_only_committed_questions_and_turn_ends() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let (mut lab, link, peer, c, id) = prompt().await?;
+    let file = lab.root.path().join("private");
+    std::fs::write(&file, [9; 32])?;
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600))?;
+    let config = serde_json::from_value(
+        json!({"private_key_file":file,"subject":"mailto:test@example.invalid","origins":["https://push.invalid"]}),
+    )?;
+    let push = session_push::Push::open(lab.db.clone(), &config, "fixture")?;
+    push.edit(serde_json::from_value(json!({"tag":"subscribe","operation":"one","endpoint":"https://push.invalid/device","keys":{"p256dh":push.key().public_key,"auth":"AAAAAAAAAAAAAAAAAAAAAA"}}))?)?;
+    lab.service = lab.service.with_push(Some(push));
+    peer.deliver(&link, c, &started(1, &id), 5).unwrap();
+    let question = event(
+        2,
+        json!({"event":"permission_request","request_id":"question","tool_call":{"title":"private text"},"options":[{"optionId":"yes"},{"optionId":"no"}]}),
+    );
+    for _ in 0..2 {
+        peer.deliver(&link, c, &question, 6).unwrap();
+    }
+    let queued = || {
+        lab.db.read_with(|tx| {
+            let mut stmt = tx.prepare("SELECT body FROM push_queue ORDER BY id")?;
+            let bodies = stmt
+                .query_map([], |r| r.get::<_, Vec<u8>>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            bodies
+                .iter()
+                .map(|b| Ok(serde_json::from_slice::<Value>(b)?))
+                .collect::<Result<Vec<_>>>()
+        })
+    };
+    assert!(queued()?.is_empty());
+    lab.service.recover(7).await?;
+    let approval = json!({"session":SESSION,"kind":"approval"});
+    assert_eq!(queued()?, std::slice::from_ref(&approval));
+    peer.deliver(
+        &link,
+        c,
+        &event(
+            3,
+            json!({"event":"permission_resolved","request_id":"question","option_id":"no"}),
+        ),
+        8,
+    )
+    .unwrap();
+    let end = ended(4, &id);
+    for _ in 0..2 {
+        peer.deliver(&link, c, &end, 9).unwrap();
+        lab.service.recover(10).await?;
+    }
+    assert_eq!(
+        queued()?,
+        [approval, json!({"session":SESSION,"kind":"finished"})]
+    );
+    Ok(())
+}

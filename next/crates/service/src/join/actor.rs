@@ -84,7 +84,9 @@ impl TurnHost for Host {
         if self.intake.as_ref().is_some_and(|i| i.notice.is_some()) {
             let prior: Value = serde_json::from_str(&state)?;
             ensure!(
-                !prior["cursor"]["stop_id"].is_string()
+                prior["cursor"]["current"].is_null()
+                    && prior["cursor"]["queue"] == json!([])
+                    && !prior["cursor"]["stop_id"].is_string()
                     && (prior["cursor"]["stopped"] != true
                         || (prior["normal_idle"] == true
                             && db.read_with(|tx| Joined::confirmed_idle(tx, &self.session))?)),
@@ -294,6 +296,7 @@ impl Ledger for Host {
                     "INSERT INTO service_ops(session,id,principal) VALUES(?,?,?)",
                     (session, &i.id, serde_json::to_vec(&i.caller)?),
                 )?;
+if let Some(m)=&i.more {m.save(tx,session,&i.id)?;}
                 if let Some(edit)=&i.edit {
                     queue::save(tx,session,&i.id,edit)?;
                 }
@@ -311,6 +314,9 @@ impl Ledger for Host {
                     tx.execute("DELETE FROM service_idle_queue WHERE session=?",[session])?;
                 }
                 if let Some(n)=&i.notice{
+                    // Do not enqueue behind another turn. Its completion might
+                    // spend the last point or advance a person’s waiting text.
+                    ensure!(link.is_some() || start.is_some(),"notice waiting for idle parent");
                     n.save(tx,&service.scope,session)?;
                     ensure!(!Joined::confirmed_idle(tx,session)? || start.is_some(),"idle restart not admitted");
                 }
@@ -351,6 +357,9 @@ impl Ledger for Host {
         self.service.db.commit_for(turn,&binds,|tx|{
             save(tx)?;
             let Some(pos)=&self.event else{return Ok(())};
+            if let Some(push)=&self.service.push {
+                pos.record_push(tx,session,push)?;
+            }
             transcript::Stream::new(session,&pos.worker)?.advance_accepted(tx,&pos.event,pos.sequence)?;
             reads::index(tx,session,&pos.worker,pos.event.sequence(),self.now)?;
             if pos.payload["tag"]=="exit"{

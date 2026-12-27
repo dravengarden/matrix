@@ -3,8 +3,6 @@
 use crate::{Action, Error, Request, View};
 use machine_wire::{CoreCommand, DeliveryTarget, Frame, MachineFrame, WorkerSnapshot, WorkerState};
 
-use serde_json::json;
-
 pub use machine_wire::RUNTIME_PROTOCOL_VERSION as RUNTIME;
 pub fn hello() -> MachineFrame {
     runtime(Frame::Hello {
@@ -110,18 +108,24 @@ pub fn command(
                 }
             }
             _ if s.state == WorkerState::Crashed => return Err(Error::Stale),
-            Action::Prompt(text) if idle && !text.is_empty() => CoreCommand::Prompt {
-                session_id,
-                turn_id: command_id.clone(),
-                cmid: Some(command_id.clone()),
-                command_id,
-                content: vec![json!({"type":"text","text":text})],
-                expected_worker_epoch: Some(worker_epoch),
-                trace: None,
-                echo_artifacts: false,
-                observe_subagents: false,
-                acknowledged_uncertain_sequence: None,
-            },
+            Action::Prompt(text)
+                if idle
+                    && (!text.is_empty()
+                        || matches!(text,crate::Prompt::Attached{blocks,..} if !blocks.is_empty())) =>
+            {
+                CoreCommand::Prompt {
+                    session_id,
+                    turn_id: command_id.clone(),
+                    cmid: Some(command_id.clone()),
+                    command_id,
+                    content: text.content(),
+                    expected_worker_epoch: Some(worker_epoch),
+                    trace: None,
+                    echo_artifacts: false,
+                    observe_subagents: false,
+                    acknowledged_uncertain_sequence: None,
+                }
+            }
             Action::Hibernate
                 if idle
                     && stream.permissions.is_empty()
@@ -152,7 +156,7 @@ pub fn command(
                     session_id,
                     worker_epoch,
                     turn_id: turn.clone(),
-                    content: vec![json!({"type":"text","text":text})],
+                    content: vec![serde_json::json!({"type":"text","text":text})],
                     cmid: command_id.clone(),
                     command_id,
                     next_checkpoint: false,

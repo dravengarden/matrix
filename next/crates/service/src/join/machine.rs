@@ -932,6 +932,13 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                         anyhow::bail!("launch provider not admitted");
                     }
                     super::steer::claim(tx, request, v)?;
+                    if matches!(request.action, Action::Start | Action::Prompt(_)) {
+                        tx.execute(
+                            "INSERT INTO agent_call_wait SELECT ?,? WHERE EXISTS(
+                            SELECT 1 FROM agent_calls WHERE child=? AND state='open')",
+                            (&a.attempt_id, (self.service.now)(), &a.session),
+                        )?;
+                    }
                     if matches!(
                         request.action,
                         Action::Start | Action::Prompt(_) | Action::Steer { .. }

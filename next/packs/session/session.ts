@@ -539,6 +539,18 @@ export function settle(
   }
   if (id !== s.cursor.attempt_id && id !== s.cursor.stop_id)
     return change(s, reasons.stale);
+  // A native retirement won the claim before any write. Release just
+  // that notice, preserving Stop and allowing queued human work to run.
+  if (
+    outcome === "not_written" && proof === "notice-deferred" &&
+    id === s.cursor.attempt_id && s.cursor.current?.startsWith("notice:") === true &&
+    s.cursor.missing_until === 0 && !s.cursor.stopped &&
+    s.cursor.stop_id === undefined && s.paused_by_stop !== true
+  ) {
+    const closed = advance(ctx, s, { operation: "not_written", attempt_id: id });
+    if (closed instanceof S.Refusal || closed.state.cursor.current !== undefined) return closed;
+    return advance(ctx, closed.state, { operation: "resume" });
+  }
   const operation =
     outcome === "unknown" || proof === "held_as_draft" ? "uncertain" : outcome;
   return advance(ctx, s, { operation, attempt_id: id });
