@@ -159,6 +159,9 @@ requests follow that binding. Removing the placement leaves history readable
 and prevents dispatch. Reassigning its UUID, Machine or provider closes
 that placement. Existing single-account sessions retain the original scope.
 
+Before switching back to the first version, finish or cancel every open login
+while the multi-account service is still running.
+
 The original administrative route and socket are `/v1/account` and
 `account.sock`. Additional scopes use `/v1/account/SCOPE` and
 `account-SCOPE.sock`. Select the corresponding local socket with
