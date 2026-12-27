@@ -812,3 +812,10 @@ fn enrollment_requires_a_separate_canonical_service_id() -> Result<()> {
     }
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "requires ROLLBACK_INSTALL and the staged candidate session Pack"]
+async fn rollback_with_projects() -> Result<()> {
+    let install = std::env::var_os("ROLLBACK_INSTALL").context("missing previous installation")?;
+    websocket::accounts::rollback_projects::check(Path::new(&install)).await
+}

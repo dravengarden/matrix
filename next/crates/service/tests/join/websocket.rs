@@ -77,6 +77,17 @@ fn prepare_for(root: &Path, provider: &str) -> Result<PathBuf> {
     setup_account(root, provider, true)
 }
 fn setup_account(root: &Path, provider: &str, seed: bool) -> Result<PathBuf> {
+    let session = PathBuf::from(std::env::var("SESSION_FIXTURE")?).canonicalize()?;
+    initialize_account(root, provider, seed, Path::new(BIN), &session)
+}
+
+fn initialize_account(
+    root: &Path,
+    provider: &str,
+    seed: bool,
+    binary: &Path,
+    session: &Path,
+) -> Result<PathBuf> {
     let path = setup(root)?;
     let mut cfg: Value = serde_json::from_slice(&fs::read(&path)?)?;
     cfg["account"] = account();
@@ -101,14 +112,13 @@ fn setup_account(root: &Path, provider: &str, seed: bool) -> Result<PathBuf> {
     };
     cfg["provider_kinds"] = json!({(Directory::read(&dir)?.digest()):kind});
     cfg["account"]["provider"] = json!(provider);
-    let session = PathBuf::from(std::env::var("SESSION_FIXTURE")?).canonicalize()?;
     let replay = root.join("samples");
     fs::write(&replay, include_str!("replay.jsonl"))?;
-    cfg["plugins"][0] = json!({"directory":session,"digest":Directory::read(&session)?.digest(),"replay":replay,
+    cfg["plugins"][0] = json!({"directory":session,"digest":Directory::read(session)?.digest(),"replay":replay,
         "effects":{"start_worker":"lookup","write_prompt":"lookup","stop":"never_repeat","answer_permission":"never_repeat","notify":"never_repeat"}});
     fs::write(&path, cfg.to_string())?;
     ensure!(
-        Command::new(BIN)
+        Command::new(binary)
             .arg("--init")
             .arg(&path)
             .status()?

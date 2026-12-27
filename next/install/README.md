@@ -45,6 +45,25 @@ Investigate repeated restarts and check health after recovery.
    and error logs containing callback queries or authorization headers off.
    Check the page, `/healthz`, the review block and local backup time.
 
+## Upgrade and return
+
+Keep the previous installation and its private configuration together.
+The existing single-account configuration can start without `projects`.
+Adding projects requires the Machine to allow each configured source.
+Keep the original account directory for sessions created before the change.
+
+Before returning to the single-account release, finish or cancel open
+logins. Stop the newer service and use the previous binary, Pack, page
+and configuration with the current ledger and witness. Never initialize
+the ledger again. Check health and history. Legacy sessions remain usable.
+Project sessions and sessions on other accounts remain readable and held.
+Their prompts must stay in history until the newer version is available.
+
+The ignored `rollback_with_projects` host test needs `ROLLBACK_INSTALL`
+pointing to the previous install output and `SESSION_FIXTURE` pointing to
+the staged candidate session Pack. It exercises both versions on one
+disposable ledger with synthetic registrations.
+
 ## Operations
 
 The service copies the ledger at startup and hourly. Every five minutes the
