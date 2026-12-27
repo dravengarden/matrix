@@ -156,3 +156,12 @@ The edge suite covers refusal, death and the duplicate control. The silent
 suite drops every packet in both directions for 36 seconds without
 stopping the TCP relay. It requires the host to report the Machine away
 after 30 seconds of silence, then checks replay and delivery as in wide.
+
+Use `both` for concurrent stop and drain sweeps. Use a suffix such as
+`drain-4-17-second` to reproduce particular cuts. The ordinary local
+fixture lets the first worker update and question proceed once the second
+prompt has been accepted, as in the network story. Use `race` to remove
+that synchronization in both sweeps, or `overlap` for 24 uncut stories
+with concurrent events. A command returning HTTP 500 triggers a read-only
+lookup of the original ID for diagnosis. The trial still fails. Numbering
+ends before fixture teardown, which can cause another ledger write.

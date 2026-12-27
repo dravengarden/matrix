@@ -213,7 +213,7 @@ class Trial:
         assert [i["text"] for i in self.state["items"]] == ["one"]
         if self.mode == "refuse":
             if not self.restarted:
-                assert self.refusal and "not installed" in self.refusal
+                assert self.refusal and "not installed" in self.refusal, self.refusal
             assert self.state["sessions"][0]["start"]["tag"] == "unknown"
             assert self.writes == ["start"] and not (self.root / "calls").exists()
         else:

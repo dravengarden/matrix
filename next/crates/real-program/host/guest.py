@@ -22,6 +22,7 @@ from provider import guest_only
 
 NAME = "svc-" + "1"*32
 BASE = Path("/run/user/1000/story")
+MISSING_DIGEST = story.DIGEST
 story.DIGEST = "digest"
 
 
@@ -38,6 +39,12 @@ class Host(story.Trial):
                 "Origin": "https://"+NAME, "Cookie": "__Host-session=synthetic"})
             response = h.getresponse()
             body = response.read()
+            if response.status == 500 and path == "/v1/commands":
+                op = json.loads(data).get("operation")
+                if op and json.loads(data)["tag"] != "lookup":
+                    lookup = json.dumps(dict(tag="lookup", session="n-test", operation=op))
+                    found = self.request(path, lookup)
+                    print("outcome unknown", self.root, op, "lookup", found, file=sys.stderr)
             assert response.status == 200, (path, response.status, body[:250])
             return json.loads(body)
         except (OSError, http.client.HTTPException):
@@ -66,6 +73,7 @@ class Host(story.Trial):
                     self.port = int(line.split(":")[1])
         thread(watch)
         self.wait_for(lambda: self.port)
+        self.check()
 
     def wait_for(self, predicate, seconds=15):
         end = time.monotonic()+seconds
@@ -182,6 +190,9 @@ class Host(story.Trial):
     def connect(self):
         self.ready.set()
         if self.local and not self.machine:
+            # Do not launch against a process killed during startup.
+            self.request("/healthz")
+            self.check()
             self.launch()
         self.wait_for(lambda: self.request("/healthz")["machine_away_since_ms"]["fixture"] is None)
 
@@ -203,12 +214,16 @@ class Host(story.Trial):
         path = self.root/"config"
         config = json.loads(path.read_text())
         config["signin"]["session_seconds"] = 1800
+        if self.mode == "refuse":
+            config["account"]["provider_generation_digest"] = MISSING_DIGEST
         path.write_text(json.dumps(config))
 
     def run(self):
         self.root.mkdir()
         (self.root/"state").mkdir()
         self.setup()
+        if sys.argv[3] not in ("race", "overlap"):
+            (self.root/"hold-question").touch()
         with contextlib.ExitStack() as self.stack:
             if self.cut:
                 (self.root/"cut").write_text(str(self.cut))
@@ -221,7 +236,18 @@ class Host(story.Trial):
                 assert self.driver.wait(timeout=5) == -signal.SIGKILL
                 self.recover()
             assert self.restarted == (bool(self.cut) or self.mode != "normal")
+            # Closing the Machine can itself update the ledger. The sweep
+            # ends at the verified story, before fixture teardown.
+            self.finished_commits = self.commits
             print("passed",self.root.parent.name,self.root.name,self.commits,len(self.writes),file=sys.stderr)
+
+    def queued(self):
+        # Let the fake worker ask its question after the second prompt
+        # has a receipt. A restart can also find the turn already finished.
+        if not self.restarted:
+            assert self.state["items"][1]["state"]["tag"] == "waiting"
+        (self.root/"queued").touch()
+        super().queued()
 
     def launch(self):
         port=self.listen(("127.0.0.1",0))
@@ -236,6 +262,7 @@ class Host(story.Trial):
 
 
 def exercise(mode):
+    story.DIGEST = MISSING_DIGEST if mode == "refuse" else "digest"
     try:
         Host(BASE/mode,None,True,mode).run()
     except story.UnexpectedCalls as mismatch:
@@ -246,22 +273,29 @@ def exercise(mode):
         assert mode != "duplicate"
 
 
-def sweep(stop_first, quick):
+def sweep(stop_first, selected=None):
     label = "stop" if stop_first else "drain"
     case = BASE/label
     case.mkdir()
     normal = Host(case/"normal",None,stop_first)
     normal.run()
-    cuts = normal.order + list(range(1,normal.commits+1))
-    if quick:
-        cuts = normal.order + [1,6,10,15]
+    cuts = normal.order + list(range(1,normal.finished_commits+1))
+    if selected:
+        cuts = [int(n) if n.isdigit() else n for n in selected]
+        assert all(n in normal.order or isinstance(n,int) and n > 0 for n in cuts)
     failed = []
     for cut in cuts:
         print("testing",label,cut,file=sys.stderr,flush=True)
+        trial = Host(case/str(cut),cut,stop_first)
         try:
-            Host(case/str(cut),cut,stop_first).run()
+            trial.run()
         except Exception:
-            print("failed cut",label,cut,file=sys.stderr)
+            log = trial.root/"calls"
+            calls = log.read_text().splitlines() if log.exists() else []
+            print("failed cut",label,cut,"restarted",trial.restarted,
+                  "wire",[w.split()[0] for w in trial.writes],
+                  "worker",[w.split()[0] for w in calls],
+                  "match",calls==trial.writes,file=sys.stderr)
             traceback.print_exc()
             failed.append(cut)
     print(label,len(cuts),"cuts, failures",failed,file=sys.stderr)
@@ -275,11 +309,17 @@ if __name__ == "__main__":
     suite = sys.argv[3]
     if suite == "smoke":
         Host(BASE/"normal",None,False).run()
-    elif suite == "both":
+    elif suite == "overlap":
+        def overlap(n):
+            Host(BASE/str(n),None,False).run()
         with story.ThreadPoolExecutor(max_workers=2) as pool:
-            list(pool.map(lambda stop: sweep(stop,False), (True,False)))
-    elif suite in ("quick","stop","drain"):
-        sweep(suite=="stop",suite=="quick")
+            list(pool.map(overlap,range(24)))
+    elif suite in ("both","race"):
+        with story.ThreadPoolExecutor(max_workers=2) as pool:
+            list(pool.map(sweep, (True,False)))
+    elif suite.split("-")[0] in ("stop","drain"):
+        label,*selected = suite.split("-")
+        sweep(label=="stop",selected)
     else:
         assert suite == "edge"
         failures = []

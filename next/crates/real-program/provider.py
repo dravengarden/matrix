@@ -128,6 +128,8 @@ def worker():
             event("turn_started", turn_id=turn, command_id=ident)
             if remote and name == "first":
                 wait_for("offline", 30)
+            if name == "first" and Path("hold-question").exists():
+                wait_for("queued", 30)
             event("update", cmid=ident, update=dict(sessionUpdate="agent_message_chunk",
                   content=dict(type="text", text="answer " + name)))
             if name == "first":
