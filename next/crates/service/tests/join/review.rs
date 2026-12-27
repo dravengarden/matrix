@@ -92,7 +92,8 @@ async fn person_resumes_after_stop() -> Result<()> {
             .is_err()
     );
     call(&s, resume).await?;
-    assert!(s.reserve("n-a")?.is_some(), "second prompt never resumed");
+    let resumed = s.reserve("n-a")?.expect("second prompt never resumed");
+    assert_eq!(resumed.by(), account_authority::By::Program);
     Ok(())
 }
 #[tokio::test]
@@ -564,3 +565,6 @@ async fn separate_assistant_messages() -> Result<()> {
 
 #[path = "queue.rs"]
 mod queue;
+
+#[path = "person_child.rs"]
+mod person_child;

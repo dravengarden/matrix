@@ -71,6 +71,7 @@ pub struct Joined {
     roots: Arc<std::sync::RwLock<Option<project::Roots>>>,
     projects: Option<Arc<BTreeMap<String, project::Project>>>,
     provider_kinds: Arc<BTreeMap<String, ProviderKind>>,
+    person_prompts: bool,
     idle_delay: Option<std::time::Duration>,
     runtime: Arc<std::sync::Mutex<wait::Runtime>>,
     idle_plugins: std::collections::BTreeSet<String>,
@@ -177,6 +178,7 @@ impl Joined {
             roots: Default::default(),
             projects: None,
             provider_kinds: Arc::default(),
+            person_prompts: false,
             idle_delay: None,
             runtime: Default::default(),
             idle_plugins: Default::default(),
@@ -246,6 +248,13 @@ impl Joined {
         tokio::time::timeout(std::time::Duration::from_secs(1), drain).await??;
         Ok(())
     }
+    /// Opt in on a member before assembling the directory. Closing intake
+    /// does not revoke an already accepted command.
+    pub fn with_person_prompts(mut self) -> Self {
+        self.person_prompts = true;
+        self
+    }
+
     /// One service clock for command deadlines and the dispatcher.
     pub fn with_clock(mut self, now: impl Fn() -> u64 + Send + Sync + 'static) -> Self {
         self.now = Arc::new(now);
@@ -294,17 +303,10 @@ impl Joined {
         let Some(previous) = self.db.item(&key(session), &command.id)? else {
             return Ok(false);
         };
-        let recorded: Vec<u8> = self.db.read_with(|tx| {
-            Ok(tx.query_row(
-                "SELECT principal FROM service_ops WHERE session=? AND id=?",
-                (session, &command.id),
-                |row| row.get(0),
-            )?)
-        })?;
         ensure!(
             (!command.create || self.registration(session)?.scope == command.registration.scope)
                 && previous.input == command.input
-                && serde_json::from_slice::<Principal>(&recorded)? == command.caller,
+                && self.command_sender(session, &command.id, None)? == command.caller,
             "operation conflict"
         );
         Ok(true)
@@ -355,6 +357,10 @@ impl Joined {
             .filter(|r| {
                 editing
                     || r.owner == caller
+                    || (self.person_prompts
+                        && caller.signed_in()
+                        && matches!(r.owner, Principal::Agent(_))
+                        && matches!(request, Request::Prompt(_)))
                     || (matches!(caller, Principal::Person(_))
                         && matches!(
                             request,
