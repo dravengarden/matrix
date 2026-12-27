@@ -208,3 +208,62 @@ fn a_full_inbox_still_has_room_for_the_single_stop() {
     assert!(db.accept("a", "ordinary", &input()).is_err());
     db.claim("s", "a", None, &reference("cancel")).unwrap();
 }
+
+// The line is down, so an accepted Stop waits unclaimed. On reconnect an
+// old worker event fails evaluation. The Stop must still go out.
+#[test]
+fn a_stop_accepted_before_the_hold_still_goes_out() {
+    let (_dir, _, mut db) = fixture();
+    prepared(&mut db);
+    assert_eq!(
+        db.command_with(stop(), &command(), |_| Ok(())).unwrap(),
+        Commit::Committed
+    );
+    hold_at(&db, "bad", 2);
+    db.claim("s", "a", None, &reference("cancel")).unwrap();
+}
+
+// Accepted during one hold, still unclaimed when the next event also fails.
+#[test]
+fn a_waiting_stop_survives_the_next_hold() {
+    let (_dir, _, mut db) = fixture();
+    prepared(&mut db);
+    block(&db);
+    db.command_with(stop(), &command(), |_| Ok(())).unwrap();
+    db.dismiss_with("a", "bad", |_| Ok(())).unwrap();
+    hold_at(&db, "worse", 3);
+    db.claim("s", "a", None, &reference("cancel")).unwrap();
+}
+
+// Control: a new hold after a delivered Stop grants a new one; resuming works.
+#[test]
+fn a_new_hold_permits_a_new_stop() {
+    let (_dir, _, mut db) = fixture();
+    prepared(&mut db);
+    block(&db);
+    db.command_with(stop(), &command(), |_| Ok(())).unwrap();
+    let a = db.claim("s", "a", None, &reference("cancel")).unwrap().0;
+    db.settle("s", &a, &written()).unwrap();
+    db.dismiss_with("a", "bad", |_| Ok(())).unwrap();
+    hold_at(&db, "worse", 3);
+    let mut t = stop();
+    t.input_id = "again".into();
+    t.expected_rev = 3;
+    t.source_pos = 4;
+    t.proposal.effects[0].effect_id = "other".into();
+    t.proposal.effects[0].payload = r#"{"attempt_id":"other"}"#.into();
+    t.proposal.timers[0].timer.timer_id = "other".into();
+    db.command_with(t, &command(), |_| Ok(())).unwrap();
+    db.claim("s", "a", None, &reference("other")).unwrap();
+    assert!(db.claim("s", "a", None, &reference("cancel")).is_err());
+}
+
+fn hold_at(db: &Journal, id: &str, rev: u64) {
+    let input = Input::WorkerEvent(WorkerEvent {
+        tag: WorkerEventTag::WorkerEvent,
+        payload: "{}".into(),
+    });
+    db.accept("a", id, &input).unwrap();
+    db.set_aside("a", id, rev, crate::Cause::Failed, "failed", None)
+        .unwrap();
+}

@@ -583,6 +583,89 @@ impl TryFrom<String> for DismissTag {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct EndWorker {
+    pub tag: EndWorkerTag,
+    pub operation: Id,
+    pub session: Id,
+    pub attempt_id: Id,
+}
+impl<'de> serde::Deserialize<'de> for EndWorker {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            tag: EndWorkerTag,
+            operation: Id,
+            session: Id,
+            attempt_id: Id,
+        }
+        let wire: Wire = object(d)?;
+
+        if wire.operation.len() > 128
+            || !wire.operation.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.operation.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "EndWorker.operation: expected Id token up to 128, got {:?}",
+                wire.operation
+            )));
+        }
+        if wire.session.len() > 128
+            || !wire.session.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.session.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "EndWorker.session: expected Id token up to 128, got {:?}",
+                wire.session
+            )));
+        }
+        if wire.attempt_id.len() > 128
+            || !wire.attempt_id.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.attempt_id.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "EndWorker.attempt_id: expected Id token up to 128, got {:?}",
+                wire.attempt_id
+            )));
+        }
+        Ok(Self {
+            tag: wire.tag,
+            operation: wire.operation,
+            session: wire.session,
+            attempt_id: wire.attempt_id,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub enum EndWorkerTag {
+    #[serde(rename = "end_worker")]
+    EndWorker,
+}
+impl TryFrom<String> for EndWorkerTag {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, String> {
+        match value.as_str() {
+            "end_worker" => Ok(Self::EndWorker),
+            _ => Err(format!("expected EndWorkerTag, got {:?}", value)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Ended {
     pub tag: EndedTag,
     pub reason: Detail,
@@ -1740,6 +1823,7 @@ impl TryFrom<String> for ReplyTag {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(untagged)]
 pub enum Request {
+    EndWorker(EndWorker),
     Dismiss(Dismiss),
     Reevaluate(Reevaluate),
     ReadReply(ReadReply),

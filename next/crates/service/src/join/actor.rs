@@ -12,11 +12,14 @@ struct Host {
     prepared: Arc<AtomicBool>,
     event: Option<events::Position>,
     intake: Option<Intake>,
+    staged: bool,
 }
 
 impl TurnHost for Host {
     fn after_commit(&mut self) {
-        self.service.check_pending();
+        if !self.staged {
+            self.service.check_pending();
+        }
     }
 
     fn set_aside(
@@ -51,7 +54,7 @@ impl TurnHost for Host {
         );
         let db = &self.service.db;
         ensure!(!db.needs_review(), "review required");
-        let (id, input) = if let Some(command) = &self.intake {
+        let (id, mut input) = if let Some(command) = &self.intake {
             ensure!(
                 command.stop.is_some() || !self.service.blocked(&self.session)?,
                 "session held"
@@ -64,7 +67,7 @@ impl TurnHost for Host {
             next
         };
         self.input = id.clone();
-        let state = match db.read(actor, None)? {
+        let mut state = match db.read(actor, None)? {
             None => String::new(),
             Some(t) => {
                 self.revision = t.expected_rev + 1;
@@ -75,6 +78,9 @@ impl TurnHost for Host {
         if let Some(prompt) = self.intake.as_ref().and_then(|i| i.stop.as_deref()) {
             let current: Value = serde_json::from_str(&state)?;
             ensure!(current["cursor"]["current"] == prompt, "not running");
+        }
+        if let Some(r) = self.intake.as_ref().and_then(|i| i.restart.as_ref()) {
+            r.prepare(self.revision, &mut state, &mut input)?;
         }
         let body = a::ActorInput {
             state,
@@ -173,6 +179,12 @@ impl Ledger for Host {
             Ok(())
         };
         if let Some(i) = &self.intake {
+            if let Some(r) = &i.restart
+                && r.stage(p)?
+            {
+                self.staged = true;
+                return Ok(a::Commit::Committed);
+            }
             let start = p
                 .effects
                 .first()
@@ -261,6 +273,23 @@ impl Joined {
         intake: Option<Intake>,
     ) -> Result<a::Commit> {
         if let Some(i) = intake {
+            let _pin = if i.restart.is_some() {
+                let pin = self.catalog.pin("session")?;
+                let result = self
+                    .evaluate(
+                        session,
+                        now,
+                        None,
+                        Some(i.clone()),
+                        String::new(),
+                        Arc::default(),
+                    )
+                    .await?;
+                ensure!(result == a::Commit::Committed, "resume changed");
+                Some(pin)
+            } else {
+                None
+            };
             return self
                 .evaluate(session, now, event, Some(i), String::new(), Arc::default())
                 .await;
@@ -349,6 +378,7 @@ impl Joined {
             .map(|i| self.provider(&i.registration))
             .transpose()?;
         let host = Host {
+            staged: false,
             service: self.clone(),
             session: session.into(),
             now,

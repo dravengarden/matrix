@@ -173,6 +173,9 @@ impl Journal {
             let park = cause != Cause::NotEvaluated || tries >= 2;
             tx.execute("UPDATE deliveries SET tries=tries+1,parked=?,critical=?,reason=?,raw=? WHERE recipient=? AND input_id=?",
                 params![park,critical,reason,answer,actor,input_id])?;
+            if park && critical {
+                crate::hold::carry(tx, actor, input_id)?;
+            }
             Ok(())
         })
     }

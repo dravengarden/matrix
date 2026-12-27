@@ -495,7 +495,10 @@ impl Memory {
                     stage: Stage::Pending,
                 });
             }
-            Request::Dismiss(_) | Request::Reevaluate(_) | Request::Resume(_) => {
+            Request::EndWorker(_)
+            | Request::Dismiss(_)
+            | Request::Reevaluate(_)
+            | Request::Resume(_) => {
                 return Err(problem(
                     "session",
                     "no stopped queue in the basic fixture",

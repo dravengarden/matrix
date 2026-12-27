@@ -65,7 +65,7 @@ fn remove(plugins: &Catalog) -> Result<()> {
     let hash = plugins.pin("session")?.digest().to_owned();
     plugins.remove("session", &hash)
 }
-async fn broken(plugins: &Catalog, returned: &str) -> Result<()> {
+pub(super) async fn broken(plugins: &Catalog, returned: &str) -> Result<()> {
     let tmp = tempfile::tempdir()?;
     fs::write(tmp.path().join("manifest.json"),json!({"id":"session","version":"broken","actors":["session"],"requested_rights":[],"settings_schema":"{}","contract_version":"1"}).to_string())?;
     let answer = r#"{"state":"ok","log":[],"messages":[],"timers":[],"effects":[]}"#;
@@ -414,5 +414,259 @@ async fn dismissing_an_end_preserves_the_terminal_evidence() -> Result<()> {
     assert_eq!(page["items"][0]["state"]["tag"], "ended");
     assert!(s.reserve("n-a")?.is_none());
     assert!(s.recover(5).await?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn dismissing_an_idle_exit_never_grants_a_restart() -> Result<()> {
+    let (_dir, db, plugins, s) = fixture().await?;
+    running(&db, &s).await?;
+    s.follow("n-a", "w", 4).await?;
+    receive(
+        &db,
+        3,
+        &event(
+            2,
+            json!({"event":"status","state":"exited","detail":"idle"}),
+        ),
+    )?;
+    broken(&plugins, "{unexpected:'private-answer'}").await?;
+    assert!(s.follow("n-a", "w", 5).await.is_err());
+    let held = history(&s).await?["summary"]["issue"]["input_id"].clone();
+    call(
+        &s,
+        json!({"tag":"dismiss","session":"n-a","operation":"dismiss-exit","input_id":held}),
+    )
+    .await?;
+    assert!(s.recover(6).await?.is_empty());
+    let s = fixture_service(db.clone(), catalog().await?, "fixture".into());
+    let next = json!({"tag":"prompt","session":"n-a","operation":"after","text":"after exit"});
+    assert!(
+        s.execute(
+            Caller::AgentSession {
+                session: "creator".into()
+            },
+            serde_json::from_value(next)?
+        )
+        .await
+        .is_err()
+    );
+    assert!(s.reserve("n-a")?.is_none());
+    assert!(db.read_with(|tx| Ok(tx.query_row(
+        "SELECT exited AND NOT restart FROM service_runs WHERE session='n-a'",
+        [],
+        |r| r.get::<_, bool>(0)
+    )?))?);
+    Ok(())
+}
+
+// Use real link commands with a scripted peer. The fixture approves the
+// service's selected attempts and the person's worker control in wire order.
+struct Wire {
+    store: Store,
+    link: machine_link::Link<Store>,
+    peer: Machine,
+    connection: machine_link::Connection,
+}
+impl Wire {
+    fn open() -> Self {
+        let store = Store::default();
+        let link = store.link();
+        let peer = Machine::new(&store, None);
+        link.enroll(enrollment()).unwrap();
+        link.bind(session("n-a", None)).unwrap();
+        let connection = link.connect(peer.clone(), challenge("resume"), 0).unwrap();
+        let wire = Self {
+            store,
+            link,
+            peer,
+            connection,
+        };
+        wire.feed(&hello("resume").to_string());
+        wire.feed(&inventory(vec![]));
+        wire
+    }
+    fn feed(&self, raw: &str) {
+        self.peer
+            .deliver(&self.link, self.connection, raw, 1)
+            .unwrap();
+    }
+    fn event(&self, db: &Journal, seq: u64, raw: &str) -> Result<()> {
+        self.feed(raw);
+        assert_eq!(self.store.positions("n-a").last(), Some(&seq));
+        receive(db, seq, raw)
+    }
+    async fn start(&self, db: &Journal, s: &Joined, epoch: u64, worker_id: &str) -> Result<()> {
+        let mut binding = session("n-a", None);
+        binding.epoch = epoch;
+        self.link.bind(binding.clone()).unwrap();
+        let start = fixture_claim(db, s, "n-a")?;
+        assert_eq!(start.request().attempt.epoch, epoch);
+        if epoch > 1 {
+            assert_eq!(start.by(), account_authority::By::Person);
+        }
+        let id = self.store.approve(start.request().clone());
+        assert!(matches!(self.link.start(&id).await, Outcome::Unknown(_)));
+        binding.worker = Some(worker_id.into());
+        self.link.bind(binding).unwrap();
+        let mut snapshot = worker(0);
+        snapshot["worker_epoch"] = json!(worker_id);
+        self.feed(&frame(json!({"type":"snapshot","worker":snapshot})));
+        self.feed(
+            &event(0, json!({"event":"ready"})).replace("\"w\"", &format!("\"{worker_id}\"")),
+        );
+        let result = self.link.lookup(&id.attempt_id).await;
+        assert!(matches!(result, Outcome::Written(_)), "{result:?}");
+        s.record_result(&start.request().attempt, &result)?;
+        s.step("n-a", epoch * 4).await?;
+        Ok(())
+    }
+    async fn prompt(&self, db: &Journal, s: &Joined) -> Result<a::Attempt> {
+        let claim = fixture_claim(db, s, "n-a")?;
+        let machine_link::Action::Prompt(text) = &claim.request().action else {
+            panic!("expected prompt")
+        };
+        let id = self.store.approve(claim.request().clone());
+        assert!(matches!(
+            self.link.write(&id, text).await,
+            Outcome::Unknown(_)
+        ));
+        Ok(claim.request().attempt.clone())
+    }
+    fn end(&self) {
+        let stop = self.store.approve(machine_link::Request {
+            attempt: a::Attempt {
+                session: "n-a".into(),
+                epoch: 1,
+                attempt_id: "end".into(),
+                number: 0,
+            },
+            action: machine_link::Action::StopSession,
+        });
+        assert!(matches!(self.link.stop_session(&stop), Outcome::Unknown(_)));
+        assert_eq!(
+            self.peer.commands().last().unwrap()["command"],
+            "stop_session"
+        );
+        self.feed(&frame(
+            json!({"type":"command_ack","command_id":"end","session_id":"n-a","accepted":true}),
+        ));
+    }
+}
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn exit_then_resume_after_dismissed_end_runs_only_the_later_prompt() -> Result<()> {
+    for provider in ["codex", "antigravity"] {
+        let dir = tempfile::tempdir()?;
+        let db = Journal::create(&dir.path().join("db"), &dir.path().join("stamp"))?;
+        Joined::install_events(&db)?;
+        let plugins = catalog_for(provider).await?;
+        let s = fixture_service(db.clone(), plugins.clone(), "fixture".into());
+        s.execute(Caller::AgentSession{session:"creator".into()},serde_json::from_value(json!({"tag":"create","provider":provider,"session":"n-a","operation":"one","first":"hello"}))?).await.unwrap();
+        let wire = Wire::open();
+        wire.start(&db, &s, 1, "w").await?;
+        let first = wire.prompt(&db, &s).await?;
+        receive(&db, 1, &event(0, json!({"event":"ready"})))?;
+        wire.event(&db, 2, &started(1, &first.attempt_id))?;
+        let proof = wire.link.lookup(&first.attempt_id).await;
+        assert!(matches!(proof, Outcome::Written(_)));
+        s.record_result(&first, &proof)?;
+        s.step("n-a", 2).await?;
+        s.follow("n-a", "w", 3).await?;
+        wire.event(
+            &db,
+            3,
+            &event(
+                2,
+                json!({"event":"turn_ended","turn_id":first.attempt_id,"stop_reason":"end_turn"}),
+            ),
+        )?;
+        broken(&plugins, "{unexpected:'private-answer'}").await?;
+        assert!(s.follow("n-a", "w", 4).await.is_err());
+        let held = history(&s).await?["summary"]["issue"]["input_id"].clone();
+        call(
+            &s,
+            json!({"tag":"dismiss","session":"n-a","operation":"dismiss-end","input_id":held}),
+        )
+        .await?;
+
+        let s = fixture_service(db.clone(), catalog_for(provider).await?, "fixture".into());
+        let cursor = || -> Result<Value> {
+            let state: Value =
+                serde_json::from_str(&db.read(ACTOR, None)?.unwrap().proposal.state)?;
+            Ok(state["cursor"].clone())
+        };
+        s.execute(
+            Caller::AgentSession {
+                session: "creator".into(),
+            },
+            serde_json::from_value(
+                json!({"tag":"prompt","session":"n-a","operation":"two","text":"later"}),
+            )?,
+        )
+        .await
+        .unwrap();
+        assert_eq!(cursor()?["current"], "one");
+        assert_eq!(cursor()?["queue"], json!(["two"]));
+        assert!(s.reserve("n-a")?.is_none());
+
+        wire.end();
+        assert_eq!(cursor()?["current"], "one");
+        assert!(s.reserve("n-a")?.is_none());
+        wire.event(
+            &db,
+            4,
+            &event(
+                3,
+                json!({"event":"status","state":"exited","detail":"gone"}),
+            ),
+        )?;
+        s.follow("n-a", "w", 6).await?;
+        assert!(cursor()?["current"].is_null());
+        assert_eq!(cursor()?["stopped"], true);
+        assert!(s.reserve("n-a")?.is_none());
+        let held = s.clone().with_admission(|_| service::join::StartGate::Held);
+        let resume = json!({"tag":"resume","session":"n-a","operation":"resume"});
+        assert!(
+            held.execute(
+                Caller::Person {
+                    subject: "reader".into()
+                },
+                serde_json::from_value(resume.clone())?
+            )
+            .await
+            .is_err()
+        );
+        assert!(s.reserve("n-a")?.is_none());
+        assert_eq!(cursor()?["stopped"], true);
+        call(
+            &s,
+            json!({"tag":"resume","session":"n-a","operation":"resume"}),
+        )
+        .await?;
+        call(&held, resume).await?;
+        s.recover(7).await?;
+        let state = cursor()?;
+        assert_eq!(state["stopped"], false);
+        assert_eq!(state["queue"], json!(["two"]));
+        wire.start(&db, &s, 2, "replacement").await?;
+        let second = wire.prompt(&db, &s).await?;
+        assert_ne!(second.attempt_id, first.attempt_id);
+        s.recover(9).await?;
+        assert!(s.reserve("n-a")?.is_none());
+        let commands = wire.peer.commands();
+        let prompts: Vec<_> = commands
+            .iter()
+            .filter(|v| v["command"] == "prompt")
+            .map(|v| (&v["content"][0]["text"], &v["expected_worker_epoch"]))
+            .collect();
+        assert_eq!(
+            json!(prompts),
+            json!([["hello", "w"], ["later", "replacement"]])
+        );
+        assert_eq!(db.attempt(&first.attempt_id)?.unwrap().2, Some(proof));
+        assert_eq!(history(&s).await?["items"][0]["state"]["tag"], "ended");
+    }
     Ok(())
 }
