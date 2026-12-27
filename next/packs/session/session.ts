@@ -242,8 +242,23 @@ export function command(ctx: Context, s: S.T_State, c: S.T_Command): Result {
       return change(s, "Session already exists.");
     case "submit":
       return submit(ctx, s, c.prompt);
-    case "start":
-      return advance(ctx, s, { operation: "start" }, c.admission);
+    case "start": {
+      // The service resolves the provider in its catalog for every new worker.
+      // Only a newly admitted start can take over from the previous digest.
+      const provider = c.provider;
+      if (
+        provider.id !== s.provider.id ||
+        !provider.enabled ||
+        provider.digest.length !== 64
+      )
+        return change(s, "The session provider is unavailable.");
+      const reply = decide(ctx, s, { operation: "start" }, c.admission);
+      if (reply instanceof S.Refusal) return reply;
+      if (reply.action === undefined) return apply(s, reply);
+      if (reply.action !== "start_worker" || s.cursor.phase !== "cold")
+        return new S.Refusal("provider", "Cannot replace a running worker.");
+      return apply({ ...s, provider }, reply);
+    }
     case "resume":
       return c.by === "person"
         ? advance(ctx, s, { operation: "resume" })
