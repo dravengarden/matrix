@@ -239,7 +239,9 @@ if __name__ == "__main__":
         class Google(Protected, Installed):
             pass
 
-        exercise(Google, BASE, Path(sys.argv[5]), True, "antigravity")
+        from login import package
+        exercise(Google, BASE, package(Path(sys.argv[5]), BASE/"google-package", "antigravity"),
+                 True, "antigravity")
         sys.exit(0)
     if sys.argv[3] in ("codex-thread", "codex-number", "codex-control"):
         from conversation import exercise

@@ -83,7 +83,7 @@ class Trial:
                 launch["provider_generation_digest"] = ""
             self.writes.append("start")
         else:
-            assert kind == dict(first="prompt", second="prompt", approve="permission",
+            assert kind == dict(first="prompt", second="prompt", third="prompt", approve="permission",
                                 stop="cancel_turn")[name]
             self.writes.append(name + " " + cmd["command_id"])
         self.ws.send(json.dumps(packet) if self.provider == "fixture" else body)

@@ -15,8 +15,12 @@ if args == ["--help"]:
 provider = args[args.index("--provider")+1]
 assert provider in ("codex", "antigravity")
 root = Path("/run/user/1000/story")/provider
-assert Path(args[args.index("--socket")+1]) == root/"broker"
-assert args[args.index("--session-id")+1] == "n-test"
+assert Path(args[args.index("--socket")+1]) == (root/"broker").resolve()
+session = args[args.index("--session-id")+1]
+if session == "n-side" and provider == "codex":
+    assert (root/"paired").exists()
+else:
+    assert session == "n-test"
 source = Path(os.environ["COWBOY_PROVIDER_PACKAGE_PATH"])
 assert source.samefile(root/"state/plugins"/provider/"active/content/package.cowboy-provider")
 # The Machine has checked the signed release. Give the worker a private

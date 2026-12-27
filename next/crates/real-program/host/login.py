@@ -15,27 +15,34 @@ CODE = "DEMO-ONLY"
 MARKER = "offline-fixture-not-a-secret"
 
 
-def package(source, target):
+def package(source, target, provider="codex"):
     guest_only()
     target.mkdir()
     runtime = target/"runtime"
     runtime.mkdir()
     for name in ("package.cowboy-plugin", "package.cowboy-provider", "plugin-hostbundle.json"):
         shutil.copyfile(source/name, target/name)
-    for name in ("host", "runtime/acp_runtime-node", "runtime/provider_adapter-codex"):
-        (target/name).symlink_to(source/name)
+    # Every worker command must resolve inside its exact generation.
+    for name in ("host", "runtime/acp_runtime-node", "runtime/provider_adapter-"+provider):
+        if provider == "antigravity":
+            shutil.copytree(source/name, target/name)
+        else:
+            (target/name).symlink_to(source/name)
+    if provider == "antigravity":
+        proxy = "provider_adapter-antigravity-proxy"
+        shutil.copytree(source/"runtime"/proxy, runtime/proxy)
     release = json.loads((source/"plugin-release.json").read_bytes())
-    assert release["plugin_id"] == "codex"
+    assert release["plugin_id"] == provider
     release.update(signature="", artifact_url="https://fixture.invalid/test.cowboy-plugin")
     artifacts = release["runtime_artifacts"]
     platform, = [p for p in artifacts if p["os"] == "linux" and p["architecture"] == "x86_64"]
-    cli, = [c for c in platform["components"] if c["command"] == "codex"]
+    cli, = [c for c in platform["components"] if c["command"] == provider]
     meta = json.loads((source/"runtime/metadata.json").read_bytes())
-    command = meta["commands"]["codex"]
+    command = meta["commands"][provider]
     exe = target/command["executable"]
     archive = target/command["artifact"]
-    assert exe == runtime/"provider_cli-codex/content"/cli["entrypoint"]
-    assert archive == runtime/"provider_cli-codex/artifact.tar.gz"
+    assert exe == runtime/f"provider_cli-{provider}/content"/cli["entrypoint"]
+    assert archive == runtime/f"provider_cli-{provider}/artifact.tar.gz"
     exe.parent.mkdir(parents=True)
     # Same shape as native_identity.rs's fresh subscription test.
     identity = {"sub":"fixture", "https://api.openai.com/auth":{
@@ -54,11 +61,23 @@ print("{URL} {CODE}", flush=True)
 time.sleep(1)
 (directory/"auth.json").write_text({json.dumps(data)!r})
 """)
+    if provider == "antigravity":
+        exe.write_text(f"""#!{sys.executable}
+import sys
+from pathlib import Path
+assert sys.argv[1:] == ["acp", "--login", "--disable-telemetry"]
+directory = Path.home()/".gemini/antigravity-cli"
+directory.mkdir(parents=True, exist_ok=True)
+(directory/"began").touch(exist_ok=False)
+print("https://accounts.google.com/o/oauth2/auth?state=offline", flush=True)
+assert input() == "synthetic-response"
+(directory/"antigravity-oauth-token").write_text("{{}}")
+""")
     exe.chmod(0o700)
     with tarfile.open(archive, "w:gz") as output:
         output.add(exe, arcname=cli["entrypoint"])
     digest = "sha256:"+hashlib.sha256(archive.read_bytes()).hexdigest()
-    cli.update(artifact_digest=digest, artifact_url="https://fixture.invalid/codex.tar.gz")
+    cli.update(artifact_digest=digest, artifact_url=f"https://fixture.invalid/{provider}.tar.gz")
     command["artifact_digest"] = digest
     (runtime/"metadata.json").write_text(json.dumps(meta))
     # PluginRelease::{computed_artifact_digest,proof} at 68e580ad7ad.

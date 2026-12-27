@@ -7,7 +7,7 @@ work=$(mktemp -d -p "$(bash tools/gate-tmpdir.sh)")
 trap 'rm -rf "$work"' EXIT
 git archive "$ref" next | tar -x -C "$work"
 touch "$work/next/.guest-copy"
-python3 "$p/instrument.py" "$work/next"
+if [[ ${3:-} != --floor ]]; then python3 "$p/instrument.py" "$work/next"; fi
 cd "$work/next"
 # Reuse the host's own synthetic account, catalog and person setup.
 f=crates/service/tests/join/websocket.rs

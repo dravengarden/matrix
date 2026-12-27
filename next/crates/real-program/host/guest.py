@@ -54,6 +54,8 @@ class Host(story.Trial):
                     found = self.request(path, lookup)
                     print("outcome unknown", self.root, op, "lookup", found, file=sys.stderr)
             if response.status == 409:
+                if path.startswith("/v1/account"):
+                    raise Refused("account operation refused")
                 raise Refused(json.loads(body)["rule"])
             assert response.status == 200, (path, response.status, body[:250])
             return json.loads(body)
@@ -113,11 +115,14 @@ class Host(story.Trial):
                 return self.request("/v1/commands",text[5:])
             assert text == "inspect"
             listing = self.request("/v1/commands",'{"tag":"list"}')["sessions"]
+            if sys.argv[3] == "floor-story":
+                listing = [s for s in listing if s["session"] == "n-test"]
             items = self.request("/v1/commands",'{"tag":"history","session":"n-test"}')["items"] if listing else []
             with contextlib.closing(sqlite3.connect(self.path.as_uri()+"?mode=ro", uri=True)) as db:
                 events = [json.loads(row[0])["frame"]["event"] for row in db.execute(
-                    "SELECT frame FROM transcript_events WHERE session='n-test' ORDER BY seq")]
-                attempts = list(db.execute("SELECT attempt_id FROM attempts ORDER BY number"))
+                    "SELECT frame FROM transcript_events JOIN transcript_streams USING(session,epoch) WHERE session='n-test' ORDER BY ordinal,seq")]
+                scope = "WHERE scope='google'" if sys.argv[3] == "floor-story" else ""
+                attempts = list(db.execute(f"SELECT attempt_id FROM attempts {scope} ORDER BY number"))
             self.state = dict(items=items, sessions=listing, events=events, attempts=attempts)
         except Exception:
             self.check()
@@ -306,7 +311,7 @@ class Host(story.Trial):
             "--socket",str(self.root/"broker"),"--provider-usage-socket",str(self.root/"usage"),
             "--state-dir",str(self.root/"state"),"--workspace","fixture="+str(BASE/"workspace"),
             "--spawn-mode","systemd-user","--desired-generation","fixture","--worker-command",sys.argv[2],
-            "--controller-url",f"http://127.0.0.1:{port}","--max-sessions","1",
+            "--controller-url",f"http://127.0.0.1:{port}","--max-sessions","2" if sys.argv[3]=="floor-story" else "1",
             "--enrollment-token","synthetic-one-use-token"],stdout=subprocess.DEVNULL))
         self.stack.callback(child.kill)
 

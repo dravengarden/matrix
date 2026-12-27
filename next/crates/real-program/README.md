@@ -222,23 +222,24 @@ The old scripted broker peer is restricted to the separate fixture provider.
   the process executable and the Machine snapshot with the pinned release.
   ACP v1 negotiation starts two adapter processes and creates one session.
 
-* `suite = "floor-story";` runs the conversation below with Antigravity.
-  Supply both package paths. Build a separate guest executable with
+* `suite = "floor-story";` runs both providers on one Machine. Supply
+  both package paths and stage the matching session Pack with its Wasm.
+  Build with
   `bash next/crates/real-program/host/build.sh "$HOST_COMMIT" "$BINARIES" --floor`.
-  Use the service floor wiring with typed worker reports and exact
-  ACP request IDs (b0badf9bd3 plus a775b23cac). The disposable
-  archive selects only the Antigravity placement, digest kind, native login
-  method and synthetic profile. The installed host still admits only Codex.
-  Neither the Machine nor the floor verifier is patched. This covers no
-  interactive login or account migration.
+  The guest uses the joined service without instrumentation. Only the
+  test setup creates a held Codex account with a synthetic native profile.
+  The other account starts without a login. A disposable publisher signs
+  the Antigravity package with a fake CLI. The signed-in fixture sends
+  the code through the account API and waits for a confirmed profile.
+  No real credentials, browser, provider traffic or execution relay are used.
 
-  The guest generates its own Machine key and immutable test policy. The
-  relay forwards the service's Ping to the Machine. On each of two sockets
-  it withholds the first signed Text until history explains the wait and
-  the ledger shows no new attempt. After the worker resumes the same thread,
-  the guest changes the selected source address on its dummy interface.
-  A new prompt must remain visible and held, with unchanged attempts,
-  outbound commands and ACP calls.
+  The relay delays the first signed observation on each connection.
+  Login must wait on the first connection and Resume on the second.
+  The test checks the question, approval, Stop, End and same-thread
+  Resume against the real worker's ACP calls. A change to the dummy
+  route then holds a new Google prompt without a write. Release the
+  Codex hold and check its reply while Google remains held. Restore the
+  route and require exactly one delivery of the waiting Google prompt.
 
 * `suite = "codex-thread";` uses the synthetic named profile and the
   host fixture's confirmed generation. For hosts with a login registry,
@@ -288,7 +289,7 @@ the key-pinned policy to its own Nix store. The Machine checks the immutable
 file, runs its confinement probe and signs the observation. The test relay
 challenges it over the authenticated connection and checks the signed facts
 again after a deliberate reconnect. The route lookup selects a dummy
-interface with no gateway. This exercises the Machine side only.
+interface with no gateway. In the floor story the service issues and verifies the challenges.
 
 The relay refuses deletion commands before forwarding them, even in the
 loss tests. A hibernation needs a matching epoch, the hibernated snapshot

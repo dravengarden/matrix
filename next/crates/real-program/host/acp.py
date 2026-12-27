@@ -40,7 +40,7 @@ for line in sys.stdin:
         assert params["sessionId"] == session and turn is None
         turn = ident
         text, = [block["text"] for block in params["prompt"] if block["type"] == "text"]
-        name = {"one": "first", "two": "second"}[text]
+        name = {"one": "first", "two": "second", "held after change": "third"}[text]
         record(name)
         if name == "first" and not (root/"no-question").exists():
             deadline = time.monotonic() + 15
@@ -54,7 +54,7 @@ for line in sys.stdin:
                 sessionId=session, toolCall=dict(toolCallId="fixture-tool", title="fixture"),
                 options=[dict(kind="allow_once", optionId="yes", name="Allow once"),
                          dict(kind="reject_once", optionId="no", name="Reject")]))
-        elif name == "second" and (root/"thread-story").exists():
+        elif name in ("second", "third") and (root/"thread-story").exists():
             send(id=turn, result=dict(stopReason="end_turn"))
             turn = None
     elif method is None and ident == request_id:

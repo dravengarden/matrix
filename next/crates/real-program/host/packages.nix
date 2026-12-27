@@ -33,10 +33,10 @@ pkgs.testers.runNixOSTest {
     if "${suite}" in ("antigravity", "normal", "floor-story"):
         guest.succeed("bash /etc/floor.sh")
     if "${suite}" == "floor-story":
-        guest.succeed("systemd-run --unit=guest-route ${pkgs.bash}/bin/bash -ec 'until test -f /run/user/1000/story/antigravity/change-route; do ${pkgs.coreutils}/bin/sleep .1; done; ${pkgs.iproute2}/bin/ip addr add 192.0.2.11/32 dev offline; ${pkgs.iproute2}/bin/ip route replace 1.1.1.1/32 dev offline src 192.0.2.11; ${pkgs.iproute2}/bin/ip route get 1.1.1.1'")
+        guest.succeed("systemd-run --unit=guest-route ${pkgs.bash}/bin/bash -ec 'until test -f /run/user/1000/story/antigravity/change-route; do ${pkgs.coreutils}/bin/sleep .1; done; ${pkgs.iproute2}/bin/ip addr add 192.0.2.11/32 dev offline; ${pkgs.iproute2}/bin/ip route replace 1.1.1.1/32 dev offline src 192.0.2.11; ${pkgs.iproute2}/bin/ip route get 1.1.1.1; until test -f /run/user/1000/story/antigravity/restore-route; do ${pkgs.coreutils}/bin/sleep .1; done; ${pkgs.iproute2}/bin/ip route replace 1.1.1.1/32 dev offline src 192.0.2.10'")
     status, output = guest.execute(
         "runuser -u fixture -- env XDG_RUNTIME_DIR=/run/user/1000 "
-        "${pkgs.lib.optionalString (suite == "codex-login") "systemd-run --user --pipe --wait --collect -p Delegate=yes "}"
+        "${pkgs.lib.optionalString (builtins.elem suite ["codex-login" "floor-story"]) "systemd-run --user --pipe --wait --collect -p Delegate=yes "}"
         "${python}/bin/python3 -u /etc/installed.py "
         "${candidate}/bin/next-machine-copy ${worker} ${suite} ${packages.codex} ${pkgs.lib.optionalString (builtins.elem suite ["antigravity" "normal" "refusals" "floor-story"]) (toString packages.antigravity)}",
         timeout=300)
