@@ -29,7 +29,8 @@ lint:
 
 typescript: setup
     tools/check-ts
-    bun test ./contract ./packs
+    bun web/build.ts
+    bun test ./contract ./packs ./web
 
 gate:
     bash tools/with-c-cache python3 -B tools/measure gate

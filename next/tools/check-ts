@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
 set -euo pipefail
 node_modules/.bin/tsc -p tsconfig.json
-mapfile -d '' files < <(find contract packs tools crates -name '*.ts' -print0)
+mapfile -d '' files < <(find contract packs tools crates web -name '*.ts' -print0)
 node_modules/.bin/oxlint --disable-nested-config --type-aware --tsconfig tsconfig.json -c oxlint.json "${files[@]}"
