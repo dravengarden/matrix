@@ -13,7 +13,11 @@ interface Effect {
   readonly class: T_EffectClass;
   readonly payload: string;
 }
+function decline(state: S.T_State, reason: string): Change {
+  return { state, reason, effects: [], declined: true };
+}
 export interface Change {
+  readonly declined?: true;
   readonly state: S.T_State;
   readonly reason: string;
   readonly effects: readonly Effect[];
@@ -75,10 +79,10 @@ function apply(s: S.T_State, r: S.T_CoreReply): Result {
           ]);
     }
     case "write_prompt": {
-      const prompt = s.prompts.find((p) => p.submission.id === c.current);
+      const prompt = s.prompts.find((p) => p.id === c.current);
       const payload = S.decodeWritePayload({
         ...attempt,
-        prompt: prompt?.submission,
+        prompt: { prompt: prompt?.id, text_id: prompt?.id },
       });
       if (payload instanceof S.Refusal) return payload;
       const prompts = s.prompts.map((p) =>
@@ -115,37 +119,52 @@ function advance(
 ): Result {
   const r = decide(ctx, s, step, admission);
   if (r instanceof S.Refusal) return r;
+  if (
+    (step.operation === "resume" || step.operation === "stop") &&
+    r.code !== "accepted"
+  )
+    return decline(s, reasons[r.code]);
+  if (
+    step.operation === "not_written" &&
+    r.code === "accepted" &&
+    s.cursor.current !== undefined &&
+    r.state.current !== s.cursor.current
+  )
+    return apply(
+      { ...s, prompts: s.prompts.filter((p) => p.id !== s.cursor.current) },
+      r,
+    );
   if (r.code === "stale" || r.code === "duplicate")
     return change(s, reasons[r.code]);
   return apply(s, r);
 }
 function submit(ctx: Context, s: S.T_State, prompt: S.T_Submission): Result {
-  const existing = s.prompts.find((p) => p.submission.id === prompt.id);
-  if (existing !== undefined)
-    return change(
-      s,
-      existing.submission.text === prompt.text &&
-        existing.submission.by === prompt.by &&
-        existing.submission.notify === prompt.notify
-        ? reasons.duplicate
-        : "Prompt ID already used for different content.",
-    );
-  if (prompt.text.trim() === "") return change(s, "A prompt needs text.");
-  if (s.prompts.length >= 128) return change(s, reasons.limit);
+  if (s.prompts.some((p) => p.id === prompt.id))
+    return decline(s, "Prompt ID already used.");
+  if (prompt.text.trim() === "") return decline(s, "A prompt needs text.");
+  if (s.prompts.length >= 128) return decline(s, reasons.limit);
   const next = S.decodeState({
     ...s,
     prompts: [
       ...s.prompts,
       {
-        submission: prompt,
+        id: prompt.id,
+        ...(prompt.notify === undefined ? {} : { notify: prompt.notify }),
       },
     ],
   });
   if (next instanceof S.Refusal) return next;
   const r = decide(ctx, next, { operation: "submit", item: prompt.id });
   if (r instanceof S.Refusal) return r;
-  if (r.code !== "accepted") return change(s, reasons[r.code]);
-  return apply(next, r);
+  if (r.code !== "accepted") return decline(s, reasons[r.code]);
+  const accepted = apply(next, r);
+  // Control and terminal events must still fit at the intake boundary.
+  if (
+    !(accepted instanceof S.Refusal) &&
+    Array.from(JSON.stringify(accepted.state)).length > 98000
+  )
+    return decline(s, reasons.limit);
+  return accepted;
 }
 export function create(ctx: Context, c: S.T_Create): Result {
   const initial = S.decodeState({
@@ -153,7 +172,6 @@ export function create(ctx: Context, c: S.T_Create): Result {
     provider: c.provider,
     prompts: [],
     decisions: [],
-    notices: [],
     restored: false,
     reason: "Created.",
     cursor: {
@@ -185,10 +203,9 @@ function answer(s: S.T_State, c: S.T_Approve): Result {
       x.question.source.sequence === c.sequence &&
       x.question.request === c.request,
   );
-  if (c.by !== "person") return change(s, "Only a person can answer.");
+  if (c.by !== "person") return decline(s, "Only a person can answer.");
   if (
     d === undefined ||
-    d.closed ||
     d.answer_id !== undefined ||
     d.question.source.attempt_id !== s.cursor.attempt_id ||
     s.cursor.epoch !== c.epoch ||
@@ -196,15 +213,16 @@ function answer(s: S.T_State, c: S.T_Approve): Result {
     s.cursor.stopped ||
     s.cursor.missing_until !== 0
   )
-    return change(s, "This request is no longer open for an answer.");
+    return decline(s, "This request is no longer open for an answer.");
   if (!d.question.options.includes(c.option))
-    return change(s, "Choose an offered option.");
+    return decline(s, "Choose an offered option.");
   const id = identity(
     "answer_permission",
     s.session,
     c.epoch,
     c.sequence,
     c.request,
+    ...(d.retry_after === undefined ? [] : [d.retry_after]),
   );
   const payload = decodeAnswerIntent({
     tag: "answer_permission",
@@ -239,7 +257,7 @@ function freeze(s: S.T_State): Result {
 export function command(ctx: Context, s: S.T_State, c: S.T_Command): Result {
   switch (c.tag) {
     case "create":
-      return change(s, "Session already exists.");
+      return decline(s, "Session already exists.");
     case "submit":
       return submit(ctx, s, c.prompt);
     case "start": {
@@ -251,10 +269,10 @@ export function command(ctx: Context, s: S.T_State, c: S.T_Command): Result {
         !provider.enabled ||
         provider.digest.length !== 64
       )
-        return change(s, "The session provider is unavailable.");
+        return decline(s, "The session provider is unavailable.");
       const reply = decide(ctx, s, { operation: "start" }, c.admission);
       if (reply instanceof S.Refusal) return reply;
-      if (reply.action === undefined) return apply(s, reply);
+      if (reply.action === undefined) return decline(s, reasons[reply.code]);
       if (reply.action !== "start_worker" || s.cursor.phase !== "cold")
         return new S.Refusal("provider", "Cannot replace a running worker.");
       return apply({ ...s, provider }, reply);
@@ -262,11 +280,11 @@ export function command(ctx: Context, s: S.T_State, c: S.T_Command): Result {
     case "resume":
       return c.by === "person"
         ? advance(ctx, s, { operation: "resume" })
-        : change(s, "Only a person can resume.");
+        : decline(s, "Only a person can resume.");
     case "stop":
       return c.prompt === s.cursor.current
         ? advance(ctx, s, { operation: "stop" })
-        : change(s, "That prompt is no longer running.");
+        : decline(s, "That prompt is no longer running.");
     case "approve":
       return answer(s, c);
     case "restart":
@@ -281,13 +299,14 @@ export function worker(ctx: Context, s: S.T_State, w: S.T_Worker): Result {
   if (
     a.session !== s.session ||
     a.epoch !== s.cursor.epoch ||
-    a.attempt_id !== s.cursor.attempt_id
+    (w.tag !== "exit" &&
+      (a.attempt_id === undefined || a.attempt_id !== s.cursor.attempt_id))
   )
     return change(s, reasons.stale);
   const r = decide(ctx, s, {
     operation: w.tag,
     source: a,
-    attempt_id: a.attempt_id,
+    ...(a.attempt_id === undefined ? {} : { attempt_id: a.attempt_id }),
   });
   if (r instanceof S.Refusal) return r;
   if (r.code !== "accepted")
@@ -303,54 +322,40 @@ export function worker(ctx: Context, s: S.T_State, w: S.T_Worker): Result {
       {
         ...s,
         cursor: r.state,
-        decisions: [...s.decisions, { question: w, closed: false }],
+        decisions: [...s.decisions, { question: w }],
       },
       "Approval requested.",
     );
   }
-  const p = s.prompts.find((x) => x.attempt_id === a.attempt_id);
-  if (p === undefined) return new S.Refusal();
-  const ended = w.tag === "finished" || w.tag === "exit";
-  const decisions = ended
-    ? s.decisions.map((d) =>
-        d.question.source.attempt_id === a.attempt_id &&
-        !d.closed &&
-        d.answer_id === undefined
-          ? { ...d, closed: true }
-          : d,
-      )
-    : s.decisions;
-  const next = apply(s, r);
-  if (next instanceof S.Refusal) return next;
-  const prompts =
-    w.tag === "finished"
-      ? next.state.prompts.map((x) =>
-          x.attempt_id === a.attempt_id ? { ...x, reply: w.text } : x,
-        )
-      : next.state.prompts;
-  const base = { ...next.state, decisions, prompts };
-  const target = p.submission.notify;
-  if (w.tag !== "finished" || target === undefined)
-    return change(base, "Worker event recorded.", next.effects);
-  const id = identity("notify", s.session, p.submission.id);
+  if (w.tag === "echo") return apply(s, r);
+  const p = s.prompts.find((x) => x.id === s.cursor.current);
+  if (
+    w.tag === "finished" &&
+    (p === undefined || (w.reply !== undefined && w.reply.prompt !== p.id))
+  )
+    return new S.Refusal("reply", "Reply does not match the running prompt.");
+  const next = apply(
+    { ...s, decisions: [], prompts: s.prompts.filter((x) => x !== p) },
+    r,
+  );
+  if (
+    next instanceof S.Refusal ||
+    w.tag !== "finished" ||
+    p?.notify === undefined
+  )
+    return next;
+  const id = identity("notify", s.session, p.id);
   const payload = S.decodeNotifyPayload({
     session: s.session,
-    target,
-    prompt: p.submission.id,
-    text: w.text,
+    target: p.notify,
+    prompt: p.id,
+    ...(w.reply === undefined ? {} : { reply: w.reply }),
   });
   if (payload instanceof S.Refusal) return payload;
-  const notice = {
-    id,
-    target,
-    prompt: p.submission.id,
-    text: w.text,
-  };
-  return change(
-    { ...base, notices: [...s.notices, notice] },
-    "Completion recorded.",
-    [effect("notify", id, payload), ...next.effects],
-  );
+  return change(next.state, "Completion recorded.", [
+    effect("notify", id, payload),
+    ...next.effects,
+  ]);
 }
 
 export function settle(
@@ -360,13 +365,30 @@ export function settle(
   outcome: "written" | "not_written" | "unknown" | "timeout",
   proof?: string,
 ): Result {
-  // Native receipts remain authoritative even if this turn fails. The cursor
-  // needs outcomes only while a start, prompt or stop can affect scheduling.
-  if (
-    s.notices.some((n) => n.id === id) ||
-    s.decisions.some((d) => d.answer_id === id)
-  )
-    return change(s, "Consult the native attempt record.");
+  const answer = s.decisions.find((d) => d.answer_id === id);
+  if (answer !== undefined) {
+    if (answer.closed === true) return change(s, reasons.stale);
+    if (outcome === "written") {
+      const decisions = s.decisions.map((d) =>
+        d === answer ? { ...d, closed: true } : d,
+      );
+      return change({ ...s, decisions }, "Question closed.");
+    }
+    if (
+      outcome !== "not_written" ||
+      proof === undefined ||
+      proof === "held_as_draft" ||
+      answer.question.source.attempt_id !== s.cursor.attempt_id
+    )
+      return change(s, "Consult the native attempt record.");
+    const decisions = s.decisions.map((d) =>
+      d === answer ? { question: d.question, retry_after: id } : d,
+    );
+    return change(
+      { ...s, decisions },
+      "Answer was not written. Choose an option again.",
+    );
+  }
   if (id !== s.cursor.attempt_id && id !== s.cursor.stop_id)
     return change(s, reasons.stale);
   const operation =

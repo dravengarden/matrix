@@ -95,6 +95,15 @@ fn frame(inner: Value) -> String {
 fn inventory(workers: Vec<Value>) -> String {
     frame(json!({"type":"welcome","protocol":13,"controller_epoch":1,"workers":workers}))
 }
+fn displayed(raw: &str) -> String {
+    let mut v: Value = serde_json::from_str(raw).unwrap();
+    v["frame"]
+        .as_object_mut()
+        .unwrap()
+        .remove("runtime_seq")
+        .unwrap();
+    v.to_string()
+}
 fn event(seq: u64, event: Value) -> String {
     frame(
         json!({"type":"worker_event","session_id":"n-a","worker_epoch":"w","runtime_seq":seq+1,"event":event}),
@@ -294,7 +303,7 @@ fn gap_replays_from_committed_cursor_and_ack_follows_commit() {
     written(run(link.lookup("a")));
     assert_eq!(
         run(link.follow("n-a", "2")).unwrap().events[0].payload,
-        second
+        displayed(&second)
     );
     assert_eq!(run(link.follow("n-a", "4")), Err(Error::Cursor));
 }
@@ -469,7 +478,10 @@ fn opaque_frames_are_kept_and_never_settle_commands() {
     assert_eq!(peer.deliver(&link, c, &text, 3), Err(Error::UnknownFrame));
     assert_eq!(store.kept(), [text]);
     unknown(run(link.lookup("p")));
-    assert!(run(link.follow("n-a", "1")).unwrap().events.is_empty());
+    assert!(store.accepted("n-a").is_empty());
+    let page = run(link.follow("n-a", "1")).unwrap();
+    assert!(page.events.is_empty());
+    assert_eq!(page.cursor, "2");
 }
 
 #[test]
@@ -624,7 +636,7 @@ fn replay_ignores_layout_but_never_overwrites_a_committed_event() {
     assert_eq!(store.kept(), [other]);
     let page = run(link.follow("n-a", "1")).unwrap();
     assert_eq!(page.events.len(), 1);
-    assert_eq!(page.events[0].payload, text);
+    assert_eq!(page.events[0].payload, displayed(&text));
 }
 
 #[test]
@@ -884,4 +896,194 @@ fn unknown_event_preserves_the_frame_and_position_without_settling_the_command()
     unknown(run(link.lookup("p")));
     peer.deliver(&link, c, &started(2, "p"), 4).unwrap();
     written(run(link.lookup("p")));
+}
+
+#[test]
+fn source_numbers_stay_in_the_link_across_two_turns() {
+    let (store, link) = setup(Some("w"));
+    let peer = Machine::new(&store, None);
+    let c = open(&link, &peer, "two", vec![worker(0)]).unwrap();
+    for (offset, id) in [(0, "first"), (4, "second")] {
+        let a = commit(&store, id, Action::Prompt("work".into()));
+        unknown(run(link.write(&a, "work")));
+        let inputs = [
+            event(offset + 1, json!({"event":"status","state":"running"})),
+            started(offset + 2, id),
+            event(
+                offset + 3,
+                json!({"event":"update","update":{"text":"reply"}}),
+            ),
+            event(
+                offset + 4,
+                json!({"event":"turn_ended","turn_id":id,"stop_reason":"done"}),
+            ),
+        ];
+        peer.play(
+            &link,
+            c,
+            &inputs.iter().map(String::as_str).collect::<Vec<_>>(),
+            &[0, 1, 1, 2, 3],
+            5,
+        )
+        .unwrap();
+        written(run(link.lookup(id)));
+    }
+    let page = run(link.follow("n-a", "")).unwrap();
+    assert!(
+        page.events
+            .iter()
+            .all(|e| !e.payload.contains("runtime_seq"))
+    );
+    assert_eq!(store.positions("n-a"), [3, 5, 7, 9]);
+    assert_eq!(
+        store
+            .accepted("n-a")
+            .iter()
+            .map(|e| e.number)
+            .collect::<Vec<_>>(),
+        [1, 2, 3, 4]
+    );
+    assert_eq!(peer.sent().last().unwrap()["frame"]["runtime_seq"], 9);
+}
+
+#[test]
+fn machine_observations_do_not_interrupt_inventory_or_a_turn() {
+    for kind in [
+        "host_resources",
+        "background_command_capability",
+        "inventory",
+        "provider_usage_batch",
+        "future",
+    ] {
+        let (store, link) = setup(Some("w"));
+        let peer = Machine::new(&store, None);
+        let c = link.connect(peer.clone(), challenge("observe"), 0).unwrap();
+        peer.deliver(&link, c, &hello("observe").to_string(), 1)
+            .unwrap();
+        let text = match kind {
+            "background_command_capability" => r#"{"type":"event","event":{"event":"background_command_capability","capability":{"ready":false,"max_concurrent":0},"observed_at_ms":1}}"#.to_string(),
+            "host_resources" => r#"{"type":"event","event":{"event":"host_resources","observed_at_ms":1,"resources":{"memory_total_bytes":1,"memory_available_bytes":0,"swap_total_bytes":0,"swap_free_bytes":0,"load_1m_milli":0,"cpu_count":1,"disk_total_bytes":1,"disk_available_bytes":0,"uptime_seconds":3}}}"#.to_string(),
+            _=>json!({"type":"event","event":{"event":kind,"observation":{"value":7}}}).to_string(),
+        };
+        peer.deliver(&link, c, &text, 2).unwrap();
+        peer.deliver(&link, c, &inventory(vec![worker(0)]), 3)
+            .unwrap();
+        peer.deliver(&link, c, &text, 4).unwrap();
+        assert_eq!(store.kept(), [text.clone(), text]);
+        let a = commit(&store, "a", Action::Prompt("hi".into()));
+        unknown(run(link.write(&a, "hi")));
+        assert_eq!(peer.commands().len(), 1);
+    }
+}
+
+#[test]
+fn unused_worker_events_commit_in_order_before_ack() {
+    let (store, link) = setup(Some("w"));
+    let peer = Machine::new(&store, None);
+    let c = open(&link, &peer, "observe", vec![worker(0)]).unwrap();
+    let a = commit(&store, "p", Action::Prompt("hi".into()));
+    unknown(run(link.write(&a, "hi")));
+    let inputs = [
+        event(1, json!({"event":"config_options","options":[]})),
+        event(
+            2,
+            json!({"event":"context_usage","used":1,"size":2,"raw":{}}),
+        ),
+        event(
+            3,
+            json!({"event":"schedule_wakeup","delay_seconds":1,"prompt":"later"}),
+        ),
+        event(4, json!({"event":"future","command_id":"p","opaque":[1,2]})),
+    ];
+    peer.deliver(&link, c, &inputs[3], 3).unwrap();
+    assert_eq!(peer.sent().last().unwrap()["frame"]["after_runtime_seq"], 1);
+    for text in &inputs {
+        peer.deliver(&link, c, text, 4).unwrap();
+    }
+    peer.deliver(&link, c, &inputs[3], 5).unwrap();
+    assert_eq!(peer.sent().last().unwrap()["frame"]["runtime_seq"], 5);
+    assert_eq!(store.kept(), inputs);
+    unknown(run(link.lookup("p")));
+    peer.deliver(&link, c, &started(5, "p"), 6).unwrap();
+    written(run(link.lookup("p")));
+    assert_eq!(peer.commands().len(), 1);
+}
+
+#[test]
+fn early_and_unplaced_events_wait_for_binding_without_ack() {
+    let (store, link) = setup(None);
+    let peer = Machine::new(&store, None);
+    let c = link.connect(peer.clone(), challenge("early"), 0).unwrap();
+    peer.deliver(&link, c, &hello("early").to_string(), 1)
+        .unwrap();
+    let early = event(0, json!({"event":"ready"})).replace("n-a", "leftover");
+    let before = peer.sent().len();
+    peer.deliver(&link, c, &early, 2).unwrap();
+    assert_eq!(peer.sent().len(), before);
+    peer.deliver(&link, c, &inventory(vec![]), 3).unwrap();
+    unknown(run(link.start(&commit(&store, "init", Action::Start))));
+    peer.deliver(
+        &link,
+        c,
+        &frame(json!({"type":"snapshot","worker":worker(0)})),
+        3,
+    )
+    .unwrap();
+    let ready = event(0, json!({"event":"ready"}));
+    let other = ready.replace("n-a", "leftover");
+    let sent = peer.sent().len();
+    peer.deliver(&link, c, &ready, 4).unwrap();
+    peer.deliver(&link, c, &other, 5).unwrap();
+    assert_eq!(store.kept(), [early, ready.clone(), other]);
+    assert_eq!(peer.sent().len(), sent);
+    link.bind(session("n-a", Some("w"))).unwrap();
+    assert_eq!(peer.sent().last().unwrap()["frame"]["after_runtime_seq"], 0);
+    peer.deliver(&link, c, &ready, 6).unwrap();
+    assert_eq!(peer.sent().last().unwrap()["frame"]["runtime_seq"], 1);
+}
+
+#[test]
+fn opaque_events_still_require_an_intact_frame_and_the_right_worker() {
+    let future = event(1, json!({"event":"future","opaque":{"key":1}}));
+    for bad in [
+        future.replace("\"key\":1", "\"key\":1,\"key\":2"),
+        future.replace("\"w\"", "\"other\""),
+        future.replace("worker_event", "future_frame"),
+        future.replace("\"runtime_seq\":2", "\"runtime_seq\":0"),
+        event(1, json!({"event":"turn_started","command_id":"p"})),
+        json!({"type":"event","event":{"event":"host_resources"}}).to_string(),
+    ] {
+        let (store, link) = setup(Some("w"));
+        let peer = Machine::new(&store, None);
+        let c = open(&link, &peer, "check", vec![worker(0)]).unwrap();
+        let sent = peer.sent().len();
+        assert!(peer.deliver(&link, c, &bad, 4).is_err());
+        assert_eq!(peer.sent().len(), sent);
+        assert_eq!(link.receive(c, &future, 5), Err(Error::Closed));
+        assert_eq!(store.kept(), [bad]);
+    }
+}
+
+#[test]
+fn lost_opaque_commit_reply_never_acks_or_duplicates_the_event() {
+    for edge in [Edge::Before, Edge::After] {
+        let (store, link) = setup(Some("w"));
+        let peer = Machine::new(&store, None);
+        let c = open(&link, &peer, "lost", vec![worker(0)]).unwrap();
+        let sent = peer.sent().len();
+        let text = event(1, json!({"event":"future","opaque":1}));
+        store.fail_commit(edge);
+        assert_eq!(peer.deliver(&link, c, &text, 4), Err(Error::Storage));
+        assert_eq!(peer.sent().len(), sent);
+        let c = open(&link, &peer, "new", vec![worker(1)]).unwrap();
+        assert_eq!(
+            peer.sent().last().unwrap()["frame"]["after_runtime_seq"],
+            if edge == Edge::Before { 1 } else { 2 }
+        );
+        peer.deliver(&link, c, &text, 6).unwrap();
+        assert_eq!(store.kept(), [text]);
+        assert_eq!(peer.sent().last().unwrap()["frame"]["runtime_seq"], 2);
+        let changed = event(1, json!({"event":"future","opaque":2}));
+        assert_eq!(peer.deliver(&link, c, &changed, 7), Err(Error::Conflict));
+    }
 }

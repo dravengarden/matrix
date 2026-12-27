@@ -6,6 +6,8 @@ use generated::*;
 pub mod fake;
 #[cfg(feature = "server")]
 pub mod http;
+#[cfg(feature = "server")]
+pub mod join;
 
 pub const PATH: &str = "/v1/commands";
 pub const MAX_RESPONSE: usize = 4 * 1024 * 1024;
@@ -57,6 +59,7 @@ impl Request {
         match self {
             Self::Create(x) => Some((&x.operation, &x.session)),
             Self::Prompt(x) => Some((&x.operation, &x.session)),
+            Self::Resume(x) => Some((&x.operation, &x.session)),
             Self::Stop(x) => Some((&x.operation, &x.session)),
             Self::Approve(x) => Some((&x.operation, &x.session)),
             Self::Lookup(_) | Self::ListSessions(_) | Self::History(_) | Self::Reasons(_) => None,
@@ -77,6 +80,7 @@ impl Request {
                 Ok(())
             }
             Self::Prompt(x) => text("text", &x.text),
+            Self::Resume(_) => Ok(()),
             Self::Stop(x) => id("prompt", &x.prompt),
             Self::Approve(x) => {
                 for (field, count) in [("epoch", x.epoch), ("sequence", x.sequence)] {
@@ -106,7 +110,10 @@ fn valid_summary(s: &Summary) -> bool {
     id("session", &s.session).is_ok()
         && id("provider", &s.provider).is_ok()
         && match &s.start {
-            Start::Ready(_) => true,
+            Start::Ready(_) | Start::Starting(_) => true,
+            Start::Held(x) => valid_detail(&x.reason),
+            Start::Refused(x) => valid_detail(&x.reason),
+            Start::Pending(x) => valid_detail(&x.reason),
             Start::Unknown(x) => valid_detail(&x.link),
         }
 }
@@ -121,6 +128,10 @@ fn valid_item(item: &Entry) -> bool {
         && !item.text.trim().is_empty()
         && match &item.state {
             Visible::Delivered(x) => x.reply.chars().count() <= 8192,
+            Visible::Unknown(x) => valid_detail(&x.link),
+            Visible::Ended(x) => valid_detail(&x.reason),
+            Visible::Running(_) | Visible::Sending(_) => true,
+            Visible::Held(x) => valid_detail(&x.reason),
             Visible::Kept(x) => valid_detail(&x.reason),
             Visible::Waiting(x) => match &x.reason {
                 Wait::Queued(_) => true,
@@ -146,10 +157,11 @@ impl Response {
             Self::Accepted(x) => {
                 request.key() == Some((&x.operation, &x.session))
                     && match (&x.start, request) {
-                        (Some(Start::Ready(_)), Request::Create(_)) => true,
-                        (Some(Start::Unknown(u)), Request::Create(q)) => {
-                            u.attempt_id == q.operation && valid_detail(&u.link)
-                        }
+                        (Some(start), Request::Create(q)) => valid_summary(&Summary {
+                            session: q.session.clone(),
+                            provider: q.provider.clone(),
+                            start: start.clone(),
+                        }),
                         (None, Request::Create(_)) | (Some(_), _) => false,
                         (None, _) => true,
                     }

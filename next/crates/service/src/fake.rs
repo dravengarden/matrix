@@ -283,6 +283,7 @@ impl Session {
                     Outcome::Confirmed => Visible::Delivered(Delivered {
                         tag: DeliveredTag::Delivered,
                         reply: "fixture reply".into(),
+                        reference: None,
                     }),
                 },
                 Stage::Pending => match (&summary.start, self.unavailable(memory)) {
@@ -463,6 +464,13 @@ impl Memory {
                     text: x.text.clone(),
                     stage: Stage::Pending,
                 });
+            }
+            Request::Resume(_) => {
+                return Err(problem(
+                    "session",
+                    "no stopped queue in the basic fixture",
+                    session,
+                ));
             }
             Request::Stop(x) => {
                 let item = s

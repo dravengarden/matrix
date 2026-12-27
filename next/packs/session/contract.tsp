@@ -29,34 +29,41 @@ alias RestartTag = "restart";
 model Restart { tag: RestartTag; restored: Flag; }
 union Command { Create, Submit, Start, Stop, Resume, Approve, Restart }
 
-model Source { session: Key; epoch: Count; sequence: Count; attempt_id: Key; }
+// Native transcript assigns a dense per-session sequence across epochs.
+// Only an Exit may omit attempt_id. No Machine sequence crosses this port.
+model Source { session: Key; epoch: Count; sequence: Count; attempt_id?: Key; }
 alias EchoTag = "echo";
 model Echo { tag: EchoTag; source: Source; }
 alias FinishedTag = "finished";
-model Finished { tag: FinishedTag; source: Source; text: Body; }
+model ReplyRef { prompt: Key; reply_id: Key; }
+model Finished { tag: FinishedTag; source: Source; reply?: ReplyRef; }
 alias QuestionTag = "question";
 model Question { tag: QuestionTag; source: Source; request: Key; text: Body; options: Options; }
 alias ExitTag = "exit";
 model Exit { tag: ExitTag; source: Source; }
 union Worker { Echo, Finished, Question, Exit }
 
-model Prompt { submission: Submission; attempt_id?: Key; reply?: Body; }
-model Decision { question: Question; answer_id?: Key; option?: Key; closed: Flag; }
-model Notice { id: Key; target: Key; prompt: Key; text: Body; }
+model PromptRef { prompt: Key; text_id: Key; }
+model Prompt { id: Key; notify?: Key; attempt_id?: Key; }
+model Decision { question: Question; answer_id?: Key; option?: Key; retry_after?: Key; closed?: Flag; }
+model Notice { id: Key; target: Key; prompt: Key; reply?: ReplyRef; }
 
 // Read only. Supplied by the native service, never serialized into actor state.
 enum Status { pending, written, not_written, `unknown`, held_as_draft }
 model Receipt { attempt_id: Key; status: Status; }
-model Accepted { id: Key; text: Body; attempt_id?: Key; }
+enum PromptState { waiting, being_sent, running, answered, ended_without_reply, not_sent, `unknown` }
+enum StartState { held, waiting, starting, ready, refused, `unknown` }
+model Accepted { id: Key; text: Body; status: PromptState; reason: Body; attempt_id?: Key; reply?: ReplyRef; }
+model StartView { status: StartState; reason: Body; id?: Key; }
 alias Receipts = List<Receipt, 512>;
 alias Items = List<Accepted, 128>;
-model History { session: Key; original_session: Key; start_id?: Key; items: Items; attempts: Receipts; }
+model History { session: Key; start: StartView; items: Items; attempts: Receipts; notices: Notices; }
 
 alias Prompts = List<Prompt, 128>;
 alias Decisions = List<Decision, 128>;
 alias Notices = List<Notice, 128>;
 
-// Temporary generated port for the session-core double. No text crosses it.
+// Generated session-core port. No text crosses it.
 enum Phase { cold, starting, ready, writing, running, uncertain }
 model Cursor {
   phase: Phase; queue: Keys; stopped: Flag; epoch: Count; through: Count; missing_until: Count;
@@ -70,11 +77,11 @@ enum Code { accepted, duplicate, held, spacing, brake, stopped, busy, limit, sta
 model CoreReply { state: Cursor; code: Code; action?: Action; }
 model State {
   session: Key; provider: Provider; cursor: Cursor; prompts: Prompts; decisions: Decisions;
-  notices: Notices; reason: Body; restored: Flag;
+  reason: Body; restored: Flag;
 }
 model Contract { state: State; command: Command; }
 
 model StartPayload { session: Key; epoch: Count; attempt_id: Key; provider: Provider; }
-model WritePayload { session: Key; epoch: Count; attempt_id: Key; prompt: Submission; }
+model WritePayload { session: Key; epoch: Count; attempt_id: Key; prompt: PromptRef; }
 model StopPayload { session: Key; epoch: Count; attempt_id: Key; running: Key; }
-model NotifyPayload { session: Key; target: Key; prompt: Key; text: Body; }
+model NotifyPayload { session: Key; target: Key; prompt: Key; reply?: ReplyRef; }

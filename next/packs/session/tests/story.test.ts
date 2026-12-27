@@ -37,7 +37,7 @@ const answer = {
   request: "r",
   option: "yes",
 };
-const finish = { tag: "finished", text: "completed" };
+const finish = { tag: "finished" };
 const start = { tag: "start", admission, provider };
 function submit(id: string) {
   return { tag: "submit", prompt: { ...first, id, text: id } };
@@ -93,6 +93,9 @@ class Story {
       tag: "worker_event",
       payload: JSON.stringify({
         source,
+        ...(event === finish
+          ? { reply: { prompt: c.current, reply_id: "reply-" + sequence } }
+          : {}),
         ...(typeof event === "object" ? event : {}),
       }),
     });
@@ -124,7 +127,7 @@ for (const cut of ["during", "after"]) {
       "notify",
       "write_prompt",
     ]);
-    expect<unknown>(s.data.notices[0]?.target).toBe("initiator");
+    expect<unknown>(s.native.notices[0]?.target).toBe("initiator");
     s.result(done.effects[0]?.effect_id);
     s.result(done.effects[1]?.effect_id);
     s.event({ ...question, request: "next" }, 3);
@@ -166,7 +169,7 @@ for (const cut of ["during", "after"]) {
     ]);
     expect<unknown>(s.command(restart).effects).toHaveLength(0);
     expect<unknown>(s.data.cursor.queue).toEqual(["four"]);
-    expect<unknown>(s.data.prompts[3]?.submission.text).toBe("four");
+    expect<unknown>(s.native.texts.get("four")).toBe("four");
     expect<unknown>(
       s.command({ tag: "resume", by: "agent" }).effects,
     ).toHaveLength(0);
@@ -202,7 +205,6 @@ test("approval is bound to the open question and commits with its timer", () => 
   expect<unknown>(s.command(answer).effects).toHaveLength(0);
   expect<unknown>(s.send(a.timers[0]?.timer).effects).toHaveLength(0);
   expect<unknown>(s.read().answers[0]?.status).toBe("unknown");
-  expect<unknown>(s.read().originalSession).toBe("/sessions/s");
   s.result(id);
   expect<unknown>(s.read().answers[0]?.status).toBe("written");
   s.event(finish, 2);
@@ -232,8 +234,8 @@ test("notice settlement across shutdown preserves the full kept draft", () => {
   s.result(done.effects[0]?.effect_id);
   s.command(restart);
   expect<unknown>(s.read().unconfirmed.length).toBe(0);
-  expect<unknown>(s.read().items[1]?.location).toBe("kept");
-  expect<unknown>(s.data.prompts[1]?.submission.text).toBe(draft);
+  expect<unknown>(s.read().items[1]?.location).toBe("not_sent");
+  expect<unknown>(s.read().items[1]?.text).toBe(draft);
   expect<unknown>(
     s.command({ tag: "resume", by: "person" }).effects,
   ).toHaveLength(0);
@@ -271,7 +273,7 @@ test("cold inbox is independent of a second session", () => {
   ).toHaveLength(0);
   hot.boot();
   hot.event(finish, 1);
-  expect<unknown>(hot.data.prompts[0]?.reply).toBe("completed");
+  expect<unknown>(hot.read().items[0]?.location).toBe("answered");
   expect<unknown>(cold.data.cursor.phase).toBe("cold");
   expect<unknown>(cold.read().items[0]?.location).toBe("waiting");
 });
@@ -323,7 +325,7 @@ test("foreign echoes only log, even during recovery", () => {
   s.event({ tag: "echo" }, 1);
   expect<unknown>(s.read().items[0]?.location).toBe("unknown");
   s.result(w.effects[0]?.effect_id);
-  expect<unknown>(s.read().items[0]?.location).toBe("delivered");
+  expect<unknown>(s.read().items[0]?.location).toBe("running");
 });
 
 test("each new start passes all gates, late results cannot settle it", () => {
@@ -356,7 +358,7 @@ test("each new start passes all gates, late results cannot settle it", () => {
   expect<unknown>(s.command(start).effects).toHaveLength(0);
 });
 
-test("unknown old-side delivery offers only a link and no automatic resend", () => {
+test("unknown delivery preserves the text without automatic resend", () => {
   const s = new Story();
   s.command(create);
   const w = s.result(s.data.cursor.attempt_id);
@@ -366,13 +368,11 @@ test("unknown old-side delivery offers only a link and no automatic resend", () 
     proof: "held_as_draft",
   });
   expect<unknown>(s.data.cursor.phase).toBe("uncertain");
-  expect<unknown>(s.read().originalSession).toBe("/sessions/s");
   expect<unknown>(s.read().items[0]).toEqual({
     id: "one",
     text: first.text,
     location: "unknown",
-    reason: "Delivery unknown. Check the original session.",
-    link: "/sessions/s",
+    reason: "Delivery unknown.",
   });
   expect<unknown>(s.command(restart).effects).toHaveLength(0);
   expect<unknown>(
@@ -403,7 +403,6 @@ test("invalid data and untrusted core replies produce no proposal", () => {
     "{",
     "{}",
     '{"tag":"start","tag":"stop"}',
-    JSON.stringify({ ...create, provider: { ...provider, enabled: false } }),
     JSON.stringify({ ...create, extra: 1 }),
   ]) {
     expect<unknown>(
@@ -447,8 +446,12 @@ test("the start limit survives restart", () => {
     s.command(restart);
     const a = s.command(start);
     expect<unknown>(a.effects.length).toBe(i === 6 ? 0 : 1);
+    if (i === 6) {
+      expect<unknown>(a.answer?.tag).toBe("not_accepted");
+      if (a.answer?.tag === "not_accepted")
+        expect<unknown>(a.answer.reason).toContain("limit");
+    }
   }
-  expect<unknown>(s.data.reason).toContain("limit");
 });
 
 test("an old decision cannot answer a reused request after worker replacement", () => {
@@ -462,11 +465,11 @@ test("an old decision cannot answer a reused request after worker replacement", 
   s.command(start);
   s.result(s.data.cursor.attempt_id);
   s.result(s.data.cursor.attempt_id);
-  s.event(question, 1);
+  s.event(question, 3);
   expect<unknown>(s.command(answer).effects).toHaveLength(0);
-  expect<unknown>(s.command({ ...answer, epoch: 2 }).effects[0]?.kind).toBe(
-    "answer_permission",
-  );
+  expect<unknown>(
+    s.command({ ...answer, epoch: 2, sequence: 3 }).effects[0]?.kind,
+  ).toBe("answer_permission");
 });
 
 test("every accepted text stays visible when a new submission is refused", () => {
@@ -516,7 +519,7 @@ test("the manifest decodes and each configured provider runs the same story in i
     s.result(s.data.cursor.attempt_id);
     s.event(finish, 1);
     expect<unknown>(s.data.provider).toEqual(fixture);
-    expect<unknown>(s.data.prompts[0]?.reply).toBe("completed");
+    expect<unknown>(s.read().items[0]?.location).toBe("answered");
   }
 });
 
@@ -524,7 +527,6 @@ test("native history survives missing, unreadable or stale Pack state", () => {
   const s = new Story();
   s.command(create);
   const stale = s.state;
-  s.native.original = "old/other";
   const w = s.result(s.data.cursor.attempt_id);
   const id = w.effects[0]?.effect_id;
   if (id === undefined) throw new Error("expected a write");
@@ -536,21 +538,19 @@ test("native history survives missing, unreadable or stale Pack state", () => {
         id: "one",
         text: first.text,
         location: "unknown",
-        reason: "Delivery unknown. Check the original session.",
-        link: "/sessions/old%2Fother",
+        reason: "Delivery unknown.",
       },
     ]);
   }
   s.native.attempts.delete(id);
   expect<unknown>(s.read().items[0]?.location).toBe("unknown");
   s.native.attempts.set(id, "written");
-  expect<unknown>(s.read("bad").items[0]?.location).toBe("delivered");
+  expect<unknown>(s.read("bad").items[0]?.location).toBe("running");
   expect<unknown>(s.read("bad").packAvailable).toBe(false);
 });
 
 test("lost create allows lookup only and keeps the original attempt visible", () => {
   const s = new Story();
-  s.native.original = "other";
   const a = s.command(create);
   const id = a.effects[0]?.effect_id;
   expect<unknown>(a.effects[0]?.class).toBe("lookup");
@@ -559,12 +559,11 @@ test("lost create allows lookup only and keeps the original attempt visible", ()
     expect<unknown>(s.command(command).effects).toHaveLength(0);
     expect<unknown>(s.read().start?.id).toBe(id);
     expect<unknown>(s.read().start?.reason).toContain("Start unknown");
-    expect<unknown>(s.read().originalSession).toBe("/sessions/other");
   }
   expect<unknown>(s.result(id).effects.map((e) => e.kind)).toEqual([
     "write_prompt",
   ]);
-  expect<unknown>(s.read().start?.status).toBe("written");
+  expect<unknown>(s.read().start?.status).toBe("ready");
 });
 
 test("a native notice result and a timer cannot overwrite actor text or decide delivery", () => {

@@ -36,7 +36,8 @@ impl Cursor {
         };
         shape
             && (self.stop_id.is_none() || (item && self.stop_id != self.attempt_id))
-            && (self.missing_until == 0 || (item && self.missing_until > self.through))
+            && (self.missing_until == 0
+                || (self.phase != Phase::Cold && self.missing_until > self.through))
             && self.starts <= MAX_STARTS
             && self.queue.iter().enumerate().all(|(i, key)| {
                 Some(key) != self.current.as_ref() && !self.queue[..i].contains(key)
@@ -129,7 +130,7 @@ impl CoreCall {
                 }
                 s.starts += 1;
                 s.epoch += 1;
-                s.through = 0;
+                // The transcript sequence belongs to the session across epochs.
                 s.phase = Phase::Starting;
                 s.attempt_id = Some(next);
                 s.propose(Action::StartWorker)
@@ -142,7 +143,8 @@ impl CoreCall {
                 s.drain(next)
             }
             Stop => {
-                if s.stopped {
+                // A queue hold can outlive a refused or deferred stop.
+                if s.stop_id.is_some() {
                     return s.reply(Code::Duplicate);
                 }
                 s.stopped = true;
@@ -200,10 +202,15 @@ impl Cursor {
             return self.reply(Code::Stale);
         };
         // The enclosing Pack matches source.session to its authenticated session.
-        if self.current.is_none()
-            || source.epoch != self.epoch
-            || source.attempt_id != step.attempt_id
-            || self.attempt_id.as_ref() != Some(&source.attempt_id)
+        // Exit describes the worker itself, even before its first turn
+        // or after its last one. All other events need the exact attempt.
+        if self.phase == Phase::Cold || source.epoch != self.epoch {
+            return self.reply(Code::Stale);
+        }
+        if step.operation != Operation::Exit
+            && (self.current.is_none()
+                || source.attempt_id.as_ref() != Some(&step.attempt_id)
+                || self.attempt_id != source.attempt_id)
         {
             return self.reply(Code::Stale);
         }

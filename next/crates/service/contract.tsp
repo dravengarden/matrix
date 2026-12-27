@@ -20,13 +20,24 @@ model Lookup { tag: LookupTag; session: Id; operation: Id; }
 model ListSessions { tag: ListTag; }
 model History { tag: HistoryTag; session: Id; }
 model Reasons { tag: ReasonsTag; session: Id; }
-union Request { Create, Prompt, Stop, Approve, Lookup, ListSessions, History, Reasons }
+alias ResumeTag = "resume";
+model Resume { tag: ResumeTag; operation: Id; session: Id; }
+union Request { Resume, Create, Prompt, Stop, Approve, Lookup, ListSessions, History, Reasons }
 
 alias ReadyTag = "ready";
 alias UnknownTag = "unknown";
 model Ready { tag: ReadyTag; }
 model Unknown { tag: UnknownTag; attempt_id: Id; link: Detail; }
-union Start { Ready, Unknown }
+alias HeldTag = "held";
+alias PendingTag = "waiting";
+alias StartingTag = "starting";
+alias RefusedTag = "refused";
+alias HeldReason = NonBlankText<512>;
+model Held { tag: HeldTag; reason: HeldReason; }
+model Pending { tag: PendingTag; reason: Detail; }
+model Starting { tag: StartingTag; attempt_id: Id; }
+model Refused { tag: RefusedTag; reason: Detail; }
+union Start { Ready, Unknown, Held, Pending, Starting, Refused }
 model Summary { session: Id; provider: Id; start: Start; }
 alias Sessions = List<Summary, 64>;
 
@@ -42,9 +53,15 @@ alias WaitingTag = "waiting";
 alias DeliveredTag = "delivered";
 alias KeptTag = "kept";
 model Waiting { tag: WaitingTag; reason: Wait; }
-model Delivered { tag: DeliveredTag; reply: Body; }
+model Delivered { tag: DeliveredTag; reply: Body; reference?: Detail; }
 model Kept { tag: KeptTag; reason: Detail; }
-union Visible { Waiting, Delivered, Kept }
+alias SendingTag = "sending";
+alias RunningTag = "running";
+alias EndedTag = "ended";
+model Sending { tag: SendingTag; attempt_id: Id; }
+model Running { tag: RunningTag; approval?: Approval; }
+model Ended { tag: EndedTag; reason: Detail; }
+union Visible { Held, Waiting, Delivered, Kept, Sending, Running, Ended, Unknown }
 model Entry { prompt: Id; text: Body; state: Visible; }
 alias Entries = List<Entry, 32>;
 
