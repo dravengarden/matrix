@@ -102,11 +102,13 @@ pub struct Policy {
     pub aside: Aside,
     /// Something outside has to admit the account. Not known means no.
     pub admission_needed: bool,
-    /// The last writer on the Machine has to ask [`crate::confirm`].
+    /// The last writer on the Machine has to ask once more. Nobody can yet, so
+    /// such an account stays closed.
     pub confirm_needed: bool,
     /// The only places. None listed means nowhere.
     pub places: BTreeSet<Place>,
-    pub signals: BTreeMap<String, SignalRule>,
+    /// Each rule of a signal makes a hold of its own.
+    pub signals: BTreeMap<String, Vec<SignalRule>>,
     /// A signal that is not listed holds the account until a person looks.
     pub unlisted_signal_holds: bool,
     /// A longer time that the Provider tells is not believed.
@@ -143,6 +145,18 @@ pub struct Extra {
 const HOUR_MS: u64 = 60 * 60 * 1000;
 /// No wait is longer. It keeps sums and stored times small.
 pub(crate) const LONGEST_MS: u64 = 366 * 24 * HOUR_MS;
+
+impl SignalRule {
+    pub(crate) fn unlisted() -> Self {
+        Self {
+            reason: "unlisted_signal".into(),
+            lift: Lift::Person,
+            least_ms: 0,
+            untold_ms: 0,
+            by_group: false,
+        }
+    }
+}
 
 impl Points {
     fn stricter(self, other: Self) -> Self {
@@ -206,23 +220,14 @@ impl Policy {
             all.places.retain(|place| places.contains(place));
         }
         for (name, rule) in &extra.signals {
-            all.signals
-                .entry(name.clone())
-                .and_modify(|mine| {
-                    mine.lift = mine.lift.max(rule.lift);
-                    mine.least_ms = mine.least_ms.max(rule.least_ms);
-                    mine.untold_ms = mine.untold_ms.max(rule.untold_ms);
-                    mine.by_group &= rule.by_group;
-                })
-                .or_insert_with(|| {
-                    let mut rule = rule.clone();
-                    if self.unlisted_signal_holds {
-                        // Without the plugin a person would have to look.
-                        rule.lift = Lift::Person;
-                        rule.by_group = false;
-                    }
-                    rule
-                });
+            // The hold that there would be without this rule stays as well.
+            let rules = all.signals.entry(name.clone()).or_insert_with(|| {
+                let unlisted = self.unlisted_signal_holds;
+                unlisted.then(SignalRule::unlisted).into_iter().collect()
+            });
+            if !rules.contains(rule) {
+                rules.push(rule.clone());
+            }
         }
         all
     }
@@ -276,7 +281,11 @@ impl Policy {
             return Err("places");
         }
         if self.signals.len() > 256
-            || self.signals.values().any(|rule| {
+            || self
+                .signals
+                .values()
+                .any(|rules| rules.is_empty() || rules.len() > 16)
+            || self.signals.values().flatten().any(|rule| {
                 rule.reason.is_empty()
                     || rule.reason.len() > 256
                     || rule.least_ms > LONGEST_MS
