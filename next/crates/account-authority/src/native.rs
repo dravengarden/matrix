@@ -126,7 +126,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Inner {
     /// How the send ended, if it did or if its time is over.
-    fn end(&self, now: &Now) -> Option<(End, Stamp)> {
+    fn end(&self, now: &Now) -> Option<(End, Option<Stamp>)> {
         let live = self.live.as_ref()?;
         let late = |at: Option<&Stamp>, ms| at.is_some_and(|at| self.state.since(at, now) >= ms);
         let end = match live.phase {
@@ -141,8 +141,7 @@ impl Inner {
             }
             Phase::Writing => return None,
         };
-        let at = live.first_byte.clone();
-        Some((end, at.unwrap_or_else(|| self.state.stamp(now))))
+        Some((end, live.first_byte.clone()))
     }
 
     fn settled(&self, now: &Now) -> State {
@@ -153,9 +152,18 @@ impl Inner {
         state
     }
 
-    /// Takes over the end of the send. After that it cannot write.
+    /// Takes over the end of the send. After that it cannot write. While a
+    /// change is being stored the end waits for the next one, because the
+    /// state that is stored does not have it.
     fn settle(&mut self, now: &Now) {
-        if self.end(now).is_some() {
+        if let Some((end, _)) = self.end(now) {
+            if self.changing {
+                if let Some(live) = &mut self.live {
+                    live.phase = Phase::Ended(end);
+                }
+                self.wake();
+                return;
+            }
             self.state = self.settled(now);
             if let Some(waker) = self.live.take().and_then(|live| live.waker) {
                 waker.wake();
@@ -347,7 +355,8 @@ impl<S: Store, C: Clock> Authority<S, C> {
     /// Begins to use an account and ends the right of whoever used it before.
     /// `host` is complete; `extras` of plugins and settings only make it
     /// stricter. `older`: the stored state may not be the last one, and all
-    /// numbers of attempts and handovers up to this one may have been used.
+    /// numbers of attempts, handovers and sign-ins up to this one may have been
+    /// used. Whatever is new has to have a higher one.
     ///
     /// # Errors
     /// The account stays closed.
@@ -480,6 +489,14 @@ impl<S: Store, C: Clock> Authority<S, C> {
     pub fn refill(&self, account: &str, session: Option<&str>, by: By) -> Result<Answer, Failed> {
         let session = session.map(Into::into);
         self.change(account, &Op::Refill { session, by })
+    }
+
+    /// A person looked at the crashes, after the brake became tighter.
+    ///
+    /// # Errors
+    /// Nothing starts without a person.
+    pub fn brake_seen(&self, account: &str, by: By) -> Result<Answer, Failed> {
+        self.change(account, &Op::BrakeSeen { by })
     }
 
     /// # Errors
