@@ -37,6 +37,7 @@ pub struct Session {
     pub hidden: u64,
     pub status: String,
     pub waiting: Vec<Value>,
+    pub unsent: u64,
     pub helpers: BTreeMap<String, Vec<Value>>,
     pub hops: Vec<Value>,
     pub sealed: BTreeMap<String, Vec<Value>>,
@@ -47,6 +48,12 @@ pub struct Inner {
     pub sessions: Vec<Session>,
     pub attachments: BTreeMap<String, Vec<u8>>,
     pub unlisted: u64,
+    /// Known by ID, but in no list.
+    pub hidden_rows: Vec<Session>,
+    /// The sessions of their runs. A run that never started has none.
+    pub automations: BTreeMap<String, Vec<Option<String>>>,
+    /// Paths that begin so are always refused.
+    pub broken: BTreeMap<String, u16>,
     pub token: String,
     pub refresh: String,
     /// Path and query of each request, in order.
@@ -107,12 +114,13 @@ impl Inner {
     }
 
     fn info(&self, id: &str) -> Option<Value> {
-        let session = self.sessions.iter().find(|s| s.row["id"] == id)?;
+        let mut all = self.sessions.iter().chain(&self.hidden_rows);
+        let session = all.find(|s| s.row["id"] == id)?;
         let mut info = session.row.clone();
         info["status"] = json!(session.status);
         info["event_count"] = json!(session.events.len() as u64 + session.hidden);
         info["queue_count"] = json!(session.waiting.len());
-        info["drafts_count"] = json!(0);
+        info["drafts_count"] = json!(session.unsent);
         Some(info)
     }
 }
@@ -198,6 +206,14 @@ async fn guard(State(fake): State<Fake>, request: Request, next: Next) -> Respon
             _ if !signed(&mut inner, request.headers(), &method, &target, &token) => {
                 Some(StatusCode::UNAUTHORIZED.into_response())
             }
+            _ if inner.broken.keys().any(|path| target.starts_with(path)) => {
+                let status = inner
+                    .broken
+                    .iter()
+                    .find(|(path, _)| target.starts_with(*path));
+                let status = StatusCode::from_u16(*status.unwrap().1).unwrap();
+                Some((status, "a private reason").into_response())
+            }
             _ if renewal => {
                 inner.token = format!("cow_access_{}", inner.log.len());
                 inner.refresh = format!("cow_refresh_{}", inner.log.len());
@@ -249,7 +265,7 @@ async fn answer(State(fake): State<Fake>, request: Request) -> Response {
     let missing = || StatusCode::NOT_FOUND.into_response();
     match parts.as_slice() {
         ["session-maintenance"] => {
-            let count = inner.sessions.len() as u64 + inner.unlisted;
+            let count = (inner.sessions.len() + inner.hidden_rows.len()) as u64 + inner.unlisted;
             Json(json!([{"sessions":count,"machine":{"id":"fixture"}}])).into_response()
         }
         ["sessions", id, "info"] => inner
@@ -295,13 +311,23 @@ async fn answer(State(fake): State<Fake>, request: Request) -> Response {
             Json(json!({"schema":1,"events":below[start..],"more_before":start>0,"more_after":false}))
                 .into_response()
         }
-        ["sessions", id, "bootstrap"] => {
-            let session = inner.session(id);
-            Json(json!({"messages":[
-                {"type":"snapshot","session_id":id,"events":[],"reached_start":true},
-                {"type":"sync_patch","state":format!("queue:{id}"),"version":1,"value":session.waiting,"confirmed":[]}
-            ]}))
-            .into_response()
+        // It writes to the database of the real one.
+        ["sessions", _, "bootstrap"] => panic!("the exporter opened a session"),
+        ["automations"] => {
+            let rows: Vec<_> = inner
+                .automations
+                .keys()
+                .map(|id| json!({"id":id}))
+                .collect();
+            assert_eq!(uri.query(), Some("include_archived=true"));
+            Json(json!({"enabled":true,"automations":rows})).into_response()
+        }
+        ["automations", id, "runs"] => {
+            let runs = inner.automations[*id].iter();
+            let runs: Vec<_> = runs
+                .map(|run| json!({"id":"run","session_id":run,"summary_md":"a private summary"}))
+                .collect();
+            Json(json!({"automation_id":id,"runs":runs})).into_response()
         }
         ["artifacts", name] => inner
             .attachments

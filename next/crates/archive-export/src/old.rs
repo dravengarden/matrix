@@ -1,5 +1,5 @@
 //! One read at a time, with pauses, and an end at the first refusal.
-use crate::{Credential, stop};
+use crate::{Credential, Refused, readable, stop};
 use anyhow::{Context, Result, ensure};
 use futures_util::StreamExt;
 use reqwest::StatusCode;
@@ -158,6 +158,11 @@ impl Old {
                     self.wait().await;
                     self.credential.renew(&self.http, &self.base()).await?;
                 }
+                StatusCode::BAD_REQUEST
+                | StatusCode::INTERNAL_SERVER_ERROR
+                | StatusCode::SERVICE_UNAVAILABLE => {
+                    return Err(Refused(status.as_u16()).into());
+                }
                 other => return stop(format!("the server refused with {}", other.as_u16())),
             }
         }
@@ -198,8 +203,7 @@ impl Old {
                         _ => return stop("the session list broke off"),
                     };
                     bytes += text.len();
-                    let message: Frame =
-                        serde_json::from_str(&text).context("unknown list message")?;
+                    let message: Frame = readable(serde_json::from_str(&text), "session list")?;
                     match message.kind.as_str() {
                         "sessions" => rows = message.sessions,
                         "sync_patch"

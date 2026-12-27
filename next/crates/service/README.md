@@ -143,14 +143,15 @@ the routes do not exist. Remove it before going back to a version without them.
 Only a signed-in person can read. Agents receive 403.
 
 - `GET /v1/archive[?after=ID]` returns `sessions`, the list rows of the earlier
-  server. Follow `next` with `after` until it is absent. The first page also has
-  `state` with titles, order and folders, and `left_out` with each reason.
+  server. A row with `archive_notes` says what of it is missing. Follow `next` with `after` until it is absent. The first page also has
+  `state` with titles, order and folders, and `left_out` with each reason (`trashed`,
+  `unreadable`, `refused`, `automation`, `vanished`, `deleted`).
 - `GET /v1/archive/ID[?before=N]` returns `events`, the earlier server's own
   envelopes, with the borders `first` and `last` of the conversation. The start
   is reached when the first event is `first`. Add `hop=ID` for the part of an
   earlier session that this one continues, or `child=ID` for a helper.
 - `GET /v1/archive/ID/about` returns counts, digests, details, lineage, helpers
-  and the waiting texts of a session.
+  and `notes` on what is missing. `messages` is always empty at present.
 - `GET /v1/archive/attachments/NAME` returns an attachment.
 
 An incomplete or damaged archive answers 503 with `reason`. A finished repeat of

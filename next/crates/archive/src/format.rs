@@ -24,6 +24,8 @@ pub struct Manifest {
     /// The server's own count for this account, which also holds sessions that
     /// it never lists, such as automation runs.
     pub counted: u64,
+    /// Counted by the server, but named nowhere, so not in `left_out` either.
+    pub unnamed: u64,
     /// Object: JSON array with the list row of each archived session, in the
     /// order of `sessions`.
     pub rows: String,
@@ -50,6 +52,9 @@ pub struct Entry {
     pub server_events: u64,
     /// See [`Stream::digest`].
     pub digest: String,
+    /// What of this session is not in the archive, for a person. The list row
+    /// has the same as `archive_notes`.
+    pub notes: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -59,6 +64,10 @@ pub enum Reason {
     Trashed,
     /// The server says that it cannot read this history.
     Unreadable,
+    /// The server refused it in several runs while it answered for others.
+    Refused,
+    /// The run of an automation.
+    Automation,
     /// In the list, but not found when it was read.
     Vanished,
     /// Not in the list any more. Another session or an earlier run names it.
@@ -70,6 +79,8 @@ pub enum Reason {
 pub struct LeftOut {
     pub id: String,
     pub reason: Reason,
+    /// In the server's list.
+    pub listed: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -103,11 +114,7 @@ impl Manifest {
             self.sum()? == self.digest,
             "damaged archive: the manifest does not match its digest"
         );
-        let skipped = self
-            .left_out
-            .iter()
-            .filter(|l| l.reason != Reason::Deleted)
-            .count();
+        let skipped = self.left_out.iter().filter(|l| l.listed).count();
         ensure!(
             self.listed == (self.sessions.len() + skipped) as u64,
             "incomplete archive: the server listed {} sessions, {} are archived and {skipped} left out",
@@ -135,6 +142,14 @@ impl Manifest {
             );
         }
         Ok(())
+    }
+
+    pub fn reasons(&self) -> BTreeMap<Reason, u64> {
+        let mut reasons = BTreeMap::new();
+        for one in &self.left_out {
+            *reasons.entry(one.reason).or_insert(0) += 1;
+        }
+        reasons
     }
 
     pub fn totals(&self) -> Totals {

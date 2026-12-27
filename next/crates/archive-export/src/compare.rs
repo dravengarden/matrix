@@ -5,10 +5,14 @@ use crate::{
     stop,
 };
 use anyhow::{Context, Result, ensure};
-use archive::{Archive, Page, Part, Sum, digest};
+use archive::{Archive, Page, Part, Reason, Sum, digest};
 use reqwest::{StatusCode, Url};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeSet, path::Path, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+    time::Duration,
+};
 
 /// Where the served side is read.
 pub struct Served {
@@ -32,7 +36,7 @@ pub struct Side {
 pub struct Report {
     pub manifest: String,
     pub made_ms: u64,
-    pub left_out: u64,
+    pub left_out: BTreeMap<Reason, u64>,
     pub server: Option<Side>,
     pub export: Side,
     /// "files" if the service's reader was used without the service.
@@ -143,9 +147,14 @@ pub async fn compare(
             let listing = old.listing().await?;
             let mut side = Side::default();
             let mut seen = BTreeSet::new();
+            let known = manifest.left_out.iter();
+            let known: BTreeSet<_> = known
+                .filter(|l| l.reason == Reason::Refused)
+                .map(|l| &l.id)
+                .collect();
             for row in rows(&listing.rows)?
                 .iter()
-                .filter(|r| r.refused().is_none())
+                .filter(|r| r.refused().is_none() && !known.contains(&r.id))
             {
                 seen.insert(row.id.clone());
                 let Some((_, now)) = info(old, &row.id).await? else {
@@ -296,7 +305,7 @@ pub async fn compare(
     Ok(Report {
         manifest: manifest.digest.clone(),
         made_ms: manifest.made_ms,
-        left_out: manifest.left_out.len() as u64,
+        left_out: manifest.reasons(),
         server,
         export: Side {
             sessions: totals.sessions,

@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, ensure};
 use archive::Archive;
-use archive_export::{Credential, Old, Options, Served, Stop, compare, export};
+use archive_export::{Credential, Old, Options, Served, TRY_GAP, compare, export, resumable};
 use clap::{Args, Parser, Subcommand};
 use std::{fs, net::SocketAddr, os::unix::fs::PermissionsExt, path::PathBuf, time::Duration};
 
@@ -58,6 +58,10 @@ enum Action {
         /// Go on although many archived sessions are gone from the server.
         #[arg(long)]
         accept_removed: bool,
+        /// Leave this session out if the server refuses it but not others. Can be
+        /// repeated. Without it that takes three runs.
+        #[arg(long, value_name = "SESSION")]
+        allow_unreadable: Vec<String>,
     },
     /// Check every count and digest of the files.
     Verify {
@@ -99,12 +103,15 @@ async fn run(cli: Cli) -> Result<i32> {
             keep_free_gib,
             fresh,
             accept_removed,
+            allow_unreadable,
         } => {
             let options = Options {
                 archive,
                 keep_free: keep_free_gib << 30,
                 fresh,
                 accept_removed,
+                allow_unreadable: allow_unreadable.into_iter().collect(),
+                try_gap: TRY_GAP,
             };
             serde_json::to_string_pretty(&export(&mut source.open()?, &options).await?)?
         }
@@ -173,7 +180,7 @@ async fn main() {
         Ok(code) => code,
         Err(error) => {
             eprintln!("{error:#}");
-            if error.is::<Stop>() { 75 } else { 1 }
+            if resumable(&error) { 75 } else { 1 }
         }
     };
     std::process::exit(code);

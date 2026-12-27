@@ -1,10 +1,11 @@
 mod common;
 use anyhow::Result;
 use archive::{Archive, Part, Reason, Record};
-use archive_export::{Credential, Old, Options, Outcome, Stop, compare, export};
+use archive_export::{Credential, Old, Options, Outcome, compare, export};
 use common::{Fake, picture, session, text_event};
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeSet,
     fs,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
@@ -44,6 +45,8 @@ fn options(archive: &Path) -> Options {
         keep_free: 0,
         fresh: false,
         accept_removed: false,
+        allow_unreadable: BTreeSet::new(),
+        try_gap: Duration::ZERO,
     }
 }
 
@@ -54,7 +57,7 @@ async fn run(fake: &Fake, place: &Place) -> Result<Outcome> {
 fn stopped(result: Result<Outcome>, words: &str) {
     let error = result.unwrap_err();
     assert!(
-        error.is::<Stop>() && error.to_string().contains(words),
+        archive_export::resumable(&error) && error.to_string().contains(words),
         "{error:#}"
     );
 }
@@ -162,7 +165,7 @@ async fn copies_everything_that_the_gui_shows() -> Result<()> {
         (outcome.read, outcome.unsettled, outcome.other_count),
         (4, 0, 0)
     );
-    assert_eq!((outcome.missing_attachments, outcome.with_notes), (1, 1));
+    assert_eq!((outcome.missing_attachments, outcome.with_notes), (1, 2));
     let archive = Archive::open(&place.archive)?;
     archive.verify()?;
     let left: Vec<_> = archive
@@ -196,7 +199,8 @@ async fn copies_everything_that_the_gui_shows() -> Result<()> {
     let helper = walk(&archive, "sess-talk", Part::Child("help/er 1"));
     assert_eq!(helper.len(), 450);
     let talk = record(&archive, "sess-talk");
-    assert!(talk.messages.len() == 1 && talk.messages[0].get().contains("not sent yet"));
+    assert!(talk.messages.is_empty());
+    assert_eq!(talk.notes, ["not copied: 1 waiting and 0 unsent texts"]);
     // The same events as the earlier session, up to the border.
     let hop = walk(&archive, "sess-next", Part::Hop("sess-talk"));
     assert_eq!(hop, events[..49]);
@@ -215,16 +219,13 @@ async fn copies_everything_that_the_gui_shows() -> Result<()> {
     // Only reads, one at a time, with the pause between them.
     let inner = fake.inner.lock().unwrap();
     assert!(!inner.crowded && inner.least_gap.unwrap() >= PAUSE);
-    // Opening a session loads it in the server. Only waiting texts need that.
+    // Opening a session writes to the server's database.
     let opened: Vec<_> = inner
         .log
         .iter()
         .filter(|p| p.contains("bootstrap"))
         .collect();
-    assert_eq!(
-        opened,
-        ["/ws?bootstrap=lazy", "/api/sessions/sess-talk/bootstrap"]
-    );
+    assert_eq!(opened, ["/ws?bootstrap=lazy"]);
     assert!(!inner.log.iter().any(|p| p.contains("sess-broken")));
     Ok(())
 }
@@ -583,7 +584,8 @@ async fn the_program_compares_and_reports_by_exit_code() -> Result<()> {
     first.args(["--keep-free-gib", "0"]);
     let output = call(first).await;
     assert_eq!(output.status.code(), Some(75));
-    assert_eq!(output.stderr, b"the server refused with 503\n");
+    let words = String::from_utf8(output.stderr)?;
+    assert!(words.starts_with("the server refused sess-talk (503), try 1 of 3;"));
     fake.inner.lock().unwrap().refuse = None;
     let mut second = command("export");
     second.args(["--keep-free-gib", "0"]);
@@ -612,5 +614,275 @@ async fn the_program_compares_and_reports_by_exit_code() -> Result<()> {
             "sess-new: on the server, not archived"
         ])
     );
+    Ok(())
+}
+
+/// Bookkeeping of refusals in one run, with sessions that can be read.
+fn some(count: usize) -> Vec<common::Session> {
+    (0..count)
+        .map(|n| session(&format!("sess-{n}"), 3))
+        .collect()
+}
+
+fn reason(archive: &Archive, id: &str) -> Option<Reason> {
+    let mut left = archive.manifest.left_out.iter();
+    left.find(|l| l.id == id).map(|l| l.reason)
+}
+
+#[tokio::test]
+async fn texts_that_were_not_copied_are_named() -> Result<()> {
+    let fake = Fake::start(some(3)).await;
+    {
+        let mut inner = fake.inner.lock().unwrap();
+        inner.session("sess-1").waiting = vec![json!({}), json!({})];
+        inner.session("sess-1").unsent = 1;
+    }
+    let place = place(&fake);
+    let outcome = run(&fake, &place).await?;
+    let texts = archive_export::Texts {
+        sessions: 1,
+        waiting: 2,
+        unsent: 1,
+    };
+    assert_eq!(outcome.not_copied, texts);
+    let archive = Archive::open(&place.archive)?;
+    let note = "not copied: 2 waiting and 1 unsent texts";
+    assert_eq!(archive.manifest.sessions[1].notes, [note]);
+    let rows: Vec<Value> = archive
+        .rows
+        .iter()
+        .map(|r| serde_json::from_str(r.get()).unwrap())
+        .collect();
+    assert_eq!(rows[1]["archive_notes"], json!([note]));
+    assert_eq!(rows[1]["title"], "title sess-1");
+    assert!(rows[0].get("archive_notes").is_none());
+    assert_eq!(record(&archive, "sess-1").notes, [note]);
+    // Still true when nothing was read again, and gone when they are sent.
+    let again = run(&fake, &place).await?;
+    assert_eq!((again.read, again.not_copied), (0, texts));
+    {
+        let mut inner = fake.inner.lock().unwrap();
+        inner.session("sess-1").waiting.clear();
+        inner.session("sess-1").unsent = 0;
+    }
+    let sent = run(&fake, &place).await?;
+    assert_eq!(sent.not_copied, archive_export::Texts::default());
+    assert!(
+        Archive::open(&place.archive)?.manifest.sessions[1]
+            .notes
+            .is_empty()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_session_that_is_always_refused_is_left_out_after_three_runs() -> Result<()> {
+    let mut sessions = some(4);
+    sessions[2].row["continued_from"] = json!("sess-1");
+    sessions[2].hops = vec![json!({"session_id":"sess-1","before_seq":5,
+        "history_state":"live","edge_version":4,"segment_id":null})];
+    let fake = Fake::start(sessions).await;
+    let place = place(&fake);
+    let broken = "/api/history/sess-1".to_owned();
+    fake.inner
+        .lock()
+        .unwrap()
+        .broken
+        .insert(broken.clone(), 503);
+    // Two tries in one moment are one.
+    let quick = Options {
+        try_gap: Duration::from_secs(600),
+        ..options(&place.archive)
+    };
+    for _ in 0..5 {
+        let result = export(&mut old(&fake, &place), &quick).await;
+        stopped(result, "sess-1 (503), try 1 of 3");
+    }
+    stopped(run(&fake, &place).await, "sess-1 (503), try 2 of 3");
+    assert!(Archive::open(&place.archive).is_err());
+    let outcome = run(&fake, &place).await?;
+    assert_eq!(outcome.left_out[&Reason::Refused], 1);
+    assert_eq!(outcome.refused, ["sess-1"]);
+    assert_eq!(outcome.totals.sessions, 3);
+    let archive = Archive::open(&place.archive)?;
+    assert_eq!(reason(&archive, "sess-1"), Some(Reason::Refused));
+    // Not asked for once more as a part of another one.
+    let notes = record(&archive, "sess-2").notes;
+    assert!(notes[0].contains("sess-1"), "{notes:?}");
+    // Known in the comparison.
+    let report = compare(&place.archive, Some(&mut old(&fake, &place)), None, 0).await?;
+    assert_eq!(report.left_out[&Reason::Refused], 1);
+    assert!(report.differences.is_empty(), "{:?}", report.differences);
+    // Tried in every run, and back as soon as it can be read.
+    fake.inner.lock().unwrap().broken.clear();
+    let back = run(&fake, &place).await?;
+    assert_eq!((back.totals.sessions, back.refused.len()), (4, 0));
+    let archive = Archive::open(&place.archive)?;
+    assert_eq!(walk(&archive, "sess-2", Part::Hop("sess-1")).len(), 1);
+    // The count begins again. What an earlier run copied stays, and says so.
+    {
+        let mut inner = fake.inner.lock().unwrap();
+        inner.broken.insert(broken, 503);
+        let more = text_event("sess-1", 99, "agent_message_chunk", "new");
+        inner.session("sess-1").events.push(more);
+    }
+    stopped(run(&fake, &place).await, "try 1 of 3");
+    stopped(run(&fake, &place).await, "try 2 of 3");
+    let kept = run(&fake, &place).await?;
+    assert_eq!((kept.totals.sessions, kept.refused.len()), (4, 1));
+    let archive = Archive::open(&place.archive)?;
+    assert_eq!(walk(&archive, "sess-1", Part::Main).len(), 3);
+    assert!(record(&archive, "sess-1").notes[0].contains("earlier run"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_general_outage_never_leaves_a_session_out() -> Result<()> {
+    let fake = Fake::start(some(6)).await;
+    let place = place(&fake);
+    fake.inner
+        .lock()
+        .unwrap()
+        .broken
+        .insert("/api/history/".into(), 503);
+    stopped(run(&fake, &place).await, "try 1 of 3");
+    stopped(run(&fake, &place).await, "try 2 of 3");
+    for _ in 0..3 {
+        take_log(&fake);
+        stopped(run(&fake, &place).await, "refuses others too");
+        let log = take_log(&fake);
+        assert!(log.iter().filter(|p| p.contains("history")).count() <= 4);
+    }
+    // Not with permission either.
+    let allowed = Options {
+        allow_unreadable: BTreeSet::from(["sess-0".into()]),
+        ..options(&place.archive)
+    };
+    let result = export(&mut old(&fake, &place), &allowed).await;
+    stopped(result, "refuses others too");
+    fake.inner.lock().unwrap().broken.clear();
+    let outcome = run(&fake, &place).await?;
+    assert_eq!((outcome.totals.sessions, outcome.refused.len()), (6, 0));
+    Ok(())
+}
+
+#[tokio::test]
+async fn named_sessions_may_be_refused_at_once() -> Result<()> {
+    let fake = Fake::start(some(5)).await;
+    let place = place(&fake);
+    {
+        let mut inner = fake.inner.lock().unwrap();
+        for id in ["sess-0", "sess-1"] {
+            inner.broken.insert(format!("/api/history/{id}"), 503);
+        }
+    }
+    let mut allowed = Options {
+        allow_unreadable: BTreeSet::from(["sess-0".into(), "sess-4".into()]),
+        ..options(&place.archive)
+    };
+    // The other one still counts its tries.
+    let result = export(&mut old(&fake, &place), &allowed).await;
+    stopped(result, "sess-1 (503), try 1 of 3");
+    allowed.allow_unreadable.insert("sess-1".into());
+    let outcome = export(&mut old(&fake, &place), &allowed).await?;
+    // One that can be read is copied, named or not.
+    assert_eq!(outcome.refused, ["sess-0", "sess-1"]);
+    assert_eq!(outcome.totals.sessions, 3);
+    let wrong = Options {
+        allow_unreadable: BTreeSet::from(["sess-x".into()]),
+        ..options(&place.archive)
+    };
+    let error = export(&mut old(&fake, &place), &wrong).await.unwrap_err();
+    assert!(error.to_string().contains("sess-x"), "{error}");
+    let many = Options {
+        allow_unreadable: (0..=archive_export::MOST_REFUSED)
+            .map(|n| n.to_string())
+            .collect(),
+        ..options(&place.archive)
+    };
+    let error = export(&mut old(&fake, &place), &many).await.unwrap_err();
+    assert!(error.to_string().contains("at most 20"), "{error}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_refused_part_does_not_cost_the_session() -> Result<()> {
+    let (fake, ..) = rich().await;
+    let place = place(&fake);
+    {
+        let mut inner = fake.inner.lock().unwrap();
+        let path = "/api/sessions/sess-talk/subagents/";
+        inner.broken.insert(path.into(), 503);
+    }
+    stopped(run(&fake, &place).await, "try 1 of 3");
+    stopped(run(&fake, &place).await, "try 2 of 3");
+    let outcome = run(&fake, &place).await?;
+    assert_eq!(outcome.totals.sessions, 4);
+    assert_eq!(
+        outcome.refused,
+        ["sess-talk: the conversation of helper help/er 1"]
+    );
+    let archive = Archive::open(&place.archive)?;
+    let talk = record(&archive, "sess-talk");
+    assert!(talk.children.is_empty());
+    assert!(talk.notes.iter().any(|n| n.contains("help/er 1")));
+    // A server that calls the name invalid has nothing under it.
+    fake.inner.lock().unwrap().broken.clear();
+    let path = "/api/sessions/sess-talk/subagents/";
+    fake.inner.lock().unwrap().broken.insert(path.into(), 400);
+    let outcome = run(&fake, &place).await?;
+    assert!(outcome.refused.is_empty());
+    let archive = Archive::open(&place.archive)?;
+    let notes = record(&archive, "sess-talk").notes;
+    assert!(notes.iter().any(|n| n.contains("help/er 1")), "{notes:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn runs_of_automations_are_named_and_not_copied() -> Result<()> {
+    let mut sessions = some(3);
+    // The real list has them for their owner.
+    sessions[1].row["execution_binding"] = json!({"phase":"automation_run","schema":1});
+    let fake = Fake::start(sessions).await;
+    {
+        let mut inner = fake.inner.lock().unwrap();
+        inner.hidden_rows = vec![session("run-kept", 1)];
+        let runs = ["sess-1", "run-kept", "run-gone"].map(|id| Some(id.to_owned()));
+        let mut runs = runs.to_vec();
+        runs.push(None);
+        inner.automations.insert("auto-1".into(), runs);
+        inner.automations.insert("auto-2".into(), Vec::new());
+        inner.unlisted = 4;
+    }
+    let place = place(&fake);
+    let outcome = run(&fake, &place).await?;
+    assert_eq!(outcome.totals.sessions, 2);
+    assert_eq!(outcome.left_out[&Reason::Automation], 2);
+    // Three listed, one hidden run and four that nothing names.
+    assert_eq!((outcome.counted, outcome.unnamed), (8, 4));
+    let archive = Archive::open(&place.archive)?;
+    assert_eq!(archive.manifest.unnamed, 4);
+    for id in ["sess-1", "run-kept"] {
+        assert_eq!(reason(&archive, id), Some(Reason::Automation), "{id}");
+    }
+    assert_eq!(reason(&archive, "run-gone"), None);
+    let log = take_log(&fake);
+    assert!(!log.iter().any(|p| p.contains("history/sess-1")));
+    // The server forgets old runs. The archive does not call them deleted.
+    fake.inner.lock().unwrap().automations.clear();
+    run(&fake, &place).await?;
+    let archive = Archive::open(&place.archive)?;
+    assert_eq!(reason(&archive, "run-kept"), Some(Reason::Automation));
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_error_never_quotes_a_conversation() -> Result<()> {
+    let fake = Fake::start(some(2)).await;
+    let place = place(&fake);
+    fake.inner.lock().unwrap().session("sess-0").hops =
+        vec![json!({"session_id":"x","history_state":"live","edge_version":"a private text"})];
+    let error = run(&fake, &place).await.unwrap_err();
+    assert!(!format!("{error:#}").contains("private"), "{error:#}");
     Ok(())
 }

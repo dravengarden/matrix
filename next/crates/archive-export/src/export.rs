@@ -1,9 +1,11 @@
 use crate::{
-    Old,
+    Old, Refused,
     files::{Collector, Files, attachments, sizes},
-    now_ms, stop,
+    now_ms, readable,
+    refusals::{MOST_REFUSED, Refusals},
+    stop,
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use archive::{
     Archive, Entry, FORMAT, Hop, LeftOut, MAX_OBJECT, Manifest, Reason, Record, Stream, Totals,
     object, read_object,
@@ -15,12 +17,17 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 const SEGMENT: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'_');
 /// Above every number that the server can hold.
-const NEWEST: u64 = i64::MAX as u64;
+pub const TRY_GAP: Duration = Duration::from_secs(600);
+pub const NEWEST: u64 = i64::MAX as u64;
 const HELPER: &str = "cowboy_subagent";
+/// Stands for the server's list of automations where a session is expected.
+const AUTOMATIONS: &str = "automations";
+const NO_HELPERS: &str = "the server has no conversation of these helpers: ";
 
 pub struct Options {
     pub archive: PathBuf,
@@ -29,6 +36,10 @@ pub struct Options {
     pub fresh: bool,
     /// Go on although many archived sessions are gone from the server's list.
     pub accept_removed: bool,
+    /// Sessions to leave out at once if the server refuses them.
+    pub allow_unreadable: BTreeSet<String>,
+    /// Refusals closer together count as one.
+    pub try_gap: Duration,
 }
 
 #[derive(Debug, Serialize)]
@@ -43,10 +54,23 @@ pub struct Outcome {
     pub unsettled: u64,
     /// The server counts more or fewer events than it showed.
     pub other_count: u64,
+    /// Counted by the server, named nowhere.
+    pub unnamed: u64,
+    /// Texts that wait or were not sent. Reading them would write to the server.
+    pub not_copied: Texts,
     pub with_notes: u64,
+    /// Sessions and parts that the server refused although it answered for others.
+    pub refused: Vec<String>,
     pub missing_attachments: u64,
     pub requests: u64,
     pub received: u64,
+}
+
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Texts {
+    pub sessions: u64,
+    pub waiting: u64,
+    pub unsent: u64,
 }
 
 #[derive(Deserialize)]
@@ -58,12 +82,16 @@ pub struct Row {
     sidebar_parent_id: Option<String>,
     continued_from: Option<String>,
     forked_from: Option<String>,
+    execution_binding: Option<Value>,
 }
 
 impl Row {
     /// Why an archive leaves the session out.
     pub fn refused(&self) -> Option<Reason> {
-        if self.trashed_at_ms.is_some() {
+        let bound = self.execution_binding.as_ref();
+        if bound.is_some_and(|binding| binding["phase"] == "automation_run") {
+            Some(Reason::Automation)
+        } else if self.trashed_at_ms.is_some() {
             Some(Reason::Trashed)
         } else if self.history_unavailable.is_some() {
             Some(Reason::Unreadable)
@@ -126,7 +154,7 @@ pub fn segment(text: &str) -> String {
 }
 
 fn parse<'a, T: Deserialize<'a>>(bytes: &'a [u8], what: &str) -> Result<T> {
-    serde_json::from_slice(bytes).with_context(|| format!("the server's {what} is unknown"))
+    readable(serde_json::from_slice(bytes), what)
 }
 
 pub async fn info(old: &mut Old, id: &str) -> Result<Option<(Box<RawValue>, Info)>> {
@@ -174,14 +202,15 @@ fn lineage_path(id: &str) -> String {
     format!("/api/sessions/{}/lineage", segment(id))
 }
 
-struct Run<'a> {
+struct Run<'a, 'b> {
     old: &'a mut Old,
+    refusals: &'a mut Refusals<'b>,
     files: &'a Files,
     /// Sessions that this archive holds.
     held: &'a BTreeSet<String>,
 }
 
-impl Run<'_> {
+impl Run<'_, '_> {
     fn present(&self, stream: &Stream) -> Result<bool> {
         // The newest page was written first, so the oldest one ends the file.
         match (&stream.object, stream.chunks.first()) {
@@ -239,9 +268,12 @@ impl Run<'_> {
             .map(|r| (r.server_events, r.events.digest.clone()));
         let same =
             earlier.take_if(|record| record.settled && record.server_events == before.event_count);
+        let mut all_parts = true;
         let (events, children) = match same {
             Some(record) => {
                 names.extend(record.attachments);
+                let kept = record.notes.into_iter();
+                notes.extend(kept.filter(|note| note.starts_with(NO_HELPERS)));
                 (record.events, record.children)
             }
             None => {
@@ -251,7 +283,8 @@ impl Run<'_> {
                     for event in page {
                         attachments(event.get(), &mut names);
                         if event.get().contains(HELPER) {
-                            let value: Value = serde_json::from_str(event.get())?;
+                            let value: Value =
+                                readable(serde_json::from_str(event.get()), "history")?;
                             if value["update"]["sessionUpdate"] == HELPER
                                 && let Some(helper) = value["update"]["sessionId"].as_str()
                             {
@@ -266,28 +299,46 @@ impl Run<'_> {
                     return Ok(None);
                 }
                 let mut children = BTreeMap::new();
+                let mut unknown = Vec::new();
                 for helper in helpers {
-                    if let Some(stream) = self.helper(id, &helper, &mut names).await? {
-                        children.insert(helper, stream);
+                    match self.helper(id, &helper, &mut names).await {
+                        Ok(Some(stream)) => {
+                            children.insert(helper, stream);
+                        }
+                        Ok(None) => unknown.push(helper),
+                        Err(error) => {
+                            let part = format!("the conversation of helper {helper}");
+                            let out = &mut self.refusals;
+                            out.leave_out(self.old, id, &part, error).await?;
+                            notes.push(format!("not copied, the server refused {part}"));
+                            all_parts = false;
+                        }
                     }
+                }
+                if !unknown.is_empty() {
+                    notes.push(format!("{NO_HELPERS}{}", unknown.join(", ")));
                 }
                 (all.finish()?, children)
             }
         };
         let (lineage, hops, whole) = self.lineage(id, &mut names, &mut notes).await?;
-        let messages = if before.queue_count + before.drafts_count > 0 {
-            self.waiting(id, &mut names).await?
-        } else {
-            Vec::new()
-        };
         let Some((raw, after)) = info(self.old, id).await? else {
             return Ok(None);
         };
+        // Only opening the session in the server gives these texts, and that
+        // writes to its database.
+        if after.queue_count + after.drafts_count > 0 {
+            notes.push(format!(
+                "not copied: {} waiting and {} unsent texts",
+                after.queue_count, after.drafts_count
+            ));
+        }
         let counted = events.count == after.event_count
             || known == Some((after.event_count, events.digest.clone()));
         let record = Record {
             id: id.to_owned(),
-            settled: whole
+            settled: all_parts
+                && whole
                 && counted
                 && before.quiet()
                 && after.quiet()
@@ -298,7 +349,7 @@ impl Run<'_> {
             lineage,
             hops,
             children,
-            messages,
+            messages: Vec::new(),
             notes,
             attachments: names,
         };
@@ -308,7 +359,14 @@ impl Run<'_> {
     /// Clearing an earlier session moves a later one's view of it into a sealed
     /// part. Nothing else of the later session shows that.
     async fn same_lineage(&mut self, id: &str, record: &Record) -> Result<bool> {
-        let body = self.old.get(&lineage_path(id)).await?;
+        let body = match self.old.get(&lineage_path(id)).await {
+            Ok(body) => body,
+            Err(error) => {
+                let out = &mut self.refusals;
+                out.leave_out(self.old, id, "its lineage", error).await?;
+                return Ok(true);
+            }
+        };
         Ok(body.as_deref() == record.lineage.as_ref().map(|l| l.get().as_bytes()))
     }
 
@@ -327,8 +385,12 @@ impl Run<'_> {
         let mut all = Collector::new(self.files)?;
         let mut query = String::new();
         loop {
-            let Some(body) = self.old.get(&format!("{path}{query}")).await? else {
-                break;
+            let body = match self.old.get(&format!("{path}{query}")).await {
+                Ok(Some(body)) => body,
+                // It calls names invalid under which it cannot have anything.
+                Ok(None) => break,
+                Err(error) if matches!(error.downcast_ref(), Some(Refused(400))) => break,
+                Err(error) => return Err(error),
             };
             let page: Helper = parse(&body, "helper conversation")?;
             for event in &page.events {
@@ -352,8 +414,15 @@ impl Run<'_> {
     ) -> Result<(Option<Box<RawValue>>, BTreeMap<String, Hop>, bool)> {
         let path = lineage_path(id);
         let mut hops = BTreeMap::new();
-        let Some(body) = self.old.get(&path).await? else {
-            return Ok((None, hops, true));
+        let body = match self.old.get(&path).await {
+            Ok(Some(body)) => body,
+            Ok(None) => return Ok((None, hops, true)),
+            Err(error) => {
+                let out = &mut self.refusals;
+                out.leave_out(self.old, id, "its lineage", error).await?;
+                notes.push("not copied, the server refused its lineage".to_owned());
+                return Ok((None, hops, false));
+            }
         };
         let raw: Box<RawValue> = parse(&body, "lineage")?;
         attachments(raw.get(), names);
@@ -380,6 +449,13 @@ impl Run<'_> {
                 ));
                 continue;
             }
+            let part = format!("the earlier part {parent}");
+            let refused = format!("not copied, the server refused {part}");
+            if self.refusals.sessions.contains(&parent) {
+                notes.push(refused);
+                whole = false;
+                continue;
+            }
             let mut all = Collector::new(self.files)?;
             let found = history(
                 self.old,
@@ -393,7 +469,17 @@ impl Run<'_> {
                     all.add(page)
                 },
             )
-            .await?;
+            .await;
+            let found = match found {
+                Ok(found) => found,
+                Err(error) => {
+                    let out = &mut self.refusals;
+                    out.leave_out(self.old, id, &part, error).await?;
+                    notes.push(refused);
+                    whole = false;
+                    continue;
+                }
+            };
             if found {
                 let stream = Some(all.finish()?);
                 hops.insert(parent, Hop { before, stream });
@@ -407,35 +493,22 @@ impl Run<'_> {
         Ok((Some(raw), hops, whole))
     }
 
-    /// Queued and unsent texts. Only the answer for an opened session has them,
-    /// so this is asked only where the server counts some.
-    async fn waiting(
-        &mut self,
-        id: &str,
-        names: &mut BTreeSet<String>,
-    ) -> Result<Vec<Box<RawValue>>> {
-        #[derive(Deserialize)]
-        struct Opened {
-            messages: Vec<Box<RawValue>>,
+    /// What an earlier run copied of a session that is refused now.
+    fn kept(&self, id: &str) -> Result<Option<Record>> {
+        const KEPT: &str = "the server refused this session, this is the copy of an earlier run";
+        if self.refusals.options.fresh {
+            return Ok(None);
         }
-        #[derive(Deserialize)]
-        struct Kind {
-            r#type: String,
-        }
-        let target = format!("/api/sessions/{}/bootstrap", segment(id));
-        let Some(body) = self.old.get(&target).await? else {
-            return Ok(Vec::new());
+        let Some((_, mut record)) = earlier(&self.files.root, id) else {
+            return Ok(None);
         };
-        let opened: Opened = parse(&body, "opened session")?;
-        let mut kept = Vec::new();
-        for message in opened.messages {
-            let kind: Kind = serde_json::from_str(message.get())?;
-            if matches!(kind.r#type.as_str(), "sync_patch" | "config_options") {
-                attachments(message.get(), names);
-                kept.push(message);
-            }
+        if !self.usable(&record)? {
+            return Ok(None);
         }
-        Ok(kept)
+        record.settled = false;
+        record.notes.retain(|note| note != KEPT);
+        record.notes.insert(0, KEPT.to_owned());
+        Ok(Some(record))
     }
 
     /// The object of an attachment, `None` if the server does not have it.
@@ -478,14 +551,63 @@ pub async fn counted(old: &mut Old) -> Result<u64> {
     Ok(machines.iter().map(|m| m.sessions).sum())
 }
 
+/// The sessions of automation runs that the server still knows.
+async fn automation_runs(old: &mut Old) -> Result<BTreeSet<String>> {
+    #[derive(Deserialize)]
+    struct Automations {
+        automations: Vec<Automation>,
+    }
+    #[derive(Deserialize)]
+    struct Automation {
+        id: String,
+    }
+    #[derive(Deserialize)]
+    struct Runs {
+        runs: Vec<OneRun>,
+    }
+    #[derive(Deserialize)]
+    struct OneRun {
+        session_id: Option<String>,
+    }
+    let mut found = BTreeSet::new();
+    let all = "/api/automations?include_archived=true";
+    let Some(body) = old.get(all).await? else {
+        return Ok(found);
+    };
+    let all: Automations = parse(&body, "list of automations")?;
+    for one in all.automations {
+        let runs = format!("/api/automations/{}/runs?limit=200", segment(&one.id));
+        if let Some(body) = old.get(&runs).await? {
+            let runs: Runs = parse(&body, "list of runs")?;
+            found.extend(runs.runs.into_iter().filter_map(|run| run.session_id));
+        }
+    }
+    Ok(found)
+}
+
+/// A list row that also says what is missing.
+fn noted(row: &RawValue, notes: &[String]) -> Result<Box<RawValue>> {
+    let Some(open) = row.get().strip_suffix('}').filter(|_| !notes.is_empty()) else {
+        return Ok(row.to_owned());
+    };
+    let notes = serde_json::to_string(notes)?;
+    Ok(RawValue::from_string(format!(
+        "{open},\"archive_notes\":{notes}}}"
+    ))?)
+}
+
 pub fn rows(listing: &[Box<RawValue>]) -> Result<Vec<Row>> {
     listing
         .iter()
-        .map(|row| serde_json::from_str(row.get()).context("the server's session list is unknown"))
+        .map(|row| readable(serde_json::from_str(row.get()), "session list"))
         .collect()
 }
 
 pub async fn export(old: &mut Old, options: &Options) -> Result<Outcome> {
+    ensure!(
+        options.allow_unreadable.len() <= MOST_REFUSED,
+        "at most {MOST_REFUSED} sessions may be named as unreadable"
+    );
     let files = Files::open(&options.archive, options.keep_free)?;
     let previous = Archive::open(&files.root).ok().map(|a| a.manifest);
     let listing = old.listing().await?;
@@ -498,7 +620,16 @@ pub async fn export(old: &mut Old, options: &Options) -> Result<Outcome> {
         listed.len() == rows.len(),
         "the server listed a session twice"
     );
+    if let Some(id) = options
+        .allow_unreadable
+        .iter()
+        .find(|id| !listed.contains(id.as_str()) && *id != AUTOMATIONS)
+    {
+        bail!("{id} is not in the server's list");
+    }
     let mut gone: BTreeSet<String> = BTreeSet::new();
+    // The server names only its latest runs. The archive remembers earlier ones.
+    let mut automation: BTreeSet<String> = BTreeSet::new();
     if let Some(manifest) = &previous {
         gone.extend(manifest.sessions.iter().map(|s| s.id.clone()));
         gone.retain(|id| !listed.contains(id.as_str()));
@@ -508,12 +639,15 @@ pub async fn export(old: &mut Old, options: &Options) -> Result<Outcome> {
                 gone.len()
             ));
         }
-        let before = manifest.left_out.iter();
-        gone.extend(
-            before
-                .filter(|l| !listed.contains(l.id.as_str()))
-                .map(|l| l.id.clone()),
-        );
+        for one in &manifest.left_out {
+            if !listed.contains(one.id.as_str()) {
+                let set = match one.reason {
+                    Reason::Automation => &mut automation,
+                    _ => &mut gone,
+                };
+                set.insert(one.id.clone());
+            }
+        }
     }
     for row in &rows {
         let named = [
@@ -536,6 +670,27 @@ pub async fn export(old: &mut Old, options: &Options) -> Result<Outcome> {
         .filter(|row| row.refused().is_none())
         .map(|row| row.id.clone())
         .collect();
+    let mut refusals = Refusals {
+        options,
+        files: &files,
+        others: held.iter().cloned().collect(),
+        names: Vec::new(),
+        sessions: BTreeSet::new(),
+    };
+    let mut named = rows.len() as u64;
+    match automation_runs(old).await {
+        Ok(runs) => {
+            for id in runs {
+                if !listed.contains(id.as_str()) && info(old, &id).await?.is_some() {
+                    named += 1;
+                    automation.insert(id);
+                }
+            }
+        }
+        // Those that nothing else names stay visible as a number.
+        Err(error) => refusals.leave_out(old, AUTOMATIONS, "", error).await?,
+    }
+    gone.retain(|id| !automation.contains(id));
     let (mut read, mut unchanged, mut unsettled, mut with_notes) = (0, 0, 0, 0);
     // A session that vanishes can be the earlier part of one read before it.
     // Then the others are looked at once more. Unchanged ones cost one request.
@@ -550,13 +705,29 @@ pub async fn export(old: &mut Old, options: &Options) -> Result<Outcome> {
             let (name, known) = old_record.unzip();
             let mut run = Run {
                 old,
+                refusals: &mut refusals,
                 files: &files,
                 held: &held,
             };
-            let Some((record, changed)) = run.session(&row.id, known).await? else {
+            let found = match run.session(&row.id, known).await {
+                Ok(found) => found,
+                Err(error) => {
+                    let out = &mut run.refusals;
+                    out.leave_out(run.old, &row.id, "", error).await?;
+                    let kept = run.kept(&row.id)?;
+                    if kept.is_none() {
+                        run.refusals.sessions.insert(row.id.clone());
+                    }
+                    kept.map(|record| (record, true))
+                }
+            };
+            let Some((record, changed)) = found else {
                 vanished.insert(row.id.clone());
                 continue;
             };
+            if !refusals.holds(&row.id) {
+                refusals.readable(&row.id)?;
+            }
             let name = match name.filter(|_| !changed) {
                 Some(name) => name,
                 None => {
@@ -605,6 +776,7 @@ pub async fn export(old: &mut Old, options: &Options) -> Result<Outcome> {
         files.room()?;
         let mut run = Run {
             old,
+            refusals: &mut refusals,
             files: &files,
             held: &held,
         };
@@ -619,6 +791,7 @@ pub async fn export(old: &mut Old, options: &Options) -> Result<Outcome> {
     }
 
     let mut left_out = Vec::new();
+    let mut not_copied = Texts::default();
     let mut sessions = Vec::new();
     let mut shown = Vec::new();
     let mut names = BTreeSet::new();
@@ -626,14 +799,21 @@ pub async fn export(old: &mut Old, options: &Options) -> Result<Outcome> {
         if let Some((name, record)) = records.get(&row.id) {
             unsettled += u64::from(!record.settled);
             with_notes += u64::from(!record.notes.is_empty());
+            let info: Info = parse(record.info.get().as_bytes(), "session details")?;
+            if info.queue_count + info.drafts_count > 0 {
+                not_copied.sessions += 1;
+                not_copied.waiting += info.queue_count;
+                not_copied.unsent += info.drafts_count;
+            }
             sessions.push(Entry {
                 id: row.id.clone(),
                 record: name.clone(),
                 events: record.events.count,
                 server_events: record.server_events,
                 digest: record.events.digest.clone(),
+                notes: record.notes.clone(),
             });
-            shown.push(raw);
+            shown.push(noted(raw, &record.notes)?);
             names.insert(name.clone());
             let hops = record.hops.values().filter_map(|h| h.stream.as_ref());
             for stream in std::iter::once(&record.events)
@@ -643,21 +823,27 @@ pub async fn export(old: &mut Old, options: &Options) -> Result<Outcome> {
                 names.extend(stream.object.clone());
             }
         } else {
-            let reason = row.refused().unwrap_or(Reason::Vanished);
+            let reason = row.refused().unwrap_or_else(|| {
+                if refusals.sessions.contains(&row.id) {
+                    Reason::Refused
+                } else {
+                    Reason::Vanished
+                }
+            });
             left_out.push(LeftOut {
                 id: row.id.clone(),
                 reason,
+                listed: true,
             });
         }
     }
-    left_out.extend(
-        gone.into_iter()
-            .filter(|id| !listed.contains(id.as_str()))
-            .map(|id| LeftOut {
-                id,
-                reason: Reason::Deleted,
-            }),
-    );
+    for (ids, reason) in [(automation, Reason::Automation), (gone, Reason::Deleted)] {
+        left_out.extend(ids.into_iter().map(|id| LeftOut {
+            id,
+            reason,
+            listed: false,
+        }));
+    }
     let rows_object = files.put(&serde_json::to_vec(&shown)?)?;
     let state = files.put(&serde_json::to_vec(&listing.state)?)?;
     names.extend([rows_object.clone(), state.clone()]);
@@ -672,6 +858,7 @@ pub async fn export(old: &mut Old, options: &Options) -> Result<Outcome> {
         made_ms: now_ms(),
         listed: rows.len() as u64,
         counted,
+        unnamed: counted.saturating_sub(named),
         rows: rows_object,
         state,
         sessions,
@@ -688,19 +875,18 @@ pub async fn export(old: &mut Old, options: &Options) -> Result<Outcome> {
         .context("the new archive is damaged and was not published; read everything again")?;
     let manifest = archive.manifest;
     files.write(archive::MANIFEST, &serde_json::to_vec(&manifest)?)?;
-    let mut reasons = BTreeMap::new();
-    for one in &manifest.left_out {
-        *reasons.entry(one.reason).or_insert(0) += 1;
-    }
     Ok(Outcome {
         totals: manifest.totals(),
         listed: manifest.listed,
         counted,
-        left_out: reasons,
+        left_out: manifest.reasons(),
         read,
         unchanged,
         unsettled,
         other_count,
+        unnamed: manifest.unnamed,
+        not_copied,
+        refused: refusals.names,
         with_notes,
         missing_attachments: manifest.missing_attachments.len() as u64,
         requests: old.requests,

@@ -929,6 +929,7 @@ async fn archived(folder: &Path) -> Result<earlier::Fake> {
         "agent_message_chunk",
         &link,
     ));
+    (talk.waiting, talk.unsent) = (vec![json!({})], 2);
     let mut trash = earlier::session("sess-trash", 1);
     trash.row["trashed_at_ms"] = json!(1);
     let fake = earlier::Fake::start(vec![talk, earlier::session("sess-b", 0), trash]).await;
@@ -946,6 +947,8 @@ async fn renew(fake: &earlier::Fake, folder: &Path) -> Result<()> {
         keep_free: 0,
         fresh: false,
         accept_removed: false,
+        allow_unreadable: Default::default(),
+        try_gap: Duration::ZERO,
     };
     archive_export::export(&mut old, &options).await?;
     Ok(())
@@ -1015,9 +1018,13 @@ async fn r11_serves_the_archive_to_people_only() -> Result<()> {
     let list = get("/v1/archive").await?.1;
     assert_eq!(list["sessions"][0]["title"], "title sess-a");
     assert_eq!(list["sessions"].as_array().unwrap().len(), 2);
+    let note = "not copied: 1 waiting and 2 unsent texts";
+    assert_eq!(list["sessions"][0]["archive_notes"], json!([note]));
+    let about = get("/v1/archive/sess-a/about").await?.1;
+    assert_eq!(about["notes"], json!([note]));
     assert_eq!(
         list["left_out"],
-        json!([{"id":"sess-trash","reason":"trashed"}])
+        json!([{"id":"sess-trash","reason":"trashed","listed":true}])
     );
     let rest = get("/v1/archive?after=sess-a").await?.1;
     assert_eq!(rest["sessions"][0]["id"], "sess-b");
@@ -1104,4 +1111,64 @@ fn r11_archive_is_never_in_the_page_directory() -> Result<()> {
         assert_eq!(Config::read(&file).is_ok(), good, "{archive:?}");
     }
     Ok(())
+}
+
+#[tokio::test]
+async fn r11_attachments_cannot_act_as_a_page() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let file = setup(temp.path())?;
+    let folder = tempfile::tempdir()?;
+    // Bytes that a browser would run if it could choose the type itself.
+    let page = b"<html><script>alert(1)</script></html>";
+    let hash = earlier::picture(page).0.replace(".png", "");
+    let kinds = [
+        ("png", "image/png"),
+        ("jpg", "image/jpeg"),
+        ("webp", "image/webp"),
+        ("gif", "image/gif"),
+        ("avif", "image/avif"),
+    ];
+    let mut talk = earlier::session("sess-a", 1);
+    for (at, (ending, _)) in kinds.iter().enumerate() {
+        let link = format!("/api/artifacts/{hash}.{ending}");
+        let event = earlier::text_event("sess-a", 90 + at as u64, "agent_message_chunk", &link);
+        talk.events.push(event);
+    }
+    let fake = earlier::Fake::start(vec![talk]).await;
+    for (ending, _) in kinds {
+        let mut inner = fake.inner.lock().unwrap();
+        let name = format!("{hash}.{ending}");
+        inner.attachments.insert(name, page.to_vec());
+    }
+    renew(&fake, folder.path()).await?;
+    let mut config: Value = serde_json::from_slice(&fs::read(&file)?)?;
+    config["archive"] = json!(folder.path().join("archive"));
+    fs::write(&file, config.to_string())?;
+    service::host::initialize(&Config::read(&file)?).await?;
+    let person = signed_in(temp.path())?;
+    let host = Process::start(&file).await?;
+    for (ending, kind) in kinds {
+        let request = format!(
+            "GET /v1/archive/attachments/{hash}.{ending} HTTP/1.1\r\nHost: {NAME}\r\n{person}Connection: close\r\n\r\n"
+        );
+        let mut stream = TcpStream::connect(host.addr).await?;
+        stream.write_all(request.as_bytes()).await?;
+        let mut text = String::new();
+        timeout(Duration::from_secs(5), stream.read_to_string(&mut text)).await??;
+        let head = text.split("\r\n\r\n").next().unwrap().to_ascii_lowercase();
+        assert!(head.starts_with("http/1.1 200"), "{head}");
+        for header in [
+            &format!("content-type: {kind}"),
+            "x-content-type-options: nosniff",
+            "content-security-policy: default-src 'none'; sandbox",
+            "cache-control: private, no-store",
+        ] {
+            let count = head.lines().filter(|line| line == &header).count();
+            assert_eq!(count, 1, "{ending} {header}: {head}");
+            let name = header.split_once(':').unwrap().0;
+            let all = head.lines().filter(|line| line.starts_with(name)).count();
+            assert_eq!(all, 1, "{ending} {name}: {head}");
+        }
+    }
+    host.stop().await
 }

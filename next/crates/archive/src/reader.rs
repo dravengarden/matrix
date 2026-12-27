@@ -230,7 +230,8 @@ impl Archive {
             ensure!(
                 record.events.count == entry.events
                     && record.events.digest == entry.digest
-                    && record.server_events == entry.server_events,
+                    && record.server_events == entry.server_events
+                    && record.notes == entry.notes,
                 "damaged archive: record and manifest differ"
             );
             for name in &record.attachments {
