@@ -1,17 +1,9 @@
 #!/usr/bin/env bash
 set -eu
 cd "$(dirname "$0")/../.."
-# Local adapter until the shared Rust generator supports Bool.
-mkdir -p target
-tmp=$(mktemp -d target/core-gen.XXXXXX)
-trap 'rm -rf "$tmp"' EXIT
-cp contract/{ir.ts,object.rs} "$tmp"
-awk '/function declaration/ {decl=1}
-     /case "bool":/ {print; print decl ? "return \"pub type \" + name + \" = bool;\";" : "return \"\";"; next}
-     {print}' contract/rust.ts > "$tmp/rust.ts"
-GEN="./$tmp/rust.ts" bun -e '
+bun -e '
 import { lower } from "./contract/lower.ts";
-const { rust } = await import(process.env.GEN);
+import { rust } from "./contract/rust.ts";
 const spec = lower(await Bun.file("packs/session/contract.tsp").text());
 const types = {};
 function add(name) {

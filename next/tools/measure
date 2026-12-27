@@ -28,6 +28,7 @@ if sys.argv[1] == "gate":
     run(".", "just", "isolation", "setup")
     run(".", "just", "bindings", "--check")
     run(".", "just", "typescript", "lint", "build", "test")
+    run(".", "bash", "crates/session-core/check.sh", "--wasm-only")
     seconds = time.monotonic() - now
     print(f"gate: {seconds:.2f}s")
     if seconds > 600:

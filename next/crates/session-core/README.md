@@ -4,8 +4,7 @@ The only native entry is `pub fn decide(input: &[u8]) -> Option<Vec<u8>>`.
 One UTF-8 JSON `Session.CoreCall` gives one `CoreReply` with at most one
 action. On rejection keep the input and commit nothing. The types come from
 `packs/session/contract.tsp`. Run `bash crates/session-core/generate.sh`
-from the new workspace to regenerate them. The script supplies local Bool
-support until the shared generator has it.
+from the new workspace to regenerate them using the shared Rust generator.
 
 The Wasm module has no imports. Within one actor input the Pack can make
 several synchronous calls. For each, call `alloc(len)` (1–131072 bytes),

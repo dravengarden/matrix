@@ -3,6 +3,10 @@
 Run commands in this directory inside the repository's pinned development
 shell. On a shared builder, submit the command through its build queue.
 From the repository root the command is `nix develop -c just --justfile next/justfile gate`.
+The gate also replays session stories against Wasm. If the shell lacks
+`wasm32-unknown-unknown`, set `WASM_TOOLCHAIN` to a Rust toolchain directory
+with that target and Clippy.
+
 
 - `just gate` checks isolation before compiling, verifies generated files,
   runs strict TypeScript and Rust lint, builds the workspace and runs the tests.
@@ -49,7 +53,7 @@ against a witness outside the database. A mismatch must mark every unsettled
 attempt unknown and stop dispatch until a person reviews it.
 
 After a lost start or write response, use lookup with the original attempt
-ID. Never issue another create for that attempt. While the bridge may hold
+ID. Never issue another create for that attempt. While the Machine may hold
 the text, show the unknown status and a link to the original, with no local
 resend action. These are implementation requirements for the ledger,
 service and link crates. The skeleton defines their boundaries only.
