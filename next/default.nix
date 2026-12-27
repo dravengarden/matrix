@@ -8,6 +8,9 @@ rustPlatform.buildRustPackage {
     filter = path: _: !(builtins.elem (baseNameOf path) [ "target" "node_modules" ]);
   };
   cargoLock.lockFile = ./Cargo.lock;
+  postInstall = ''
+    install -Dm644 contract/descriptor.json "$out/share/actor-contract/descriptor.json"
+  '';
   cargoBuildFlags = [ "--workspace" ];
   cargoTestFlags = [ "--workspace" ];
 }

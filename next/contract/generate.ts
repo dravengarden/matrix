@@ -75,7 +75,7 @@ function objectBody(t: Extract<Shape, { kind: "object" }>): string {
   const names = t.fields.map((f) => quote(f.name));
   lines.push(
     `const keys: readonly string[] = [${names.join(", ")}];`,
-    "if (Object.keys(raw).some(k => !keys.includes(k))) return refusal;",
+    'for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);',
   );
   const result: string[] = [];
   for (const f of t.fields) {
@@ -83,10 +83,10 @@ function objectBody(t: Extract<Shape, { kind: "object" }>): string {
     const local = "v_" + f.name;
     const read = decode(f.type) + "(raw[" + key + "])";
     const has = "Object.hasOwn(raw, " + key + ")";
-    if (!f.optional) lines.push("if (!" + has + ") return refusal;");
+    if (!f.optional) lines.push("if (!" + has + ") return new Refusal(" + key + ', "required");');
     lines.push(
       "const " + local + " = " + (f.optional ? has + " ? " + read + " : undefined" : read) + ";",
-      "if (" + local + " instanceof Refusal) return refusal;",
+      "if (" + local + " instanceof Refusal) return " + local + ".at(" + key + ");",
     );
     const pair = f.name + ": " + local;
     result.push(f.optional ? "...(" + local + " === undefined ? {} : { " + pair + " })" : pair);
@@ -109,7 +109,7 @@ function body(d: Descriptor, t: Shape, name: string): string {
   return n >= -9223372036854775808n && n <= 9223372036854775807n ? n : refusal;`;
     case "enum":
       return (
-        "return " + t.values.map((v) => "raw === " + quote(v)).join(" || ") + " ? raw : refusal;"
+        "return " + t.values.map((v) => "raw === " + quote(v)).join(" || ") + " ? raw : new Refusal(\"\", " + quote(t.values.join(" | ")) + ", raw);"
       );
     case "const":
       return "return raw === " + quote(t.value) + " ? raw : refusal;";
@@ -118,11 +118,12 @@ function body(d: Descriptor, t: Shape, name: string): string {
     case "nullable":
       return `return raw === null ? null : ${decode(t.item)}(raw);`;
     case "list":
-      return `if (!array(raw) || raw.length > ${t.max}) return refusal;
+      return `if (!array(raw)) return new Refusal("", "array", raw);
+  if (raw.length > ${t.max}) return new Refusal("", "length <= ${t.max}", raw.length);
   const values = new Array<${typeName(t.item)}>();
   for (const item of raw) {
     const value = ${decode(t.item)}(item);
-    if (value instanceof Refusal) return refusal;
+    if (value instanceof Refusal) return value.at(String(values.length));
     values.push(value);
   }
   return values;`;
@@ -140,7 +141,7 @@ function body(d: Descriptor, t: Shape, name: string): string {
       return `if (!record(raw) || !Object.hasOwn(raw, "tag")) return refusal;
   switch (raw["tag"]) {
 ${t.variants.map((v) => "    case " + quote(variant(d.types, v)) + ": return " + decode(v) + "(raw);").join("\n")}
-    default: return refusal;
+    default: return new Refusal("tag", "known variant", raw["tag"]);
   }`;
     case "object":
       return objectBody(t);
@@ -153,6 +154,17 @@ function blocks(d: Descriptor): string[] {
     `// Generated from contract.tsp. Do not edit.
 export class Refusal {
   readonly refused: true = true;
+  readonly field: string;
+  readonly rule: string;
+  readonly value: unknown;
+  constructor(field: string = "", rule: string = "invalid type", value?: unknown) {
+    this.field = field;
+    this.rule = rule;
+    this.value = value;
+  }
+  at(field: string): Refusal {
+    return new Refusal(field + (this.field === "" ? "" : "." + this.field), this.rule, this.value);
+  }
 }
 const refusal = new Refusal();
 function record(raw: unknown): raw is Readonly<Record<string, unknown>> {
@@ -176,7 +188,7 @@ function record(raw: unknown): raw is Readonly<Record<string, unknown>> {
   return ${condition};
 }
 export function make${name}(raw: unknown): ${type} | Refusal {
-  return is${name}(raw) ? raw : refusal;
+  return is${name}(raw) ? raw : new Refusal("", ${quote(name)}, raw);
 }`);
     }
     out.push(`export function ${decode(name)}(raw: unknown): ${type} | Refusal {
