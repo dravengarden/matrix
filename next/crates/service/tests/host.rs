@@ -26,6 +26,9 @@ use tokio_tungstenite::{
     tungstenite::{Message, client::IntoClientRequest},
 };
 
+#[path = "../../archive-export/tests/common/mod.rs"]
+mod earlier;
+
 const BIN: &str = env!("CARGO_BIN_EXE_service");
 const SERVICE_ID: &str = "svc-0123456789abcdef0123456789abcdef";
 const NAME: &str = "service.invalid";
@@ -913,4 +916,180 @@ async fn r10_public_names() -> Result<()> {
         assert_eq!(host.request_at(name, "/v1/me", None, "").await?.0, status);
     }
     host.stop().await
+}
+
+/// Exported by the real exporter from an imitated earlier server.
+async fn archived(folder: &Path) -> Result<earlier::Fake> {
+    let (name, bytes) = earlier::picture(b"synthetic");
+    let mut talk = earlier::session("sess-a", 150);
+    let link = format!("/api/artifacts/{name}");
+    talk.events
+        .push(earlier::text_event("sess-a", 900, "agent_message_chunk", &link));
+    let mut trash = earlier::session("sess-trash", 1);
+    trash.row["trashed_at_ms"] = json!(1);
+    let fake = earlier::Fake::start(vec![talk, earlier::session("sess-b", 0), trash]).await;
+    fake.inner.lock().unwrap().attachments.insert(name, bytes);
+    renew(&fake, folder).await?;
+    Ok(fake)
+}
+
+async fn renew(fake: &earlier::Fake, folder: &Path) -> Result<()> {
+    let login = archive_export::Credential::read(&fake.login(folder, 600_000))?;
+    let slow = Duration::from_secs(5);
+    let mut old = archive_export::Old::new(fake.address, login, Duration::from_millis(1), slow)?;
+    let options = archive_export::Options {
+        archive: folder.join("archive"),
+        keep_free: 0,
+        fresh: false,
+        accept_removed: false,
+    };
+    archive_export::export(&mut old, &options).await?;
+    Ok(())
+}
+
+/// A browser session in the sign-in library's format on disk.
+fn signed_in(root: &Path) -> Result<String> {
+    let persons = root.join("auth/persons");
+    fs::create_dir_all(&persons)?;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
+    let person = json!({"issuer":"https://issuer.test/oauth2/v4","subject":"person","expires":now.as_secs()+300});
+    fs::write(
+        persons.join(format!("{:x}", Sha256::digest(b"synthetic"))),
+        person.to_string(),
+    )?;
+    Ok("Cookie: __Host-session=synthetic\r\n".into())
+}
+
+#[tokio::test]
+async fn r11_serves_the_archive_to_people_only() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let file = setup(root)?;
+    let folder = tempfile::tempdir()?;
+    let fake = archived(folder.path()).await?;
+    let path = folder.path().join("archive");
+    let mut config: Value = serde_json::from_slice(&fs::read(&file)?)?;
+    service::host::initialize(&Config::read(&file)?).await?;
+
+    // Without the field, as in every earlier configuration, there is no route.
+    let host = Process::start(&file).await?;
+    let person = signed_in(root)?;
+    assert_eq!(host.request("/v1/me", None, &person).await?.0, 200);
+    assert_eq!(host.request("/v1/archive", None, &person).await?.0, 404);
+    host.stop().await?;
+
+    config["archive"] = json!(path);
+    fs::write(&file, config.to_string())?;
+    let host = Process::start(&file).await?;
+    let get = async |path: &str| -> Result<(u16, Value)> {
+        let (status, body) = host.request(path, None, &person).await?;
+        Ok((status, serde_json::from_str(&body).unwrap_or(json!(body))))
+    };
+    let name = earlier::picture(b"synthetic").0;
+    let picture = format!("/v1/archive/attachments/{name}");
+    let routes = [
+        "/v1/archive",
+        "/v1/archive/sess-a",
+        "/v1/archive/sess-a/about",
+        &picture,
+    ];
+    let mut agents = Vec::new();
+    for kind in ["host", "session"] {
+        let token = admin(&file, "issue", kind, "n-same").await?;
+        agents.push(format!("Authorization: Bearer {token}\r\n"));
+    }
+    for route in routes {
+        assert_eq!(get(route).await?.0, 200, "{route}");
+        assert_eq!(host.request(route, None, "").await?.0, 401, "{route}");
+        for agent in &agents {
+            assert_eq!(host.request(route, None, agent).await?.0, 403, "{route}");
+        }
+        // Read-only.
+        let origin = format!("{person}Origin: https://{NAME}\r\n");
+        assert_eq!(host.request(route, Some("{}"), &origin).await?.0, 405);
+    }
+    let list = get("/v1/archive").await?.1;
+    assert_eq!(list["sessions"][0]["title"], "title sess-a");
+    assert_eq!(list["sessions"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        list["left_out"],
+        json!([{"id":"sess-trash","reason":"trashed"}])
+    );
+    let rest = get("/v1/archive?after=sess-a").await?.1;
+    assert_eq!(rest["sessions"][0]["id"], "sess-b");
+    let newest = get("/v1/archive/sess-a").await?.1;
+    assert_eq!((&newest["first"], &newest["last"]), (&json!(3), &json!(900)));
+    assert_eq!(newest["events"].as_array().unwrap().len(), 64);
+    let older = format!("/v1/archive/sess-a?before={}", newest["events"][0]["seq"]);
+    assert_eq!(get(&older).await?.1["events"].as_array().unwrap().len(), 64);
+    let empty = json!({"events":[],"first":0,"last":0});
+    assert_eq!(get("/v1/archive/sess-b").await?.1, empty);
+    assert_eq!(host.request(&picture, None, &person).await?.1, "synthetic");
+    for (route, status) in [
+        ("/v1/archive/sess-trash", 404),
+        ("/v1/archive/..%2Fmanifest.json", 404),
+        ("/v1/archive/attachments/..%2F..%2Fmanifest.json", 404),
+        ("/v1/archive/attachments/%2Fetc%2Fpasswd", 404),
+        ("/v1/archive/%2e%2e/%2e%2e/etc/passwd", 404),
+        ("/v1/archive?after=sess-x", 404),
+        ("/v1/archive/sess-a?hop=sess-b", 404),
+        ("/v1/archive/sess-a?child=x", 404),
+        ("/v1/archive/sess-a?hop=a&child=b", 422),
+        ("/v1/archive/sess-a?before=x", 400),
+        ("/v1/archive/sess-a?other=1", 400),
+    ] {
+        assert_eq!(get(route).await?.0, status, "{route}");
+    }
+
+    // The same command that compares a real service.
+    let served = archive_export::Served {
+        url: format!("http://{}", host.addr).parse()?,
+        host: Some(NAME.into()),
+        cookie: "synthetic".into(),
+    };
+    let report = archive_export::compare(&path, None, Some(&served), 20).await?;
+    assert!(report.differences.is_empty(), "{report:?}");
+    assert_eq!(report.served, report.export);
+
+    // The next export is served without a restart.
+    let more = earlier::text_event("sess-b", 5, "agent_message_chunk", "later");
+    fake.inner.lock().unwrap().session("sess-b").events.push(more);
+    renew(&fake, folder.path()).await?;
+    assert_eq!(get("/v1/archive/sess-b").await?.1["last"], 5);
+
+    // Damage is refused with a reason, never served in part.
+    let manifest: Value = serde_json::from_slice(&fs::read(path.join("manifest.json"))?)?;
+    let object = manifest["attachments"][&name].as_str().unwrap();
+    let object = path.join("objects").join(&object[..2]).join(object);
+    fs::write(&object, "synthetiC")?;
+    let (status, body) = get(&picture).await?;
+    assert_eq!(status, 503);
+    assert!(body["reason"].as_str().unwrap().starts_with("damaged"));
+    fs::rename(path.join("manifest.json"), path.join("aside"))?;
+    let (status, body) = get("/v1/archive").await?;
+    assert_eq!(status, 503);
+    let reason = "incomplete archive: no export has finished";
+    assert_eq!(body["reason"], reason);
+    assert_eq!(get("/v1/me").await?.0, 200);
+    host.stop().await
+}
+
+#[test]
+fn r11_archive_is_never_in_the_page_directory() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let file = setup(temp.path())?;
+    let mut config: Value = serde_json::from_slice(&fs::read(&file)?)?;
+    let page = temp.path().join("page");
+    for (archive, good) in [
+        (temp.path().join("old"), true),
+        (page.join("old"), false),
+        (page, false),
+        (temp.path().to_owned(), false),
+        (PathBuf::from("old"), false),
+    ] {
+        config["archive"] = json!(archive);
+        fs::write(&file, config.to_string())?;
+        assert_eq!(Config::read(&file).is_ok(), good, "{archive:?}");
+    }
+    Ok(())
 }

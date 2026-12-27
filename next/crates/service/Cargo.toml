@@ -8,6 +8,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+archive = { path = "../archive", optional = true }
 provider-plugins = { path = "../provider-plugins", optional = true }
 hyper = { version = "1", features = ["server","http1"], optional = true }
 hyper-util = { version = "0.1", features = ["tokio","service"], optional = true }
@@ -30,20 +31,23 @@ account-authority = { path = "../account-authority", optional = true }
 machine-floor = { path = "../machine-floor", optional = true }
 machine-link = { path = "../machine-link", optional = true }
 serde.workspace = true
-serde_json.workspace = true
-axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json", "ws"], optional = true }
+serde_json = { version = "1", features = ["raw_value"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json", "query", "ws"], optional = true }
 tokio = { version = "1", features = ["rt", "macros", "net", "io-util", "signal", "time", "sync"], optional = true }
 
 [features]
 test-fixture = ["server"]
 default = ["server"]
-server = ["dep:machine-floor","dep:provider-plugins", "dep:provider-signals", "dep:hyper","dep:hyper-util","dep:tokio-tungstenite","dep:signin", "dep:futures-util", "dep:machine-wire", "dep:base64", "dep:sha2", "dep:tempfile", "dep:getrandom", "dep:axum", "dep:tokio", "dep:actor-contract", "dep:anyhow", "dep:pack-host", "dep:account-authority", "dep:machine-link", "dep:ledger", "dep:transcript", "dep:rusqlite"]
+server = ["dep:archive","dep:machine-floor","dep:provider-plugins", "dep:provider-signals", "dep:hyper","dep:hyper-util","dep:tokio-tungstenite","dep:signin", "dep:futures-util", "dep:machine-wire", "dep:base64", "dep:sha2", "dep:tempfile", "dep:getrandom", "dep:axum", "dep:tokio", "dep:actor-contract", "dep:anyhow", "dep:pack-host", "dep:account-authority", "dep:machine-link", "dep:ledger", "dep:transcript", "dep:rusqlite"]
 
 [[bin]]
 name = "service"
 required-features = ["server"]
 
 [dev-dependencies]
+archive-export = { path = "../archive-export" }
+ed25519-dalek = { version = "3", default-features = false }
+percent-encoding = "2"
 tokio = { version = "1", features = ["test-util"] }
 futures-util = {version="0.3",features=["sink"]}
 tower = { version = "0.5", features = ["util"] }

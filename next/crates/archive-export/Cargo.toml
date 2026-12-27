@@ -1,0 +1,30 @@
+[package]
+name = "archive-export"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+archive = { path = "../archive" }
+anyhow = "1"
+base64 = "0.22"
+clap = { version = "4", features = ["derive"] }
+ed25519-dalek = { version = "3", default-features = false }
+futures-util = { version = "0.3", features = ["sink"] }
+getrandom = "0.3"
+percent-encoding = "2"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots"] }
+rustix = { version = "1", features = ["fs"] }
+serde.workspace = true
+serde_json = { version = "1", features = ["raw_value"] }
+sha2 = "0.10"
+tempfile = "3"
+tokio = { version = "1", features = ["rt", "macros", "net", "time"] }
+tokio-tungstenite = "0.29"
+
+[dev-dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
+tokio = { version = "1", features = ["rt-multi-thread"] }

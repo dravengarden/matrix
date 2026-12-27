@@ -1,5 +1,6 @@
 //! Process boundary. The join owns all session decisions.
 mod access;
+mod archive;
 mod config;
 pub use access::credential;
 pub use config::Config;
@@ -65,9 +66,14 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         (status, Json(body))
     };
     // Put the fallback behind the same guard as commands, including unknown paths.
+    let archive = match &cfg.archive {
+        Some(root) => archive::routes(archive::Shelf::new(root.clone(), cfg.page.clone())),
+        None => Router::new(),
+    };
     let api = http::router(service.clone())
         .merge(service.read_routes())
         .merge(account)
+        .merge(archive)
         .fallback(|| async { StatusCode::NOT_FOUND });
     let mut router = access::protect(auth, api)
         .merge(routes)
