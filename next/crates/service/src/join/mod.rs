@@ -1,6 +1,7 @@
 //! Native intake, followed by Pack decisions and separate, numbered dispatch.
 //! Only the fixture transport is enabled until the Machine can prove a start.
 mod account;
+pub mod calls;
 mod placement;
 pub(crate) mod project;
 pub use account::{AccountRefusal, PrivatePlacement, account_policy, account_refusal};
@@ -135,6 +136,7 @@ fn command(id: &str) -> String {
 
 #[derive(Clone)]
 struct Intake {
+    call: Option<calls::Record>,
     edit: Option<Request>,
     restart: Option<resume::Restart>,
     input: a::Input,
@@ -309,6 +311,14 @@ impl Joined {
     }
 
     async fn accept(&self, caller: Principal, request: &Request) -> Result<Response> {
+        self.accept_with(caller, request, None).await
+    }
+    async fn accept_with(
+        &self,
+        caller: Principal,
+        request: &Request,
+        call: Option<calls::Record>,
+    ) -> Result<Response> {
         let (op, session) = request.key().context("expected command")?;
         let mut registration = self.find_registration(session)?;
         let create = matches!(request, Request::Create(_));
@@ -434,6 +444,7 @@ impl Joined {
             _ => bail!("not a command"),
         };
         let intake = Intake {
+            call,
             edit: editing.then(|| request.clone()),
             restart,
             input: a::Input::Message(a::Message {
