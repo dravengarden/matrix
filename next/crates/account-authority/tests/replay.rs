@@ -1,6 +1,6 @@
 //! Recorded cases. The Wasm build has to give the same bytes.
 mod common;
-use account_authority::{Clock, Op, Reported, replay};
+use account_authority::{Clock, End, Op, Reported, replay};
 use common::*;
 use serde_json::{Value, json};
 
@@ -28,21 +28,23 @@ fn record() {
         happened.push(json!({ "now": time.now(), "op": op }));
     };
     let admit = |attempt| Op::Admit { attempt };
-    happen(0, Op::Open { older: false });
+    happen(0, Op::Open { older: None });
     for step in steps(carried()) {
-        happen(SECOND, Op::Handover { step });
+        happen(SECOND, Op::Handover { number: 1, step });
     }
     happen(SECOND, admit(start("s", 1)));
     happen(15 * SECOND, admit(start("s", 1)));
     happen(0, admit(start("s", 1)));
+    let end = End::Written;
+    happen(0, Op::Left { end });
     let report = of(&start("s", 1), Reported::Began);
     happen(SECOND, Op::Report { report });
     happen(SECOND, admit(turn("s", 2, 1)));
     let signal = signal("limit");
     happen(SECOND, Op::Signal { signal });
     happen(SECOND, admit(start("t", 3)));
-    happen(SECOND, Op::Open { older: false });
-    happen(SECOND, Op::Open { older: true });
+    happen(SECOND, Op::Open { older: None });
+    happen(SECOND, Op::Open { older: Some(LOST) });
     let cases = [
         json!({ "policy": policy(), "state": null, "steps": happened }),
         json!({ "policy": policy(), "state": World::new().state(), "steps": [] }),

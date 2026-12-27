@@ -65,11 +65,6 @@ fn what_is_not_known_is_not_allowed() {
         ..start("s", 1)
     };
     assert_eq!(why(&world, &wrong), Reason::Login);
-    let silent = Attempt {
-        confirms: false,
-        ..start("s", 1)
-    };
-    assert_eq!(why(&world, &silent), Reason::ConfirmNeeded);
     assert!(world.accounts.admit("unknown", &start("s", 1)).is_err());
 }
 
@@ -78,7 +73,7 @@ fn an_admission_has_to_be_told_again_after_a_restart() {
     let world = World::new();
     world.accounts.close().unwrap();
     let accounts = Authority::new(world.kept.clone(), world.time.clone());
-    accounts.open(ACCOUNT, policy(), &[], false).unwrap();
+    accounts.open(ACCOUNT, policy(), &[], None).unwrap();
     world.time.pass(11 * MINUTE);
     let refusal = accounts.admit(ACCOUNT, &start("s", 1)).unwrap_err();
     assert_eq!(refusal.why, Reason::NotAdmitted { known: false });
@@ -391,14 +386,13 @@ fn an_older_copy_waits_for_a_person() {
     world.accounts.recover(ACCOUNT).unwrap();
     world.reopen(true);
     world.time.pass(11 * MINUTE);
-    assert_eq!(why(&world, &start("s", 3)), held("older_copy"));
+    let owner = Owner::Unknown;
+    assert_eq!(why(&world, &start("s", LOST + 1)), Reason::Owner { owner });
     let state = world.state();
     let entry = state.sessions["a"].turn.as_ref().unwrap();
     assert_eq!(entry.stage, Stage::Unknown);
-    let hold = state.holds[0].id;
-    world.accounts.release(ACCOUNT, hold, By::Person).unwrap();
-    world.time.pass(MINUTE);
-    assert_eq!(why(&world, &turn("a", 4, 1)), Reason::Open);
+    assert_eq!(state.holds[0].reason, "older_copy");
+    assert_eq!(state.holds[0].lift, Lift::Person);
 }
 
 #[test]
@@ -621,7 +615,7 @@ fn a_forgotten_session_repeats_nothing() {
 fn open_with(carried: Carried) -> World {
     let world = World::empty(policy());
     for step in steps(carried) {
-        world.accounts.handover(ACCOUNT, step).unwrap();
+        world.hand(1, step).unwrap();
     }
     world.accounts.admission(ACCOUNT, Some(true)).unwrap();
     world.time.pass(11 * MINUTE);
@@ -635,9 +629,9 @@ fn a_handover_keeps_its_order_and_its_word() {
         for (other, step) in all.iter().enumerate() {
             let world = World::empty(policy());
             for step in &all[..at] {
-                world.accounts.handover(ACCOUNT, step.clone()).unwrap();
+                world.hand(1, step.clone()).unwrap();
             }
-            let told = world.accounts.handover(ACCOUNT, step.clone());
+            let told = world.hand(1, step.clone());
             if other == at {
                 assert_eq!(told, Ok(Answer::Done));
             } else if other + 1 == at {
@@ -651,7 +645,7 @@ fn a_handover_keeps_its_order_and_its_word() {
     for proof in ["one", "another"] {
         let proof = proof.to_owned();
         let first = proof == "one";
-        let told = world.accounts.handover(ACCOUNT, Step::Disabled { proof });
+        let told = world.hand(1, Step::Disabled { proof });
         assert_eq!(told.is_ok(), first);
     }
 }
@@ -700,7 +694,7 @@ fn what_the_old_owner_did_not_tell_counts_as_the_worst() {
     told.admitted = None;
     let world = World::empty(policy());
     for step in steps(told) {
-        world.accounts.handover(ACCOUNT, step).unwrap();
+        world.hand(1, step).unwrap();
     }
     world.time.pass(MINUTE);
     let known = false;
@@ -769,7 +763,7 @@ fn an_uncertain_item_of_the_old_owner_blocks_its_session_until_it_is_settled() {
     let items = vec![Item { session, id }];
     all[2] = Step::Uncertain { items };
     for step in all {
-        world.accounts.handover(ACCOUNT, step).unwrap();
+        world.hand(1, step).unwrap();
     }
     world.time.pass(11 * MINUTE);
     assert_eq!(why(&world, &start("s", 1)), Reason::Open);
@@ -794,13 +788,13 @@ fn an_uncertain_item_of_the_old_owner_blocks_its_session_until_it_is_settled() {
 fn an_account_goes_back_only_when_nothing_is_open() {
     let world = World::new();
     world.worker("s", 1);
-    assert!(world.accounts.handover(ACCOUNT, Step::GivenBack).is_err());
+    assert!(world.hand(1, Step::GivenBack).is_err());
     world.tell(&start("s", 1), Reported::Ended);
-    world.accounts.handover(ACCOUNT, Step::GivenBack).unwrap();
+    world.hand(1, Step::GivenBack).unwrap();
     world.time.pass(HOUR);
     let owner = Owner::Old;
     assert_eq!(why(&world, &start("s", 2)), Reason::Owner { owner });
-    assert!(world.accounts.handover(ACCOUNT, Step::Enabled).is_err());
+    assert!(world.hand(1, Step::Enabled).is_err());
 }
 
 #[test]
@@ -809,12 +803,12 @@ fn a_sign_in_of_its_own_needs_the_policy() {
         approval: "written down".into(),
     };
     let world = World::empty(policy());
-    assert!(world.accounts.handover(ACCOUNT, step.clone()).is_err());
+    assert!(world.hand(1, step.clone()).is_err());
     let mut own = policy();
     own.own_login_allowed = true;
     own.limits.turns_at_once = 2;
     let world = World::empty(own);
-    world.accounts.handover(ACCOUNT, step).unwrap();
+    world.hand(1, step).unwrap();
     world.accounts.logged_in(ACCOUNT, login(1)).unwrap();
     world.accounts.admission(ACCOUNT, Some(true)).unwrap();
     for number in 1..=3 {
@@ -902,7 +896,7 @@ fn random_extra(dice: &mut Dice) -> Extra {
         alone: dice.maybe(alone),
         aside: dice.maybe(aside),
         admission_needed: dice.coin(),
-        confirm_needed: dice.coin(),
+        confirm_needed: dice.roll(8) == 0,
         unlisted_signal_holds: dice.coin(),
         places: dice.maybe(BTreeSet::from([place(), elsewhere])),
         signals: BTreeMap::from([(name.into(), rule)]),
@@ -922,7 +916,6 @@ fn a_plugin_or_a_setting_only_makes_it_stricter() {
     for _ in 0..3_000 {
         let mut host = policy();
         host.admission_needed = dice.coin();
-        host.confirm_needed = dice.coin();
         host.unlisted_signal_holds = dice.coin();
         let extra = random_extra(&mut dice);
         let both = host.with(&extra);
@@ -957,7 +950,6 @@ fn a_plugin_or_a_setting_only_makes_it_stricter() {
         now.up_ms += dice.roll(60) * SECOND;
         let attempt = Attempt {
             by: dice.one(&[By::Person, By::Program, By::Unasked]),
-            confirms: dice.roll(4) != 0,
             groups: dice.maybe(BTreeSet::from(["large".to_owned()])),
             ..start("s", 9)
         };

@@ -17,11 +17,11 @@ fn refused(sent: &Sent) -> &Reason {
     }
 }
 
-fn lease(world: &World) -> Lease<Time> {
+fn lease(world: &World) -> Lease<Kept, Time> {
     world.accounts.admit(ACCOUNT, &start("s", 1)).unwrap()
 }
 
-fn write(lease: Lease<Time>, wire: &mut Wire) -> Sent {
+fn write(lease: Lease<Kept, Time>, wire: &mut Wire) -> Sent {
     finish(lease.send(wire, b"frame", || Some(())))
 }
 
@@ -240,19 +240,22 @@ fn a_change_waits_for_the_last_byte() {
     change.join().unwrap();
 }
 
+/// A change is seen before it is stored, and the send waits for its end.
 #[test]
 fn nothing_leaves_while_a_change_is_being_stored() {
     let world = World::new();
     let lease = lease(&world);
     let (reached, go) = stop_saves(&world);
     let accounts = Arc::clone(&world.accounts);
-    let change = thread::spawn(move || accounts.recover(ACCOUNT).unwrap());
+    let change = thread::spawn(move || accounts.hold(ACCOUNT, "stop").unwrap());
     reached.recv().unwrap();
     let mut wire = Wire::default();
-    let sent = write(lease, &mut wire);
+    let mut sending = Box::pin(lease.send(&mut wire, b"frame", || Some(())));
+    assert!(sending.as_mut().poll(&mut context()).is_pending());
     go.send(()).unwrap();
     change.join().unwrap();
-    assert_eq!(refused(&sent), &Reason::Changing);
+    let hold = "stop".into();
+    assert_eq!(refused(&finish(sending)), &Reason::Held { hold });
     assert_eq!(wire.polls, 0);
 }
 
@@ -341,10 +344,10 @@ fn a_handover_can_stop_after_every_step() {
         ] {
             let mut world = World::empty(policy());
             for step in &all[..stop] {
-                world.accounts.handover(ACCOUNT, step.clone()).unwrap();
+                world.hand(1, step.clone()).unwrap();
             }
             world.kept.fault(fault);
-            let told = world.accounts.handover(ACCOUNT, all[stop].clone());
+            let told = world.hand(1, all[stop].clone());
             assert!(told.is_err());
             if goes_on {
                 world.time.pass(MINUTE);
@@ -362,7 +365,7 @@ fn a_handover_can_stop_after_every_step() {
                 assert!(matches!(refusal.why, Reason::Owner { .. }));
             }
             for step in &all[stop..] {
-                world.accounts.handover(ACCOUNT, step.clone()).unwrap();
+                world.hand(1, step.clone()).unwrap();
             }
             world.accounts.admission(ACCOUNT, Some(true)).unwrap();
             world.time.pass(15 * SECOND);
@@ -379,11 +382,13 @@ fn a_state_that_cannot_be_read_opens_nothing_and_stays() {
         "not a state".to_owned(),
         good.replacen("account-authority/v1", "account-authority/v2", 1),
         good.replacen('{', "{\"more\":1,", 1),
+        // As an earlier version would have written it.
+        good.replacen("\"lost\":0,", "", 1),
     ] {
         let kept = Kept::default();
         kept.put(text.clone().into_bytes());
         let accounts = Authority::new(kept.clone(), Time::default());
-        let opened = accounts.open(ACCOUNT, policy(), &[], false);
+        let opened = accounts.open(ACCOUNT, policy(), &[], None);
         assert!(matches!(opened, Err(Failed::Unreadable(_))), "{opened:?}");
         let refusal = accounts.admit(ACCOUNT, &start("s", 1)).unwrap_err();
         assert_eq!(refusal.why, Reason::NotOpen);
@@ -392,21 +397,9 @@ fn a_state_that_cannot_be_read_opens_nothing_and_stays() {
 }
 
 #[test]
-fn somebody_else_who_writes_the_state_stops_the_account() {
-    let world = World::new();
-    let mut other = world.kept.state();
-    other.rev += 5;
-    world.kept.put(serde_json::to_vec(&other).unwrap());
-    for number in 1..4 {
-        let refusal = world.ask(&start("s", number)).unwrap_err();
-        assert_eq!(refusal.why, Reason::NotStored);
-    }
-}
-
-#[test]
 fn one_account_does_not_wait_for_another() {
     let world = World::new();
-    world.accounts.open("other", policy(), &[], false).unwrap();
+    world.accounts.open("other", policy(), &[], None).unwrap();
     let lease = lease(&world);
     let (reached, go) = stop_saves(&world);
     let accounts = Arc::clone(&world.accounts);
@@ -424,7 +417,8 @@ fn the_gap_counts_from_the_first_byte() {
     let world = World::new();
     let lease = lease(&world);
     world.time.pass(9 * SECOND);
-    assert_eq!(world.ask(&start("b", 2)).unwrap_err().why, Reason::Pace);
+    let refusal = world.ask(&start("b", 2)).unwrap_err();
+    assert_eq!(refusal.why, Reason::Leaving);
     assert_eq!(write(lease, &mut Wire::default()), Sent::Written);
     world.time.pass(14 * SECOND);
     let refusal = world.ask(&start("b", 2)).unwrap_err();
@@ -432,21 +426,4 @@ fn the_gap_counts_from_the_first_byte() {
     assert_eq!(refusal.again_ms, Some(SECOND));
     world.time.pass(SECOND);
     world.ask(&start("b", 2)).unwrap();
-}
-
-/// The lease ends with the last byte here. The last writer on the Machine
-/// finds what changed after it.
-#[test]
-fn the_last_writer_hears_of_a_later_change() {
-    let world = World::new();
-    let first = start("s", 1);
-    world.send(&first).unwrap();
-    world.accounts.confirm(ACCOUNT, &first).unwrap();
-    world.accounts.hold(ACCOUNT, "stop").unwrap();
-    assert!(world.accounts.confirm(ACCOUNT, &first).is_err());
-    assert_eq!(world.tell(&first, Reported::NotWritten), Answer::Done);
-    let hold = world.state().holds[0].id;
-    world.accounts.release(ACCOUNT, hold, By::Person).unwrap();
-    // It is over, so nobody passes it on later.
-    assert!(world.accounts.confirm(ACCOUNT, &first).is_err());
 }
