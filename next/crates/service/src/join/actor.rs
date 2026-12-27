@@ -114,6 +114,10 @@ impl TurnHost for Host {
         if let Some(r) = self.intake.as_ref().and_then(|i| i.restart.as_ref()) {
             r.prepare(self.revision, &mut state, &mut input)?;
         }
+        if self.intake.is_some() {
+            self.service
+                .prepare_answer(&self.session, &mut state, &input)?;
+        }
         let body = a::ActorInput {
             state,
             input_id: id,
