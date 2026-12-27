@@ -140,7 +140,13 @@ impl Joined {
         })
     }
 
-    pub(super) fn approval(&self, session: &str, attempt: &str, q: &Value) -> Result<Approval> {
+    pub(super) fn approval(
+        &self,
+        session: &str,
+        attempt: &str,
+        q: &Value,
+        reasked: bool,
+    ) -> Result<Approval> {
         let seq = q["source"]["sequence"]
             .as_u64()
             .context("missing sequence")?;
@@ -149,13 +155,20 @@ impl Joined {
             q["request"] == request && q["source"]["session"] == session,
             "wrong question"
         );
+        let note = if reasked {
+            "The earlier answer may not have arrived. Choose again. "
+        } else {
+            ""
+        };
+        let question = format!("{note}{}", page.text);
+        let truncated = question.chars().count() > 8192;
         Ok(Approval {
             tag: ApprovalTag::Approval,
             epoch: q["source"]["epoch"].as_u64().context("missing epoch")?,
             sequence: seq,
             request,
-            question: page.text,
-            reference: (page.next != 0).then_some(page.reference),
+            question: question.chars().take(8192).collect(),
+            reference: (truncated || page.next != 0).then_some(page.reference),
             options: serde_json::from_value(q["options"].clone())?,
         })
     }

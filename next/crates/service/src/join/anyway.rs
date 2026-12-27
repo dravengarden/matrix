@@ -50,6 +50,9 @@ impl Joined {
             .map(|w| w.session_id.as_str())
             .collect::<std::collections::BTreeSet<_>>();
         self.db.write_with(|tx| {
+            for w in workers {
+                super::answers::inventory(tx, &self.scope, w)?;
+            }
             let mut stmt = tx.prepare("SELECT session FROM service_runs WHERE exited=0")?;
             for s in stmt.query_map([], |r| r.get::<_, String>(0))? {
                 let s = s?;

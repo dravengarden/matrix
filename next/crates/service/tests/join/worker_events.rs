@@ -739,3 +739,6 @@ async fn cb_crash_is_live_until_drain_proof() -> Result<()> {
     }
     Ok(())
 }
+
+#[path = "approval_cut.rs"]
+mod approval_cut;
