@@ -484,6 +484,15 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         self.db()
             .write_with(|tx| {
                 if let Some(old) = prior
+                    && old.binding.launch.provider_auth_generation
+                        != next.binding.launch.provider_auth_generation
+                {
+                    let reg = Joined::registration_in(tx, &old.binding.launch.session_id)?;
+                    if reg.is_none_or(|reg| self.service.pins_login(&reg)) {
+                        return Err(transcript::Error::Conflict.into());
+                    }
+                }
+                if let Some(old) = prior
                     && old.binding.epoch != next.binding.epoch
                     && let Some(w) = &old.binding.worker
                 {

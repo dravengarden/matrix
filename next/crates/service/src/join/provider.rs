@@ -51,6 +51,58 @@ impl Joined {
         );
         Ok(())
     }
+
+    /// Read the current confirmed login for this placement, including after
+    /// a new login while the service is running.
+    pub fn with_login_generation(
+        mut self,
+        current: impl Fn() -> Option<u64> + Send + Sync + 'static,
+    ) -> Self {
+        self.login_generation = Arc::new(current);
+        self
+    }
+
+    // Provider updates can replace the executable, but a login change
+    // selects a different home. Never look for this thread in that home.
+    pub(super) fn pins_login(&self, reg: &Registration) -> bool {
+        self.provider_kinds.get(&reg.digest) != Some(&ProviderKind::Antigravity)
+    }
+
+    pub(super) fn login_reason(
+        &self,
+        reg: &Registration,
+        binding: &machine_link::Session,
+    ) -> Option<&'static str> {
+        if !self.pins_login(reg) {
+            return None;
+        }
+        let pinned = binding.launch.provider_auth_generation;
+        match (self.login_generation)() {
+            current if current == pinned => None,
+            None => {
+                Some("The original login could not be verified. The conversation stays readable.")
+            }
+            Some(_) => Some(
+                "The login changed. The old conversation stays readable. Start a new session to continue.",
+            ),
+        }
+    }
+
+    pub(super) fn login_block(
+        &self,
+        session: &str,
+        reg: &Registration,
+    ) -> Result<Option<&'static str>> {
+        let view = self.db.read_with(|tx| machine::view(tx, session))?;
+        Ok(view.and_then(|v| self.login_reason(reg, &v.binding)))
+    }
+
+    pub(super) fn check_login(&self, session: &str, reg: &Registration) -> Result<()> {
+        if let Some(reason) = self.login_block(session, reg)? {
+            bail!("not accepted: {reason}");
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]

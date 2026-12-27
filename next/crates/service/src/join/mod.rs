@@ -52,6 +52,7 @@ pub struct Joined {
     scope: String,
     provider_kinds: Arc<BTreeMap<String, ProviderKind>>,
     idle_plugins: std::collections::BTreeSet<String>,
+    login_generation: Arc<dyn Fn() -> Option<u64> + Send + Sync>,
     gate: Arc<dyn Fn(&str) -> StartGate + Send + Sync>,
     now: Arc<dyn Fn() -> u64 + Send + Sync>,
     recovered: Option<Arc<tokio::sync::Notify>>,
@@ -129,6 +130,7 @@ impl Joined {
             scope,
             provider_kinds: Arc::default(),
             idle_plugins: Default::default(),
+            login_generation: Arc::new(|| None),
             gate: Arc::new(|_| StartGate::Held),
         };
         service.check_pending();
@@ -296,6 +298,7 @@ impl Joined {
                 let start = if self.db.item(&key(session), &command(op))?.is_some() {
                     self.message(session, &command(op))?.get("start").cloned()
                 } else {
+                    self.check_login(session, reg)?;
                     self.restart_gate(session, reg)?
                 };
                 if let Some(start) = start {
@@ -315,6 +318,7 @@ impl Joined {
                         body["start"] = start.clone();
                     }
                 } else {
+                    self.check_login(session, reg)?;
                     restart = self.resume_start(session, reg)?;
                     if let Some(r) = &restart {
                         body["start"] = r.gate().clone();

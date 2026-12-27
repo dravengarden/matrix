@@ -1,0 +1,116 @@
+use super::*;
+
+async fn exited() -> Result<(Lab, Machine)> {
+    let root = tempfile::tempdir()?;
+    let db = Journal::create(&root.path().join("db"), &root.path().join("stamp"))?;
+    Joined::install_events(&db)?;
+    let cat = catalog().await?;
+    let service = fixture_service(db.clone(), cat.clone(), "fixture".into())
+        .with_login_generation(|| Some(1));
+    let lab = Lab {
+        root,
+        db,
+        cat,
+        service,
+        store: Store::default(),
+    };
+    let link = lab.line();
+    link.enroll(enrollment()).unwrap();
+    let mut first = session(SESSION, None);
+    first.launch.provider_auth_generation = Some(1);
+    link.bind(first.clone()).unwrap();
+    let peer = lab.peer();
+    let c = open(&link, &peer, "one", vec![]);
+    call(&lab.service,json!({"tag":"create","provider":"fixture","session":SESSION,"operation":"one","first":"first"})).await?;
+    unknown(lab.service.reserve(SESSION)?.unwrap().send(&link).await?);
+    first.worker = Some("w".into());
+    link.bind(first.clone()).unwrap();
+    let mut w = worker(0);
+    w["launch"] = json!(first.launch);
+    peer.deliver(&link, c, &frame(json!({"type":"snapshot","worker":w})), 3)
+        .unwrap();
+    peer.deliver(
+        &link,
+        c,
+        &event(0, json!({"event":"ready","agent_session_id":"thread"})),
+        4,
+    )
+    .unwrap();
+    lab.service.recover(5).await?;
+    let prompt = lab.service.reserve(SESSION)?.unwrap();
+    let id = prompt.request().attempt.attempt_id.clone();
+    unknown(prompt.send(&link).await?);
+    for (n, raw) in [
+        started(1, &id),
+        ended(2, &id),
+        event(3, json!({"event":"status","state":"exited"})),
+    ]
+    .iter()
+    .enumerate()
+    {
+        peer.deliver(&link, c, raw, 6 + i64::try_from(n)?).unwrap();
+    }
+    lab.service.recover(10).await?;
+    drop(link);
+    Ok((lab.reopen(), peer))
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn login_change_keeps_history_and_refuses_continuation() -> Result<()> {
+    let (lab, peer) = exited().await?;
+    let svc = lab.service.with_login_generation(|| Some(2));
+    let resume = json!({"tag":"resume","session":SESSION,"operation":"resume"});
+    let next = json!({"tag":"prompt","session":SESSION,"operation":"two","text":"next"});
+    for command in [resume, next] {
+        let (status, response) = post(&svc, command).await?;
+        assert_eq!(status, 409, "{response:?}");
+        assert!(matches!(response,Response::Problem(p) if p.rule.contains("new session")));
+    }
+    let h = history(&svc).await?;
+    assert_eq!(h["items"][0]["text"], "first");
+    let reason = h["summary"]["issue"]["reason"].as_str().unwrap();
+    assert!(reason.contains("readable") && reason.contains("new session"));
+    assert!(svc.reserve(SESSION)?.is_none());
+    assert_eq!(peer.commands().len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn login_pin_survives_new_launch_and_reopen() -> Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let (mut lab, peer) = exited().await?;
+    let login = Arc::new(AtomicU64::new(1));
+    let current = login.clone();
+    lab.service = lab
+        .service
+        .with_login_generation(move || Some(current.load(Ordering::SeqCst)));
+    call(
+        &lab.service,
+        json!({"tag":"resume","session":SESSION,"operation":"resume"}),
+    )
+    .await?;
+    assert!(lab.service.reserve(SESSION)?.is_some());
+    let link = lab.line();
+    let mut fresh = next_epoch();
+    fresh.launch.provider_generation_digest = "updated".into();
+    fresh.launch.provider_version = "2".into();
+    fresh.launch.provider_auth_generation = Some(2);
+    assert!(link.bind(fresh.clone()).is_err());
+    fresh.launch.provider_auth_generation = None;
+    assert!(link.bind(fresh.clone()).is_err());
+    fresh.launch.provider_auth_generation = Some(1);
+    link.bind(fresh).unwrap();
+    open(&link, &peer, "again", vec![]);
+    let preview = lab.service.reserve(SESSION)?.unwrap();
+    login.store(2, Ordering::SeqCst);
+    assert!(lab.service.reserve(SESSION)?.is_none());
+    let outcome = preview.send(&link).await?;
+    assert!(
+        matches!(&outcome,Outcome::NotWritten(n) if n.proof=="waiting-admission"),
+        "{outcome:?}"
+    );
+    assert_eq!(peer.commands().len(), 2);
+    Ok(())
+}

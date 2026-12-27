@@ -90,7 +90,7 @@ impl Joined {
         };
         Ok(Summary {
             worker: None,
-            issue: self.issue(session, &reg.provider)?,
+            issue: self.issue(session, reg)?,
             session: session.into(),
             provider: reg.provider.clone(),
             start,
