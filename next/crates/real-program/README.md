@@ -214,12 +214,22 @@ interface down, runs the real broker and supplies a fake worker command.
 It forwards the original digest and checks the Machine hello against the
 release. It never invokes the provider executable or performs login.
 
-* `suite = "normal";` requires successful turns. Missing account or policy
-  prerequisites fail this test.
+* `suite = "normal";` runs both providers. Use `"codex"` or `"antigravity"`
+  for one. The guest creates named native profiles with synthetic metadata
+  and empty homes. It checks first and queued prompts, a question and
+  approval, turn cancellation, the HTTP history and the worker's own log.
 * `suite = "refusals";` checks the empty guest with no account replicas or
   floor policy. It requires the specific refusal for each package, kills
   the service, reconnects and checks for one attempt, retained first text
   and zero worker calls. It does not establish successful worker recovery.
+
+For Antigravity, only the guest creates an enrollment key and a separate
+test policy issuer. It verifies a detached policy signature before adding
+the key-pinned policy to its own Nix store. The Machine checks the immutable
+file, runs its confinement probe and signs the observation. The test relay
+challenges it over the authenticated connection and checks the signed facts
+again after a deliberate reconnect. The route lookup selects a dummy
+interface with no gateway. This exercises the Machine side only.
 
 The relay refuses deletion commands before forwarding them, even in the
 loss tests. A hibernation needs a matching epoch, the hibernated snapshot

@@ -130,6 +130,9 @@ class Host(story.Trial):
     def observe(self, frame):
         pass
 
+    floor = None
+    machine_options = ()
+
     def bridge(self, peer):
         # The guest relay forwards enrollment and the signed Hello unchanged.
         # Only the fixture's launch maps to the built-in worker command.
@@ -141,9 +144,12 @@ class Host(story.Trial):
                          sock=socket.create_connection(("127.0.0.1",self.port)),
                          compression=None,ping_interval=None,close_timeout=.2,proxy=None) as host:
                 self.ws = peer
+                observation = self.floor() if self.floor else None
                 def relay():
                     try:
                         for raw in peer:
+                            if observation and observation.consume(raw):
+                                continue
                             packet = json.loads(raw)
                             if packet.get("type") == "hello":
                                 self.inventory = packet["hello"]["plugins"]
@@ -184,6 +190,8 @@ class Host(story.Trial):
                     if killed.is_set():
                         break
                     self.send(raw)
+                    if observation and json.loads(raw)["type"] == "welcome":
+                        observation.challenge(peer)
         except Exception as e:
             if isinstance(e,(AssertionError,IndexError)):
                 self.error = e
@@ -285,7 +293,7 @@ class Host(story.Trial):
     def launch(self):
         port=self.listen(("127.0.0.1",0))
         self.machine = child=self.stack.enter_context(subprocess.Popen([
-            sys.argv[1],"--no-browser","--machine-id","fixture","--service-id",NAME,
+            sys.argv[1],*self.machine_options,"--no-browser","--machine-id","fixture","--service-id",NAME,
             "--socket",str(self.root/"broker"),"--provider-usage-socket",str(self.root/"usage"),
             "--state-dir",str(self.root/"state"),"--workspace","fixture="+str(BASE/"workspace"),
             "--spawn-mode","systemd-user","--desired-generation","fixture","--worker-command",sys.argv[2],
