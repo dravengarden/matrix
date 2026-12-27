@@ -202,9 +202,14 @@ impl Login {
         send: &SendFrame,
     ) -> Result<Option<LoginView>> {
         let mut live = self.live.lock().unwrap();
-        if self.google() && !matches!(cmd, Command::AdoptLogin(_)) {
+        let adoption_only =
+            self.google() && !who.strip_prefix("person:").is_some_and(|s| !s.is_empty());
+        if adoption_only {
             ensure!(
-                who.strip_prefix("person:").is_some_and(|s| !s.is_empty()),
+                matches!(
+                    cmd,
+                    Command::AdoptLogin(_) | Command::LoginStatus(_) | Command::CancelLogin(_)
+                ),
                 "signed-in person required"
             );
         }
@@ -255,6 +260,10 @@ impl Login {
             return Ok(None);
         };
         ensure!(row.who == who, "different requester");
+        ensure!(
+            !adoption_only || row.binding.adopted,
+            "signed-in person required"
+        );
         if let Command::SubmitLoginCode(q) = &cmd {
             ensure!(
                 online

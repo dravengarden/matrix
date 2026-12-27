@@ -692,7 +692,7 @@ fn placed_checks_the_registered_vendor_and_shares_the_relay() -> Result<()> {
             executor_digest: format!("sha256:{}", "a".repeat(64)),
         })?;
     let adapter = super::super::Adapter {
-        original:"scope".into(),
+        original: "scope".into(),
         machine: "node".into(),
         db,
         auth: route.authority.clone(),
@@ -789,7 +789,7 @@ fn cancel_adoption_offline_allows_new_login_after_restart() -> Result<()> {
         let login = route.login().unwrap();
         login.disconnected();
         let cancel = serde_json::from_value(json!({"tag":"cancel_login","request_id":"mistyped"}))?;
-        let view = login.operate(&route, cancel, "person", false, &|_| {
+        let view = login.operate(&route, cancel, "person:owner", false, &|_| {
             panic!("unexpected Machine command")
         })?;
         assert_eq!(view.unwrap().state, "cancelled");
@@ -835,5 +835,38 @@ fn unsupported_google_address_explains_the_refusal_through_status_polls() -> Res
             json!({"event":"native_profile_observed","request_id":query.borrow().clone(),"profile":null}),
         )?;
     }
+    Ok(())
+}
+
+#[test]
+fn local_google_adoption_can_be_checked_and_cancelled_only_by_its_requester() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (route, _db) = provider_fixture(root.path(), "antigravity")?;
+    let login = route.login().unwrap();
+    let local = |cmd: Value| {
+        login.operate(
+            &route,
+            serde_json::from_value(cmd)?,
+            "local",
+            false,
+            &|_| panic!("offline"),
+        )
+    };
+    let status = json!({"tag":"login_status","request_id":"first"});
+    let cancel = json!({"tag":"cancel_login","request_id":"first"});
+    let adopt = json!({"tag":"adopt","account_id":UUID,"request_id":"first","generation":1});
+    login.operate(
+        &route,
+        serde_json::from_value(adopt)?,
+        "local",
+        true,
+        &|_| true,
+    )?;
+    assert!(op(&route, status.clone(), &|_| true).is_err());
+    assert!(op(&route, cancel.clone(), &|_| true).is_err());
+    assert!(local(code()).is_err());
+    assert!(local(status)?.is_some());
+    assert_eq!(local(cancel)?.unwrap().state, "cancelled");
+    assert!(local(begin()).is_err());
     Ok(())
 }

@@ -14,8 +14,15 @@ impl Joined {
             ..self.clone()
         }
     }
-    pub(crate) fn account_of(db: &Journal, session: &str, original:&str) -> Result<Option<String>> {
-        db.read_with(|tx| Ok(Self::registration_in(tx, session)?.map(|r| r.scope.unwrap_or_else(||original.to_owned()))))
+    pub(crate) fn account_of(
+        db: &Journal,
+        session: &str,
+        original: &str,
+    ) -> Result<Option<String>> {
+        db.read_with(|tx| {
+            Ok(Self::registration_in(tx, session)?
+                .map(|r| r.scope.unwrap_or_else(|| original.to_owned())))
+        })
     }
     pub(crate) fn owns(&self, session: &str) -> Result<bool> {
         if self.recovered.is_none() {
@@ -26,7 +33,9 @@ impl Joined {
             .is_some_and(|r| r.scope.as_ref().unwrap_or(&self.original) == &self.scope))
     }
     pub(super) fn member(&self, reg: &Registration) -> Option<&Self> {
-        let (provider, service) = self.members.get(reg.scope.as_ref().unwrap_or(&self.original))?;
+        let (provider, service) = self
+            .members
+            .get(reg.scope.as_ref().unwrap_or(&self.original))?;
         (provider == &reg.provider && self.selected.as_ref().is_none_or(|s| s == &service.scope))
             .then_some(service)
     }

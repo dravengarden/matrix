@@ -72,7 +72,7 @@ pub struct Joined {
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Registration {
-    #[serde(default,skip_serializing_if="Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     scope: Option<String>,
     owner: Principal,
     provider: String,
@@ -274,7 +274,7 @@ impl Joined {
             Self::check_name(&c.provider)?;
             let provider = self.catalog.pin(&c.provider)?;
             registration = Some(Registration {
-                scope: (self.scope != self.original).then(||self.scope.clone()),
+                scope: (self.scope != self.original).then(|| self.scope.clone()),
                 owner: caller.clone(),
                 provider: c.provider.clone(),
                 digest: provider.digest().into(),

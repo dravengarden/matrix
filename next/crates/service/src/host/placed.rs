@@ -22,7 +22,9 @@ impl Placed {
             .ok_or(Error::Untrusted)
     }
     fn lookup(&self, s: &str) -> Result<Option<Lane>, Error> {
-        let Some(scope) = Joined::account_of(&self.db, s,&self.original).map_err(|_| Error::Storage)? else {
+        let Some(scope) =
+            Joined::account_of(&self.db, s, &self.original).map_err(|_| Error::Storage)?
+        else {
             return Ok(None);
         };
         Ok(self.routes.get(&scope).map(Route::journal))
