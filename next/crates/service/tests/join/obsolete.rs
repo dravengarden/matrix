@@ -433,3 +433,56 @@ async fn worker_exit_retires_unsent_person_end() -> Result<()> {
     assert_eq!(s.peer.commands().len(), 3);
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn long_open_question_allows_a_durable_queued_prompt() -> Result<()> {
+    const LATER: u64 = 3 * 60 * 60 * 1000;
+    let mut s = Scene::new().await?;
+    s.feed(&event(2,json!({"event":"permission_request","request_id":"rq","tool_call":{"title":"Continue?"},"options":[{"option_id":"yes"}]})));
+    s.lab.service.recover(7).await?;
+    s.lab.service = s.lab.service.clone().with_clock(|| LATER);
+    s.lab.service.recover(LATER).await?;
+    let receipt = call(&s.lab.service, prompt()).await?;
+    assert_eq!(receipt["tag"], "accepted");
+    assert!(s.lab.service.reserve(SESSION)?.is_none());
+
+    drop(s.link);
+    s.lab = s.lab.reopen();
+    s.lab.service = s.lab.service.clone().with_clock(|| LATER + 1);
+    s.link = s.lab.line();
+    s.c = open(&s.link, &s.peer, "reopen", vec![worker(2)]);
+    let svc = &s.lab.service;
+    svc.recover(LATER + 1).await?;
+    let page = history(svc).await?;
+    assert_eq!(page["items"][0]["state"]["approval"]["request"], "rq");
+    assert_eq!(page["items"][1]["text"], "next");
+    assert_eq!(page["items"][1]["state"]["reason"]["tag"], "queued");
+    call(svc,json!({"tag":"approve","session":SESSION,"operation":"ok","request":"rq","option":"yes","epoch":1,"sequence":1})).await?;
+    let answer = svc.reserve(SESSION)?.unwrap();
+    assert!(matches!(answer.request().action, Action::Permission { .. }));
+    unknown(answer.send(&s.link).await?);
+    s.feed(&event(
+        3,
+        json!({"event":"permission_resolved","request_id":"rq","option_id":"yes"}),
+    ));
+    svc.recover(LATER + 2).await?;
+    assert!(svc.reserve(SESSION)?.is_none());
+    s.feed(&ended(4, &s.turn));
+    svc.recover(LATER + 3).await?;
+    let next = svc.reserve(SESSION)?.unwrap();
+    assert!(next.request().action == Action::Prompt("next".into()));
+    unknown(next.send(&s.link).await?);
+    assert_eq!(call(svc, prompt()).await?, receipt);
+    svc.recover(LATER + 4).await?;
+    assert!(svc.reserve(SESSION)?.is_none());
+    assert_eq!(
+        s.peer
+            .commands()
+            .iter()
+            .filter(|c| c["command"] == "prompt" && c["content"][0]["text"] == "next")
+            .count(),
+        1
+    );
+    Ok(())
+}

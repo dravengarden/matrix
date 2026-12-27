@@ -323,29 +323,48 @@ async fn send(
         .retry(reqwest::retry::never())
         .timeout(Duration::from_secs(10))
         .build()?;
-    let mut response = destination
-        .post(&client)
-        .header("content-type", "application/json")
-        .body(serde_json::to_vec(request)?)
-        .send()
-        .await?;
-    let status = response.status();
-    if status != reqwest::StatusCode::OK && !status.is_client_error() {
-        return Err(format!("unexpected HTTP status {status}").into());
-    }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await? {
-        if chunk.len() > MAX_RESPONSE - bytes.len() {
-            return Err("response exceeds size limit".into());
+    let body = serde_json::to_vec(request)?;
+    let mut delays = [50, 150].into_iter();
+    loop {
+        let mut response = destination
+            .post(&client)
+            .header("content-type", "application/json")
+            .body(body.clone())
+            .send()
+            .await?;
+        let status = response.status();
+        if status != reqwest::StatusCode::OK && !status.is_client_error() {
+            return Err(format!("unexpected HTTP status {status}").into());
         }
-        bytes.extend_from_slice(&chunk);
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await? {
+            if chunk.len() > MAX_RESPONSE - bytes.len() {
+                return Err("response exceeds size limit".into());
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        let reply: Response = serde_json::from_slice(&bytes)?;
+        if destination.reflected(&serde_json::to_vec(&reply)?)
+            || !reply.matches_request(request)
+            || status.is_client_error() != matches!(reply, Response::Problem(_))
+        {
+            return Err("response does not match request".into());
+        }
+        if status == reqwest::StatusCode::CONFLICT
+            && matches!(request, Request::Prompt(_))
+            && let Response::Problem(problem) = &reply
+            && problem.field == "operation"
+            && problem.value.is_empty()
+            && matches!(
+                problem.rule.as_str(),
+                "not accepted: session busy, retry with the same operation ID"
+                    | "not accepted: session changed, retry with the same operation ID"
+            )
+            && let Some(delay) = delays.next()
+        {
+            tokio::time::sleep(Duration::from_millis(delay)).await;
+            continue;
+        }
+        return Ok(reply);
     }
-    let reply: Response = serde_json::from_slice(&bytes)?;
-    if destination.reflected(&serde_json::to_vec(&reply)?)
-        || !reply.matches_request(request)
-        || status.is_client_error() != matches!(reply, Response::Problem(_))
-    {
-        return Err("response does not match request".into());
-    }
-    Ok(reply)
 }
