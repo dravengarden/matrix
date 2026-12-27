@@ -179,3 +179,46 @@ fn valid_digest(value: &str) -> bool {
                 .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
     })
 }
+
+/// A retry after a lost recovery reply must carry the same operation and predecessor.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecoveryV1 {
+    pub schema: u16,
+    pub phase: String,
+    pub operation_id: String,
+    pub previous: BindingV1,
+}
+
+impl RecoveryV1 {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.schema != 1
+            || self.phase != "recovering"
+            || self.operation_id.is_empty()
+            || self.operation_id.len() > 128
+            || !self
+                .operation_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+            || self.previous.revision == u64::MAX
+        {
+            return Err("invalid execution recovery intent");
+        }
+        self.previous.validate()
+    }
+
+    pub fn accepts(&self, next: &BindingV1) -> bool {
+        self.validate().is_ok()
+            && next.validate().is_ok()
+            && next.id == self.previous.id
+            && next.revision == self.previous.revision + 1
+            && next.runtime == self.previous.runtime
+            && next.workspace == self.previous.workspace
+            && next.access == self.previous.access
+            && next.environment.machine_id == self.previous.environment.machine_id
+            && next.environment.executor_digest == self.previous.environment.executor_digest
+            && next.environment.protocol == self.previous.environment.protocol
+            && next.environment.id != self.previous.environment.id
+            && next.environment.incarnation != self.previous.environment.incarnation
+    }
+}

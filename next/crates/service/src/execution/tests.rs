@@ -978,3 +978,230 @@ fn late_terminal_commit_allows_a_new_start() {
     n.ended(&v).unwrap();
     n.place("worker", &mut launch()).unwrap();
 }
+
+#[test]
+fn recovery_wire_carries_the_original_workspace() {
+    let frame = json!({"type":"command","command":{"command":"execution","request_id":"r",
+        "request":{"service_id":"svc","machine_id":"code","action":{"kind":"recover",
+        "session_id":"n-test","intent":{"schema":1,"phase":"recovering","operation_id":"attempt",
+        "previous":binding()}}}}});
+    let raw = frame.to_string();
+    let decoded = Frame::decode(FromPeer::Controller, &raw).unwrap();
+    assert_eq!(serde_json::to_value(decoded).unwrap(), frame);
+}
+
+#[test]
+fn lost_workspace_has_a_distinct_person_action() {
+    let dir = tempfile::tempdir().unwrap();
+    let (n, mut v, _rx) = online_pair(&dir);
+    v.exited = true;
+    n.worker(&line("worker"), &v).unwrap();
+    assert!(n.place("worker", &mut launch()).is_err());
+    reply_to(
+        &n,
+        "code",
+        Response::Refused {
+            reason: Refusal::EnvironmentLost,
+        },
+    );
+    assert_ne!(n.state("n-test").unwrap(), Some(State::Held(Reason::Proof)));
+    assert!(!n.allowed("n-test", true));
+    assert!(drain(&n, "code").is_empty());
+}
+
+fn send_tool(n: &Network, command: Command) {
+    n.accept(
+        &line("worker"),
+        Frame::Runtime {
+            frame: Runtime::ExecutionRequest {
+                request: Box::new(RuntimeRequest {
+                    command,
+                    ..request()
+                }),
+            },
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn failed_poll_rechecks_without_an_empty_dismissal() {
+    let dir = tempfile::tempdir().unwrap();
+    let (n, _, _rx) = online_pair(&dir);
+    send_tool(
+        &n,
+        Command::Events {
+            after: 0,
+            wait_ms: 100,
+        },
+    );
+    reply_to(
+        &n,
+        "code",
+        Response::Call {
+            response: p::Response::Closed,
+        },
+    );
+    assert!(n.ticket("n-test").unwrap().is_none());
+    proof(&n, 1, Scope::from_binding(&binding()));
+    assert!(n.allowed("n-test", false));
+}
+
+#[test]
+fn missing_after_review_does_not_trap_the_worker() {
+    let dir = tempfile::tempdir().unwrap();
+    let (n, _, _rx) = online_pair(&dir);
+    send_tool(&n, request().command);
+    reply_to(&n, "code", result(p::Outcome::Unknown));
+    let ticket = n.ticket("n-test").unwrap().unwrap();
+    n.acknowledge("n-test", &ticket, |_| Ok(())).unwrap();
+    proof(&n, 1, Scope::from_binding(&binding()));
+    send_tool(&n, request().command);
+    assert!(matches!(
+        reply_to(&n, "code", result(p::Outcome::Missing)),
+        Action::Call {
+            command: Command::Observe { .. },
+            ..
+        }
+    ));
+    assert!(n.ticket("n-test").unwrap().is_none());
+    proof(&n, 1, Scope::from_binding(&binding()));
+    assert!(n.allowed("n-test", false));
+}
+
+fn successor() -> BindingV1 {
+    let mut next = binding();
+    next.revision += 1;
+    next.environment.incarnation = "replacement".into();
+    next.environment.id = "fresh".into();
+    next
+}
+
+#[test]
+fn recovery_changes_only_the_lifetime() {
+    let intent = RecoveryV1 {
+        schema: 1,
+        phase: "recovering".into(),
+        operation_id: "op".into(),
+        previous: binding(),
+    };
+    assert!(intent.accepts(&successor()));
+    for change in 0..10 {
+        let mut b = successor();
+        match change {
+            0 => b.workspace.worktree_id = "n-other".into(),
+            1 => b.workspace.cwd = "/other".into(),
+            2 => b.runtime.machine_id = "other".into(),
+            3 => b.environment.machine_id = "other".into(),
+            4 => b.environment.executor_digest = format!("sha256:{}", "f".repeat(64)),
+            5 => b.revision += 1,
+            6 => b.environment.incarnation = binding().environment.incarnation,
+            7 => b.environment.id = binding().environment.id,
+            8 => b.id = "foreign".into(),
+            _ => b.access = ExecutionAccess::Host,
+        }
+        assert!(!intent.accepts(&b), "{change}");
+    }
+}
+
+#[test]
+fn recovery_after_a_cut_keeps_the_call_unknown_and_the_same_recovery_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let (n, mut v, _rx) = online_pair(&dir);
+    send_tool(&n, request().command);
+    reply_to(
+        &n,
+        "code",
+        Response::Refused {
+            reason: Refusal::EnvironmentLost,
+        },
+    );
+    let id = n.recovery_id("n-test").unwrap().unwrap();
+    let ticket = n.ticket("n-test").unwrap().unwrap();
+    assert!(n.recover_workspace("n-test", &id, |_| Ok(())).is_err());
+    v.exited = true;
+    n.worker(&line("worker"), &v).unwrap();
+    assert!(n.recover_workspace("n-test", "wrong", |_| Ok(())).is_err());
+    assert!(n.recover_workspace("n-other", &id, |_| Ok(())).is_err());
+    assert!(
+        n.recover_workspace("n-test", &id, |_| anyhow::bail!("cut"))
+            .is_err()
+    );
+    assert!(drain(&n, "code").is_empty());
+    n.recover_workspace("n-test", &id, |_| Ok(())).unwrap();
+    assert!(n.recover_workspace("n-test", &id, |_| Ok(())).is_err());
+    let Frame::Command {
+        command: Control::Execution { request: first, .. },
+    } = drain(&n, "code").pop().unwrap()
+    else {
+        panic!()
+    };
+    assert!(
+        matches!(&first.action,Action::Recover{session_id,intent} if session_id=="n-test" && intent.previous==binding() && intent.operation_id==id)
+    );
+    drop(n);
+    let (n, _rx) = reopen(&dir);
+    assert!(n.place("worker", &mut launch()).is_err());
+    assert!(drain(&n, "code").is_empty());
+    n.recover_workspace("n-test", &id, |_| Ok(())).unwrap();
+    let mut wrong = successor();
+    wrong.workspace.cwd = "/foreign".into();
+    assert!(
+        first.action
+            == reply_to(
+                &n,
+                "code",
+                Response::Prepared {
+                    binding: Box::new(wrong)
+                }
+            )
+    );
+    assert!(!n.allowed("n-test", true));
+    n.recover_workspace("n-test", &id, |_| Ok(())).unwrap();
+    assert!(
+        first.action
+            == reply_to(
+                &n,
+                "code",
+                Response::Prepared {
+                    binding: Box::new(successor())
+                }
+            )
+    );
+    assert!(n.recovery_id("n-test").unwrap().is_none());
+    assert!(n.recover_workspace("n-test", &id, |_| Ok(())).is_err());
+    assert_eq!(
+        n.ticket("n-test").unwrap().as_deref(),
+        Some(ticket.as_str())
+    );
+    assert!(n.place("worker", &mut launch()).is_err());
+    assert!(drain(&n, "code").is_empty());
+    n.acknowledge("n-test", &ticket, |_| Ok(())).unwrap();
+    let mut l = launch();
+    assert!(n.place("worker", &mut l).is_err());
+    assert!(
+        matches!(reply_to(&n,"code",Response::Call{response:p::Response::Ready{
+        scope:Scope::from_binding(&successor()),initialization:json!({}),event_cursor:0
+    }}),Action::Call{binding:b,command:Command::Describe,..} if *b==successor())
+    );
+    n.place("worker", &mut l).unwrap();
+    assert_eq!(l.execution_binding.as_deref(), Some(&successor()));
+    v.binding.launch = l;
+    v.binding.worker = Some("next".into());
+    v.previous_worker = Some("current".into());
+    v.exited = false;
+    n.worker(&line("worker"), &v).unwrap();
+    let mut repeated = request();
+    repeated.worker_epoch = "next".into();
+    repeated.binding = successor();
+    n.accept(
+        &line("worker"),
+        Frame::Runtime {
+            frame: Runtime::ExecutionRequest {
+                request: Box::new(repeated),
+            },
+        },
+    )
+    .unwrap();
+    assert!(drain(&n, "code").is_empty());
+}

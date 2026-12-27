@@ -1,6 +1,7 @@
 //! A host can dedicate one joined account to one cross-Machine route.
 //! The session and the worker cannot choose or override that route.
 mod reconnect;
+mod recover;
 use super::*;
 use machine_link::{Error, Execution, View};
 use machine_wire::StartSession;
@@ -130,6 +131,9 @@ impl Network {
             return Err(Error::Untrusted);
         }
         let mut table = self.lock()?;
+        if self.recovery_id(s).map_err(|_| Error::Storage)?.is_some() {
+            return Err(Error::Busy);
+        }
         if matches!(
             table.sessions.get(s),
             Some(Entry::Held(Reason::WorkerOffline | Reason::CodeOffline))
@@ -258,8 +262,20 @@ impl Network {
             .table
             .lock()
             .map_err(|_| anyhow::anyhow!("execution unavailable"))?;
+        if self.recovery_id(s)?.is_some() {
+            if matches!(table.sessions.get(s),Some(Entry::Active(r)) if r.state == State::Recovering)
+            {
+                return Ok(Some(State::Recovering));
+            }
+            return Ok(Some(State::Held(Reason::Lost)));
+        }
         if let Some(entry) = table.sessions.get(s) {
             return Ok(Some(match entry {
+                Entry::Active(r)
+                    if r.state == State::Held(Reason::UnknownCall) && self.ticket(s)?.is_none() =>
+                {
+                    State::Held(Reason::Interrupted)
+                }
                 Entry::Active(r) => r.state(),
                 Entry::Held(why) => State::Held(*why),
                 Entry::Runtime { .. } => State::Preparing,
@@ -301,8 +317,10 @@ impl Network {
                 }
                 Entry::Active(r) => {
                     r.tick(&mut table.lines, now).map_err(|_| Error::Storage)?;
-                    if r.state == State::Held(Reason::CodeOffline)
-                        && r.binding.is_some()
+                    if matches!(
+                        r.state,
+                        State::Held(Reason::CodeOffline | Reason::Interrupted)
+                    ) && r.binding.is_some()
                         && table.lines.current(&self.target.code).is_some()
                     {
                         r.verify(&mut table.lines)?;
@@ -370,6 +388,9 @@ impl Network {
                 _ => {}
             }
         }
+        table
+            .sessions
+            .retain(|_, e| !matches!(e,Entry::Active(r) if r.state==State::Dormant));
         self.notify.notify_one();
         Ok(())
     }

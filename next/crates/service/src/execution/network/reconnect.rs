@@ -175,6 +175,9 @@ impl Network {
         let Some(Entry::Active(r)) = t.sessions.get_mut(s) else {
             return Err(Error::Stale);
         };
+        if r.state == State::Recovering {
+            return if v.exited { Ok(()) } else { Err(Error::Stale) };
+        }
         if r.binding.as_ref() != v.binding.launch.execution_binding.as_deref()
             || r.binding.is_none()
             || epoch.is_empty()
@@ -224,6 +227,10 @@ impl Relay {
             return Ok(());
         };
         if !current(lines, line) {
+            return Ok(());
+        }
+        if self.has_loss().map_err(|_| Error::Storage)? {
+            self.state = State::Held(Reason::Lost);
             return Ok(());
         }
         if self

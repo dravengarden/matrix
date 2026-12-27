@@ -2,6 +2,8 @@ use super::*;
 use rusqlite::{OptionalExtension, params};
 
 pub(super) const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS execution_recovery(
+ session TEXT PRIMARY KEY, previous BLOB NOT NULL, operation TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS execution_pending(
  session TEXT NOT NULL,operation TEXT NOT NULL, ticket TEXT NOT NULL,
  PRIMARY KEY(session,operation));
@@ -42,9 +44,29 @@ impl Relay {
         self.completed_inner(operation)
             .inspect_err(|_| self.state = State::Held(Reason::Storage))
     }
-    pub(super) fn record(&mut self, state: State) -> Result<()> {
+    pub(super) fn record(&mut self, mut state: State) -> Result<()> {
         self.state = State::Held(Reason::Storage);
         self.db.write_with(|tx| {
+            // A failed poll or an observation of an already reviewed command
+            // needs a binding check. Only an unresolved invocation needs a person.
+            if state == State::Held(Reason::UnknownCall)
+                && !tx
+                    .prepare("SELECT 1 FROM execution_pending WHERE session=?")?
+                    .exists([&self.session])?
+            {
+                state = State::Held(Reason::Interrupted);
+            }
+            if state == State::Held(Reason::Lost) {
+                let previous = self
+                    .binding
+                    .as_ref()
+                    .ok_or_else(|| anyhow::anyhow!("missing workspace"))?;
+                tx.execute(
+                    "INSERT INTO execution_recovery(session,previous,operation)
+                     VALUES(?,?,lower(hex(randomblob(16)))) ON CONFLICT(session) DO NOTHING",
+                    params![self.session, serde_json::to_vec(previous)?],
+                )?;
+            }
             ensure!(
                 tx.execute(
                     "UPDATE execution_sessions SET state=?,binding=?,epoch=? WHERE session=?",
