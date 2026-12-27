@@ -28,7 +28,7 @@ impl Journal {
                 !matches!(input, Input::EffectResult(_)),
                 "outcomes require settlement"
             );
-            enqueue(tx, actor, input_id, &bytes, 0, None)?;
+            enqueue(tx, actor, input_id, &bytes, 0, None, false)?;
             Ok(true)
         })
     }
@@ -95,6 +95,7 @@ fn enqueue(
     payload: &[u8],
     due: u64,
     origin: Option<i64>,
+    interrupt: bool,
 ) -> Result<()> {
     ensure!(
         !key.starts_with("result:") && !key.starts_with("outcome:"),
@@ -105,7 +106,8 @@ fn enqueue(
         [actor],
         |r| r.get(0),
     )?;
-    ensure!(count < PENDING, "inbox full");
+    // One interruption and its matching timer have reserved capacity.
+    ensure!(interrupt || count < PENDING, "inbox full");
     ensure!(
         !tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM log WHERE actor=? AND input_id=?)",
@@ -183,23 +185,11 @@ pub(crate) fn record(
         return Ok(Commit::Stale);
     }
     ensure!(current < MAX, "revision exhausted");
+    let interrupt = crate::hold::check(tx, turn, input)?;
     if let Some(input) = input {
-        enqueue(tx, actor, key, input, 0, None)?;
+        enqueue(tx, actor, key, input, 0, None, interrupt)?;
     }
-    let receipt: i64 = tx.query_row(
-        "INSERT INTO log(actor,revision,input_id,source_pos,body)
-         VALUES(?,?,?,?,?) RETURNING receipt",
-        params![actor, current + 1, key, turn.source_pos, bytes],
-        |r| r.get(0),
-    )?;
-    let answer = turn.proposal.answer.as_ref().map(encode).transpose()?;
-    let consumed = tx.execute(
-        "UPDATE deliveries SET consumed=?1,answer=?2 WHERE recipient=?3 AND input_id=?4
-          AND consumed IS NULL AND parked=0 AND NOT EXISTS
-          (SELECT 1 FROM deliveries WHERE recipient=?3 AND parked=1 AND critical=1)",
-        params![receipt, answer, actor, key],
-    )?;
-    ensure!(consumed == 1, "missing or held input");
+    let receipt = consume(tx, turn, bytes, false)?;
     for m in &turn.proposal.messages {
         enqueue(
             tx,
@@ -208,6 +198,7 @@ pub(crate) fn record(
             &encode(&Input::Message(m.input.clone()))?,
             0,
             Some(receipt),
+            false,
         )?;
     }
     for wake in &turn.proposal.timers {
@@ -218,6 +209,7 @@ pub(crate) fn record(
             &encode(&Input::Timer(wake.timer.clone()))?,
             wake.due_ms,
             Some(receipt),
+            interrupt,
         )?;
     }
     for effect in &turn.proposal.effects {
@@ -243,5 +235,33 @@ pub(crate) fn record(
         )?;
         ensure!(changed == 1, "missing effect binding");
     }
+    if interrupt {
+        crate::hold::bind(tx, turn)?;
+    }
     Ok(Commit::Committed)
+}
+
+pub(crate) fn consume(
+    tx: &rusqlite::Transaction<'_>,
+    turn: &Turn,
+    bytes: &[u8],
+    dismiss: bool,
+) -> Result<i64> {
+    let actor = &turn.actor;
+    let key = &turn.input_id;
+    let current = turn.expected_rev;
+    let receipt: i64 = tx.query_row(
+        "INSERT INTO log(actor,revision,input_id,source_pos,body)
+         VALUES(?,?,?,?,?) RETURNING receipt",
+        params![actor, current + 1, key, turn.source_pos, bytes],
+        |r| r.get(0),
+    )?;
+    let answer = turn.proposal.answer.as_ref().map(encode).transpose()?;
+    let consumed = tx.execute(
+        "UPDATE deliveries SET consumed=?1,answer=?2,parked=0 WHERE recipient=?3 AND input_id=?4
+          AND consumed IS NULL AND parked=?5",
+        params![receipt, answer, actor, key, dismiss],
+    )?;
+    ensure!(consumed == 1, "missing or held input");
+    Ok(receipt)
 }

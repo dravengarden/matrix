@@ -45,11 +45,12 @@ impl Journal {
     pub fn unclaimed(&self, after: i64, limit: u32) -> Result<Vec<Pending>> {
         let db = self.lock()?;
         ensure!(!db.blocked, "review required");
-        let mut stmt=db.db.prepare("SELECT e.rowid,l.actor,l.revision,d.input_id,e.payload,e.effect_id
-            FROM effects e JOIN log l USING(receipt) JOIN deliveries d ON d.id=e.item
-            WHERE e.rowid>? AND e.held=0 AND NOT EXISTS(SELECT 1 FROM attempts WHERE attempt_id=e.effect_id)
-            AND NOT EXISTS(SELECT 1 FROM deliveries WHERE recipient=l.actor AND parked=1 AND critical=1)
-            ORDER BY e.rowid LIMIT ?")?;
+        let mut stmt = db.db.prepare(
+            "SELECT e.cursor,l.actor,l.revision,d.input_id,e.payload,e.effect_id
+            FROM dispatchable e JOIN log l USING(receipt) JOIN deliveries d ON d.id=e.item
+            WHERE e.cursor>? AND NOT EXISTS(SELECT 1 FROM attempts WHERE attempt_id=e.effect_id)
+            ORDER BY e.cursor LIMIT ?",
+        )?;
         let mut rows = stmt.query(params![after, size(limit)?])?;
         let mut page = Vec::new();
         while let Some(row) = rows.next()? {

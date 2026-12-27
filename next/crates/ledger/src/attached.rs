@@ -37,10 +37,12 @@ impl Access {
                             "home",
                             "log",
                             "effects",
+                            "interruptions",
                             "deliveries",
                             "attempts",
                             "snapshots",
                             "reviews",
+                            "backup_history",
                         ]
                         .iter()
                         .any(|name| table_name.eq_ignore_ascii_case(name))
@@ -108,6 +110,22 @@ impl Journal {
             "explicit acceptance required"
         );
         self.apply(turn, Some(crate::encode(input)?), &[], apply)
+    }
+
+    /// Consume a held input without evaluating it. Record the caller's
+    /// review and any matching extension position in the same transaction.
+    pub fn dismiss_with(
+        &self,
+        actor: &str,
+        input_id: &str,
+        apply: impl FnOnce(&Transaction<'_>) -> Result<()>,
+    ) -> Result<()> {
+        let mut db = self.lock()?;
+        let guard = db.access.clone();
+        db.write(|tx| {
+            crate::hold::dismiss(tx, actor, input_id)?;
+            guard.run(WRITE, || apply(tx))
+        })
     }
 
     /// Bind effects to earlier items when the current input advances a queue.
