@@ -50,50 +50,16 @@ const TOO_LARGE: &str = "Machine hello exceeds 65535 bytes";
 const SILENCE: Duration = Duration::from_secs(30);
 
 // The account lease covers the actual socket poll. A buffered Sink could
-// accept a command before the first byte leaves. Never finish a short frame
-// on a later grant or interleave it with a control frame.
+// accept a command before the first byte leaves. The rest of a short leased
+// frame leaves only under the same lease, see wire.rs.
 mod floor;
+mod wire;
 struct Controls {
     floor: floor::Floor,
     challenge: Option<String>,
-    socket: Arc<Mutex<WebSocket>>,
-    closed: Option<oneshot::Sender<()>>,
-}
-impl Controls {
-    fn write(
-        &mut self,
-        cx: &mut Task<'_>,
-        bytes: &[u8],
-        opcode: OpCode,
-    ) -> Poll<io::Result<usize>> {
-        if self.closed.is_none() {
-            return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
-        }
-        let mut ws = self.socket.lock().unwrap();
-        match Pin::new(&mut *ws).poll_flush(cx) {
-            Poll::Pending => return Poll::Pending,
-            Poll::Ready(Err(_)) => {
-                self.closed.take();
-                return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
-            }
-            Poll::Ready(Ok(())) => {}
-        }
-        let mut frame = Vec::with_capacity(bytes.len() + 10);
-        match opcode {
-            OpCode::Control(_) => Frame::ping(bytes.to_vec()),
-            _ => Frame::message(bytes.to_vec(), opcode, true),
-        }
-        .format(&mut frame)
-        .map_err(io::Error::other)?;
-        match Pin::new(ws.get_mut()).poll_write(cx, &frame) {
-            Poll::Pending => Poll::Pending,
-            Poll::Ready(Ok(n)) if n == frame.len() => Poll::Ready(Ok(bytes.len())),
-            Poll::Ready(_) => {
-                self.closed.take();
-                Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()))
-            }
-        }
-    }
+    socket: Arc<Mutex<wire::Wire<Socket>>>,
+    /// Dropping the channel ends the serving task and with it the socket.
+    _closed: oneshot::Sender<()>,
 }
 impl Channel for Controls {
     fn floor(&self, vendor: machine_floor::Vendor) -> Result<(), String> {
@@ -107,14 +73,12 @@ impl Channel for Controls {
             return Ok(None);
         };
         if let Some(bytes) = bytes {
-            match self.write(
-                &mut Task::from_waker(std::task::Waker::noop()),
-                &bytes,
-                OpCode::Control(
-                    tokio_tungstenite::tungstenite::protocol::frame::coding::Control::Ping,
-                ),
-            ) {
-                Poll::Ready(Ok(_)) => {}
+            // Its age counts from here, so it must not wait in the queue.
+            let ping = OpCode::Control(
+                tokio_tungstenite::tungstenite::protocol::frame::coding::Control::Ping,
+            );
+            match self.socket.lock().unwrap().now(&bytes, ping) {
+                Poll::Ready(Ok(())) => {}
                 Poll::Pending => {
                     self.floor.retry();
                     return Ok(Some(floor::SOON));
@@ -132,19 +96,12 @@ impl Channel for Controls {
                 Err(Error::Protocol)
             };
         }
-        match self.write(
-            &mut Task::from_waker(std::task::Waker::noop()),
-            text.as_bytes(),
-            OpCode::Data(Data::Text),
-        ) {
-            Poll::Ready(Ok(_)) => Ok(()),
-            _ => Err(Error::Closed),
-        }
+        self.socket.lock().unwrap().control(text.as_bytes())
     }
 }
 impl account_authority::Stream for Controls {
     fn poll_write(&mut self, cx: &mut Task<'_>, bytes: &[u8]) -> Poll<io::Result<usize>> {
-        self.write(cx, bytes, OpCode::Data(Data::Text))
+        self.socket.lock().unwrap().leased(cx, bytes)
     }
 }
 
@@ -273,7 +230,7 @@ impl Machines {
         .map_err(|_| anyhow::anyhow!("challenge"))?;
         let (ws, text) = tokio::time::timeout_at(deadline, hello_frame(io, &sent)).await??;
         let (tx, mut rx) = oneshot::channel();
-        let ws = Arc::new(Mutex::new(ws));
+        let ws = Arc::new(Mutex::new(wire::Wire::new(ws)));
         let socket = ws.clone();
         let keys = self.keys.clone();
         let MachineFrame::Hello { hello, .. } = machine_wire::decode_from(FromPeer::Machine, &text)
@@ -312,7 +269,7 @@ impl Machines {
                         floor: floor::Floor::open(peer.policy.as_ref(), &key, &challenge.id),
                         challenge: Some(sent),
                         socket,
-                        closed: Some(tx),
+                        _closed: tx,
                     },
                     challenge,
                     now() as i64,
@@ -338,14 +295,16 @@ impl Machines {
         let revoked = access.revoked();
         tokio::pin!(revoked);
         let mut deadline = tokio::time::Instant::now() + SILENCE;
-        loop {
+        // A live Machine sends heartbeats, so this is looked at often enough.
+        while !ws.lock().unwrap().stuck(SILENCE) {
             tokio::select! {
                 biased;
                 _=&mut revoked=>break,
                 _=tokio::time::sleep_until(deadline)=>break,
                 _=&mut rx=>break,
                 _=async { if let Some(at)=refresh {tokio::time::sleep_until(at).await} else {std::future::pending::<()>().await} }=>{refresh=session.refresh()?},
-                frame=poll_fn(|cx|Pin::new(&mut *ws.lock().unwrap()).poll_next(cx))=>{
+                moved=poll_fn(|cx|ws.lock().unwrap().drain(cx))=>{if moved.is_err(){break}},
+                frame=poll_fn(|cx|ws.lock().unwrap().next(cx))=>{
                     match frame {
                         Some(Ok(Message::Text(text)))=>{
                             deadline=tokio::time::Instant::now()+SILENCE;
@@ -441,7 +400,10 @@ async fn enroll(
 
 // Check the first frame header before tungstenite reserves its declared
 // payload. Replay the header to the normal decoder, preserving read-ahead.
-async fn hello_frame(io: Socket, challenge: &str) -> Result<(WebSocket, String)> {
+async fn hello_frame(
+    io: Socket,
+    challenge: &str,
+) -> Result<(WebSocketStream<wire::Gated<Socket>>, String)> {
     let mut ws = WebSocket::from_raw_socket(
         io,
         Role::Server,
@@ -476,11 +438,13 @@ async fn hello_frame(io: Socket, challenge: &str) -> Result<(WebSocket, String)>
         }
         _ => {}
     }
-    let config = WebSocketConfig::default()
-        .read_buffer_size(4096)
-        .max_frame_size(Some(MAX_FRAME_BYTES))
-        .max_message_size(Some(MAX_FRAME_BYTES));
-    let mut ws = WebSocket::from_partially_read(io, prefix, Role::Server, Some(config)).await;
+    let mut ws = WebSocketStream::from_partially_read(
+        wire::Gated::new(io),
+        prefix,
+        Role::Server,
+        Some(wire::config()),
+    )
+    .await;
     let Some(Ok(Message::Text(text))) = ws.next().await else {
         anyhow::bail!("expected hello")
     };

@@ -18,8 +18,10 @@ pub use view::{Action, Prompt, Receipt, Request, Session, View, question_key};
 use account_authority::{Authority, Clock, Signal, Store};
 use std::sync::Arc;
 
-/// One non-buffering text stream. A short write continues the same frame.
-/// Only protocol and stop/permission controls use the immediate path.
+/// One text stream. A leased frame is never buffered, and a short write
+/// continues the same frame. Only protocol and stop/permission controls use
+/// `control`. They may wait in order in a bounded queue behind a slow reader;
+/// [`Error::Busy`] means the queue is full and nothing was taken.
 /// Dropping the channel must close its transport and release a blocked reader.
 /// The link drops it on silence, replacement or explicit disconnection.
 pub trait Channel: account_authority::Stream + Send {

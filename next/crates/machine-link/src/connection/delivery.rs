@@ -241,6 +241,10 @@ pub(super) enum Control {
     Request(Request, String),
 }
 
+/// While one frame is being written. The write limit ends the wait, this
+/// number bounds what a very busy Machine can add in that time.
+const MAX_WAITING: usize = 65_536;
+
 pub(super) fn not_written(proof: &str) -> Outcome {
     Outcome::NotWritten(actor_contract::NotWritten {
         tag: actor_contract::NotWrittenTag::NotWritten,
@@ -249,6 +253,14 @@ pub(super) fn not_written(proof: &str) -> Outcome {
 }
 
 impl<L: Ledger> Inner<L> {
+    pub(super) fn wait(&mut self, control: Control) -> Result<(), Error> {
+        if self.controls.len() >= MAX_WAITING {
+            self.close()?;
+            return Err(Error::Limit);
+        }
+        self.controls.push_back(control);
+        Ok(())
+    }
     fn refused(&mut self, a: &Attempt, why: &account_authority::Refusal) -> Result<Outcome, Error> {
         let outcome = not_written(&a.attempt_id);
         self.ledger.settle(
@@ -377,8 +389,7 @@ impl<L: Ledger> Inner<L> {
             if kind.is_some() {
                 return Ok(Err(not_written("waiting-write")));
             }
-            self.controls
-                .push_back(Control::Request(req.clone(), frame));
+            self.wait(Control::Request(req.clone(), frame))?;
             return Ok(Err(unknown()));
         }
         let mut grant = None;

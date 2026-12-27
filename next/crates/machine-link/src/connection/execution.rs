@@ -19,6 +19,7 @@ pub trait Execution: Send + Sync {
     fn online(&self, line: Line, wake: SyncSender<()>) -> Result<(), Error>;
     fn offline(&self, line: &Line);
     fn accept(&self, line: &Line, frame: Packet) -> Result<(), Error>;
+    /// `Error::Busy` from `send` means the line is behind: keep the frame.
     fn flush(
         &self,
         line: &Line,

@@ -1204,3 +1204,46 @@ fn recovery_after_a_cut_keeps_the_call_unknown_and_the_same_recovery_id() {
     .unwrap();
     assert!(drain(&n, "code").is_empty());
 }
+
+// The line of a slow Machine takes nothing for a while. No frame may be lost
+// or change its place, and the line stays.
+#[test]
+fn a_full_line_keeps_its_frames_in_order() {
+    let root = tempfile::tempdir().unwrap();
+    let n = network(database(&root));
+    let (tx, _rx) = std::sync::mpsc::sync_channel(1);
+    n.online(line("worker"), tx).unwrap();
+    for id in ["a", "b", "c"] {
+        let mut request = request();
+        request.request_id = id.into();
+        n.accept(
+            &line("worker"),
+            Frame::Runtime {
+                frame: Runtime::ExecutionRequest {
+                    request: Box::new(request),
+                },
+            },
+        )
+        .unwrap();
+    }
+    let mut seen = vec![];
+    for room in [1, 0, 5] {
+        let mut left = room;
+        n.flush(&line("worker"), &mut |text| {
+            if left == 0 {
+                return Err(machine_link::Error::Busy);
+            }
+            left -= 1;
+            let v: serde_json::Value = serde_json::from_str(text).unwrap();
+            seen.push(
+                v["frame"]["reply"]["request_id"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned(),
+            );
+            Ok(())
+        })
+        .unwrap();
+    }
+    assert_eq!(seen, ["a", "b", "c"]);
+}

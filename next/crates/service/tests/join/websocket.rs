@@ -419,7 +419,7 @@ async fn history_targets_the_exact_worker_for_hibernation() -> Result<()> {
     event(
         &mut ws,
         3,
-        json!({"event":"turn_ended","turn_id":id,"stop_reason":"end_turn"}),
+        json!({"event":"turn_ended","turn_id":id,"stop_reason":"EndTurn"}),
     )
     .await?;
     loop {
@@ -971,3 +971,5 @@ async fn uploads_and_push_are_independent() -> Result<()> {
     }
     Ok(())
 }
+#[path = "slow.rs"]
+mod slow;
