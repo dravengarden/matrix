@@ -1482,7 +1482,7 @@ fn replaced_owner_never_resumes_a_send() {
 
 #[path = "link/silence.rs"]
 mod silence;
-mod a28c {
+mod recovery {
     use super::*;
     fn ended(seq: u64, id: &str) -> String {
         event(
@@ -1510,12 +1510,16 @@ mod a28c {
             peer.deliver(&link, c, &ended(2, "a"), 4),
             Err(Error::Storage)
         );
+        assert!(store.pending_report().unwrap().is_some());
         let next = store.link();
         let c = open(&next, &peer, "y", vec![worker(2)]).unwrap();
+        assert!(store.pending_report().unwrap().is_none());
+        assert!(account(&store).sessions["n-a"].turn.is_none());
         peer.deliver(&next, c, &ended(2, "a"), 5).unwrap();
         let b = commit(&store, "b", Action::Prompt("u".into()));
         let out = run(next.write(&b, "u"));
-        println!("T1 next prompt: {out:?} proof {:?}", store.proof("b"));
+        unknown(out);
+        assert_eq!(peer.commands().len(), 2);
         assert!(
             account(&store).sessions["n-a"]
                 .turn
@@ -1523,12 +1527,12 @@ mod a28c {
                 .is_none_or(|t| t.attempt.id != "a")
         );
     }
-    fn t2(raw: String) {
+    fn t2(raw: String, taken: usize) {
         let (store, link) = setup(Some("w"));
         let peer = Machine::new(&store, None);
         let c = open(&link, &peer, "x", vec![worker(0)]).unwrap();
         let a = commit(&store, "a", Action::Prompt("t".into()));
-        peer.stall_after(0);
+        peer.stall_after(taken);
         let out = run(async {
             let mut p = std::pin::pin!(link.write(&a, "t"));
             std::future::poll_fn(|cx| {
@@ -1541,20 +1545,32 @@ mod a28c {
             p.await
         });
         let alive = peer.deliver(&link, c, &frame(json!({"type":"heartbeat"})), 5);
-        println!(
-            "T2 {out:?} bytes {} commands {} connection after: {alive:?}",
-            peer.bytes(),
-            peer.commands().len()
+        alive.unwrap();
+        if taken == 0 {
+            assert!(matches!(out, Outcome::NotWritten(_)));
+            assert_eq!(peer.bytes(), 0);
+        } else {
+            unknown(out);
+            assert_eq!(peer.commands().len(), 1);
+        }
+    }
+    #[test]
+    fn own_event_does_not_truncate_a_partial_frame() {
+        t2(
+            event(1, json!({"event":"context_usage","used":1,"size":2})),
+            1,
         );
-        assert!(!(peer.bytes() == 0 && matches!(out, Outcome::Unknown(_))));
     }
     #[test]
     fn t2_own_event_before_the_first_byte() {
-        t2(event(1, json!({"event":"context_usage","used":1,"size":2})));
+        t2(
+            event(1, json!({"event":"context_usage","used":1,"size":2})),
+            0,
+        );
     }
     #[test]
     fn t2b_own_snapshot_before_the_first_byte() {
-        t2(snap("w", 1, "running"));
+        t2(snap("w", 1, "running"), 0);
     }
     #[test]
     fn t3_killed_worker_can_be_replaced() {
@@ -1565,11 +1581,8 @@ mod a28c {
         let mut next = session("n-a", None);
         next.epoch += 1;
         let bound = link.bind(next);
-        println!(
-            "T3 bind {bound:?} start slot {:?}",
-            account(&store).sessions["n-a"].start.is_some()
-        );
         assert_eq!(bound, Ok(()));
+        assert!(account(&store).sessions["n-a"].start.is_none());
     }
     #[test]
     fn t4_stop_works_in_two_turns() {
@@ -1582,7 +1595,7 @@ mod a28c {
             unknown(run(link.write(&a, "t")));
             peer.deliver(&link, c, &started(seq, id), 3).unwrap();
             let stop = commit(&store, &format!("stop-{id}"), Action::Cancel);
-            println!("T4 {id}: {:?}", run(link.stop(&stop)));
+            unknown(run(link.stop(&stop)));
             peer.deliver(
                 &link,
                 c,
@@ -1592,10 +1605,7 @@ mod a28c {
             )
             .unwrap();
             peer.deliver(&link, c, &ended(seq + 1, id), 4).unwrap();
-            println!(
-                "T4 {id} later: {:?}",
-                run(link.lookup(&format!("stop-{id}")))
-            );
+            written(run(link.lookup(&format!("stop-{id}"))));
             seq += 2;
         }
         assert_eq!(
@@ -1622,8 +1632,10 @@ mod a28c {
         .unwrap();
         let review = link.confirm_review(&a);
         let b = commit(&store, "s2", Action::Start);
-        println!("T5 review {review:?} second {:?}", run(link.start(&b)));
+        unknown(run(link.start(&b)));
         assert_eq!(review, Ok(()));
+        assert_eq!(peer.commands().len(), 2);
+        unknown(run(link.lookup("s1")));
     }
     #[test]
     fn t6_resume_after_reconnect_with_the_machines_placeholder() {
@@ -1656,7 +1668,119 @@ mod a28c {
             action: Action::Start,
         });
         let out = run(link.start(&a));
-        println!("T6 {out:?}");
+        unknown(out);
         assert_eq!(peer.commands().len(), 1);
     }
+}
+
+#[test]
+fn only_a_person_can_retire_a_missing_exact_worker() {
+    let (store, link) = setup(Some("w"));
+    let peer = Machine::new(&store, None);
+    let current = session("n-a", Some("w"));
+    let c = open(&link, &peer, "live", vec![worker(0)]).unwrap();
+    assert!(link.confirm_gone(&current).is_err());
+    link.disconnect(c).unwrap();
+    assert!(link.confirm_gone(&current).is_err());
+    open(&link, &peer, "empty", vec![]).unwrap();
+    assert!(link.confirm_gone(&session("n-a", Some("other"))).is_err());
+    let mut next = session("n-a", None);
+    next.epoch += 1;
+    assert!(link.bind(next.clone()).is_err());
+    link.confirm_gone(&current).unwrap();
+    assert!(account(&store).sessions["n-a"].start.is_none());
+    link.bind(next).unwrap();
+    assert!(link.confirm_gone(&current).is_err());
+}
+
+#[test]
+fn permission_ack_settles_only_the_named_control_once() {
+    let (store, link) = setup(Some("w"));
+    let peer = Machine::new(&store, None);
+    let c = open(&link, &peer, "answer", vec![worker(0)]).unwrap();
+    peer.deliver(&link,c,&event(1,json!({"event":"permission_request","request_id":"request","tool_call":{},"options":[]})),3).unwrap();
+    let a = permission(&store);
+    unknown(run(link.answer(&a)));
+    let raw = ack("permit", true).replace("unhanded: fixture", "");
+    peer.deliver(&link, c, &raw.replace("n-a", "n-b"), 4)
+        .unwrap();
+    unknown(run(link.lookup("permit")));
+    for _ in 0..2 {
+        peer.deliver(&link, c, &raw, 5).unwrap();
+    }
+    written(run(link.answer(&a)));
+    assert_eq!(peer.commands().len(), 1);
+    assert_eq!(
+        store
+            .inbox()
+            .iter()
+            .filter(|(id, _)| id == "permit")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn an_unhanded_report_survives_the_commit_cut_without_a_second_ack() {
+    let (store, link) = setup(Some("w"));
+    let peer = Machine::new(&store, None);
+    let c = open(&link, &peer, "original", vec![worker(0)]).unwrap();
+    let a = commit(&store, "a", Action::Prompt("hello".into()));
+    unknown(run(link.write(&a, "hello")));
+    store.fail_commit(Edge::After);
+    assert_eq!(
+        peer.deliver(&link, c, &ack("a", false), 3),
+        Err(Error::Storage)
+    );
+    assert!(account(&store).sessions["n-a"].turn.is_some());
+    let next = store.link();
+    open(&next, &peer, "reopen", vec![worker(0)]).unwrap();
+    assert!(account(&store).sessions["n-a"].turn.is_none());
+    waiting(run(next.lookup("a")), "a");
+    assert_eq!(peer.commands().len(), 1);
+}
+
+#[test]
+fn a_worker_lost_before_ready_can_be_reviewed_after_binding_its_snapshot() {
+    let (store, link) = setup(None);
+    let peer = Machine::new(&store, None);
+    let c = open(&link, &peer, "launch", vec![]).unwrap();
+    let a = commit(&store, "launch", Action::Start);
+    unknown(run(link.start(&a)));
+    let mut w = worker(0);
+    w["state"] = json!("crashed");
+    w["last_runtime_seq"] = json!(0);
+    peer.deliver(&link, c, &frame(json!({"type":"snapshot","worker":w})), 3)
+        .unwrap();
+    link.bind(session("n-a", Some("w"))).unwrap();
+    assert!(account(&store).sessions["n-a"].start.is_none());
+    let mut next = session("n-a", None);
+    next.epoch += 1;
+    assert!(link.bind(next.clone()).is_err());
+    link.confirm_review(&a).unwrap();
+    link.bind(next).unwrap();
+    let b = store.approve(Request {
+        attempt: Attempt {
+            epoch: 3,
+            attempt_id: "fresh".into(),
+            ..a
+        },
+        action: Action::Start,
+    });
+    unknown(run(link.start(&b)));
+    assert_eq!(peer.commands().len(), 2);
+}
+
+#[test]
+fn a_placeholder_is_not_proof_but_allows_personal_confirmation() {
+    let (store, link) = setup(Some("w"));
+    let peer = Machine::new(&store, None);
+    let mut w = worker(0);
+    w["worker_epoch"] = json!("broker-n-a");
+    w["last_runtime_seq"] = json!(0);
+    w["state"] = json!("exited");
+    open(&link, &peer, "placeholder", vec![w]).unwrap();
+    assert!(account(&store).sessions["n-a"].start.is_some());
+    link.confirm_gone(&session("n-a", Some("w"))).unwrap();
+    assert!(account(&store).sessions["n-a"].start.is_none());
 }

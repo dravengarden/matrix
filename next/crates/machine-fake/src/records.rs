@@ -4,7 +4,7 @@ use super::*;
 use actor_contract::{
     Attempt, Outcome, Page, Unknown, UnknownTag, WorkerEvent, WorkerEventTag, Written, WrittenTag,
 };
-use machine_link::{Action, Receipt, Session, View};
+use machine_link::{Action, PendingReport, Receipt, Session, View};
 
 pub(super) struct Row {
     pub request: Request,
@@ -29,6 +29,7 @@ pub(super) struct Records {
     pub attempts: BTreeMap<String, Row>,
     views: BTreeMap<String, View>,
     events: BTreeMap<(String, String), Vec<(String, bool)>>,
+    reports: std::collections::VecDeque<PendingReport>,
     inbox: Vec<(String, Outcome)>,
 }
 impl Records {
@@ -149,12 +150,30 @@ impl Ledger for Store {
             )
         }))
     }
-    fn bind(&mut self, next: &View, prior: Option<&View>) -> Result<(), Error> {
+    fn pending_report(&self) -> Result<Option<PendingReport>, Error> {
+        Ok(self.0.lock().unwrap().records.reports.front().cloned())
+    }
+    fn reported(&mut self, report: &PendingReport) -> Result<(), Error> {
+        self.transaction(|d| {
+            if d.records.reports.front() != Some(report) {
+                return Err(Error::Stale);
+            }
+            d.records.reports.pop_front();
+            Ok(())
+        })
+    }
+    fn bind(
+        &mut self,
+        next: &View,
+        prior: Option<&View>,
+        report: Option<PendingReport>,
+    ) -> Result<(), Error> {
         self.transaction(|d| {
             let id = &next.binding.launch.session_id;
             if d.records.views.get(id) != prior {
                 return Err(Error::Stale);
             }
+            d.records.reports.extend(report);
             d.records.views.insert(id.clone(), next.clone());
             Ok(())
         })
@@ -253,10 +272,20 @@ impl Ledger for Store {
             other => other,
         }
     }
-    fn settle(&mut self, a: &Attempt, outcome: &Outcome, proof: &str) -> Result<(), Error> {
-        self.transaction(|d| d.records.record(a, outcome, Some(proof)))
+    fn settle(
+        &mut self,
+        a: &Attempt,
+        outcome: &Outcome,
+        proof: &str,
+        report: Option<PendingReport>,
+    ) -> Result<(), Error> {
+        self.transaction(|d| {
+            d.records.record(a, outcome, Some(proof))?;
+            d.records.reports.extend(report);
+            Ok(())
+        })
     }
-    fn confirm_review(&mut self, a: &Attempt) -> Result<(), Error> {
+    fn confirm_review(&mut self, a: &Attempt, report: PendingReport) -> Result<(), Error> {
         self.transaction(|d| {
             let r = d
                 .records
@@ -267,6 +296,7 @@ impl Ledger for Store {
                 })
                 .ok_or(Error::Stale)?;
             r.reviewed = true;
+            d.records.reports.push_back(report);
             Ok(())
         })
     }
@@ -292,6 +322,7 @@ impl Ledger for Store {
         prior: &View,
         next: &View,
         written: Option<&Attempt>,
+        report: Option<PendingReport>,
     ) -> Result<(), Error> {
         self.transaction(|d| {
             if let Some(barrier) = d.commit_barrier.take() {
@@ -318,6 +349,7 @@ impl Ledger for Store {
                 .entry(key)
                 .or_default()
                 .push((s.raw.into(), s.event.is_none()));
+            d.records.reports.extend(report);
             d.records.views.insert(s.session.into(), next.clone());
             if let Some(event) = s.event {
                 if matches!(

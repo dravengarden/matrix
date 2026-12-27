@@ -1,6 +1,6 @@
 //! Only evidence scoped to the current binding can affect an attempt.
 use super::{Inner, Ledger};
-use crate::{Action, Error, Receipt, Session, Source, View};
+use crate::{Action, Error, PendingReport, Receipt, Session, Source, View};
 use account_authority::{Failed, Reason, Report, Reported};
 use actor_contract::{Attempt, Outcome};
 use machine_wire::{RuntimeEvent as Event, WorkerState};
@@ -21,7 +21,14 @@ impl<L: Ledger> Inner<L> {
             }
             if old.exited && next.binding.epoch > old.binding.epoch && next.binding.worker.is_none()
             {
-                // A fresh start requires an explicit new epoch after a terminal event.
+                // Keep an unknown start addressable until a person reviews it.
+                if self
+                    .ledger
+                    .start_for(&old.binding)?
+                    .is_some_and(|r| !r.reviewed && matches!(r.outcome, Outcome::Unknown(_)))
+                {
+                    return Err(Error::Conflict);
+                }
             } else if !old.exited
                 && old.binding.worker.is_none()
                 && next.binding.worker.is_some()
@@ -35,59 +42,143 @@ impl<L: Ledger> Inner<L> {
                 return Err(Error::Conflict);
             }
         }
-        self.ledger.bind(&next, prior.as_ref())?;
+        self.ledger.bind(&next, prior.as_ref(), None)?;
         self.invalidate(&id);
-        if prior.as_ref().is_some_and(|v| v.exited) {
+        if let Some(old) = prior.as_ref()
+            && old.exited
+            && self.workers.get(&id).is_some_and(|w| old.accepts(w))
+        {
             self.workers.remove(&id);
         }
         self.replay_bound(&id, &next)
     }
 
-    fn report(&mut self, view: &View, a: &Attempt, what: Reported) -> Result<(), Error> {
-        let account = &view.binding.account;
-        let report = Report {
-            session: a.session.clone(),
-            id: a.attempt_id.clone(),
-            number: a.number,
-            what,
-        };
-        // A receipt can race the last poll of the very send it describes.
-        // Preserve order even if another event arrives before the retry.
-        if self.reports.is_empty() {
-            match self.ledger.authority().report(account, report.clone()) {
-                Ok(_) => return Ok(()),
-                Err(Failed::Refused(r)) if r.why == Reason::Leaving && self.pending.is_some() => {}
+    fn report(view: &View, a: &Attempt, what: Reported) -> PendingReport {
+        (
+            view.binding.account.clone(),
+            Report {
+                session: a.session.clone(),
+                id: a.attempt_id.clone(),
+                number: a.number,
+                what,
+            },
+        )
+    }
+
+    // A kill on either side of report() is safe. The authority deduplicates
+    // by session, attempt ID and number. Drain in order before any ACK.
+    pub(super) fn retry_reports(&mut self) -> Result<(), Error> {
+        while let Some(pending) = self.ledger.pending_report()? {
+            match self
+                .ledger
+                .authority()
+                .report(&pending.0, pending.1.clone())
+            {
+                Ok(_) => self.ledger.reported(&pending)?,
+                Err(Failed::Refused(r)) if r.why == Reason::Leaving && self.pending.is_some() => {
+                    break;
+                }
                 Err(_) => return Err(Error::Account),
             }
         }
-        self.reports.push_back((account.clone(), report));
         Ok(())
     }
 
-    /// The sender calls this after dropping the send future, before any ACK.
-    pub(super) fn retry_reports(&mut self) -> Result<(), Error> {
-        while let Some((account, report)) = self.reports.front() {
-            self.ledger
-                .authority()
-                .report(account, report.clone())
-                .map_err(|_| Error::Account)?;
-            self.reports.pop_front();
+    pub(crate) fn confirm_gone(&mut self, binding: &Session) -> Result<(), Error> {
+        let id = &binding.launch.session_id;
+        let v = self.ledger.view(id)?.ok_or(Error::Stale)?;
+        if self.phase != super::Phase::Online
+            || self.pending.is_some()
+            || &v.binding != binding
+            || binding.worker.is_none()
+            || self.workers.get(id).is_some_and(super::wire::live)
+        {
+            return Err(Error::Conflict);
         }
-        Ok(())
+        self.worker_gone(&v)
+    }
+
+    pub(super) fn worker_gone(&mut self, v: &View) -> Result<(), Error> {
+        if !v.exited {
+            let mut next = v.clone();
+            let report = self
+                .exit(&mut next)?
+                .map(|(a, what)| Self::report(v, &a, what));
+            self.ledger.bind(&next, Some(v), report)?;
+        }
+        self.retry_reports()
+    }
+
+    fn exit(&self, next: &mut View) -> Result<Option<(Attempt, Reported)>, Error> {
+        next.exited = true;
+        next.ready = None;
+        next.held = true;
+        Ok(self
+            .ledger
+            .start_for(&next.binding)?
+            .map(|r| (r.request.attempt, Reported::Ended)))
     }
 
     pub(crate) fn confirm_review(&mut self, a: &Attempt) -> Result<(), Error> {
         let view = self.ledger.view(&a.session)?.ok_or(Error::Stale)?;
-        let r = self.prompt(&view, &a.attempt_id)?.ok_or(Error::Stale)?;
+        let r = self.ledger.receipt(&a.attempt_id)?.ok_or(Error::Stale)?;
         if &r.request.attempt != a
+            || a.epoch != view.binding.epoch
+            || match r.request.action {
+                Action::Start => {
+                    (view.binding.worker.is_some() && !view.exited)
+                        || self.workers.get(&a.session).is_some_and(super::wire::live)
+                }
+                Action::Prompt(_) => r.worker != view.binding.worker,
+                _ => true,
+            }
             || !matches!(r.outcome, Outcome::Unknown(_))
             || view.turn.is_some()
             || self.pending.as_ref() == Some(&a.session)
         {
             return Err(Error::Conflict);
         }
-        self.ledger.confirm_review(a)?;
-        self.report(&view, a, Reported::Ended)
+        if !r.reviewed {
+            self.ledger
+                .confirm_review(a, Self::report(&view, a, Reported::Ended))?;
+        }
+        self.retry_reports()
+    }
+
+    pub(super) fn accepted_control(
+        &mut self,
+        session: &str,
+        id: &str,
+        text: &str,
+    ) -> Result<(), Error> {
+        let Some(r) = self.ledger.receipt(id)? else {
+            return Ok(());
+        };
+        let a = &r.request.attempt;
+        if a.session == session
+            && !r.reviewed
+            && matches!(r.outcome, Outcome::Unknown(_))
+            && matches!(
+                r.request.action,
+                Action::Cancel
+                    | Action::Permission { .. }
+                    | Action::StopSession
+                    | Action::Hibernate
+            )
+            && let Some(v) = self.ledger.view(session)?
+            && a.epoch == v.binding.epoch
+            && r.worker == v.binding.worker
+        {
+            self.ledger.settle(
+                a,
+                &Outcome::Written(actor_contract::Written {
+                    tag: actor_contract::WrittenTag::Written,
+                }),
+                text,
+                None,
+            )?;
+        }
+        Ok(())
     }
 
     fn prompt(&self, v: &View, id: &str) -> Result<Option<Receipt>, Error> {
@@ -123,12 +214,15 @@ impl<L: Ledger> Inner<L> {
         {
             return Ok(());
         }
-        self.ledger
-            .settle(a, &super::delivery::not_written(&a.attempt_id), text)?;
-        if matches!(r.request.action, Action::Prompt(_) | Action::Start) {
-            self.report(&view, a, Reported::NotWritten)?;
-        }
-        Ok(())
+        let report = matches!(r.request.action, Action::Prompt(_) | Action::Start)
+            .then(|| Self::report(&view, a, Reported::NotWritten));
+        self.ledger.settle(
+            a,
+            &super::delivery::not_written(&a.attempt_id),
+            text,
+            report,
+        )?;
+        self.retry_reports()
     }
 
     pub(super) fn append(&mut self, v: &View, source: Source<'_>) -> Result<(), Error> {
@@ -138,6 +232,7 @@ impl<L: Ledger> Inner<L> {
         match source.event {
             Some(Event::Ready { .. }) if !v.exited => {
                 if let Some(start) = self.ledger.start_for(&v.binding)?
+                    && !start.reviewed
                     && !matches!(start.outcome, Outcome::NotWritten(_))
                 {
                     next.ready = Some(start.request.attempt.number);
@@ -179,12 +274,7 @@ impl<L: Ledger> Inner<L> {
                 state: WorkerState::Exited | WorkerState::Crashed,
                 ..
             }) => {
-                next.exited = true;
-                next.ready = None;
-                next.held = true;
-                if let Some(start) = self.ledger.start_for(&v.binding)? {
-                    report = Some((start.request.attempt, Reported::Ended));
-                }
+                report = self.exit(&mut next)?;
             }
             Some(Event::Status {
                 state: WorkerState::Draining,
@@ -195,10 +285,9 @@ impl<L: Ledger> Inner<L> {
         let written = report
             .as_ref()
             .and_then(|(a, what)| (*what == Reported::Began).then_some(a));
-        self.ledger.commit_with(source, v, &next, written)?;
-        if let Some((a, what)) = report {
-            self.report(v, &a, what)?;
-        }
-        Ok(())
+        let pending = report.as_ref().map(|(a, what)| Self::report(v, a, *what));
+        self.ledger
+            .commit_with(source, v, &next, written, pending)?;
+        self.retry_reports()
     }
 }

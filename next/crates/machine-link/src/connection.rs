@@ -57,7 +57,6 @@ pub(super) struct Inner<L> {
     phase: Phase,
     workers: BTreeMap<String, WorkerSnapshot>,
     pending: Option<String>,
-    reports: std::collections::VecDeque<(String, account_authority::Report)>,
     controls: std::collections::VecDeque<delivery::Control>,
     changed: bool,
 }
@@ -111,7 +110,6 @@ impl<L: Ledger> Link<L> {
                 phase: Phase::Closed,
                 workers: BTreeMap::new(),
                 pending: None,
-                reports: Default::default(),
                 controls: Default::default(),
                 changed: false,
             }),
@@ -272,11 +270,12 @@ impl<L: Ledger> Inner<L> {
 
     pub(super) fn replay_bound(&mut self, id: &str, stream: &crate::View) -> Result<(), Error> {
         if self.phase == Phase::Online
-            && self
-                .workers
-                .get(id)
-                .is_some_and(|worker| stream.accepts(worker))
+            && let Some(worker) = self.workers.get(id)
+            && stream.accepts(worker)
         {
+            if !wire::live(worker) && !stream.exited {
+                self.worker_gone(stream)?;
+            }
             self.replay(id, stream.cursor())?;
         }
         Ok(())
@@ -324,6 +323,7 @@ impl<L: Ledger> Inner<L> {
         }
         self.close()?;
         self.recover()?;
+        self.retry_reports()?;
         self.connection = id;
         self.socket = Some(socket);
         self.last_frame = (self.clock)();
@@ -353,14 +353,15 @@ impl<L: Ledger> Inner<L> {
             return Err(Error::Limit);
         }
         self.invalidate(&id);
-        let cursor = self
-            .ledger
-            .view(&id)?
-            .filter(|s| s.accepts(&worker))
-            .map(|s| s.cursor());
+        let bound = self.ledger.view(&id)?.filter(|s| s.accepts(&worker));
+        if let Some(v) = &bound
+            && !wire::live(&worker)
+        {
+            self.worker_gone(v)?;
+        }
         self.workers.insert(id.clone(), worker);
-        if let Some(cursor) = cursor {
-            self.replay(&id, cursor)?;
+        if let Some(v) = bound {
+            self.replay(&id, v.cursor())?;
         }
         Ok(())
     }
@@ -418,17 +419,17 @@ impl<L: Ledger> Inner<L> {
                 reason,
                 ..
             } => {
-                if !accepted {
-                    self.ledger.keep(text)?;
-                    if !reason
-                        .as_deref()
-                        .is_some_and(|r| r.starts_with("unhanded:"))
-                    {
-                        return Ok(());
-                    }
-                    self.unhanded(&session_id, &command_id, text)?;
+                if accepted {
+                    return self.accepted_control(&session_id, &command_id, text);
                 }
-                Ok(())
+                self.ledger.keep(text)?;
+                if !reason
+                    .as_deref()
+                    .is_some_and(|r| r.starts_with("unhanded:"))
+                {
+                    return Ok(());
+                }
+                self.unhanded(&session_id, &command_id, text)
             }
             Frame::WorkerEvent {
                 agent_no,

@@ -27,6 +27,10 @@ pub fn runtime(frame: Frame) -> MachineFrame {
     MachineFrame::Runtime { frame }
 }
 
+pub fn live(worker: &WorkerSnapshot) -> bool {
+    !matches!(worker.state, WorkerState::Exited | WorkerState::Crashed)
+}
+
 pub fn command(
     req: &Request,
     stream: &View,
@@ -35,7 +39,7 @@ pub fn command(
     let session_id = req.attempt.session.clone();
     let command_id = req.attempt.attempt_id.clone();
     let command = if req.action == Action::Start {
-        if snapshot.is_some() || stream.binding.worker.is_some() {
+        if snapshot.is_some_and(live) || stream.binding.worker.is_some() {
             return Err(Error::Conflict);
         }
         // EnsureSession has no command ID. A snapshot cannot prove this call.

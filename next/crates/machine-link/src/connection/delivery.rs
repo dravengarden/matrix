@@ -26,6 +26,7 @@ struct Writer<'a, L: Ledger> {
     link: &'a Link<L>,
     conn: Connection,
     finished: bool,
+    started: bool,
 }
 
 impl<L: Ledger> Stream for Writer<'_, L> {
@@ -47,16 +48,26 @@ impl<L: Ledger> Stream for Writer<'_, L> {
         drop(waiter);
         if self.conn != i.connection
             || i.pending.is_none()
-            || i.changed
             || i.phase != Phase::Online
             || i.silent((i.clock)())
         {
             return Poll::Ready(Err(io::ErrorKind::NotConnected.into()));
         }
-        i.socket
+        // A frame may arrive between the last look and this poll. Yield
+        // without writing so the lease can refuse at the next last look.
+        if !self.started && i.changed {
+            cx.waker().wake_by_ref();
+            return Poll::Pending;
+        }
+        let result = i
+            .socket
             .as_mut()
             .ok_or(io::ErrorKind::NotConnected)?
-            .poll_write(cx, bytes)
+            .poll_write(cx, bytes);
+        if matches!(result, Poll::Ready(Ok(n)) if n > 0) {
+            self.started = true;
+        }
+        result
     }
 }
 
@@ -101,6 +112,7 @@ impl<L: Ledger> Link<L> {
             link: self,
             conn,
             finished: false,
+            started: false,
         };
         // A busy account keeps this one claim. Sleep outside the link
         // lock. Only admission is retried, never the send.
@@ -118,6 +130,14 @@ impl<L: Ledger> Link<L> {
                     break tokio::time::timeout(
                         timeout,
                         lease.send(&mut writer, frame.as_bytes(), || {
+                            if self
+                                .0
+                                .inner
+                                .try_lock()
+                                .is_ok_and(|i| i.connection == conn && i.changed)
+                            {
+                                return None;
+                            }
                             guard.valid().then_some(())
                         }),
                     )
@@ -127,15 +147,18 @@ impl<L: Ledger> Link<L> {
             }
         };
         drop(guard);
-        if self.with(|i| Ok(!i.reports.is_empty())).unwrap_or(false) {
+        if self
+            .with(|i| Ok(i.ledger.pending_report()?.is_some()))
+            .unwrap_or(false)
+        {
             tokio::time::sleep(RETRY).await;
         }
         let result = self.with(|i| {
             if i.connection != conn || i.pending.is_none() {
                 return Err(Error::Closed);
             }
-            i.retry_reports()?;
             i.pending = None;
+            i.retry_reports()?;
             let outcome = match sent {
                 Sent::Written => Ok(unknown()),
                 Sent::NotWritten(why) => i.refused(attempt, &why),
@@ -171,6 +194,7 @@ impl<L: Ledger> Inner<L> {
             a,
             &outcome,
             &serde_json::to_string(why).map_err(|_| Error::Account)?,
+            None,
         )?;
         Ok(outcome)
     }
@@ -285,6 +309,7 @@ impl<L: Ledger> Inner<L> {
                     &req.attempt,
                     &outcome,
                     "claim committed without a send guard",
+                    None,
                 )?;
                 return Ok(Err(outcome));
             }
@@ -300,7 +325,7 @@ impl<L: Ledger> Inner<L> {
             } else {
                 let outcome = not_written(id);
                 self.ledger
-                    .settle(&req.attempt, &outcome, "control refused before write")?;
+                    .settle(&req.attempt, &outcome, "control refused before write", None)?;
                 return Ok(Err(outcome));
             }
             return Ok(Err(unknown()));

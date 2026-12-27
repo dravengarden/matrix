@@ -185,6 +185,7 @@ impl Trace {
 #[derive(Clone)]
 pub struct Machine {
     trace: Arc<Mutex<Trace>>,
+    partial: Vec<u8>,
     store: Store,
 }
 
@@ -192,6 +193,7 @@ impl Machine {
     pub fn new(store: &Store, cut: Option<(usize, Edge)>) -> Self {
         Self {
             store: store.clone(),
+            partial: Vec::new(),
             trace: Arc::new(Mutex::new(Trace {
                 cut,
                 ..Trace::default()
@@ -281,21 +283,25 @@ impl Stream for Machine {
     ) -> std::task::Poll<std::io::Result<usize>> {
         use std::task::Poll;
         assert!(self.store.leased());
-        {
+        let taken = {
             let mut trace = self.trace.lock().unwrap();
-            if let Some(limit) = trace.stall {
-                if trace.bytes >= limit {
-                    return Poll::Pending;
-                }
-                let taken = bytes.len().min(limit - trace.bytes);
-                trace.bytes += taken;
-                return Poll::Ready(Ok(taken));
+            let taken = trace.stall.map_or(bytes.len(), |limit| {
+                limit.saturating_sub(trace.bytes).min(bytes.len())
+            });
+            if taken == 0 {
+                return Poll::Pending;
             }
-            trace.bytes += bytes.len();
+            trace.bytes += taken;
+            taken
+        };
+        self.partial.extend_from_slice(&bytes[..taken]);
+        if taken < bytes.len() {
+            return Poll::Ready(Ok(taken));
         }
+        let frame = std::mem::take(&mut self.partial);
         Poll::Ready(
-            self.send(std::str::from_utf8(bytes).unwrap())
-                .map(|_| bytes.len())
+            self.send(std::str::from_utf8(&frame).unwrap())
+                .map(|_| taken)
                 .map_err(|_| std::io::ErrorKind::BrokenPipe.into()),
         )
     }

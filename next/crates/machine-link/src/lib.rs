@@ -50,6 +50,10 @@ pub struct Source<'a> {
     pub event: Option<&'a machine_wire::RuntimeEvent>,
 }
 
+/// Stored by the ledger with the evidence, in commit order for this Machine.
+/// Remove only after the authority has accepted this exact report.
+pub type PendingReport = (String, account_authority::Report);
+
 /// Native adapter over the one attempts table and the transcript. Each
 /// mutation must compare the supplied binding and position in its transaction.
 /// A recorded outcome and its actor inbox entry always commit together.
@@ -68,7 +72,14 @@ pub trait Ledger: Send {
         machine: &str,
         frame: &machine_wire::MachineFrame,
     ) -> Result<Option<(String, Signal)>, Error>;
-    fn bind(&mut self, next: &View, prior: Option<&View>) -> Result<(), Error>;
+    fn pending_report(&self) -> Result<Option<PendingReport>, Error>;
+    fn reported(&mut self, report: &PendingReport) -> Result<(), Error>;
+    fn bind(
+        &mut self,
+        next: &View,
+        prior: Option<&View>,
+        report: Option<PendingReport>,
+    ) -> Result<(), Error>;
     fn view(&self, session: &str) -> Result<Option<View>, Error>;
     fn receipt(&self, id: &str) -> Result<Option<Receipt>, Error>;
     /// The unique latest claimed start in this binding, including a ready worker.
@@ -76,10 +87,16 @@ pub trait Ledger: Send {
     /// Validate the committed payload, epoch, open attempts and permission
     /// uniqueness. Only a fresh exclusive claim can return a write guard.
     fn claim(&mut self, req: &Request, view: &View) -> Result<Self::Guard, Error>;
-    fn settle(&mut self, attempt: &Attempt, outcome: &Outcome, proof: &str) -> Result<(), Error>;
+    fn settle(
+        &mut self,
+        attempt: &Attempt,
+        outcome: &Outcome,
+        proof: &str,
+        report: Option<PendingReport>,
+    ) -> Result<(), Error>;
     /// The service must authenticate and record an explicit person's decision
-    /// for this exact unknown prompt. Preserve its outcome and prevent resend.
-    fn confirm_review(&mut self, attempt: &Attempt) -> Result<(), Error>;
+    /// for this exact unknown prompt or start. Preserve its outcome and prevent resend.
+    fn confirm_review(&mut self, attempt: &Attempt, report: PendingReport) -> Result<(), Error>;
     /// Private evidence log. Never print the raw frame.
     fn keep(&mut self, raw: &str) -> Result<(), Error>;
     fn duplicate(&self, source: &Source<'_>) -> Result<bool, Error>;
@@ -91,6 +108,7 @@ pub trait Ledger: Send {
         prior: &View,
         next: &View,
         written: Option<&Attempt>,
+        report: Option<PendingReport>,
     ) -> Result<(), Error>;
     fn page(&self, session: &str, cursor: &str) -> Result<Page, Error>;
 }
@@ -131,7 +149,12 @@ impl<L: Ledger> Link<L> {
     pub fn bind(&self, session: Session) -> Result<(), Error> {
         self.with(|inner| inner.bind(session))
     }
-    /// Called only by the native owner after explicit review of the named prompt.
+    /// A person verified that this exact worker is gone after an empty inventory.
+    /// Absence alone never ends a binding.
+    pub fn confirm_gone(&self, binding: &Session) -> Result<(), Error> {
+        self.with(|inner| inner.confirm_gone(binding))
+    }
+    /// Called only by the native owner after explicit review of the named prompt or start.
     pub fn confirm_review(&self, attempt: &Attempt) -> Result<(), Error> {
         self.with(|inner| inner.confirm_review(attempt))
     }
