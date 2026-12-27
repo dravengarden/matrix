@@ -1,0 +1,446 @@
+use super::*;
+use a::Outcome;
+use ledger::Status;
+
+fn unknown(session: &str, id: &str) -> Unknown {
+    Unknown {
+        tag: UnknownTag::Unknown,
+        attempt_id: id.into(),
+        link: format!("/sessions/{session}"),
+    }
+}
+fn waiting(reason: Wait) -> Visible {
+    Visible::Waiting(Waiting {
+        tag: WaitingTag::Waiting,
+        reason,
+    })
+}
+fn can_read(owner: &Principal, reg: &Registration) -> bool {
+    owner == &reg.owner || matches!(owner, Principal::Person(_))
+}
+
+impl Joined {
+    pub(super) fn summary(&self, session: &str, reg: &Registration) -> Result<Summary> {
+        let first = self
+            .db
+            .read(&key(session), Some(self.run_revision(session)?))?;
+        let start = match first {
+            None => Start::Pending(Pending {
+                tag: PendingTag::Waiting,
+                reason: "waiting for admission".into(),
+            }),
+            Some(t) => match t.proposal.effects.first() {
+                None => {
+                    let input = self.message(session, &command(&reg.creation))?;
+                    let gate = &input["admission"];
+                    if gate["held"] == true {
+                        Start::Held(Held {
+                            tag: HeldTag::Held,
+                            reason: "Account is on hold.".into(),
+                        })
+                    } else if gate["spaced"] == false || gate["brake"] == true {
+                        Start::Pending(Pending {
+                            tag: PendingTag::Waiting,
+                            reason: if gate["spaced"] == false {
+                                "Waiting for the next permitted start."
+                            } else {
+                                "Starts are paused."
+                            }
+                            .into(),
+                        })
+                    } else {
+                        Start::Held(Held {
+                            tag: HeldTag::Held,
+                            reason: "Start requires review.".into(),
+                        })
+                    }
+                }
+                Some(e) if e.kind != "start_worker" => bail!("unexpected start effect"),
+                Some(e) => match self.db.attempt(&e.effect_id)? {
+                    Some((scope, attempt, _))
+                        if scope != self.scope
+                            || attempt.session != session
+                            || attempt.attempt_id != e.effect_id =>
+                    {
+                        bail!("foreign start")
+                    }
+                    Some((_, _, Some(Outcome::Written(_)))) => Start::Ready(Ready {
+                        tag: ReadyTag::Ready,
+                    }),
+                    Some((_, _, Some(Outcome::NotWritten(n)))) => Start::Refused(Refused {
+                        tag: RefusedTag::Refused,
+                        reason: n.proof,
+                    }),
+                    Some((_, _, Some(Outcome::Unknown(_)))) => {
+                        Start::Unknown(unknown(session, &e.effect_id))
+                    }
+                    None | Some((_, _, None)) => Start::Starting(Starting {
+                        tag: StartingTag::Starting,
+                        attempt_id: e.effect_id.clone(),
+                    }),
+                },
+            },
+        };
+        Ok(Summary {
+            issue: self.issue(session)?,
+            session: session.into(),
+            provider: reg.provider.clone(),
+            start,
+        })
+    }
+
+    fn visible(&self, session: &str, status: Status, state: &Value) -> Result<Visible> {
+        let unavailable = |s: &str| {
+            waiting(Wait::Unavailable(Unavailable {
+                tag: UnavailableTag::Unavailable,
+                reason: s.into(),
+            }))
+        };
+        Ok(match status {
+            Status::Waiting | Status::Evaluated(_)
+                if state.is_null() || self.catalog.pin("session").is_err() =>
+            {
+                unavailable("session Pack unavailable")
+            }
+            Status::Waiting | Status::Evaluated(_) if state["cursor"]["stopped"] == true => {
+                unavailable("stopped, waiting for a person to resume")
+            }
+            Status::Waiting | Status::Evaluated(_) => waiting(Wait::Queued(Queued {
+                tag: QueuedTag::Queued,
+            })),
+            Status::Held(reason) => Visible::Held(Held {
+                tag: HeldTag::Held,
+                reason: reason.trim().chars().take(512).collect(),
+            }),
+            Status::Possible(attempt) => Visible::Sending(Sending {
+                tag: SendingTag::Sending,
+                attempt_id: attempt.attempt_id,
+            }),
+            Status::Recorded(attempt, Outcome::Unknown(_)) => {
+                Visible::Unknown(unknown(session, &attempt.attempt_id))
+            }
+            Status::Recorded(_, Outcome::NotWritten(n)) => Visible::Kept(Kept {
+                tag: KeptTag::Kept,
+                reason: n.proof,
+            }),
+            Status::Recorded(attempt, Outcome::Written(_)) => {
+                let id = attempt.attempt_id;
+                let ended = self.db.read_with(|tx| {
+                    Ok(tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM service_end WHERE session=? AND attempt=?)",
+                        (session, &id),
+                        |r| r.get::<_, bool>(0),
+                    )?)
+                })?;
+                if ended {
+                    match self.answer(session, &id, 0) {
+                        Ok(Some(reply)) => {
+                            return Ok(Visible::Delivered(Delivered {
+                                tag: DeliveredTag::Delivered,
+                                reply: reply.text,
+                                reference: Some(reply.reference),
+                            }));
+                        }
+                        Err(_) => return Ok(Visible::Unknown(unknown(session, &id))),
+                        Ok(None) => {}
+                    }
+                    return Ok(Visible::Ended(Ended {
+                        tag: EndedTag::Ended,
+                        reason: "sent, turn ended without a reply".into(),
+                    }));
+                }
+                let open = state["decisions"].as_array().and_then(|all| {
+                    all.iter().find(|d| {
+                        (d["closed"].is_null() || d["closed"] == false)
+                            && d["answer_id"].is_null()
+                            && d["question"]["source"]["attempt_id"] == id
+                    })
+                });
+                let approval = match open {
+                    Some(d) => match self.approval(session, &id, &d["question"]) {
+                        Ok(q) => Some(q),
+                        Err(_) => {
+                            return Ok(Visible::Held(Held {
+                                tag: HeldTag::Held,
+                                reason: "Question unavailable. Review this turn.".into(),
+                            }));
+                        }
+                    },
+                    None => None,
+                };
+                Visible::Running(Running {
+                    tag: RunningTag::Running,
+                    approval,
+                })
+            }
+        })
+    }
+
+    pub(super) fn prompt_status(&self, session: &str, id: &str) -> Result<Status> {
+        let effect: Option<String> = self.db.read_with(|tx| {
+            Ok(tx.query_row(
+                "SELECT attempt FROM service_ops WHERE session=? AND id=?",
+                (session, id),
+                |row| row.get(0),
+            )?)
+        })?;
+        if let Some(effect) = effect
+            && let Some((scope, attempt, result)) = self.db.attempt(&effect)?
+        {
+            ensure!(
+                scope == self.scope && attempt.session == session,
+                "wrong scope"
+            );
+            return Ok(match result {
+                Some(o) => Status::Recorded(attempt, o),
+                None => Status::Possible(attempt),
+            });
+        }
+        Ok(if self.db.needs_review() {
+            Status::Held("review required".into())
+        } else {
+            Status::Waiting
+        })
+    }
+
+    fn page(&self, session: &str, reg: &Registration, after: u64) -> Result<RecordPage> {
+        let mut operations=self.db.read_with(|tx|{
+            let mut stmt=tx.prepare("SELECT rowid,id FROM service_ops WHERE session=? AND rowid>? ORDER BY rowid LIMIT 33")?;
+            Ok(stmt.query_map((session,after),|row|Ok((row.get::<_,u64>(0)?,row.get::<_,String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?)
+        })?;
+        let next = (operations.len() > 32).then(|| PageCursor {
+            position: operations[31].0,
+        });
+        operations.truncate(32);
+        let actor = key(session);
+        let state = match self.db.read(&actor, None)? {
+            Some(t) => serde_json::from_str(&t.proposal.state).unwrap_or(Value::Null),
+            None => json!({}),
+        };
+        let summary = self.summary(session, reg)?;
+        let held = summary
+            .issue
+            .as_ref()
+            .filter(|i| i.state == IssueState::Held)
+            .map(|i| i.reason.clone());
+        let mut items = Vec::new();
+        for (_, id) in operations {
+            let op = id.strip_prefix("command:").context("invalid operation")?;
+            let data = self.message(session, &id)?;
+            let Some(text) = data["first"]["text"]
+                .as_str()
+                .or_else(|| data["prompt"]["text"].as_str())
+            else {
+                continue;
+            };
+            let mut status = self.prompt_status(session, &id)?;
+            if let Some(reason) = &held
+                && matches!(status, Status::Waiting)
+            {
+                status = Status::Held(reason.clone());
+            }
+            let mut visible = match (&summary.start, &status) {
+                (Start::Refused(r), Status::Waiting) => Visible::Kept(Kept {
+                    tag: KeptTag::Kept,
+                    reason: r.reason.clone(),
+                }),
+                _ => self.visible(session, status, &state)?,
+            };
+            if let Some(reason) = &held
+                && matches!(visible, Visible::Running(_))
+            {
+                visible = Visible::Held(Held {
+                    tag: HeldTag::Held,
+                    reason: reason.clone(),
+                });
+            }
+            items.push(Entry {
+                prompt: op.into(),
+                text: text.into(),
+                state: visible,
+            });
+        }
+        Ok(RecordPage {
+            next,
+            tag: RecordTag::Record,
+            summary,
+            items,
+        })
+    }
+
+    // Only unsettled attempts need a text comparison. Do not materialize
+    // completed turns and their transcript pages to accept a command.
+    fn check_prompt(&self, session: &str, text: &str) -> Result<()> {
+        use rusqlite::OptionalExtension;
+        let mut after = 0;
+        loop {
+            let page = self.db.unresolved(after, 64)?;
+            if page.is_empty() {
+                return Ok(());
+            }
+            for row in page {
+                after = row.cursor;
+                if row.attempt.session != session {
+                    continue;
+                }
+                let id = self.db.read_with(|tx| {
+                    Ok(tx
+                        .query_row(
+                            "SELECT id FROM service_ops WHERE session=? AND attempt=?",
+                            (session, &row.attempt.attempt_id),
+                            |r| r.get::<_, String>(0),
+                        )
+                        .optional()?)
+                })?;
+                if let Some(id) = id {
+                    let body = self.message(session, &id)?;
+                    ensure!(
+                        body["first"]["text"] != text && body["prompt"]["text"] != text,
+                        "unknown attempt"
+                    );
+                }
+            }
+        }
+    }
+
+    pub(super) fn check_action(&self, session: &str, r: &Request) -> Result<()> {
+        match r {
+            Request::Prompt(x) => return self.check_prompt(session, &x.text),
+            Request::Resume(_) => return Ok(()),
+            Request::Stop(_) | Request::Approve(_) => {}
+            _ => bail!("invalid action"),
+        }
+        let latest = self
+            .db
+            .read(&key(session), None)?
+            .context("missing session")?;
+        let state: Value = serde_json::from_str(&latest.proposal.state)?;
+        let current = state["cursor"]["current"].as_str().context("not running")?;
+        let status = self.prompt_status(session, &command(current))?;
+        let Visible::Running(turn) = self.visible(session, status, &state)? else {
+            bail!("not running")
+        };
+        match r {
+            Request::Stop(x) => ensure!(x.prompt == current, "not running"),
+            Request::Approve(x) => ensure!(
+                turn.approval.is_some_and(|q| q.epoch == x.epoch
+                    && q.sequence == x.sequence
+                    && q.request == x.request
+                    && q.options.contains(&x.option)),
+                "stale approval"
+            ),
+            _ => bail!("invalid action"),
+        }
+        Ok(())
+    }
+
+    fn listing(&self, owner: &Principal, after: u64) -> Result<Response> {
+        let mut directory=self.db.read_with(|tx|{
+            let mut stmt=tx.prepare("SELECT rowid,session,registration FROM service_sessions WHERE rowid>? ORDER BY rowid")?;
+            let mut rows=stmt.query([after])?;
+            let mut out=Vec::new();
+            while let Some(row)=rows.next()?{
+                let reg=serde_json::from_slice(&row.get::<_,Vec<u8>>(2)?)?;
+                if can_read(owner,&reg){
+                    out.push((row.get::<_,u64>(0)?,row.get::<_,String>(1)?,reg));
+                    if out.len()==65 {break;}
+                }
+            }
+            Ok(out)
+        })?;
+        let next = (directory.len() > 64).then(|| PageCursor {
+            position: directory[63].0,
+        });
+        directory.truncate(64);
+        let sessions = directory
+            .into_iter()
+            .map(|(_, session, reg)| {
+                let mut summary = self.summary(&session, &reg)?;
+                Self::private_issue(owner, &mut summary);
+                Ok(summary)
+            })
+            .collect::<Result<_>>()?;
+        Ok(Response::Listing(Listing {
+            tag: ListingTag::Listing,
+            sessions,
+            next,
+        }))
+    }
+
+    pub(super) fn read(&self, owner: &Principal, r: &Request) -> Result<Response> {
+        let session = match r {
+            Request::ListSessions(q) => {
+                return self.listing(owner, q.after.as_ref().map_or(0, |c| c.position));
+            }
+            Request::ReadReply(h) => &h.session,
+            Request::History(h) => &h.session,
+            Request::Lookup(h) => &h.session,
+            Request::Reasons(h) => &h.session,
+            _ => bail!("not a read"),
+        };
+        let reg = self
+            .find_registration(session)?
+            .filter(|r| can_read(owner, r))
+            .context("missing session")?;
+        if let Request::ReadReply(q) = r {
+            if let Some(reference) = q
+                .reference
+                .strip_prefix(&format!("/sessions/{session}/question/"))
+            {
+                let (seq, attempt) = reference.split_once('/').context("wrong reference")?;
+                let (_, page) = self.question_page(session, attempt, seq.parse()?, q.offset)?;
+                ensure!(page.reference == q.reference, "wrong reference");
+                return Ok(Response::ReplyPage(page));
+            }
+            let prefix = format!("/sessions/{session}/transcript/");
+            let id = q
+                .reference
+                .strip_prefix(&prefix)
+                .context("wrong reference")?;
+            return self
+                .answer(session, id, q.offset)?
+                .map(Response::ReplyPage)
+                .context("missing reply");
+        }
+        let after=match r {
+            Request::History(q)=>q.after.as_ref().map_or(0,|c|c.position),
+            Request::Reasons(q)=>q.after.as_ref().map_or(0,|c|c.position),
+            Request::Lookup(q)=>self.db.read_with(|tx|Ok(tx.query_row("SELECT coalesce(min(rowid)-1,0) FROM service_ops WHERE session=? AND (attempt=? OR id=?)",(session,&q.operation,command(&q.operation)),|row|row.get(0))?))?,
+            _=>0,
+        };
+        let mut page = self.page(session, &reg, after)?;
+        Self::private_issue(owner, &mut page.summary);
+        if matches!(owner, Principal::Agent(_)) {
+            for entry in &mut page.items {
+                if let Visible::Held(h) = &mut entry.state {
+                    h.reason = "Person review required.".into();
+                }
+            }
+        }
+        if let Request::Lookup(x) = r {
+            ensure!(
+                x.operation == reg.creation
+                    || self.review_exists(session, &x.operation)?
+                    || self
+                        .db
+                        .item(&key(session), &command(&x.operation))?
+                        .is_some()
+                    || self
+                        .db
+                        .attempt(&x.operation)?
+                        .is_some_and(|(_, a, _)| a.session == *session),
+                "unknown attempt"
+            );
+            return Ok(Response::LookupResult(LookupResult {
+                tag: LookupResultTag::LookupResult,
+                operation: x.operation.clone(),
+                record: page,
+            }));
+        }
+        if matches!(r, Request::Reasons(_)) {
+            page.items
+                .retain(|i| !matches!(i.state, Visible::Delivered(_)))
+        }
+        Ok(Response::RecordPage(page))
+    }
+}

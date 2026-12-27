@@ -6,13 +6,13 @@
 //! use pack_host::Pack;
 //! ```
 //!
-//! An exclusive input boundary for one Pack. The caller owns commits and effects.
+//! A bounded input boundary for one Pack. The caller owns commits and effects.
 //! A stopped isolate never causes an input to be tried automatically.
 mod contract;
 mod lanes;
 mod turn;
 pub use lanes::Priority;
-pub use turn::{Snapshot, TurnHost};
+pub use turn::{Cause, Snapshot, TurnHost};
 mod plugins;
 pub use plugins::{Catalog, Directory, Pinned};
 mod runtime;
@@ -22,8 +22,9 @@ use actor_contract::Proposal;
 use anyhow::{Context, Result, ensure};
 use runtime::Isolate;
 pub use runtime::Runtime;
+use std::sync::Mutex;
 use std::{collections::BTreeMap, time::Duration};
-use tokio::time::timeout;
+use tokio::sync::Semaphore;
 
 struct Pack {
     source: String,
@@ -73,12 +74,17 @@ impl std::fmt::Debug for Rejected {
 }
 impl std::error::Error for Rejected {}
 
+const PARALLEL: usize = 2;
+const WAITING: usize = 128;
+
 struct Host {
     runtime: Runtime,
     limits: Limits,
     pack: Pack,
     samples: Vec<Sample>,
-    isolate: Option<Isolate>,
+    admission: Semaphore,
+    workers: Semaphore,
+    idle: Mutex<Vec<Isolate>>,
 }
 
 impl Host {
@@ -101,33 +107,73 @@ impl Host {
             limits,
             pack,
             samples: samples.to_vec(),
-            isolate: Some(isolate),
+            admission: Semaphore::new(PARALLEL + WAITING),
+            workers: Semaphore::new(PARALLEL),
+            idle: Mutex::new(vec![isolate]),
         })
     }
 
-    /// Explicitly restart after cancellation or a transport failure. Only
-    /// recorded fixtures are evaluated. No live input is replayed.
-    async fn restart(&mut self) -> Result<()> {
+    async fn restart(&self) -> Result<()> {
+        let _all = self
+            .workers
+            .try_acquire_many(PARALLEL as u32)
+            .context("Pack busy")?;
         let candidate = self
             .runtime
             .prepare(&self.pack, &self.samples, self.limits)
             .await?;
-        self.isolate = Some(candidate);
+        *self.idle.lock().unwrap() = vec![candidate];
         Ok(())
     }
 
-    async fn turn(&mut self, input: &[u8]) -> Result<(String, Proposal)> {
-        let id = check_input(input)?;
-        // Own the child across await. Cancellation or timeout drops and kills it.
-        let mut isolate = self.isolate.take().context("Pack stopped")?;
-        let bytes = timeout(
-            self.limits.deadline,
-            isolate.exchange("/transition", input, self.limits.bytes),
+    async fn checkout(
+        &self,
+    ) -> Result<(
+        tokio::sync::SemaphorePermit<'_>,
+        tokio::sync::SemaphorePermit<'_>,
+        Isolate,
+    )> {
+        let place = self.admission.try_acquire().context("Pack queue full")?;
+        let worker = self.workers.acquire().await?;
+        // Each vacant slot gets one bounded preparation with recorded inputs.
+        // A failed exchange drops its child. Never retry the live request.
+        let idle = self.idle.lock().unwrap().pop();
+        let isolate = match idle {
+            Some(child) => child,
+            None => {
+                self.runtime
+                    .prepare(&self.pack, &self.samples, self.limits)
+                    .await?
+            }
+        };
+        Ok((place, worker, isolate))
+    }
+
+    async fn turn(&self, input: &[u8]) -> turn::Evaluation<(String, Proposal)> {
+        let unseen = |error| (Cause::NotEvaluated, error);
+        let id = check_input(input).map_err(unseen)?;
+        let (_place, _worker, mut isolate) = self.checkout().await.map_err(unseen)?;
+        let deadline = tokio::time::Instant::now() + self.limits.deadline;
+        let stream = tokio::time::timeout_at(deadline, isolate.connect())
+            .await
+            .context("Pack connect timeout")
+            .map_err(unseen)?
+            .map_err(unseen)?;
+        let failed = |error| (Cause::Failed, error);
+        let bytes = tokio::time::timeout_at(
+            deadline,
+            Isolate::send(stream, "/transition", input, self.limits.bytes),
         )
         .await
-        .context("Pack timeout")??;
-        self.isolate = Some(isolate);
-        Ok((id, self.runtime.answer(bytes)?))
+        .context("Pack timeout")
+        .map_err(failed)?
+        .map_err(failed)?;
+        self.idle.lock().unwrap().push(isolate);
+        let proposal = self
+            .runtime
+            .answer(bytes)
+            .map_err(|e| (Cause::AnswerRefused, e))?;
+        Ok((id, proposal))
     }
 }
 

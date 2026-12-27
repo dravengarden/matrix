@@ -132,6 +132,18 @@ impl Fake {
 impl Backend for Fake {
     async fn execute(&self, caller: Caller, request: Request) -> Result<Response, Problem> {
         request.validate()?;
+        let command = request.key().is_some();
+        self.execute_inner(caller, request).map_err(|mut e| {
+            // The in-memory fixture returns domain errors before inserting its receipt.
+            if command && e.field != "state" && !e.rule.starts_with("not accepted: ") {
+                e.rule = format!("not accepted: {}", e.rule);
+            }
+            e
+        })
+    }
+}
+impl Fake {
+    fn execute_inner(&self, caller: Caller, request: Request) -> Result<Response, Problem> {
         let mut memory = self
             .state
             .lock()
@@ -139,6 +151,11 @@ impl Backend for Fake {
         let Some((operation, session)) = request.key() else {
             return memory.read(&caller, &request);
         };
+        if matches!(request, Request::Approve(_) | Request::Resume(_))
+            && !matches!(caller, Caller::Person { .. })
+        {
+            return Err(problem("caller", "not accepted: person required", ""));
+        }
         let creating = matches!(request, Request::Create(_));
         let mut receipt = Accepted {
             start: None,
@@ -157,6 +174,14 @@ impl Backend for Fake {
         } else {
             let provider = match &request {
                 Request::Create(x) => &x.provider,
+                Request::Prompt(_)
+                    if memory
+                        .sessions
+                        .get(session)
+                        .is_none_or(|s| s.owner != caller) =>
+                {
+                    return Err(missing(session));
+                }
                 _ => &memory.owned(&caller, session)?.provider,
             };
             let plugin = memory.plugins.get(provider).ok_or_else(|| {
@@ -212,6 +237,7 @@ fn approval(request: &str, sequence: u64) -> Approval {
         request: request.into(),
         epoch: 1,
         sequence,
+        reference: None,
         question: "Deliver this fixture prompt?".into(),
         options: vec!["allow".into(), "deny".into()],
     }
@@ -253,6 +279,7 @@ impl Session {
 
     fn summary(&self, attempts: &Attempts) -> Summary {
         Summary {
+            issue: None,
             session: self.id.clone(),
             provider: self.provider.clone(),
             start: self.start(attempts),
@@ -283,6 +310,7 @@ impl Session {
                     Outcome::Confirmed => Visible::Delivered(Delivered {
                         tag: DeliveredTag::Delivered,
                         reply: "fixture reply".into(),
+                        reference: None,
                     }),
                 },
                 Stage::Pending => match (&summary.start, self.unavailable(memory)) {
@@ -306,6 +334,7 @@ impl Session {
             });
         }
         RecordPage {
+            next: None,
             tag: RecordTag::Record,
             summary,
             items,
@@ -327,7 +356,7 @@ impl Memory {
     fn owned(&self, caller: &Caller, id: &str) -> Result<&Session, Problem> {
         self.sessions
             .get(id)
-            .filter(|s| &s.owner == caller)
+            .filter(|s| &s.owner == caller || matches!(caller, Caller::Person { .. }))
             .ok_or_else(|| missing(id))
     }
 
@@ -335,11 +364,12 @@ impl Memory {
         let session = match request {
             Request::ListSessions(_) => {
                 return Ok(Response::Listing(Listing {
+                    next: None,
                     tag: ListingTag::Listing,
                     sessions: self
                         .sessions
                         .values()
-                        .filter(|s| &s.owner == caller)
+                        .filter(|s| &s.owner == caller || matches!(caller, Caller::Person { .. }))
                         .map(|s| s.summary(&self.attempts))
                         .collect(),
                 }));
@@ -373,6 +403,7 @@ impl Memory {
                     record: session.page(self, false),
                 }));
             }
+            Request::ReadReply(x) => return Err(missing(&x.session)),
             Request::History(x) => &x.session,
             Request::Reasons(x) => &x.session,
             _ => unreachable!("mutation"),
@@ -463,6 +494,13 @@ impl Memory {
                     text: x.text.clone(),
                     stage: Stage::Pending,
                 });
+            }
+            Request::Dismiss(_) | Request::Reevaluate(_) | Request::Resume(_) => {
+                return Err(problem(
+                    "session",
+                    "no stopped queue in the basic fixture",
+                    session,
+                ));
             }
             Request::Stop(x) => {
                 let item = s

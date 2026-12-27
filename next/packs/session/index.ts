@@ -11,16 +11,30 @@ function read(data: string): unknown {
 }
 function badCommand(error: S.Refusal, fallback: string): S.Refusal {
   if (error.field === "first.text" || error.field === "prompt.text")
-    return new S.Refusal(error.field, "Prompt text must be at most 8192 characters.");
+    return new S.Refusal(
+      error.field,
+      "Prompt text must be at most 8192 characters.",
+    );
   return new S.Refusal("input.payload", fallback);
 }
 
+function rejected(state: string, reason: string): A.T_Proposal | A.Refusal {
+  return A.decodeProposal({
+    answer: { tag: "not_accepted", reason },
+    state,
+    log: [reason],
+    messages: [],
+    timers: [],
+    effects: [],
+  });
+}
 function reduce(ctx: Context, state: string, input: A.T_Input): Result {
   if (state === "") {
     if (input.tag !== "message")
       return new S.Refusal("input.tag", "Create the session first.");
     const c = S.decodeCommand(read(input.payload));
-    if (c instanceof S.Refusal) return badCommand(c, "Expected a valid creation request.");
+    if (c instanceof S.Refusal)
+      return badCommand(c, "Expected a valid creation request.");
     if (c.tag !== "create")
       return new S.Refusal(
         "input.payload",
@@ -41,7 +55,8 @@ function reduce(ctx: Context, state: string, input: A.T_Input): Result {
       "state",
       "Session state is unreadable. Keep the prior record.",
     );
-  if (s.restored) return { state: s, reason: s.reason, effects: [] };
+  if (s.restored)
+    return { declined: true, state: s, reason: s.reason, effects: [] };
   switch (input.tag) {
     case "message": {
       const c = S.decodeCommand(read(input.payload));
@@ -71,12 +86,24 @@ export function propose(raw: unknown, core: Core): A.T_Proposal | A.Refusal {
     const a = A.decodeActorInput(raw);
     if (a instanceof A.Refusal) return new A.Refusal(a.field, a.rule);
     const result = reduce({ core, input: a.input_id }, a.state, a.input);
+    if (
+      result instanceof S.Refusal &&
+      a.input.tag === "message" &&
+      (result.field === "provider" ||
+        result.field === "first.text" ||
+        result.field === "prompt.text")
+    )
+      return rejected(a.state, result.rule);
     if (result instanceof S.Refusal)
       return new A.Refusal(
         result.field === "" ? "turn" : result.field,
         result.rule,
       );
     const state = JSON.stringify(result.state);
+    // Keep headroom for Stop and terminal events even with a full queue.
+    const message = a.input.tag === "message";
+    if (message && result.declined === true)
+      return rejected(a.state, result.reason);
     if (!A.isState(state))
       return new A.Refusal("state", "Session storage limit reached.");
     const timers = result.effects.map((e) => ({
@@ -85,12 +112,15 @@ export function propose(raw: unknown, core: Core): A.T_Proposal | A.Refusal {
     }));
     const proposal = A.decodeProposal({
       state,
+      ...(message ? { answer: { tag: "accepted" } } : {}),
       log: [result.reason],
       messages: [],
       timers,
       effects: result.effects,
     });
-    return proposal instanceof A.Refusal ? new A.Refusal(proposal.field, proposal.rule) : proposal;
+    return proposal instanceof A.Refusal
+      ? new A.Refusal(proposal.field, proposal.rule)
+      : proposal;
   } catch {
     return new A.Refusal();
   }

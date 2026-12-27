@@ -1,0 +1,342 @@
+//! Native intake, followed by Pack decisions and separate, numbered dispatch.
+//! Only the fixture transport is enabled until the Machine can prove a start.
+mod account;
+pub use account::{AccountRefusal, PrivatePlacement, account_policy, account_refusal};
+mod actor;
+mod dismiss;
+mod dispatch;
+mod machine;
+pub use machine::{MachineJournal, MachineRoute};
+mod events;
+mod idle;
+mod recovery;
+mod reply;
+pub use dispatch::Reservation;
+mod view;
+
+use crate::{
+    generated::*,
+    http::{Backend, Caller},
+    problem,
+};
+use a::Ledger;
+use actor_contract as a;
+use anyhow::{Context, Result, bail, ensure};
+use ledger::Journal;
+use pack_host::{Catalog, Pinned};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{collections::BTreeMap, sync::Arc};
+
+/// Trusted admission snapshot for intake. The writer separately checks authority.
+#[derive(Clone, Copy)]
+pub enum StartGate {
+    Open,
+    Held,
+    Spacing,
+    Brake,
+}
+
+#[derive(Clone)]
+pub struct Joined {
+    db: Journal,
+    catalog: Arc<Catalog>,
+    scope: String,
+    idle_plugins: std::collections::BTreeSet<String>,
+    gate: Arc<dyn Fn(&str) -> StartGate + Send + Sync>,
+    now: Arc<dyn Fn() -> u64 + Send + Sync>,
+    dispatch: Arc<tokio::sync::Notify>,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Registration {
+    owner: Principal,
+    provider: String,
+    digest: String,
+    creation: String,
+    #[serde(default)]
+    idle_restart: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+enum Principal {
+    Person(String),
+    Agent(String),
+}
+
+impl Principal {
+    fn sender(&self) -> &'static str {
+        match self {
+            Self::Person(_) => "person",
+            Self::Agent(_) => "agent",
+        }
+    }
+    pub(super) fn by(&self) -> account_authority::By {
+        match self {
+            Self::Person(_) => account_authority::By::Person,
+            Self::Agent(_) => account_authority::By::Program,
+        }
+    }
+}
+
+fn key(session: &str) -> String {
+    format!("session:{session}")
+}
+fn command(id: &str) -> String {
+    format!("command:{id}")
+}
+
+struct Intake {
+    input: a::Input,
+    registration: Registration,
+    caller: Principal,
+    id: String,
+    create: bool,
+    stop: Option<String>,
+}
+
+impl Joined {
+    /// The fixture routes one host-approved account per journal.
+    pub fn new(db: Journal, catalog: Arc<Catalog>, scope: String) -> Self {
+        let service = Self {
+            now: Arc::new(|| {
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis()
+                    .try_into()
+                    .unwrap_or(u64::MAX)
+            }),
+            dispatch: Arc::default(),
+            db,
+            catalog,
+            scope,
+            idle_plugins: Default::default(),
+            gate: Arc::new(|_| StartGate::Held),
+        };
+        service.check_pending();
+        service
+    }
+    /// One service clock for command deadlines and the dispatcher.
+    pub fn with_clock(mut self, now: impl Fn() -> u64 + Send + Sync + 'static) -> Self {
+        self.now = Arc::new(now);
+        self
+    }
+    /// Install only after opening the authority with a checked private placement.
+    /// Without a host-supplied gate, both new and recovered starts stay held.
+    pub fn with_admission(
+        mut self,
+        gate: impl Fn(&str) -> StartGate + Send + Sync + 'static,
+    ) -> Self {
+        self.gate = Arc::new(gate);
+        self
+    }
+
+    fn find_registration(&self, session: &str) -> Result<Option<Registration>> {
+        use rusqlite::OptionalExtension;
+        self.db.read_with(|tx| {
+            let bytes = tx
+                .query_row(
+                    "SELECT registration FROM service_sessions WHERE session=?",
+                    [session],
+                    |r| r.get::<_, Vec<u8>>(0),
+                )
+                .optional()?;
+            Ok(bytes.map(|b| serde_json::from_slice(&b)).transpose()?)
+        })
+    }
+
+    fn provider(&self, reg: &Registration) -> Result<Pinned> {
+        let pin = self.catalog.pin(&reg.provider)?;
+        ensure!(
+            pin.digest() == reg.digest && pin.manifest().machine_program.is_some(),
+            "unavailable provider"
+        );
+        Ok(pin)
+    }
+
+    async fn accept(&self, caller: Principal, request: &Request) -> Result<Response> {
+        let (op, session) = request.key().context("expected command")?;
+        let mut registration = self.find_registration(session)?;
+        let create = matches!(request, Request::Create(_));
+        if let Request::Create(c) = request
+            && registration.is_none()
+        {
+            ensure!(
+                session.starts_with("n-") && session.len() > 2,
+                "invalid session"
+            );
+            let provider = self.catalog.pin(&c.provider)?;
+            registration = Some(Registration {
+                owner: caller.clone(),
+                provider: c.provider.clone(),
+                digest: provider.digest().into(),
+                creation: op.into(),
+                idle_restart: idle::permits_idle(&c.provider)
+                    && self.idle_plugins.contains(provider.digest()),
+            });
+        }
+        let reg = registration
+            .as_mut()
+            .filter(|r| {
+                r.owner == caller
+                    || (matches!(caller, Principal::Person(_))
+                        && matches!(
+                            request,
+                            Request::Approve(_) | Request::Resume(_) | Request::Stop(_)
+                        ))
+            })
+            .context("unknown session")?;
+        let by = caller.sender();
+        let submit = |text: &str| json!({"id":op,"text":text,"by":by});
+        let message = match request {
+            Request::Create(c) => {
+                ensure!(
+                    reg.creation == op && reg.provider == c.provider,
+                    "session already exists"
+                );
+                // Host-selected start data belongs to the original receipt.
+                // A later cold start can select a different provider version.
+                let (provider, admission) = if self.db.item(&key(session), &command(op))?.is_some()
+                {
+                    let original = self.message(session, &command(op))?;
+                    (original["provider"].clone(), original["admission"].clone())
+                } else {
+                    (idle::provider_data(reg), self.admission(session))
+                };
+                let mut body = json!({"tag":"create","session":session,"provider":provider,"admission":admission});
+                if let Some(text) = &c.first {
+                    body["first"] = submit(text);
+                }
+                body
+            }
+            Request::Prompt(c) => {
+                let mut body = json!({"tag":"submit","prompt":submit(&c.text)});
+                let start = if self.db.item(&key(session), &command(op))?.is_some() {
+                    self.message(session, &command(op))?.get("start").cloned()
+                } else {
+                    self.restart_gate(session, reg)?
+                };
+                if let Some(start) = start {
+                    body["start"] = start;
+                }
+                body
+            }
+            Request::Approve(c) => {
+                ensure!(by == "person", "person required");
+                json!({"tag":"approve","by":by,"epoch":c.epoch,"sequence":c.sequence,"request":c.request,"option":c.option})
+            }
+            Request::Resume(_) => {
+                ensure!(by == "person", "person required");
+                json!({"tag":"resume","by":by})
+            }
+            Request::Stop(c) => json!({"tag":"stop","prompt":c.prompt}),
+            _ => bail!("not a command"),
+        };
+        let input = a::Message {
+            tag: a::MessageTag::Message,
+            payload: message.to_string(),
+        };
+        let actor = key(session);
+        let id = command(op);
+        if let Some(previous) = self.db.item(&actor, &id)? {
+            let recorded: Vec<u8> = self.db.read_with(|tx| {
+                Ok(tx.query_row(
+                    "SELECT principal FROM service_ops WHERE session=? AND id=?",
+                    (session, &id),
+                    |row| row.get(0),
+                )?)
+            })?;
+            ensure!(
+                previous.input == a::Input::Message(input)
+                    && serde_json::from_slice::<Principal>(&recorded)? == caller,
+                "operation conflict"
+            );
+        } else {
+            ensure!(!self.review_exists(session, op)?, "operation conflict");
+            if !create {
+                ensure!(
+                    matches!(request, Request::Stop(_)) || !self.blocked(session)?,
+                    "session held"
+                );
+                self.check_action(session, request)?;
+            }
+            let intake = Intake {
+                input: a::Input::Message(input),
+                registration: reg.clone(),
+                caller,
+                id,
+                create,
+                stop: match request {
+                    Request::Stop(q) => Some(q.prompt.clone()),
+                    _ => None,
+                },
+            };
+            let result = self
+                .run_input(session, (self.now)(), None, Some(intake))
+                .await?;
+            ensure!(result == a::Commit::Committed, "concurrent change");
+        }
+        Ok(Response::Accepted(Accepted {
+            tag: AcceptedTag::Accepted,
+            session: session.into(),
+            operation: op.into(),
+            start: if create {
+                Some(
+                    self.summary(session, reg)
+                        .context("committed, receipt unavailable")?
+                        .start,
+                )
+            } else {
+                None
+            },
+        }))
+    }
+}
+
+impl Backend for Joined {
+    async fn execute(&self, caller: Caller, request: Request) -> Result<Response, Problem> {
+        request.validate()?;
+        let owner = match caller {
+            Caller::Person { subject } => Principal::Person(subject),
+            Caller::AgentSession { session } => Principal::Agent(session),
+        };
+        let result = if let Request::Dismiss(q) = &request {
+            self.dismiss(&owner, q)
+        } else if let Request::Reevaluate(q) = &request {
+            self.reevaluate(&owner, q).await
+        } else if request.key().is_some() {
+            self.accept(owner, &request).await
+        } else {
+            self.read(&owner, &request)
+        };
+        result.map_err(|err| {
+            let reason = err.to_string();
+            let reason = reason
+                .strip_prefix("not accepted: ")
+                .unwrap_or(match reason.as_str() {
+                    "person required"
+                    | "session held"
+                    | "wrong held input"
+                    | "unknown session"
+                    | "operation conflict"
+                    | "stale approval"
+                    | "not running"
+                    | "unknown attempt"
+                    | "session already exists"
+                    | "invalid session"
+                    | "unavailable provider" => &reason,
+                    _ => "unavailable, inspect history before acting",
+                });
+            let rule = if request.key().is_none() {
+                reason.to_owned()
+            } else if reason.starts_with("unavailable,") {
+                "outcome unknown, look up the same operation ID before acting".into()
+            } else {
+                format!("not accepted: {reason}")
+            };
+            problem("operation", &rule.chars().take(256).collect::<String>(), "")
+        })
+    }
+}

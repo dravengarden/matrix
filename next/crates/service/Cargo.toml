@@ -8,6 +8,16 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+provider-signals = { path = "../provider-signals", optional = true }
+machine-wire = { path = "../machine-wire", optional = true }
+actor-contract = { workspace = true, optional = true }
+ledger = { path = "../ledger", optional = true }
+rusqlite = { version = "0.42", features = ["bundled","fallible_uint"], optional = true }
+transcript = { path = "../transcript", optional = true }
+anyhow = { version = "1", optional = true }
+pack-host = { path = "../pack-host", optional = true }
+account-authority = { path = "../account-authority", optional = true }
+machine-link = { path = "../machine-link", optional = true }
 serde.workspace = true
 serde_json.workspace = true
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"], optional = true }
@@ -15,8 +25,14 @@ tokio = { version = "1", features = ["rt", "macros", "net"], optional = true }
 
 [features]
 default = ["server"]
-server = ["dep:axum", "dep:tokio"]
+server = ["dep:provider-signals", "dep:machine-wire", "dep:axum", "dep:tokio", "dep:actor-contract", "dep:anyhow", "dep:pack-host", "dep:account-authority", "dep:machine-link", "dep:ledger", "dep:transcript", "dep:rusqlite"]
 
 [[bin]]
 name = "service"
 required-features = ["server"]
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+machine-fake = { path = "../machine-fake" }
+machine-wire = { path = "../machine-wire" }
+tempfile = "3"

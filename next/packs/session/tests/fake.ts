@@ -43,23 +43,23 @@ export function fake({
       if (g === undefined || g.held) return no("held");
       if (!g.spaced) return no("spacing");
       if (g.brake) return no("brake");
-      if (s.starts >= 6) return no("limit");
+      if (s.epoch === Number.MAX_SAFE_INTEGER) return no("limit");
       return yes(
         {
           ...s,
           phase: "starting",
           epoch: s.epoch + 1,
-          starts: s.starts + 1,
+          starts: Math.min(s.starts + 1, Number.MAX_SAFE_INTEGER),
           attempt_id: next,
-          through: 0,
         },
         "start_worker",
       );
     case "resume":
+      if (stop_id !== undefined) return no("busy");
       return dispatch({ ...s, stopped: false }, next);
     case "stop":
-      if (s.stopped) return no("duplicate");
-      if (current === undefined || stop_id !== undefined)
+      if (stop_id !== undefined) return no("duplicate");
+      if (current === undefined || s.missing_until !== 0)
         return yes({ ...s, stopped: true });
       return yes({ ...s, stopped: true, stop_id: next }, "stop");
     case "restart":
@@ -95,9 +95,12 @@ export function fake({
       const a = t.source;
       if (
         a === undefined ||
-        a.attempt_id !== attempt_id ||
+        s.phase === "cold" ||
         a.epoch !== s.epoch ||
-        current === undefined
+        (t.operation !== "exit" &&
+          (current === undefined ||
+            a.attempt_id !== attempt_id ||
+            a.attempt_id !== t.attempt_id))
       )
         return no("stale");
       if (a.sequence <= s.through) return no("duplicate");
@@ -106,6 +109,11 @@ export function fake({
           state: { ...s, missing_until: Math.max(a.sequence, s.missing_until) },
           code: "gap",
         };
+      if (
+        a.sequence < s.missing_until &&
+        (t.operation === "exit" || t.operation === "finished")
+      )
+        return no("gap");
       const seq = {
         through: a.sequence,
         missing_until: a.sequence >= s.missing_until ? 0 : s.missing_until,
