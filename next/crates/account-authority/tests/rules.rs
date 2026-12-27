@@ -270,6 +270,31 @@ fn after_a_release_the_sessions_take_turns() {
 }
 
 #[test]
+fn what_no_person_sends_waits_longer_while_the_account_recovers() {
+    let world = World::new();
+    world.worker("a", 1);
+    world.worker("b", 2);
+    world.accounts.recover(ACCOUNT).unwrap();
+    world.time.pass(15 * SECOND);
+    let program = by(By::Program, turn("a", 3, 1));
+    assert_eq!(why(&world, &program), Reason::Pace);
+    whole(&world, &turn("b", 4, 2));
+    world.time.pass(30 * SECOND);
+    whole(&world, &program);
+}
+
+#[test]
+fn a_sign_in_that_ended_stays_so_after_a_restart() {
+    let mut world = World::new();
+    world.accounts.logged_out(ACCOUNT, "machine").unwrap();
+    restart(&mut world);
+    world.time.pass(MINUTE);
+    let late = world.accounts.logged_in(ACCOUNT, login(1));
+    assert_eq!(late, Ok(Answer::Late));
+    assert_eq!(why(&world, &start("s", 1)), Reason::Login);
+}
+
+#[test]
 fn a_restart_and_a_connection_begin_the_turns_again() {
     let mut world = World::new();
     world.worker("a", 1);
