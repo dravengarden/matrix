@@ -45,6 +45,7 @@ pub(super) struct Inner<L> {
     phase: Phase,
     workers: BTreeMap<String, WorkerSnapshot>,
     pending: Option<String>,
+    reports: std::collections::VecDeque<(String, account_authority::Report)>,
     controls: std::collections::VecDeque<delivery::Control>,
     changed: bool,
 }
@@ -66,6 +67,7 @@ impl<L: Ledger> Link<L> {
                 phase: Phase::Closed,
                 workers: BTreeMap::new(),
                 pending: None,
+                reports: Default::default(),
                 controls: Default::default(),
                 changed: false,
             }),

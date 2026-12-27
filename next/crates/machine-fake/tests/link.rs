@@ -705,14 +705,14 @@ fn leases_track_the_numbered_start_and_turn_through_end() {
     let c = open(&link, &peer, "active", vec![worker(0)]).unwrap();
     let start = account(&store).sessions["n-a"].start.clone().unwrap();
     assert_eq!(start.stage, account_authority::Stage::Began);
-    assert!(!start.attempt.confirms);
+    assert_eq!(account(&store).handover, 1);
     let a = commit(&store, "a", Action::Prompt("hello".into()));
     unknown(run(link.write(&a, "hello")));
     let sent = account(&store).sessions["n-a"].turn.clone().unwrap();
     assert_eq!(sent.stage, account_authority::Stage::Sent);
     assert_eq!(sent.attempt.worker, Some(start.attempt.number));
     assert_eq!(sent.attempt.number, a.number);
-    assert!(!sent.attempt.confirms);
+
     peer.deliver(&link, c, &started(1, "a"), 3).unwrap();
     assert_eq!(
         account(&store).sessions["n-a"].turn.as_ref().unwrap().stage,
@@ -1379,4 +1379,103 @@ fn a_reader_wakes_the_waiting_lease_without_an_interrupted_write() {
         unknown(pending.await);
     });
     assert_eq!(peer.commands().len(), 1);
+}
+
+#[test]
+fn leaving_reasks_for_the_same_attempt_without_a_second_claim() {
+    let (store, link) = setup(Some("w"));
+    let peer = Machine::new(&store, None);
+    open(&link, &peer, "wait", vec![worker(0)]).unwrap();
+    let auth = store.authority();
+    let mut other = account(&store).sessions["n-a"]
+        .start
+        .as_ref()
+        .unwrap()
+        .attempt
+        .clone();
+    other.session = "n-other".into();
+    other.id = "other".into();
+    other.number = 7;
+    let lease = auth.admit("fixture", &other).unwrap();
+    let a = commit(&store, "mine", Action::Prompt("hello".into()));
+    run(async {
+        let mut write = std::pin::pin!(link.write(&a, "hello"));
+        std::future::poll_fn(|cx| {
+            assert!(write.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        assert!(peer.commands().is_empty());
+        drop(lease);
+        unknown(write.await);
+    });
+    assert_eq!(peer.commands().len(), 1);
+    assert_eq!(peer.commands()[0]["command_id"], "mine");
+    assert_eq!(
+        account(&store).sessions["n-a"]
+            .turn
+            .as_ref()
+            .unwrap()
+            .attempt
+            .number,
+        a.number
+    );
+}
+
+#[test]
+fn leaving_report_is_delivered_after_a_partial_send() {
+    let (store, link) = setup(Some("w"));
+    let peer = Machine::new(&store, None);
+    let c = open(&link, &peer, "report", vec![worker(0)]).unwrap();
+    peer.stall_after(1);
+    let a = commit(&store, "p", Action::Prompt("text".into()));
+    run(async {
+        let mut pending = std::pin::pin!(link.write(&a, "text"));
+        std::future::poll_fn(|cx| {
+            assert!(pending.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        peer.deliver(&link, c, &started(1, "p"), 3).unwrap();
+        assert!(account(&store).leaving.is_some());
+        unknown(pending.await);
+    });
+    assert!(account(&store).leaving.is_none());
+    assert_eq!(
+        account(&store).sessions["n-a"].turn.as_ref().unwrap().stage,
+        account_authority::Stage::Began
+    );
+    assert_eq!(peer.bytes(), 1);
+    written(run(link.lookup("p")));
+}
+
+#[test]
+fn replaced_owner_never_resumes_a_send() {
+    for taken in [0, 1] {
+        let (store, link) = setup(Some("w"));
+        let peer = Machine::new(&store, None);
+        open(&link, &peer, "replace", vec![worker(0)]).unwrap();
+        peer.stall_after(taken);
+        let a = commit(&store, "p", Action::Prompt("text".into()));
+        let result = run(async {
+            let mut pending = std::pin::pin!(link.write(&a, "text"));
+            std::future::poll_fn(|cx| {
+                assert!(pending.as_mut().poll(cx).is_pending());
+                std::task::Poll::Ready(())
+            })
+            .await;
+            store.replace_owner();
+            peer.resume();
+            pending.await
+        });
+        if taken == 0 {
+            waiting(result, "p");
+            assert!(store.proof("p").unwrap().contains("replaced"));
+        } else {
+            unknown(result);
+        }
+        assert_eq!(peer.bytes(), taken);
+        assert!(peer.commands().is_empty());
+        assert!(!store.leased());
+    }
 }

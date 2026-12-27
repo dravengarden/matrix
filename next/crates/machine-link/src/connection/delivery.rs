@@ -2,7 +2,7 @@
 //! A disconnect can therefore revoke it even when no byte is moving.
 use super::{Connection, Inner, Link, Phase};
 use crate::{Action, Error, Gate, Ledger, Request, unknown, valid, wire};
-use account_authority::{Kind, Lease, Sent, Stream};
+use account_authority::{Authority, Kind, Reason, Sent, Stream};
 use actor_contract::{Attempt, Outcome};
 use std::{
     io,
@@ -10,9 +10,13 @@ use std::{
     time::Duration,
 };
 
+const RETRY: Duration = Duration::from_millis(1);
+
 struct Write<L: Ledger> {
     guard: L::Guard,
-    lease: Lease<L::Time>,
+    authority: std::sync::Arc<Authority<L::Accounts, L::Time>>,
+    account: String,
+    admission: account_authority::Attempt,
     timeout: Duration,
     frame: String,
     conn: Connection,
@@ -55,7 +59,13 @@ impl<L: Ledger> Stream for Writer<'_, L> {
 impl<L: Ledger> Drop for Writer<'_, L> {
     fn drop(&mut self) {
         if !self.finished {
-            let _ = self.link.disconnect(self.conn);
+            let _ = self.link.with(|i| {
+                if i.connection != self.conn {
+                    return Ok(());
+                }
+                let reported = i.retry_reports();
+                i.close().and(reported)
+            });
         }
     }
 }
@@ -72,7 +82,9 @@ impl<L: Ledger> Link<L> {
         let pending = self.with(|i| i.prepare(&req));
         let Write {
             guard,
-            lease,
+            authority,
+            account,
+            admission,
             timeout,
             frame,
             conn,
@@ -86,23 +98,44 @@ impl<L: Ledger> Link<L> {
             conn,
             finished: false,
         };
-        let sent = tokio::time::timeout(
-            timeout,
-            lease.send(&mut writer, frame.as_bytes(), || {
-                guard.valid().then_some(())
-            }),
-        )
-        .await;
+        // A busy account keeps this one claim. Sleep outside the link
+        // lock. Only admission is retried, never the send.
+        let deadline = tokio::time::Instant::now() + timeout;
+        let sent = loop {
+            match authority.admit(&account, &admission) {
+                Err(why)
+                    if why.why == Reason::Leaving && tokio::time::Instant::now() < deadline =>
+                {
+                    tokio::time::sleep(RETRY).await;
+                }
+                Err(why) => break Sent::NotWritten(why),
+                Ok(lease) => {
+                    // Timeout drops the send even when the stream never wakes.
+                    break tokio::time::timeout(
+                        timeout,
+                        lease.send(&mut writer, frame.as_bytes(), || {
+                            guard.valid().then_some(())
+                        }),
+                    )
+                    .await
+                    .unwrap_or_else(|_| Sent::Unknown("write deadline".into()));
+                }
+            }
+        };
         drop(guard);
+        if self.with(|i| Ok(!i.reports.is_empty())).unwrap_or(false) {
+            tokio::time::sleep(RETRY).await;
+        }
         let result = self.with(|i| {
+            i.retry_reports()?;
             if i.connection != conn || i.pending.is_none() {
                 return Err(Error::Closed);
             }
             i.pending = None;
             let outcome = match sent {
-                Ok(Sent::Written) => Ok(unknown()),
-                Ok(Sent::NotWritten(why)) => i.refused(attempt, &why),
-                Ok(Sent::Unknown(_)) | Err(_) => {
+                Sent::Written => Ok(unknown()),
+                Sent::NotWritten(why) => i.refused(attempt, &why),
+                Sent::Unknown(_) => {
                     i.close()?;
                     Ok(unknown())
                 }
@@ -234,7 +267,6 @@ impl<L: Ledger> Inner<L> {
                 place: info.place,
                 login: info.login,
                 groups: info.groups,
-                confirms: false,
             };
             grant = Some((attempt, info.write_ms));
         }
@@ -269,18 +301,13 @@ impl<L: Ledger> Inner<L> {
             }
             return Ok(Err(unknown()));
         };
-        let lease = match self.ledger.authority().admit(&account, &attempt) {
-            Ok(lease) => lease,
-            Err(why) => {
-                drop(guard);
-                return self.refused(&req.attempt, &why).map(Err);
-            }
-        };
         self.pending = Some(session.clone());
         self.changed = false;
         Ok(Ok(Box::new(Write {
             guard,
-            lease,
+            authority: self.ledger.authority(),
+            account,
+            admission: attempt,
             timeout: Duration::from_millis(write_ms),
             frame,
             conn: self.connection,

@@ -1,7 +1,7 @@
 //! Only evidence scoped to the current binding can affect an attempt.
 use super::{Inner, Ledger};
 use crate::{Action, Error, Receipt, Session, Source, View};
-use account_authority::{Report, Reported};
+use account_authority::{Failed, Reason, Report, Reported};
 use actor_contract::{Attempt, Outcome};
 use machine_wire::{RuntimeEvent as Event, WorkerState};
 
@@ -43,19 +43,36 @@ impl<L: Ledger> Inner<L> {
         self.replay_bound(&id, &next)
     }
 
-    fn report(&self, view: &View, a: &Attempt, what: Reported) -> Result<(), Error> {
-        self.ledger
-            .authority()
-            .report(
-                &view.binding.account,
-                Report {
-                    session: a.session.clone(),
-                    id: a.attempt_id.clone(),
-                    number: a.number,
-                    what,
-                },
-            )
-            .map_err(|_| Error::Account)?;
+    fn report(&mut self, view: &View, a: &Attempt, what: Reported) -> Result<(), Error> {
+        let account = &view.binding.account;
+        let report = Report {
+            session: a.session.clone(),
+            id: a.attempt_id.clone(),
+            number: a.number,
+            what,
+        };
+        // A receipt can race the last poll of the very send it describes.
+        // Preserve order even if another event arrives before the retry.
+        if self.reports.is_empty() {
+            match self.ledger.authority().report(account, report.clone()) {
+                Ok(_) => return Ok(()),
+                Err(Failed::Refused(r)) if r.why == Reason::Leaving && self.pending.is_some() => {}
+                Err(_) => return Err(Error::Account),
+            }
+        }
+        self.reports.push_back((account.clone(), report));
+        Ok(())
+    }
+
+    /// The sender calls this after dropping the send future, before any ACK.
+    pub(super) fn retry_reports(&mut self) -> Result<(), Error> {
+        while let Some((account, report)) = self.reports.front() {
+            self.ledger
+                .authority()
+                .report(account, report.clone())
+                .map_err(|_| Error::Account)?;
+            self.reports.pop_front();
+        }
         Ok(())
     }
 

@@ -61,6 +61,9 @@ impl Store {
         d.records.approve(request);
         a
     }
+    pub fn replace_owner(&self) {
+        account_authority::Store::take(&self.2, account::ACCOUNT).unwrap();
+    }
     pub fn fail_account_save(&self) {
         self.2
             .0
