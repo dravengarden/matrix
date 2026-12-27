@@ -1,5 +1,6 @@
 """Fake worker implementing the broker protocol of 68e580ad7ad79c634f211474a3e522253b27a265."""
 import json
+import fcntl
 import os
 from pathlib import Path
 import socket
@@ -34,6 +35,18 @@ def worker():
     assert arg("cwd") == "/run/user/1000/story/workspace"
     with open("calls", "a") as log:
         print("start", file=log)
+    epoch = "epoch"
+    if Path("loss").exists():
+        guard = open("live", "a")
+        try:
+            fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            Path("overlap").touch()
+            raise
+        starts = Path("calls").read_text().splitlines().count("start")
+        assert starts in (1, 2)
+        epoch = "epoch" if starts == 1 else "fresh"
+        Path("pid").write_text(str(os.getpid()))
     stream = socket.socket(socket.AF_UNIX)
     remote = Path("remote").exists()
     stream.settimeout(420 if remote else 30)
@@ -70,19 +83,19 @@ def worker():
         launch = dict(session_id="n-test", provider="fixture", provider_version="1",
                       generation="fixture", cwd=arg("cwd"))
         send(type="snapshot", worker=dict(launch=launch,
-            session_id="n-test", worker_epoch="epoch", generation="fixture",
+            session_id="n-test", worker_epoch=epoch, generation="fixture",
             state="busy" if turn else "running", current_turn_id=turn,
             supports_current_turn=True, delivery_controls=dict(version=2, next_checkpoint=False),
             last_runtime_seq=len(history), pending_permissions=[],
             pending_prompt_count=0, drain_requested=False))
 
     def event(name, **fields):
-        history.append(dict(type="worker_event", session_id="n-test", worker_epoch="epoch",
+        history.append(dict(type="worker_event", session_id="n-test", worker_epoch=epoch,
                             runtime_seq=len(history)+1, event=dict(event=name, **fields)))
         send(**history[-1])
 
     send(type="hello", role="worker", min_protocol=1, max_protocol=13, build="fixture",
-         session_id="n-test", worker_epoch="epoch", generation="fixture")
+         session_id="n-test", worker_epoch=epoch, generation="fixture")
     welcome = read()
     assert welcome["type"] == "welcome", welcome.get("reason")
     print("registered", flush=True)
@@ -144,7 +157,7 @@ def worker():
                 reason = "end_turn"
             else:
                 assert cmd["command"] == "cancel_turn" and turn
-                assert cmd["target"] == dict(worker_epoch="epoch", turn_id=turn)
+                assert cmd["target"] == dict(worker_epoch=epoch, turn_id=turn)
                 reason = "cancelled"
             event("turn_ended", turn_id=turn, stop_reason=reason)
             turn = None

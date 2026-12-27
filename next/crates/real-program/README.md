@@ -165,3 +165,41 @@ that synchronization in both sweeps, or `overlap` for 24 uncut stories
 with concurrent events. A command returning HTTP 500 triggers a read-only
 lookup of the original ID for diagnosis. The trial still fails. Numbering
 ends before fixture teardown, which can cause another ledger write.
+
+## TLS and loss of the worker or Machine guest
+
+Pass an additional Nix argument to the host VM expression. Use the pinned
+Caddy package from the deployment flake, its proxy Caddyfile and the
+complete edge unit from the deployment checkout. Keep these inputs outside
+the public tree.
+
+```nix
+edge = {
+  caddy = builtins.storePath (builtins.getEnv "CADDY");
+  config = builtins.path { path = builtins.toPath (builtins.getEnv "EDGE_CONFIG"); name = "Caddyfile"; };
+  unit = builtins.toPath (builtins.getEnv "EDGE_UNIT");
+};
+```
+
+The two disposable guests use a private test network, a synthetic CA and
+a test certificate. Both trust the test CA. Only the service guest runs
+the proxy, with its normal service account, restrictions and port. The
+Machine enrolls via HTTPS and connects via WSS. The synthetic person's
+commands and history use HTTPS. The upstream relay runs on loopback,
+forwarding commands directly to the host and using the guest Machine
+adapter for the signed link. Internal health probes stay on loopback.
+
+* `tls` runs the uninterrupted story. `wide` stops the proxy for five
+  minutes. `silent` drops all packets for 36 seconds with the proxy up.
+* `worker` sends SIGKILL to the guest worker during the first turn.
+  `power` crashes the Machine VM during that turn, waits for the host to
+  notice, then boots the same disk with the original enrollment.
+  In both cases the test asks as a person to end the worker by attempt
+  ID, then to resume. It expects one fresh worker and the original text
+  still visible as unknown, with no second prompt. The fake worker logs
+  starts before taking a nonblocking process lock and records any overlap
+  as a permanent test failure. A refused Resume is a failure of this
+  recovery story even when the refusal is safe.
+
+The VM crash establishes loss of all processes in that guest. It cannot
+prove what happens when only a broker dies and its worker survives.

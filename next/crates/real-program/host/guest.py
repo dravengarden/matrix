@@ -30,9 +30,16 @@ def thread(fn, *args):
     threading.Thread(target=fn, args=args, daemon=True).start()
 
 
+class Refused(Exception):
+    """A definitive HTTP refusal, distinct from an uncertain answer."""
+
+
 class Host(story.Trial):
+    def http(self, path):
+        return http.client.HTTPConnection("127.0.0.1", self.port, timeout=8)
+
     def request(self, path, data=None):
-        h = http.client.HTTPConnection("127.0.0.1", self.port, timeout=8)
+        h = self.http(path)
         try:
             h.request("POST" if data else "GET", path, data, {
                 "Host": NAME, "Content-Type": "application/json",
@@ -46,6 +53,8 @@ class Host(story.Trial):
                     print("HTTP 500",self.root,op,"checking original ID",file=sys.stderr)
                     found = self.request(path, lookup)
                     print("outcome unknown", self.root, op, "lookup", found, file=sys.stderr)
+            if response.status == 409:
+                raise Refused(json.loads(body)["rule"])
             assert response.status == 200, (path, response.status, body[:250])
             return json.loads(body)
         except (OSError, http.client.HTTPException):

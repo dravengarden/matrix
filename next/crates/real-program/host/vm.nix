@@ -1,4 +1,4 @@
-{ pkgs, candidate, binaries, pack, workerd, suite ? "both" }:
+{ pkgs, candidate, binaries, pack, workerd, suite ? "both", edge ? null }:
 let
   python = pkgs.python3.withPackages (ps: [ ps.websockets ]);
   worker = pkgs.writeShellScript "guest-worker" ''
@@ -24,7 +24,9 @@ let
     environment.etc."prepare".source = program "prepare";
   };
   setup = "touch /run/real-program-guest && cp -r ${pack} /etc/session-fixture";
-in if suite == "wide" || suite == "silent" then
+in if edge != null then
+  import ./tls.nix { inherit pkgs common host python worker candidate pack suite edge; }
+else if suite == "wide" || suite == "silent" then
   import ./remote.nix { inherit pkgs common host python worker candidate pack suite; }
 else pkgs.testers.runNixOSTest {
   name = "host-guest-${suite}";
