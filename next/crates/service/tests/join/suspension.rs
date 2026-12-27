@@ -106,21 +106,27 @@ async fn suspension_isolates_a_stalled_turn_and_blocks_prepared_work() -> Result
     lab.service.recover(11).await?;
     assert!(lab.service.reserve(SESSION)?.is_none());
     assert_eq!(history(&lab.service).await?["summary"]["issue"], *issue);
-    peer.deliver(&link, c, &ended(2,&turn), 12).unwrap();
+    peer.deliver(&link, c, &ended(2, &turn), 12).unwrap();
     lab.service.recover(13).await?;
-    unknown(lab.service.reserve(SESSION)?.expect("hibernate after the delayed end").send(&link).await?);
+    unknown(
+        lab.service
+            .reserve(SESSION)?
+            .expect("hibernate after the delayed end")
+            .send(&link)
+            .await?,
+    );
     for reply in peer.replies() {
-        peer.deliver(&link,c,&reply,14).unwrap();
+        peer.deliver(&link, c, &reply, 14).unwrap();
     }
     lab.service.recover(15).await?;
-    let commands=peer.commands();
-    assert_eq!(commands.len(),before+3);
-    assert_eq!(commands[before+2]["command"], "hibernate_session");
-    assert_eq!(commands[before+2]["expected_worker_epoch"],"w");
+    let commands = peer.commands();
+    assert_eq!(commands.len(), before + 3);
+    assert_eq!(commands[before + 2]["command"], "hibernate_session");
+    assert_eq!(commands[before + 2]["expected_worker_epoch"], "w");
     assert!(lab.state().sessions[SESSION].start.is_none());
-    for id in [IDLE,COLD] {
-        let page=call(&lab.service,json!({"tag":"history","session":id})).await?;
-        assert_eq!(page["items"][0]["text"],"keep me");
+    for id in [IDLE, COLD] {
+        let page = call(&lab.service, json!({"tag":"history","session":id})).await?;
+        assert_eq!(page["items"][0]["text"], "keep me");
     }
     Ok(())
 }
