@@ -3,6 +3,18 @@ use super::*;
 use std::time::{Duration, Instant};
 
 impl Joined {
+    pub(super) fn idle_withdrawn(&self, session: &str) {
+        let mut rt = self.runtime.lock().unwrap();
+        rt.idle.remove(session);
+        // Even under place pressure, give the Machine time to report work
+        // that caused the refusal before considering a fresh decision.
+        rt.retry_idle
+            .insert(session.into(), Instant::now() + Duration::from_secs(2));
+        drop(rt);
+        self.changed(session);
+        self.wake_dispatch();
+    }
+
     pub(super) fn host_idle(&self, reg: &Registration) -> bool {
         self.recovered.is_some()
             && idle::permits_idle(&reg.provider)
@@ -25,6 +37,10 @@ impl Joined {
             runtime
                 .sent
                 .retain(|_, (_, t)| t.elapsed() < super::wait::START_TIMEOUT);
+            runtime.gates.retain(|s, _| pending.contains(s));
+            runtime
+                .retry_idle
+                .retain(|_, until| *until > Instant::now());
             runtime.waiting.retain(|s, _| pending.contains(s));
             runtime
                 .waiting
@@ -103,6 +119,9 @@ impl Joined {
         );
         let age = {
             let mut runtime = self.runtime.lock().unwrap();
+            if runtime.retry_idle.contains_key(s) {
+                return Ok(false);
+            }
             let entry = runtime
                 .idle
                 .entry(s.into())

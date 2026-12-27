@@ -435,8 +435,27 @@ impl Joined {
         {
             return Ok(None);
         }
-        if effect.kind == "start_worker" && !matches!((self.gate)(session), StartGate::Open) {
-            return Ok(None);
+        if effect.kind == "start_worker" {
+            let gate = (self.gate)(session);
+            let open = matches!(gate, StartGate::Open);
+            // A timed wait can end while the Machine is away. No delivery
+            // event will tell the viewer to refresh in that case.
+            let mut rt = self.runtime.lock().unwrap();
+            let changed = if open {
+                rt.gates.remove(session).is_some()
+            } else {
+                let kind = std::mem::discriminant(&gate);
+                rt.gates
+                    .insert(session.into(), kind)
+                    .is_some_and(|old| old != kind)
+            };
+            drop(rt);
+            if changed {
+                self.changed(session);
+            }
+            if !open {
+                return Ok(None);
+            }
         }
         // An unavailable provider holds only its own launch. Keep sweeping
         // other sessions and let an already-running worker finish.

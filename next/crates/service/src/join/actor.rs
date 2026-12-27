@@ -305,7 +305,7 @@ impl Ledger for Host {
                 }
                 if let Some(epoch)=i.id.strip_prefix("command:idle-wake/") {
                     ensure!((start.is_some() || link.is_some()) && waking::unconfirmed(tx,session)?.is_none()
-                        && tx.execute("DELETE FROM service_idle_queue WHERE session=? AND epoch=?", (session,epoch.parse::<u64>()?))?==1,CHANGED);
+                        && tx.execute("DELETE FROM service_idle_queue WHERE session=? AND epoch=?", (session,epoch.split('/').next().context("missing wake epoch")?.parse::<u64>()?))?==1,CHANGED);
                 } else if start.is_some() || emptied {
                     tx.execute("DELETE FROM service_idle_queue WHERE session=?",[session])?;
                 }

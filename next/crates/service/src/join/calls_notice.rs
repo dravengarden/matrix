@@ -124,9 +124,14 @@ pub(super) fn origin(tx: &Transaction<'_>, parent: &str, op: &str) -> Result<Opt
     };
     Ok(tx
         .query_row(
-            "SELECT call FROM agent_calls WHERE caller=? AND call=? AND notice='queued'",
+            "SELECT call,child FROM agent_calls WHERE caller=? AND call=? AND notice='queued'",
             (parent, id),
-            |r| Ok(CallOrigin { call: r.get(0)? }),
+            |r| {
+                Ok(CallOrigin {
+                    call: r.get(0)?,
+                    child: r.get(1)?,
+                })
+            },
         )
         .optional()?)
 }

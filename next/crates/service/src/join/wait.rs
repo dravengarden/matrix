@@ -9,12 +9,40 @@ pub(super) const START_TIMEOUT: Duration = Duration::from_secs(30);
 pub(super) struct Runtime {
     pub(super) waiting: BTreeMap<String, (String, String, Vec<String>)>,
     pub(super) sent: BTreeMap<String, (String, Instant)>,
+    pub(super) gates: BTreeMap<String, std::mem::Discriminant<StartGate>>,
+    pub(super) retry_idle: BTreeMap<String, Instant>,
     pub(super) idle: BTreeMap<String, (String, u64, Instant)>,
 }
 
 impl Joined {
     pub(crate) fn disconnected(&self) {
         *self.runtime.lock().unwrap() = Runtime::default();
+        if self.notices.receiver_count() == 0 {
+            return;
+        }
+        // The socket owner holds the presence lock. Read the affected names
+        // off the async thread, without marking any worker as exited.
+        let service = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let sessions = service.db.read_with(|tx| {
+                let mut rows = tx.prepare("SELECT session FROM service_runs WHERE exited=0")?;
+                let mut names = Vec::new();
+                for row in rows.query_map([], |r| r.get::<_, String>(0))? {
+                    let id = row?;
+                    if Self::registration_in(tx, &id)?
+                        .is_some_and(|r| r.account().unwrap_or(&service.original) == service.scope)
+                    {
+                        names.push(id);
+                    }
+                }
+                Ok(names)
+            });
+            if let Ok(names) = sessions {
+                for id in names {
+                    service.changed(&id);
+                }
+            }
+        });
     }
     pub(super) fn wait_for(
         &self,

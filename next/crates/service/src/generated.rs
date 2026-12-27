@@ -604,6 +604,7 @@ impl TryFrom<String> for CallNotice {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct CallOrigin {
     pub call: Id,
+    pub child: Id,
 }
 impl<'de> serde::Deserialize<'de> for CallOrigin {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -611,6 +612,7 @@ impl<'de> serde::Deserialize<'de> for CallOrigin {
         #[serde(deny_unknown_fields)]
         struct Wire {
             call: Id,
+            child: Id,
         }
         let wire: Wire = object(d)?;
         if wire.call.len() > 128
@@ -626,7 +628,23 @@ impl<'de> serde::Deserialize<'de> for CallOrigin {
                 wire.call
             )));
         }
-        Ok(Self { call: wire.call })
+        if wire.child.len() > 128
+            || !wire.child.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.child.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "CallOrigin.child: expected Id token up to 128, got {:?}",
+                wire.child
+            )));
+        }
+        Ok(Self {
+            call: wire.call,
+            child: wire.child,
+        })
     }
 }
 

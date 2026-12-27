@@ -102,7 +102,7 @@ impl Joined {
             }),
             caller: reg.owner.clone(),
             registration: reg,
-            id: command(&format!("idle-wake/{epoch}")),
+            id: command(&format!("idle-wake/{epoch}/{}", prior.expected_rev)),
         };
         self.run_input(s, (self.now)(), None, Some(i)).await?;
         Ok(())

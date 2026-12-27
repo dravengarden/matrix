@@ -8,10 +8,10 @@ use axum::{
     response::{IntoResponse, Response as Reply},
     routing::post,
 };
-use futures_util::stream;
+use futures_util::{StreamExt, stream};
 use rusqlite::{OptionalExtension, Transaction};
 use tokio::{
-    sync::broadcast,
+    sync::watch,
     time::{self, Duration},
 };
 
@@ -190,7 +190,12 @@ impl Joined {
         }
     }
 
-    fn watch(&self, identity: Option<Extension<Caller>>, body: Bytes) -> Reply {
+    fn watch(
+        &self,
+        identity: Option<Extension<Caller>>,
+        stop: Option<Extension<watch::Receiver<bool>>>,
+        body: Bytes,
+    ) -> Reply {
         if !person(identity) {
             return refused(StatusCode::FORBIDDEN, "person required");
         }
@@ -206,14 +211,13 @@ impl Joined {
         let mut ticks = time::interval(Duration::from_secs(10));
         ticks.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
         let lines = stream::unfold((rx, ticks), |(mut rx, mut ticks)| async move {
+            // A heartbeat never means "reload". End on lag so reconnect
+            // forces a full list read instead of hiding missed updates.
             let session = tokio::select! {
-            biased;
-            _=ticks.tick()=>None,
-            change=rx.recv()=>match change {
-            Ok(id)=>Some(id),
-            Err(broadcast::error::RecvError::Lagged(_))=>{ rx = rx.resubscribe(); None },
-            Err(broadcast::error::RecvError::Closed)=>return None,
-            }};
+                biased;
+                _ = ticks.tick() => None,
+                change = rx.recv() => Some(change.ok()?),
+            };
             let line = serde_json::to_string(&Notice { session }).map(|s| s + "\n");
             Some((line, (rx, ticks)))
         });
@@ -222,7 +226,13 @@ impl Joined {
                 (header::CONTENT_TYPE, "application/x-ndjson"),
                 (header::CACHE_CONTROL, "no-store"),
             ],
-            Body::from_stream(lines),
+            Body::from_stream(lines.take_until(async move {
+                if let Some(Extension(mut stop)) = stop {
+                    let _ = stop.wait_for(|done| *done).await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            })),
         )
             .into_response()
     }
@@ -236,7 +246,7 @@ impl Joined {
             )
             .route(
                 "/v1/watch",
-                post(move |id, body| async move { self.watch(id, body) }),
+                post(move |id, stop, body| async move { self.watch(id, stop, body) }),
             )
     }
 }

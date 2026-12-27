@@ -91,7 +91,7 @@ model CallPage { calls: Calls; next?: Count; }
 alias Calls = List<Call, 64>;
 model CallText { text: Body; next?: Count; }
 model CallView { id: Id; purpose: CallPurpose; state: CallState; notice: CallNotice; }
-model CallOrigin { call: Id; }
+model CallOrigin { call: Id; child: Id; }
 alias SteerTag = "steer";
 model Steer { tag: SteerTag; operation: Id; session: Id; prompt: Id; text: Body; }
 model SteerTarget { prompt: Id; }

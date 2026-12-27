@@ -261,10 +261,15 @@ impl Joined {
             .db
             .read(&actor, None)?
             .map_or(0, |t| t.expected_rev + 1);
-        let id = if input_id.starts_with("idle:") {
-            format!("end:idle:{s}:{}", rev + 1)
+        // An automatic End can be withdrawn without changing worker epoch.
+        // Bind both its receipt and write to this new End decision.
+        let (input_id, id) = if input_id.starts_with("idle:") {
+            (
+                format!("{input_id}:{}", rev + 1),
+                format!("end:idle:{s}:{}", rev + 1),
+            )
         } else {
-            format!("end:{s}:{}", rev + 1)
+            (input_id, format!("end:{s}:{}", rev + 1))
         };
         let (id, kind) = if cancel {
             (format!("cancel:{id}"), "end_cancel")

@@ -64,6 +64,11 @@ async fn notices() -> Result<()> {
     for _ in 0..300 {
         s.changed("n-0");
     }
+    assert!(lines.next().await.is_none());
+    let mut lines = post(&s, "/v1/watch", json!({}), true)
+        .await
+        .into_body()
+        .into_data_stream();
     assert_eq!(lines.next().await.unwrap()?, "{}\n");
     s.changed("n-1");
     assert_eq!(lines.next().await.unwrap()?, "{\"session\":\"n-1\"}\n");

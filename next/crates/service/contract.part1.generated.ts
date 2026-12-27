@@ -457,16 +457,19 @@ export function decodeCallNotice(raw: unknown): T_CallNotice | Refusal {
   return raw === "none" || raw === "owed" || raw === "queued" || raw === "dropped" ? raw : new Refusal("", "none | owed | queued | dropped", raw);
 }
 
-export type T_CallOrigin = { readonly call: T_Id };
+export type T_CallOrigin = { readonly call: T_Id; readonly child: T_Id };
 
 export function decodeCallOrigin(raw: unknown): T_CallOrigin | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["call"];
+  const keys: readonly string[] = ["call", "child"];
   for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "call")) return new Refusal("call", "required");
   const v_call = decodeId(raw["call"]);
   if (v_call instanceof Refusal) return v_call.at("call");
-  return { call: v_call };
+  if (!Object.hasOwn(raw, "child")) return new Refusal("child", "required");
+  const v_child = decodeId(raw["child"]);
+  if (v_child instanceof Refusal) return v_child.at("child");
+  return { call: v_call, child: v_child };
 }
 
 export type T_Calls = readonly T_Call[];

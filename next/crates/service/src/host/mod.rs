@@ -47,7 +47,7 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
     if !db.needs_review() {
         Joined::install_events(&db)?;
     }
-    let (service, peers, account) = storage::connect(cfg, db.clone(), catalog, stop)?;
+    let (service, peers, account) = storage::connect(cfg, db.clone(), catalog, stop.clone())?;
     let hosts = auth.clone();
     let routes = peers.clone().routes();
     let health = move || async move {
@@ -67,7 +67,7 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
     };
     // Put the fallback behind the same guard as commands, including unknown paths.
     let api = http::router(service.clone())
-        .merge(service.read_routes())
+        .merge(service.read_routes().layer(axum::Extension(stop)))
         .merge(account)
         .fallback(|| async { StatusCode::NOT_FOUND });
     let mut router = access::protect(auth, api)

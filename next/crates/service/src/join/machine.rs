@@ -597,7 +597,7 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                     Ok(())
                 })
                 .map_err(storage)?;
-            self.service.changed(s);
+            self.service.idle_withdrawn(s);
             return Ok(());
         }
         let changed = self
@@ -631,8 +631,7 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
             })
             .map_err(storage)?;
         if changed {
-            self.service.changed(s);
-            self.service.wake_dispatch();
+            self.service.idle_withdrawn(s);
         }
         Ok(())
     }
@@ -850,6 +849,9 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                 queue(tx, report)
             })
             .map_err(storage)?;
+        if prior.is_some_and(|old| old.unreachable != next.unreachable) {
+            self.service.changed(&next.binding.launch.session_id);
+        }
         self.service.wake_dispatch();
         Ok(())
     }

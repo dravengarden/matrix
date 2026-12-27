@@ -216,7 +216,13 @@ async fn brake_expires_without_restart() -> Result<()> {
     let page = history(&host, "n-a").await?;
     let start = &page["summary"]["start"];
     assert!(frames(&mut ws, 8000).await?.is_empty());
+    let mut changes = watch(&host).await?;
     let f = frames(&mut ws, 4000).await?;
+    assert!(
+        heard(&mut changes, 300)
+            .await
+            .contains(&json!({"session":"n-a"}).to_string())
+    );
     assert_eq!(start["tag"], "waiting", "{page}, commands {:?}", kinds(&f));
     assert!(
         start["reason"]
@@ -322,6 +328,7 @@ async fn brake_expiry_cannot_release_an_account_hold() -> Result<()> {
         history(&host, "n-b").await?["summary"]["start"]["tag"],
         "held"
     );
+    let mut changes = watch(&host).await?;
     for h in holds {
         account_request(
             &host,
@@ -332,6 +339,11 @@ async fn brake_expiry_cannot_release_an_account_hold() -> Result<()> {
     assert_eq!(
         workers::next(&mut ws, "ensure_session").await?["session"]["session_id"],
         "n-b"
+    );
+    assert!(
+        heard(&mut changes, 300)
+            .await
+            .contains(&json!({"session":"n-b"}).to_string())
     );
     host.stop().await
 }
@@ -401,5 +413,152 @@ async fn resume_after_confirmation(mut l: Lab) -> Result<()> {
         "later"
     );
     quiet(&mut l.ws).await?;
+    l.host.stop().await
+}
+type Web = tokio::io::BufReader<TcpStream>;
+async fn watch(h: &Process) -> Result<Web> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let mut s = TcpStream::connect(h.addr).await?;
+    s.write_all(format!("POST /v1/watch HTTP/1.1\r\nHost: {NAME}\r\nOrigin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{{}}").as_bytes()).await?;
+    let mut r = tokio::io::BufReader::new(s);
+    let mut line = String::new();
+    r.read_line(&mut line).await?;
+    ensure!(line.contains(" 200 "), "{line}");
+    while line != "\r\n" {
+        line.clear();
+        r.read_line(&mut line).await?;
+    }
+    Ok(r)
+}
+async fn heard(r: &mut Web, ms: u64) -> Vec<String> {
+    use tokio::io::AsyncBufReadExt;
+    let end = tokio::time::Instant::now() + Duration::from_millis(ms);
+    let mut out = vec![];
+    loop {
+        let mut l = String::new();
+        match tokio::time::timeout_at(end, r.read_line(&mut l)).await {
+            Ok(Ok(n)) if n > 0 => {
+                if l.starts_with('{') {
+                    out.push(l.trim().to_owned())
+                }
+            }
+            Ok(_) => {
+                out.push("END".into());
+                return out;
+            }
+            Err(_) => return out,
+        }
+    }
+}
+fn ended(turn: &Value) -> Value {
+    json!({"event":"turn_ended","turn_id":turn,"stop_reason":"end_turn"})
+}
+fn begun(turn: &Value) -> Value {
+    json!({"event":"turn_started","command_id":turn,"turn_id":turn})
+}
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn watch_closes_on_shutdown() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let host = Process::start(&config(root.path(), None, 1)?).await?;
+    let mut w = watch(&host).await?;
+    assert_eq!(heard(&mut w, 100).await, ["{}"]);
+    timeout(Duration::from_secs(4), host.stop()).await??;
+    assert!(heard(&mut w, 500).await.iter().any(|line| line == "END"));
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn watch_line_and_inventory() -> Result<()> {
+    let l = lab(0).await?;
+    let mut w = watch(&l.host).await?;
+    heard(&mut w, 500).await;
+    let own = json!({"session":"n-a"}).to_string();
+    drop(l.ws);
+    let lost = heard(&mut w, 1200).await;
+    let ws = line(&l.host, &l.key, &l.enc, vec![]).await?;
+    let missing = heard(&mut w, 1200).await;
+    assert!(
+        lost.contains(&own) && missing.contains(&own),
+        "lost {lost:?}, missing {missing:?}"
+    );
+    drop(ws);
+    l.host.stop().await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn refused_idle_can_sleep_again() -> Result<()> {
+    let mut l = lab(100).await?;
+    let first = workers::next(&mut l.ws, "hibernate_session").await?;
+    send(&mut l.ws,json!({"type":"command_ack","command_id":first["command_id"],"session_id":"n-a","accepted":false,"reason":"session is busy"})).await?;
+    api(&l.host, &more("later")).await?;
+    let id = workers::next(&mut l.ws, "prompt").await?["command_id"].clone();
+    event(&mut l.ws, 5, begun(&id)).await?;
+    api(&l.host, &create("n-b")).await?;
+    assert!(frames(&mut l.ws, 2200).await?.is_empty());
+    event(&mut l.ws, 6, ended(&id)).await?;
+    let second = workers::next(&mut l.ws, "hibernate_session").await?;
+    assert_ne!(first["command_id"], second["command_id"]);
+    send(
+        &mut l.ws,
+        json!({"type":"snapshot","worker":slept(&l.start,6)}),
+    )
+    .await?;
+    assert_eq!(
+        workers::next(&mut l.ws, "ensure_session").await?["session"]["session_id"],
+        "n-b"
+    );
+    l.host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn brake_watch_without_a_machine() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let cfg = config(root.path(), None, 1)?;
+    let mut host = Process::start(&cfg).await?;
+    api(&host, &create("n-a")).await?;
+    for _ in 0..3 {
+        host.child.kill().await?;
+        host = Process::start(&cfg).await?;
+    }
+    let mut w = watch(&host).await?;
+    let start = history(&host, "n-a").await?;
+    assert_eq!(start["summary"]["start"]["tag"], "waiting", "{start}");
+    heard(&mut w, 1500).await;
+    let updates = heard(&mut w, 11000).await;
+    assert!(
+        updates.contains(&json!({"session":"n-a"}).to_string()),
+        "{updates:?}"
+    );
+    drop(w);
+    host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn two_idle_refusals_wake_distinct_prompts_on_one_epoch() -> Result<()> {
+    let mut l = lab(100).await?;
+    let mut old = None;
+    for (seq, op) in [(5, "first-wake"), (7, "second-wake")] {
+        let cmd = workers::next(&mut l.ws, "hibernate_session").await?;
+        let refuse = |id: &Value| json!({"type":"command_ack","command_id":id,"session_id":"n-a","accepted":false,"reason":"session is busy"});
+        api(&l.host, &more(op)).await?;
+        if let Some(id) = &old {
+            assert_ne!(&cmd["command_id"], id);
+            send(&mut l.ws, refuse(id)).await?;
+            quiet(&mut l.ws).await?;
+        }
+        send(&mut l.ws, refuse(&cmd["command_id"])).await?;
+        old = Some(cmd["command_id"].clone());
+        let prompt = workers::next(&mut l.ws, "prompt").await?;
+        assert_eq!(prompt["content"][0]["text"], op);
+        event(&mut l.ws, seq, begun(&prompt["command_id"])).await?;
+        quiet(&mut l.ws).await?;
+        event(&mut l.ws, seq + 1, ended(&prompt["command_id"])).await?;
+    }
     l.host.stop().await
 }

@@ -378,6 +378,7 @@ async fn calls_notice_replay() -> Result<()> {
     assert_eq!(page["items"].as_array().unwrap().len(), 1);
     let item = &page["items"][0];
     assert_eq!(item["origin"]["call"], id);
+    assert_eq!(item["origin"]["child"], child);
     assert_eq!(item["prompt"], format!("notice:{id}"));
     assert!(!item["text"].as_str().unwrap().contains("private request"));
     assert_eq!(

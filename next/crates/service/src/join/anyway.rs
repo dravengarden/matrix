@@ -49,27 +49,35 @@ impl Joined {
             .iter()
             .map(|w| w.session_id.as_str())
             .collect::<std::collections::BTreeSet<_>>();
-        self.db.write_with(|tx| {
-            for w in workers {
-                super::answers::inventory(tx, &self.scope, w)?;
-            }
-            let mut stmt = tx.prepare("SELECT session FROM service_runs WHERE exited=0")?;
-            for s in stmt.query_map([], |r| r.get::<_, String>(0))? {
-                let s = s?;
-                if !seen.contains(s.as_str())
-                    && let Some(v) = machine::view(tx, &s)?
-                    && v.binding.account == self.scope
-                    && v.binding.worker.is_some()
-                    && !v.exited
-                    && !v.unreachable
-                {
-                    let mut next = v.clone();
-                    next.unreachable = true;
-                    machine::save(tx, Some(&v), &next)?;
+        self.db
+            .write_with(|tx| {
+                let mut changed = Vec::new();
+                for w in workers {
+                    super::answers::inventory(tx, &self.scope, w)?;
                 }
-            }
-            Ok(())
-        })
+                let mut stmt = tx.prepare("SELECT session FROM service_runs WHERE exited=0")?;
+                for s in stmt.query_map([], |r| r.get::<_, String>(0))? {
+                    let s = s?;
+                    if !seen.contains(s.as_str())
+                        && let Some(v) = machine::view(tx, &s)?
+                        && v.binding.account == self.scope
+                        && v.binding.worker.is_some()
+                        && !v.exited
+                        && !v.unreachable
+                    {
+                        let mut next = v.clone();
+                        next.unreachable = true;
+                        machine::save(tx, Some(&v), &next)?;
+                        changed.push(s);
+                    }
+                }
+                Ok(changed)
+            })
+            .map(|sessions| {
+                for s in sessions {
+                    self.changed(&s);
+                }
+            })
     }
 
     pub(super) fn late(&self, s: &str, w: &str, raw: &str) -> Result<bool> {
