@@ -16,9 +16,8 @@ for (const [name, file] of await assets()) {
         "Matrix · Sessions</footer>",
         "Local fixture · Temporary data</footer>",
       )
-      .replace('placeholder="Provider ID"', 'value="fixture"')
       .replace(
-        "Choose a unique session ID and an available provider.",
+        "You can edit the session ID. Keep the n- prefix.",
         "Use sample text only. This fixture forgets sessions when it exits.",
       );
     files.set("/", new Blob([preview], { type: "text/html; charset=utf-8" }));
@@ -32,6 +31,9 @@ const server = Bun.serve({
     const url = new URL(req.url);
     if (req.headers.get("host") !== host.url.host)
       return new Response(null, { status: 403 });
+    if (req.method === "POST" && url.pathname === "/v1/account" &&
+        req.headers.get("origin") === host.url.origin)
+      return Response.json({ owner: "preview", login_confirmed: true, brake_unseen: false, holds: [] });
     if (
       req.method === "POST" &&
       url.pathname === "/v1/commands" &&

@@ -1,5 +1,6 @@
 import { el, line, button } from "./dom.ts";
-import { command, refreshAccount, showSessions, signedOut } from "./access.ts";
+import { clearDraft, notSent, openDrafts, selectDraft } from "./drafts.ts";
+import { command, refreshAccount, showSessions, signedOut, owner, Expired } from "./access.ts";
 import type { History as T_RecordPage, WorkerView } from "./worker.ts";
 import {
   type Write,
@@ -32,10 +33,8 @@ function show(id: string, message: string) {
 }
 const name = el<HTMLInputElement>("name"),
   source = el<HTMLSelectElement>("source");
-function newSessionId() {
-  return "n-" + crypto.randomUUID();
-}
-name.value = newSessionId();
+name.value = "n-" + crypto.randomUUID();
+name.oninvalid = () => show("notice", "The session ID must begin with n- and contain only letters, numbers, dots, underscores, colons or hyphens.");
 const first = el<HTMLTextAreaElement>("first"),
   text = el<HTMLTextAreaElement>("text");
 const scroll = el("scroll"),
@@ -43,7 +42,7 @@ const scroll = el("scroll"),
 const phone = matchMedia(
   "(max-width: 720px), (pointer: coarse) and (max-width: 1024px)",
 );
-const drafts = new Map<string, string>();
+let previous: string | null = null;
 const pending = new Map<string, Write>();
 const submitting = new WeakSet<Write>();
 function visible(q: Write): boolean {
@@ -54,7 +53,7 @@ function unresolved(session: string) {
 }
 function loadPending() {
   try {
-    const saved = restore(localStorage);
+    const saved = restore(localStorage, owner());
     pending.clear();
     for (const q of saved) pending.set(q.operation, q);
   } catch {
@@ -66,7 +65,7 @@ function loadPending() {
 }
 function remove(q: Write) {
   try {
-    forget(localStorage, q);
+    forget(localStorage, owner(), q);
     pending.delete(q.operation);
   } catch {
     show(
@@ -133,7 +132,6 @@ function run(task: Promise<void>) {
   );
 }
 function choose(id: string) {
-  if (selected !== "") drafts.set(selected, text.value);
   selected = id;
   initialized = true;
   tab = "history";
@@ -144,8 +142,8 @@ function choose(id: string) {
   latest = true;
   thread.replaceChildren();
   el("latest").hidden = true;
-  text.value = drafts.get(id) ?? "";
-  show("notice", messages.get(id) ?? "");
+  const note = selectDraft(id);
+  show("notice", messages.get(id) ?? note);
   el("room").hidden = id === "";
   el("welcome").hidden = id !== "";
   if (phone.matches) drawer(false);
@@ -518,8 +516,10 @@ async function refresh() {
     ]);
     if (token !== revision || signedOut()) return;
     if (ls.status === "fulfilled" && ls.value.tag === "listing") {
-      showSessions();
+      await refreshAccount();
+      if (token !== revision || signedOut() || !showSessions()) return;
       if (!listedOnce) {
+        previous = openDrafts(owner());
         listedOnce = true;
         loadPending();
       }
@@ -529,7 +529,6 @@ async function refresh() {
       if (ls.status === "rejected") throw ls.reason;
       throw new Error("List unavailable");
     }
-    run(refreshAccount());
     if (result.status === "rejected") throw result.reason;
     const record = result.value;
     if (record?.tag === "record") {
@@ -546,7 +545,7 @@ async function refresh() {
     el("live").className = "online";
     if (!initialized) {
       choose(
-        [...pending.values()].find(visible)?.session ??
+        previous ?? [...pending.values()].find(visible)?.session ??
           sessions[0]?.session ??
           "",
       );
@@ -686,7 +685,7 @@ async function submit(q: Write, retry: boolean) {
   if (busy() || disconnected || active.has(session)) return;
   if (retry && (selected !== session || !pending.has(q.operation))) return;
   try {
-    if (!retry) remember(localStorage, q);
+    if (!retry) remember(localStorage, owner(), q);
   } catch {
     show(
       "notice",
@@ -713,6 +712,7 @@ async function submit(q: Write, retry: boolean) {
   } catch (e) {
     if (e instanceof Refused) {
       if (!retry) remove(q);
+      if (e instanceof Expired && !retry) notSent(origin);
       const message = "Not accepted · " + e.message;
       messages.set(origin, message);
       if (selected === origin) show("notice", message);
@@ -725,15 +725,8 @@ async function submit(q: Write, retry: boolean) {
   } finally {
     active.delete(origin);
     active.delete(session);
-    if (submitted && creating) {
-      first.value = "";
-      name.value = newSessionId();
-    }
-    if (submitted && !retry && q.tag === "prompt") {
-      const original = q.text;
-      if (selected === session && text.value === original) text.value = "";
-      if (drafts.get(session) === original) drafts.delete(session);
-    }
+    if (submitted && creating) clearDraft("");
+    if (submitted && !retry && q.tag === "prompt") clearDraft(session, q.text);
     if (submitted && creating && selected === origin) choose(session);
     else {
       if (selected === session && submitted) {

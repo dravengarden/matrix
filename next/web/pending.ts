@@ -10,7 +10,10 @@ export type Write = Exclude<
   Extract<T_Request, { operation: string }>,
   { tag: "lookup" }
 >;
-const prefix = "matrix.pending.v1.";
+function namespace(owner: string): string {
+  if (owner === "") throw new Error("Sign in first");
+  return "matrix.pending.v2." + encodeURIComponent(owner).replaceAll(".", "%2E") + ".";
+}
 type Local = Pick<
   Storage,
   "getItem" | "setItem" | "removeItem" | "key" | "length"
@@ -25,15 +28,18 @@ export function writeRequest(raw: unknown): Write | undefined {
 
 // One key per operation. A different command, including Stop, must never
 // replace an unresolved prompt. Persist before the first byte can leave.
-export function remember(store: Local, q: Write): void {
+export function remember(store: Local, owner: string, q: Write): void {
+  const prefix = namespace(owner);
   store.setItem(prefix + q.operation, JSON.stringify(q));
 }
 
-export function forget(store: Local, q: Write): void {
+export function forget(store: Local, owner: string, q: Write): void {
+  const prefix = namespace(owner);
   store.removeItem(prefix + q.operation);
 }
 
-export function restore(store: Local): Write[] {
+export function restore(store: Local, owner: string): Write[] {
+  const prefix = namespace(owner);
   const found: Write[] = [];
   for (let i = 0; i < store.length; i++) {
     const key = store.key(i);

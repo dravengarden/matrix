@@ -11,6 +11,7 @@
     <script type="module" src="/app.js"></script>
   </head>
   <body>
+    <div id="storageWarning" role="alert" hidden>Browser storage is unavailable. Copy your draft before leaving.</div>
     <section id="access" aria-label="Matrix">
       <div class="kicker">Matrix / Sessions</div>
       <h1>Welcome to Matrix</h1>
@@ -75,7 +76,7 @@
               id="name"
               placeholder="n-project-review"
               pattern="n-[a-zA-Z0-9_.:\-]+"
-              title="Start with n- and use letters, numbers, dots, underscores, colons or hyphens."
+              title="The session ID must begin with n- and use letters, numbers, dots, underscores, colons or hyphens."
               maxlength="128"
               required
               autocomplete="off"

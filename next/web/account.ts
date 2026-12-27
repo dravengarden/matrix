@@ -18,7 +18,7 @@ interface Status {
   brake_unseen: boolean;
   holds: readonly Hold[];
 }
-class Unavailable extends Error {}
+export class Unavailable extends Error {}
 
 function validHold(h: unknown): h is Hold {
   return (
