@@ -110,3 +110,49 @@ process exit. The service did not receive the exit event. After reconnect,
 Resume was refused with “not accepted: worker not resolved”. The Machine
 routes this command through session deletion. Neither an acknowledgement
 nor an empty inventory proves exit to the service.
+
+## Host process with HTTP and WebSocket dispatch
+
+The host variant uses the executable from a supplied host commit. In the
+same queued shell as above, set CANDIDATE, PACK and RUNTIME as above and
+set HOST_COMMIT to the full revision to exercise. Use a fresh temporary
+directory for the two guest binaries. For example, with scratch and work
+created as above, run
+
+```sh
+export BINARIES="$work/guest"
+mkdir "$BINARIES"
+bash next/crates/real-program/host/build.sh "$HOST_COMMIT" "$BINARIES"
+for SUITE in smoke edge stop drain wide silent; do
+  export SUITE
+  nix build -L --no-link --impure --expr '
+    let project = builtins.getFlake (builtins.getEnv "PWD");
+    in import ./next/crates/real-program/host/vm.nix {
+      pkgs = project.inputs.nixpkgs.legacyPackages.x86_64-linux;
+      candidate = builtins.storePath (builtins.getEnv "CANDIDATE");
+      binaries = builtins.path { path = builtins.getEnv "BINARIES"; name = "as-host"; };
+      workerd = builtins.storePath (builtins.getEnv "RUNTIME");
+      pack = builtins.path { path = builtins.getEnv "PACK"; name = "session-pack"; };
+      suite = builtins.getEnv "SUITE";
+    }'
+done
+```
+
+The archive receives the same ledger pause and a guest-only setup test
+using the host's own WebSocket fixture. The fixture creates a synthetic
+person, one-use enrollment, an account and a catalog. The host serves
+commands, history and health over guest loopback. A test relay forwards
+enrollment and the signed handshake to the host. It performs the fixture
+launch translation described above and records each outgoing command.
+The supervisor compares those commands with the worker's own log and
+checks the transcript against the HTTP view. No TLS or external identity
+provider participates.
+
+The two local sweeps count changed ledger commits in an uninterrupted run
+of each story, then run a fresh guest scenario per numbered cut and per
+command. A cut before the listener starts requires a first connection
+after restart. Later cuts keep the Machine alive for reconnection.
+The edge suite covers refusal, death and the duplicate control. The silent
+suite drops every packet in both directions for 36 seconds without
+stopping the TCP relay. It requires the host to report the Machine away
+after 30 seconds of silence, then checks replay and delivery as in wide.

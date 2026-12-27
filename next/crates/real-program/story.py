@@ -251,10 +251,11 @@ class Trial:
 
     def recover(self):
         self.restarted = True
-        self.ws.close()
+        if getattr(self, "ws", None):
+            self.ws.close()
         (self.root / "cut").unlink(missing_ok=True)
         # The dead process cannot race this independent admission check.
-        path = self.root / "journal/ledger.sqlite"
+        path = getattr(self, "path", self.root / "journal/ledger.sqlite")
         with contextlib.closing(sqlite3.connect(path.as_uri()+"?mode=ro", uri=True)) as db:
             ops = [r[0][8:] for r in db.execute(
                 "SELECT id FROM service_ops WHERE session='n-test' ORDER BY rowid")]
