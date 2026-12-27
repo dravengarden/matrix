@@ -4180,6 +4180,7 @@
     "call:release_failed_pending_wakeup": 1,
     "call:retire_wakeup": 1,
     "call:schedule_asked_wakeup": 1,
+    "call:schedule_hub_wakeup": 1,
     "call:schedule_wakeup_at": 1,
     "call:submit_automatic_firing": 1,
     "ordering:sessions": 14,
