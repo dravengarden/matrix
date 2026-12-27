@@ -270,13 +270,8 @@ impl Machines {
                                 if state.active!=Some(id){return Err(Error::Stale)}
                                 peer.link.receive(id,&text,now() as i64)?;
                                 if let Ok(MachineFrame::Runtime{frame})=machine_wire::decode(&text){
-                                    match frame{
-                                        machine_wire::Frame::Welcome{workers,..}=>{
-                                            for w in &workers{peer.route.observe(&peer.link,w)?;}
-                                            state.away=None;
-                                        }
-                                        machine_wire::Frame::Snapshot{worker}=>peer.route.observe(&peer.link,&worker)?,
-                                        _=>{}
+                                    if matches!(frame,machine_wire::Frame::Welcome{..}) {
+                                        state.away=None;
                                     }
                                     peer.route.wake();
                                 }

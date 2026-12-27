@@ -4,8 +4,8 @@ use crate::join::{self, Joined, MachineJournal, MachineRoute, StartGate};
 use account_authority::{self as ac, Clock};
 use anyhow::{Result, ensure};
 use ledger::Journal;
-use machine_link::{Action, Admission, Error, Gate, Ledger, Request, Session};
-use machine_wire::{StartSession, WorkerSnapshot};
+use machine_link::{Action, Admission, Error, Gate, Request, Session};
+use machine_wire::StartSession;
 use std::{
     sync::Arc,
     time::{Duration, Instant},
@@ -150,32 +150,6 @@ impl Route {
     }
     pub fn wake(&self) {
         self.service.wake_dispatch();
-    }
-    // A snapshot selects an epoch for replay. Only the committed Ready event
-    // proves a start. A foreign launch cannot provide that proof.
-    pub fn observe(
-        &self,
-        link: &machine_link::Link<Adapter>,
-        worker: &WorkerSnapshot,
-    ) -> Result<(), Error> {
-        let journal = self.journal();
-        let Some(mut view) = journal.view(&worker.session_id)? else {
-            return Ok(());
-        };
-        if view.binding.worker.is_some() || view.exited {
-            return Ok(());
-        }
-        let Some(start) = journal.start_for(&view.binding)? else {
-            return Ok(());
-        };
-        if start.reviewed || matches!(start.outcome, actor_contract::Outcome::NotWritten(_)) {
-            return Ok(());
-        }
-        view.binding.worker = Some(worker.worker_epoch.clone());
-        if !view.accepts(worker) || worker.launch.as_ref() != Some(&view.binding.launch) {
-            return Err(Error::Stale);
-        }
-        link.bind(view.binding)
     }
 }
 impl MachineRoute for Route {

@@ -91,6 +91,27 @@ impl Joined {
                 )?)
             })?;
             let tag = body["event"].as_str().context("missing event type")?;
+            let command = match tag {
+                "turn_started" | "command_rejected" | "undelivered_prompt" => {
+                    body["command_id"].as_str()
+                }
+                "turn_ended" => body["turn_id"].as_str(),
+                _ => None,
+            };
+            if let Some(id) = command
+                && self.db.read_with(|tx| Ok(tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM service_unbound WHERE session=?1 AND worker=?2 AND position=?3)
+                     OR NOT EXISTS(SELECT 1 FROM attempts WHERE destination=?1 AND scope=?4 AND attempt_id=?5)",
+                    (session, worker, event.sequence(), &self.scope, id),
+                    |r| r.get::<_,bool>(0),
+                )?))?
+            {
+                self.db.write_with(|tx| {
+                    machine::flag(tx, session, worker, event.sequence())?;
+                    Ok(stream.advance(tx, &event)?)
+                })?;
+                continue;
+            }
             if tag == "turn_started" {
                 let id = body["command_id"].as_str().context("missing command")?;
                 ensure!(
@@ -149,6 +170,10 @@ impl Joined {
                     matches!(
                         tag,
                         "ready"
+                            | "undelivered_prompt"
+                            | "command_rejected"
+                            | "error"
+                            | "schedule_wakeup"
                             | "permission_resolved"
                             | "update"
                             | "status"

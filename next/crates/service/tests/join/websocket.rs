@@ -595,3 +595,6 @@ async fn provider_kind_required_at_intake_and_dispatch() -> Result<()> {
     }
     Ok(())
 }
+
+#[path = "websocket_workers.rs"]
+mod workers;
