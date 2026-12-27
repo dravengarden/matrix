@@ -36,7 +36,13 @@ impl Joined {
                     if after >= end || left == 0 {
                         break;
                     }
+                    if event.is_opaque() {
+                        continue;
+                    }
                     let raw: Value = serde_json::from_str(event.raw())?;
+                    if raw["frame"]["event"]["event"] != "update" {
+                        continue;
+                    }
                     let u = &raw["frame"]["event"]["update"];
                     if u["sessionUpdate"] == "agent_message_chunk"
                         && u["content"]["type"] == "text"

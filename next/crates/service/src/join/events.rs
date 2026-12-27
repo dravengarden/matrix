@@ -41,7 +41,21 @@ impl Joined {
 
     /// Use only the durable transcript, including on the first call after restart.
     pub async fn follow(&self, session: &str, worker: &str, now: u64) -> Result<()> {
-        self.follow_limit(session, worker, now, 64).await
+        let stream = Stream::new(session, worker)?;
+        let position = self.db.read_with(|tx| Ok(stream.position(tx)?))?;
+        // Drain the prefix present at wake-up. A continuously arriving stream
+        // cannot extend this sweep or monopolize the executor.
+        let mut remaining = position.received - position.through;
+        while remaining > 0 {
+            let count = remaining.min(64);
+            self.follow_limit(session, worker, now, usize::try_from(count)?)
+                .await?;
+            remaining -= count;
+            if remaining > 0 {
+                tokio::task::yield_now().await;
+            }
+        }
+        Ok(())
     }
     pub(super) async fn follow_limit(
         &self,
@@ -55,6 +69,11 @@ impl Joined {
             let Some(event) = self.db.read_with(|tx| Ok(stream.next(tx)?))? else {
                 break;
             };
+            // Preserve unknown frames as history only, including after an upgrade.
+            if event.is_opaque() {
+                self.db.write_with(|tx| Ok(stream.advance(tx, &event)?))?;
+                continue;
+            }
             let raw: Value = serde_json::from_str(event.raw())?;
             let body = &raw["frame"]["event"];
             let (seq, active) = self.db.read_with(|tx| {
@@ -79,6 +98,11 @@ impl Joined {
                     "missing turn evidence"
                 );
                 self.db.write_with(|tx|{
+                    // A written start or control command is not a prompt.
+                    ensure!(tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM service_ops WHERE session=? AND attempt=?)",
+                        (session,id),|row|row.get::<_,bool>(0)
+                    )?,"unbound prompt");
                     stream.advance(tx,&event)?;
                     tx.execute("INSERT INTO service_begin VALUES(?,?,?,?)",(id,session,worker,event.sequence()))?;
                     tx.execute("INSERT INTO service_cursor VALUES(?1,?2,?3) ON CONFLICT(session) DO UPDATE SET active=?3",(session,seq,id))?;
@@ -91,7 +115,16 @@ impl Joined {
                 && active.is_some();
             if !exit && !matches!(tag, "permission_request" | "turn_ended") {
                 ensure!(
-                    matches!(tag, "ready" | "permission_resolved" | "update" | "status"),
+                    matches!(
+                        tag,
+                        "ready"
+                            | "permission_resolved"
+                            | "update"
+                            | "status"
+                            | "config_options"
+                            | "context_usage"
+                            | "agent_session_id"
+                    ),
                     "unsupported worker event"
                 );
                 self.db.write_with(|tx| Ok(stream.advance(tx, &event)?))?;

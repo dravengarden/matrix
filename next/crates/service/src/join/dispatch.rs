@@ -243,3 +243,53 @@ impl Joined {
         self.db.settle(&self.scope, attempt, outcome)
     }
 }
+
+impl Joined {
+    /// Re-read the ledger on every wake. Never queue an attempt or a payload here.
+    /// The oldest unclaimed effect sets each session's place in this sweep.
+    pub fn pending_sessions(&self) -> Result<Vec<String>> {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut sessions = Vec::new();
+        let mut cursor = 0;
+        loop {
+            let page = self.db.unclaimed(cursor, 64)?;
+            if page.is_empty() {
+                return Ok(sessions);
+            }
+            for row in page {
+                cursor = row.cursor;
+                if let Some(session) = row.actor.strip_prefix("session:")
+                    && seen.insert(session.to_owned())
+                    && !self.blocked(session)?
+                {
+                    sessions.push(session.to_owned());
+                }
+            }
+        }
+    }
+
+    /// One coalescing wake for the dispatcher. A read failure also wakes it
+    /// so it can surface the error without misreporting an empty queue.
+    pub(super) fn check_pending(&self) {
+        if !matches!(self.db.unclaimed(0,1),Ok(page) if page.is_empty()) {
+            self.dispatch.notify_one();
+        }
+    }
+
+    /// The connection owner also rechecks pending_sessions on reconnect.
+    pub async fn wait_pending(&self) -> Result<Vec<String>> {
+        self.dispatch.notified().await;
+        self.pending_sessions()
+    }
+
+    /// For the trusted host after review of all copies. The floor is a
+    /// verified upper bound supplied by the host, never taken from a request.
+    pub fn release_after_review(&self, caller: &Caller, floor: u64) -> Result<()> {
+        let Caller::Person { subject } = caller else {
+            bail!("person required")
+        };
+        self.db.release(subject, floor)?;
+        self.check_pending();
+        Ok(())
+    }
+}

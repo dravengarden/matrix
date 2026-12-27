@@ -37,6 +37,7 @@ pub struct Joined {
     catalog: Arc<Catalog>,
     scope: String,
     gate: Arc<dyn Fn(&str) -> StartGate + Send + Sync>,
+    dispatch: Arc<tokio::sync::Notify>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
@@ -87,12 +88,15 @@ struct Intake {
 impl Joined {
     /// The fixture routes one host-approved account per journal.
     pub fn new(db: Journal, catalog: Arc<Catalog>, scope: String) -> Self {
-        Self {
+        let service = Self {
+            dispatch: Arc::default(),
             db,
             catalog,
             scope,
             gate: Arc::new(|_| StartGate::Open),
-        }
+        };
+        service.check_pending();
+        service
     }
     pub fn with_admission(
         mut self,
