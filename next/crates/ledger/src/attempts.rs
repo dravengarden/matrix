@@ -97,21 +97,8 @@ impl Journal {
     ) -> Result<(Attempt, Effect)> {
         id(scope)?;
         encode(reference)?;
-        self.lock()?.write(|tx|{
-            let key=&reference.attempt_id;
-            let payload:Vec<u8>=tx.query_row("SELECT payload FROM effects JOIN log USING(receipt)
-                WHERE effect_id=? AND actor=?", [key.as_str(),actor], |r|r.get(0))?;
-            let effect:Effect=decode(&payload)?;
-            ensure!(effect.effect_id==*key,"invalid effect");
-            let item=item.map(|input|tx.query_row("SELECT id FROM deliveries
-                WHERE recipient=? AND input_id=? AND consumed IS NOT NULL",[actor,input],|r|r.get::<_,i64>(0))).transpose()?;
-            let last:u64=tx.query_row("SELECT coalesce(max(number),0) FROM attempts WHERE scope=?",[scope],|r|r.get(0))?;
-            ensure!(last<MAX,"sequence exhausted");
-            let attempt=Attempt{attempt_id:key.clone(),session:reference.session.clone(),epoch:reference.epoch,number:last+1};
-            tx.execute("INSERT INTO attempts(attempt_id,scope,number,session,epoch,item) VALUES(?,?,?,?,?,?)",
-                params![key,scope,attempt.number,attempt.session,attempt.epoch,item])?;
-            Ok((attempt,effect))
-        })
+        self.lock()?
+            .write(|tx| reserve(tx, scope, actor, item, reference))
     }
 
     /// Only matching evidence can turn an unknown result into a final result.
@@ -135,4 +122,56 @@ impl Journal {
             Ok(())
         })
     }
+}
+
+fn reserve(
+    tx: &rusqlite::Transaction<'_>,
+    scope: &str,
+    actor: &str,
+    item: Option<&str>,
+    reference: &AttemptRef,
+) -> Result<(Attempt, Effect)> {
+    let key = &reference.attempt_id;
+    let payload: Vec<u8> = tx.query_row(
+        "SELECT payload FROM effects JOIN log USING(receipt)
+                WHERE effect_id=? AND actor=?",
+        [key.as_str(), actor],
+        |r| r.get(0),
+    )?;
+    let effect: Effect = decode(&payload)?;
+    ensure!(effect.effect_id == *key, "invalid effect");
+    let item = item
+        .map(|input| {
+            tx.query_row(
+                "SELECT id FROM deliveries
+                WHERE recipient=? AND input_id=? AND consumed IS NOT NULL",
+                [actor, input],
+                |r| r.get::<_, i64>(0),
+            )
+        })
+        .transpose()?;
+    let last: u64 = tx.query_row(
+        "SELECT coalesce(max(number),0) FROM attempts WHERE scope=?",
+        [scope],
+        |r| r.get(0),
+    )?;
+    ensure!(last < MAX, "sequence exhausted");
+    let attempt = Attempt {
+        attempt_id: key.clone(),
+        session: reference.session.clone(),
+        epoch: reference.epoch,
+        number: last + 1,
+    };
+    tx.execute(
+        "INSERT INTO attempts(attempt_id,scope,number,session,epoch,item) VALUES(?,?,?,?,?,?)",
+        params![
+            key,
+            scope,
+            attempt.number,
+            attempt.session,
+            attempt.epoch,
+            item
+        ],
+    )?;
+    Ok((attempt, effect))
 }

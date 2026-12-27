@@ -116,38 +116,71 @@ impl Ledger for Journal {
     type Error = anyhow::Error;
 
     fn commit(&mut self, turn: Turn) -> Result<Commit> {
-        let bytes = encode(&turn)?;
-        self.lock()?.write(|tx|{
-            let actor=&turn.actor;
-            let key=&turn.input_id;
-            let previous=tx.query_row("SELECT body FROM log WHERE actor=? AND input_id=?",
-                [actor,key],|r|r.get::<_,Vec<u8>>(0)).optional()?;
-            if let Some(previous)=previous {
-                ensure!(previous==bytes,"input conflict");
-                return Ok(Commit::AlreadyApplied);
-            }
-            let (current,position)=tx.query_row(
-                "SELECT revision,source_pos FROM log WHERE actor=? ORDER BY revision DESC LIMIT 1",
-                [actor],|r| Ok((r.get::<_,u64>(0)?,r.get::<_,u64>(1)?))).optional()?.unwrap_or((0,0));
-            if current!=turn.expected_rev || turn.source_pos!=position+1 {
-                return Ok(Commit::Stale);
-            }
-            ensure!(current<MAX,"revision exhausted");
-            let receipt:i64=tx.query_row(
-                "INSERT INTO log(actor,revision,input_id,source_pos,body) VALUES(?,?,?,?,?) RETURNING receipt",
-                params![actor,current+1,key,turn.source_pos,bytes],|r|r.get(0))?;
-            tx.execute("UPDATE deliveries SET consumed=? WHERE recipient=? AND input_id=? AND consumed IS NULL",
-                params![receipt,actor,key])?;
-            for m in &turn.proposal.messages {
-                enqueue(tx,&m.actor,&m.input_id,&encode(&Input::Message(m.input.clone()))?,0,Some(receipt))?;
-            }
-            for wake in &turn.proposal.timers {
-                enqueue(tx,actor,&wake.timer.timer_id,&encode(&Input::Timer(wake.timer.clone()))?,wake.due_ms,Some(receipt))?;
-            }
-            for effect in &turn.proposal.effects {
-                tx.execute("INSERT INTO effects VALUES(?,?,?)",params![effect.effect_id,receipt,encode(effect)?])?;
-            }
-            Ok(Commit::Committed)
-        })
+        self.commit_with(turn, |_| Ok(()))
     }
+}
+
+pub(crate) fn record(tx: &rusqlite::Transaction<'_>, turn: &Turn, bytes: &[u8]) -> Result<Commit> {
+    let actor = &turn.actor;
+    let key = &turn.input_id;
+    let previous = tx
+        .query_row(
+            "SELECT body FROM log WHERE actor=? AND input_id=?",
+            [actor, key],
+            |r| r.get::<_, Vec<u8>>(0),
+        )
+        .optional()?;
+    if let Some(previous) = previous {
+        ensure!(previous == bytes, "input conflict");
+        return Ok(Commit::AlreadyApplied);
+    }
+    let (current, position) = tx
+        .query_row(
+            "SELECT revision,source_pos FROM log WHERE actor=? ORDER BY revision DESC LIMIT 1",
+            [actor],
+            |r| Ok((r.get::<_, u64>(0)?, r.get::<_, u64>(1)?)),
+        )
+        .optional()?
+        .unwrap_or((0, 0));
+    if current != turn.expected_rev || turn.source_pos != position + 1 {
+        return Ok(Commit::Stale);
+    }
+    ensure!(current < MAX, "revision exhausted");
+    let receipt: i64 = tx.query_row(
+        "INSERT INTO log(actor,revision,input_id,source_pos,body)
+         VALUES(?,?,?,?,?) RETURNING receipt",
+        params![actor, current + 1, key, turn.source_pos, bytes],
+        |r| r.get(0),
+    )?;
+    tx.execute(
+        "UPDATE deliveries SET consumed=? WHERE recipient=? AND input_id=? AND consumed IS NULL",
+        params![receipt, actor, key],
+    )?;
+    for m in &turn.proposal.messages {
+        enqueue(
+            tx,
+            &m.actor,
+            &m.input_id,
+            &encode(&Input::Message(m.input.clone()))?,
+            0,
+            Some(receipt),
+        )?;
+    }
+    for wake in &turn.proposal.timers {
+        enqueue(
+            tx,
+            actor,
+            &wake.timer.timer_id,
+            &encode(&Input::Timer(wake.timer.clone()))?,
+            wake.due_ms,
+            Some(receipt),
+        )?;
+    }
+    for effect in &turn.proposal.effects {
+        tx.execute(
+            "INSERT INTO effects VALUES(?,?,?)",
+            params![effect.effect_id, receipt, encode(effect)?],
+        )?;
+    }
+    Ok(Commit::Committed)
 }

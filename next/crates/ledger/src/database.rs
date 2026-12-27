@@ -10,10 +10,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 pub(crate) struct Database {
-    pub db: Connection,
+    pub(crate) db: Connection,
+    pub(crate) access: crate::attached::Access,
     dir: File,
     path: PathBuf,
-    pub blocked: bool,
+    pub(crate) blocked: bool,
 }
 
 impl Journal {
@@ -54,6 +55,7 @@ impl Journal {
         })?;
         let blocked = held || !matches(path, &generation(&db)?);
         let mut inner = Database {
+            access: crate::attached::Access::install(&mut db)?,
             db,
             dir,
             path: path.to_owned(),
@@ -123,7 +125,18 @@ fn publish(dir: &File, path: &Path, stamp: &[u8]) -> Result<()> {
 }
 
 impl Database {
-    pub fn write<T>(&mut self, change: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
+    pub(crate) fn write<T>(
+        &mut self,
+        change: impl FnOnce(&Transaction<'_>) -> Result<T>,
+    ) -> Result<T> {
+        self.transact(false, change)
+    }
+
+    pub(crate) fn transact<T>(
+        &mut self,
+        force: bool,
+        change: impl FnOnce(&Transaction<'_>) -> Result<T>,
+    ) -> Result<T> {
         ensure!(!self.blocked, "review required");
         let before = self.db.total_changes();
         let tx = self
@@ -134,7 +147,7 @@ impl Database {
             anyhow::bail!("generation changed");
         }
         let value = change(&tx)?;
-        if tx.total_changes() != before {
+        if force || tx.total_changes() != before {
             // Publish first. If either durable step is uncertain, this handle
             // stays closed. A cut between files is detected at the next open.
             tx.execute("UPDATE home SET generation=randomblob(32)", [])?;

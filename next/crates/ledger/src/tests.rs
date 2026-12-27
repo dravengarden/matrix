@@ -1,1 +1,479 @@
-pub fn cut(_: &str) {}
+use crate::{Item, Journal, Status};
+use account_authority::{State, Store};
+use actor_contract::*;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
+use tempfile::{TempDir, tempdir};
+
+fn fixture() -> (TempDir, PathBuf, Journal) {
+    let parent = tempdir().unwrap();
+    let path = parent.path().join("journal");
+    let db = Journal::create(&path).unwrap();
+    (parent, path, db)
+}
+
+fn input() -> Input {
+    Input::Message(Message {
+        tag: MessageTag::Message,
+        payload: "full 🦀 text".into(),
+    })
+}
+
+fn turn() -> Turn {
+    decode(
+        br#"{"actor":"a","input_id":"i","source_pos":1,"expected_rev":0,
+    "proposal":{"state":"v","log":["first","second"],
+    "messages":[{"actor":"b","input_id":"m","input":{"tag":"message","payload":"x"}}],
+    "timers":[{"due_ms":12,"timer":{"tag":"timer","timer_id":"t","payload":"y"}}],
+    "effects":[{"effect_id":"e","kind":"put","class":"lookup","payload":"p"}]}}"#,
+    )
+    .unwrap()
+}
+
+fn reference(key: &str) -> AttemptRef {
+    AttemptRef {
+        attempt_id: key.into(),
+        session: "a".into(),
+        epoch: 8,
+    }
+}
+fn written() -> Outcome {
+    Outcome::Written(Written {
+        tag: WrittenTag::Written,
+    })
+}
+fn unknown() -> Outcome {
+    Outcome::Unknown(Unknown {
+        tag: UnknownTag::Unknown,
+    })
+}
+fn snapshot(rev: u64) -> Vec<u8> {
+    serde_json::to_vec(&State {
+        rev,
+        looping: true,
+        ..State::default()
+    })
+    .unwrap()
+}
+
+fn prepared(db: &mut Journal) {
+    assert!(db.accept("a", "i", &input()).unwrap());
+    assert_eq!(db.commit(turn()).unwrap(), Commit::Committed);
+}
+fn claim(db: &Journal) -> Attempt {
+    db.claim("s", "a", Some("i"), &reference("e")).unwrap().0
+}
+
+#[test]
+fn replay_has_one_complete_receipt() {
+    let (_dir, path, mut db) = fixture();
+    assert!(Journal::open(&path).is_err());
+    prepared(&mut db);
+    drop(db);
+    let mut db = Journal::open(&path).unwrap();
+    assert_eq!(db.commit(turn()).unwrap(), Commit::AlreadyApplied);
+    assert!(!db.accept("a", "i", &input()).unwrap());
+    let mut changed = turn();
+    changed.proposal.state = "different".into();
+    assert!(db.commit(changed).is_err());
+    assert_eq!(db.read("a", Some(1)).unwrap(), Some(turn()));
+    assert_eq!(db.next("a", 11).unwrap(), None);
+    assert!(matches!(db.next("a",12).unwrap(),Some((key,Input::Timer(_))) if key=="t"));
+    assert!(matches!(db.next("b",0).unwrap(),Some((key,Input::Message(_))) if key=="m"));
+    assert_eq!(
+        db.lock()
+            .unwrap()
+            .db
+            .query_row("SELECT count(*) FROM effects", [], |r| r.get::<_, u64>(0))
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        db.lock()
+            .unwrap()
+            .db
+            .query_row("SELECT count(*) FROM deliveries", [], |r| r
+                .get::<_, u64>(0))
+            .unwrap(),
+        3
+    );
+}
+
+#[test]
+fn conflict_at_last_insert_rolls_everything_back() {
+    let (_dir, path, mut db) = fixture();
+    db.accept("a", "i", &input()).unwrap();
+    let mut t = turn();
+    t.proposal.effects.push(t.proposal.effects[0].clone());
+    assert!(db.commit(t).is_err());
+    drop(db);
+    let mut db = Journal::open(&path).unwrap();
+    assert_eq!(db.read("a", None).unwrap(), None);
+    assert_eq!(db.next("b", 20).unwrap(), None);
+    assert_eq!(db.next("a", 20).unwrap(), Some(("i".into(), input())));
+    assert!(db.claim("s", "a", None, &reference("e")).is_err());
+    assert_eq!(db.commit(turn()).unwrap(), Commit::Committed);
+}
+
+#[test]
+fn position_revision_and_limits_are_native() {
+    let (_dir, _, mut db) = fixture();
+    db.accept("a", "i", &input()).unwrap();
+    for (rev, pos) in [(0, 2), (1, 1)] {
+        let mut t = turn();
+        t.expected_rev = rev;
+        t.source_pos = pos;
+        assert_eq!(db.commit(t).unwrap(), Commit::Stale);
+    }
+    let mut t = turn();
+    t.proposal.log = vec!["x".into(); 129];
+    assert!(db.commit(t).is_err());
+    assert_eq!(
+        db.item("a", "i").unwrap(),
+        Some(Item {
+            input: input(),
+            status: Status::Waiting
+        })
+    );
+    assert!(db.read("a", None).unwrap().is_none());
+}
+
+#[test]
+fn only_one_claim_and_only_matching_evidence() {
+    let (_dir, _, mut db) = fixture();
+    prepared(&mut db);
+    assert!(db.claim("s", "other", None, &reference("e")).is_err());
+    let handles: Vec<_> = (0..6)
+        .map(|_| {
+            let db = db.clone();
+            std::thread::spawn(move || db.claim("s", "a", Some("i"), &reference("e")))
+        })
+        .collect();
+    let winners: Vec<_> = handles
+        .into_iter()
+        .filter_map(|h| h.join().unwrap().ok())
+        .collect();
+    assert_eq!(winners.len(), 1);
+    let (a, e) = &winners[0];
+    assert_eq!(e.payload, "p");
+    assert_eq!(
+        db.item("a", "i").unwrap().unwrap().status,
+        Status::Possible(a.clone())
+    );
+    db.settle("s", a, &unknown()).unwrap();
+    assert!(db.claim("s", "a", None, &reference("e")).is_err());
+    for wrong in [
+        Attempt {
+            epoch: 9,
+            ..a.clone()
+        },
+        Attempt {
+            session: "b".into(),
+            ..a.clone()
+        },
+        Attempt {
+            number: 4,
+            ..a.clone()
+        },
+    ] {
+        assert!(db.settle("s", &wrong, &written()).is_err());
+    }
+    assert!(db.settle("z", a, &written()).is_err());
+    db.settle("s", a, &written()).unwrap();
+    db.settle("s", a, &written()).unwrap();
+    assert!(db.settle("s", a, &unknown()).is_err());
+    assert_eq!(
+        db.item("a", "i").unwrap().unwrap().status,
+        Status::Recorded(a.clone(), written())
+    );
+}
+
+#[test]
+fn numbers_span_destinations_and_survive_restart() {
+    let (_dir, path, mut db) = fixture();
+    prepared(&mut db);
+    assert_eq!(claim(&db).number, 1);
+    drop(db);
+    let mut db = Journal::open(&path).unwrap();
+    for (key, scope, number) in [("q", "s", 2), ("r", "z", 1)] {
+        let mut t = turn();
+        t.actor = key.into();
+        t.proposal.messages.clear();
+        t.proposal.effects[0].effect_id = key.into();
+        db.commit(t).unwrap();
+        let mut dest = reference(key);
+        dest.session = key.into();
+        assert_eq!(db.claim(scope, key, None, &dest).unwrap().0.number, number);
+    }
+    assert!(db.claim("z", "a", None, &reference("e")).is_err());
+    assert_eq!(db.attempt("e").unwrap().unwrap().2, Some(unknown()));
+}
+
+#[test]
+fn snapshot_replace_requires_the_last_revision() {
+    let (_dir, path, db) = fixture();
+    assert_eq!(db.load("s").unwrap(), None);
+    assert!(db.save("s", 1, &snapshot(2)).is_err());
+    db.save("s", 0, &snapshot(1)).unwrap();
+    db.save("s", 1, &snapshot(2)).unwrap();
+    assert!(db.save("s", 0, &snapshot(1)).is_err());
+    assert!(db.save("s", 2, &snapshot(4)).is_err());
+    assert!(db.save("s", 2, b"{}").is_err());
+    drop(db);
+    assert_eq!(
+        Journal::open(&path).unwrap().load("s").unwrap().unwrap(),
+        snapshot(2)
+    );
+}
+
+#[test]
+fn old_copy_stays_closed_and_keeps_text() {
+    let (dir, path, mut db) = fixture();
+    db.save("s", 0, &snapshot(1)).unwrap();
+    prepared(&mut db);
+    let a = claim(&db);
+    let file = path.join("ledger.sqlite");
+    let saved = dir.path().join("saved");
+    fs::copy(&file, &saved).unwrap();
+    db.settle("s", &a, &written()).unwrap();
+    drop(db);
+    fs::copy(saved, file).unwrap();
+    for _ in 0..2 {
+        let db = Journal::open(&path).unwrap();
+        assert!(db.needs_review());
+        assert_eq!(
+            db.item("a", "i").unwrap(),
+            Some(Item {
+                input: input(),
+                status: Status::Recorded(a.clone(), unknown())
+            })
+        );
+        assert!(db.load("s").is_err());
+        assert!(db.save("s", 1, &snapshot(2)).is_err());
+        assert!(db.accept("c", "u", &input()).is_err());
+    }
+}
+
+#[test]
+fn missing_witness_blocks_unclaimed_work() {
+    let (_dir, path, mut db) = fixture();
+    prepared(&mut db);
+    drop(db);
+    fs::remove_file(path.join("generation")).unwrap();
+    let db = Journal::open(&path).unwrap();
+    assert!(db.needs_review());
+    assert_eq!(db.item("a", "i").unwrap().unwrap().status, Status::Held);
+    assert!(db.claim("s", "a", Some("i"), &reference("e")).is_err());
+}
+
+pub fn cut(point: &str) {
+    if std::env::var("TEST_CUT").as_deref() == Ok(point) {
+        std::process::exit(91);
+    }
+}
+
+#[test]
+fn child() {
+    let Ok(dir) = std::env::var("TEST_JOURNAL") else {
+        return;
+    };
+    let mut db = Journal::open(Path::new(&dir)).unwrap();
+    match std::env::var("TEST_OP").unwrap().as_str() {
+        "accept" => {
+            db.accept("a", "i", &input()).unwrap();
+        }
+        "commit" => {
+            db.commit(turn()).unwrap();
+        }
+        "claim" => {
+            claim(&db);
+        }
+        "settle" => {
+            db.settle("s", &db.attempt("e").unwrap().unwrap().1, &written())
+                .unwrap();
+        }
+        "save" => {
+            db.save("s", 0, &snapshot(1)).unwrap();
+        }
+        _ => unreachable!(),
+    }
+    panic!("cut missed");
+}
+
+#[test]
+fn stop_at_each_boundary() {
+    for op in ["accept", "commit", "claim", "recover", "settle", "save"] {
+        for point in ["before", "published", "after"] {
+            let (_dir, path, mut db) = fixture();
+            if op == "commit" {
+                db.accept("a", "i", &input()).unwrap();
+            }
+            if matches!(op, "claim" | "settle" | "recover") {
+                prepared(&mut db);
+            }
+            if op == "recover" {
+                claim(&db);
+            }
+            if op == "settle" {
+                // Make recovery a no-op so this cut targets the evidence commit.
+                db.settle("s", &claim(&db), &unknown()).unwrap();
+            }
+            drop(db);
+            let status = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "tests::child"])
+                .env("TEST_JOURNAL", &path)
+                .env("TEST_OP", op)
+                .env("TEST_CUT", point)
+                .output()
+                .unwrap()
+                .status;
+            assert_eq!(status.code(), Some(91), "{op} {point}");
+            let db = Journal::open(&path).unwrap();
+            assert_eq!(db.needs_review(), point == "published", "{op} {point}");
+            let applied = point == "after";
+            match op {
+                "accept" => assert_eq!(db.item("a", "i").unwrap().is_some(), applied),
+                "commit" => {
+                    assert_eq!(db.read("a", None).unwrap().is_some(), applied);
+                    assert_eq!(db.next("b", 0).unwrap().is_some(), applied);
+                }
+                "claim" => assert_eq!(db.attempt("e").unwrap().is_some(), applied),
+                "recover" => assert_eq!(db.attempt("e").unwrap().unwrap().2, Some(unknown())),
+                "settle" => assert_eq!(
+                    db.attempt("e").unwrap().unwrap().2,
+                    Some(if applied { written() } else { unknown() })
+                ),
+                "save" if !db.needs_review() => {
+                    assert_eq!(db.load("s").unwrap().is_some(), applied)
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+#[test]
+fn independent_read_and_corrupt_records() {
+    let (_dir, _, mut db) = fixture();
+    prepared(&mut db);
+    db.save("s", 0, &snapshot(1)).unwrap();
+    let a = claim(&db);
+    db.settle("s", &a, &written()).unwrap();
+    db.lock()
+        .unwrap()
+        .db
+        .execute_batch("UPDATE log SET body=x'7b'; UPDATE snapshots SET state=x'7b';")
+        .unwrap();
+    assert!(db.read("a", None).is_err());
+    assert!(db.load("s").is_err());
+    assert!(db.save("s", 1, &snapshot(2)).is_err());
+    assert_eq!(
+        db.item("a", "i").unwrap(),
+        Some(Item {
+            input: input(),
+            status: Status::Recorded(a, written())
+        })
+    );
+}
+
+#[test]
+fn changed_witness_cannot_be_overwritten() {
+    let (_dir, path, mut db) = fixture();
+    prepared(&mut db);
+    let witness = path.join("generation");
+    fs::write(&witness, [0; 32]).unwrap();
+    assert!(db.claim("s", "a", None, &reference("e")).is_err());
+    assert!(db.needs_review());
+    assert_eq!(fs::read(witness).unwrap(), [0; 32]);
+}
+
+#[test]
+fn earlier_item_has_one_attempt_even_across_turns() {
+    let (_dir, _, mut db) = fixture();
+    prepared(&mut db);
+    let mut next = turn();
+    next.input_id = "t".into();
+    next.expected_rev = 1;
+    next.source_pos = 2;
+    next.proposal.timers.clear();
+    next.proposal.messages.clear();
+    next.proposal.effects[0].effect_id = "f".into();
+    assert_eq!(db.commit(next).unwrap(), Commit::Committed);
+    db.claim("s", "a", Some("i"), &reference("f")).unwrap();
+    assert!(db.claim("s", "a", Some("i"), &reference("e")).is_err());
+    assert!(db.next("a", 12).unwrap().is_none());
+}
+
+#[test]
+fn pending_limit_is_per_recipient() {
+    let (_dir, _, db) = fixture();
+    db.lock()
+        .unwrap()
+        .db
+        .execute_batch(
+            "WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<1024)
+         INSERT INTO deliveries(recipient,input_id,payload,due_at_ms)
+         SELECT 'a', 'row'||n,x'00',0 FROM ids;",
+        )
+        .unwrap();
+    assert!(db.accept("a", "new", &input()).is_err());
+    assert!(db.accept("b", "new", &input()).unwrap());
+}
+
+#[test]
+fn position_and_turn_commit_together() -> anyhow::Result<()> {
+    let (_dir, path, mut db) = fixture();
+    db.write_with(|tx| Ok(tx.execute_batch("CREATE TABLE positions(n INTEGER) STRICT;")?))?;
+    db.write_with(|tx| Ok(tx.execute_batch("INSERT INTO positions VALUES(0);")?))?;
+    let position = |db: &Journal| {
+        db.read_with(|tx| Ok(tx.query_row("SELECT n FROM positions", [], |r| r.get::<_, u64>(0))?))
+    };
+    let mut stale = turn();
+    stale.expected_rev = 1;
+    assert_eq!(db.commit_with(stale, |_| panic!("stale"))?, Commit::Stale);
+    assert!(
+        db.commit_with(turn(), |tx| {
+            tx.execute("UPDATE positions SET n=1", [])?;
+            anyhow::bail!("cancel")
+        })
+        .is_err()
+    );
+    drop(db);
+    let mut db = Journal::open(&path)?;
+    assert_eq!(position(&db)?, 0);
+    assert_eq!(db.read("a", None)?, None);
+    assert_eq!(
+        db.commit_with(turn(), |tx| Ok(
+            tx.execute_batch("UPDATE positions SET n=1")?
+        ))?,
+        Commit::Committed
+    );
+    assert_eq!(
+        db.commit_with(turn(), |_| panic!("duplicate"))?,
+        Commit::AlreadyApplied
+    );
+    assert_eq!(position(&db)?, 1);
+    Ok(())
+}
+
+#[test]
+fn callback_cannot_finish_a_partial_turn() {
+    let (_dir, _, mut db) = fixture();
+    for statement in ["COMMIT", "DELETE FROM log", "UPDATE home SET blocked=0"] {
+        assert!(
+            db.commit_with(turn(), |tx| {
+                let _ = tx.execute_batch(statement);
+                Ok(())
+            })
+            .is_err()
+        );
+        assert!(db.read("a", None).unwrap().is_none());
+    }
+    assert!(
+        db.read_with(|tx| Ok(tx.execute_batch("CREATE TABLE extra(k)")?))
+            .is_err()
+    );
+}
