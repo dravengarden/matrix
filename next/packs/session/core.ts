@@ -64,7 +64,6 @@ export function decide(
         s.prompts.some(
           (p) =>
             p.submission.id === reply.state.current &&
-            p.location === "waiting" &&
             p.attempt_id === undefined,
         )
         ? reply

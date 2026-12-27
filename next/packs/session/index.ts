@@ -106,33 +106,4 @@ export function turn(
   return new A.Refusal();
 }
 
-interface View {
-  readonly state: S.T_State;
-  readonly waitingForPerson: readonly S.T_Decision[];
-  readonly unconfirmed: readonly S.T_Notice[];
-  readonly originalSession: string | undefined;
-}
-export function view(data: string): View | S.Refusal {
-  try {
-    const state = S.decodeState(read(data));
-    if (state instanceof S.Refusal) return state;
-    return {
-      state,
-      waitingForPerson: state.decisions.filter(
-        (d) => d.progress === "pending" && d.answer_id === undefined,
-      ),
-      unconfirmed: state.notices.filter(
-        (n) => n.progress === "pending" || n.progress === "uncertain",
-      ),
-      originalSession:
-        state.prompts.some((p) => p.check_original === true) ||
-        state.decisions.some((d) => d.progress === "uncertain") ||
-        state.cursor.phase === "uncertain" ||
-        state.restored
-          ? "/sessions/" + encodeURIComponent(state.session)
-          : undefined,
-    };
-  } catch {
-    return new S.Refusal();
-  }
-}
+export { view } from "./view.ts";
