@@ -112,26 +112,26 @@ fn startup_observers_only_active_parent_notifications() {
 
 #[test]
 fn startup_observers_ambiguous_or_damaged_attempt_is_not_absence() {
-    let event = || {
+    fn event() -> CacheEvent {
         CacheEvent {
-        session_id: "s".into(),
-        agent_no: 2,
-        event_id: "attempt:e:1".into(),
-        owner_user_id: "o".into(),
-        provider: "p".into(),
-        account_id: "a".into(),
-        native_session_id: Some("n".into()),
-        turn_id: Some("t".into()),
-        at_ms: 10,
-        kind: "request_observed".into(),
-        payload: serde_json::json!({
-            "id":"1","native":"n","account":"a","start_ms":10,"end_ms":11,
-            "start_source":"start","usage_source":"end","index":1,"success":true,
-            "role":"parent","model":"m","epoch":"e","generation":"g","route":"r","prefix":"p"
-        })
-        .to_string(),
+            session_id: "s".into(),
+            agent_no: 2,
+            event_id: "attempt:e:1".into(),
+            owner_user_id: "o".into(),
+            provider: "p".into(),
+            account_id: "a".into(),
+            native_session_id: Some("n".into()),
+            turn_id: Some("t".into()),
+            at_ms: 10,
+            kind: "request_observed".into(),
+            payload: serde_json::json!({
+                "id":"1","native":"n","account":"a","start_ms":10,"end_ms":11,
+                "start_source":"start","usage_source":"end","index":1,"success":true,
+                "role":"parent","model":"m","epoch":"e","generation":"g","route":"r","prefix":"p"
+            })
+            .to_string(),
+        }
     }
-    };
     let read = |events: &[CacheEvent]| first_request(Ok(Some(events)), &binding(), "t");
     assert!(matches!(read(&[event()]), Answer::Present(_)));
     assert!(matches!(read(&[event(), event()]), Answer::Unreadable(_)));
