@@ -3,6 +3,7 @@
 { callPackage, runCommand, python3, writeShellScript, findutils, systemd, package, page, session }:
 let
   uploadUnits = callPackage ./upload.nix {};
+  machineUnits = callPackage ./machine.nix {};
   overdue = writeShellScript "matrix-next-backup-due" ''
     set -eu
     recent=$(${findutils}/bin/find /var/lib/matrix-next/backups -maxdepth 1 \
@@ -16,6 +17,8 @@ in runCommand "matrix-next-install" {
   share=$out/share/matrix-next
   mkdir -p "$units" "$share"/{page,provider,session} "$out/lib/sysusers.d"
   ln -s "$package/bin" "$out/bin"
+  ln -s ${machineUnits}/lib/systemd/user "$out/lib/systemd/user"
+  ln -s ${machineUnits} "$share/machine"
   echo 'u matrix-next - "Matrix session service" /var/lib/matrix-next' > "$out/lib/sysusers.d/matrix-next.conf"
   substituteAll ${./matrix-next.service} "$units/matrix-next.service"
   substituteAll ${./matrix-next-backup.service} "$units/matrix-next-backup.service"

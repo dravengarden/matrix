@@ -1,0 +1,25 @@
+[Unit]
+Description=Separate Machine resident for the new service
+StartLimitIntervalSec=5min
+StartLimitBurst=6
+
+[Service]
+Type=exec
+UMask=0077
+Slice=matrixnext.slice
+WorkingDirectory=%h/.config/matrix-next-machine
+RuntimeDirectory=matrix-next-01
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=no
+PrivateTmp=no
+ProtectHome=no
+EnvironmentFile=%h/.config/matrix-next-machine/config/resident.env
+ExecStart=@python3@/bin/python3 -I @launcher@ %h %u %t
+Restart=on-failure
+RestartSec=15s
+RestartPreventExitStatus=78
+KillMode=control-group
+TimeoutStopSec=45s
+
+[Install]
+WantedBy=default.target

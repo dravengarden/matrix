@@ -192,3 +192,66 @@ directory. Start with empty sign-in state on restore and
 follow the ledger review procedure before allowing sends. A restart or
 upgrade uses the normal unit without the initialization drop-in. Recheck
 the approved paths and digests before changing the private configuration.
+
+## Second Machine user unit
+
+The install output includes a separately transferable closure at
+`share/matrix-next/machine`. Resolve that link and pin its target on the
+Machine. The resident and worker keep their separate approved pins. Never
+copy the service credentials or private service configuration to the Machine.
+
+On the service side, generate the private workspace file from the configuration
+that will be activated. Use an unused output path in a private directory.
+
+```sh
+"$installation/share/matrix-next/machine/bin/matrix-next-workspaces" \
+  "$service_config" "$machine_id" "$private/workspaces.json"
+```
+
+Review the generated list against the intended Machine. It includes each
+distinct legacy placement `cwd` and project `source_path` for that Machine.
+Use canonical absolute paths on the Machine. Transfer only this file and
+atomically install it as `config/workspaces.json` (0600, owned by the Machine
+user). Regenerate it when directories change. Check the announced roots
+after reconnect before allowing starts. Keep the prior list for rollback.
+
+Use the second Machine's existing private root. Point
+`~/.config/matrix-next-machine` at that directory. Preserve its own `state`,
+`worktrees`, `pins/machine` (the resident release), provider installation
+and `config/resident.env` (0600). The environment file supplies `NEXT_URL`,
+`NEXT_SERVICE_ID`, `NEXT_MACHINE_ID`, `NEXT_WORKER` (absolute executable)
+and `NEXT_GENERATION`. The unit reserves its own runtime directory and sockets.
+Keep the first resident's state, shared temporary links and their targets
+visible. Check shared worker capacity before allowing the two-session limit.
+
+For first enrollment only, provision `config/enroll.once` (0600). The launcher
+moves it to `config/enroll.pending` before passing its path once. The resident
+writes `state/machine-id` and removes the file. Subsequent starts require the
+matching ID and omit the argument. If an attempt is interrupted without
+a receipt, inspect both sides before provisioning a fresh token. Treat the old
+token as spent. Preserve the identity and never reset the state directory.
+
+Ensure the Machine user's systemd manager starts at boot with lingering
+enabled. At the approved change window follow the Machine update runbook
+before stopping the second resident. As that user, with `machine` set to the
+pinned Machine unit closure, run the following commands.
+
+```sh
+unit=matrix-next-machine.service
+install -Dm644 "$machine/lib/systemd/user/$unit" "$HOME/.config/systemd/user/$unit"
+systemctl --user daemon-reload
+systemctl --user enable --now "$unit"
+systemctl --user is-enabled "$unit"
+systemctl --user show "$unit" -p ActiveState -p MainPID -p NRestarts
+loginctl show-user "$USER" -p Linger
+```
+
+Verify authenticated reconnection and the unchanged first resident. Failures
+retry after 15 seconds with six starts per five minutes. Exit 78 requires
+review. After fixing the cause, reset the failed unit and start it. For
+rollback disable and stop only this user unit and restore the previous unit
+and workspace list together. Preserve state and the enrollment receipt.
+
+Run `python3 next/install/machine-test.py` for export checks. The isolated
+`import ./next/install/machine-guest.nix { inherit pkgs; }` test exercises
+the packaged unit with a fake resident across a kill and guest reboot.
