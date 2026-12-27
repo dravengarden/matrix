@@ -37,7 +37,7 @@ async fn oldest_first_without_claiming() -> Result<()> {
     let db = Journal::open(&path, &witness)?;
     let s = fixture_service(db.clone(), cat, "fixture".into());
     assert_eq!(wake(&s).await?, ["n-b", "n-a"]);
-    let c = s.reserve("n-b")?.unwrap();
+    let c = fixture_claim(&db, &s, "n-b")?;
     assert_eq!(s.pending_sessions()?, ["n-a"]);
     let attempt = &c.request().attempt;
     s.record_result(attempt, &written())?;
@@ -58,7 +58,7 @@ async fn start_is_not_prompt_evidence() -> Result<()> {
     Joined::install_events(&db)?;
     let s = fixture_service(db.clone(), catalog().await?, "fixture".into());
     create(&s, "n-a").await?;
-    let c = s.reserve("n-a")?.unwrap();
+    let c = fixture_claim(&db, &s, "n-a")?;
     let attempt = &c.request().attempt;
     s.record_result(attempt, &written())?;
     s.step("n-a", 1).await?;
@@ -100,11 +100,13 @@ async fn restored_directory_waits_for_person() -> Result<()> {
         let f = f?;
         fs::copy(f.path(), copy.join(f.file_name()))?;
     }
-    let s = fixture_service(Journal::open(&dir, &stamp)?, cat.clone(), "fixture".into());
-    let c = s.reserve("n-a")?.unwrap();
+    let db = Journal::open(&dir, &stamp)?;
+    let s = fixture_service(db.clone(), cat.clone(), "fixture".into());
+    let c = fixture_claim(&db, &s, "n-a")?;
     let number = c.request().attempt.number;
     drop(c);
     drop(s);
+    drop(db);
     fs::rename(&dir, root.path().join("later"))?;
     fs::rename(copy, &dir)?;
     let db = Journal::open(&dir, &stamp)?;

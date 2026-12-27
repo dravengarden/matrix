@@ -45,25 +45,29 @@ impl<L: Ledger> Stream for Writer<'_, L> {
             }
             Err(_) => return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into())),
         };
-        drop(waiter);
-        if self.conn != i.connection
+        let disconnected = self.conn != i.connection
             || i.pending.is_none()
             || i.phase != Phase::Online
-            || i.silent((i.clock)())
-        {
-            return Poll::Ready(Err(io::ErrorKind::NotConnected.into()));
-        }
+            || i.silent((i.clock)());
         // A frame may arrive between the last look and this poll. Yield
         // without writing so the lease can refuse at the next last look.
-        if !self.started && i.changed {
+        if !self.started && (disconnected || i.changed) {
+            drop(waiter);
             cx.waker().wake_by_ref();
             return Poll::Pending;
+        }
+        if disconnected {
+            return Poll::Ready(Err(io::ErrorKind::NotConnected.into()));
         }
         let result = i
             .socket
             .as_mut()
             .ok_or(io::ErrorKind::NotConnected)?
             .poll_write(cx, bytes);
+        if result.is_pending() {
+            // A disconnect must wake us even if the socket never wakes again.
+            *waiter = Some(cx.waker().clone());
+        }
         if matches!(result, Poll::Ready(Ok(n)) if n > 0) {
             self.started = true;
         }
@@ -130,12 +134,13 @@ impl<L: Ledger> Link<L> {
                     break tokio::time::timeout(
                         timeout,
                         lease.send(&mut writer, frame.as_bytes(), || {
-                            if self
-                                .0
-                                .inner
-                                .try_lock()
-                                .is_ok_and(|i| i.connection == conn && i.changed)
-                            {
+                            if self.0.inner.try_lock().is_ok_and(|i| {
+                                i.connection != conn
+                                    || i.pending.is_none()
+                                    || i.phase != Phase::Online
+                                    || i.silent((i.clock)())
+                                    || i.changed
+                            }) {
                                 return None;
                             }
                             guard.valid().then_some(())
@@ -155,6 +160,11 @@ impl<L: Ledger> Link<L> {
         }
         let result = self.with(|i| {
             if i.connection != conn || i.pending.is_none() {
+                // A revoked connection can still have a definitive refusal
+                // from the lease gate. Never flush its controls on a new line.
+                if let Sent::NotWritten(why) = &sent {
+                    return i.refused(attempt, why);
+                }
                 return Err(Error::Closed);
             }
             i.pending = None;
@@ -296,6 +306,9 @@ impl<L: Ledger> Inner<L> {
                 login: info.login,
                 groups: info.groups,
             };
+            if self.ledger.preflight(&account, &attempt).is_err() {
+                return Ok(Err(not_written("waiting-admission")));
+            }
             grant = Some((attempt, info.write_ms));
         }
         let guard = match self.ledger.claim(req, &stream) {

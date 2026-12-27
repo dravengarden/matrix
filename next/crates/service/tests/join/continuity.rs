@@ -71,7 +71,7 @@ async fn replacement_does_not_interrupt_running_worker() -> Result<()> {
     .await?;
     call(&s,json!({"tag":"approve","session":"n-a","operation":"ap","request":"rq","epoch":1,"sequence":1,"option":"yes"})).await?;
     assert!(matches!(
-        s.reserve("n-a")?.unwrap().request().action,
+        fixture_claim(&db, &s, "n-a")?.request().action,
         machine_link::Action::Permission { .. }
     ));
     call(
@@ -180,7 +180,7 @@ async fn finished_prompts_leave_working_state_and_later_turns_can_stop() -> Resu
             serde_json::from_str(&db.read("session:n-a", None)?.unwrap().proposal.state)?;
         assert_eq!(state["prompts"], json!([]));
         call(&s,json!({"tag":"prompt","session":"n-a","operation":format!("p{i}"),"text":format!("prompt {i}")})).await?;
-        let claim = s.reserve("n-a")?.unwrap();
+        let claim = fixture_claim(&db, &s, "n-a")?;
         let a = &claim.request().attempt;
         attempt = a.attempt_id.clone();
         s.record_result(
@@ -205,7 +205,7 @@ async fn finished_prompts_leave_working_state_and_later_turns_can_stop() -> Resu
     )
     .await?;
     assert!(matches!(
-        s.reserve("n-a")?.unwrap().request().action,
+        fixture_claim(&db, &s, "n-a")?.request().action,
         machine_link::Action::Cancel
     ));
     Ok(())
@@ -248,7 +248,7 @@ async fn blocked_turn_still_accepts_stop_without_reopening_the_input() -> Result
     assert_eq!(s.pending_sessions()?, ["n-a"]);
     call(&s, stop).await?;
     assert!(matches!(
-        s.reserve("n-a")?.unwrap().request().action,
+        fixture_claim(&db, &s, "n-a")?.request().action,
         machine_link::Action::Cancel
     ));
     assert!(s.reserve("n-a")?.is_none());

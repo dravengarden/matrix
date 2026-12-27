@@ -1,6 +1,6 @@
 //! Fixture policy and clock adapted from machine-fake at 9362e1cecc.
 //! Exercise account authority on the very same ledger as the session.
-use account_authority::{Authority, Carried, Clock, Login, Now, Place, Policy, Signal, Step};
+use account_authority::{Authority, Carried, Clock, Login, Now, Place, Policy, Step};
 use ledger::Journal;
 use machine_fake::{Guard, Store};
 use machine_link::{Admission, Error, Ledger, Request};
@@ -31,7 +31,7 @@ pub fn place() -> Place {
     }
 }
 fn policy() -> Policy {
-    Policy {
+    let host = Policy {
         start_gap_ms: 1,
         first_start_ms: 1,
         recovered_ms: 1000,
@@ -73,63 +73,63 @@ fn policy() -> Policy {
         lease_ms: 1000,
         write_ms: WRITE_MS,
         cut_ms: 5,
-    }
+    };
+    let private = service::join::PrivatePlacement {
+        places: [place()].into(),
+        own_login_allowed: false,
+    };
+    service::join::account_policy(host, &Default::default(), Some(private)).unwrap()
 }
-pub struct Adapter {
-    db: Journal,
-    transport: Store,
-    authority: Arc<Authority<Journal, Time>>,
-}
-impl Adapter {
-    pub fn new(db: Journal, transport: Store) -> Self {
-        let time = Time(Arc::new(AtomicU64::new(1000)));
-        let authority = Authority::new(db.clone(), time.clone());
-        let private = service::join::PrivatePlacement {
-            places: [place()].into(),
-            own_login_allowed: false,
+pub fn adapter(db: Journal, service: service::join::Joined, transport: Store) -> Adapter {
+    // Each reopen advances the fixture clock on the same simulated boot.
+    static START: AtomicU64 = AtomicU64::new(1000);
+    let time = Time(Arc::new(AtomicU64::new(
+        START.fetch_add(1000, Ordering::SeqCst),
+    )));
+    let authority = Authority::new(db.clone(), time.clone());
+    authority
+        .open(ACCOUNT, policy(), &[], db.older(ACCOUNT).unwrap())
+        .unwrap();
+    if authority.state(ACCOUNT).unwrap().steps.is_empty() {
+        let carried = Carried {
+            holds: Some(vec![]),
+            usage_limits: Some(vec![]),
+            verification_open: Some(false),
+            admitted: Some(true),
+            stops_open: Some(false),
+            logins: vec![Login {
+                machine: "node".into(),
+                generation: 1,
+            }],
+            starts_last_hour: Some(0),
+            points_used: Some(0),
+            asides_last_hour: Some(0),
+            aside_unclear: Some(false),
+            sessions: Some(Default::default()),
         };
-        let effective =
-            service::join::account_policy(policy(), &Default::default(), Some(private)).unwrap();
-        authority
-            .open(ACCOUNT, effective, &[], db.older(ACCOUNT).unwrap())
-            .unwrap();
-        if authority.state(ACCOUNT).unwrap().steps.is_empty() {
-            let carried = Carried {
-                holds: Some(vec![]),
-                usage_limits: Some(vec![]),
-                verification_open: Some(false),
-                admitted: Some(true),
-                stops_open: Some(false),
-                logins: vec![Login {
-                    machine: "node".into(),
-                    generation: 1,
-                }],
-                starts_last_hour: Some(0),
-                points_used: Some(0),
-                asides_last_hour: Some(0),
-                aside_unclear: Some(false),
-                sessions: Some(Default::default()),
-            };
-            for step in [
-                Step::Disabled {
-                    proof: "fixture".into(),
-                },
-                Step::TurnsEnded {
-                    proof: "fixture".into(),
-                },
-                Step::Uncertain { items: vec![] },
-                Step::Recorded { carried },
-                Step::Enabled,
-            ] {
-                authority.handover(ACCOUNT, 1, step).unwrap();
-            }
-        }
-        Self {
-            db,
-            transport,
-            authority: Arc::new(authority),
+        for step in [
+            Step::Disabled {
+                proof: "fixture".into(),
+            },
+            Step::TurnsEnded {
+                proof: "fixture".into(),
+            },
+            Step::Uncertain { items: vec![] },
+            Step::Recorded { carried },
+            Step::Enabled,
+        ] {
+            authority.handover(ACCOUNT, 1, step).unwrap();
         }
     }
+    // A fresh process must re-establish admission even when its handover survived.
+    authority.admission(ACCOUNT, Some(true)).unwrap();
+    service::join::MachineJournal::new(service, Route { transport, time }, Arc::new(authority))
+}
+
+pub type Adapter = service::join::MachineJournal<Route>;
+pub struct Route {
+    transport: Store,
+    time: Time,
 }
 pub fn stored(db: &Journal) -> anyhow::Result<Option<Vec<u8>>> {
     use rusqlite::OptionalExtension;
@@ -146,102 +146,23 @@ pub fn stored(db: &Journal) -> anyhow::Result<Option<Vec<u8>>> {
 pub fn state(db: &Journal) -> anyhow::Result<account_authority::State> {
     Ok(account_authority::State::read(&stored(db)?.unwrap()).unwrap())
 }
-
-use actor_contract::{Attempt, Outcome, Page};
-use machine_link::{PendingReport, Receipt, Session, Source, View};
-impl Ledger for Adapter {
-    type Guard = Guard;
-    type Accounts = Journal;
+impl service::join::MachineRoute for Route {
     type Time = Time;
-    fn authority(&self) -> Arc<Authority<Journal, Time>> {
-        self.authority.clone()
+    type Guard = Guard;
+    fn policy(&self) -> (Policy, Now) {
+        (policy(), self.time.now())
     }
-
-    fn accounts(&self, machine: &str) -> Result<Vec<String>, Error> {
-        self.transport.accounts(machine)
+    fn machine(&self) -> &str {
+        "node"
     }
-    fn admission(&self, request: &Request) -> Result<Admission, Error> {
-        self.transport.admission(request)
+    fn guard(&self, _: &Request) -> Result<Guard, Error> {
+        self.transport.guard()
     }
-    fn refusal(
-        &self,
-        machine: &str,
-        frame: &machine_wire::MachineFrame,
-    ) -> Result<Option<(String, Signal)>, Error> {
-        let Some(report) = service::join::account_refusal(self, ACCOUNT, "node", machine, frame)?
-        else {
-            return Ok(None);
-        };
-        if report.stop_workers {
-            self.transport.pause();
-        }
-        Ok(Some((ACCOUNT.into(), report.signal)))
+    fn admission(&self, r: &Request) -> Result<Admission, Error> {
+        self.transport.admission(r)
     }
-    fn pending_report(&self) -> Result<Option<PendingReport>, Error> {
-        self.transport.pending_report()
-    }
-    fn reported(&mut self, report: &PendingReport) -> Result<(), Error> {
-        self.transport.reported(report)
-    }
-    fn bind(
-        &mut self,
-        next: &View,
-        prior: Option<&View>,
-        report: Option<PendingReport>,
-    ) -> Result<(), Error> {
-        self.transport.bind(next, prior, report)
-    }
-    fn view(&self, session: &str) -> Result<Option<View>, Error> {
-        self.transport.view(session)
-    }
-    fn receipt(&self, id: &str) -> Result<Option<Receipt>, Error> {
-        self.transport.receipt(id)
-    }
-    fn start_for(&self, binding: &Session) -> Result<Option<Receipt>, Error> {
-        self.transport.start_for(binding)
-    }
-    fn claim(&mut self, req: &Request, view: &View) -> Result<Guard, Error> {
-        let (scope, attempt, outcome) = self
-            .db
-            .attempt(&req.attempt.attempt_id)
-            .map_err(|_| Error::Storage)?
-            .ok_or(Error::Untrusted)?;
-        if scope != ACCOUNT || attempt != req.attempt || outcome.is_some() {
-            return Err(Error::Untrusted);
-        }
-        self.transport.claim(req, view)
-    }
-    fn settle(
-        &mut self,
-        attempt: &Attempt,
-        outcome: &Outcome,
-        proof: &str,
-        report: Option<PendingReport>,
-    ) -> Result<(), Error> {
-        self.transport.settle(attempt, outcome, proof, report)
-    }
-    fn confirm_review(&mut self, attempt: &Attempt, report: PendingReport) -> Result<(), Error> {
-        self.transport.confirm_review(attempt, report)
-    }
-    fn keep(&mut self, raw: &str) -> Result<(), Error> {
-        self.transport.keep(raw)
-    }
-    fn duplicate(&self, source: &Source<'_>) -> Result<bool, Error> {
-        self.transport.duplicate(source)
-    }
-    fn commit_with(
-        &mut self,
-        source: Source<'_>,
-        prior: &View,
-        next: &View,
-        written: Option<&Attempt>,
-        report: Option<PendingReport>,
-    ) -> Result<(), Error> {
-        service::join::Joined::receive(&self.db, &source).map_err(|_| Error::Storage)?;
-        self.transport
-            .commit_with(source, prior, next, written, report)
-    }
-    fn page(&self, session: &str, cursor: &str) -> Result<Page, Error> {
-        self.transport.page(session, cursor)
+    fn stop_workers(&self, account: &str) {
+        assert_eq!(account, ACCOUNT);
+        self.transport.pause();
     }
 }

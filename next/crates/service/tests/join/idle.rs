@@ -39,7 +39,7 @@ async fn scenario(
     s.execute(caller.clone(), serde_json::from_value(create)?)
         .await
         .unwrap();
-    let start = s.reserve("n-a")?.unwrap();
+    let start = fixture_claim(&db, &s, "n-a")?;
     let outcome = Outcome::Written(a::Written {
         tag: a::WrittenTag::Written,
     });
@@ -59,7 +59,7 @@ async fn scenario(
     )?;
     s.follow("n-a", "w", 2).await?;
     if matches!(exit, UnknownWrite) {
-        let write = s.reserve("n-a")?.unwrap();
+        let write = fixture_claim(&db, &s, "n-a")?;
         s.record_result(
             &write.request().attempt,
             &Outcome::Unknown(a::Unknown {
@@ -106,7 +106,11 @@ async fn scenario(
             .await
             .unwrap();
     }
-    let c = s.reserve("n-a")?;
+    let c = if restarts {
+        Some(fixture_claim(&db, &s, "n-a")?)
+    } else {
+        s.reserve("n-a")?
+    };
     if restarts {
         let c = c.expect("missing fresh worker");
         assert!(
@@ -124,7 +128,7 @@ async fn scenario(
         );
         s.record_result(&c.request().attempt, &outcome)?;
         s.step("n-a", 4).await?;
-        let write = s.reserve("n-a")?.unwrap();
+        let write = fixture_claim(&db, &s, "n-a")?;
         assert!(
             matches!(&write.request().action,machine_link::Action::Prompt(text) if text=="next")
         );

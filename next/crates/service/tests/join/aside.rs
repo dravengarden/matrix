@@ -22,8 +22,8 @@ async fn fixture_at(path: &Path) -> Result<(Journal, Arc<Catalog>, Joined)> {
     .unwrap();
     Ok((db, plugins, s))
 }
-fn written(s: &Joined) -> Result<String> {
-    let c = s.reserve("n-a")?.unwrap();
+fn written(db: &Journal, s: &Joined) -> Result<String> {
+    let c = fixture_claim(db, s, "n-a")?;
     let attempt = &c.request().attempt;
     s.record_result(
         attempt,
@@ -46,9 +46,9 @@ fn receive(db: &Journal, position: u64, raw: &str) -> Result<()> {
     )
 }
 async fn running(db: &Journal, s: &Joined) -> Result<()> {
-    written(s)?;
+    written(db, s)?;
     s.step("n-a", 1).await?;
-    let id = written(s)?;
+    let id = written(db, s)?;
     s.step("n-a", 2).await?;
     receive(db, 1, &started(0, &id))?;
     s.follow("n-a", "w", 3).await?;
@@ -102,7 +102,7 @@ async fn broken(plugins: &Catalog, returned: &str) -> Result<()> {
 #[ignore = "staged Pack"]
 async fn removal_retries_then_holds_result() -> Result<()> {
     let (_dir, db, plugins, s) = fixture().await?;
-    written(&s)?;
+    written(&db, &s)?;
     let input = db.next(ACTOR, 1)?.unwrap();
     remove(&plugins)?;
     for n in 1..=3 {
@@ -186,7 +186,7 @@ async fn rejected_end_survives_and_requires_person() -> Result<()> {
 #[ignore = "staged Pack"]
 async fn diagnostic_private_and_bounded() -> Result<()> {
     let (_dir, db, _plugins, s) = fixture().await?;
-    written(&s)?;
+    written(&db, &s)?;
     let (id, _) = db.next(ACTOR, 1)?.unwrap();
     assert!(
         db.set_aside(ACTOR, &id, 0, ledger::Cause::Failed, "stale", None)
@@ -247,7 +247,7 @@ async fn open_input_found_without_link() -> Result<()> {
 #[ignore = "staged Pack"]
 async fn rejected_valid_proposal_does_not_loop() -> Result<()> {
     let (_dir, db, plugins, s) = fixture().await?;
-    written(&s)?;
+    written(&db, &s)?;
     broken(&plugins,r#"{answer:{tag:"not_accepted",reason:"declined"},state:"bad",log:[],messages:[],timers:[],effects:[]}"#).await?;
     assert!(s.step("n-a", 1).await.is_err());
     assert!(db.next(ACTOR, 1)?.is_none());
@@ -311,9 +311,9 @@ async fn recovery_check() -> Result<()> {
 #[ignore = "staged Pack"]
 async fn dismissal_keeps_evidence_and_only_skips_the_reviewed_question() -> Result<()> {
     let (dir, db, plugins, s) = fixture().await?;
-    written(&s)?;
+    written(&db, &s)?;
     s.step("n-a", 1).await?;
-    let id = written(&s)?;
+    let id = written(&db, &s)?;
     s.step("n-a", 2).await?;
     receive(&db, 1, &started(0, &id))?;
     s.follow("n-a", "w", 3).await?;
