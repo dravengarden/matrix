@@ -1,4 +1,4 @@
-//! Worker config and inherited listener adapted from bluegreen_pool/live.rs
+//! Isolate config and inherited listener adapted from bluegreen_pool/live.rs
 //! at 68e580ad7ad79c634f211474a3e522253b27a265. Only the host writes config.
 use crate::{Limits, Pack, Sample, check_input, contract, wire};
 use actor_contract::{EffectClass, Proposal};
@@ -23,14 +23,14 @@ use tokio::{
     time::timeout,
 };
 
-const MAX_BUNDLE: usize = 16 << 20;
+pub(crate) const MAX_BUNDLE: usize = 16 << 20;
 const MAX_REPLAY: usize = 32;
 const PREPARE: Duration = Duration::from_secs(15);
 
 pub struct Runtime {
     workerd: PathBuf,
     esbuild: PathBuf,
-    rights: BTreeMap<String, EffectClass>,
+    pub(crate) rights: BTreeMap<String, EffectClass>,
 }
 
 fn tool(name: &str) -> Result<PathBuf> {
@@ -114,14 +114,14 @@ impl Runtime {
         pack: &Pack,
         samples: &[Sample],
         limits: Limits,
-    ) -> Result<Worker> {
+    ) -> Result<Isolate> {
         ensure!(
             (1..=MAX_REPLAY).contains(&samples.len()),
             "expected 1..={MAX_REPLAY} replay cases"
         );
         timeout(PREPARE, async {
-            let mut worker = self.spawn(pack, limits.memory_mb).await?;
-            let health = timeout(limits.deadline, worker.exchange("/healthz", b"", 2))
+            let mut isolate = self.spawn(pack, limits.memory_mb).await?;
+            let health = timeout(limits.deadline, isolate.exchange("/healthz", b"", 2))
                 .await
                 .context("health timeout")??;
             ensure!(health == b"ok", "unhealthy Pack");
@@ -134,7 +134,7 @@ impl Runtime {
                 self.decode(&sample.answer)?;
                 let actual = timeout(
                     limits.deadline,
-                    worker.exchange("/transition", &sample.input, limits.bytes),
+                    isolate.exchange("/transition", &sample.input, limits.bytes),
                 )
                 .await
                 .context("replay timeout")??;
@@ -142,20 +142,20 @@ impl Runtime {
                 self.answer(actual)?;
                 ensure!(matches, "replay mismatch");
             }
-            Ok(worker)
+            Ok(isolate)
         })
         .await
         .context("Pack preparation timeout")?
     }
 
-    async fn spawn(&self, pack: &Pack, memory: u32) -> Result<Worker> {
+    async fn spawn(&self, pack: &Pack, memory: u32) -> Result<Isolate> {
         let dir = tempfile::Builder::new()
             .permissions(fs::Permissions::from_mode(0o700))
             .tempdir()?;
         let path = dir.path();
         let (entry, config) = files(pack, path, memory)?;
         fs::write(path.join("main.js"), entry)?;
-        fs::write(path.join("worker.capnp"), config)?;
+        fs::write(path.join("isolate.capnp"), config)?;
         // Transform stdin only. No bundling, filesystem import resolution or plugins.
         let mut build = command(&self.esbuild)
             .current_dir(path)
@@ -177,13 +177,13 @@ impl Runtime {
         ensure!(js.len() <= MAX_BUNDLE, "oversized compiled Pack");
         ensure!(build.wait().await?.success(), "TypeScript transform failed");
         fs::write(path.join("pack.js"), js)?;
-        let listener = UnixListener::bind(path.join("worker.sock"))?;
+        let listener = UnixListener::bind(path.join("isolate.sock"))?;
         let child = command(&self.workerd)
             .current_dir(path)
-            .args(["serve", "--socket-fd=http=0", "worker.capnp"])
+            .args(["serve", "--socket-fd=http=0", "isolate.capnp"])
             .stdin(Stdio::from(OwnedFd::from(listener)))
             .spawn()?;
-        Ok(Worker { child, dir })
+        Ok(Isolate { child, dir })
     }
 }
 
@@ -243,15 +243,15 @@ const config :Workerd.Config = (
     Ok((entry, config))
 }
 
-pub(crate) struct Worker {
+pub(crate) struct Isolate {
     child: Child,
     dir: TempDir,
 }
 
-impl Worker {
+impl Isolate {
     pub async fn exchange(&mut self, path: &str, body: &[u8], limit: usize) -> Result<Vec<u8>> {
         ensure!(self.child.try_wait()?.is_none(), "Pack exited");
-        let mut stream = UnixStream::connect(self.dir.path().join("worker.sock")).await?;
+        let mut stream = UnixStream::connect(self.dir.path().join("isolate.sock")).await?;
         let verb = if body.is_empty() { "GET" } else { "POST" };
         let header = format!(
             "{verb} {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",

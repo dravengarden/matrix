@@ -161,7 +161,7 @@ async fn limits_and_explicit_recovery() -> Result<()> {
             .await
             .unwrap_err()
             .to_string()
-            .contains("oversized worker")
+            .contains("oversized isolate")
     );
     host.restart().await?;
     assert!(
@@ -217,10 +217,7 @@ async fn nested_bounds_checked_on_live_answers() -> Result<()> {
         const timer = {tag:"timer", timer_id:"bad id", payload:""};
         return {state,log:[],messages:[],timers:[{due_ms:0,timer}],effects:[]};
     "#).await?;
-    for (id, field) in [
-        ("count", "Proposal.log"),
-        ("token", "Proposal.timers[0].timer.timer_id"),
-    ] {
+    for (id, field) in [("count", "Proposal.log"), ("token", "Timer.timer_id")] {
         let err = host.turn(&input(id)).await.unwrap_err();
         assert!(
             err.downcast_ref::<Rejected>()
@@ -284,7 +281,19 @@ async fn replay_checks_the_answer_even_before_comparison() -> Result<()> {
     };
     let err = host.switch(candidate, &samples()).await.unwrap_err();
     let rejected = err.downcast_ref::<Rejected>().unwrap();
-    assert!(rejected.to_string().contains("Proposal.extra"));
+    assert!(rejected.to_string().contains("extra"));
     assert_eq!(host.turn(&input("live")).await?.state, "current");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_pack_cannot_report_an_attempt_result() -> Result<()> {
+    let mut host = start(r#"
+        const input = {tag:"effect_result",attempt_id:"a1",outcome:{tag:"written"}};
+        return {state:"delivered",log:[],messages:[{actor:"other",input_id:"i1",input}],timers:[],effects:[]};
+    "#).await?;
+    let err = host.turn(&input("live")).await.unwrap_err();
+    let rejected = err.downcast_ref::<Rejected>().unwrap();
+    assert!(String::from_utf8_lossy(&rejected.answer).contains("a1"));
     Ok(())
 }

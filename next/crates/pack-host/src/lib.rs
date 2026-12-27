@@ -1,13 +1,15 @@
 //! An exclusive input boundary for one Pack. The caller owns commits and effects.
-//! A stopped worker never causes an input to be tried automatically.
+//! A stopped isolate never causes an input to be tried automatically.
 mod contract;
+mod plugins;
+pub use plugins::{Catalog, Directory, Pinned};
 mod runtime;
 mod wire;
 
 use actor_contract::Proposal;
 use anyhow::{Context, Result, ensure};
+use runtime::Isolate;
 pub use runtime::Runtime;
-use runtime::Worker;
 use std::{collections::BTreeMap, time::Duration};
 use tokio::time::timeout;
 
@@ -68,7 +70,7 @@ pub struct Host {
     limits: Limits,
     active: Release,
     previous: Option<Release>,
-    worker: Option<Worker>,
+    isolate: Option<Isolate>,
 }
 
 impl Host {
@@ -85,7 +87,7 @@ impl Host {
                 && limits.deadline <= Duration::from_secs(10),
             "invalid limits"
         );
-        let worker = runtime.prepare(&pack, samples, limits).await?;
+        let isolate = runtime.prepare(&pack, samples, limits).await?;
         Ok(Self {
             runtime,
             limits,
@@ -94,7 +96,7 @@ impl Host {
                 samples: samples.to_vec(),
             },
             previous: None,
-            worker: Some(worker),
+            isolate: Some(isolate),
         })
     }
 
@@ -105,18 +107,18 @@ impl Host {
             samples: samples.to_vec(),
         };
         self.previous = Some(std::mem::replace(&mut self.active, next));
-        self.worker = Some(candidate);
+        self.isolate = Some(candidate);
         Ok(())
     }
 
     pub async fn rollback(&mut self) -> Result<()> {
         let old = self.previous.as_mut().context("no previous Pack")?;
-        let worker = self
+        let isolate = self
             .runtime
             .prepare(&old.pack, &old.samples, self.limits)
             .await?;
         std::mem::swap(&mut self.active, old);
-        self.worker = Some(worker);
+        self.isolate = Some(isolate);
         Ok(())
     }
 
@@ -127,21 +129,21 @@ impl Host {
             .runtime
             .prepare(&self.active.pack, &self.active.samples, self.limits)
             .await?;
-        self.worker = Some(candidate);
+        self.isolate = Some(candidate);
         Ok(())
     }
 
     pub async fn turn(&mut self, input: &[u8]) -> Result<Proposal> {
         check_input(input, self.limits)?;
         // Own the child across await. Cancellation or timeout drops and kills it.
-        let mut worker = self.worker.take().context("Pack stopped")?;
+        let mut isolate = self.isolate.take().context("Pack stopped")?;
         let bytes = timeout(
             self.limits.deadline,
-            worker.exchange("/transition", input, self.limits.bytes),
+            isolate.exchange("/transition", input, self.limits.bytes),
         )
         .await
         .context("Pack timeout")??;
-        self.worker = Some(worker);
+        self.isolate = Some(isolate);
         self.runtime.answer(bytes)
     }
 }
