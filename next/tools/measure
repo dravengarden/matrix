@@ -1,4 +1,5 @@
 """Measure wall time without editing the checkout or evicting its build cache."""
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import shutil
 import subprocess
@@ -13,22 +14,51 @@ def run(directory, *cmd):
         sys.exit(result.returncode)
 
 
+def together(left, right):
+    # Always join both checks, including when one fails.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        other = pool.submit(left)
+        right()
+        other.result()
+
+
+def test(directory):
+    # Nextest runs independent binaries concurrently. Cargo still owns doctests.
+    together(
+        lambda: run(directory, "cargo", "nextest", "run", "--workspace", "--locked",
+                    "--test-threads", "8", "--no-fail-fast", "--retries", "0",
+                    "--status-level", "skip", "--no-tests", "fail"),
+        lambda: run(directory, "cargo", "test", "--workspace", "--locked", "--doc"),
+    )
+
+
+def pack_checks():
+    run(".", "just", "setup")
+    run(".", "just", "bindings", "--check")
+    run(".", "python3", "-B", "tools/isolation_test.py")
+    run(".", "just", "typescript")
+    run(".", "bash", "crates/session-core/check.sh", "--wasm-only")
+
+
 def measure(directory, label, selection):
     start = time.monotonic()
     run(directory, "cargo", "build", "--locked", *selection)
     built = time.monotonic()
-    run(directory, "cargo", "test", "--locked", *selection)
+    if selection == ["--workspace"]:
+        test(directory)
+    else:
+        run(directory, "cargo", "test", "--locked", *selection)
     end = time.monotonic()
     print(f"{label}: build {built-start:.2f}s test {end-built:.2f}s total {end-start:.2f}s", flush=True)
     return end - start
 
 
-if sys.argv[1] == "gate":
+if sys.argv[1] == "test":
+    test(".")
+elif sys.argv[1] == "gate":
     now = time.monotonic()
-    run(".", "just", "isolation", "setup")
-    run(".", "just", "bindings", "--check")
-    run(".", "just", "typescript", "lint", "build", "test")
-    run(".", "bash", "crates/session-core/check.sh", "--wasm-only")
+    run(".", "tools/check-isolation")
+    together(pack_checks, lambda: run(".", "just", "lint", "build", "test"))
     seconds = time.monotonic() - now
     print(f"gate: {seconds:.2f}s")
     if seconds > 600:
