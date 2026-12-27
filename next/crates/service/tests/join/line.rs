@@ -494,3 +494,22 @@ fn explicit_disconnect_before_first_byte_is_not_a_possible_write() {
     assert_eq!(peer.bytes(), 0);
     assert!(matches!(lab.receipt("a"), Some(Outcome::NotWritten(_))));
 }
+
+#[test]
+#[ignore = "staged Pack"]
+fn lost_ack_still_blocks_a_second_stop_of_the_same_turn() {
+    let (lab, link) = setup(true);
+    let peer = lab.peer();
+    let c = open(&link, &peer, "first", vec![worker(0)]);
+    let a = lab.effect("a", Action::Prompt("t".into()));
+    unknown(run(link.write(&a, "t")));
+    peer.deliver(&link, c, &started(1, "a"), 3).unwrap();
+    let stop = lab.effect("stop-a", Action::Cancel);
+    unknown(run(link.stop(&stop)));
+    link.disconnect(c).unwrap();
+    open(&link, &peer, "again", vec![worker(1)]);
+    let second = lab.effect("stop-a-again", Action::Cancel);
+    assert!(matches!(run(link.stop(&second)),Outcome::NotWritten(n) if n.proof=="waiting-attempt"));
+    assert!(lab.db.attempt(&second.attempt_id).unwrap().is_none());
+    assert_eq!(peer.commands().len(), 2);
+}

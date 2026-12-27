@@ -12,10 +12,17 @@ use std::sync::Arc;
 use transcript::Stream;
 
 pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
-    tx.execute_batch("CREATE TABLE IF NOT EXISTS link_views(session TEXT PRIMARY KEY, body BLOB NOT NULL) STRICT;
- CREATE TABLE IF NOT EXISTS link_targets(id TEXT PRIMARY KEY REFERENCES attempts(attempt_id), worker TEXT, action BLOB NOT NULL, turn TEXT, reviewed INTEGER NOT NULL DEFAULT 0, proof TEXT) STRICT;
- CREATE TABLE IF NOT EXISTS link_reports(scope TEXT NOT NULL, body BLOB NOT NULL) STRICT;
- CREATE TABLE IF NOT EXISTS link_private(raw TEXT NOT NULL) STRICT;")?;
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS link_views(
+            session TEXT PRIMARY KEY, body BLOB NOT NULL
+        ) STRICT;
+        CREATE TABLE IF NOT EXISTS link_targets(
+            id TEXT PRIMARY KEY REFERENCES attempts(attempt_id), worker TEXT,
+            action BLOB NOT NULL, turn TEXT, reviewed INTEGER NOT NULL DEFAULT 0, proof TEXT
+        ) STRICT;
+        CREATE TABLE IF NOT EXISTS link_reports(scope TEXT NOT NULL, body BLOB NOT NULL) STRICT;
+        CREATE TABLE IF NOT EXISTS link_private(raw TEXT NOT NULL) STRICT;",
+    )?;
     Ok(())
 }
 
@@ -104,9 +111,27 @@ pub(super) fn check_source(tx: &Transaction<'_>, attempt: &a::Attempt, worker: &
 }
 
 fn receipt(tx: &Transaction<'_>, scope: &str, id: &str) -> Result<Option<Receipt>> {
-    let Some((session,epoch,number,result,worker,action,reviewed))=tx.query_row(
- "SELECT destination,epoch,number,outcome,worker,action,reviewed FROM attempts JOIN link_targets ON id=attempt_id WHERE scope=? AND id=?",
- (scope,id),|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get::<_,Option<Vec<u8>>>(3)?,r.get(4)?,r.get::<_,Vec<u8>>(5)?,r.get(6)?))).optional()? else{return Ok(None)};
+    let row = tx
+        .query_row(
+            "SELECT destination,epoch,number,outcome,worker,action,reviewed
+         FROM attempts JOIN link_targets ON id=attempt_id WHERE scope=? AND id=?",
+            (scope, id),
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get::<_, Option<Vec<u8>>>(3)?,
+                    r.get(4)?,
+                    r.get::<_, Vec<u8>>(5)?,
+                    r.get(6)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((session, epoch, number, result, worker, action, reviewed)) = row else {
+        return Ok(None);
+    };
     let outcome = match result {
         Some(bytes) => a::decode(&bytes)?,
         None => a::Outcome::Unknown(a::Unknown {
@@ -131,8 +156,22 @@ fn receipt(tx: &Transaction<'_>, scope: &str, id: &str) -> Result<Option<Receipt
 
 fn available(tx: &Transaction<'_>, request: &Request, v: &View) -> Result<bool> {
     let a = &request.attempt;
-    let mut stmt=tx.prepare("SELECT action,turn,epoch,worker,outcome,reviewed FROM attempts JOIN link_targets ON id=attempt_id WHERE destination=?")?;
-    let mut rows = stmt.query([&a.session])?;
+    // On the prompt path only read unresolved claims. A permission has to
+    // check answered requests too, since permission IDs are single-use.
+    let mut stmt = tx.prepare(
+        "SELECT action,turn,epoch,worker,outcome,reviewed
+         FROM attempts JOIN link_targets ON id=attempt_id WHERE destination=?
+         AND ((reviewed=0 AND (outcome IS NULL OR outcome=?))
+              OR ?)",
+    )?;
+    let unknown = a::Outcome::Unknown(a::Unknown {
+        tag: a::UnknownTag::Unknown,
+    });
+    let mut rows = stmt.query((
+        &a.session,
+        serde_json::to_vec(&unknown)?,
+        matches!(request.action, Action::Permission { .. }),
+    ))?;
     while let Some(r) = rows.next()? {
         let action: Action = serde_json::from_slice(&r.get::<_, Vec<u8>>(0)?)?;
         if let (
@@ -243,9 +282,17 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
             .map_err(storage)
     }
     fn reported(&mut self, report: &PendingReport) -> Result<(), Error> {
-        self.db().write_with(|tx|{
- ensure!(tx.execute("DELETE FROM link_reports WHERE rowid=(SELECT min(rowid) FROM link_reports WHERE scope=?) AND body=?",(&report.0,serde_json::to_vec(&report.1)?))?==1,"report changed");Ok(())
- }).map_err(storage)
+        self.db()
+            .write_with(|tx| {
+                let deleted = tx.execute(
+                    "DELETE FROM link_reports
+                 WHERE rowid=(SELECT min(rowid) FROM link_reports WHERE scope=?) AND body=?",
+                    (&report.0, serde_json::to_vec(&report.1)?),
+                )?;
+                ensure!(deleted == 1, "report changed");
+                Ok(())
+            })
+            .map_err(storage)
     }
     fn observe(&mut self, v: &View, position: u64) -> Result<(), Error> {
         let Some(w) = &v.binding.worker else {
@@ -292,10 +339,28 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
             .map_err(storage)
     }
     fn start_for(&self, b: &Session) -> Result<Option<Receipt>, Error> {
-        self.db().read_with(|tx|{
- let id:Option<String>=tx.query_row("SELECT id FROM attempts JOIN link_targets ON id=attempt_id WHERE scope=? AND destination=? AND epoch=? AND action=? ORDER BY number DESC LIMIT 1",(&b.account,&b.launch.session_id,b.epoch,serde_json::to_vec(&Action::Start)?),|r|r.get(0)).optional()?;
- match id{Some(id)=>receipt(tx,&b.account,&id),None=>Ok(None)}
- }).map_err(storage)
+        self.db()
+            .read_with(|tx| {
+                let id: Option<String> = tx
+                    .query_row(
+                        "SELECT id FROM attempts JOIN link_targets ON id=attempt_id
+                 WHERE scope=? AND destination=? AND epoch=? AND action=?
+                 ORDER BY number DESC LIMIT 1",
+                        (
+                            &b.account,
+                            &b.launch.session_id,
+                            b.epoch,
+                            serde_json::to_vec(&Action::Start)?,
+                        ),
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                match id {
+                    Some(id) => receipt(tx, &b.account, &id),
+                    None => Ok(None),
+                }
+            })
+            .map_err(storage)
     }
     fn claim(&mut self, request: &Request, v: &View) -> Result<R::Guard, Error> {
         let candidate = self.candidate(request)?;
