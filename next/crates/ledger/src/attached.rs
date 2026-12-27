@@ -17,6 +17,28 @@ const READ: u8 = 1;
 const WRITE: u8 = 2;
 const FAILED: u8 = 3;
 
+// A callback may capture another handle. Reject same-thread re-entry
+// before either mutex, even if the callback ignores the refusal.
+thread_local! {
+    static CALLBACK: std::cell::Cell<u8> = const { std::cell::Cell::new(IDLE) };
+}
+
+struct Callback;
+
+impl Drop for Callback {
+    fn drop(&mut self) {
+        CALLBACK.set(IDLE);
+    }
+}
+
+pub(crate) fn reentered() -> bool {
+    if CALLBACK.get() == IDLE {
+        return false;
+    }
+    CALLBACK.set(FAILED);
+    true
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct Access(Arc<AtomicU8>);
 
@@ -59,11 +81,18 @@ impl Access {
         Ok(guard)
     }
 
+    pub(crate) fn extension<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
+        self.run(WRITE, f)
+    }
+
     fn run<T>(&self, access: u8, f: impl FnOnce() -> Result<T>) -> Result<T> {
+        ensure!(!reentered(), "nested journal callback");
+        let _callback = Callback;
+        CALLBACK.set(access);
         self.0.store(access, Ordering::Relaxed);
         let result = f();
         ensure!(
-            self.0.swap(IDLE, Ordering::Relaxed) != FAILED,
+            self.0.swap(IDLE, Ordering::Relaxed) != FAILED && CALLBACK.get() != FAILED,
             "invalid transaction operation"
         );
         result
