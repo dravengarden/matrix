@@ -44,10 +44,15 @@ pub struct Store(
 );
 impl Default for Store {
     fn default() -> Self {
+        Self::with_large_history(false)
+    }
+}
+impl Store {
+    pub fn with_large_history(large: bool) -> Self {
         let disk = account::ArcDisk::default();
         Self(
             Default::default(),
-            Arc::new(account::open(disk.clone())),
+            Arc::new(account::open(disk.clone(), large)),
             disk,
         )
     }

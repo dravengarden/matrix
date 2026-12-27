@@ -54,6 +54,11 @@ pub struct View {
     /// Only a matching snapshot can re-establish this session's route.
     #[serde(default)]
     pub worker_fault: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub worker_limit: bool,
+    /// An exited snapshot can still have a replay tail. Never route writes to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) retired_through: Option<u64>,
     /// A snapshot lost this route. Only positive exit evidence releases the worker.
     #[serde(default)]
     pub unreachable: bool,
@@ -107,6 +112,8 @@ impl View {
             binding: session,
             previous_worker: None,
             worker_fault: false,
+            worker_limit: false,
+            retired_through: None,
             unreachable: false,
             start_failure: None,
             end_refusal: None,

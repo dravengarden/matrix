@@ -76,6 +76,9 @@ impl Joined {
                     reason: format!("Machine start failed. {detail}"),
                 }));
             }
+            if v.worker_limit {
+                return Ok(Some(InputIssue {input_id:format!("worker:{}",v.binding.epoch),state:IssueState::Held,reason:"Machine connection has reached its limit of 64 live workers. End an idle worker to free a slot.".into()}));
+            }
             if v.worker_fault {
                 return Ok(Some(InputIssue {
                 input_id: format!("worker:{}", v.binding.epoch),

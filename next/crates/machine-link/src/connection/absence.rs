@@ -26,8 +26,11 @@ impl Evidence {
             self.seen(&w.session_id);
         }
     }
+    pub(super) fn ended(&mut self, id: &str) {
+        self.live.remove(id);
+    }
     pub(super) fn seen(&mut self, id: &str) {
-        if self.live.len() >= 64 {
+        if self.live.len() >= super::MAX_WORKERS && !self.live.contains(id) {
             self.welcome = None;
         } else {
             self.live.insert(id.into());
