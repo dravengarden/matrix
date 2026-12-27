@@ -1,6 +1,6 @@
 # The supervisor coordinates fake-worker registration and the fault over
 # the VM consoles. Only the two guests' private network carries the link.
-{ pkgs, candidate, endpoint, python }:
+{ pkgs, candidate, endpoint, python, silent }:
 let
   common = {
     virtualisation.memorySize = 1536;
@@ -15,7 +15,7 @@ let
     boot.kernelModules = [ "sch_netem" ];
   };
 in pkgs.testers.runNixOSTest {
-  name = "real-program-wide";
+  name = if silent then "real-program-silent" else "real-program-wide";
   nodes.service = {
     imports = [ common ];
     networking.firewall.allowedTCPPorts = [ 8100 ];
@@ -25,7 +25,7 @@ in pkgs.testers.runNixOSTest {
   nodes.peer = {
     imports = [ common ];
     systemd.services.line = {
-      serviceConfig.ExecStart = "${pkgs.socat}/bin/socat TCP4-LISTEN:8101,bind=127.0.0.1,reuseaddr,fork TCP4:service:8100";
+      serviceConfig.ExecStart = "${pkgs.socat}/bin/socat TCP4-LISTEN:8101,bind=127.0.0.1,reuseaddr,fork TCP4:service:8100,nodelay";
     };
   };
   testScript = ''
@@ -33,6 +33,7 @@ in pkgs.testers.runNixOSTest {
     import shlex
     import time
 
+    silent = ${if silent then "True" else "False"}
     start_all()
     home = "/run/user/1000/story"
     user = "runuser -u fixture -- env XDG_RUNTIME_DIR=/run/user/1000 "
@@ -50,6 +51,8 @@ in pkgs.testers.runNixOSTest {
         node.succeed(user + "touch " + home + "/" + marker)
 
     try:
+        if silent:
+            mark(service, "silent")
         service.succeed(launch + "endpoint ${python}/bin/python3 -u /etc/wide.py guest ${endpoint}")
         service.wait_for_open_port(8100)
         peer.succeed(user + "mkdir -m700 " + home + "/workspace " + home + "/state")
@@ -72,19 +75,32 @@ in pkgs.testers.runNixOSTest {
         wait(service, "adopted")
         mark(peer, "adopted")
         wait(service, "queued-offline")
-        peer.succeed("systemctl stop line")
+        if silent:
+            for node in (peer, service):
+                node.succeed("tc qdisc change dev eth1 root netem delay 100ms loss 100%")
+            mark(service, "blackhole")
+        else:
+            peer.succeed("systemctl stop line")
         start = time.monotonic()
         mark(peer, "offline")
         wait(peer, "produced")
-        time.sleep(300)
-        assert time.monotonic() - start >= 300
+        if silent:
+            wait(service, "expired", 35)
+            peer.succeed("systemctl is-active line")
+        duration = 36 if silent else 300
+        time.sleep(max(0, duration - (time.monotonic() - start)))
+        assert time.monotonic() - start >= duration
         assert peer.succeed("cat " + home + "/calls").splitlines() == ["first"]
-        peer.succeed("systemctl start line")
+        if silent:
+            for node in (service, peer):
+                node.succeed("tc qdisc change dev eth1 root netem delay 100ms loss 0%")
+        else:
+            peer.succeed("systemctl start line")
         wait(service, "verified", 95)
         wait(peer, "complete")
         calls = peer.succeed("cat " + home + "/calls").splitlines()
         assert calls == ["first", "approve", "second", "stop"], calls
-        print("worker calls after five minutes offline", calls)
+        print("worker calls after", duration, "seconds offline", calls)
         mark(service, "finish")
     finally:
         for node in (service, peer):

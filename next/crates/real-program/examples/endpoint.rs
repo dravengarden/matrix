@@ -1,16 +1,13 @@
 //! Disposable guest test endpoint. The harness owns the WebSocket and cuts
 //! this process on either side of an atomic file replacement.
 
-use account_authority::{Authority, Signal, Stream};
+use account_authority::Stream;
 use actor_contract::{AnswerPermission, AnswerPermissionTag, Attempt, Outcome, WorkerLink};
-use machine_fake::Store;
-use machine_link::{
-    Action, Admission, Challenge, Channel, Error, Gate, History, Ledger, Link, Request, Session,
-    Trust,
-};
+
+use machine_link::{Action, Challenge, Channel, Error, Ledger, Link, Request, Session, Trust};
 use machine_wire::{MachineEnrollRequest, MachineEnrollResponse, MachineHello, StartSession};
 use serde_json::{Value, json};
-use std::sync::Arc;
+
 use std::{
     fs, io,
     path::Path,
@@ -27,14 +24,17 @@ fn run<T>(future: impl Future<Output = T>) -> T {
 
 #[path = "endpoint/account.rs"]
 mod account;
-#[derive(Clone)]
-struct Disk(Store, Arc<Authority<account::File, account::Time>>);
-impl Gate for Guest {
-    fn valid(&self) -> bool {
-        true
+#[path = "endpoint/fixture.rs"]
+mod fixture;
+use fixture::Disk;
+
+struct Socket;
+impl Drop for Socket {
+    fn drop(&mut self) {
+        println!("closed socket");
     }
 }
-impl Stream for Guest {
+impl Stream for Socket {
     fn poll_write(&mut self, _: &mut Context<'_>, data: &[u8]) -> Poll<io::Result<usize>> {
         self.control(std::str::from_utf8(data).unwrap()).unwrap();
         Poll::Ready(Ok(data.len()))
@@ -59,7 +59,7 @@ fn checkpoint(stage: &str, rev: u64) {
     assert_eq!(line, "continue\n");
 }
 
-impl Channel for Guest {
+impl Channel for Socket {
     fn control(&mut self, text: &str) -> Result<(), Error> {
         println!("send {text}");
         Ok(())
@@ -87,60 +87,13 @@ fn request(i: usize) -> Request {
             attempt_id: id.into(),
             session: "n-test".into(),
             epoch: 1,
-            number: i as u64,
+            number: if i == 5 && Path::new("stop-first").exists() {
+                4
+            } else {
+                i as u64
+            },
         },
         action,
-    }
-}
-
-impl Ledger for Disk {
-    type Guard = Guest;
-    type Accounts = account::File;
-    type Time = account::Time;
-    fn authority(&self) -> Arc<Authority<Self::Accounts, Self::Time>> {
-        self.1.clone()
-    }
-    fn accounts(&self, machine: &str) -> Result<Vec<String>, Error> {
-        self.0.accounts(machine)
-    }
-    fn admission(&self, req: &Request) -> Result<Admission, Error> {
-        self.0.admission(req)
-    }
-    fn refusal(
-        &self,
-        machine: &str,
-        frame: &machine_wire::MachineFrame,
-    ) -> Result<Option<(String, Signal)>, Error> {
-        self.0.refusal(machine, frame)
-    }
-    fn load(&self) -> Result<History, Error> {
-        match fs::read("history") {
-            Ok(data) => serde_json::from_slice(&data).map_err(|_| Error::Storage),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(History::default()),
-            _ => Err(Error::Storage),
-        }
-    }
-    fn keep(&mut self, raw: &str) -> Result<(), Error> {
-        use std::io::Write;
-        let mut log = fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open("observations")
-            .map_err(|_| Error::Storage)?;
-        writeln!(log, "{raw}").map_err(|_| Error::Storage)
-    }
-    fn commit(&mut self, next: &History, req: Option<&Request>) -> Result<Guest, Error> {
-        let rev = next.revision();
-        assert_eq!(self.load()?.revision() + 1, rev);
-        if let Some(r) = req {
-            assert!(request(r.attempt.number as usize) == *r);
-            assert!(next.request(&r.attempt.attempt_id) == Some(r));
-        }
-        fs::write("pending", serde_json::to_vec(next).unwrap()).unwrap();
-        checkpoint("before", rev);
-        fs::rename("pending", "history").unwrap();
-        checkpoint("after", rev);
-        Ok(Guest)
     }
 }
 
@@ -203,16 +156,16 @@ fn release(events: &[Value], stopped: bool) -> Option<String> {
 }
 
 fn inspect(disk: &Disk, link: &Link<Disk>) -> Value {
-    let state = disk.load().unwrap();
+    let revision = disk.revision();
     let mut visible = vec![];
     for i in 1..=5 {
         let r = request(i);
         let id = &r.attempt.attempt_id;
-        if let Some(saved) = state.request(id) {
-            assert!(*saved == r);
+        if let Some(saved) = disk.receipt(id).unwrap() {
+            assert!(saved.request == r);
             visible.push(json!([
                 id,
-                match state.outcome(id) {
+                match saved.outcome {
                     Outcome::Written(_) => "written",
                     Outcome::NotWritten(_) => "refused",
                     Outcome::Unknown(_) => "unknown",
@@ -220,7 +173,7 @@ fn inspect(disk: &Disk, link: &Link<Disk>) -> Value {
             ]));
         }
     }
-    let events = if state.revision() == 0 {
+    let events = if revision == 0 {
         vec![]
     } else {
         run(link.follow("n-test", ""))
@@ -230,13 +183,13 @@ fn inspect(disk: &Disk, link: &Link<Disk>) -> Value {
             .map(|e| serde_json::from_str::<Value>(&e.payload).unwrap()["frame"]["event"].clone())
             .collect()
     };
-    let queued = if Path::new("queued").exists() && state.request("second").is_none() {
+    let queued = if Path::new("queued").exists() && disk.receipt("second").unwrap().is_none() {
         let cursor: Value = serde_json::from_slice(&fs::read("queued").unwrap()).unwrap();
         cursor["queue"].clone()
     } else {
         json!([])
     };
-    json!({"revision":state.revision(),"attempts":visible,"events":events,"queued":queued})
+    json!({"revision":revision,"attempts":visible,"events":events,"queued":queued})
 }
 
 fn main() {
@@ -246,8 +199,7 @@ fn main() {
             .unwrap()
             .starts_with("/run/user/1000/story")
     );
-    let store = Store::default();
-    let disk = Disk(store, Arc::new(account::open()));
+    let disk = Disk::open();
     let link = Link::new("node".into(), disk.clone(), Guest);
     let mut connection = None;
     loop {
@@ -259,7 +211,7 @@ fn main() {
             "open" => {
                 connection = Some(
                     link.connect(
-                        Guest,
+                        Socket,
                         Challenge {
                             id: "fixture".into(),
                             nonce: "nonce".into(),
@@ -272,7 +224,7 @@ fn main() {
             }
             "disconnect" => link.disconnect(connection.take().unwrap()).unwrap(),
             "create" => {
-                if disk.load().unwrap().revision() == 0 {
+                if disk.revision() == 0 {
                     link.bind(session(None)).unwrap();
                 }
                 issue(&link, 1);
@@ -284,7 +236,7 @@ fn main() {
             "drain" => {
                 if let Some(text) = release(
                     inspect(&disk, &link)["events"].as_array().unwrap(),
-                    disk.load().unwrap().request("stop").is_some(),
+                    disk.receipt("stop").unwrap().is_some(),
                 ) {
                     run(link.write(&request(4).attempt, &text));
                 }
@@ -293,9 +245,8 @@ fn main() {
             "duplicates" => {
                 for i in 1..=5 {
                     if disk
-                        .load()
+                        .receipt(&request(i).attempt.attempt_id)
                         .unwrap()
-                        .request(&request(i).attempt.attempt_id)
                         .is_some()
                     {
                         issue(&link, i);

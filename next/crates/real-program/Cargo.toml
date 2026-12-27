@@ -12,6 +12,7 @@ serde_json.workspace = true
 session-core = { path = "../session-core" }
 
 [dev-dependencies]
+serde.workspace = true
 actor-contract.workspace = true
 machine-link = { path = "../machine-link" }
 machine-wire = { path = "../machine-wire" }

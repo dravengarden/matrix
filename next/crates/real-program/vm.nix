@@ -1,6 +1,6 @@
 # Guest and WebSocket setup adapted from the coexistence test at
 # 8193580b79. Both binaries are inputs, never run by the build host.
-{ pkgs, candidate, driver, wide ? false }:
+{ pkgs, candidate, driver, wide ? false, silent ? false }:
 let
   python = pkgs.python3.withPackages (ps: [ ps.websockets ]);
   endpoint = pkgs.runCommand "guest-link" { nativeBuildInputs = [ pkgs.patchelf ]; } ''
@@ -9,7 +9,7 @@ let
     patchelf --set-interpreter ${pkgs.stdenv.cc.bintools.dynamicLinker} \
       --set-rpath ${pkgs.lib.makeLibraryPath [ pkgs.stdenv.cc.cc.lib pkgs.glibc ]} "$out"
   '';
-in if wide then import ./wide.nix { inherit pkgs candidate endpoint python; }
+in if wide || silent then import ./wide.nix { inherit pkgs candidate endpoint python silent; }
 else pkgs.testers.runNixOSTest {
   name = "real-program";
   nodes.guest = {

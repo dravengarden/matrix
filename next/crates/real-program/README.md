@@ -38,11 +38,19 @@ order and number of writes and the exact visible history after each cut.
 ## Restart checks
 
 Every cut uses a fresh Machine state directory. The supervisor sends SIGKILL
-before and after each link history or queue file replacement and immediately
+before and after each binding, claim, event or queue commit and immediately
 after a worker command goes on the socket. It closes the old connection,
 checks the reopened files against the expected prefix, and accepts a new
 connection from the same Machine. The worker stays up. The fixture saves
 the fake account separately so reopening does not invent a new worker.
+
+The endpoint uses the link from f5ea5aa255 with the in-memory owners from
+`machine-fake`. A test adapter saves each committed operation in its own
+file. A restart rebuilds the fake directly, without sending frames or
+replaying effects. The link receives pending account reports from that
+fake. A ready event proves the start, a matching turn start proves a
+prompt and an accepted command acknowledgement proves a control. Control
+settlement and report removal are saved but have no separate kill points.
 
 The new endpoint repeats committed IDs online. Missing worker events must
 arrive by replay, including the last event if its acknowledgement was lost.
@@ -66,8 +74,9 @@ Replace the executable passed as `driver` to `vm.nix` at `Trial.start`.
 The guest gives it a per-trial working directory that survives the kill.
 The executable reads one client action or inbound frame per line and emits
 `send` with an outbound frame, `before` or `after` with a checkpoint number
-(waiting for `continue`), then `state` with the visible result. The supervisor
-owns the socket, cut and independent worker checks. The current checkpoint
+(waiting for `continue`), then `state` with the visible result.
+Dropping the channel emits `closed socket` even while input is idle.
+The supervisor owns the socket, cut and independent worker checks. The current checkpoint
 numbers describe only the example's files. Map these to actual transactions
 when replacing the example and derive visible state from the joined service.
 
@@ -86,11 +95,15 @@ relay there lets the unmodified Machine use its plaintext test mode. Only
 the private VM network connects the two guests. This does not test TLS.
 
 Each guest delays outgoing packets by 100 ms. The endpoint measures a
-WebSocket round trip before and after the outage. With the first turn
-running and the second text waiting, the supervisor stops the relay for
-five real minutes. During the outage the worker produces the first answer
-and question and keeps sending heartbeats to its local broker. The
-supervisor coordinates the fake over the guest consoles,
+series of three WebSocket round trips before and after the outage. The
+relay uses `TCP_NODELAY` towards the service. In a short comparison, the
+default relay produced 201–444 ms samples, with a 442 ms sample before reconnect.
+Disabling Nagle on that socket gave 201–202 ms across all six samples.
+
+With the first turn running and the second text waiting, the supervisor
+stops the relay for five real minutes. During the outage the worker
+produces the first answer and question and keeps sending heartbeats to
+its local broker. The supervisor coordinates the fake over the guest consoles,
 including copying its synthetic launch description. It never copies the
 worker's events to the endpoint.
 
@@ -99,4 +112,13 @@ replay. The story checks both answers, the question and its resolution,
 the queue and the targeted stop. The supervisor compares the worker's
 own log against the exact call sequence and waits for the last event's
 acknowledgement. This covers a broken connection with failed redials.
-The separate silent-connection timeout is outside this test.
+
+## Silent connection
+
+Use `silent = true;` to run the same story with both directions dropping
+all packets for 36 seconds. The relay stays up. A ping must go unanswered
+while the local WebSocket remains open. The Rust link must retire its
+channel at the 30-second idle deadline without any further input. Only
+then does the transport close the socket. The supervisor checks that the
+channel expired before it restores traffic and checks replay and worker
+calls as above. All elapsed times use local monotonic clocks.

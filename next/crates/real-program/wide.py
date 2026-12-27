@@ -3,11 +3,14 @@ import contextlib
 import json
 from pathlib import Path
 import queue
+import select
 import sys
 import threading
+import time
 
 from websockets.exceptions import ConnectionClosed
 from websockets.sync.server import serve
+from websockets.protocol import State
 sys.path.insert(0, "/etc")
 from provider import guest_only, wait_for
 from story import Trial
@@ -20,18 +23,39 @@ class Remote(Trial):
 
     def connect(self, timeout=30):
         super().connect(timeout)
-        assert self.ws.ping().wait(timeout=5)
-        assert self.ws.latency >= .200, self.ws.latency
-        print("measured RTT ms", round(self.ws.latency * 1000))
+        samples = []
+        for _ in range(3):
+            assert self.ws.ping().wait(timeout=5)
+            assert self.ws.latency >= .200, self.ws.latency
+            samples.append(round(self.ws.latency * 1000))
+        print("consecutive RTT ms", samples)
+
+    def silent(self, last):
+        wait_for(self.root / "blackhole", 5)
+        # Probe the broken path. No disconnect, socket read timeout, manual
+        # check_silence call or test clock may trigger channel retirement.
+        pong = self.ws.ping()
+        assert select.select([self.driver.stdout], [], [], 34)[0], "link never dropped channel"
+        assert self.driver.stdout.readline() == "closed socket\n"
+        elapsed = time.monotonic() - last
+        assert 29 <= elapsed <= 34, elapsed
+        assert not pong.is_set() and self.ws.state is State.OPEN
+        print("link retired silent channel after", round(elapsed, 2), "s")
+        self.ws.close_socket()
+        (self.root / "expired").touch()
 
     def queued(self):
         self.check_queue()
+        last = time.monotonic()
         (self.root / "queued-offline").touch()
-        try:
-            while True:
-                self.receive()
-        except ConnectionClosed:
-            self.input("disconnect")
+        if (self.root / "silent").exists():
+            self.silent(last)
+        else:
+            try:
+                while True:
+                    self.receive()
+            except ConnectionClosed:
+                self.input("disconnect")
         before = self.state
         self.connect(timeout=400)
         assert self.state == before

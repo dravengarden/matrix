@@ -40,6 +40,7 @@ class Trial:
         self.restarted = False
         self.snapshot = None
         self.writes = []
+        self.control_acks = set()
         self.commits = []
         self.provider = None
         self.state = None
@@ -56,6 +57,9 @@ class Trial:
         print(text, file=driver.stdin, flush=True)
         for line in driver.stdout:
             kind, body = line.rstrip().split(" ", 1)
+            if kind == "closed":
+                assert text == "disconnect" and body == "socket"
+                continue
             if kind == "state":
                 self.state = json.loads(body)
                 return
@@ -108,6 +112,8 @@ class Trial:
         raw = self.ws.recv(timeout=8)
         inner = json.loads(raw).get("frame", {})
         assert inner.get("accepted", True), inner.get("reason")
+        if inner.get("type") == "command_ack" and inner["command_id"] in ("approve", "stop"):
+            self.control_acks.add(inner["command_id"])
         self.input(raw)
         if inner.get("type") == "welcome":
             workers = inner["workers"]
@@ -208,9 +214,16 @@ class Trial:
     def check(self, rev):
         assert self.state["revision"] == rev
         prefix = self.steps[:rev]
+        written = set(self.control_acks)
+        if "ready" in prefix:
+            written.add("create")
+        if "turn_started" in prefix:
+            written.add("first")
+        if prefix.count("turn_started") == 2:
+            written.add("second")
         assert self.state["attempts"] == [
-            [name, "written" if name in ("first", "second") and pos < rev else "unknown"]
-            for pos, name in enumerate(prefix, 1) if name in COMMANDS]
+            [name, "written" if name in written else "unknown"]
+            for name in prefix if name in COMMANDS], (self.state["attempts"], written)
         events = self.state["events"]
         assert [e["event"] for e in events] == [name for name in prefix if name in EVENTS]
         answers = ["answer first", "answer second"][:prefix.count("update")]

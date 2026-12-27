@@ -1,7 +1,7 @@
 //! Fixture policy and handover from machine-fake/src/account.rs at
-//! 41a5af4f0dd321c6befe5c7ec056b2b2edf030a8. Keep this fake account across
+//! f5ea5aa25504b250a99d7f5315229877752baadc. Keep this fake account across
 //! endpoint deaths so an existing worker can still receive its next turn.
-use account_authority::{Authority, Carried, Clock, Login, Now, Place, Policy, State, Step, Store};
+use account_authority::{Authority, Carried, Clock, Login, Now, Place, Policy, Step, Store, Taken};
 use std::{
     fs,
     sync::atomic::{AtomicU64, Ordering},
@@ -9,27 +9,35 @@ use std::{
 const ACCOUNT: &str = "fixture";
 const WRITE_MS: u64 = 40;
 
-pub struct File;
+// The supervisor waits for SIGKILL before reopening the trial. Also
+// exclude concurrent opens for the entire lifetime of this test authority.
+pub struct File {
+    _exclusive: fs::File,
+    owner: u64,
+}
 impl Store for File {
-    fn load(&self, account: &str) -> Result<Option<Vec<u8>>, String> {
+    fn take(&self, account: &str) -> Result<Taken, String> {
         assert_eq!(account, ACCOUNT);
-        match fs::read("account") {
-            Ok(data) => Ok(Some(data)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e.to_string()),
-        }
+        let state = match fs::read("account") {
+            Ok(data) => Some(data),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.to_string()),
+        };
+        Ok(Taken {
+            owner: self.owner,
+            state,
+        })
     }
-    fn save(&self, account: &str, was: u64, data: &[u8]) -> Result<(), String> {
-        let old = self.load(account)?;
-        let rev = old
-            .as_deref()
-            .map(State::read)
-            .transpose()?
-            .map_or(0, |s| s.rev);
-        assert_eq!(was, rev);
+    fn save(&self, account: &str, owner: u64, data: &[u8]) -> Result<(), String> {
+        assert_eq!((account, owner), (ACCOUNT, self.owner));
         fs::write("account.new", data)
             .and_then(|()| fs::rename("account.new", "account"))
             .map_err(|e| e.to_string())
+    }
+    fn while_owned(&self, account: &str, owner: u64, write: &mut dyn FnMut()) -> bool {
+        assert_eq!((account, owner), (ACCOUNT, self.owner));
+        write();
+        true
     }
 }
 
@@ -52,9 +60,21 @@ pub fn place() -> Place {
     }
 }
 pub fn open() -> Authority<File, Time> {
-    let restart = File.load(ACCOUNT).unwrap().is_some();
+    let lock = fs::File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open("exclusive")
+        .unwrap();
+    lock.try_lock().unwrap();
+    let restart = std::path::Path::new("account").exists();
+    let owner = if restart { 2 } else { 1 }; // One kill per fresh trial.
+
     let authority = Authority::new(
-        File,
+        File {
+            _exclusive: lock,
+            owner,
+        },
         Time(AtomicU64::new(if restart { 2_000 } else { 1_000 })),
     );
     let policy = Policy {
@@ -100,7 +120,7 @@ pub fn open() -> Authority<File, Time> {
         write_ms: WRITE_MS,
         cut_ms: 5,
     };
-    authority.open(ACCOUNT, policy, &[], false).unwrap();
+    authority.open(ACCOUNT, policy, &[], None).unwrap();
     if restart {
         authority.admission(ACCOUNT, Some(true)).unwrap();
         return authority;
@@ -132,7 +152,7 @@ pub fn open() -> Authority<File, Time> {
         Step::Recorded { carried },
         Step::Enabled,
     ] {
-        authority.handover(ACCOUNT, step).unwrap();
+        authority.handover(ACCOUNT, 1, step).unwrap();
     }
     authority
 }
