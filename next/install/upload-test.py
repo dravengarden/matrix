@@ -186,15 +186,34 @@ def exercise():
             assert db.execute("select blocked from home").fetchone() == (1,)
     print("48 retained, both recipients restored the exact blocked SQLite image", flush=True)
 
-    # Simulate a service that has stopped producing new backups. An upload
-    # of an old image cannot retire an even newer, abandoned temporary file.
+    # A valid upload cannot retire an abandoned file newer than that copy.
     for path in actual:
         path.unlink()
     for path in copies[-4:]:
         path.unlink()
-    os.utime(fresh, (time.time() - 3 * 3600,) * 2)
+    recent = backups / f"ledger-without-witness-{stamp - 9000000}-.tmpRecent.sqlite"
+    shutil.copyfile(old, recent)
+    os.utime(fresh, (time.time() - 8100,) * 2)
     run("systemctl", "start", unit)
     assert fresh.exists()
+    recent.unlink()
+
+    # A fast clock leaves one future copy. Even after 60 subsequent hourly
+    # copies, that one would keep winning and displace real backups.
+    future = backups / f"ledger-without-witness-{stamp + 30 * 86400000}-.tmpFuture.sqlite"
+    shutil.copyfile(old, future)
+    for hour in range(62, 2, -1):
+        path = backups / f"ledger-without-witness-{stamp - hour * 3600000}-.tmpLater.sqlite"
+        shutil.copyfile(old, path)
+    os.utime(fresh, (time.time() - 86400,) * 2)
+    for problem in ("future", "stale"):
+        before = len(requests)
+        for _ in range(3):
+            failed()
+            assert len(requests) == before, problem
+        print(problem, "timestamp: three failures without requests or cleanup", flush=True)
+        if problem == "future":
+            future.unlink()
 
 
 if __name__ == "__main__":

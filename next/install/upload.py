@@ -87,6 +87,16 @@ def unchanged(before, after):
             and before.st_mtime_ns == after.st_mtime_ns and before.st_ctime_ns == after.st_ctime_ns)
 
 
+def check_timestamp(stamp):
+    # The writer names copies in Unix milliseconds. Never skip a bad newest
+    # timestamp and let an older upload authorize cleanup.
+    age_ms = time.time_ns() // 1_000_000 - stamp
+    if age_ms < 0:
+        raise RuntimeError("newest ledger backup is dated in the future")
+    if age_ms > 3 * 60 * 60 * 1000:
+        raise RuntimeError("newest ledger backup is over three hours old")
+
+
 def upload(stamp, path, info):
     recipients, bucket, region, auth = settings()
     cache = os.environ["CACHE_DIRECTORY"]
@@ -113,6 +123,7 @@ def upload(stamp, path, info):
         digest = hashlib.file_digest(cipher, "sha256").hexdigest()
         name = f"ledger-without-witness-{stamp}-{digest}.sqlite.age"
         cipher.seek(0)
+        check_timestamp(stamp)
         transfer(cipher, f"{bucket}/{name}", region, auth, digest)
     print("Verified", name)
 
@@ -120,7 +131,9 @@ def upload(stamp, path, info):
 def main():
     copies, partial = inventory()
     stamp, latest, info = copies[0]
+    check_timestamp(stamp)
     upload(stamp, latest, info)
+    check_timestamp(stamp)
     if not unchanged(info, latest.lstat()):
         raise RuntimeError("backup changed during upload")
     cutoff = min(stamp * 1_000_000, time.time_ns() - 7200 * 1_000_000_000)

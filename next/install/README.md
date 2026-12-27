@@ -86,6 +86,11 @@ published copy under a name containing the original Unix millisecond timestamp
 and the ciphertext SHA-256. One PUT must fit the bucket's single-object limit.
 A fresh encryption can produce a different name for the same source.
 
+The newest copy must have a filename timestamp between three hours ago
+and now, inclusive. A future or stale timestamp fails the unit before upload
+and prevents cleanup. Check the clock and local backup schedule. Preserve any
+misdated copy for review and verify a fresh backup before retrying.
+
 Only a complete GET with a matching hash permits local cleanup. Keep the
 newest 48 completed copies. Remove older copies only after a newer copy is
 verified. The same rule applies to abandoned temporary files, which must
