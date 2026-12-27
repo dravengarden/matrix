@@ -48,23 +48,40 @@ def suspension(installed, base, source):
             (self.root/"queued").touch()
             self.until(lambda: "turn_ended" in self.events())
             self.wait_for(self.admin)
-            hold, = self.admin()
-            assert hold["releasable"], hold
-            print("person hold", hold["reason"], file=sys.stderr)
-            self.wait_for(lambda: self.sleeping and not self.pid.exists(), 35)
+            holds = self.admin()
+            assert sorted(h["reason"] for h in holds) == ["end_account_workers", "unlisted_signal"]
+            assert all(h["releasable"] for h in holds)
+            print("person holds", [h["reason"] for h in holds], file=sys.stderr)
+            try:
+                self.wait_for(lambda: self.sleeping and not self.pid.exists(), 35)
+            except AssertionError:
+                self.input("inspect")
+                live = (self.pid/"exe").exists() and (self.pid/"exe").samefile("/etc/release-worker")
+                summary = self.state["sessions"][0]
+                print("suspension failure", dict(worker_process_live=live, hibernated=self.sleeping,
+                      end_requested=self.ending is not None, worker_shown=bool(summary.get("worker")),
+                      issue_shown=bool(summary.get("issue")), calls=calls(self.root)), file=sys.stderr)
+                raise
             self.call("prompt","two",text="two")
             self.pump(1)
             assert [i["text"] for i in self.state["items"]] == ["one","two"]
             assert self.state["items"][1]["state"]["tag"] in ("waiting","held")
-            try:
-                self.admin("release", id=hold["id"], reason="wrong")
-            except Refused:
-                pass
-            else:
-                raise AssertionError("wrong hold reason accepted")
-            assert self.admin() == [hold] and len(self.writes) == 2
-            self.released = True
-            assert not self.admin("release", id=hold["id"], reason=hold["reason"])
+            while holds:
+                hold = holds[0]
+                try:
+                    self.admin("release", id=hold["id"], reason="wrong")
+                except Refused:
+                    pass
+                else:
+                    raise AssertionError("wrong hold reason accepted")
+                assert self.admin() == holds and len(self.writes) == 2
+                self.released = len(holds) == 1
+                remaining = self.admin("release", id=hold["id"], reason=hold["reason"])
+                assert remaining == holds[1:]
+                holds = remaining
+                if holds:
+                    self.pump(1)
+                    assert len(self.writes) == 2
             self.pump(1)
             if len(self.writes) == 2:
                 self.call("resume", "resume")
