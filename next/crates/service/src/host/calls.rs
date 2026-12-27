@@ -1,0 +1,294 @@
+//! The private gateway is the only source of caller identity.
+//! Action spellings from the protocol at 68e580ad7ad79c634f211474a3e522253b27a265.
+use super::{Config, machine::Machines};
+use crate::{
+    generated::*,
+    http::Caller,
+    join::{
+        Joined,
+        calls::{self, Limits},
+    },
+};
+use anyhow::Result;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::time::Duration;
+
+#[derive(Clone, Copy, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum Mode {
+    List,
+    Tasks,
+    Reviews,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Policy {
+    mode: Mode,
+    #[serde(default)]
+    limits: Limits,
+}
+
+pub(super) fn install(
+    cfg: &Config,
+    policy: Policy,
+    machines: &Machines,
+    root: &Joined,
+) -> Result<()> {
+    let max = Limits::default();
+    let l = policy.limits;
+    anyhow::ensure!(
+        l.open <= max.open
+            && l.children <= max.children
+            && l.hourly <= max.hourly
+            && l.total_hourly <= max.total_hourly,
+        "call limits exceed policy"
+    );
+    for id in cfg.machines.keys() {
+        let root = root.clone();
+        machines
+            .link(id)
+            .enable_calls(cfg.service_id.clone(), move |binding, action| {
+                let root = root.clone();
+                async move { handle(&root, policy, binding, action).await }
+            })
+            .map_err(|_| anyhow::anyhow!("call gateway unavailable"))?;
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum Action {
+    AgentStatus {},
+    AgentRead {
+        code: String,
+        language: Option<String>,
+        timeout_ms: Option<u64>,
+    },
+    AgentInvoke {
+        action: String,
+        arguments: Value,
+        operation: Option<String>,
+    },
+    Inspect {
+        call_id: String,
+    },
+    Wait {
+        call_id: String,
+        timeout_ms: u64,
+    },
+    Cancel {
+        call_id: String,
+    },
+    Result {
+        call_id: String,
+    },
+    Observe {
+        request_id: String,
+    },
+}
+fn no(code: &str) -> Value {
+    json!({"schema":1,"state":"error","error":{"code":code,"admission":"not_submitted"}})
+}
+fn ok(value: Value) -> Value {
+    json!({"schema":1,"state":"ok","value":value})
+}
+
+const HELP: &str = "Use matrix_execute with a stable operation ID and arguments. calls.list {after?}, calls.get {call}, calls.result {call,offset?}, calls.start {provider,account?,project?,purpose,title,text,commit?,base?}, calls.continue {call,text}, calls.cancel {call}. Reviews require two full commit IDs. After an unclear answer use matrix_receipt with domain calls and the original operation. Never repeat with a new ID.";
+
+fn help(code: &str) -> bool {
+    [
+        "calls",
+        "index",
+        "calls.start",
+        "calls.list",
+        "calls.get",
+        "calls.result",
+        "calls.continue",
+        "calls.cancel",
+        "receipts.get",
+    ]
+    .iter()
+    .any(|topic| code == format!("return await cowboy.api.help(\"{topic}\");"))
+}
+
+fn valid<T: serde::de::DeserializeOwned>(v: &Value) -> bool {
+    T::deserialize(v).is_ok()
+}
+fn check(
+    mode: Mode,
+    name: &str,
+    args: &Value,
+    op: Option<&str>,
+) -> std::result::Result<(), &'static str> {
+    if mode == Mode::List && name != "calls.list" {
+        return Err("calls_list_only");
+    }
+    if op.is_some_and(|s| crate::id("operation", s).is_err()) {
+        return Err("invalid_operation");
+    }
+    let write = matches!(name, "calls.start" | "calls.continue" | "calls.cancel");
+    if write && op.is_none() || name == "receipts.get" && op.is_some() {
+        return Err("invalid_operation");
+    }
+    let good = match name {
+        "calls.start" => {
+            let q = CallStart::deserialize(args).map_err(|_| "invalid_argument")?;
+            if !matches!(q.provider.as_str(), "codex" | "antigravity") {
+                return Err("provider_refused");
+            }
+            match q.purpose {
+                CallPurpose::Review if mode != Mode::Reviews => return Err("reviews_disabled"),
+                CallPurpose::Review if q.commit.is_none() || q.base.is_none() => {
+                    return Err("commit_and_base_required");
+                }
+                CallPurpose::Task if q.commit.is_some() || q.base.is_some() => {
+                    return Err("unexpected_range");
+                }
+                _ => {}
+            }
+            !q.text.trim().is_empty() && !q.title.trim().is_empty()
+        }
+        "calls.continue" => valid::<CallContinue>(args),
+        "calls.get" => valid::<CallGet>(args),
+        "calls.result" => valid::<CallResult>(args),
+        "calls.list" => valid::<CallList>(args),
+        "calls.cancel" => valid::<CallCancel>(args),
+        "receipts.get" => valid::<CallReceipt>(args),
+        _ => return Err("unsupported_action"),
+    };
+    good.then_some(()).ok_or("invalid_argument")
+}
+
+async fn handle(
+    root: &Joined,
+    policy: Policy,
+    binding: machine_link::Session,
+    raw: Value,
+) -> Value {
+    if !matches!(binding.launch.provider.as_str(), "codex" | "antigravity")
+        || root.person_only_account(&binding.launch.provider)
+    {
+        return no("provider_refused");
+    }
+    if raw["kind"] == "start" {
+        return no("use_calls.start_with_commit_and_base");
+    }
+    let Ok(action) = serde_json::from_value::<Action>(raw) else {
+        return no("unsupported_action");
+    };
+    let caller = Caller::AgentSession {
+        session: binding.launch.session_id,
+    };
+    let mut legacy = true;
+    let mut wait = 0;
+    let (name, args, op) = match action {
+        Action::AgentStatus {} => {
+            return json!({"schema":1,"state":"ok","actions":true,"calls":true,"list_only":policy.mode==Mode::List,"reviews":policy.mode==Mode::Reviews});
+        }
+        Action::AgentRead {
+            code,
+            language,
+            timeout_ms,
+        } => {
+            return if help(&code)
+                && language.as_deref() == Some("js")
+                && timeout_ms.is_none_or(|n| (1..=60000).contains(&n))
+            {
+                ok(json!(HELP))
+            } else {
+                no("only_calls_help")
+            };
+        }
+        Action::AgentInvoke {
+            action,
+            arguments,
+            operation,
+        } => {
+            if (action == "receipts.get") != operation.is_none() {
+                return no("invalid_operation");
+            }
+            legacy = false;
+            (action, arguments, operation)
+        }
+        Action::Inspect { call_id } => ("calls.get".into(), json!({"call":call_id}), None),
+        Action::Wait {
+            call_id,
+            timeout_ms,
+        } => {
+            if timeout_ms > 60000 {
+                return no("invalid_argument");
+            }
+            wait = timeout_ms.min(59000);
+            ("calls.get".into(), json!({"call":call_id}), None)
+        }
+        Action::Observe { request_id } => (
+            "receipts.get".into(),
+            json!({"domain":"calls","operation":request_id}),
+            None,
+        ),
+        Action::Cancel { call_id } => (
+            "calls.cancel".into(),
+            json!({"call":call_id}),
+            Some(format!("cancel.{call_id}")),
+        ),
+        Action::Result { call_id } => ("calls.result".into(), json!({"call":call_id}), None),
+    };
+    if let Err(code) = check(policy.mode, &name, &args, op.as_deref()) {
+        return no(code);
+    }
+    if name == "calls.start"
+        && root.person_only_account(args["provider"].as_str().unwrap_or_default())
+    {
+        return no("provider_refused");
+    }
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(wait);
+    loop {
+        let result = calls::invoke(
+            root,
+            caller.clone(),
+            &name,
+            args.clone(),
+            op.clone(),
+            policy.limits,
+        )
+        .await;
+        let Ok(value) = result else {
+            // No automatic retry. A failed read-back can follow a committed operation.
+            return if matches!(
+                name.as_str(),
+                "calls.start" | "calls.continue" | "calls.cancel"
+            ) {
+                json!({"schema":1,"state":"error","error":{"code":"check_original_receipt","admission":"unknown"}})
+            } else {
+                no("call_unavailable")
+            };
+        };
+        if !legacy {
+            return ok(value);
+        }
+        if name == "calls.result" {
+            return json!({"schema":1,"state":"completed","call_id":args["call"],"result":value});
+        }
+        if value.is_null() {
+            return no("not_known");
+        }
+        let state = match value["state"].as_str() {
+            Some("open") if value["approval_waiting"] == true => "waiting_input",
+            Some("open") => "running",
+            Some("finished") => "completed",
+            Some("stopped") => "cancelled",
+            Some("failed") => "failed",
+            _ => "waiting_input",
+        };
+        if state != "running" || tokio::time::Instant::now() >= deadline {
+            return json!({"schema":1,"state":state,"call_id":value["call"],"value":value});
+        }
+        tokio::time::sleep_until(
+            deadline.min(tokio::time::Instant::now() + Duration::from_millis(500)),
+        )
+        .await;
+    }
+}

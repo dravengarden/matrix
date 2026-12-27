@@ -430,3 +430,5 @@ async fn failed_fetch_can_be_retried_by_a_person() -> Result<()> {
     );
     host.stop().await
 }
+#[path = "gateway.rs"]
+mod gateway;

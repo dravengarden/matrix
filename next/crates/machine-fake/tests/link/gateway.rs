@@ -151,3 +151,19 @@ fn limits_and_timeout_leave_line_free() {
         }
     });
 }
+
+#[test]
+fn protected_parent_cannot_use_a_previously_confirmed_grant() {
+    let (store, link) = setup(Some("w"));
+    run(async {
+        link.enable_calls("svc".into(), |_, _| async { json!(true) })
+            .unwrap();
+        let m = Machine::new(&store, None);
+        let c = open(&link, &m, "a", vec![worker(0)]).unwrap();
+        let g = ack(&link, c, &installed(&m, "n-a"), true);
+        store.pin_vendor(machine_link::Vendor::Anthropic);
+        ask(&link, c, &g, "changed").unwrap();
+        tokio::task::yield_now().await;
+        assert_eq!(answer(&m, "changed")["state"], "error");
+    });
+}

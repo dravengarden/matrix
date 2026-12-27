@@ -48,6 +48,13 @@ impl Placed {
     }
 }
 impl Ledger for Placed {
+    fn calls_allowed(&self, session: &Session) -> bool {
+        self.target(session).is_ok()
+            && self
+                .routes
+                .get(&session.account)
+                .is_some_and(|r| r.service.permits_calls(session).unwrap_or(false))
+    }
     type Guard = Guard;
     type Time = Time;
     type Accounts = Journal;

@@ -75,9 +75,11 @@ where
     drop(shared);
     let reply = if let Some(s) = session {
         let wait = if job.action["kind"] == "wait" { 60 } else { 8 };
-        tokio::time::timeout(Duration::from_secs(wait),invoke(s,job.action)).await.unwrap_or_else(|_|{
-            json!({"schema":1,"state":"error","error":{"code":"outcome_unknown","admission":"unknown"}})
-        })
+        tokio::time::timeout(Duration::from_secs(wait), invoke(s, job.action))
+            .await
+            .unwrap_or_else(|_| {
+                json!({"schema":1,"state":"error","error":{"code":"outcome_unknown","admission":"unknown"}})
+            })
     } else {
         refused("gateway_unavailable")
     };
@@ -106,6 +108,7 @@ impl<L: Ledger> Inner<L> {
             && !v.exited
             && !v.held
             && !v.crashed
+            && !v.uncertain_effect
             && !v.worker_fault
             && !v.unreachable
             && matches!(
@@ -204,6 +207,7 @@ impl<L: Ledger> Inner<L> {
         }
         let w = self.workers.get(id)?;
         let v = self.ledger.view(id).ok()??;
+        self.floor(self.required(&v.binding.launch).ok()?).ok()?;
         (v.binding.epoch == entry.epoch
             && v.accepts(w)
             && matches!(w.state, WorkerState::Running | WorkerState::Busy)

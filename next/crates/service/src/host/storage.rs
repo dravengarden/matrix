@@ -439,6 +439,9 @@ pub(super) fn connect(
             .map(|(k, r)| (k.clone(), r.clone()))
             .collect(),
     })?;
+    if let Some(policy) = cfg.agent_calls {
+        super::calls::install(cfg, policy, &machines, &service)?;
+    }
     let mut controls = choices(cfg, &routes);
     let mut tasks = Vec::new();
     for (scope, route) in routes {
