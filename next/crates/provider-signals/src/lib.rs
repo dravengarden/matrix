@@ -21,6 +21,7 @@ const fn signal(name: &'static str) -> Decision {
         stop_workers: false,
     }
 }
+const OVERLOAD: Decision = signal("serverOverloaded");
 const UNKNOWN: Decision = signal("unknown_refusal");
 const SUSPENSION: Decision = Account {
     name: "suspended",
@@ -50,7 +51,23 @@ const CODEX: &[Rule] = &[
     ("sessionBudgetExceeded", Conversation),
     ("threadRollbackFailed", Conversation),
     ("activeTurnNotSteerable", Conversation),
-    ("invalidPrompt", Conversation),
+    ("httpConnectionFailed", OVERLOAD),
+    ("responseStreamConnectionFailed", OVERLOAD),
+    ("responseStreamDisconnected", OVERLOAD),
+    ("responseTooManyFailedAttempts", OVERLOAD),
+    ("internalServerError", OVERLOAD),
+    ("invalidPrompt", UNKNOWN),
+    ("unauthorized", UNKNOWN),
+    ("rateLimitExceeded", UNKNOWN),
+    ("apiKeySpendLimitExceeded", UNKNOWN),
+    ("projectSpendLimitExceeded", UNKNOWN),
+    ("organizationSpendLimitExceeded", UNKNOWN),
+    ("gatewaySpendLimitExceeded", UNKNOWN),
+    ("cyberPolicy", UNKNOWN),
+    ("bioPolicy", UNKNOWN),
+    ("inferenceHookDenied", UNKNOWN),
+    ("policyCapacityUnavailable", UNKNOWN),
+    ("tooManyDenials", UNKNOWN),
     ("usageLimitExceeded", signal("usageLimitExceeded")),
     ("serverOverloaded", signal("serverOverloaded")),
     ("provider-overloaded", signal("serverOverloaded")),
@@ -61,14 +78,15 @@ const CODEX: &[Rule] = &[
 const ANTIGRAVITY: &[Rule] = &[
     ("location_unsupported", signal("location_unsupported")),
     ("verification_required", signal("verification_required")),
-    ("rate_limited", signal("rate_limited")),
+    ("rate_limited", UNKNOWN),
     ("image_answer", Conversation),
     ("provider_model_not_found", Conversation),
     ("invalid_argument_400", Conversation),
     ("not_found_404", Conversation),
     // Classification names in plugins/antigravity/provider.json at 68e580ad7a.
-    ("antigravity-prompt-rejected", Conversation),
-    ("antigravity-step-failed", Conversation),
+    ("serverOverloaded", OVERLOAD),
+    ("unknown_refusal", UNKNOWN),
+    ("provider_auth_failed", UNKNOWN),
     (
         "antigravity-verification-required",
         signal("verification_required"),
@@ -77,7 +95,7 @@ const ANTIGRAVITY: &[Rule] = &[
         "antigravity-location-unsupported",
         signal("location_unsupported"),
     ),
-    ("antigravity-rate-limited", signal("rate_limited")),
+    ("antigravity-rate-limited", UNKNOWN),
     ("antigravity-suspended", SUSPENSION),
     ("antigravity-policy-violation", VIOLATION),
     ("antigravity-unknown-refusal", UNKNOWN),
@@ -85,46 +103,71 @@ const ANTIGRAVITY: &[Rule] = &[
 
 /// For an already authenticated, structured error code, never prose.
 pub fn classify(provider: &str, name: &str) -> Decision {
+    known(provider, name).unwrap_or(UNKNOWN)
+}
+
+fn known(provider: &str, name: &str) -> Option<Decision> {
     let rules = match provider {
         "codex" => CODEX,
         "antigravity" => ANTIGRAVITY,
-        _ => return UNKNOWN,
+        _ => return None,
     };
     rules
         .iter()
         .chain(COMMON)
         .find_map(|(code, result)| (*code == name).then_some(*result))
-        .unwrap_or(UNKNOWN)
 }
 
-/// Protocol 81. Choose one report per failure at the join. Ordinary events,
-/// including unknown event kinds, are not provider errors.
+/// Protocol 81. The join must select one report per failure. A bare Error
+/// can be a session diagnostic. Only complete known account signals count.
+/// An unrecognized error ending, in contrast, must reach a person.
 pub fn event(provider: &str, event: &RuntimeEvent) -> Option<Decision> {
-    let raw = match event {
-        RuntimeEvent::Error { message } => message.as_str(),
-        RuntimeEvent::TurnEnded { stop_reason, .. } => stop_reason.strip_prefix("error: ")?,
+    let (raw, ending) = match event {
+        RuntimeEvent::Error { message } => (message.as_str(), false),
+        RuntimeEvent::TurnEnded { stop_reason, .. } => (stop_reason.strip_prefix("error: ")?, true),
         _ => return None,
     };
-    Some(
-        match provider {
-            "codex" => codex(raw),
-            "antigravity" => antigravity(raw),
-            _ => None,
-        }
-        .unwrap_or(UNKNOWN),
-    )
+    if raw.starts_with("prompt blocked: ") {
+        return ending.then_some(Conversation);
+    }
+    let parsed = match provider {
+        "codex" => codex(raw),
+        "antigravity" => antigravity(raw),
+        _ => None,
+    };
+    if ending {
+        Some(parsed.unwrap_or(UNKNOWN))
+    } else {
+        parsed.filter(|d| matches!(d, Account { .. }))
+    }
 }
 
 // Matrix 68e580ad7a, src/acp_session_conformance_tests.rs, and Codex v2.
 fn codex(raw: &str) -> Option<Decision> {
     let data: Value =
         serde_json::from_str(raw.strip_prefix("Internal error: ").unwrap_or(raw)).ok()?;
-    let name = match data.get("codexErrorInfo")? {
-        Value::String(name) => name,
-        Value::Object(tag) if tag.len() == 1 => tag.keys().next()?,
+    let (name, nested) = match data.get("codexErrorInfo")? {
+        Value::String(name) => (name, None),
+        Value::Object(tag) if tag.len() == 1 => {
+            let (name, detail) = tag.iter().next()?;
+            (name, detail.as_object()?.get("httpStatusCode"))
+        }
         _ => return None,
     };
-    Some(classify("codex", name))
+    let decision = known("codex", name)?;
+    // A nested null must never mask an explicit refusal on the envelope.
+    for status in [nested, data.get("httpStatusCode")].into_iter().flatten() {
+        if status.is_null() {
+            continue;
+        }
+        if matches!(status.as_u64(), Some(401 | 403 | 429))
+            && !matches!(decision, SUSPENSION | VIOLATION)
+            || (decision == OVERLOAD && !matches!(status.as_u64(), Some(500..=599)))
+        {
+            return Some(UNKNOWN);
+        }
+    }
+    Some(decision)
 }
 
 // Adapted from Matrix 68e580ad7a, components/store/src/account_controls.rs.
@@ -152,9 +195,14 @@ fn antigravity(raw: &str) -> Option<Decision> {
             return None;
         }
         // A new backend refusal class cannot borrow a local step name.
-        return match classify("antigravity", code) {
-            Conversation => None,
-            hold => Some(hold),
+        return match code {
+            // This proxy class carries no trusted reset time.
+            "rate_limited"
+            | "verification_required"
+            | "location_unsupported"
+            | "suspended"
+            | "unknown_refusal" => known("antigravity", code),
+            _ => None,
         };
     }
     if evidence.contains_key("uncertain_effect") {
@@ -171,27 +219,59 @@ fn antigravity(raw: &str) -> Option<Decision> {
         {
             "image_answer"
         }
-        "antigravity_turn_error"
-            if class == "ok" && data["errorKind"] == "provider_model_not_found" =>
-        {
-            "provider_model_not_found"
+        "antigravity_turn_error" if class == "ok" => {
+            return match data.get("errorKind") {
+                None if !evidence.contains_key("antigravity_step_failure") => Some(Conversation),
+                Some(kind) if kind == "provider_auth_failed" => Some(UNKNOWN),
+                Some(kind) if kind == "provider_model_not_found" => Some(Conversation),
+                _ => None,
+            };
         }
         _ if class == "ok" && data["errorKind"] == "provider_step_failed" => {
-            let step = evidence.get("antigravity_step_failure")?;
-            let code = header.strip_prefix("antigravity_step_failed:")?;
-            match (
-                code,
-                step.get("status")?.as_str()?,
-                step.get("code")?.as_u64()?,
-            ) {
-                ("not_found_404", "NOT_FOUND", 404)
-                | ("invalid_argument_400", "INVALID_ARGUMENT", 400) => code,
-                _ => return None,
-            }
+            return step(
+                header.strip_prefix("antigravity_step_failed:")?,
+                evidence.get("antigravity_step_failure")?,
+            );
         }
         _ => return None,
     };
-    Some(classify("antigravity", code))
+    known("antigravity", code)
+}
+
+// Match stepFailureCode in antigravity-acp/evidence.mjs at 68e580ad7a.
+// Never infer a connection failure from a missing or malformed step alone.
+fn step(name: &str, step: &Value) -> Option<Decision> {
+    let status = match &step["status"] {
+        Value::Null => None,
+        Value::String(s)
+            if (2..=64).contains(&s.len())
+                && s.bytes().all(|b| b.is_ascii_uppercase() || b == b'_') =>
+        {
+            Some(s.as_str())
+        }
+        _ => return None,
+    };
+    let code = match &step["code"] {
+        Value::Null => None,
+        number => Some(number.as_u64()?),
+    };
+    let expected = match (status, code) {
+        (Some(s), Some(c)) => format!("{}_{c}", s.to_ascii_lowercase()),
+        (Some(s), None) => s.to_ascii_lowercase(),
+        (None, Some(c)) => format!("http_{c}"),
+        _ => return None,
+    };
+    if name != expected {
+        return None;
+    }
+    match (status, code) {
+        (Some("NOT_FOUND"), Some(404)) | (Some("INVALID_ARGUMENT"), Some(400)) => {
+            known("antigravity", name)
+        }
+        (Some("UNAVAILABLE" | "INTERNAL" | "DEADLINE_EXCEEDED"), None | Some(500..=599))
+        | (None, Some(500..=599)) => Some(OVERLOAD),
+        _ => Some(UNKNOWN),
+    }
 }
 
 #[cfg(test)]
