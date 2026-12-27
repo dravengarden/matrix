@@ -477,3 +477,34 @@ fn callback_cannot_finish_a_partial_turn() {
             .is_err()
     );
 }
+
+#[test]
+fn recorded_interface(){
+    let mut api=Vec::new();
+    for file in fs::read_dir("src").unwrap(){
+        let path=file.unwrap().path();
+        if path.extension().is_none_or(|ext|ext!="rs") || path.ends_with("tests.rs"){continue;}
+        let source=fs::read_to_string(path).unwrap();
+        let mut lines=source.lines().map(str::trim);
+        while let Some(line)=lines.next(){
+            let mut entry=line.to_owned();
+            if line.starts_with("pub fn ") || (line.starts_with("impl ") && line.ends_with(" for Journal {")){
+                while !entry.ends_with('{'){
+                    entry.push(' ');
+                    entry.push_str(lines.next().unwrap());
+                }
+                entry=entry.trim_end_matches('{').trim_end().into();
+            }else if line.starts_with("pub struct Journal("){
+                entry="pub struct Journal".into();
+            }else if line.starts_with("pub enum ") || line.starts_with("pub struct "){
+                while !entry.ends_with('}'){
+                    entry.push(' ');
+                    entry.push_str(lines.next().unwrap());
+                }
+            }else if !line.starts_with("pub "){continue;}
+            api.push(entry);
+        }
+    }
+    api.sort();
+    assert_eq!(api.join("\n"),include_str!("../api.txt").trim_end());
+}
