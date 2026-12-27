@@ -36,6 +36,7 @@ pub enum State {
     Running,
     Dormant,
     Verifying,
+    Recovering,
     Closing,
     Closed,
     Held(Reason),
@@ -51,6 +52,7 @@ pub enum Reason {
     Storage,
     Capacity,
     Proof,
+    Lost,
 }
 
 const LIMIT: usize = 24;
@@ -65,6 +67,7 @@ struct Pending {
 }
 enum Kind {
     Verify,
+    Recover(Box<RecoveryV1>),
     Prepare,
     Close,
     Call(Box<RuntimeReply>, Expected),
@@ -322,7 +325,22 @@ impl Relay {
         let Some(pending) = self.pending.remove(&request_id) else {
             return Ok(false);
         };
+        let lost = matches!(
+            *response,
+            Response::Refused {
+                reason: Refusal::EnvironmentLost
+            } | Response::Call {
+                response: p::Response::Refused {
+                    reason: p::Refusal::EnvironmentLost
+                }
+            }
+        );
         match (pending.kind, *response) {
+            (Kind::Recover(intent), Response::Prepared { binding }) if intent.accepts(&binding) => {
+                self.install_recovery(&intent, *binding)?;
+            }
+            (Kind::Recover(_), _) => self.hold(lines, Reason::Lost)?,
+            (Kind::Verify, _) if lost => self.hold(lines, Reason::Lost)?,
             (
                 Kind::Verify,
                 Response::Call {
@@ -371,7 +389,9 @@ impl Relay {
                 if let Some((line, _)) = &self.worker {
                     answer(lines, line, reply);
                 }
-                if !valid {
+                if lost {
+                    self.hold(lines, Reason::Lost)?;
+                } else if !valid {
                     self.hold(lines, Reason::UnknownCall)?;
                 }
             }
@@ -414,7 +434,7 @@ impl Relay {
             return self.hold(lines, Reason::WorkerOffline);
         }
         if self.pending.values().any(|p| {
-            let limit = if matches!(p.kind, Kind::Prepare) {
+            let limit = if matches!(p.kind, Kind::Prepare | Kind::Recover(_)) {
                 PREPARE_DEADLINE
             } else {
                 DEADLINE
@@ -427,6 +447,7 @@ impl Relay {
                     State::Closing => Reason::UnconfirmedClose,
                     State::Preparing => Reason::Interrupted,
                     State::Verifying => Reason::Proof,
+                    State::Recovering => Reason::Lost,
                     _ => Reason::UnknownCall,
                 },
             )?;

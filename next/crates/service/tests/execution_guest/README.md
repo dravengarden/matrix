@@ -38,3 +38,19 @@ worker running, then exercises Stop and queued delivery. It hibernates
 that worker, restarts the service again and checks that Resume loads the
 native thread in a new epoch on the original workspace. The file written
 by the first turn must still contain exactly one write.
+
+For a lost workspace process, run the same trial with `--recover`.
+After hibernation it stops just the code Machine's keeper unit inside
+the guest. This simulates the process loss on reboot while retaining
+the Machine contract and worktree. Resume must wait for a person.
+The guest submits `reevaluate` with the exact `recover:` issue ID and
+checks the new lifetime, original worktree, file contents and native
+thread. A real reboot of a separate guest is outside this trial.
+
+If the worker is live, End it first and wait for confirmed exit.
+Check any unknown command in the worktree and use Dismiss on its exact
+issue before proceeding. Recovery replaces the keeper and loses its
+in-memory state. It cannot clear an unknown result or repeat a command.
+After a lost recovery reply, use Reevaluate on the same issue with a new
+review operation. The Machine receives the original recovery ID. A retry
+of the same review operation only returns its existing receipt.

@@ -19,6 +19,10 @@ pub struct Request {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
     Inventory,
+    Recover {
+        session_id: String,
+        intent: Box<RecoveryV1>,
+    },
     PrepareRuntime {
         session_id: String,
     },
