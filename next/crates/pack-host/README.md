@@ -24,10 +24,9 @@ serves all declared actors. A directory is limited to 34 regular files and
    those grants, limits and samples. The manifest must request only granted
    rights. Only requested rights reach the isolate. An external program
    without actors has no local replay cases.
-3. Call `Catalog::pin(id)` at the beginning of a turn. Check the digest
-   for a previously pinned version. Hold the pin across `turn(actor, input)`
-   and native commit, then drop it. A pinned plugin refuses replacement
-   and removal. Other plugins keep running while a candidate is checked.
+3. Use `Catalog::run` for a native turn. It pins the selected plugin
+   after waiting for the actor. A pinned plugin refuses replacement and
+   removal. Other plugins keep running while a candidate is checked.
 4. To restore a prior release, reinstall its retained directory with its
    approved digest, current grants and trusted replay cases. To remove,
    call `Catalog::remove(id, current_digest)`.
@@ -38,6 +37,24 @@ A proposal cannot confirm delivery, and a failure or removal cannot
 settle, resend or delete an item. Read the visible outcome from native
 storage even if no plugin can be pinned or its state cannot be decoded.
 
+## Native turns
+
+Pass a plugin ID, a declared actor name, the stable instance key used by
+the ledger, a priority and a native `TurnHost` bound to one operation.
+Share one catalog across callers. Use a globally unique key independent
+of plugin version. Each key admits one turn and up to 128 waiters.
+Foreground precedes background, with FIFO order within each priority.
+A full queue or busy isolate leaves the accepted input with the caller.
+
+`prepare` authenticates the operation and checks its receipt and the
+pinned digest before reading a snapshot. Return `None` only for an
+already committed operation. The generated contract checks the input
+and proposal. Native `Ledger::commit` must recheck authority, input
+identity, source position and revision and persist the entire turn
+atomically. Only a fresh commit calls `after_commit`. Cancellation once
+commit is queued leaves the pin and lane with that task through publication.
+Read the original receipt after an uncertain result.
+
 ## Execution interface
 
 - Call `Runtime::pinned().await?` in the trusted Nix shell. Its PATH supplies
@@ -47,32 +64,31 @@ storage even if no plugin can be pinned or its state cannot be decoded.
 - `Runtime::with_rights` takes a map from effect kind to its allowed
   `EffectClass`. An empty map grants nothing. A Pack cannot change these
   grants, even on replacement.
-- `Pack::source` is one self-contained TypeScript or bundled ESM module.
+- The entry file is one self-contained TypeScript or bundled ESM module.
   Export a synchronous `turn(input, modules)` returning a Proposal and
   optionally a synchronous `health()` returning true. Build and typecheck
   dependencies before admission. The host only strips types and runs the
   module. The second argument is a fresh map from lowercase SHA-256 hex
   to compiled WebAssembly modules. Instantiate with fresh memory per turn.
-  All Wasm bytes in `Pack::modules` must match their keys.
-- `Host::start(runtime, limits, pack, &samples).await?` checks health and
+  Wasm bytes must match the digests in their filenames.
+- `Catalog::install` checks health and
   replays 1–32 samples. Each is input JSON and the exact compact response
   bytes, including field order. Use trusted synthetic cases. No replay
-  result goes to the ledger. Keep turn functions pure. The isolate can
-  serve successive inputs in the same isolate.
-- `host.turn(&bytes).await?` validates the input and returns a generated
+  result goes to the ledger. Keep turn functions pure. Successive inputs
+  can share an isolate.
+- For evaluation alone, `Catalog::pin(id)` and `pin.turn(actor, &bytes).await?`
+  validate the input and return a generated
   `actor_contract::Proposal`. Both directions use the generated Rust decoder
   for bounds, shape and duplicate fields.
   A malformed bounded answer is available via
   `error.downcast_ref::<pack_host::Rejected>()`. Preserve it with the input.
   Diagnostic values may contain private data. Keep the original input on
   every failure, including transport errors with no usable answer.
-- `host.switch(pack, &samples).await?` prepares a candidate beside the
-  current isolate. Exclusive access places publication between inputs.
-  A failure preserves both slots. `host.rollback().await?` prepares the
-  last accepted bundle again using its own cases. Slots are in memory.
-  Persist accepted releases outside this crate for process restarts.
+- A failed installation leaves the active directory in place. Retain
+  approved directories and their replay cases outside the process for
+  rollback and restarts.
 - Cancellation, timeout and transport failure during an exchange stop
-  the child. `host.restart().await?` checks the current bundle again.
+  the child. `pin.restart().await?` checks the current bundle again.
   It never retries a live input.
 
 Default limits are 2 seconds per exchange, 1 MiB per input or answer and

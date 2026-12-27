@@ -6,7 +6,7 @@ use service::{
     PATH,
     fake::{Fake, Fixture},
     generated::Response,
-    http::router,
+    http::{Caller, router},
 };
 use std::sync::{
     Arc,
@@ -25,7 +25,17 @@ impl Drop for Server {
     }
 }
 
+fn agent(session: &str) -> Caller {
+    Caller::AgentSession {
+        session: session.into(),
+    }
+}
+
 impl Server {
+    async fn signed(fake: Fake, caller: Caller) -> Self {
+        Self::serve(router(fake).layer(axum::Extension(caller))).await
+    }
+
     async fn serve(app: Router) -> Self {
         let socket = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
             .await
@@ -36,7 +46,7 @@ impl Server {
     }
 
     async fn fixture(fixture: Fixture) -> Self {
-        Self::serve(router(Fake::new("fixture".into(), fixture))).await
+        Self::signed(Fake::new("fixture".into(), fixture), agent("client")).await
     }
 
     fn cli(&self, args: &[&str]) -> Cli {
@@ -359,7 +369,7 @@ async fn a_remote_draft_is_never_a_local_send_option() {
 async fn native_reads_survive_pack_failure_without_losing_an_accepted_item() {
     use service::fake::PackFailure;
     let fake = Fake::new("fixture".into(), Fixture::Normal);
-    let s = Server::serve(router(fake.clone())).await;
+    let s = Server::signed(fake.clone(), agent("client")).await;
     s.accept(CREATE).await;
     s.accept(FIRST).await;
     s.accept(APPROVE).await;
@@ -372,7 +382,7 @@ async fn native_reads_survive_pack_failure_without_losing_an_accepted_item() {
         PackFailure::Limit,
         PackFailure::Unreadable,
     ] {
-        fake.set_pack_failure(Some(failure));
+        fake.set_pack_failure("fixture", Some(failure));
         s.accept(FIRST).await;
         s.refuse(&["prompt", "new", "s", "refuse"], "operation")
             .await;
@@ -386,7 +396,7 @@ async fn native_reads_survive_pack_failure_without_losing_an_accepted_item() {
         assert_eq!(rows[2]["text"], "later");
         assert_eq!(s.page("reasons").await, rows[1..]);
     }
-    fake.set_pack_failure(None);
+    fake.set_pack_failure("fixture", None);
     assert_eq!(
         s.page("history").await[2]["state"]["reason"]["tag"],
         "approval"
@@ -429,4 +439,158 @@ async fn text_boundary_refuses_before_acceptance_and_keeps_stop_available() {
     s.accept(&["prompt", "p", "s", &text]).await;
     s.accept(&["stop", "stop", "s", "p"]).await;
     assert_eq!(s.page("history").await[0]["text"], text);
+}
+
+#[tokio::test]
+async fn replacement_waits_for_the_next_turn_including_queued_text() {
+    let fake = Fake::new("fixture".into(), Fixture::Normal);
+    let s = Server::signed(fake.clone(), agent("client")).await;
+    s.accept(CREATE).await;
+    s.accept(FIRST).await;
+    s.accept(SECOND).await;
+    fake.install("fixture", Fixture::LostWrite);
+    s.accept(APPROVE).await;
+    s.accept(&["approve", "b", "s", "q", "allow", "1", "2"])
+        .await;
+    let rows = s.page("history").await;
+    assert_eq!(rows[0]["state"]["tag"], "delivered");
+    assert_eq!(rows[1]["state"]["reason"]["tag"], "unknown");
+    fake.install("fixture", Fixture::LostWriteFound);
+    s.call(&["lookup", "s", "b"]).await;
+    assert_eq!(s.page("history").await, rows);
+}
+
+#[tokio::test]
+async fn failure_and_removal_are_local_and_never_substitute_another_version() {
+    use service::fake::PackFailure;
+    let fake = Fake::new("fixture".into(), Fixture::Normal);
+    let s = Server::signed(fake.clone(), agent("client")).await;
+    s.accept(CREATE).await;
+    s.accept(FIRST).await;
+    fake.install("other", Fixture::Normal);
+    fake.set_pack_failure("fixture", Some(PackFailure::Failed));
+    s.accept(&["create", "d", "t", "other", "hello"]).await;
+    s.refuse(APPROVE, "operation").await;
+    fake.remove("fixture");
+    s.accept(&["approve", "ok", "t", "d", "allow", "1", "1"])
+        .await;
+    s.refuse(&["create", "e", "u", "fixture"], "provider").await;
+    s.accept(FIRST).await;
+    let rows = s.page("history").await;
+    assert_eq!(rows[0]["text"], FIRST[3]);
+    assert_eq!(rows[0]["state"]["reason"]["tag"], "unavailable");
+    fake.install("fixture", Fixture::LostWrite);
+    s.refuse(APPROVE, "operation").await;
+    fake.install("fixture", Fixture::Normal);
+    s.accept(APPROVE).await;
+    assert_eq!(s.page("history").await[0]["state"]["tag"], "delivered");
+}
+
+#[tokio::test]
+async fn unsigned_commands_cannot_claim_an_identity() {
+    let s = Server::serve(router(Fake::new("fixture".into(), Fixture::Normal))).await;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    for body in [
+        json!({"tag":"list"}),
+        json!({"tag":"create","operation":"c","session":"s","provider":"fixture"}),
+        json!({"tag":"create","operation":"c","session":"s","provider":"fixture","by":"person"}),
+    ] {
+        let response = client
+            .post(format!("http://{}{PATH}", s.endpoint))
+            .header("content-type", "application/json")
+            .header("x-caller", "person")
+            .header("x-agent-session", "s")
+            .body(body.to_string())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::UNAUTHORIZED);
+    }
+}
+
+#[tokio::test]
+async fn trusted_caller_owns_reads_changes_and_exact_replays() {
+    let fake = Fake::new("fixture".into(), Fixture::Normal);
+    let owner = Server::signed(fake.clone(), agent("origin")).await;
+    owner.accept(CREATE).await;
+    owner.accept(FIRST).await;
+    for other in [
+        agent("s"),
+        Caller::Person {
+            subject: "origin".into(),
+        },
+    ] {
+        let s = Server::signed(fake.clone(), other).await;
+        assert_eq!(s.call(&["list"]).await["sessions"], json!([]));
+        s.refuse(CREATE, "operation").await;
+        s.refuse(FIRST, "operation").await;
+        s.refuse(&["history", "s"], "session").await;
+        s.refuse(&["reasons", "s"], "session").await;
+        s.refuse(&["lookup", "s", "c"], "session").await;
+        s.refuse(SECOND, "session").await;
+        s.refuse(APPROVE, "session").await;
+        s.refuse(&["stop", "stop", "s", "p"], "session").await;
+    }
+    let person = Server::signed(
+        fake.clone(),
+        Caller::Person {
+            subject: "origin".into(),
+        },
+    )
+    .await;
+    person.accept(&["create", "other", "t", "fixture"]).await;
+    let again = Server::signed(fake, agent("origin")).await;
+    again.accept(FIRST).await;
+    again.accept(APPROVE).await;
+    assert_eq!(again.page("history").await.len(), 1);
+}
+
+#[tokio::test]
+async fn empty_identity_and_forged_request_fields_are_refused() {
+    let fake = Fake::new("fixture".into(), Fixture::Normal);
+    for invalid in [
+        agent(""),
+        agent("invalid session"),
+        Caller::Person {
+            subject: " ".into(),
+        },
+    ] {
+        Server::signed(fake.clone(), invalid)
+            .await
+            .refuse(CREATE, "caller")
+            .await;
+    }
+    let s = Server::signed(fake.clone(), agent("origin")).await;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let command = json!({"tag":"create","operation":"c","session":"s","provider":"fixture","first":"by: person"});
+    for field in ["caller", "by", "agent_session"] {
+        let mut forged = command.clone();
+        forged[field] = json!("person");
+        let res = client
+            .post(format!("http://{}{PATH}", s.endpoint))
+            .header("content-type", "application/json")
+            .body(forged.to_string())
+            .send()
+            .await
+            .unwrap();
+        assert!(res.status().is_client_error());
+    }
+    let res = client
+        .post(format!("http://{}{PATH}", s.endpoint))
+        .header("content-type", "application/json")
+        .header("x-caller", "person")
+        .body(command.to_string())
+        .send()
+        .await
+        .unwrap();
+    assert!(res.status().is_success());
+    assert_eq!(s.page("history").await[0]["text"], "by: person");
+    let person = Server::signed(
+        fake,
+        Caller::Person {
+            subject: "origin".into(),
+        },
+    )
+    .await;
+    person.refuse(&["history", "s"], "session").await;
 }
