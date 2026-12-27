@@ -10,6 +10,7 @@ generate: setup
 bindings flag="":
     bun contract/build.ts contract {{flag}}
     bun contract/build.ts crates/service {{flag}}
+    bun contract/build.ts crates/service/account {{flag}}
     bash packs/session/generate.sh {{flag}}
     bash crates/session-core/generate.sh {{flag}}
 

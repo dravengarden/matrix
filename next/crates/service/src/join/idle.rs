@@ -24,9 +24,13 @@ impl Joined {
         self
     }
 
-    pub(super) fn admission(&self, session: &str) -> Value {
+    pub(super) fn admission(&self, session: &str, first: bool) -> Value {
         let gate = (self.gate)(session);
-        json!({"held":matches!(gate,StartGate::Held),"spaced":!matches!(gate,StartGate::Spacing),"brake":matches!(gate,StartGate::Brake)})
+        // Only create can leave its first start pending under an account hold.
+        // reserve() still requires an open gate, even after a restart.
+        let held =
+            matches!(gate, StartGate::Held) || (!first && matches!(gate, StartGate::AccountHold));
+        json!({"held":held,"spaced":!matches!(gate,StartGate::Spacing),"brake":matches!(gate,StartGate::Brake)})
     }
 
     /// Called only by the authenticated adapter with positive confirmation
@@ -81,7 +85,7 @@ impl Joined {
         }
         reg.digest = pin.digest().into();
         Ok(Some(
-            json!({"provider":provider_data(reg),"admission":self.admission(session)}),
+            json!({"provider":provider_data(reg),"admission":self.admission(session,false)}),
         ))
     }
 

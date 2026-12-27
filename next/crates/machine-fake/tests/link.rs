@@ -474,7 +474,7 @@ fn start_cut_before_or_after_delivery_never_causes_another_create() {
 }
 
 #[test]
-fn missing_worker_epoch_is_rejected_without_settling_the_command() {
+fn a_missing_epoch_does_not_advance_the_cursor() {
     let (store, link) = setup(Some("w"));
     let peer = Machine::new(&store, None);
     let c = open(&link, &peer, "a", vec![worker(0)]).unwrap();
@@ -488,7 +488,10 @@ fn missing_worker_epoch_is_rejected_without_settling_the_command() {
     assert_eq!(peer.deliver(&link, c, &text, 3), Err(Error::UnknownFrame));
     assert_eq!(store.kept(), [text]);
     unknown(run(link.lookup("p")));
-    assert!(run(link.follow("n-a", "1")).unwrap().events.is_empty());
+    assert!(store.accepted("n-a").is_empty());
+    let page = run(link.follow("n-a", "1")).unwrap();
+    assert!(page.events.is_empty());
+    assert_eq!(page.cursor, "1"); // A malformed frame consumes no position.
 }
 
 #[test]
@@ -900,6 +903,28 @@ fn stream_error_closes_a_possibly_written_turn() {
         account_authority::Stage::Unknown
     );
     unknown(run(link.lookup("a")));
+}
+
+#[test]
+fn unknown_event_preserves_the_frame_and_position_without_settling_the_command() {
+    let (store, link) = setup(Some("w"));
+    let peer = Machine::new(&store, None);
+    let c = open(&link, &peer, "a", vec![worker(0)]).unwrap();
+    let a = commit(&store, "p", Action::Prompt("test".into()));
+    unknown(run(link.write(&a, "test")));
+    let text = event(1, json!({"event":"future","command_id":"p"}));
+    peer.deliver(&link, c, &text, 3).unwrap();
+    let page = run(link.follow("n-a", "1")).unwrap();
+    assert_eq!(page.cursor, "2");
+    assert!(page.events.is_empty());
+    assert_eq!(store.kept(), [text]);
+    let sent = peer.sent();
+    let ack = &sent.last().unwrap()["frame"];
+    assert_eq!(ack["type"], "ack");
+    assert_eq!(ack["runtime_seq"], 2);
+    unknown(run(link.lookup("p")));
+    peer.deliver(&link, c, &started(2, "p"), 4).unwrap();
+    written(run(link.lookup("p")));
 }
 
 #[test]

@@ -1,6 +1,7 @@
 # Supply the pinned Rust platform from the build environment.
-{ rustPlatform, lib, stdenv, fetchurl, autoPatchelfHook, makeWrapper, util-linux, bash }:
+{ rustPlatform, lib, stdenv, fetchurl, autoPatchelfHook, makeWrapper, makeBinaryWrapper, cacert, util-linux, bash, openssh, procps }:
 let
+  caFile = "${cacert}/etc/ssl/certs/ca-bundle.crt";
   # Copied from flake.nix at 68e580ad7ad79c634f211474a3e522253b27a265.
   workerd = stdenv.mkDerivation rec {
     pname = "workerd";
@@ -9,12 +10,17 @@ let
       url = "https://registry.npmjs.org/@cloudflare/workerd-linux-64/-/workerd-linux-64-${version}.tgz";
       hash = "sha256-3BQeGwVIF41+T90Bg517URRlADPcYGRsq7FFk7ZEUh8=";
     };
-    nativeBuildInputs = [ autoPatchelfHook ];
+    nativeBuildInputs = [ autoPatchelfHook makeBinaryWrapper ];
+    # The launcher clears its environment before exec. Set the trust bundle
+    # at the executable, for both package checks and installed workers.
+    postFixup = ''
+      wrapProgram "$out/bin/workerd" --set SSL_CERT_FILE "${caFile}"
+    '';
     buildInputs = [ stdenv.cc.cc.lib ];
     sourceRoot = "package";
     installPhase = "install -Dm755 bin/workerd $out/bin/workerd";
   };
-  serviceTools = [ workerd util-linux bash ];
+  serviceTools = [ workerd util-linux bash openssh ];
 in
 rustPlatform.buildRustPackage {
   pname = "next-workspace";
@@ -25,7 +31,10 @@ rustPlatform.buildRustPackage {
   };
   passthru = { inherit workerd; };
   nativeBuildInputs = [ makeWrapper ];
-  nativeCheckInputs = serviceTools;
+  nativeCheckInputs = serviceTools ++ [ procps ];
+  # The Cargo setup hook sets this after the initial build environment.
+  preBuild = "unset LIBSQLITE3_SYS_USE_PKG_CONFIG";
+  preCheck = ''export SSL_CERT_FILE="${caFile}"'';
   # One dependency is a pinned private repository, fetched as the caller.
   cargoLock = { lockFile = ./Cargo.lock; allowBuiltinFetchGit = true; };
   postInstall = ''
