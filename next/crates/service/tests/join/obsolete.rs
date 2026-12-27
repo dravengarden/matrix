@@ -273,3 +273,44 @@ async fn reopen_completes_only_the_claim_with_retirement_proof() -> Result<()> {
     assert_eq!(results, 1);
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn worker_exit_retires_unsent_person_end() -> Result<()> {
+    let mut s = Scene::new().await?;
+    let svc = &s.lab.service;
+    call(svc, stop()).await?;
+    unknown(svc.reserve(SESSION)?.unwrap().send(&s.link).await?);
+    s.link.disconnect(s.c).unwrap();
+    s.reconnect(1);
+    let svc = &s.lab.service;
+    svc.recover(8).await?;
+    call(
+        svc,
+        json!({"tag":"end_worker","operation":"end","session":SESSION,"attempt_id":s.turn}),
+    )
+    .await?;
+    let id = svc
+        .reserve(SESSION)?
+        .unwrap()
+        .request()
+        .attempt
+        .attempt_id
+        .clone();
+    svc.recover(9).await?;
+    assert!(s.lab.db.attempt(&id)?.is_none());
+    s.feed(&event(
+        2,
+        json!({"event":"status","state":"crashed","detail":null}),
+    ));
+    svc.recover(10).await?;
+    s.retired(&id);
+    let receipt = call(
+        svc,
+        json!({"tag":"lookup","session":SESSION,"operation":"end"}),
+    )
+    .await?;
+    assert_eq!(receipt["not_written"], "worker-exited");
+    assert_eq!(s.peer.commands().len(), 3);
+    Ok(())
+}
