@@ -15,7 +15,13 @@ impl<L: Ledger> Inner<L> {
                 return self.replay_bound(&id, old);
             }
             if old.binding.account != next.binding.account
-                || old.binding.launch != next.binding.launch
+                || old.binding.launch.provider != next.binding.launch.provider
+                || old.binding.launch.provider_account_id != next.binding.launch.provider_account_id
+                || old.binding.launch.agent_no != next.binding.launch.agent_no
+                || (old.binding.launch != next.binding.launch
+                    && !(old.exited
+                        && old.binding.worker.is_some()
+                        && next.binding.epoch > old.binding.epoch))
             {
                 return Err(Error::Conflict);
             }
