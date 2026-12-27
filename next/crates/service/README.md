@@ -261,8 +261,10 @@ lists local errors, including bad requests, tool and sandbox failures,
 and Codex context exhaustion. Display text and arbitrary update fields
 cannot set account policy. An unknown error ending reaches the authority
 as `unknown_refusal`. A suspension or policy violation also requires the
-host to stop the account's workers. The installed adapter currently pauses further dispatch. Worker termination
-requires a separate native end-worker operation before live use.
+host to stop the account's workers. The host holds new work and queues one native
+end per bound worker epoch. The hold survives restart and covers workers
+whose first snapshot arrives later. A claimed end is never sent again.
+Only the worker's exit proves it ended.
 
 ## Reading joined sessions
 
@@ -283,6 +285,10 @@ returns the same receipt. Acceptance records a request for that worker
 only. Wait for its exit and the rest of its transcript before using
 `resume` with a fresh operation ID. An acknowledgement alone cannot
 release the session. The unknown text stays in history.
+
+Both commands use the signed-in `POST /v1/commands` route. End and Resume
+require a person. Host and session credential files identify programs,
+even when a person runs the CLI.
 
 On a cold session, including a held creation or a proven unwritten start,
 Resume asks the Pack to start under current admission and the current

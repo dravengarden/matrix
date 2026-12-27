@@ -326,7 +326,9 @@ impl Joined {
             } else {
                 None
             },
-            by: if effect.kind == "end_worker"
+            by: if effect.kind == "end_worker" && turn.input_id.starts_with("account:") {
+                account_authority::By::Program
+            } else if effect.kind == "end_worker"
                 || effect.kind == "start_worker"
                     && self.message(session, &turn.input_id)?["tag"] == "resume"
             {
@@ -418,7 +420,7 @@ impl Joined {
         link: &machine_link::Link<MachineJournal<R>>,
         stop: tokio::sync::watch::Receiver<bool>,
     ) -> Result<()> {
-        self.dispatch_bound(link, stop, |_| true).await
+        self.dispatch_bound(link, stop, |_| true, || false).await
     }
 
     pub(crate) async fn dispatch_bound<R: MachineRoute>(
@@ -426,9 +428,13 @@ impl Joined {
         link: &machine_link::Link<MachineJournal<R>>,
         mut stop: tokio::sync::watch::Receiver<bool>,
         bind: impl Fn(&machine_link::Request) -> bool,
+        suspended: impl Fn() -> bool,
     ) -> Result<()> {
         while !*stop.borrow() && stop.has_changed().is_ok() {
             if !self.db.needs_review() {
+                if suspended() {
+                    self.end_account_workers()?;
+                }
                 let pending = self.recover((self.now)()).await?;
                 self.recovered();
                 for session in self.pending_sessions()? {

@@ -114,6 +114,24 @@ pub(super) fn check_source(tx: &Transaction<'_>, attempt: &a::Attempt, worker: &
     Ok(())
 }
 
+pub(super) fn start_id(tx: &Transaction<'_>, b: &Session) -> Result<Option<String>> {
+    let id: Option<String> = tx
+        .query_row(
+            "SELECT id FROM attempts JOIN link_targets ON id=attempt_id
+                 WHERE scope=? AND destination=? AND epoch=? AND action=?
+                 ORDER BY number DESC LIMIT 1",
+            (
+                &b.account,
+                &b.launch.session_id,
+                b.epoch,
+                serde_json::to_vec(&Action::Start)?,
+            ),
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(id)
+}
+
 pub(super) fn receipt(tx: &Transaction<'_>, scope: &str, id: &str) -> Result<Option<Receipt>> {
     let row = tx
         .query_row(
@@ -367,20 +385,7 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
     fn start_for(&self, b: &Session) -> Result<Option<Receipt>, Error> {
         self.db()
             .read_with(|tx| {
-                let id: Option<String> = tx
-                    .query_row(
-                        "SELECT id FROM attempts JOIN link_targets ON id=attempt_id
-                 WHERE scope=? AND destination=? AND epoch=? AND action=?
-                 ORDER BY number DESC LIMIT 1",
-                        (
-                            &b.account,
-                            &b.launch.session_id,
-                            b.epoch,
-                            serde_json::to_vec(&Action::Start)?,
-                        ),
-                        |r| r.get(0),
-                    )
-                    .optional()?;
+                let id = start_id(tx, b)?;
                 match id {
                     Some(id) => receipt(tx, &b.account, &id),
                     None => Ok(None),

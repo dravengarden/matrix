@@ -76,6 +76,35 @@ pub(super) fn exited(tx: &Transaction<'_>, v: &View) -> Result<()> {
     Ok(())
 }
 
+// An unanswered prompt owns a separate account reservation. Point the
+// exit report at it, exactly as for a person ending an unknown write.
+fn suspension_target(tx: &Transaction<'_>, b: &machine_link::Session) -> Result<String> {
+    let mut query = tx.prepare(
+        "SELECT id,action FROM attempts JOIN link_targets ON id=attempt_id
+         WHERE scope=? AND destination=? AND epoch=? AND worker=? AND reviewed=0
+         AND (outcome IS NULL OR outcome=?) ORDER BY number DESC",
+    )?;
+    let unknown = a::Outcome::Unknown(a::Unknown {
+        tag: a::UnknownTag::Unknown,
+    });
+    let mut rows = query.query((
+        &b.account,
+        &b.launch.session_id,
+        b.epoch,
+        &b.worker,
+        serde_json::to_vec(&unknown)?,
+    ))?;
+    while let Some(row) = rows.next()? {
+        if matches!(
+            serde_json::from_slice::<Action>(&row.get::<_, Vec<u8>>(1)?)?,
+            Action::Prompt(_)
+        ) {
+            return Ok(row.get(0)?);
+        }
+    }
+    machine::start_id(tx, b)?.context("missing launch")
+}
+
 impl Joined {
     pub(super) fn end_worker(&self, owner: &Principal, q: &EndWorker) -> Result<Response> {
         ensure!(matches!(owner, Principal::Person(_)), "person required");
@@ -100,16 +129,85 @@ impl Joined {
         let current = self.db.read(&key(s), None)?.context("unknown session")?;
         let state: Value = serde_json::from_str(&current.proposal.state)?;
         let active = state["cursor"]["attempt_id"] == q.attempt_id;
+        self.enqueue_end(s, command(&q.operation), serde_json::to_string(q)?, |tx| {
+            let v = target(tx, &self.scope, s, &q.attempt_id)?;
+            ensure!(active || v.exited, "no matching worker");
+
+            ensure!(
+                !tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM service_ops WHERE session=? AND id=?)",
+                    (s, command(&q.operation)),
+                    |r| r.get::<_, bool>(0)
+                )?,
+                "operation conflict"
+            );
+            ensure!(
+                !tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM service_ends WHERE session=? AND epoch=?)",
+                    (s, v.binding.epoch),
+                    |r| r.get::<_, bool>(0)
+                )?,
+                "worker not resolved"
+            );
+            tx.execute(
+                "INSERT INTO service_reviews VALUES(?,?,?,?)",
+                (s, &q.operation, &q.attempt_id, principal),
+            )?;
+            Ok((v, q.attempt_id.clone()))
+        })?;
+        Ok(receipt)
+    }
+
+    // Use the same single-use control as a manual end. A launch without
+    // a worker identity waits for its snapshot. Never retarget an old end.
+    pub(super) fn end_account_workers(&self) -> Result<()> {
+        let views = self.db.read_with(|tx| {
+            let mut query = tx.prepare(
+                "SELECT body FROM link_views JOIN service_runs r USING(session)
+                WHERE r.exited=0 AND NOT EXISTS (SELECT 1 FROM service_ends e
+                WHERE e.session=r.session AND e.epoch=r.epoch)",
+            )?;
+            let mut rows = query.query([])?;
+            let mut views = Vec::new();
+            while let Some(row) = rows.next()? {
+                let v: View = serde_json::from_slice(&row.get::<_, Vec<u8>>(0)?)?;
+                if v.binding.account == self.scope && !v.exited && v.binding.worker.is_some() {
+                    views.push(v);
+                }
+            }
+            Ok(views)
+        })?;
+        for v in views {
+            let b = &v.binding;
+            let s = &b.launch.session_id;
+            let input = json!({"session":s,"epoch":b.epoch,"worker":b.worker,"reason":"account suspension"});
+            self.enqueue_end(s, format!("account:{}", b.epoch), input.to_string(), |tx| {
+                let current = machine::view(tx, s)?.context("missing worker")?;
+                ensure!(current.binding == *b && !current.exited, "worker changed");
+                let target = suspension_target(tx, b)?;
+                Ok((current, target))
+            })?;
+        }
+        Ok(())
+    }
+
+    fn enqueue_end(
+        &self,
+        s: &str,
+        input_id: String,
+        input: String,
+        select: impl FnOnce(&Transaction<'_>) -> Result<(View, String)>,
+    ) -> Result<()> {
         let actor = format!("end:{s}");
         let rev = self
             .db
             .read(&actor, None)?
             .map_or(0, |t| t.expected_rev + 1);
         let id = format!("end:{s}:{}", rev + 1);
-        let input = serde_json::to_string(q)?;
+
         let turn = serde_json::from_value(
             json!({"actor":actor,"expected_rev":rev,"source_pos":rev+1,
-            "input_id":command(&q.operation),"proposal":{"state":"{}","log":[],"messages":[],"timers":[],
+            "input_id":input_id,"proposal":{"state":"{}","log":[],"messages":[],"timers":[],
             "answer":{"tag":"accepted"},"effects":[{"effect_id":id,"kind":"end_worker","class":"never_repeat","payload":input}]}}),
         )?;
         let result = self.db.clone().command_with(
@@ -119,39 +217,18 @@ impl Joined {
                 payload: input,
             }),
             |tx| {
-                let v = target(tx, &self.scope, s, &q.attempt_id)?;
-                ensure!(active || v.exited, "no matching worker");
+                let (v, target) = select(tx)?;
                 let worker = v.binding.worker.as_ref().context("no matching worker")?;
-                ensure!(
-                    !tx.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM service_ops WHERE session=? AND id=?)",
-                        (s, command(&q.operation)),
-                        |r| r.get::<_, bool>(0)
-                    )?,
-                    "operation conflict"
-                );
-                ensure!(
-                    !tx.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM service_ends WHERE session=? AND epoch=?)",
-                        (s, v.binding.epoch),
-                        |r| r.get::<_, bool>(0)
-                    )?,
-                    "worker not resolved"
-                );
-                tx.execute(
-                    "INSERT INTO service_reviews VALUES(?,?,?,?)",
-                    (s, &q.operation, &q.attempt_id, principal),
-                )?;
                 tx.execute(
                     "INSERT INTO service_ends(session,epoch,worker,target,effect) VALUES(?,?,?,?,?)",
-                    (s, v.binding.epoch, worker, &q.attempt_id, &id),
+                    (s, v.binding.epoch, worker, target, &id),
                 )?;
                 exited(tx, &v)
             },
         )?;
         ensure!(result == a::Commit::Committed, "concurrent change");
         self.wake_dispatch();
-        Ok(receipt)
+        Ok(())
     }
 
     // Retire native control results without passing them to the session Pack.

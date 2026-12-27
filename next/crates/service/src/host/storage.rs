@@ -30,9 +30,12 @@ pub(super) struct Account {
     generation: String,
     cwd: String,
 }
+// Preserve the stop obligation across restarts, including workers whose
+// first authenticated snapshot arrives after the refusal.
+const END_WORKERS: &str = "end_account_workers";
 impl Account {
     fn effective(&self) -> Result<ac::Policy> {
-        join::account_policy(
+        let policy = join::account_policy(
             self.policy.clone(),
             &self.plugin,
             Some(join::PrivatePlacement {
@@ -40,7 +43,24 @@ impl Account {
                 own_login_allowed: self.policy.own_login_allowed,
             }),
         )
-        .map_err(anyhow::Error::msg)
+        .map_err(anyhow::Error::msg)?;
+        let rule = ac::SignalRule {
+            reason: END_WORKERS.into(),
+            lift: ac::Lift::Person,
+            least_ms: 0,
+            untold_ms: 0,
+            by_group: false,
+        };
+        let policy = policy.with(&ac::Extra {
+            signals: [
+                ("suspended".into(), rule.clone()),
+                ("policy_violation".into(), rule),
+            ]
+            .into(),
+            ..Default::default()
+        });
+        policy.check().map_err(anyhow::Error::msg)?;
+        Ok(policy)
     }
     pub fn validate(&self, cfg: &Config) -> Result<()> {
         ensure!(
@@ -110,10 +130,11 @@ impl Clock for Time {
 pub(super) struct Guard {
     stop: watch::Receiver<bool>,
     paused: Arc<AtomicBool>,
+    ending: bool,
 }
 impl Gate for Guard {
     fn valid(&self) -> bool {
-        !*self.stop.borrow() && !self.paused.load(Ordering::Acquire)
+        !*self.stop.borrow() && (self.ending || !self.paused.load(Ordering::Acquire))
     }
 }
 type Authority = ac::Authority<Journal, Time>;
@@ -173,13 +194,17 @@ impl MachineRoute for Route {
     }
     fn guard(&self, r: &Request) -> Result<Guard, Error> {
         let a = self.account.as_ref().ok_or(Error::Account)?;
-        if !self.guard.valid()
-            || (!a.admitted && r.action != Action::Cancel)
+        let guard = Guard {
+            ending: r.action == Action::StopSession,
+            ..self.guard.clone()
+        };
+        if !guard.valid()
+            || (!a.admitted && !guard.ending && r.action != Action::Cancel)
             || self.service.provider_id(&r.attempt.session).as_ref().ok() != Some(&a.provider)
         {
             return Err(Error::Busy);
         }
-        Ok(self.guard.clone())
+        Ok(guard)
     }
     fn admission(&self, r: &Request) -> Result<Admission, Error> {
         let a = self.account.as_ref().ok_or(Error::Account)?;
@@ -200,8 +225,13 @@ impl MachineRoute for Route {
             write_ms: a.policy.write_ms,
         })
     }
-    fn stop_workers(&self, _: &str) {
+    fn stop_workers(&self, account: &str) {
+        if account != self.scope {
+            return;
+        }
+        // This runs under the link lock. The dispatcher owns the actual writes.
         self.guard.paused.store(true, Ordering::Release);
+        self.wake();
     }
 }
 
@@ -214,6 +244,7 @@ pub(super) fn connect(
     let time = Time::new();
     let authority = Arc::new(Authority::new(db.clone(), time.clone()));
     let scope = cfg.scope.clone();
+    let mut paused = false;
     let mut account = cfg.account.clone().filter(|_| !db.needs_review());
     if let Some(a) = &mut account {
         let provider = catalog.pin(&a.provider)?;
@@ -226,6 +257,12 @@ pub(super) fn connect(
         authority
             .open(&scope, a.policy.clone(), &[], db.older(&scope)?)
             .map_err(|_| anyhow::anyhow!("account unavailable"))?;
+        paused = authority
+            .state(&scope)
+            .map_err(|_| anyhow::anyhow!("account unavailable"))?
+            .holds
+            .iter()
+            .any(|h| h.reason == END_WORKERS);
         authority
             .admission(&scope, Some(a.admitted))
             .map_err(|_| anyhow::anyhow!("admission unavailable"))?;
@@ -233,7 +270,8 @@ pub(super) fn connect(
     let account = account.map(Arc::new);
     let guard = Guard {
         stop: stop.clone(),
-        paused: Arc::default(),
+        paused: Arc::new(AtomicBool::new(paused)),
+        ending: false,
     };
     let gate = guard.clone();
     let auth = authority.clone();
@@ -280,7 +318,7 @@ pub(super) fn connect(
         tokio::spawn(async move {
             let link = peers.link(&a.place.machine);
             let bind = |request: &Request| {
-                if !guard.valid()
+                if (!guard.valid() && request.action != Action::StopSession)
                     || joined.provider_id(&request.attempt.session).as_ref().ok()
                         != Some(&a.provider)
                 {
@@ -290,7 +328,9 @@ pub(super) fn connect(
             };
             let mut stop = stop;
             while joined
-                .dispatch_bound(link, stop.clone(), bind)
+                .dispatch_bound(link, stop.clone(), bind, || {
+                    guard.paused.load(Ordering::Acquire)
+                })
                 .await
                 .is_err()
             {
