@@ -155,7 +155,10 @@ fn started(seq: u64, id: &str) -> String {
 #[ignore = "uses staged Wasm and the pinned runtime via test-join.sh"]
 async fn story() -> Result<()> {
     let root = tempfile::tempdir()?;
-    let path = root.path().join("db");
+    let path = std::env::var_os("JOIN_TEST_ROOT")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| root.path().into())
+        .join("db");
     let db = Journal::create(&path)?;
     let plugins = catalog().await?;
     let service = Joined::new(db.clone(), plugins.clone(), "fixture".into());
@@ -248,5 +251,43 @@ async fn story() -> Result<()> {
     assert_eq!(page["items"][1]["text"], "queued");
     assert_eq!(page["items"].as_array().unwrap().len(), 2);
     assert!(restored.reserve("n-a")?.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "reopens the killed child journal in test-kills.py"]
+async fn recovery() -> Result<()> {
+    let path = std::path::PathBuf::from(std::env::var_os("JOIN_TEST_ROOT").unwrap()).join("db");
+    let db = Journal::open(&path)?;
+    let service = Joined::new(db.clone(), catalog().await?, "fixture".into());
+    let page = history(&service).await?;
+    let items = page["items"].as_array().unwrap();
+    let second = db.item("session:n-a", "command:two")?.is_some();
+    assert_eq!(items.len(), if second { 2 } else { 1 });
+    assert_eq!(items[0]["text"], "first text");
+    if second {
+        assert_eq!(items[1]["text"], "queued");
+    }
+    for item in items {
+        assert!(item["state"]["tag"].is_string());
+    }
+    let create = json!({"tag":"create","provider":"fixture","session":"n-a","operation":"one","first":"first text"});
+    call(&service, create).await?;
+    if second {
+        call(
+            &service,
+            json!({"tag":"prompt","session":"n-a","operation":"two","text":"queued"}),
+        )
+        .await?;
+    }
+    assert_eq!(history(&service).await?, page);
+    if let Some(t) = db.read("session:n-a", None)?
+        && let Some(e) = t.proposal.effects.first()
+    {
+        let claimed = db.attempt(&e.effect_id)?.is_some();
+        if claimed {
+            assert!(service.reserve("n-a")?.is_none())
+        }
+    }
     Ok(())
 }

@@ -11,6 +11,31 @@ struct Host {
 }
 
 impl TurnHost for Host {
+    fn set_aside(&mut self, snapshot: &Snapshot, reason: &str) -> Result<()> {
+        let input: a::ActorInput = a::decode(&snapshot.input)?;
+        ensure!(
+            snapshot.expected_rev == self.revision && self.input == input.input_id,
+            "stale failure"
+        );
+        let mut p = proposal(input.state);
+        p.log.push(format!(
+            "Pack unavailable: {}",
+            reason.chars().take(256).collect::<String>()
+        ));
+        let turn = a::Turn {
+            actor: key(&self.session),
+            expected_rev: self.revision,
+            input_id: self.input.clone(),
+            source_pos: snapshot.source_pos,
+            proposal: p,
+        };
+        ensure!(
+            self.service.db.commit(turn)? == a::Commit::Committed,
+            "stale failure"
+        );
+        Ok(())
+    }
+
     fn prepare(&mut self, actor: &str, digest: &str) -> Result<Option<Snapshot>> {
         ensure!(
             actor == key(&self.session) && digest == self.pin.digest(),

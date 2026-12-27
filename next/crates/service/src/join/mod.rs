@@ -65,6 +65,7 @@ fn command(id: &str) -> String {
 
 fn proposal(state: String) -> a::Proposal {
     a::Proposal {
+        answer: None,
         state,
         log: vec![],
         messages: vec![],
