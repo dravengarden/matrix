@@ -274,6 +274,7 @@ pub(super) fn connect(
     let key = scope.clone();
     let configured = account.clone();
     let service = Joined::new(db.clone(), catalog, scope.clone())
+        .with_provider_kinds(cfg.provider_kinds())
         .with_clock(now)
         .hosted()
         .with_admission(move |_| {

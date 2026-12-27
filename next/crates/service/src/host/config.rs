@@ -1,3 +1,4 @@
+use crate::join::ProviderKind;
 use actor_contract::EffectClass;
 use anyhow::{Context, Result, ensure};
 use pack_host::{Catalog, Directory, Limits, Runtime, Sample};
@@ -23,6 +24,17 @@ pub struct Config {
     pub machines: BTreeMap<String, String>,
     pub(super) account: Option<super::storage::Account>,
     plugins: Vec<Plugin>,
+    #[serde(default)]
+    provider_kinds: BTreeMap<String, ConfiguredKind>,
+}
+
+// This is the operator's allowlist. The join also knows about providers
+// which the installed service must not admit before cutover.
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum ConfiguredKind {
+    Codex,
+    Antigravity,
 }
 
 #[derive(Deserialize)]
@@ -69,6 +81,10 @@ impl Config {
             !cfg.plugins.is_empty() && !cfg.machines.is_empty(),
             "missing plugins or Machines"
         );
+        ensure!(
+            cfg.provider_kinds.keys().all(|key| digest(key)),
+            "invalid provider digest"
+        );
         ensure!(cfg.listen.ip().is_loopback(), "listen must be loopback");
         {
             let dir = &cfg.backup;
@@ -111,6 +127,16 @@ impl Config {
             account.validate(&cfg)?;
         }
         Ok(cfg)
+    }
+
+    pub(super) fn provider_kinds(&self) -> impl Iterator<Item = (String, ProviderKind)> {
+        self.provider_kinds.iter().map(|(digest, kind)| {
+            let kind = match kind {
+                ConfiguredKind::Codex => ProviderKind::Codex,
+                ConfiguredKind::Antigravity => ProviderKind::Antigravity,
+            };
+            (digest.clone(), kind)
+        })
     }
 
     pub async fn catalog(&self) -> Result<Catalog> {

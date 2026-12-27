@@ -21,6 +21,44 @@ FILE is a private JSON object with these required fields.
 | machines | Object mapping Machine IDs to distinct lowercase SHA-256 hex digests of random single-use tokens |
 | plugins | Array of approved directories, including the session actor and a Machine program manifest |
 
+The operator also classifies each approved provider version in the
+top-level `provider_kinds` object. This example shows the relevant fields
+of `service.json` with illustrative digests.
+
+```json
+{
+  "plugins": [
+    {
+      "directory": "/opt/service/session",
+      "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "replay": "/opt/service/session.jsonl",
+      "effects": {
+        "start_worker": "lookup",
+        "write_prompt": "lookup",
+        "stop": "never_repeat",
+        "answer_permission": "never_repeat",
+        "notify": "never_repeat"
+      }
+    },
+    {
+      "directory": "/opt/service/provider",
+      "digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+  ],
+  "provider_kinds": {
+    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb": "codex",
+    "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc": "antigravity"
+  }
+}
+```
+
+Use the exact lowercase directory digest. Keep entries for versions pinned
+by existing sessions, such as the retained Antigravity version above.
+Only `codex` and `antigravity` are valid. Any other value, including
+`claude`, prevents startup. An absent map grants no provider access.
+An unlisted digest blocks create, start, prompt, Resume and approval.
+History stays readable.
+
 The service requests a local ledger copy at startup, hourly and on
 SIGUSR1. It skips blocked ledgers. Health reports local completion only.
 Arrange retention separately.

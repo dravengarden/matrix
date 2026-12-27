@@ -75,6 +75,12 @@ fn prepare_for(root: &Path, provider: &str) -> Result<PathBuf> {
     plugin["id"] = json!(provider);
     fs::write(manifest, plugin.to_string())?;
     cfg["plugins"][1]["digest"] = json!(Directory::read(&dir)?.digest());
+    let kind = if provider == "antigravity" {
+        "antigravity"
+    } else {
+        "codex"
+    };
+    cfg["provider_kinds"] = json!({(Directory::read(&dir)?.digest()):kind});
     cfg["account"]["provider"] = json!(provider);
     let session = PathBuf::from(std::env::var("SESSION_FIXTURE")?).canonicalize()?;
     let replay = root.join("samples");
@@ -504,6 +510,86 @@ async fn h1_controls_during_suspension() -> Result<()> {
             )
             .await
             .is_err()
+        );
+        host.stop().await?;
+    }
+    Ok(())
+}
+
+#[test]
+fn provider_kind_config() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = setup(root.path())?;
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    let digest = cfg["plugins"][1]["digest"].as_str().unwrap().to_owned();
+    for kind in [
+        "codex",
+        "antigravity",
+        "unknown",
+        "claude",
+        "Claude",
+        "claude-code",
+    ] {
+        cfg["provider_kinds"] = json!({(digest.clone()):kind});
+        fs::write(&path, cfg.to_string())?;
+        assert_eq!(
+            Config::read(&path).is_ok(),
+            matches!(kind, "codex" | "antigravity"),
+            "{kind}"
+        );
+    }
+    cfg["provider_kinds"] = json!({"fixture":"codex"});
+    fs::write(&path, cfg.to_string())?;
+    assert!(Config::read(&path).is_err());
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires the staged session Pack"]
+async fn provider_kind_required_at_intake_and_dispatch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = prepare_for(root.path(), "codex")?;
+    let host = Process::start(&path).await?;
+    let (key, encryption) = enroll(&host, root.path()).await?;
+    let create = json!({"tag":"create","session":"n-a","operation":"one","provider":"codex","first":"waiting"});
+    api(&host, &create).await?;
+    host.stop().await?;
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    // Neither an installed name nor an approved sibling digest authorizes this version.
+    for kinds in [None, Some(json!({("0".repeat(64)):"codex"}))] {
+        if let Some(value) = kinds {
+            cfg["provider_kinds"] = value;
+        } else {
+            cfg.as_object_mut().unwrap().remove("provider_kinds");
+        }
+        fs::write(&path, cfg.to_string())?;
+        let host = Process::start(&path).await?;
+        let mut ws = online(&host, &key, &encryption).await?;
+        for body in [
+            json!({"tag":"create","session":"n-b","operation":"two","provider":"codex"}),
+            json!({"tag":"prompt","session":"n-a","operation":"three","text":"next"}),
+            json!({"tag":"resume","session":"n-a","operation":"four"}),
+            json!({"tag":"approve","session":"n-a","operation":"five","request":"ask","epoch":1,"sequence":1,"option":"yes"}),
+        ] {
+            let error = api(&host, &body).await.unwrap_err();
+            assert!(
+                error.to_string().contains("provider not admitted"),
+                "{error}"
+            );
+        }
+        let store = Store::default();
+        let mut fake = Machine::new(&store, None);
+        assert!(
+            timeout(
+                Duration::from_millis(1100),
+                command(&mut ws, &store, &mut fake, "ensure_session")
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(
+            api(&host, &json!({"tag":"history","session":"n-a"})).await?["items"][0]["text"],
+            "waiting"
         );
         host.stop().await?;
     }

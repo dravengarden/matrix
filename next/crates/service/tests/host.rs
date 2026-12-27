@@ -88,6 +88,7 @@ fn setup(root: &Path) -> Result<PathBuf> {
         "ledger":root.join("ledger"),"witness":root.join("witness"),"page":root.join("page"),"backup":root.join("backups"),
         "plugins":[{"directory":session,"digest":Directory::read(&session)?.digest(),"replay":replay},
             {"directory":provider,"digest":Directory::read(&provider)?.digest()}],
+        "provider_kinds":{(Directory::read(&provider)?.digest()):"codex"},
         "machines":{"fixture":format!("{:x}",Sha256::digest(TOKEN.as_bytes()))}
     }).to_string())?;
     Ok(config)
