@@ -68,7 +68,11 @@ def suspension(installed, base, source):
             self.call("prompt","two",text="two")
             self.pump(1)
             assert [i["text"] for i in self.state["items"]] == ["one","two"]
-            assert self.state["items"][1]["state"]["tag"] in ("waiting","held")
+            pending = self.state["items"][1]["state"]
+            print("suspended prompt",pending,"writes",self.writes,"ACP",calls(self.root),
+                  "holds",[h["reason"] for h in self.admin()],file=sys.stderr)
+            assert len(self.writes) == 2 and "second" not in calls(self.root)
+            assert pending["tag"] in ("waiting","held"), pending
             while holds:
                 hold = holds[0]
                 try:

@@ -192,7 +192,12 @@ def exercise(installed, base, source, suite):
                 self.end()
             self.check()
             assert len(self.writes) == 2 and not (self.root/"overlap").exists()
-            assert calls(self.root) == ["initialize","initialize","session/new","first"]
+            actual = calls(self.root)
+            expected = ["initialize","initialize","session/new","first"]
+            print("crash ACP",self.case,actual,file=sys.stderr)
+            # An idle ACP shutdown can issue a final cancellation after
+            # the failed turn has already returned. Never allow active Stop.
+            assert actual == expected or (self.drained and actual == expected + ["cancel-after-finish"]), actual
             print("PROBE",self.case,"ok","drained",self.drained,"alive",self.pid.exists(),file=sys.stderr)
 
     if suite == "codex-recovery":
