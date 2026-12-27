@@ -1,0 +1,34 @@
+[Unit]
+Description=Matrix session service
+After=network.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+User=matrix-next
+Group=matrix-next
+UMask=0077
+LoadCredential=service.json:/etc/matrix-next/service.json
+LoadCredential=signin-key.json:/etc/matrix-next/signin-key.json
+StateDirectory=matrix-next/store matrix-next/witness matrix-next/signin matrix-next/backups
+StateDirectoryMode=0700
+ExecStart=@package@/bin/service --config %d/service.json
+Restart=always
+RestartSec=5s
+TimeoutStopSec=15s
+KillMode=mixed
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+MemoryHigh=1G
+MemoryMax=1536M
+MemorySwapMax=256M
+TasksMax=512
+OOMScoreAdjust=500
+OOMPolicy=stop
+CPUWeight=50
+IOWeight=50
+
+[Install]
+WantedBy=multi-user.target

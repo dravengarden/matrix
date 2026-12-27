@@ -1,0 +1,42 @@
+{
+  "listen": "127.0.0.1:8081",
+  "public_name": "<public-name>",
+  "scope": "<scope>",
+  "ledger": "/var/lib/matrix-next/store/ledger",
+  "witness": "/var/lib/matrix-next/witness/generation",
+  "backup": "/var/lib/matrix-next/backups",
+  "page": "@out@/share/matrix-next/page",
+  "signin": {
+    "public_origin": "https://<public-name>",
+    "issuer": "https://<issuer>/oauth2/v4",
+    "client_id": "<registered-client>",
+    "owner": "<owner-subject>",
+    "account_epoch": 0,
+    "key_generation": 0,
+    "capability_generation": 0,
+    "client_secret_file": "/run/credentials/matrix-next.service/signin-key.json",
+    "state_dir": "/var/lib/matrix-next/signin",
+    "session_seconds": 3600
+  },
+  "machines": { "<machine-id>": "<one-use-token-sha256>" },
+  "provider_kinds": { "<provider-digest>": "codex" },
+  "plugins": [
+    {
+      "directory": "@out@/share/matrix-next/session",
+      "digest": "<session-digest>",
+      "replay": "@out@/share/matrix-next/replay.jsonl",
+      "effects": {
+        "start_worker": "lookup",
+        "write_prompt": "lookup",
+        "stop": "never_repeat",
+        "answer_permission": "never_repeat",
+        "notify": "never_repeat"
+      }
+    },
+    {
+      "directory": "@out@/share/matrix-next/provider",
+      "digest": "<provider-digest>",
+      "effects": { "start_worker": "lookup", "login": "never_repeat" }
+    }
+  ]
+}

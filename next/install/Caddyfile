@@ -1,0 +1,18 @@
+{
+    log default {
+        exclude http.log.access http.log.error
+    }
+    servers {
+        timeouts {
+            idle 60s
+        }
+    }
+}
+
+{$PUBLIC_NAME} {
+    reverse_proxy 127.0.0.1:8081 {
+        transport http {
+            keepalive 60s
+        }
+    }
+}

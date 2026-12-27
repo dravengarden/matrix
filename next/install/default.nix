@@ -1,0 +1,31 @@
+# Assemble an already checked program, page and staged session Pack.
+# No registration export or operator configuration enters the store.
+{ runCommand, python3, writeShellScript, findutils, systemd, package, page, session }:
+let
+  overdue = writeShellScript "matrix-next-backup-due" ''
+    set -eu
+    recent=$(${findutils}/bin/find /var/lib/matrix-next/backups -maxdepth 1 \
+      -type f -name 'ledger-without-witness-*.sqlite' -mmin -65 -print -quit)
+    test -z "$recent"
+  '';
+in runCommand "matrix-next-install" {
+  inherit package systemd overdue;
+} ''
+  units=$out/lib/systemd/system
+  share=$out/share/matrix-next
+  mkdir -p "$units" "$share"/{page,provider,session} "$out/lib/sysusers.d"
+  ln -s "$package/bin" "$out/bin"
+  echo 'u matrix-next - "Matrix session service" /var/lib/matrix-next' > "$out/lib/sysusers.d/matrix-next.conf"
+  substituteAll ${./matrix-next.service} "$units/matrix-next.service"
+  substituteAll ${./matrix-next-backup.service} "$units/matrix-next-backup.service"
+  cp ${./matrix-next-backup.timer} "$units/matrix-next-backup.timer"
+  substituteAll ${./init.conf} "$share/init.conf"
+  substitute ${./service.example.json} "$share/service.example.json" --replace-fail '@out@' "$out"
+  cp ${./Caddyfile} "$share/Caddyfile"
+  cp ${./README.md} "$share/README.md"
+  cp ${page}/{index.html,app.js,app.css} "$share/page/"
+  cp ${session}/{index.js,manifest.json,*.wasm} "$share/session/"
+  cp ${../plugins/codex/manifest.json} "$share/provider/manifest.json"
+  cp ${../crates/service/tests/join/replay.jsonl} "$share/replay.jsonl"
+  ${python3}/bin/python3 ${./digests.py} "$share" > "$share/digests"
+''

@@ -1,0 +1,59 @@
+# Boot the exact installation output with a fake registration and no account.
+{ pkgs, installation }:
+pkgs.testers.runNixOSTest {
+  name = "matrix-next-install";
+  nodes.guest = {
+    virtualisation.memorySize = 2304;
+    virtualisation.cores = 2;
+    systemd.packages = [ installation ];
+    environment.systemPackages = [ pkgs.curl pkgs.caddy pkgs.jq ];
+  };
+  testScript = ''
+    from datetime import timedelta
+
+    guest.start()
+    guest.wait_for_unit("multi-user.target")
+    share = "${installation}/share/matrix-next"
+    guest.succeed("${pkgs.systemd}/bin/systemd-sysusers ${installation}/lib/sysusers.d/matrix-next.conf")
+    guest.succeed(f"${pkgs.python3}/bin/python3 ${./fixture.py} {share} ${../crates/signin/testdata/client.json}")
+    guest.succeed("systemd-analyze verify matrix-next.service matrix-next-backup.timer matrix-next-backup.service")
+    override = "/run/systemd/system/matrix-next.service.d/init.conf"
+    guest.succeed(f"install -Dm644 {share}/init.conf {override} && systemctl daemon-reload")
+    for name in ["service.json", "signin-key.json"]:
+        path = f"/etc/matrix-next/{name}"
+        guest.succeed(f"mv {path} {path}.missing")
+        guest.fail("systemctl start matrix-next.service")
+        guest.succeed(f"test ! -e /var/lib/matrix-next/store/ledger && mv {path}.missing {path}")
+    guest.succeed("systemctl start matrix-next.service")
+    guest.fail("systemctl start matrix-next.service")
+    guest.succeed(f"rm {override} && systemctl daemon-reload && systemctl start matrix-next.service")
+    guest.wait_for_open_port(8081)
+    state = "/var/lib/matrix-next"
+    guest.succeed("test $(ps -o user:32= -p $(systemctl show -p MainPID --value matrix-next)) = matrix-next")
+    for folder in ["store", "witness", "signin", "backups"]:
+        guest.succeed(f"test $(stat -c %U:%a {state}/{folder}) = matrix-next:700")
+    guest.succeed(f"test -s {state}/store/ledger/ledger.sqlite && test -s {state}/witness/generation")
+    guest.succeed("systemd-run --unit=test-proxy --setenv=PUBLIC_NAME=http://service.invalid:8080 "
+                  f"${pkgs.caddy}/bin/caddy run --adapter caddyfile --config {share}/Caddyfile")
+    guest.wait_for_open_port(8080)
+    get = "curl -fsS -H 'Host: service.invalid' http://127.0.0.1:8080"
+    guest.succeed(f"{get}/ | cmp - {share}/page/index.html")
+    health = get + "/healthz"
+    guest.wait_until_succeeds(health + " | jq -e '.blocked == false and .last_backup_ms != null'")
+    initial = int(guest.succeed(health + " | jq .last_backup_ms"))
+    copies = f"{state}/backups/ledger-without-witness-*.sqlite"
+    guest.succeed("systemctl start matrix-next-backup.service")
+    guest.succeed(f"test $(ls {copies} | wc -l) = 1")
+    # Age only the disposable guest copy and accelerate the timer's first tick.
+    guest.succeed(f"touch -d '2 hours ago' {copies}")
+    guest.succeed("mkdir -p /run/systemd/system/matrix-next-backup.timer.d && "
+                  "printf '[Timer]\\nOnActiveSec=1s\\nAccuracySec=1s\\n' >/run/systemd/system/matrix-next-backup.timer.d/fast.conf")
+    guest.succeed("systemctl daemon-reload && systemctl start matrix-next-backup.timer")
+    guest.wait_until_succeeds(health + f" | jq -e '.last_backup_ms > {initial}'", timeout=timedelta(seconds=25))
+    guest.succeed(f"test $(ls {copies} | wc -l) = 2")
+    guest.succeed("systemctl restart matrix-next.service")
+    guest.wait_until_succeeds(health + " | jq -e '.blocked == false'")
+    guest.succeed("systemctl stop matrix-next-backup.timer matrix-next.service")
+    guest.succeed("test $(systemctl show -p Result --value matrix-next.service) = success")
+  '';
+}
