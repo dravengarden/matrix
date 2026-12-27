@@ -146,7 +146,11 @@ test("3 stop can be requested again after proof of no write", () => {
   expect<unknown>(b?.kind).toBe("stop");
   expect<unknown>(b?.effect_id).not.toBe(a?.effect_id);
   s.result(b?.effect_id, { tag: "unknown" });
-  expect<unknown>(s.cmd(stop).effects).toHaveLength(0);
+  const c = s.cmd(stop).effects[0];
+  expect<unknown>(c?.kind).toBe("stop");
+  expect<unknown>(c?.effect_id).not.toBe(b?.effect_id);
+  s.result(b?.effect_id, no);
+  expect<unknown>(s.cursor.stop_id).toBe(c?.effect_id);
   expect<unknown>(s.cursor.queue).toEqual(["next"]);
 });
 

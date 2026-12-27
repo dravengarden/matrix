@@ -161,8 +161,11 @@ for (const cut of ["during", "after"]) {
     s.command(submit("four"));
     const stopped = s.command(stop);
     expect<unknown>(stopped.effects.map((e) => e.kind)).toEqual(["stop"]);
-    expect<unknown>(s.command(stop).effects).toHaveLength(0);
+    const repeated = s.command(stop);
+    expect<unknown>(repeated.effects.map((e) => e.kind)).toEqual(["stop"]);
     s.result(stopped.effects[0]?.effect_id);
+    expect<unknown>(s.data.cursor.stop_id).toBe(repeated.effects[0]?.effect_id);
+    s.result(repeated.effects[0]?.effect_id);
     const settled = s.state;
     s.send(stopped.timers[0]?.timer);
     expect<unknown>(s.state).toBe(settled);

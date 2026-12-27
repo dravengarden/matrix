@@ -10,6 +10,8 @@ pub use machine::{MachineJournal, MachineRoute};
 mod end;
 mod events;
 mod idle;
+mod provider;
+pub use provider::ProviderKind;
 mod recovery;
 mod reply;
 mod resume;
@@ -44,6 +46,7 @@ pub struct Joined {
     db: Journal,
     catalog: Arc<Catalog>,
     scope: String,
+    provider_kinds: Arc<BTreeMap<String, ProviderKind>>,
     idle_plugins: std::collections::BTreeSet<String>,
     gate: Arc<dyn Fn(&str) -> StartGate + Send + Sync>,
     now: Arc<dyn Fn() -> u64 + Send + Sync>,
@@ -118,6 +121,7 @@ impl Joined {
             db,
             catalog,
             scope,
+            provider_kinds: Arc::default(),
             idle_plugins: Default::default(),
             gate: Arc::new(|_| StartGate::Held),
         };
@@ -185,6 +189,7 @@ impl Joined {
     }
 
     fn provider(&self, reg: &Registration) -> Result<Pinned> {
+        self.check_provider(reg)?;
         let pin = self.catalog.pin(&reg.provider)?;
         ensure!(
             pin.digest() == reg.digest && pin.manifest().machine_program.is_some(),
@@ -204,6 +209,7 @@ impl Joined {
                 session.starts_with("n-") && session.len() > 2,
                 "invalid session"
             );
+            Self::check_name(&c.provider)?;
             let provider = self.catalog.pin(&c.provider)?;
             registration = Some(Registration {
                 owner: caller.clone(),
@@ -225,6 +231,12 @@ impl Joined {
                         ))
             })
             .context("unknown session")?;
+        if matches!(
+            request,
+            Request::Create(_) | Request::Prompt(_) | Request::Resume(_) | Request::Approve(_)
+        ) {
+            self.check_provider(reg)?;
+        }
         let by = caller.sender();
         let submit = |text: &str| json!({"id":op,"text":text,"by":by});
         let mut restart = None;

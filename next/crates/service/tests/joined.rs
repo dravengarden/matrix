@@ -555,21 +555,42 @@ async fn missing_placement_cannot_start_or_recover_a_start() -> Result<()> {
     let db = Journal::create(&home.path().join("db"), &home.path().join("witness"))?;
     Joined::install_events(&db)?;
     let cat = catalog_for("codex").await?;
-    let closed = Joined::new(db.clone(), cat.clone(), "fixture".into());
+    let kinds = fixture_kinds(&cat);
+    let closed =
+        Joined::new(db.clone(), cat.clone(), "fixture".into()).with_provider_kinds(kinds.clone());
     let create =
         |id: &str| json!({"tag":"create","provider":"codex","session":id,"operation":"one"});
     call(&closed, create("n-a")).await?;
     assert!(closed.reserve("n-a")?.is_none());
-    let configured =
-        Joined::new(db, cat, "fixture".into()).with_admission(|_| service::join::StartGate::Open);
+    let configured = Joined::new(db, cat, "fixture".into())
+        .with_provider_kinds(kinds)
+        .with_admission(|_| service::join::StartGate::Open);
     call(&configured, create("n-b")).await?;
     assert!(closed.reserve("n-b")?.is_none());
     assert!(configured.reserve("n-b")?.is_some());
     Ok(())
 }
 
+fn fixture_kinds(catalog: &Catalog) -> Vec<(String, service::join::ProviderKind)> {
+    use service::join::ProviderKind;
+    ["fixture", "codex", "antigravity", "other"]
+        .into_iter()
+        .filter_map(|id| {
+            let pin = catalog.pin(id).ok()?;
+            let kind = if id == "antigravity" {
+                ProviderKind::Antigravity
+            } else {
+                ProviderKind::Codex
+            };
+            Some((pin.digest().to_owned(), kind))
+        })
+        .collect()
+}
+
 fn fixture_service(db: Journal, catalog: Arc<Catalog>, scope: String) -> Joined {
+    let kinds = fixture_kinds(&catalog);
     Joined::new(db, catalog, scope)
+        .with_provider_kinds(kinds)
         .with_clock(|| 0)
         .with_admission(|_| service::join::StartGate::Open)
 }

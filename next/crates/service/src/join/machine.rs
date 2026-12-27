@@ -176,7 +176,24 @@ pub(super) fn receipt(tx: &Transaction<'_>, scope: &str, id: &str) -> Result<Opt
     }))
 }
 
-fn available(tx: &Transaction<'_>, request: &Request, v: &View) -> Result<bool> {
+fn person_stop(tx: &Transaction<'_>, session: &str, item: &str) -> Result<bool> {
+    let principal: Option<Vec<u8>> = tx
+        .query_row(
+            "SELECT principal FROM service_ops WHERE session=? AND id=?",
+            (session, item),
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(matches!(
+        principal
+            .as_deref()
+            .map(serde_json::from_slice)
+            .transpose()?,
+        Some(super::Principal::Person(_))
+    ))
+}
+
+fn available(tx: &Transaction<'_>, request: &Request, v: &View, item: &str) -> Result<bool> {
     let a = &request.attempt;
     // On the prompt path only read unresolved claims. A permission has to
     // check answered requests too, since permission IDs are single-use.
@@ -229,6 +246,9 @@ fn available(tx: &Transaction<'_>, request: &Request, v: &View) -> Result<bool> 
         }
         let conflict = match (&request.action, action) {
             (Action::Start, Action::Start) | (Action::Prompt(_), Action::Prompt(_)) => true,
+            // Only end_worker issues this control after checking the
+            // person and the worker binding in the command commit.
+            (Action::StopSession, Action::StopSession) => false,
             (Action::Hibernate | Action::StopSession, Action::Hibernate | Action::StopSession) => {
                 a.epoch == r.get::<_, u64>(2)?
                     && v.binding.worker == r.get::<_, Option<String>>(3)?
@@ -237,6 +257,7 @@ fn available(tx: &Transaction<'_>, request: &Request, v: &View) -> Result<bool> 
                 a.epoch == r.get::<_, u64>(2)?
                     && v.binding.worker == r.get::<_, Option<String>>(3)?
                     && v.turn == r.get::<_, Option<String>>(1)?
+                    && !person_stop(tx, &a.session, item)?
             }
             _ => false,
         };
@@ -419,7 +440,7 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                         refused = Some(Error::Unclaimed);
                         anyhow::bail!("stale preview");
                     }
-                    if !available(tx, request, v)? {
+                    if !available(tx, request, v, &candidate.item)? {
                         refused = Some(Error::Busy);
                         anyhow::bail!("pending attempt");
                     }

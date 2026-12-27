@@ -4,9 +4,24 @@ use super::*;
 use machine_link::{Action, View};
 use rusqlite::{OptionalExtension, Transaction};
 
-fn target(tx: &Transaction<'_>, scope: &str, session: &str, id: &str) -> Result<View> {
+fn target(
+    tx: &Transaction<'_>,
+    scope: &str,
+    session: &str,
+    id: &str,
+    active: bool,
+) -> Result<View> {
     let v = machine::view(tx, session)?.context("no matching worker")?;
     let r = machine::receipt(tx, scope, id)?.context("no matching worker")?;
+    // Late prompt or Stop evidence cannot undo a person's request for
+    // this worker to end. The original worker and target remain pinned.
+    let repeat = !v.exited
+        && tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM service_ends
+         WHERE session=? AND epoch=? AND worker=? AND target=?)",
+            (session, v.binding.epoch, &v.binding.worker, id),
+            |row| row.get::<_, bool>(0),
+        )?;
     // A dismissed finish is in history, but the Pack still names that
     // prompt as current. Never use an older turn to stop a later one.
     let dismissed = matches!(r.outcome,a::Outcome::Written(_)) && tx.query_row(
@@ -14,12 +29,31 @@ fn target(tx: &Transaction<'_>, scope: &str, session: &str, id: &str) -> Result<
          WHERE e.session=? AND e.attempt=? AND e.worker=? AND NOT EXISTS
          (SELECT 1 FROM service_begin b WHERE b.session=e.session AND b.worker=e.worker AND b.position>e.position))",
         (session,id,&v.binding.worker),|row|row.get::<_,bool>(0))?;
+    let stopping = v.turn.as_deref() == Some(id)
+        && tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM attempts JOIN link_targets ON id=attempt_id
+         WHERE destination=? AND epoch=? AND worker=? AND turn=? AND action=?
+         AND reviewed=0 AND (outcome IS NULL OR outcome=?))",
+            (
+                session,
+                v.binding.epoch,
+                &v.binding.worker,
+                id,
+                serde_json::to_vec(&Action::Cancel)?,
+                serde_json::to_vec(&a::Outcome::Unknown(a::Unknown {
+                    tag: a::UnknownTag::Unknown,
+                }))?,
+            ),
+            |row| row.get::<_, bool>(0),
+        )?;
     ensure!(
         v.binding.account == scope
             && v.binding.epoch == r.request.attempt.epoch
             && r.request.attempt.session == session
             && !r.reviewed
-            && (dismissed || matches!(r.outcome, a::Outcome::Unknown(_)))
+            && (repeat
+                || ((active || v.exited)
+                    && (dismissed || stopping || matches!(r.outcome, a::Outcome::Unknown(_)))))
             && (r.request.action == Action::Start
                 || (matches!(r.request.action, Action::Prompt(_)) && r.worker == v.binding.worker)),
         "no matching worker"
@@ -130,8 +164,7 @@ impl Joined {
         let state: Value = serde_json::from_str(&current.proposal.state)?;
         let active = state["cursor"]["attempt_id"] == q.attempt_id;
         self.enqueue_end(s, command(&q.operation), serde_json::to_string(q)?, |tx| {
-            let v = target(tx, &self.scope, s, &q.attempt_id)?;
-            ensure!(active || v.exited, "no matching worker");
+            let v = target(tx, &self.scope, s, &q.attempt_id, active)?;
 
             ensure!(
                 !tx.query_row(
@@ -140,14 +173,6 @@ impl Joined {
                     |r| r.get::<_, bool>(0)
                 )?,
                 "operation conflict"
-            );
-            ensure!(
-                !tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM service_ends WHERE session=? AND epoch=?)",
-                    (s, v.binding.epoch),
-                    |r| r.get::<_, bool>(0)
-                )?,
-                "worker not resolved"
             );
             tx.execute(
                 "INSERT INTO service_reviews VALUES(?,?,?,?)",
@@ -231,10 +256,15 @@ impl Joined {
             |tx| {
                 let (v, target) = select(tx)?;
                 let worker = v.binding.worker.as_ref().context("no matching worker")?;
-                tx.execute(
-                    "INSERT INTO service_ends(session,epoch,worker,target,effect) VALUES(?,?,?,?,?)",
-                    (s, v.binding.epoch, worker, target, &id),
-                )?;
+                // Repoint only after the prior control has a durable attempt.
+                // Its receipt remains available under the original operation.
+                ensure!(tx.execute(
+                    "INSERT INTO service_ends(session,epoch,worker,target,effect) VALUES(?,?,?,?,?)
+                     ON CONFLICT(session,epoch) DO UPDATE SET effect=excluded.effect
+                     WHERE worker=excluded.worker AND target=excluded.target AND ?
+                     AND EXISTS(SELECT 1 FROM attempts WHERE attempt_id=service_ends.effect)",
+                    (s, v.binding.epoch, worker, target, &id, input_id.starts_with("command:") && !v.exited),
+                )?==1, "worker not resolved");
                 exited(tx, &v)
             },
         )?;

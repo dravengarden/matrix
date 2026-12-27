@@ -308,6 +308,13 @@ impl Joined {
             "wrong stored effect"
         );
         let reg = self.registration(session)?;
+        if matches!(
+            effect.kind.as_str(),
+            "start_worker" | "write_prompt" | "answer_permission"
+        ) && self.check_provider(&reg).is_err()
+        {
+            return Ok(None);
+        }
         if effect.kind == "start_worker" && !matches!((self.gate)(session), StartGate::Open) {
             return Ok(None);
         }
