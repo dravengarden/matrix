@@ -74,9 +74,10 @@ export class Both {
     this.#rows = { old: shelf.read("old") ?? [], new: shelf.read("new") ?? [] };
   }
 
-  #archive: readonly Json[] | undefined;
-  archive(rows: readonly Json[]): void {
-    this.#archive = rows;
+  #device: readonly Json[] | undefined;
+  /** There is no old side: its saved rows stay as copies of this device. */
+  deviceOnly(rows: readonly Json[]): void {
+    this.#device = rows;
     this.missing("old");
   }
 
@@ -179,8 +180,8 @@ export class Both {
 
   #list(): void {
     const sessions = sides.flatMap((side) =>
-      side === "old" && this.#archive !== undefined
-        ? this.#archive
+      side === "old" && this.#device !== undefined
+        ? this.#device
         : this.#up.has(side)
           ? this.#rows[side]
           : this.#rows[side].map((row) => ({
@@ -189,7 +190,10 @@ export class Both {
               history_unavailable: `${names[side]} cannot be reached`,
             })),
     );
-    this.#send({ type: "sessions", sessions });
+    // Rows of the shelf prove nothing about the new side: the GUI must not take
+    // this list as an answer for one of its sessions.
+    const partial = this.#up.has("new") ? {} : { partial: true };
+    this.#send({ type: "sessions", sessions, ...partial });
   }
 
   #begin(): void {

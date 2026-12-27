@@ -47,6 +47,22 @@ test("a side that is away keeps its sessions in the list", () => {
   ]);
 });
 
+test("a list without an answer of the new side says so", () => {
+  const kept = shelf();
+  kept.write("new", [{ id: "n-1" }]);
+  const seen: Json[] = [];
+  const cut = new Both(kept, (message) => seen.push(message));
+  cut.deviceOnly([]);
+  cut.missing("new");
+  expect(seen[0]).toMatchObject({ type: "sessions", sessions: [{ id: "n-1" }], partial: true });
+  seen.length = 0;
+  const live = new Both(kept, (message) => seen.push(message));
+  live.deviceOnly([]);
+  live.receive("new", { type: "sessions", sessions: [{ id: "n-1" }] });
+  live.receive("new", { type: "bootstrap_complete" });
+  expect(seen[0]).toEqual({ type: "sessions", sessions: [{ id: "n-1" }] });
+});
+
 test("a message about a session of the other side is dropped", () => {
   const seen: Json[] = [];
   const both = new Both(shelf(), (message) => seen.push(message));
