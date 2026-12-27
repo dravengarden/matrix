@@ -1,10 +1,11 @@
 import type {
   T_Entry,
+  T_Approval,
   T_RecordPage,
   T_Summary,
   T_Request,
 } from "../crates/service/contract.generated.ts";
-import type { T_Resume } from "../contract/contract.generated.ts";
+
 import {
   promptState,
   promptLabels,
@@ -158,16 +159,59 @@ function list() {
 function lookup(id: string) {
   return button("Check status", () => run(inspect(selected, id)), "lookup");
 }
+function question(why: T_Approval) {
+  const box = line("div", "", "approval");
+  box.append(
+    line("strong", "Approval needed"),
+    line("p", why.question, "body"),
+  );
+  for (const option of why.options) {
+    box.append(
+      button(option, () => run(change(approval(why, option))), "option"),
+    );
+  }
+  return box;
+}
 function entry(item: T_Entry): HTMLElement {
   const article = document.createElement("article");
   const row = line("div", "", "row");
   article.setAttribute("aria-label", "Prompt " + item.prompt);
-  row.append(line("strong", "You"));
+  row.append(line("strong", "Prompt"));
   article.append(row, line("p", item.text, "body"));
   const state = item.state;
-  const label = promptLabels[promptState(item)];
+  const progress = promptState(item);
+  const label = typeof progress === "string" ? promptLabels[progress] : "Held";
   switch (state.tag) {
+    case "unknown":
+      article.append(
+        line("p", label + " · " + state.attempt_id, "reason"),
+        lookup(state.attempt_id),
+      );
+      break;
+    case "sending":
+      row.append(line("span", label));
+      break;
+    case "running":
+      row.append(
+        line("span", label),
+        button(
+          "Stop",
+          () => run(change({ tag: "stop", prompt: item.prompt })),
+          "stop",
+        ),
+      );
+      if (state.approval !== undefined)
+        article.append(question(state.approval));
+      break;
     case "delivered":
+      if (state.reference !== undefined)
+        article.append(
+          line(
+            "p",
+            "Reply extract · Full text reference " + state.reference,
+            "reason",
+          ),
+        );
       if (state.reply === "") {
         row.append(line("span", label));
         break;
@@ -178,6 +222,8 @@ function entry(item: T_Entry): HTMLElement {
         line("p", state.reply, "body"),
       );
       break;
+    case "ended":
+    case "held":
     case "kept":
       row.append(line("span", label));
       article.append(line("p", state.reason, "reason"));
@@ -208,21 +254,7 @@ function entry(item: T_Entry): HTMLElement {
           break;
         case "approval": {
           row.insertBefore(line("span", label), row.lastChild);
-          const box = line("div", "", "approval");
-          box.append(
-            line("strong", "Approval needed"),
-            line("p", why.question, "body"),
-          );
-          for (const option of why.options) {
-            box.append(
-              button(
-                option,
-                () => run(change(approval(why, option))),
-                "option",
-              ),
-            );
-          }
-          article.append(box);
+          article.append(question(why));
           break;
         }
       }
@@ -243,7 +275,12 @@ scroll.onscroll = () => {
 };
 el("latest").onclick = follow;
 function inProgress(i: T_Entry) {
-  return i.state.tag === "waiting";
+  return (
+    i.state.tag === "waiting" ||
+    i.state.tag === "sending" ||
+    i.state.tag === "running" ||
+    i.state.tag === "held"
+  );
 }
 function history(record: T_RecordPage) {
   const waiting = record.items.filter(inProgress);
@@ -269,7 +306,10 @@ function history(record: T_RecordPage) {
     );
     status.append(lookup(start.attempt_id));
     nodes.unshift(status);
-  }
+  } else if (start.tag !== "ready")
+    nodes.unshift(
+      line("p", startLabels[start.tag] + " · " + start.reason, "reason"),
+    );
   if (nodes.length === 0)
     nodes.push(
       line(
@@ -457,7 +497,7 @@ type FormFields<T> = {
 };
 type Change =
   | FormFields<
-      Extract<T_Request, { tag: "stop" | "approve" | "prompt" }> | T_Resume
+      Extract<T_Request, { tag: "stop" | "approve" | "prompt" | "resume" }>
     >
   | (FormFields<Extract<T_Request, { tag: "create" }>> & {
       readonly session: string;
@@ -480,14 +520,20 @@ function observed(record: T_RecordPage, action: Change, operation: string) {
         (i) => i.prompt === action.prompt && !inProgress(i),
       );
     case "approve":
-      return !record.items.some(
-        (i) =>
-          i.state.tag === "waiting" &&
-          i.state.reason.tag === "approval" &&
-          i.state.reason.epoch === action.epoch &&
-          i.state.reason.sequence === action.sequence &&
-          i.state.reason.request === action.request,
-      );
+      return !record.items.some(({ state }) => {
+        const q =
+          state.tag === "running"
+            ? state.approval
+            : state.tag === "waiting" && state.reason.tag === "approval"
+              ? state.reason
+              : undefined;
+        return (
+          q !== undefined &&
+          q.epoch === action.epoch &&
+          q.sequence === action.sequence &&
+          q.request === action.request
+        );
+      });
   }
 }
 async function change(action: Change) {

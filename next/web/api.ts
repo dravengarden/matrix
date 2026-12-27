@@ -1,8 +1,8 @@
 import {
-  decodeResume,
+  decodePromptState,
   decodeCommandAnswer,
   Refusal as ContractRefusal,
-  type T_Resume,
+  type T_PlainPromptState,
   type T_PromptState,
   type T_StartState,
 } from "../contract/contract.generated.ts";
@@ -23,6 +23,20 @@ import { strictJson } from "../contract/strict-json.ts";
 export function promptState(item: T_Entry): T_PromptState {
   const state = item.state;
   switch (state.tag) {
+    case "held": {
+      const held = decodePromptState(state);
+      if (held instanceof ContractRefusal)
+        throw new Error("Missing hold reason");
+      return held;
+    }
+    case "running":
+      return "running";
+    case "sending":
+      return "being_sent";
+    case "ended":
+      return "ended_without_reply";
+    case "unknown":
+      return "unknown";
     case "delivered":
       return state.reply === "" ? "ended_without_reply" : "answered";
     case "kept":
@@ -31,7 +45,7 @@ export function promptState(item: T_Entry): T_PromptState {
       return state.reason.tag === "unknown" ? "unknown" : "waiting";
   }
 }
-export const promptLabels: Readonly<Record<T_PromptState, string>> = {
+export const promptLabels: Readonly<Record<T_PlainPromptState, string>> = {
   waiting: "Waiting",
   being_sent: "Being sent",
   running: "Running",
@@ -49,20 +63,34 @@ export const startLabels: Readonly<Record<T_StartState, string>> = {
   unknown: "Start unknown",
 };
 
+function scoped(summary: T_RecordPage["summary"]): boolean {
+  return (
+    summary.start.tag !== "unknown" ||
+    summary.start.link === "/sessions/" + summary.session
+  );
+}
 function same(page: T_RecordPage, session: string): boolean {
   return (
     page.summary.session === session &&
+    scoped(page.summary) &&
+    page.items.every(({ state }) => {
+      const evidence = state.tag === "waiting" ? state.reason : state;
+      return (
+        evidence.tag !== "unknown" || evidence.link === "/sessions/" + session
+      );
+    }) &&
     new Set(page.items.map((i) => i.prompt)).size === page.items.length
   );
 }
 
-function matches(q: T_Request | T_Resume, r: T_Response): boolean {
+function matches(q: T_Request, r: T_Response): boolean {
   switch (r.tag) {
     case "error":
       return r.rule.trim() !== "" && r.field.trim() !== "";
     case "listing":
       return (
         q.tag === "list" &&
+        r.sessions.every(scoped) &&
         new Set(r.sessions.map((s) => s.session)).size === r.sessions.length
       );
     case "record":
@@ -85,7 +113,8 @@ function matches(q: T_Request | T_Resume, r: T_Response): boolean {
         return false;
       return q.tag === "create"
         ? r.start !== undefined &&
-            (r.start.tag !== "unknown" || r.start.attempt_id === q.operation)
+            (r.start.tag !== "unknown" ||
+              r.start.link === "/sessions/" + q.session)
         : r.start === undefined;
   }
 }
@@ -95,14 +124,11 @@ export async function command(
   raw: unknown,
   send: (url: string, options: RequestInit) => Promise<Response> = fetch,
 ): Promise<T_Response> {
-  const fixture = decodeRequest(raw);
-  const request = fixture instanceof Refusal ? decodeResume(raw) : fixture;
-  if (request instanceof ContractRefusal)
+  const request = decodeRequest(raw);
+  if (request instanceof Refusal)
     throw new Refused(
       "Check " +
-        (fixture instanceof Refusal && fixture.field !== ""
-          ? fixture.field
-          : "the fields") +
+        (request.field !== "" ? request.field : "the fields") +
         ". Use a valid ID and up to 8,192 characters per prompt.",
     );
   const response = await send("/v1/commands", {

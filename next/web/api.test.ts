@@ -52,7 +52,7 @@ test("accept only a matching receipt, including the start attempt", async () => 
       { tag: "create", session: "s", provider: "fixture", operation: "op" },
       answer({
         ...receipt,
-        start: { tag: "unknown", attempt_id: "other", link: "link" },
+        start: { tag: "unknown", attempt_id: "other", link: "/sessions/other" },
       }),
     ),
   ).rejects.toThrow();
@@ -187,15 +187,68 @@ test("fixture evidence maps to generated prompt and start labels", () => {
     [
       {
         tag: "waiting",
-        reason: { tag: "unknown", attempt_id: "op", link: "link" },
+        reason: { tag: "unknown", attempt_id: "op", link: "/sessions/s" },
       },
       "Delivery unknown",
     ],
   ]) {
     const entry = decodeEntry({ prompt: "op", text: "x".repeat(8100), state });
     if (entry instanceof Refusal) throw new Error("invalid fixture");
-    expect<unknown>(promptLabels[promptState(entry)]).toBe(label);
+    const stateLabel = promptState(entry);
+    if (typeof stateLabel !== "string") throw new Error("unexpected hold");
+    expect<unknown>(promptLabels[stateLabel]).toBe(label);
   }
   expect(startLabels.unknown).toBe("Start unknown");
   expect(promptLabels.being_sent).toBe("Being sent");
+});
+
+test("start attempt belongs to the requested session and need not equal the operation", async () => {
+  const create = {
+    tag: "create",
+    session: "s",
+    provider: "fixture",
+    operation: "op",
+  };
+  const start = {
+    tag: "unknown",
+    attempt_id: "start:one",
+    link: "/sessions/s",
+  };
+  await command(create, answer({ ...receipt, start }));
+  await expect(
+    command(
+      create,
+      answer({
+        ...receipt,
+        start: { ...start, attempt_id: "op", link: "/sessions/other" },
+      }),
+    ),
+  ).rejects.toThrow();
+});
+
+test("history keeps held, running, ended and referenced answers distinct", async () => {
+  const states = [
+    { tag: "held", reason: "Stopped" },
+    { tag: "running" },
+    { tag: "ended", reason: "Stopped" },
+    { tag: "delivered", reply: "extract", reference: "/sessions/s/replies/p" },
+  ];
+  const history = {
+    tag: "record",
+    summary,
+    items: states.map((state, i) => ({
+      state,
+      text: "text",
+      prompt: "p" + String(i),
+    })),
+  };
+  const page = await command({ tag: "history", session: "s" }, answer(history));
+  if (page.tag !== "record") throw new Error("expected history");
+  expect<unknown>(page.items.map(promptState)).toEqual([
+    states[0],
+    "running",
+    "ended_without_reply",
+    "answered",
+  ]);
+  expect<unknown>(page).toEqual(history);
 });

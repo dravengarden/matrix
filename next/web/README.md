@@ -4,7 +4,7 @@ This preview uses the generated service contract. Use only synthetic data.
 From the new workspace in its Nix shell, start the in-memory fixture.
 
 ```sh
-cargo run --locked -p service -- --fake fixture
+cargo run --locked -p service -- --fake-person fixture
 ```
 
 In a second shell, pass its printed port to the page server.
@@ -15,11 +15,12 @@ bun web/serve.ts PORT
 
 Open the second address. The page has its own loopback origin and forwards
 only same-origin JSON commands to the chosen local fixture. The fixture
-assigns one synthetic agent identity. The page supplies no credentials,
+assigns one synthetic person identity. The page supplies no credentials,
 caller identity or plugin version. Stop both processes when finished.
 
 Create a session with a first prompt. Send another while the first awaits
-approval. Stop the queued item, answer the first request, then check History
+approval. Stop the queued item, check that the first is held, choose Resume in Queue,
+answer the first request, then check History
 and Reasons. Changes from another fixture client appear on the next read.
 Ctrl+Enter or Command+Enter sends a prompt. Enter inserts a line break.
 
@@ -44,19 +45,16 @@ bun test ./web
 ## Generated contracts
 
 The page uses the service's generated HTTP request and response decoders
-and the shared generated Resume, CommandAnswer, PromptState and StartState.
+including Resume, plus the shared CommandAnswer, PromptState and StartState.
 A command refusal leaves the input available for correction. A successful
 write needs a receipt matching both the operation and the session. An
 uncertain change remains visible without automatic replay.
 
-The HTTP fixture at c7a25101f1 still supports only prompt-specific Stop.
-Queue offers Resume as a separate session command. The fixture rejects it
-and the page shows the reason. The page never resubmits stopped text.
-The fixture reports ready or unknown starts and waiting, kept or delivered
-prompts. The page maps those to shared states, without inferring a pause
-or a running turn. Further states need the service's generated HTTP schema
-to carry them.
+Stop holds the queue until a person chooses Resume. The stopped text
+stays in history and is never resubmitted. The page shows held reasons,
+distinguishes a sent turn ending without a reply from unsent work, and
+displays the native reference beside a long reply extract. The fixture
+uses synthetic approvals and replies. It cannot fetch a full transcript.
 
-The fixture limits bodies to 8,192 characters and history to 32 entries.
-Larger native transcripts need a paged service contract. This page shows the
-complete text it receives. It does not persist drafts outside the tab.
+The fixture limits prompts to 8,192 characters and history to 32 entries.
+Drafts stay in this tab only.
