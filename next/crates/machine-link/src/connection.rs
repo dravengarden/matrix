@@ -12,7 +12,7 @@ use machine_wire::{
     ConnectionMode, Frame, MACHINE_PROTOCOL_VERSION as VERSION, MAX_FRAME_BYTES,
     MachineEnrollRequest, MachineEnrollResponse, MachineFrame, MachineHello, WorkerSnapshot,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -72,6 +72,7 @@ pub(super) struct Inner<L> {
     phase: Phase,
     tested_build: bool,
     starts: BTreeMap<String, SentStart>,
+    starting: BTreeSet<String>,
     workers: BTreeMap<String, WorkerSnapshot>,
     pending: Option<String>,
     controls: std::collections::VecDeque<delivery::Control>,
@@ -129,6 +130,7 @@ impl<L: Ledger> Link<L> {
                 phase: Phase::Closed,
                 tested_build: false,
                 starts: BTreeMap::new(),
+                starting: BTreeSet::new(),
                 workers: BTreeMap::new(),
                 pending: None,
                 controls: Default::default(),
@@ -267,6 +269,7 @@ impl<L: Ledger> Inner<L> {
         self.phase = Phase::Closed;
         self.socket = None;
         self.starts.clear();
+        self.starting.clear();
         self.workers.clear();
         if authenticated {
             self.recover()?;
@@ -394,6 +397,7 @@ impl<L: Ledger> Inner<L> {
     }
 
     fn retire(&mut self, id: &str) {
+        self.starting.remove(id);
         self.workers.remove(id);
         self.evidence.ended(id);
     }
@@ -520,6 +524,7 @@ impl<L: Ledger> Inner<L> {
             self.ledger.observe(&bound, worker.last_runtime_seq)?;
             return self.replay(&id, worker.worker_epoch, bound.cursor());
         }
+        self.starting.remove(&id);
         self.workers.insert(id.clone(), worker);
         self.replay_bound(&id, &bound)
     }

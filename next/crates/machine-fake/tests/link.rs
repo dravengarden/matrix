@@ -2397,3 +2397,37 @@ fn full_live_worker_table_holds_start_until_a_slot_opens() {
     assert!(!store.view("n-a").unwrap().unwrap().worker_limit);
     assert_eq!(peer.commands().len(), 1);
 }
+
+#[test]
+fn ck_inflight_start_reserves_the_last_slot_until_refusal() {
+    let (store, link) = setup(None);
+    link.bind(session("n-b", None)).unwrap();
+    let peer = Machine::new(&store, None);
+    let workers = (0..63)
+        .map(|i| {
+            let mut w = worker(0);
+            let id = format!("n-{i}");
+            w["session_id"] = json!(id);
+            w["launch"] = json!(session(&id, None).launch);
+            w
+        })
+        .collect();
+    let c = open(&link, &peer, "line", workers).unwrap();
+    let a = commit(&store, "first", Action::Start);
+    unknown(run(link.start(&a)));
+    let b = store.approve(Request {
+        attempt: Attempt {
+            number: 0,
+            attempt_id: "second".into(),
+            session: "n-b".into(),
+            epoch: 2,
+        },
+        action: Action::Start,
+    });
+    waiting(run(link.start(&b)), "waiting-worker-limit");
+    assert!(store.view("n-b").unwrap().unwrap().worker_limit);
+    assert_eq!(peer.commands().len(), 1);
+    peer.deliver(&link,c,&frame(json!({"type":"command_ack","session_id":"n-a","command_id":"ensure:n-a","accepted":false,"reason":"provider package missing"})),5).unwrap();
+    unknown(run(link.start(&b)));
+    assert_eq!(peer.commands().len(), 2);
+}

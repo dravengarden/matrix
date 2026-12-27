@@ -258,6 +258,9 @@ impl<L: Ledger> Inner<L> {
         reason: &str,
         ack: Option<&str>,
     ) -> Result<(), Error> {
+        if ack.is_some() {
+            self.starting.remove(session);
+        }
         let sent = ack.and_then(|_| self.starts.remove(session));
         let Some(v) = self.ledger.view(session)? else {
             return Ok(());

@@ -103,6 +103,7 @@ impl<L: Ledger> Stream for Writer<'_, L> {
             if n == bytes.len()
                 && let Some(a) = self.start
             {
+                i.starting.insert(a.session.clone());
                 i.starts.insert(
                     a.session.clone(),
                     super::SentStart {
@@ -326,7 +327,9 @@ impl<L: Ledger> Inner<L> {
             return Ok(Err(not_written("waiting-offline")));
         }
         if kind == Some(Kind::Start) {
-            let full = self.workers.len() >= super::MAX_WORKERS;
+            // A successful Ensure write occupies a slot before its first snapshot.
+            // A snapshot and the corresponding start represent the same worker.
+            let full = self.workers.len() + self.starting.len() >= super::MAX_WORKERS;
             if stream.worker_limit != full {
                 let mut next = stream.clone();
                 next.worker_limit = full;
