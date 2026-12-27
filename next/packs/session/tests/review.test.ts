@@ -1,158 +1,357 @@
-import {expect,test} from "bun:test";
-import {Refusal,type T_Proposal} from "../../../contract/contract.generated.ts";
-import {decodeState,Refusal as Bad} from "../contract.generated.ts";
-import {propose,view} from "../index.ts";
-import {fake} from "./fake.ts";
-import {Native} from "./history.ts";
+import { expect, test } from "bun:test";
+import {
+  Refusal,
+  type T_Proposal,
+} from "../../../contract/contract.generated.ts";
+import { decodeState, Refusal as Bad } from "../contract.generated.ts";
+import { propose, view } from "../index.ts";
+import { fake } from "./fake.ts";
+import { Native } from "./history.ts";
 
-const provider={id:"test",digest:"a".repeat(64),enabled:true};
-const admission={held:false,brake:false,spaced:true};
-const create={tag:"create",session:"s",provider,admission};
-const start={tag:"start",provider,admission};
-const stop={tag:"stop",prompt:"p"};
-const approve={tag:"approve",by:"person",request:"r",sequence:1,epoch:1,option:"yes"};
-const question={tag:"question",request:"r",text:"Continue?",options:["yes","no"]};
-const no={tag:"not_written",proof:"link_down"};
-const submit=(id:string,text=id)=>({tag:"submit",prompt:{id,text,by:"person",notify:"other"}});
+const provider = { id: "test", digest: "a".repeat(64), enabled: true };
+const admission = { held: false, brake: false, spaced: true };
+const create = { tag: "create", session: "s", provider, admission };
+const start = { tag: "start", provider, admission };
+const stop = { tag: "stop", prompt: "p" };
+const approve = {
+  tag: "approve",
+  by: "person",
+  request: "r",
+  sequence: 1,
+  epoch: 1,
+  option: "yes",
+};
+const question = {
+  tag: "question",
+  request: "r",
+  text: "Continue?",
+  options: ["yes", "no"],
+};
+const no = { tag: "not_written", proof: "link_down" };
+const submit = (id: string, text = id) => ({
+  tag: "submit",
+  prompt: { id, text, by: "person", notify: "other" },
+});
 
-class Run{
- state="";
- count=0;
- native=new Native();
- get cursor(){
- const s=decodeState(JSON.parse(this.state));
- if(s instanceof Bad)throw new Error("state unreadable");
- return s.cursor;
- }
- send(input:unknown):T_Proposal{
- const r=propose({input_id:"event-"+ ++this.count,now_ms:0,state:this.state,input},fake);
- if(r instanceof Refusal) throw new Error("turn refused: "+r.rule);
- this.native.commit(input,r);
- this.state=r.state;
- return r;
- }
- cmd(c:unknown){return this.send({tag:"message",payload:JSON.stringify(c)});}
- result(id=this.cursor.attempt_id,outcome:unknown={tag:"written"}){return this.send({tag:"effect_result",attempt_id:id,outcome});}
- event(body:object,sequence:number,override:object={}){
- const {epoch,attempt_id}=this.cursor;
- const source={session:"s",epoch,attempt_id,sequence,...override};
- return this.send({tag:"worker_event",payload:JSON.stringify({...body,source})});
- }
- running(){
- this.cmd(create); this.result();this.cmd(submit("p"));this.result();
- }
+class Run {
+  state = "";
+  count = 0;
+  native = new Native();
+  get cursor() {
+    const s = decodeState(JSON.parse(this.state));
+    if (s instanceof Bad) throw new Error("state unreadable");
+    return s.cursor;
+  }
+  send(input: unknown): T_Proposal {
+    const r = propose(
+      {
+        input_id: "event-" + ++this.count,
+        now_ms: 0,
+        state: this.state,
+        input,
+      },
+      fake,
+    );
+    if (r instanceof Refusal) throw new Error("turn refused: " + r.rule);
+    this.native.commit(input, r);
+    this.state = r.state;
+    return r;
+  }
+  cmd(c: unknown) {
+    return this.send({ tag: "message", payload: JSON.stringify(c) });
+  }
+  result(
+    id: string | undefined = this.cursor.attempt_id,
+    outcome: unknown = { tag: "written" },
+  ) {
+    return this.send({ tag: "effect_result", attempt_id: id, outcome });
+  }
+  event(body: object, sequence: number, override: object = {}) {
+    const { epoch, attempt_id } = this.cursor;
+    const source = { session: "s", epoch, attempt_id, sequence, ...override };
+    if (
+      "text" in body &&
+      typeof body.text === "string" &&
+      "tag" in body &&
+      body.tag === "finished"
+    ) {
+      const reply_id = "reply-" + sequence;
+      this.native.replies.set(reply_id, body.text);
+      return this.send({
+        tag: "worker_event",
+        payload: JSON.stringify({
+          tag: "finished",
+          source,
+          reply: { prompt: this.cursor.current, reply_id },
+        }),
+      });
+    }
+    return this.send({
+      tag: "worker_event",
+      payload: JSON.stringify({ ...body, source }),
+    });
+  }
+  running() {
+    this.cmd(create);
+    this.result();
+    this.cmd(submit("p"));
+    this.result();
+  }
 }
 
-test("1 idle exit matches the session and epoch without an attempt",()=>{
- const s=new Run();s.running();
- s.event({tag:"finished",text:"done"},1);
- expect<unknown>(s.cursor.phase).toBe("ready");
- for(const wrong of [{session:"other"},{epoch:2}]){
- s.event({tag:"exit"},2,wrong);
- expect<unknown>(s.cursor.phase).toBe("ready");
- }
- s.event({tag:"exit"},2);
- expect<unknown>(s.cursor.phase).toBe("cold");
- expect<unknown>(s.cmd(submit("second")).effects).toHaveLength(0);
- s.cmd({tag:"resume",by:"person"});
- expect<unknown>(s.cmd(start).effects[0]?.kind).toBe("start_worker");
+test("1 idle exit matches the session and epoch without an attempt", () => {
+  const s = new Run();
+  s.running();
+  s.event({ tag: "finished", text: "done" }, 1);
+  expect<unknown>(s.cursor.phase).toBe("ready");
+  for (const wrong of [{ session: "other" }, { epoch: 2 }]) {
+    s.event({ tag: "exit" }, 2, wrong);
+    expect<unknown>(s.cursor.phase).toBe("ready");
+  }
+  s.event({ tag: "exit" }, 2);
+  expect<unknown>(s.cursor.phase).toBe("cold");
+  expect<unknown>(s.cmd(submit("second")).effects).toHaveLength(0);
+  s.cmd({ tag: "resume", by: "person" });
+  expect<unknown>(s.cmd(start).effects[0]?.kind).toBe("start_worker");
 });
 
-test("2 a reply beyond the body limit ends its turn and drains the queue",()=>{
- const s=new Run();s.running();s.cmd(submit("q"));
- const text="🦀".repeat(8193);
- const r=s.event({tag:"finished",text},1);
- expect<unknown>(r.effects.map(e=>e.kind)).toEqual(["notify","write_prompt"]);
- expect<unknown>(s.cursor.current).toBe("q");
- expect<unknown>(JSON.stringify(r)).not.toContain("🦀");
+test("2 a reply beyond the body limit ends its turn and drains the queue", () => {
+  const s = new Run();
+  s.running();
+  s.cmd(submit("q"));
+  const text = "🦀".repeat(8193);
+  const r = s.event({ tag: "finished", text }, 1);
+  expect<unknown>(r.effects.map((e) => e.kind)).toEqual([
+    "notify",
+    "write_prompt",
+  ]);
+  expect<unknown>(s.cursor.current).toBe("q");
+  expect(s.native.replies.get("reply-1")).toBe(text);
+  expect<unknown>(s.native.notices[0]?.reply?.reply_id).toBe("reply-1");
+  expect<unknown>(JSON.stringify(r)).not.toContain("🦀");
 });
 
-test("3 stop can be requested again after proof of no write",()=>{
- const s=new Run();s.running();s.cmd(submit("next"));
- const a=s.cmd(stop).effects[0];
- expect<unknown>(a?.kind).toBe("stop");
- s.result(a?.effect_id,no);
- const b=s.cmd(stop).effects[0];
- expect<unknown>(b?.kind).toBe("stop");
- expect<unknown>(b?.effect_id).not.toBe(a?.effect_id);
- s.result(b?.effect_id,{tag:"unknown"});
- expect<unknown>(s.cmd(stop).effects).toHaveLength(0);
- expect<unknown>(s.cursor.queue).toEqual(["next"]);
+test("3 stop can be requested again after proof of no write", () => {
+  const s = new Run();
+  s.running();
+  s.cmd(submit("next"));
+  const a = s.cmd(stop).effects[0];
+  expect<unknown>(a?.kind).toBe("stop");
+  s.result(a?.effect_id, no);
+  const b = s.cmd(stop).effects[0];
+  expect<unknown>(b?.kind).toBe("stop");
+  expect<unknown>(b?.effect_id).not.toBe(a?.effect_id);
+  s.result(b?.effect_id, { tag: "unknown" });
+  expect<unknown>(s.cmd(stop).effects).toHaveLength(0);
+  expect<unknown>(s.cursor.queue).toEqual(["next"]);
 });
 
-test("3 stop after the gap closes does not release the queue",()=>{
- const s=new Run();s.running();s.cmd(submit("next"));
- s.event({tag:"echo"},2);
- expect<unknown>(s.cmd(stop).effects).toHaveLength(0);
- s.event({tag:"echo"},1);s.event({tag:"echo"},2);
- expect<unknown>(s.cmd(stop).effects[0]?.kind).toBe("stop");
- expect<unknown>(s.cursor.queue).toEqual(["next"]);
+test("3 stop after the gap closes does not release the queue", () => {
+  const s = new Run();
+  s.running();
+  s.cmd(submit("next"));
+  s.event({ tag: "echo" }, 2);
+  expect<unknown>(s.cmd(stop).effects).toHaveLength(0);
+  s.event({ tag: "echo" }, 1);
+  s.event({ tag: "echo" }, 2);
+  expect<unknown>(s.cmd(stop).effects[0]?.kind).toBe("stop");
+  expect<unknown>(s.cursor.queue).toEqual(["next"]);
 });
 
-test("4 many full turns and notices leave room for every end",()=>{
- const s=new Run();s.cmd(create);s.result();
- for(let i=1;i<=140;i++){
- s.cmd(submit("p"+i,"x".repeat(4000)));s.result();
- const r=s.event({tag:"finished",text:"y".repeat(4000)},i);
- expect<unknown>(r.effects[0]?.kind).toBe("notify");
- expect<unknown>(s.cursor.phase).toBe("ready");
- }
- expect(s.state.length).toBeLessThan(1024);
+test("4 many full turns and notices leave room for every end", () => {
+  const s = new Run();
+  s.cmd(create);
+  s.result();
+  for (let i = 1; i <= 140; i++) {
+    s.cmd(submit("p" + i, "x".repeat(4000)));
+    s.result();
+    const r = s.event({ tag: "finished", text: "y".repeat(4000) }, i);
+    expect<unknown>(r.effects[0]?.kind).toBe("notify");
+    expect<unknown>(s.cursor.phase).toBe("ready");
+  }
+  expect(s.state.length).toBeLessThan(1024);
 });
 
-test("AB native text never enters the state or write payload",()=>{
- const s=new Run();s.cmd(create);s.result();
- const r=s.cmd(submit("id","private words"));
- expect(JSON.stringify(r)).not.toContain("private words");
- expect<unknown>(s.native.texts.get("id")).toBe("private words");
+test("AB native text never enters the state or write payload", () => {
+  const s = new Run();
+  s.cmd(create);
+  s.result();
+  const r = s.cmd(submit("id", "private words"));
+  expect(JSON.stringify(r)).not.toContain("private words");
+  expect<unknown>(s.native.texts.get("id")).toBe("private words");
 });
 
-for(const reason of ["blank","duplicate","restored","limit"]){
- test("5 not accepted is explicit at "+reason,()=>{
- const s=new Run();s.cmd(create);
- if(reason==="restored")s.cmd({tag:"restart",restored:true});
- if(reason==="duplicate")s.cmd(submit("id"));
- if(reason==="limit")for(let i=0;i<128;i++)s.cmd(submit("q"+i));
- const before=s.state;
- const n=s.native.texts.size;
- const r=s.cmd(submit("id",reason==="blank"?" ":"new text"));
- expect<unknown>(r.answer?.tag).toBe("not_accepted");
- if(r.answer?.tag==="not_accepted")expect(r.answer.reason.length).toBeGreaterThan(0);
- expect(s.state).toBe(before);expect<unknown>(r.effects).toHaveLength(0);
- expect(s.native.texts.size).toBe(n);
- });
+for (const reason of ["blank", "duplicate", "restored", "limit"]) {
+  test("5 not accepted is explicit at " + reason, () => {
+    const s = new Run();
+    s.cmd(create);
+    if (reason === "restored") s.cmd({ tag: "restart", restored: true });
+    if (reason === "duplicate") s.cmd(submit("id"));
+    if (reason === "limit")
+      for (let i = 0; i < 128; i++) s.cmd(submit("q" + i));
+    const before = s.state;
+    const n = s.native.texts.size;
+    const r = s.cmd(submit("id", reason === "blank" ? " " : "new text"));
+    expect<unknown>(r.answer?.tag).toBe("not_accepted");
+    if (r.answer?.tag === "not_accepted")
+      expect(r.answer.reason.length).toBeGreaterThan(0);
+    expect(s.state).toBe(before);
+    expect<unknown>(r.effects).toHaveLength(0);
+    expect(s.native.texts.size).toBe(n);
+  });
 }
 
-test("6 a person can answer again only after proof of no write",()=>{
- const s=new Run();s.running();s.event(question,1);
- const a=s.cmd(approve).effects[0];
- expect<unknown>(a?.kind).toBe("answer_permission");
- s.result(a?.effect_id,{tag:"unknown"});
- expect<unknown>(s.cmd(approve).effects).toHaveLength(0);
- s.result(a?.effect_id,no);
- const b=s.cmd({...approve,option:"no"}).effects[0];
- expect<unknown>(b?.kind).toBe("answer_permission");
- expect<unknown>(b?.effect_id).not.toBe(a?.effect_id);
- s.result(a?.effect_id,no);
- expect<unknown>(s.cmd(approve).effects).toHaveLength(0);
+test("6 a person can answer again only after proof of no write", () => {
+  const s = new Run();
+  s.running();
+  s.event(question, 1);
+  const a = s.cmd(approve).effects[0];
+  expect<unknown>(a?.kind).toBe("answer_permission");
+  s.result(a?.effect_id, { tag: "unknown" });
+  expect<unknown>(s.cmd(approve).effects).toHaveLength(0);
+  s.result(a?.effect_id, no);
+  const b = s.cmd({ ...approve, option: "no" }).effects[0];
+  expect<unknown>(b?.kind).toBe("answer_permission");
+  expect<unknown>(b?.effect_id).not.toBe(a?.effect_id);
+  s.result(a?.effect_id, no);
+  expect<unknown>(s.cmd(approve).effects).toHaveLength(0);
 });
 
-test("AA a thrown turn cannot poison another session's accepted command",()=>{
- const frame={input_id:"in",now_ms:1,state:"",input:{tag:"message",payload:JSON.stringify(create)}};
- expect(propose(frame,()=>{throw new Error("fixture");})).toBeInstanceOf(Refusal);
- const other=propose({...frame,input:{tag:"message",payload:JSON.stringify({...create,session:"other"})}},fake);
- if(other instanceof Refusal)throw new Error("unrelated refusal");
- expect<unknown>(other.answer?.tag).toBe("accepted");
- expect<unknown>(other.effects[0]?.kind).toBe("start_worker");
+test("AA a thrown turn cannot poison another session's accepted command", () => {
+  const frame = {
+    input_id: "in",
+    now_ms: 1,
+    state: "",
+    input: { tag: "message", payload: JSON.stringify(create) },
+  };
+  expect(
+    propose(frame, () => {
+      throw new Error("fixture");
+    }),
+  ).toBeInstanceOf(Refusal);
+  const other = propose(
+    {
+      ...frame,
+      input: {
+        tag: "message",
+        payload: JSON.stringify({ ...create, session: "other" }),
+      },
+    },
+    fake,
+  );
+  if (other instanceof Refusal) throw new Error("unrelated refusal");
+  expect<unknown>(other.answer?.tag).toBe("accepted");
+  expect<unknown>(other.effects[0]?.kind).toBe("start_worker");
 });
 
-test("AD native prompt and start states survive an unavailable Pack",()=>{
- for(const start of ["held","waiting","starting","ready","refused","unknown"]){
- const states=["waiting","being_sent","running","answered","ended_without_reply","not_sent","unknown"];
- const v=view("",{session:"s",start:{status:start,reason:"detail"},items:states.map((status,i)=>({id:"p"+i,text:"text"+i,status,reason:"detail"})),attempts:[],notices:[]});
- if(v instanceof Bad)throw new Error("incomplete states");
- expect<unknown>(v.start?.status).toBe(start);
- expect<unknown>(v.items.map(x=>x.location)).toEqual(states);
- expect<unknown>(v.items[5]?.text).toBe("text5");
- }
+test("AD native prompt and start states survive an unavailable Pack", () => {
+  for (const start of [
+    "held",
+    "waiting",
+    "starting",
+    "ready",
+    "refused",
+    "unknown",
+  ]) {
+    const states = [
+      "waiting",
+      "being_sent",
+      "running",
+      "answered",
+      "ended_without_reply",
+      "not_sent",
+      "unknown",
+    ];
+    const v = view("", {
+      session: "s",
+      start: { status: start, reason: "detail" },
+      items: states.map((status, i) => ({
+        id: "p" + i,
+        text: "text" + i,
+        status,
+        reason: "detail",
+      })),
+      attempts: [],
+      notices: [],
+    });
+    if (v instanceof Bad) throw new Error("incomplete states");
+    expect<unknown>(v.start?.status).toBe(start);
+    expect<unknown>(v.items.map((x) => x.location)).toEqual(states);
+    expect<unknown>(v.items[5]?.text).toBe("text5");
+  }
+});
+
+test("AC blank creation has no waiting state", () => {
+  const r = propose(
+    {
+      input_id: "create",
+      now_ms: 0,
+      state: "",
+      input: {
+        tag: "message",
+        payload: JSON.stringify({ ...create, first: submit("p", " ").prompt }),
+      },
+    },
+    fake,
+  );
+  if (r instanceof Refusal) throw new Error("missing command answer");
+  expect<unknown>(r.answer?.tag).toBe("not_accepted");
+  expect<unknown>(r.state).toBe("");
+  expect<unknown>(r.effects).toHaveLength(0);
+});
+
+test("6 written approval cannot reopen on a contradictory late result", () => {
+  const s = new Run();
+  s.running();
+  s.event(question, 1);
+  const id = s.cmd(approve).effects[0]?.effect_id;
+  s.result(id);
+  s.result(id, no);
+  expect<unknown>(s.cmd(approve).effects).toHaveLength(0);
+});
+
+test("a core reply cannot reissue a prompt with an assigned attempt", () => {
+  const s = new Run();
+  s.running();
+  const input = { tag: "message", payload: JSON.stringify(submit("second")) };
+  const r = propose(
+    { state: s.state, input_id: "attempt", now_ms: 1, input },
+    (call) => ({
+      code: "accepted",
+      state: { ...call.state, phase: "writing", attempt_id: call.next },
+      action: "write_prompt",
+    }),
+  );
+  expect(r).toBeInstanceOf(Refusal);
+});
+
+test("AC disabled provider refuses creation without a start", () => {
+  const s = new Run();
+  const r = s.cmd({ ...create, provider: { ...provider, enabled: false } });
+  expect<unknown>(r.answer?.tag).toBe("not_accepted");
+  expect(s.state).toBe("");
+  expect<unknown>(r.effects).toHaveLength(0);
+});
+
+test("4 maximal identifiers leave room for Stop and completion at capacity", () => {
+  const s = new Run();
+  s.running();
+  for (let i = 0; i < 128; i++) {
+    const prompt = {
+      id: String(i).padStart(256, "p"),
+      text: "x",
+      by: "person",
+      notify: "n".repeat(256),
+    };
+    const r = s.cmd({ tag: "submit", prompt });
+    if (r.answer?.tag === "not_accepted") break;
+  }
+  expect(s.cursor.queue.length).toBeGreaterThan(100);
+  expect(s.cursor.queue.length).toBeLessThan(127);
+  expect<unknown>(s.cmd(stop).effects[0]?.kind).toBe("stop");
+  expect<unknown>(s.event({ tag: "finished" }, 1).effects[0]?.kind).toBe(
+    "notify",
+  );
+  expect<unknown>(s.cursor.phase).toBe("ready");
+  expect(s.cursor.stopped).toBe(true);
 });
