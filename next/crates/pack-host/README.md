@@ -9,7 +9,7 @@ executes a proposed effect.
 
 Use `Catalog` for all plugins, including built-ins. Stage one flat directory
 with the generated `manifest.json` (contract version `1`), a self-contained
-`index.ts` or `index.js`, and optional `<sha256>.wasm` files. An external
+`index.js`, and optional `<sha256>.wasm` files. An external
 program alone needs only a manifest with no actors and a program identifier.
 The native link verifies and launches that program separately. One module
 serves all declared actors. A directory is limited to 34 regular files and
@@ -39,6 +39,13 @@ storage even if no plugin can be pinned or its state cannot be decoded.
 
 ## Native turns
 
+Before accepting a prompt, call `pack_host::check_input` on compact
+ActorInput JSON and surface any refusal. The generated contract limits
+state to 106,496 Unicode scalars and each payload to 65,536. Together
+they leave at least 16 KiB for the envelope even at six bytes per scalar.
+A lower `Limits::bytes` caps answers only. Inputs keep the full 1 MiB
+so a valid state always leaves room for the next message or stop.
+
 Pass a plugin ID, a declared actor name, the stable instance key used by
 the ledger, a priority and a native `TurnHost` bound to one operation.
 Share one catalog across callers. Use a globally unique key independent
@@ -58,17 +65,20 @@ Read the original receipt after an uncertain result.
 ## Execution interface
 
 - Call `Runtime::pinned().await?` in the trusted Nix shell. Its PATH supplies
-  workerd 2026-12-17 and esbuild 0.27.2. Both children start with an empty
+  workerd 2026-12-17. The child starts with an empty
   environment. The isolate listens on an inherited private Unix socket with
   outbound access disabled.
 - `Runtime::with_rights` takes a map from effect kind to its allowed
   `EffectClass`. An empty map grants nothing. A Pack cannot change these
-  grants, even on replacement.
-- The entry file is one self-contained TypeScript or bundled ESM module.
+  grants, even on replacement. `Runtime::with_targets` takes a set of
+  actor IDs. Reserve `message:<actor>` in `requested_rights` for each
+  destination. Only requested and granted destinations can receive a
+  plain message. No message can report a native attempt outcome.
+- The entry file is a self-contained JavaScript ESM module.
   Export a synchronous `turn(input, modules)` returning a Proposal and
-  optionally a synchronous `health()` returning true. Build and typecheck
-  dependencies before admission. The host only strips types and runs the
-  module. The second argument is a fresh map from lowercase SHA-256 hex
+  optionally a synchronous `health()` returning true. Typecheck and bundle
+  TypeScript before computing the release digest. The host runs those exact
+  bytes. The second argument is a fresh map from lowercase SHA-256 hex
   to compiled WebAssembly modules. Instantiate with fresh memory per turn.
   Wasm bytes must match the digests in their filenames.
 - `Catalog::install` checks health and
@@ -94,8 +104,7 @@ Read the original receipt after an uncertain result.
 Default limits are 2 seconds per exchange, 1 MiB per input or answer and
 128 MiB of isolate memory. Hard ceilings are 10 seconds, 1 MiB and 3584 MiB.
 Preparation has a 15-second deadline. At most 32 Wasm modules fit within
-16 MiB of combined source and module bytes. The same byte limit applies
-to transformed JavaScript. Memory limits on the isolate do not bound the
+16 MiB of combined source and module bytes. Memory limits on the isolate do not bound the
 entire process. The host assumes trusted tools and reviewed source.
 
 ## Rust Wasm fixture
