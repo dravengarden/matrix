@@ -104,6 +104,10 @@ pub enum MachineCommand {
 #[serde(tag = "event", rename_all = "snake_case", deny_unknown_fields)]
 #[allow(clippy::large_enum_variant)]
 pub enum MachineEvent {
+    HostResources {
+        resources: HostResources,
+        observed_at_ms: i64,
+    },
     // Unsolicited after Welcome, even when the capability is unavailable.
     BackgroundCommandCapability {
         capability: BackgroundCapability,
