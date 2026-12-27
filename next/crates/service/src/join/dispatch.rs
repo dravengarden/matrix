@@ -76,6 +76,7 @@ fn string<'a>(value: &'a Value, field: &str) -> Result<&'a str> {
 }
 
 struct Checked {
+    by: account_authority::By,
     reference: AttemptRef,
     action: Action,
     item: Option<String>,
@@ -88,6 +89,45 @@ impl Joined {
             bail!("expected command")
         };
         Ok(serde_json::from_str(&m.payload)?)
+    }
+
+    // Only the exact command in flight lacks a receipt. A later event
+    // advancing the queue must use the principal of the original operation.
+    pub(super) fn command_sender(
+        &self,
+        session: &str,
+        id: &str,
+        intake: Option<&Intake>,
+    ) -> Result<Principal> {
+        if let Some(i) = intake.filter(|i| i.id == id) {
+            return Ok(i.caller.clone());
+        }
+        self.db.read_with(|tx| {
+            let bytes: Vec<u8> = tx.query_row(
+                "SELECT principal FROM service_ops WHERE session=? AND id=?",
+                (session, id),
+                |row| row.get(0),
+            )?;
+            Ok(serde_json::from_slice(&bytes)?)
+        })
+    }
+
+    fn prompt_by(
+        &self,
+        session: &str,
+        reg: &Registration,
+        id: &str,
+        source: &Value,
+        intake: Option<&Intake>,
+    ) -> Result<account_authority::By> {
+        let sender = self.command_sender(session, id, intake)?;
+        ensure!(
+            source["by"] == sender.sender()
+                && (sender == reg.owner
+                    || (sender.signed_in() && matches!(reg.owner, Principal::Agent(_)))),
+            "unbound prompt"
+        );
+        Ok(sender.by())
     }
 
     fn check(
@@ -109,6 +149,7 @@ impl Joined {
         let effect = turn.proposal.effects.first().context("no effect")?;
         let data: Value = serde_json::from_str(&effect.payload)?;
         let mut item = None;
+        let by;
         let id = &effect.effect_id;
         let kind = effect.kind.as_str();
         let expected = if matches!(kind, "start_worker" | "write_prompt") {
@@ -118,6 +159,8 @@ impl Joined {
         };
         ensure!(effect.class == expected, "wrong effect class");
         let (epoch, action) = if kind == "answer_permission" {
+            by = self.command_sender(session, &turn.input_id, intake)?.by();
+            ensure!(by == account_authority::By::Person, "person required");
             let answer: a::AnswerIntent = a::decode(effect.payload.as_bytes())?;
             let input = message(&turn.input_id)?;
             ensure!(
@@ -174,6 +217,20 @@ impl Joined {
                             && gate["provider"] == idle::provider_data(reg),
                         "wrong start"
                     );
+                    by = if input["tag"] == "submit" {
+                        self.prompt_by(session, reg, &turn.input_id, &input["prompt"], intake)?
+                    } else {
+                        let sender = self.command_sender(session, &turn.input_id, intake)?;
+                        ensure!(
+                            if input["tag"] == "create" {
+                                sender == reg.owner
+                            } else {
+                                sender.signed_in()
+                            },
+                            "unbound start"
+                        );
+                        sender.by()
+                    };
                     Action::Start
                 }
                 "write_prompt" => {
@@ -190,10 +247,8 @@ impl Joined {
                     } else {
                         &input["prompt"]
                     };
-                    ensure!(
-                        source["id"] == name && source["by"] == reg.owner.sender(),
-                        "unbound prompt"
-                    );
+                    ensure!(source["id"] == name, "unbound prompt");
+                    by = self.prompt_by(session, reg, &original, source, intake)?;
                     let text = self.effective_text(session, &original, string(source, "text")?)?;
                     item = Some(original);
                     Action::Prompt(text)
@@ -211,6 +266,9 @@ impl Joined {
                         data["running"] == a.attempt_id && a.epoch == epoch,
                         "wrong stop target"
                     );
+                    let sender = self.command_sender(session, &turn.input_id, intake)?;
+                    ensure!(sender == reg.owner || sender.signed_in(), "unbound stop");
+                    by = sender.by();
                     Action::Cancel
                 }
                 _ => bail!("unsupported effect"),
@@ -232,6 +290,7 @@ impl Joined {
             ensure!(person, "person required");
         }
         Ok(Checked {
+            by,
             reference: AttemptRef {
                 attempt_id: id.clone(),
                 session: session.into(),
@@ -389,6 +448,7 @@ impl Joined {
                 "wrong control"
             );
             Checked {
+                by: account_authority::By::Person,
                 reference: AttemptRef {
                     session: session.into(),
                     epoch: *epoch,
@@ -429,14 +489,7 @@ impl Joined {
             } else {
                 None
             },
-            by: if ending.is_some()
-                || effect.kind == "start_worker"
-                    && self.message(session, &turn.input_id)?["tag"] == "resume"
-            {
-                account_authority::By::Person
-            } else {
-                reg.owner.by()
-            },
+            by: checked.by,
             scope: self.scope.clone(),
             db: self.db.clone(),
         }))
