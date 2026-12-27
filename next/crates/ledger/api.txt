@@ -31,6 +31,7 @@ pub fn settle(&self, scope: &str, attempt: &Attempt, outcome: &Outcome) -> Resul
 pub fn settle_with( &self, scope: &str, attempt: &Attempt, outcome: &Outcome, apply: impl FnOnce(&rusqlite::Transaction, &Attempt) -> Result<()>, ) -> Result<()>
 pub fn unclaimed(&self, after: i64, limit: u32) -> Result<Vec<Pending>>
 pub fn unresolved(&self, after: i64, limit: u32) -> Result<Vec<Unresolved>>
+pub fn with_snapshot( mut self, hook: impl Fn(&rusqlite::Transaction, &str, &State) -> Result<()> + Send + Sync + 'static, ) -> Self
 pub fn write_with<T>(&self, write: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T>
 pub struct Entry { pub cursor: i64, pub input_id: String, pub item: Item, pub tries: u32, pub blocks: bool, pub reason: Option<String>, pub raw: Option<Vec<u8>>, }
 pub struct Item { pub input: Input, pub status: Status, }

@@ -321,7 +321,7 @@ pub fn extension(text: &str, machine: &str) -> bool {
         return false;
     }
     let floor = text.strip_prefix("matrix.egress_facts.v1:");
-    if floor == Some("") {
+    if matches!(floor, Some("" | "refresh-google")) {
         return true;
     }
     let Ok(value) = parse::<serde_json::Value>(floor.unwrap_or(text)) else {
@@ -335,16 +335,32 @@ pub fn extension(text: &str, machine: &str) -> bool {
     if floor.is_some() {
         return true;
     }
-    let tag = |v: &serde_json::Value| {
-        v.get("type")
-            .and_then(|x| x.as_str())
-            .filter(|s| !s.trim().is_empty())
-            .map(String::from)
-    };
-    match tag(&value).as_deref() {
-        Some("runtime")=>value.get("frame").is_some_and(|f|matches_identity(f) && matches!(tag(f).as_deref(),Some(t) if !matches!(t,"hello"|"welcome"|"reject"|"heartbeat"|"core_command"|"worker_event"|"command_ack"|"snapshot"|"ack"|"replay"))),
-        Some(t)=>!matches!(t,"hello"|"challenge"|"welcome"|"reject"|"command"|"event"|"heartbeat"),
-        None=>false,
+    fn tag(v: &serde_json::Value) -> Option<&str> {
+        v.get("type")?.as_str().filter(|s| !s.trim().is_empty())
+    }
+    match tag(&value) {
+        Some("runtime") => value.get("frame").is_some_and(|f| {
+            let Some(kind) = tag(f) else { return false };
+            matches_identity(f)
+                && !matches!(
+                    kind,
+                    "hello"
+                        | "welcome"
+                        | "reject"
+                        | "heartbeat"
+                        | "core_command"
+                        | "worker_event"
+                        | "command_ack"
+                        | "snapshot"
+                        | "ack"
+                        | "replay"
+                )
+        }),
+        Some(t) => !matches!(
+            t,
+            "hello" | "challenge" | "welcome" | "reject" | "command" | "event" | "heartbeat"
+        ),
+        None => false,
     }
 }
 

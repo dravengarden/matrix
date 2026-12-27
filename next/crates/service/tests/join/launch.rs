@@ -113,7 +113,8 @@ async fn new_launch_after_refused_start() -> Result<()> {
     let db = Journal::create(&root.path().join("db"), &root.path().join("stamp"))?;
     Joined::install_events(&db)?;
     let cat = catalog_for("codex").await?;
-    let service = fixture_service(db.clone(), cat.clone(), "fixture".into());
+    let service = fixture_service(db.clone(), cat.clone(), "fixture".into())
+        .with_login_generation(|| Some(1));
     let lab = Lab {
         root,
         db,

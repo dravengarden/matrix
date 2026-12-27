@@ -39,9 +39,11 @@ fn policy() -> account_authority::Policy {
     .into();
     policy
 }
+mod native;
+const UUID: &str = "11111111-2222-3333-4444-555555555555";
 fn account() -> Value {
-    json!({"policy":policy(),"plugin":{},"place":policy().places.first(),"login":1,"admitted":true,
-    "provider":"fixture","provider_account_id":"default","provider_version":"1","provider_generation_digest":"digest",
+    json!({"policy":policy(),"plugin":{},"place":policy().places.first(),"provider_directory":"/fixture","provider_policy":"/grant","auth_contract_fingerprint":"native","admitted":true,
+    "provider":"codex","provider_account_id":UUID,"provider_version":"1","provider_generation_digest":"digest",
     "generation":"build","cwd":"/"})
 }
 #[test]
@@ -49,6 +51,12 @@ fn private_settings_required() -> Result<()> {
     let root = tempfile::tempdir()?;
     let path = setup(root.path())?;
     let mut cfg: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    for bad in ["default", "not-a-uuid"] {
+        cfg["account"] = account();
+        cfg["account"]["provider_account_id"] = json!(bad);
+        fs::write(&path, cfg.to_string())?;
+        assert!(Config::read(&path).is_err());
+    }
     for key in ["places", "own_login_allowed"] {
         cfg["account"] = account();
         fs::write(&path, cfg.to_string())?;
@@ -63,7 +71,7 @@ fn private_settings_required() -> Result<()> {
     Ok(())
 }
 fn prepare(root: &Path) -> Result<PathBuf> {
-    prepare_for(root, "fixture")
+    prepare_for(root, "codex")
 }
 fn prepare_for(root: &Path, provider: &str) -> Result<PathBuf> {
     setup_account(root, provider, true)
@@ -75,6 +83,14 @@ fn setup_account(root: &Path, provider: &str, seed: bool) -> Result<PathBuf> {
     let dir = root.join("provider");
     let manifest = dir.join("manifest.json");
     let mut plugin: Value = serde_json::from_slice(&fs::read(&manifest)?)?;
+    let (version, digest) = native::package(root)?;
+    cfg["account"]["provider_directory"] = json!(root);
+    cfg["account"]["provider_policy"] = json!(root.join("grant"));
+    cfg["account"]["provider_generation_digest"] = json!(digest);
+    cfg["account"]["provider_version"] = version.clone();
+    cfg["plugins"][1]["effects"] = json!({"start_worker":"lookup","login":"never_repeat"});
+    plugin["version"] = version.clone();
+    plugin["requested_rights"] = json!(["start_worker", "login"]);
     plugin["id"] = json!(provider);
     fs::write(manifest, plugin.to_string())?;
     cfg["plugins"][1]["digest"] = json!(Directory::read(&dir)?.digest());
@@ -100,6 +116,14 @@ fn setup_account(root: &Path, provider: &str, seed: bool) -> Result<PathBuf> {
     );
     if seed {
         let db = Journal::open(&root.join("ledger"), &root.join("witness"))?;
+        db.write_with(|tx|{
+            tx.execute_batch(include_str!("../../src/host/login/schema.sql"))?;
+            let binding=json!({"machine":"fixture","provider":provider,"account_id":UUID,"method":"chatgpt-subscription",
+                "provider_version":version,"generation_digest":digest,"fingerprint":"native"});
+            tx.execute("INSERT INTO native_logins VALUES('fixture','login',1,?,'person:person',0,'completed',?)",
+                (binding.to_string(),format!("{:x}",Sha256::digest(b"subject"))))?;
+            Ok(())
+        })?;
         let auth = Authority::new(db, Time);
         auth.open("fixture", policy(), &[], None).unwrap();
         auth.handover(
@@ -146,7 +170,7 @@ async fn send(socket: &mut Socket, frame: Value) -> Result<()> {
 }
 fn snapshot(start: &Value) -> Value {
     json!({"session_id":start["session"]["session_id"],"worker_epoch":"w","generation":"build","launch":start["session"],"state":"running","last_runtime_seq":1,
-        "delivery_controls":{"version":1,"next_checkpoint":false},"pending_permissions":[],"pending_prompt_count":0,"supports_current_turn":true,"drain_requested":false})
+        "delivery_controls":{"version":1,"next_checkpoint":false},"pending_permissions":[],"background_tasks":0,"pending_prompt_count":0,"supports_current_turn":true,"drain_requested":false})
 }
 async fn event(socket: &mut Socket, seq: u64, body: Value) -> Result<()> {
     send(socket,json!({"type":"worker_event","session_id":"n-a","worker_epoch":"w","runtime_seq":seq,"event":body})).await
@@ -179,7 +203,7 @@ async fn dispatch_across_kill() -> Result<()> {
     let (key, encryption) = enroll(&host, root.path()).await?;
     let store = Store::default();
     let mut fake = Machine::new(&store, None);
-    let create = json!({"tag":"create","session":"n-a","operation":"one","provider":"fixture","first":"first text"});
+    let create = json!({"tag":"create","session":"n-a","operation":"one","provider":"codex","first":"first text"});
     api(&host, &create).await?;
     // Recover the unclaimed start without another create.
     host.child.kill().await?;
@@ -261,7 +285,7 @@ async fn no_account_stays_held() -> Result<()> {
     config.as_object_mut().unwrap().remove("account");
     fs::write(&path, config.to_string())?;
     let host = Process::start(&path).await?;
-    let answer=api(&host,&json!({"tag":"create","session":"n-a","operation":"one","provider":"fixture","first":"first text"})).await?;
+    let answer=api(&host,&json!({"tag":"create","session":"n-a","operation":"one","provider":"codex","first":"first text"})).await?;
     assert_eq!(answer["start"]["tag"], "held", "{answer}");
     assert_eq!(
         api(&host, &json!({"tag":"history","session":"n-a"})).await?["items"][0]["text"],
@@ -288,7 +312,7 @@ async fn enroll(host: &Process, root: &Path) -> Result<(PathBuf, String)> {
 #[ignore = "requires the staged session Pack"]
 async fn suspension_survives_restart_without_deleting_workers() -> Result<()> {
     let root = tempfile::tempdir()?;
-    let cfg = prepare_for(root.path(), "antigravity")?;
+    let cfg = prepare_for(root.path(), "codex")?;
     let mut host = Process::start(&cfg).await?;
     let (key, encryption) = enroll(&host, root.path()).await?;
     let mut ws = online(&host, &key, &encryption).await?;
@@ -298,7 +322,7 @@ async fn suspension_survives_restart_without_deleting_workers() -> Result<()> {
     for session in ["n-a", "n-b", "n-c"] {
         api(
             &host,
-            &json!({"tag":"create","session":session,"operation":"one","provider":"antigravity"}),
+            &json!({"tag":"create","session":session,"operation":"one","provider":"codex"}),
         )
         .await?;
         let start = command(&mut ws, &store, &mut fake, "ensure_session").await?;
@@ -322,16 +346,21 @@ async fn suspension_survives_restart_without_deleting_workers() -> Result<()> {
         json!({"event":"turn_started","turn_id":id,"command_id":id}),
     )
     .await?;
-    let detail = json!({"cowboy":{"antigravity_backend":{"class":"suspended"}}});
-    event(&mut ws,3,json!({"event":"turn_ended","turn_id":id,"stop_reason":format!("error: antigravity_backend_refusal:suspended: {detail}")})).await?;
+    event(&mut ws,3,json!({"event":"turn_ended","turn_id":id,"stop_reason":r#"error: Internal error: {"codexErrorInfo":"misalignmentPolicyViolation"}"#})).await?;
     let holds = wait_holds(&host).await?;
     assert!(holds.iter().any(|h| h["releasable"] == true));
-    api(&host,&json!({"tag":"create","session":"n-new","operation":"create","provider":"antigravity","first":"held"})).await?;
+    api(&host,&json!({"tag":"create","session":"n-new","operation":"create","provider":"codex","first":"held"})).await?;
     let history = json!({"tag":"history","session":"n-new"});
     assert_eq!(
         api(&host, &history).await?["summary"]["start"]["tag"],
         "held"
     );
+    let mut sleeping = std::collections::BTreeSet::new();
+    for _ in 0..2 {
+        let sleep = command(&mut ws, &store, &mut fake, "hibernate_session").await?;
+        sleeping.insert(sleep["session_id"].as_str().unwrap().to_owned());
+    }
+    assert_eq!(sleeping, ["n-a".to_owned(), "n-b".to_owned()].into());
     assert!(
         timeout(
             Duration::from_millis(1100),
@@ -370,7 +399,7 @@ async fn history_targets_the_exact_worker_for_hibernation() -> Result<()> {
     let mut fake = Machine::new(&store, None);
     let token = admin(&cfg, "issue", "host", "test").await?;
     let headers = format!("Authorization: Bearer {token}\r\n");
-    let create = json!({"tag":"create","session":"n-a","operation":"one","provider":"fixture","first":"first text"});
+    let create = json!({"tag":"create","session":"n-a","operation":"one","provider":"codex","first":"first text"});
     let (status, body) = host
         .request(service::PATH, Some(&create.to_string()), &headers)
         .await?;
@@ -380,6 +409,25 @@ async fn history_targets_the_exact_worker_for_hibernation() -> Result<()> {
     send(&mut ws, json!({"type":"snapshot","worker":worker})).await?;
     event(&mut ws, 1, json!({"event":"ready"})).await?;
     let prompt = command(&mut ws, &store, &mut fake, "prompt").await?;
+    let id = &prompt["command_id"];
+    event(
+        &mut ws,
+        2,
+        json!({"event":"turn_started","turn_id":id,"command_id":id}),
+    )
+    .await?;
+    event(
+        &mut ws,
+        3,
+        json!({"event":"turn_ended","turn_id":id,"stop_reason":"end_turn"}),
+    )
+    .await?;
+    loop {
+        let msg = read(&mut ws).await?;
+        if msg["frame"]["type"] == "ack" && msg["frame"]["runtime_seq"] == 3 {
+            break;
+        }
+    }
     let end = json!({"tag":"end_worker","operation":"end","session":"n-a","attempt_id":prompt["command_id"]});
     let resume = json!({"tag":"resume","operation":"resume","session":"n-a"});
     for request in [&end, &resume] {
@@ -412,6 +460,7 @@ async fn history_targets_the_exact_worker_for_hibernation() -> Result<()> {
         "ending"
     );
     let mut ended = snapshot(&start);
+    ended["last_runtime_seq"] = json!(3);
     ended["state"] = json!("exited");
     ended["exit_detail"] = json!("hibernated");
     send(&mut ws, json!({"type":"snapshot","worker":ended})).await?;
@@ -460,9 +509,30 @@ async fn h1_controls_during_suspension() -> Result<()> {
             }
             Ok::<_, anyhow::Error>(())
         })
-        .await??;
+        .await
+        .with_context(|| format!("running before {control}"))??;
         event(&mut ws,3,json!({"event":"turn_ended","turn_id":turns[0],"stop_reason":r#"error: Internal error: {"codexErrorInfo":"misalignmentPolicyViolation"}"#})).await?;
         wait_holds(&host).await?;
+        // Suspension now requests both controls before any manual action.
+        let mut seen = std::collections::BTreeSet::new();
+        while seen.len() < 2 {
+            let msg = read(&mut ws)
+                .await
+                .with_context(|| format!("automatic controls {control}, seen {seen:?}"))?;
+            if msg["frame"]["type"] != "core_command" {
+                continue;
+            }
+            let cmd = &msg["frame"]["command"];
+            let kind = cmd["command"].as_str().unwrap();
+            assert!(
+                matches!(
+                    (kind, cmd["session_id"].as_str()),
+                    ("cancel_turn", Some("n-b")) | ("hibernate_session", Some("n-a"))
+                ),
+                "{cmd}"
+            );
+            assert!(seen.insert(kind.to_string()));
+        }
         if control == "stop" {
             api(
                 &host,
@@ -486,7 +556,8 @@ async fn h1_controls_during_suspension() -> Result<()> {
                 }
                 Ok::<_, anyhow::Error>(())
             })
-            .await??;
+            .await
+            .with_context(|| format!("approval before {control}"))??;
             let option = if control == "reject" { "other" } else { "deny" };
             api(&host,&json!({"tag":"approve","session":"n-b","operation":"choice","request":"ask","epoch":1,"sequence":1,"option":option})).await?;
             if control == "reject" {
@@ -620,13 +691,13 @@ async fn wait_holds(host: &Process) -> Result<Vec<Value>> {
 async fn installed_behavior_allows_ready() -> Result<()> {
     for provider in ["codex", "antigravity"] {
         let root = tempfile::tempdir()?;
-        let cfg = prepare_for(root.path(), provider)?;
+        let cfg = prepare_for(root.path(), "codex")?;
         let host = Process::start(&cfg).await?;
         let (key, encryption) = enroll(&host, root.path()).await?;
         let mut ws = online(&host, &key, &encryption).await?;
         let store = Store::default();
         let mut fake = Machine::new(&store, None);
-        api(&host,&json!({"tag":"create","session":"n-a","operation":"first","provider":provider,"first":"hello"})).await?;
+        api(&host,&json!({"tag":"create","session":"n-a","operation":"first","provider":"codex","first":"hello"})).await?;
         let start = command(&mut ws, &store, &mut fake, "ensure_session").await?;
         let mut worker = snapshot(&start);
         let source = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -663,14 +734,19 @@ async fn only_people_administer_the_live_account() -> Result<()> {
     let (key, encryption) = enroll(&host, root.path()).await?;
     let mut ws = online(&host, &key, &encryption).await?;
     let open = json!({"tag":"open","number":1,"approval":"own login"});
-    let login = json!({"tag":"login","generation":1});
+    let login = json!({"tag":"begin_login","operation":"first"});
+    let query = json!({"tag":"login_status"});
+    let cancel = json!({"tag":"cancel_login","request_id":"first"});
+    let code = json!({"tag":"submit_login_code","request_id":"first","code":"private"});
     let brake = json!({"tag":"brake_seen"});
     let status = json!({"tag":"status"});
     let back = json!({"tag":"handover","number":1,"step":r#"{"step":"given_back"}"#});
     let release = json!({"tag":"release","id":"1","reason":"hold"});
     for kind in ["host", "session"] {
         let token = admin(&cfg, "issue", kind, "test").await?;
-        for body in [&status, &open, &login, &brake, &back, &release] {
+        for body in [
+            &status, &open, &login, &query, &cancel, &code, &brake, &back, &release,
+        ] {
             assert_eq!(
                 host.request(
                     "/v1/account",
@@ -692,9 +768,44 @@ async fn only_people_administer_the_live_account() -> Result<()> {
             .await
             .is_err()
     );
+    let version =
+        serde_json::from_slice::<Value>(&fs::read(root.path().join("manifest.json"))?)?["version"]
+            .clone();
+    let digest = format!("sha256:{:x}", Sha256::digest(b"generation"));
+    let inventory = json!({"type":"event","event":{"event":"plugin_inventory","observed_at_ms":1,"plugins":[{
+        "plugin_id":"codex","plugin_version":version,"plugin_kind":"agent_provider","generation_digest":digest,
+        "contract_fingerprint":"contract","state":"active","active_session_leases":0,"replica_state":"absent","materialization_state":"not_installed"}]}});
+    ws.send(Message::Text(inventory.to_string().into())).await?;
+    let receipt = timeout(Duration::from_secs(3), async {
+        loop {
+            if let Ok(v) = account_request(&host, login.clone()).await {
+                return v;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    assert_eq!(receipt["login"]["state"], "sent");
+    let begin = read(&mut ws).await?;
+    assert_eq!(begin["command"]["command"], "begin_native_login");
+    assert_eq!(begin["command"]["account_id"], UUID);
+    assert_eq!(begin["command"]["spec"]["generation"], 1);
+    assert_eq!(begin["command"]["spec"]["method"], "chatgpt-subscription");
+    let completion = json!({"type":"event","event":{"event":"native_profile_completed","profile":{
+        "account_id":UUID,"provider_id":"codex","request_id":"first","generation":1,
+        "method":"chatgpt-subscription","provider_version":version,"generation_digest":digest,
+        "auth_contract_fingerprint":"native","identity":{"authority":"example","subject":"synthetic"}}}});
+    ws.send(Message::Text(completion.to_string().into()))
+        .await?;
+    timeout(Duration::from_secs(3), async {
+        while account_request(&host, status.clone()).await.unwrap()["login_confirmed"] != true {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
     assert_eq!(
-        account_request(&host, login).await?["login_confirmed"],
-        true
+        account_request(&host, login).await?["login"]["state"],
+        "completed"
     );
     assert_eq!(account_request(&host, brake).await?["brake_unseen"], false);
     let local = Command::new(BIN)

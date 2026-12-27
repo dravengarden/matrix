@@ -820,7 +820,8 @@ async fn bb_cold_resume_requires_fresh_admission() -> Result<()> {
     let root = tempfile::tempdir()?;
     let db = Journal::create(&root.path().join("db"), &root.path().join("stamp"))?;
     Joined::install_events(&db)?;
-    let s = fixture_service(db.clone(), catalog_for("codex").await?, "fixture".into());
+    let s = fixture_service(db.clone(), catalog_for("codex").await?, "fixture".into())
+        .with_login_generation(|| Some(1));
     let held = s.clone().with_admission(|_| service::join::StartGate::Held);
     call(&held,json!({"tag":"create","provider":"codex","session":SESSION,"operation":"one","first":"first"})).await?;
     assert!(held.reserve(SESSION)?.is_none());

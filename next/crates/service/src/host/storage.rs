@@ -1,6 +1,8 @@
 //! A service scope has one native placement. No implicit account or handover.
 #[path = "account.rs"]
 mod admin;
+#[path = "login.rs"]
+pub(super) mod login;
 use super::{Config, machine::Machines, now};
 use crate::join::{self, Joined, MachineJournal, MachineRoute, StartGate};
 use account_authority::{self as ac, Clock};
@@ -20,7 +22,11 @@ pub(super) struct Account {
     policy: ac::Policy,
     plugin: ac::Extra,
     place: ac::Place,
-    login: u64,
+    provider_directory: std::path::PathBuf,
+    provider_policy: std::path::PathBuf,
+    auth_contract_fingerprint: String,
+    #[serde(skip)]
+    native: Option<Arc<login::Login>>,
     admitted: bool,
     provider: String,
     provider_account_id: machine_wire::ProviderAccountId,
@@ -66,7 +72,11 @@ impl Account {
             cfg.machines.len() == 1
                 && cfg.machines.contains_key(&self.place.machine)
                 && self.effective()?.places.contains(&self.place)
-                && self.login > 0
+                && !self.provider_account_id.is_default()
+                && self.provider == "codex"
+                && self.provider_directory.is_absolute()
+                && self.provider_policy.is_absolute()
+                && !self.auth_contract_fingerprint.trim().is_empty()
                 && !self.provider.trim().is_empty()
                 && !self.provider_version.trim().is_empty()
                 && !self.provider_generation_digest.trim().is_empty()
@@ -75,6 +85,9 @@ impl Account {
             "invalid account placement"
         );
         Ok(())
+    }
+    fn generation(&self) -> Option<u64> {
+        self.native.as_ref()?.current()
     }
     fn binding(&self, scope: &str, r: &Request) -> Session {
         Session {
@@ -88,7 +101,7 @@ impl Account {
                 provider_version: self.provider_version.clone(),
                 provider_generation_digest: self.provider_generation_digest.clone(),
                 generation: self.generation.clone(),
-                provider_auth_generation: Some(self.login),
+                provider_auth_generation: self.generation(),
                 cwd: self.cwd.clone(),
                 ..Default::default()
             },
@@ -147,6 +160,9 @@ pub(super) struct Route {
     authority: Arc<Authority>,
 }
 impl Route {
+    pub(super) fn login(&self) -> Option<&login::Login> {
+        self.account.as_ref()?.native.as_deref()
+    }
     pub fn journal(&self) -> Adapter {
         MachineJournal::new(self.service.clone(), self.clone(), self.authority.clone())
     }
@@ -200,7 +216,7 @@ impl MachineRoute for Route {
             provider: a.provider.clone(),
             provider_account_id: a.provider_account_id.clone(),
             place: a.place.clone(),
-            login: a.login,
+            login: a.generation().ok_or(Error::Account)?,
             by: ticket.by(),
             groups: None,
             write_ms: a.policy.write_ms,
@@ -223,15 +239,35 @@ pub(super) fn connect(
     stop: watch::Receiver<bool>,
 ) -> Result<(Joined, Arc<Machines>, axum::Router)> {
     let time = Time::new();
-    let authority = Arc::new(Authority::new(db.clone(), time.clone()));
     let scope = cfg.scope.clone();
 
     let mut account = cfg.account.clone().filter(|_| !db.needs_review());
+    if let Some(a) = &account {
+        let pin = catalog.pin(&a.provider)?;
+        if !cfg
+            .provider_kinds()
+            .any(|(d, k)| d == pin.digest() && k == join::ProviderKind::Codex)
+        {
+            account = None;
+        }
+    }
+    let mut store = db.clone();
+    if let Some(a) = &mut account {
+        let native = Arc::new(login::Login::open(a, db.clone(), &scope)?);
+        store = native.store();
+        a.native = Some(native);
+    }
+    let authority = Arc::new(Authority::new(store, time.clone()));
     if let Some(a) = &mut account {
         let provider = catalog.pin(&a.provider)?;
         ensure!(
             provider.manifest().machine_program.is_some()
-                && provider.manifest().version == a.provider_version,
+                && provider.manifest().version == a.provider_version
+                && ["start_worker", "login"].iter().all(|right| provider
+                    .manifest()
+                    .requested_rights
+                    .iter()
+                    .any(|s| s == right)),
             "unavailable provider"
         );
         a.policy = a.effective()?;
@@ -248,7 +284,9 @@ pub(super) fn connect(
     let auth = authority.clone();
     let key = scope.clone();
     let configured = account.clone();
+    let logins = account.clone();
     let service = Joined::new(db.clone(), catalog, scope.clone())
+        .with_login_generation(move || logins.as_ref()?.generation())
         .with_provider_kinds(cfg.provider_kinds())
         .with_clock(now)
         .hosted()
@@ -261,11 +299,12 @@ pub(super) fn connect(
             };
             if !gate.valid()
                 || !a.admitted
+                || state.admitted != Some(true)
                 || state.owner != ac::Owner::New
                 || !state
                     .logins
                     .get(&a.place.machine)
-                    .is_some_and(|l| l.usable && l.generation == a.login)
+                    .is_some_and(|l| l.usable && Some(l.generation) == a.generation())
             {
                 return StartGate::Held;
             }
@@ -286,11 +325,13 @@ pub(super) fn connect(
         guard: guard.clone(),
         authority: authority.clone(),
     };
+    let machines = Machines::new(cfg, db.clone(), stop.clone(), route)?;
     let controls = admin::routes(
         cfg,
+        machines.clone(),
         route(account.as_ref().map_or("", |a| a.place.machine.as_str())),
     )?;
-    let machines = Machines::new(cfg, db.clone(), stop.clone(), route)?;
+
     if let Some(a) = account {
         let peers = machines.clone();
         let joined = service.clone();
@@ -304,7 +345,8 @@ pub(super) fn connect(
                 {
                     return false;
                 }
-                request.action != Action::Start || link.bind(a.binding(&scope, request)).is_ok()
+                request.action != Action::Start
+                    || (a.generation().is_some() && link.bind(a.binding(&scope, request)).is_ok())
             };
             let mut stop = stop;
             while joined
@@ -342,7 +384,7 @@ fn person_release_reopens_the_same_route_without_sending() -> Result<()> {
     })?;
     let account: Account = serde_json::from_value(
         json!({"policy":settings::policy(),"place":settings::place(),
-        "plugin":{},"login":1,"admitted":true,"provider":"fixture","provider_account_id":"default",
+        "plugin":{},"provider_directory":"/test","provider_policy":"/policy","auth_contract_fingerprint":"contract","admitted":true,"provider":"fixture","provider_account_id":"default",
         "provider_version":"1","provider_generation_digest":"digest","generation":"build","cwd":"/"}),
     )?;
     let time = Time::new();

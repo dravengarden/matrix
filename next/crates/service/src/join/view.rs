@@ -270,7 +270,24 @@ impl Joined {
                 }),
                 _ => self.visible(session, status, &state)?,
             };
+            // A pending cancellation still needs a way to deny a question.
+            // Keep the hold on the summary. The route checks the selected
+            // option against the original Machine frame before any write.
+            let question_during_cancel =
+                matches!(&visible, Visible::Running(r) if r.approval.is_some())
+                    && held.is_some()
+                    && summary.issue == self.end_issue(session)?
+                    && self.db.read_with(|tx| {
+                        let Some(v) = machine::view(tx, session)? else {
+                            return Ok(false);
+                        };
+                        Ok(!v.unreachable && !v.exited && tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM service_ends WHERE session=? AND epoch=?
+                         AND worker=? AND target=? AND effect GLOB 'cancel:*')",
+                        (session,v.binding.epoch,&v.binding.worker,&v.turn),|r|r.get::<_,bool>(0))?)
+                    })?;
             if let Some(reason) = &held
+                && !question_during_cancel
                 && matches!(visible, Visible::Running(_))
             {
                 visible = Visible::Held(Held {

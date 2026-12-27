@@ -328,6 +328,12 @@ impl Stream for Machine {
 impl Machine {
     fn send(&mut self, text: &str) -> Result<(), Error> {
         let value: Value = serde_json::from_str(text).map_err(|_| Error::Protocol)?;
+        if value["type"] == "command" {
+            assert!(matches!(
+                value["command"]["command"].as_str(),
+                Some("begin_native_login" | "query_native_profile" | "cancel_login_request")
+            ));
+        }
         if value["frame"]["type"] == "core_command" {
             assert!(self.store.leased());
             assert!(!matches!(
