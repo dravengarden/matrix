@@ -23,6 +23,7 @@ struct Live {
     challenge: Option<(String, String, Option<String>, u64)>,
     // A browser challenge belongs only to the line that sent the begin.
     awaiting_browser: Option<String>,
+    unsupported_address: bool,
     query: Option<(String, ProfileCheck)>,
     cancel: Option<(String, String)>,
     reason: Option<(String, String)>,
@@ -296,9 +297,13 @@ impl Login {
                 && provider == &row.binding.provider
                 && request_id == &row.id
                 && live.awaiting_browser.as_ref() == Some(request_id)
-                && live.cancel.is_none()
-                && google_address(verification_url) =>
+                && live.cancel.is_none() =>
             {
+                // Keep the reason through profile polls without retaining the address.
+                live.unsupported_address = !google_address(verification_url);
+                if live.unsupported_address {
+                    return Ok(());
+                }
                 live.awaiting_browser = None;
                 live.challenge = Some((
                     row.id,
@@ -486,6 +491,9 @@ fn view(row: &Row, live: &mut Live, time: u64) -> LoginView {
         v.detail = Some(reason.clone())
     }
     if row.open() {
+        if live.unsupported_address && live.awaiting_browser.as_ref() == Some(&row.id) {
+            v.detail = Some("Unrecognized Google sign-in address. Cancel this sign-in.".into());
+        }
         let limit = row.created.saturating_add(900_000);
         if let Some((id, url, code, end)) = &live.challenge
             && id == &row.id

@@ -565,3 +565,38 @@ fn google_input_ends_with_the_line_or_challenge() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn unsupported_google_address_explains_the_refusal_through_status_polls() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (route, _) = provider_fixture(root.path(), "antigravity")?;
+    op(&route, begin(), &|_| true)?;
+    event(
+        &route,
+        challenge(
+            "https://accounts.google.com/other?state=private",
+            now() + 30000,
+        ),
+    )?;
+    let query = RefCell::new(String::new());
+    for _ in 0..2 {
+        let status = op(&route, json!({"tag":"login_status"}), &|frame| {
+            let Out::QueryNativeProfile { request_id, .. } = frame else {
+                panic!("expected only a query")
+            };
+            query.replace(request_id);
+            true
+        })?;
+        assert!(status.verification_url.is_none() && status.input_required.is_none());
+        assert_eq!(
+            status.detail.as_deref(),
+            Some("Unrecognized Google sign-in address. Cancel this sign-in.")
+        );
+        assert!(op(&route, code(), &|_| panic!("unexpected code")).is_err());
+        event(
+            &route,
+            json!({"event":"native_profile_observed","request_id":query.borrow().clone(),"profile":null}),
+        )?;
+    }
+    Ok(())
+}
