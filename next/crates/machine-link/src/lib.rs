@@ -10,10 +10,31 @@ use actor_contract::{AnswerPermission, Attempt, Outcome, Page, Unknown, UnknownT
 pub use connection::{Challenge, Connection, Link, Trust};
 pub use history::{Action, History, Request, Session};
 
-/// A single non-retrying text write. Return only after the entire frame has
-/// been written or the stream has been abandoned. Never buffer for reconnect.
-pub trait Channel: Send {
-    fn send(&mut self, text: &str) -> Result<(), Error>;
+use account_authority::{Authority, Clock, Signal, Store};
+use std::sync::Arc;
+
+/// One non-buffering text stream. A short write continues the same frame.
+/// Only protocol and stop/permission controls use the immediate path.
+pub trait Channel: account_authority::Stream + Send {
+    fn control(&mut self, text: &str) -> Result<(), Error>;
+}
+
+/// A nonblocking last look at the session admission. Held through the last byte.
+pub trait Gate: Send + Sync {
+    fn valid(&self) -> bool;
+}
+
+/// Evidence from the native committed attempt, never from a caller's payload.
+/// The duration comes from the account's effective write policy.
+pub struct Admission {
+    pub account: String,
+    pub provider: String,
+    pub provider_account_id: machine_wire::ProviderAccountId,
+    pub place: account_authority::Place,
+    pub login: u64,
+    pub by: account_authority::By,
+    pub groups: Option<std::collections::BTreeSet<String>>,
+    pub write_ms: u64,
 }
 
 /// Atomic adapter for the service ledger. Load only the current, witnessed
@@ -23,7 +44,20 @@ pub trait Channel: Send {
 /// A failed or ambiguous commit closes the channel. Hold the returned guard
 /// through the final byte. On restart an open record is already Unknown.
 pub trait Ledger: Send {
-    type Guard;
+    type Guard: Gate;
+    type Accounts: Store;
+    type Time: Clock;
+    fn authority(&self) -> Arc<Authority<Self::Accounts, Self::Time>>;
+    /// All accounts placed here, including ones with no current worker.
+    fn accounts(&self, machine: &str) -> Result<Vec<String>, Error>;
+    fn admission(&self, request: &Request) -> Result<Admission, Error>;
+    /// Classify against the pinned program rules. Check the source and
+    /// placement, never interpret an arbitrary error string as authority.
+    fn refusal(
+        &self,
+        machine: &str,
+        frame: &machine_wire::MachineFrame,
+    ) -> Result<Option<(String, Signal)>, Error>;
     fn load(&self) -> Result<History, Error>;
     fn keep(&mut self, raw: &str) -> Result<(), Error>;
     fn commit(&mut self, next: &History, request: Option<&Request>) -> Result<Self::Guard, Error>;
@@ -38,6 +72,7 @@ pub enum Error {
     Conflict,
     Limit,
     Storage,
+    Account,
     Cursor,
     UnknownFrame,
 }
@@ -71,7 +106,7 @@ impl<L: Ledger> Link<L> {
             attempt: attempt.clone(),
             action,
         };
-        self.with(|inner| inner.dispatch(&request))
+        self.with(|inner| inner.control(&request))
             .unwrap_or_else(|_| unknown())
     }
     pub fn hibernate(&self, attempt: &Attempt) -> Outcome {
@@ -85,10 +120,10 @@ impl<L: Ledger> Link<L> {
 impl<L: Ledger> WorkerLink for Link<L> {
     type Error = Error;
     async fn start(&self, attempt: &Attempt) -> Outcome {
-        self.perform(attempt, Action::Start)
+        self.deliver(attempt, Action::Start).await
     }
     async fn write(&self, attempt: &Attempt, content: &str) -> Outcome {
-        self.perform(attempt, Action::Prompt(content.into()))
+        self.deliver(attempt, Action::Prompt(content.into())).await
     }
     async fn stop(&self, attempt: &Attempt) -> Outcome {
         self.perform(attempt, Action::Cancel)
