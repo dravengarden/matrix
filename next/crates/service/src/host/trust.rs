@@ -85,7 +85,10 @@ impl Keys {
             keygen,
             path: Self::registry(cfg),
             spent: Self::registry(cfg).with_extension("spent"),
-            service: cfg.public_name.clone(),
+            service: cfg
+                .service_id
+                .clone()
+                .unwrap_or_else(|| cfg.public_name.clone()),
             allowed: cfg.machines.clone(),
             lock: Arc::default(),
         };

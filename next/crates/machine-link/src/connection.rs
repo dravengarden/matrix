@@ -2,7 +2,7 @@ mod absence;
 mod delivery;
 mod evidence;
 mod floor;
-pub use floor::google;
+pub use floor::vendor;
 pub mod execution;
 mod silence;
 mod snapshot;

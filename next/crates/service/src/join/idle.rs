@@ -138,7 +138,13 @@ impl Joined {
                         ensure!(
                             prior + 1 == epoch
                                 && pos.through == pos.received
-                                && pos.received == pos.observed,
+                                && (pos.received == pos.observed
+                                    || tx.query_row(
+                                        "SELECT EXISTS(SELECT 1 FROM service_missing_output
+                                     WHERE session=? AND worker=? AND first=? AND last=?)",
+                                        (session, &worker, pos.received, pos.observed),
+                                        |r| r.get::<_, bool>(0),
+                                    )?),
                             "old worker not drained"
                         );
                         // A startup crash can precede the broker's refusal.

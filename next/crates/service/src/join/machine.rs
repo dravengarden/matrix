@@ -22,6 +22,14 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
         CREATE TABLE IF NOT EXISTS service_late_events(id INTEGER PRIMARY KEY, session TEXT NOT NULL, worker TEXT NOT NULL, raw TEXT NOT NULL) STRICT;
         CREATE TABLE IF NOT EXISTS service_ends(session TEXT, epoch INTEGER, worker TEXT NOT NULL,
             target TEXT NOT NULL, effect TEXT UNIQUE NOT NULL, reported INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(session,epoch)) STRICT;
+        CREATE TABLE IF NOT EXISTS service_reported_crashes(
+            scope TEXT, session TEXT, epoch INTEGER, worker TEXT, detail BLOB,
+            PRIMARY KEY(scope,session,epoch,worker,detail)
+        ) STRICT;
+        CREATE TABLE IF NOT EXISTS service_answer_refusals(
+            id INTEGER PRIMARY KEY, session TEXT NOT NULL, worker TEXT NOT NULL,
+            position INTEGER NOT NULL, UNIQUE(session,worker,position)
+        ) STRICT;
         CREATE TABLE IF NOT EXISTS service_unbound(
             id INTEGER PRIMARY KEY, session TEXT NOT NULL, worker TEXT NOT NULL,
             position INTEGER NOT NULL, UNIQUE(session,worker,position)
@@ -69,6 +77,63 @@ impl<R: MachineRoute> MachineJournal<R> {
     }
     fn db(&self) -> &Journal {
         &self.service.db
+    }
+    // Process each inventory entry separately. A reviewed crash must neither
+    // stop workers again nor mask another worker's new refusal in the same frame.
+    fn report_crash(
+        &self,
+        view: &View,
+        worker: &str,
+        detail: Option<&str>,
+        report: super::account::AccountRefusal,
+    ) -> Result<(), Error> {
+        use sha2::{Digest, Sha256};
+        let scope = &self.service.scope;
+        let binding = &view.binding;
+        // Broker placeholders reuse their name across starts. Do not retain
+        // provider text or make the identity depend on the replay cursor.
+        let digest = Sha256::new()
+            .chain_update([u8::from(detail.is_some())])
+            .chain_update(detail.unwrap_or_default())
+            .finalize();
+        let key = (
+            scope,
+            &binding.launch.session_id,
+            binding.epoch,
+            worker,
+            &digest[..],
+        );
+        let recorded = self
+            .db()
+            .read_with(|tx| {
+                Ok(tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM service_reported_crashes
+                 WHERE scope=? AND session=? AND epoch=? AND worker=? AND detail=?)",
+                    key,
+                    |row| row.get::<_, bool>(0),
+                )?)
+            })
+            .map_err(storage)?;
+        if recorded {
+            return Ok(());
+        }
+        if report.stop_workers {
+            self.route.stop_workers(scope);
+        }
+        // Never suppress a refusal if the authority failed to store it.
+        self.authority
+            .signal(scope, report.signal)
+            .map_err(|_| Error::Account)?;
+        self.db()
+            .write_with(|tx| {
+                tx.execute(
+                    "INSERT INTO service_reported_crashes(scope,session,epoch,worker,detail)
+                 VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING",
+                    key,
+                )?;
+                Ok(())
+            })
+            .map_err(storage)
     }
     fn candidate(&self, request: &Request) -> Result<super::Reservation, Error> {
         self.service
@@ -208,6 +273,21 @@ pub(super) fn receipt(tx: &Transaction<'_>, scope: &str, id: &str) -> Result<Opt
 
 // A transcript position stays bound to the original evidence even if the
 // command ID is assigned later. Dismissal records a separate person receipt.
+pub(super) fn answer_refusal(tx: &Transaction<'_>, session: &str) -> Result<Option<String>> {
+    Ok(tx.query_row(
+        "SELECT 'refusal:' || u.id FROM service_answer_refusals u WHERE u.session=? AND NOT EXISTS
+         (SELECT 1 FROM service_reviews r WHERE r.session=u.session AND r.input_id='refusal:' || u.id)
+         ORDER BY u.id LIMIT 1", [session], |r|r.get(0)
+    ).optional()?)
+}
+
+pub(super) fn pending_review(tx: &Transaction<'_>, session: &str) -> Result<Option<String>> {
+    if let Some(id) = answer_refusal(tx, session)? {
+        return Ok(Some(id));
+    }
+    unbound(tx, session)
+}
+
 pub(super) fn unbound(tx: &Transaction<'_>, session: &str) -> Result<Option<String>> {
     Ok(tx.query_row(
         "SELECT 'unbound:' || u.id FROM service_unbound u WHERE u.session=? AND NOT EXISTS
@@ -319,7 +399,7 @@ fn person_stop(tx: &Transaction<'_>, session: &str, item: &str) -> Result<bool> 
 fn available(tx: &Transaction<'_>, request: &Request, v: &View, item: &str) -> Result<bool> {
     let a = &request.attempt;
     if !matches!(request.action, Action::Cancel | Action::Hibernate)
-        && unbound(tx, &a.session)?.is_some()
+        && pending_review(tx, &a.session)?.is_some()
     {
         return Ok(false);
     }
@@ -398,14 +478,14 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
     type Guard = R::Guard;
     type Time = R::Time;
     type Accounts = Journal;
-    fn google_provider(&self, session: &str) -> Result<bool, Error> {
+    fn plugin_vendor(&self, session: &str) -> Result<Option<machine_link::Vendor>, Error> {
         // A binding can precede creation. Every write checks the registered
         // digest again before claim, which itself requires registration.
         Ok(self
             .service
             .find_registration(session)
             .map_err(storage)?
-            .is_some_and(|reg| self.service.google(&reg)))
+            .and_then(|reg| self.service.plugin_vendor(&reg)))
     }
     fn execution(&self) -> Option<Arc<dyn machine_link::Execution>> {
         self.service
@@ -514,18 +594,39 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
     ) -> Result<Option<(String, ac::Signal)>, Error> {
         let scope = &self.service.scope;
         let Some(report) = super::account::classify(
+            self,
             scope,
             self.route.machine(),
             machine,
             frame,
-            |s, w| {
-                if self.route.policy().is_none() {
-                    return Ok(None);
-                }
-                self.db().read_with(|tx| {
+            super::account::Hooks {
+                crash: &|view, worker, detail, report| {
+                    self.report_crash(view, worker, detail, report)?;
+                    Ok(None)
+                },
+                lookup: &|s, w| {
+                    if self.route.policy().is_none() {
+                        return Ok(None);
+                    }
+                    self.db().read_with(|tx| {
                   let past=tx.query_row("SELECT body FROM service_past_workers WHERE session=? AND worker=?",(s,w),|r|r.get::<_,Vec<u8>>(0)).optional()?;
                   match past {Some(bytes)=>Ok(Some(serde_json::from_slice(&bytes)?)),None=>view(tx,s)}
                }).map_err(storage)
+                },
+                pause: &|session, worker, position| {
+                    // Persist before ACK or replay advancement. Keep the key after
+                    // dismissal so replay cannot recreate a reviewed pause.
+                    self.db()
+                        .write_with(|tx| {
+                            tx.execute(
+                                "INSERT INTO service_answer_refusals(session,worker,position)
+                        VALUES(?,?,?) ON CONFLICT(session,worker,position) DO NOTHING",
+                                (session, worker, position),
+                            )?;
+                            Ok(())
+                        })
+                        .map_err(storage)
+                },
             },
         )?
         else {

@@ -34,6 +34,7 @@
       <button id="new"><span aria-hidden="true">＋</span> New session</button>
       <h2>Sessions <span id="total"></span></h2>
       <nav id="list"></nav>
+      <button id="loginOpen" hidden>Provider sign-in</button>
       <footer>Matrix · Sessions</footer>
     </aside>
     <button id="shade" aria-label="Dismiss session list" tabindex="-1"></button>
@@ -89,9 +90,7 @@
               placeholder="What would you like to work on?"
             ></textarea>
           </label>
-          <p>
-            Choose a unique session ID and an available provider.
-          </p>
+          <p>Choose a unique session ID and an available provider.</p>
           <button class="primary" id="createButton">Create session</button>
         </form>
       </section>
@@ -119,5 +118,54 @@
         </form>
       </section>
     </main>
+    <dialog id="login" aria-labelledby="loginTitle">
+      <div class="row">
+        <h2 id="loginTitle">Provider sign-in</h2>
+        <button type="button" id="loginClose" aria-label="Close sign-in">
+          ×
+        </button>
+      </div>
+      <p id="loginState" role="status"></p>
+      <div id="loginChallenge" hidden>
+        <p>
+          Open this address in your browser. Only use a code for a sign-in you
+          started.
+        </p>
+        <div id="loginUrl" dir="ltr"></div>
+        <div id="loginCode" dir="ltr" hidden></div>
+        <small id="loginExpiry"></small>
+        <form id="loginForm" hidden autocomplete="off">
+          <label
+            >Code from the sign-in page
+            <input
+              id="loginInput"
+              type="password"
+              maxlength="4096"
+              autocomplete="off"
+              spellcheck="false"
+              autocapitalize="off"
+              autocorrect="off"
+              required
+            />
+          </label>
+          <button id="loginSubmit" class="primary" type="submit">
+            Submit code
+          </button>
+        </form>
+      </div>
+      <div id="loginReady" hidden>
+        <p>
+          Signing in again keeps old conversations readable. To continue
+          with the new login, create a new session.
+        </p>
+        <button type="button" class="primary" id="loginBegin">
+          Start sign-in
+        </button>
+      </div>
+      <div class="row">
+        <button type="button" id="loginCheck" hidden>Check status</button>
+        <button type="button" id="loginCancel" hidden>Cancel sign-in</button>
+      </div>
+    </dialog>
   </body>
 </html>

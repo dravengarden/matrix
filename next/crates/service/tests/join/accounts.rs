@@ -1,0 +1,379 @@
+use super::*;
+const SECOND: &str = "22222222-3333-4444-5555-666666666666";
+const SERVICE: &str = "svc-0123456789abcdef0123456789abcdef";
+fn pair(root: &Path, separate: bool) -> Result<PathBuf> {
+    // Successful routing needs two usable accounts without a Google floor.
+    placements(root, separate, "codex")
+}
+fn placements(root: &Path, separate: bool, provider: &str) -> Result<PathBuf> {
+    let path = prepare(root)?;
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    cfg["service_id"] = json!(SERVICE);
+    let dir = root.join("other");
+    fs::create_dir(&dir)?;
+    let (version, digest) = native::named(&dir, provider)?;
+    let mut a = cfg["account"].clone();
+    a["provider"] = json!(provider);
+    a["provider_account_id"] = json!(SECOND);
+    a["provider_version"] = version;
+    a["provider_generation_digest"] = json!(digest);
+    a["provider_directory"] = json!(dir);
+    a["provider_policy"] = json!(dir.join("grant"));
+    if separate {
+        a["place"]["machine"] = json!("second");
+        a["policy"]["places"] = json!([a["place"]]);
+        cfg["machines"]["second"] = json!(format!("{:x}", Sha256::digest(b"second-token")));
+    }
+    cfg["accounts"] = json!({"other":a});
+    if provider == "antigravity" {
+        let package = root.join("other-pack");
+        fs::create_dir(&package)?;
+        fs::copy(dir.join("manifest.json"), package.join("manifest.json"))?;
+        let pin = Directory::read(&package)?.digest().to_owned();
+        cfg["provider_kinds"][&pin] = json!("antigravity");
+        cfg["plugins"].as_array_mut().unwrap().push(json!({"directory":package,"digest":pin,"effects":{"start_worker":"lookup","login":"never_repeat"}}));
+    }
+    fs::write(&path, cfg.to_string())?;
+    Ok(path)
+}
+async fn other(host: &Process, cmd: Value) -> Result<Value> {
+    let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+    let (code, body) = host
+        .request("/v1/account/other", Some(&cmd.to_string()), &headers)
+        .await?;
+    ensure!(code == 200, "account {code}: {body}");
+    Ok(serde_json::from_str(&body)?)
+}
+async fn scoped(host: &Process, uuid: &str, command: &Value) -> Result<Value> {
+    let scope = if uuid == SECOND { "other" } else { "fixture" };
+    let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+    let (status, body) = host
+        .request(
+            &format!("/accounts/{scope}/v1/commands"),
+            Some(&command.to_string()),
+            &headers,
+        )
+        .await?;
+    ensure!(status == 200, "{status} {body}");
+    Ok(serde_json::from_str(&body)?)
+}
+async fn start(
+    host: &Process,
+    ws: &mut Socket,
+    s: &str,
+    scoped_create: bool,
+    uuid: &str,
+) -> Result<Value> {
+    let create = json!({"tag":"create","session":s,"provider":"codex","operation":"create"});
+    if !scoped_create {
+        api(host, &create).await?;
+    } else {
+        scoped(host, uuid, &create).await?;
+    }
+    let start = workers::next(ws, "ensure_session").await?;
+    assert_eq!(start["session"]["session_id"], s);
+    assert_eq!(start["session"]["provider_account_id"], uuid);
+    Ok(start)
+}
+async fn adopt(host: &Process, ws: &mut Socket, wrong: bool) -> Result<()> {
+    let status = json!({"tag":"status"});
+    let version =
+        serde_json::from_slice::<Value>(include_bytes!("../../../../plugins/codex/manifest.json"))?
+            ["version"]
+            .clone();
+    let digest = format!("sha256:{:x}", Sha256::digest(b"generation"));
+    let inventory = json!({"type":"event","event":{"event":"plugin_inventory","observed_at_ms":1,"plugins":[{
+        "plugin_id":"codex","plugin_version":version,"plugin_kind":"agent_provider","generation_digest":digest,
+        "contract_fingerprint":"contract","state":"active","active_session_leases":0,"replica_state":"absent","materialization_state":"not_installed"}]}});
+    ws.send(Message::Text(inventory.to_string().into())).await?;
+    let cmd = json!({"tag":"adopt","account_id":SECOND,"generation":7,"request_id":"login"});
+    timeout(Duration::from_secs(2), async {
+        while other(host, cmd.clone()).await.is_err() {
+            tokio::time::sleep(Duration::from_millis(20)).await
+        }
+    })
+    .await?;
+    let q = read(ws).await.context("profile query")?;
+    assert_eq!(q["command"]["command"], "query_native_profile");
+    assert_eq!(q["command"]["account_id"], SECOND);
+    assert_eq!(q["command"]["generation"], 7);
+    assert_eq!(q["command"]["login_request_id"], "login");
+    let reply = json!({"type":"event","event":{"event":"native_profile_observed","request_id":q["command"]["request_id"],"profile":{
+        "account_id":if wrong{UUID}else{SECOND},"provider_id":"codex","request_id":"login","generation":7,
+        "method":"chatgpt-subscription","provider_version":version,"generation_digest":digest,
+        "auth_contract_fingerprint":"native","identity":{"authority":"example","subject":"synthetic"}}}});
+    ws.send(Message::Text(reply.to_string().into())).await?;
+    if wrong {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(other(host, status).await?["login_confirmed"], false);
+    } else {
+        timeout(Duration::from_secs(3), async {
+            while other(host, status.clone()).await.unwrap()["login_confirmed"] != true {
+                tokio::time::sleep(Duration::from_millis(20)).await
+            }
+        })
+        .await?;
+    }
+    Ok(())
+}
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn shared_line_bad_receipt_and_suspension_are_local() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let cfg = pair(root.path(), false)?;
+    let host = Process::start(&cfg).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut ws = online(&host, &key, &enc).await?;
+    other(
+        &host,
+        json!({"tag":"open","number":1,"approval":"own login"}),
+    )
+    .await?;
+    adopt(&host, &mut ws, true).await?;
+    let first = start(&host, &mut ws, "n-a", true, UUID).await?;
+    adopt(&host, &mut ws, false).await?;
+    send(
+        &mut ws,
+        json!({"type":"snapshot","worker":snapshot(&first)}),
+    )
+    .await?;
+    event(&mut ws, 1, json!({"event":"ready"})).await?;
+    api(
+        &host,
+        &json!({"tag":"prompt","session":"n-a","operation":"ask","text":"test"}),
+    )
+    .await?;
+    let prompt = workers::next(&mut ws, "prompt").await?;
+    let id = &prompt["command_id"];
+    event(
+        &mut ws,
+        2,
+        json!({"event":"turn_started","turn_id":id,"command_id":id}),
+    )
+    .await?;
+    event(&mut ws,3,json!({"event":"turn_ended","turn_id":id,"stop_reason":r#"error: Internal error: {"codexErrorInfo":"misalignmentPolicyViolation"}"#})).await?;
+    assert!(!wait_holds(&host).await?.is_empty());
+    workers::next(&mut ws, "hibernate_session").await?;
+    assert_eq!(
+        other(&host, json!({"tag":"status"})).await?["holds"],
+        json!([])
+    );
+    let second = start(&host, &mut ws, "n-b", true, SECOND).await?;
+    assert_eq!(second["session"]["provider_auth_generation"], 7);
+    host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn lost_second_line_does_not_recover_first_account() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = pair(root.path(), true)?;
+    let host = Process::start(&path).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut first = online(&host, &key, &enc).await?;
+    let second_key = root.path().join("second-key");
+    let encryption = STANDARD.encode([2; 32]);
+    let enrollment = serde_json::to_string(&EnrollmentRequest {
+        token: "second-token",
+        public_key: &keypair(&second_key)?,
+        encryption_public_key: &encryption,
+    })?;
+    let (status, reply) = host.http("/api/machine/enroll", Some(&enrollment)).await?;
+    assert_eq!(status, 200);
+    let receipt: Value = serde_json::from_str(&reply)?;
+    assert_eq!(receipt["service_id"], SERVICE);
+    assert_eq!(receipt["machine_id"], "second");
+    let mut second = prove_on(&host, &second_key, &encryption, false, "second").await?;
+    let hello = read(&mut second).await?;
+    read(&mut second).await?;
+    let mut inv = frame("runtime");
+    inv["frame"]["controller_epoch"] = hello["controller_epoch"].clone();
+    second.send(Message::Text(inv.to_string().into())).await?;
+    other(&host, json!({"tag":"open","number":1,"approval":"allowed"})).await?;
+    adopt(&host, &mut second, false).await?;
+    start(&host, &mut second, "n-other", true, SECOND).await?;
+    drop(second);
+    timeout(Duration::from_secs(3), async {
+        while host.health().await.unwrap()["machine_away_since_ms"]["second"].is_null() {
+            tokio::time::sleep(Duration::from_millis(10)).await
+        }
+    })
+    .await?;
+    assert!(host.health().await?["machine_away_since_ms"]["fixture"].is_null());
+    start(&host, &mut first, "n-a", true, UUID).await?;
+    host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn full_queue_does_not_block_another_account() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let cfg = pair(root.path(), false)?;
+    let host = Process::start(&cfg).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut ws = online(&host, &key, &enc).await?;
+    other(&host, json!({"tag":"open","number":1,"approval":"allowed"})).await?;
+    adopt(&host, &mut ws, false).await?;
+    start(&host, &mut ws, "n-a", true, UUID).await?;
+    for i in 0..128 {
+        api(
+            &host,
+            &json!({"tag":"prompt","session":"n-a","operation":format!("ask{i}"),"text":"queued"}),
+        )
+        .await?;
+    }
+    let err = api(
+        &host,
+        &json!({"tag":"prompt","session":"n-a","operation":"overflow","text":"extra"}),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("limit"), "{err}");
+    start(&host, &mut ws, "n-other", true, SECOND).await?;
+    host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn same_provider_never_falls_back_after_restart() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = prepare(root.path())?;
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    let mut a = cfg["account"].clone();
+    a["provider_account_id"] = json!(SECOND);
+    cfg["accounts"] = json!({"other":a});
+    fs::write(&path, cfg.to_string())?;
+    let host = Process::start(&path).await?;
+    let create = json!({"tag":"create","session":"n-bound","provider":"codex","operation":"create","first":"kept"});
+    assert!(api(&host, &create).await.is_err());
+    let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+    let (status, body) = host
+        .request(
+            "/accounts/other/v1/commands",
+            Some(&create.to_string()),
+            &headers,
+        )
+        .await?;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&body)?["start"]["tag"],
+        "held"
+    );
+    let view = Command::new(BIN)
+        .arg("account")
+        .arg(&path)
+        .args(["--scope", "other", "status"])
+        .output()?;
+    assert!(view.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&view.stdout)?["login_confirmed"],
+        false
+    );
+    host.stop().await?;
+    cfg.as_object_mut().unwrap().remove("accounts");
+    fs::write(&path, cfg.to_string())?;
+    let host = Process::start(&path).await?;
+    let item = api(&host, &json!({"tag":"history","session":"n-bound"})).await?;
+    assert_eq!(item["items"][0]["text"], "kept");
+    assert!(
+        api(
+            &host,
+            &json!({"tag":"resume","session":"n-bound","operation":"resume"})
+        )
+        .await
+        .is_err()
+    );
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut ws = online(&host, &key, &enc).await?;
+    start(&host, &mut ws, "n-new", false, UUID).await?;
+    host.stop().await
+}
+#[test]
+fn rejects_ambiguous_identity_and_bad_service_ids() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = setup(root.path())?;
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    for bad in [
+        "svc-1",
+        "svc-zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        "bad-0123456789abcdef0123456789abcdef",
+    ] {
+        cfg["service_id"] = json!(bad);
+        fs::write(&path, cfg.to_string())?;
+        assert!(Config::read(&path).is_err());
+    }
+    cfg["service_id"] = json!(SERVICE);
+    cfg["account"] = account();
+    fs::write(&path, cfg.to_string())?;
+    Config::read(&path)?;
+    cfg["accounts"] = json!({"other":account()});
+    fs::write(&path, cfg.to_string())?;
+    assert!(Config::read(&path).is_err());
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn damaged_stored_receipt_closes_only_its_placement() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = pair(root.path(), false)?;
+    {
+        let db = Journal::open(&root.path().join("ledger"), &root.path().join("witness"))?;
+        db.write_with(|tx| {
+            assert_eq!(
+                tx.execute(
+                    "UPDATE native_logins SET identity_hash='invalid' WHERE scope='fixture'",
+                    []
+                )?,
+                1
+            );
+            Ok(())
+        })?;
+    }
+    let host = Process::start(&path).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut ws = online(&host, &key, &enc).await?;
+    let result = scoped(
+        &host,
+        UUID,
+        &json!({"tag":"create","session":"n-a","provider":"codex","operation":"create"}),
+    )
+    .await?;
+    assert_eq!(result["start"]["tag"], "held");
+    other(&host, json!({"tag":"open","number":1,"approval":"allowed"})).await?;
+    adopt(&host, &mut ws, false).await?;
+    start(&host, &mut ws, "n-b", true, SECOND).await?;
+    host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn other_google_account_needs_its_machine_floor() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = placements(root.path(), false, "antigravity")?;
+    let host = Process::start(&path).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut ws = online(&host, &key, &enc).await?;
+    other(&host, json!({"tag":"open","number":1,"approval":"allowed"})).await?;
+    assert!(
+        other(&host, json!({"tag":"begin_login","operation":"browser"}))
+            .await
+            .is_err()
+    );
+    let held = api(
+        &host,
+        &json!({"tag":"create","session":"n-google","provider":"antigravity","operation":"create"}),
+    )
+    .await?;
+    assert_eq!(held["start"]["tag"], "held");
+    api(
+        &host,
+        &json!({"tag":"create","session":"n-a","provider":"codex","operation":"create"}),
+    )
+    .await?;
+    let start = read(&mut ws).await?;
+    let command = &start["frame"]["command"];
+    assert_eq!(command["command"], "ensure_session", "{start}");
+    assert_eq!(command["session"]["session_id"], "n-a");
+    host.stop().await
+}

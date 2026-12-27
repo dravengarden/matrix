@@ -184,7 +184,23 @@ async fn altered_launch_provider_holds_without_claiming() -> Result<()> {
         link.enroll(enrollment()).unwrap();
         let mut route = session(SESSION, None);
         route.launch.provider = provider.into();
-        link.bind(route).unwrap();
+        let link = if provider == "claude-code" {
+            assert_eq!(link.bind(route.clone()), Err(Error::Untrusted));
+            // Declare the fixture with the authority, then simulate a
+            // mismatched restored launch to exercise the separate write gate.
+            link.bind(session(SESSION, None)).unwrap();
+            drop(link);
+            let mut adapter =
+                account::adapter(lab.db.clone(), lab.service.clone(), lab.store.clone());
+            let old = adapter.view(SESSION).unwrap().unwrap();
+            let mut restored = old.clone();
+            restored.binding = route;
+            adapter.bind(&restored, Some(&old), None).unwrap();
+            Link::new("node".into(), adapter, lab.store.clone())
+        } else {
+            link.bind(route).unwrap();
+            link
+        };
         let peer = lab.peer();
         let _c = open(&link, &peer, "one", vec![]);
         call(&lab.service,json!({"tag":"create","provider":"fixture","session":SESSION,"operation":"one","first":"first"})).await?;

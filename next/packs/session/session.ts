@@ -60,6 +60,8 @@ const reasons: Readonly<Record<S.T_Code, string>> = {
 function apply(s: S.T_State, r: S.T_CoreReply): Result {
   const c = r.state;
   const base = { ...s, cursor: c, reason: reasons[r.code] };
+  if (r.action === "stop") base.paused_by_stop = true;
+  if (!c.stopped || c.phase === "cold") delete base.paused_by_stop;
   const attempt = {
     session: s.session,
     epoch: c.epoch,
@@ -299,17 +301,70 @@ function afterIdle(ctx: Context, s: S.T_State, c: S.T_Submit): Result {
     ? change({ ...held, reason: started.reason }, started.reason)
     : started;
 }
+function afterStop(ctx: Context, s: S.T_State, c: S.T_Submit): Result {
+  const choice = c.after_stop;
+  const { queue, stopped, phase, stop_id, missing_until } = s.cursor;
+  if (
+    s.paused_by_stop !== true ||
+    !stopped ||
+    s.restored ||
+    c.prompt.by !== "person" ||
+    (phase !== "ready" && phase !== "running")
+  ) {
+    return choice === undefined
+      ? afterIdle(ctx, s, c)
+      : decline(s, "This queue is no longer waiting for a decision.");
+  }
+  if (stop_id !== undefined || missing_until !== 0)
+    return decline(s, "Wait for the previous turn to stop.");
+  if (queue.length !== 0 && choice === undefined)
+    return decline(
+      s,
+      "Choose whether to send or drop the older queued prompts.",
+    );
+  if (
+    choice !== undefined &&
+    (queue.length === 0 ||
+      choice.prompts.length !== queue.length ||
+      queue.some((id, i) => choice.prompts[i] !== id))
+  )
+    return decline(s, "The queue changed. Review it again.");
+  // Submit while still stopped. If either decision fails, publish neither.
+  const base =
+    choice?.action === "drop"
+      ? {
+          ...s,
+          prompts: s.prompts.filter((p) => !queue.includes(p.id)),
+          cursor: { ...s.cursor, queue: [] },
+        }
+      : s;
+  const queued = submit(ctx, base, c.prompt);
+  if (queued instanceof S.Refusal) return queued;
+  if (queued.declined === true) return decline(s, queued.reason);
+  const resumed = advance(
+    ctx,
+    { ...queued.state, paused_by_stop: false },
+    { operation: "resume" },
+  );
+  if (resumed instanceof S.Refusal) return resumed;
+  return resumed.declined === true ? decline(s, resumed.reason) : resumed;
+}
+
 export function command(ctx: Context, s: S.T_State, c: S.T_Command): Result {
   switch (c.tag) {
     case "create":
       return decline(s, "Session already exists.");
     case "submit":
-      return afterIdle(ctx, s, c);
+      return afterStop(ctx, s, c);
     case "start":
       return startWorker(ctx, s, c);
     case "resume":
       return c.by === "person"
-        ? advance(ctx, { ...s, normal_idle: false }, { operation: "resume" })
+        ? advance(
+            ctx,
+            { ...s, normal_idle: false, paused_by_stop: false },
+            { operation: "resume" },
+          )
         : decline(s, "Only a person can resume.");
     case "stop":
       return c.prompt === s.cursor.current

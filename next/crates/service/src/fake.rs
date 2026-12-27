@@ -341,6 +341,7 @@ impl Session {
         }
         RecordPage {
             tag: RecordTag::Record,
+            stopped_queue: None,
             next: None,
             summary,
             items,
@@ -478,6 +479,13 @@ impl Memory {
         }
         match request {
             Request::Prompt(x) => {
+                if x.after_stop.is_some() {
+                    return Err(problem(
+                        "after_stop",
+                        "Queue decisions require the joined service.",
+                        "unsupported",
+                    ));
+                }
                 if s.items.len() >= 32 {
                     return Err(problem(
                         "text",

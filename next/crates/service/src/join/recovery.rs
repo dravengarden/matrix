@@ -61,6 +61,18 @@ impl Joined {
                 reason: detail.into(),
             }));
         }
+        if let Some(input_id) = self
+            .db
+            .read_with(|tx| machine::answer_refusal(tx, session))?
+        {
+            return Ok(Some(InputIssue {
+                input_id,
+                state: IssueState::Held,
+                reason:
+                    "The model refused to answer. Review this session before continuing its queue."
+                        .into(),
+            }));
+        }
         if let Some(v) = self.db.read_with(|tx| machine::view(tx, session))? {
             if !Self::permits_launch(&reg.provider, &v.binding.launch.provider) {
                 return Ok(Some(InputIssue {
@@ -163,7 +175,7 @@ impl Joined {
     pub(super) fn blocked(&self, session: &str) -> Result<bool> {
         if self
             .db
-            .read_with(|tx| machine::unbound(tx, session))?
+            .read_with(|tx| machine::pending_review(tx, session))?
             .is_some()
         {
             return Ok(true);
@@ -303,10 +315,13 @@ impl Joined {
                 break;
             }
             for actor in actors {
-                if let Some(session) = actor.strip_prefix("session:") {
+                if let Some(session) = actor.strip_prefix("session:")
+                    && self.owns(session)?
+                {
                     work.entry(session.into()).or_default();
                 }
                 if let Some(session) = actor.strip_prefix("end:")
+                    && self.owns(session)?
                     && self.drain_control(&actor, now).is_err()
                 {
                     self.dispatch_status(session, true)?;
@@ -330,6 +345,9 @@ impl Joined {
             }
             for entry in page {
                 cursor = entry.ordinal;
+                if !self.owns(&entry.session)? {
+                    continue;
+                }
                 work.entry(entry.session).or_default().push(entry.epoch);
             }
         }
@@ -425,6 +443,7 @@ fn execution_offline_is_visible() -> Result<()> {
     };
     assert!(network.place("worker", &mut launch).is_err());
     let reg = Registration {
+        scope: None,
         owner: Principal::Person("owner".into()),
         provider: "fixture".into(),
         digest: "digest".into(),

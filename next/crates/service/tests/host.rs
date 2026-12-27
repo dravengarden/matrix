@@ -269,16 +269,26 @@ async fn dial(process: &Process, key: &Path, encryption: &str) -> Result<Socket>
     prove(process, key, encryption, false).await
 }
 async fn prove(process: &Process, key: &Path, encryption: &str, large: bool) -> Result<Socket> {
+    prove_on(process, key, encryption, large, "fixture").await
+}
+async fn prove_on(
+    process: &Process,
+    key: &Path,
+    encryption: &str,
+    large: bool,
+    machine: &str,
+) -> Result<Socket> {
     let (mut socket, challenge) = challenge(process).await?;
     let id = challenge["challenge_id"].as_str().unwrap();
     let nonce = challenge["nonce"].as_str().unwrap();
     let expiry = challenge["expires_at_ms"].to_string();
     let mut hello = frame("hello");
+    hello["hello"]["machine_id"] = json!(machine);
     let fields = [
         id,
         nonce,
         &expiry,
-        "fixture",
+        machine,
         "linux",
         "test",
         "outbound_tls",
