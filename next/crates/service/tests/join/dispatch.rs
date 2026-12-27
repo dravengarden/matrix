@@ -169,3 +169,51 @@ async fn one_wake_drains_more_than_one_page() -> Result<()> {
     assert!(db.unresolved(0, 1)?.is_empty());
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn reopen_drains_every_page_without_a_link() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("db");
+    let stamp = root.path().join("generation");
+    let db = Journal::create(&path, &stamp)?;
+    Joined::install_events(&db)?;
+    let cat = catalog().await?;
+    let s = Joined::new(db.clone(), cat.clone(), "fixture".into());
+    create(&s, "n-a").await?;
+    create(&s, "n-b").await?;
+    let sources: Vec<_> = (0..35)
+        .map(|n| {
+            (
+                if n % 2 == 0 { "n-a" } else { "n-b" },
+                format!("worker-{n}"),
+            )
+        })
+        .collect();
+    db.write_with(|tx|{
+        for (session,worker) in &sources {
+            let stream=transcript::Stream::new(session,worker)?;
+            for n in 1..=2 {
+                let raw=frame(json!({"type":"worker_event","session_id":session,"worker_epoch":worker,"runtime_seq":n,"event":{"event":"update","update":{"progress":n}}}));
+                stream.receive(tx,raw)?;
+            }
+        }
+        Ok(())
+    })?;
+    drop(s);
+    drop(db);
+    let db = Journal::open(&path, &stamp)?;
+    let reopened = Joined::new(db.clone(), cat, "fixture".into());
+    assert!(reopened.recover(5).await?.is_empty());
+    db.read_with(|tx| {
+        for (session, worker) in &sources {
+            let position = transcript::Stream::new(session, worker)?.position(tx)?;
+            assert_eq!(position.through, 2, "undrained stream {worker}");
+        }
+        assert!(transcript::streams(tx, transcript::Streams::Pending, 0, 1)?.is_empty());
+        Ok(())
+    })?;
+    assert!(reopened.recover(6).await?.is_empty());
+    assert!(db.unresolved(0, 1)?.is_empty());
+    Ok(())
+}
