@@ -1,0 +1,139 @@
+use super::*;
+use rusqlite::{OptionalExtension, params};
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS execution_sessions(
+ session TEXT PRIMARY KEY, service TEXT NOT NULL, intent BLOB NOT NULL,
+ state BLOB NOT NULL, binding BLOB, epoch TEXT, stored INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS execution_operations(
+ session TEXT NOT NULL, epoch TEXT NOT NULL, operation TEXT NOT NULL, body BLOB NOT NULL,
+ PRIMARY KEY(session,operation));";
+
+impl Relay {
+    pub(super) fn reserve(&self) -> Result<()> {
+        self.db.write_with(|tx| {
+            tx.execute_batch(SCHEMA)?;
+            tx.execute(
+                "INSERT INTO execution_sessions(session,service,intent,state) VALUES(?,?,?,?)",
+                params![
+                    self.session,
+                    self.service,
+                    serde_json::to_vec(&self.intent)?,
+                    serde_json::to_vec(&self.state)?
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub(super) fn record(&mut self, state: State) -> Result<()> {
+        self.state = State::Held(Reason::Storage);
+        self.db.write_with(|tx| {
+            ensure!(
+                tx.execute(
+                    "UPDATE execution_sessions SET state=?,binding=?,epoch=? WHERE session=?",
+                    params![
+                        serde_json::to_vec(&state)?,
+                        self.binding.as_ref().map(serde_json::to_vec).transpose()?,
+                        self.worker.as_ref().map(|(_, e)| e),
+                        self.session
+                    ]
+                )? == 1,
+                "missing execution owner"
+            );
+            Ok(())
+        })?;
+        self.state = state;
+        Ok(())
+    }
+
+    /// For the startup inventory only. No line, binding or unfinished action
+    /// is reconstructed as live authority after a process loss.
+    pub fn after_restart(db: &Journal, session: &str) -> Result<Option<State>> {
+        db.read_with(|tx| {
+            if !tx
+                .prepare("SELECT 1 FROM sqlite_master WHERE name='execution_sessions'")?
+                .exists([])?
+            {
+                return Ok(None);
+            }
+            let state = tx
+                .query_row(
+                    "SELECT state FROM execution_sessions WHERE session=?",
+                    [session],
+                    |r| r.get::<_, Vec<u8>>(0),
+                )
+                .optional()?;
+            state
+                .map(|s| {
+                    Ok(match serde_json::from_slice(&s)? {
+                        terminal @ (State::Closed | State::Held(_)) => terminal,
+                        State::Closing => State::Held(Reason::UnconfirmedClose),
+                        State::Running => State::Held(Reason::UnknownCall),
+                        _ => State::Held(Reason::Interrupted),
+                    })
+                })
+                .transpose()
+        })
+    }
+
+    pub(super) fn admit(&self, command: Command) -> Result<Option<(Command, Expected)>> {
+        let (_, epoch) = self
+            .worker
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("no execution owner"))?;
+        match command {
+            Command::Describe => Ok(Some((command, Expected::Ready))),
+            Command::Events { wait_ms, .. } if wait_ms <= p::MAX_WAIT_MS => {
+                Ok(Some((command, Expected::Events)))
+            }
+            Command::Observe {
+                ref operation_id,
+                wait_ms,
+            } if wait_ms <= p::MAX_WAIT_MS && p::valid_operation_id(operation_id) => {
+                let known = self.db.read_with(|tx| {
+                    let mut query = tx.prepare(
+                        "SELECT 1 FROM execution_operations
+                         WHERE session=? AND epoch=? AND operation=?",
+                    )?;
+                    Ok(query.exists(params![self.session, epoch, operation_id])?)
+                })?;
+                Ok(known.then_some((command, Expected::Operation)))
+            }
+            Command::Invoke {
+                invocation,
+                wait_ms,
+            } if wait_ms <= p::MAX_WAIT_MS && invocation.validate() => {
+                let body = serde_json::to_vec(&invocation)?;
+                self.db.write_with(|tx| {
+                    // Compare exact private bytes, including opaque parameters.
+                    let previous = tx.query_row(
+                        "SELECT epoch,body FROM execution_operations WHERE session=? AND operation=?",
+                        params![self.session, invocation.operation_id],
+                        |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?)),
+                    ).optional()?;
+                    if let Some((owner, previous)) = previous {
+                        if owner != *epoch || previous != body {
+                            return Ok(None);
+                        }
+                        let lookup = Command::Observe { operation_id: invocation.operation_id, wait_ms };
+                        return Ok(Some((lookup, Expected::Operation)));
+                    }
+                    // Stop at 256 MiB per session. Eviction would permit replay.
+                    let rows = tx.execute(
+                        "UPDATE execution_sessions SET stored=stored+?1
+                         WHERE session=?2 AND epoch=?3 AND state=?4 AND stored+?1<=268435456",
+                        params![body.len() as i64, self.session, epoch, serde_json::to_vec(&State::Running)?],
+                    )?;
+                    ensure!(rows == 1, "execution unavailable or storage full");
+                    tx.execute(
+                        "INSERT INTO execution_operations(session,epoch,operation,body) VALUES(?,?,?,?)",
+                        params![self.session,epoch,invocation.operation_id,body],
+                    )?;
+                    Ok(Some((Command::Invoke { invocation, wait_ms }, Expected::Operation)))
+                })
+            }
+            _ => Ok(None),
+        }
+    }
+}

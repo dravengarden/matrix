@@ -1,4 +1,6 @@
 //! Public HTTP contract shared by the transport and its clients.
+#[cfg(feature = "server")]
+pub mod execution;
 pub mod generated;
 use generated::*;
 

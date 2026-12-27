@@ -1,0 +1,179 @@
+//! Protocol 81 execution lane adapted from Matrix 68e580ad7ad79c634f211474a3e522253b27a265.
+//! Decode before the general event reader. Only the authenticated line owns routing.
+mod environment;
+pub mod protocol;
+use crate::{FromPeer, Rejected, Rule};
+pub use environment::*;
+use protocol::{Command, RuntimeReply, RuntimeRequest};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Request {
+    pub service_id: String,
+    pub machine_id: String,
+    pub action: Action,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Action {
+    Inventory,
+    PrepareRuntime {
+        session_id: String,
+    },
+    Prepare {
+        session_id: String,
+        workspace_id: String,
+        runtime: RuntimeLocation,
+    },
+    Call {
+        session_id: String,
+        binding: Box<BindingV1>,
+        command: Command,
+    },
+    Close {
+        session_id: String,
+        binding: Box<BindingV1>,
+    },
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Response {
+    Inventory { executor: Option<ExecutorInventory> },
+    RuntimePrepared { runtime: RuntimeLocation },
+    Prepared { binding: Box<BindingV1> },
+    EnvironmentRefused { refused: Refused },
+    Call { response: protocol::Response },
+    Closed,
+    Refused { reason: Refusal },
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Refused {
+    pub field: String,
+    pub reason: String,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExecutorInventory {
+    pub protocol: u16,
+    pub digest: String,
+    pub version: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Refusal {
+    Unavailable,
+    InvalidRequest,
+    IdentityMismatch,
+    WorkspaceUnavailable,
+    EnvironmentLost,
+    PreparationFailed,
+    Capacity,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Frame {
+    Runtime { frame: Runtime },
+    Command { command: Control },
+    Event { event: Event },
+}
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Runtime {
+    ExecutionRequest { request: Box<RuntimeRequest> },
+    ExecutionReply { reply: Box<RuntimeReply> },
+}
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Control {
+    Execution {
+        request_id: String,
+        request: Box<Request>,
+    },
+}
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Event {
+    ExecutionResponse {
+        request_id: String,
+        response: Box<Response>,
+    },
+}
+
+impl Frame {
+    /// After recording rejected input privately, answer an unsupported worker
+    /// request if the framing and correlation are intact. Never route its data.
+    pub fn refusal(text: &str) -> Option<Self> {
+        let value: serde_json::Value = crate::codec::parse(text).ok()?;
+        if value.get("type")? != "runtime" || value.pointer("/frame/type")? != "execution_request" {
+            return None;
+        }
+        let request = value.pointer("/frame/request")?;
+        let binding: BindingV1 = serde_json::from_value(request.get("binding")?.clone()).ok()?;
+        binding.validate().ok()?;
+        let reply = RuntimeReply {
+            session_id: request.get("session_id")?.as_str()?.into(),
+            worker_epoch: request.get("worker_epoch")?.as_str()?.into(),
+            request_id: request.get("request_id")?.as_str()?.into(),
+            scope: protocol::Scope::from_binding(&binding),
+            response: Response::Refused {
+                reason: Refusal::InvalidRequest,
+            },
+        };
+        Some(Self::Runtime {
+            frame: Runtime::ExecutionReply {
+                reply: Box::new(reply),
+            },
+        })
+    }
+
+    pub fn decode(peer: FromPeer, text: &str) -> Result<Self, Rejected<'_>> {
+        let reject = |rule| Rejected { rule, raw: text };
+        if text.len() > protocol::MAX_FRAME_BYTES {
+            return Err(reject(Rule::Size));
+        }
+        let value: Self = crate::codec::parse(text)?;
+        let from = match &value {
+            Self::Runtime {
+                frame: Runtime::ExecutionRequest { .. },
+            }
+            | Self::Event { .. } => FromPeer::Machine,
+            _ => FromPeer::Controller,
+        };
+        if from != peer {
+            return Err(reject(Rule::Direction));
+        }
+        Ok(value)
+    }
+    pub fn encode(&self) -> Result<String, Rule> {
+        let text = serde_json::to_string(self).map_err(|_| Rule::Shape)?;
+        if text.len() > protocol::MAX_FRAME_BYTES {
+            return Err(Rule::Size);
+        }
+        crate::codec::check_json(&text)?;
+        Ok(text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn protocol_envelope_and_direction() {
+        let text = r#"{"type":"command","command":{"command":"execution","request_id":"r","request":{"service_id":"s","machine_id":"code","action":{"kind":"prepare","session_id":"n-test","workspace_id":"project","runtime":{"machine_id":"worker","cwd":"/runtime"}}}}}"#;
+        let frame = Frame::decode(FromPeer::Controller, text).unwrap();
+        assert_eq!(frame.encode().unwrap(), text);
+        assert!(Frame::decode(FromPeer::Machine, text).is_err());
+        let response = r#"{"type":"event","event":{"event":"execution_response","request_id":"r","response":{"kind":"closed"}}}"#;
+        assert!(Frame::decode(FromPeer::Machine, response).is_ok());
+        let duplicate = response.replace("\"r\"", "\"r\",\"request_id\":\"s\"");
+        assert!(Frame::decode(FromPeer::Machine, &duplicate).is_err());
+    }
+}
