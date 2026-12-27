@@ -464,3 +464,6 @@ mod review;
 
 #[path = "join/aside.rs"]
 mod aside;
+
+#[path = "join/dispatch.rs"]
+mod dispatch;

@@ -15,6 +15,10 @@ struct Host {
 }
 
 impl TurnHost for Host {
+    fn after_commit(&mut self) {
+        self.service.check_pending();
+    }
+
     fn set_aside(
         &mut self,
         snapshot: &Snapshot,
