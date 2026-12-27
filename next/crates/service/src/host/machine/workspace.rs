@@ -17,14 +17,6 @@ pub(super) struct Preparation {
     since: Instant,
 }
 
-pub(crate) fn project_path(path: &str) -> bool {
-    path.len() <= 4096
-        && !path.contains(char::is_control)
-        && path
-            .strip_prefix('/')
-            .is_some_and(|p| p.split('/').all(|part| !matches!(part, "" | "." | "..")))
-}
-
 impl Machines {
     pub(in crate::host) fn prepared(&self, machine: &str, service: &Joined, session: &str) -> bool {
         let Some(peer) = self.peers.get(machine) else {
@@ -101,7 +93,7 @@ fn validate(
     if !p.isolated
         || p.source_path != root
         || p.revision.is_none_or(|s| s.trim().is_empty())
-        || !project_path(&p.path)
+        || !project::project_path(&p.path)
         || p.path.rsplit('/').next() != Some(session)
         || std::path::Path::new(&p.path).starts_with(root)
         || std::path::Path::new(root).starts_with(&p.path)

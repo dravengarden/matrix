@@ -79,11 +79,11 @@ export function decodeDetail(raw: unknown): T_Detail | Refusal {
   return makeDetail(raw);
 }
 
-export type T_Unknown = { readonly tag: T_UnknownTag; readonly attempt_id: T_Id; readonly link: T_Detail };
+export type T_Unknown = { readonly tag: T_UnknownTag; readonly attempt_id: T_Id; readonly link: T_Detail; readonly reason?: T_Detail };
 
 export function decodeUnknown(raw: unknown): T_Unknown | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "attempt_id", "link"];
+  const keys: readonly string[] = ["tag", "attempt_id", "link", "reason"];
   for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
   const v_tag = decodeUnknownTag(raw["tag"]);
@@ -94,7 +94,9 @@ export function decodeUnknown(raw: unknown): T_Unknown | Refusal {
   if (!Object.hasOwn(raw, "link")) return new Refusal("link", "required");
   const v_link = decodeDetail(raw["link"]);
   if (v_link instanceof Refusal) return v_link.at("link");
-  return { tag: v_tag, attempt_id: v_attempt_id, link: v_link };
+  const v_reason = Object.hasOwn(raw, "reason") ? decodeDetail(raw["reason"]) : undefined;
+  if (v_reason instanceof Refusal) return v_reason.at("reason");
+  return { tag: v_tag, attempt_id: v_attempt_id, link: v_link, ...(v_reason === undefined ? {} : { reason: v_reason }) };
 }
 
 export type T_HeldTag = "held";

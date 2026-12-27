@@ -336,6 +336,11 @@ impl Joined {
             "wrong stored effect"
         );
         let reg = self.registration(session)?;
+        if matches!(effect.kind.as_str(), "start_worker" | "write_prompt")
+            && self.workspace_reason(session, &reg)?.is_some()
+        {
+            return Ok(None);
+        }
         if matches!(
             effect.kind.as_str(),
             "start_worker" | "write_prompt" | "answer_permission"

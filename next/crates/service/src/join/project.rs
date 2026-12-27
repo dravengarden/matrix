@@ -174,3 +174,90 @@ pub(crate) fn finish(
         Ok(())
     })
 }
+
+// Hello always carries the list, including when it is empty. Partial
+// inventories without workspaces leave the last advertisement intact.
+pub(super) struct Roots {
+    paths: std::collections::BTreeSet<String>,
+    legacy: Option<String>,
+    account: Option<String>,
+}
+
+fn outside(path: &str) -> String {
+    format!("{}{path}", machine_link::UNTRUSTED_WORKSPACE)
+        .chars()
+        .take(512)
+        .collect()
+}
+
+impl Joined {
+    pub(crate) fn advertise(&self, cwd: &str, roots: &[machine_wire::MachineWorkspace]) {
+        if self.execution.is_some() {
+            return;
+        }
+        let paths: std::collections::BTreeSet<_> = roots
+            .iter()
+            .map(|r| r.canonical_path.as_str())
+            .filter(|p| *p == "/" || project_path(p))
+            .map(str::to_owned)
+            .collect();
+        let legacy = (!std::path::Path::new(cwd)
+            .ancestors()
+            .any(|p| p.to_str().is_some_and(|p| paths.contains(p)))
+            || std::path::Path::new(cwd)
+                .components()
+                .any(|c| c == std::path::Component::ParentDir))
+        .then(|| outside(cwd));
+        // Project placements use the exact source root for preparation.
+        // The Machine manages its own separate worktree directory.
+        let account = match &self.projects {
+            Some(projects) if !projects.is_empty() => projects
+                .values()
+                .all(|p| !paths.contains(&p.source_path))
+                .then(|| outside(&projects.first_key_value().unwrap().1.source_path)),
+            _ => legacy.clone(),
+        };
+        *self.roots.write().unwrap() = Some(Roots {
+            paths,
+            legacy,
+            account,
+        });
+        self.wake_dispatch();
+    }
+
+    pub(crate) fn workspace_hold(&self) -> Option<String> {
+        self.roots.read().unwrap().as_ref()?.account.clone()
+    }
+
+    pub(super) fn workspace_reason(&self, s: &str, reg: &Registration) -> Result<Option<String>> {
+        if reg.project().is_none() {
+            return Ok(self
+                .roots
+                .read()
+                .unwrap()
+                .as_ref()
+                .and_then(|r| r.legacy.clone()));
+        }
+        let root: String = self.db.read_with(|tx| {
+            Ok(tx.query_row(
+                "SELECT root FROM service_projects WHERE session=?",
+                [s],
+                |r| r.get(0),
+            )?)
+        })?;
+        Ok(self
+            .roots
+            .read()
+            .unwrap()
+            .as_ref()
+            .filter(|r| !r.paths.contains(&root))
+            .map(|_| outside(&root)))
+    }
+}
+pub(crate) fn project_path(path: &str) -> bool {
+    path.len() <= 4096
+        && !path.contains(char::is_control)
+        && path
+            .strip_prefix('/')
+            .is_some_and(|p| p.split('/').all(|part| !matches!(part, "" | "." | "..")))
+}

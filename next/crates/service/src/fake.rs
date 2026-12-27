@@ -219,6 +219,7 @@ fn missing(session: &str) -> Problem {
 
 fn unknown(session: &str, attempt: &str) -> Unknown {
     Unknown {
+        reason: None,
         tag: UnknownTag::Unknown,
         attempt_id: attempt.into(),
         link: format!("/sessions/{session}"),

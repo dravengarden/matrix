@@ -287,12 +287,34 @@ async fn prove_on(
     large: bool,
     machine: &str,
 ) -> Result<Socket> {
+    prove_roots(
+        process,
+        key,
+        encryption,
+        large,
+        machine,
+        "test",
+        &["/", "/source"],
+    )
+    .await
+}
+async fn prove_roots(
+    process: &Process,
+    key: &Path,
+    encryption: &str,
+    large: bool,
+    machine: &str,
+    build: &str,
+    roots: &[&str],
+) -> Result<Socket> {
     let (mut socket, challenge) = challenge(process).await?;
     let id = challenge["challenge_id"].as_str().unwrap();
     let nonce = challenge["nonce"].as_str().unwrap();
     let expiry = challenge["expires_at_ms"].to_string();
     let mut hello = frame("hello");
     hello["hello"]["machine_id"] = json!(machine);
+    hello["hello"]["host_build"] = json!(build);
+    hello["hello"]["workspaces"]=json!(roots.iter().enumerate().map(|(i,p)|json!({"id":format!("project-{i}"),"display_name":"Demo","canonical_path":p})).collect::<Vec<_>>());
     let fields = [
         id,
         nonce,
@@ -305,7 +327,7 @@ async fn prove_on(
         "81",
         "1",
         "13",
-        "test",
+        build,
     ];
     let mut proof = String::from("cowboy-machine-proof-v1\n");
     for field in fields {

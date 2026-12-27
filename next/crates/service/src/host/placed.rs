@@ -113,6 +113,19 @@ impl Ledger for Placed {
         if m != self.machine {
             return Err(Error::Untrusted);
         }
+        // Refresh under the link lock, before any subsequent admission.
+        if let MachineFrame::Event {
+            event:
+                machine_wire::MachineEvent::Inventory {
+                    workspaces: Some(roots),
+                    ..
+                },
+        } = f
+        {
+            for route in self.routes.values() {
+                route.workspaces(roots);
+            }
+        }
         let MachineFrame::Runtime { frame } = f else {
             return Ok(Vec::new());
         };

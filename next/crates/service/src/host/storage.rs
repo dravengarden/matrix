@@ -188,6 +188,11 @@ impl Route {
     pub fn journal(&self) -> MachineJournal<Route> {
         MachineJournal::new(self.service.clone(), self.clone(), self.authority.clone())
     }
+    pub(super) fn workspaces(&self, roots: &[machine_wire::MachineWorkspace]) {
+        if let Some(a) = &self.account {
+            self.service.advertise(&a.cwd, roots);
+        }
+    }
     pub fn wake(&self) {
         self.service.wake_dispatch();
     }
