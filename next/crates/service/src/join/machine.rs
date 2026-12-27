@@ -14,7 +14,9 @@ use transcript::Stream;
 
 pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch(
-        "CREATE TABLE IF NOT EXISTS service_hibernated(session TEXT, worker TEXT, effect TEXT NOT NULL, position INTEGER NOT NULL, PRIMARY KEY(session,worker)) STRICT;
+        "CREATE TABLE IF NOT EXISTS service_past_workers(session TEXT, worker TEXT, body BLOB NOT NULL, PRIMARY KEY(session,worker)) STRICT;
+        CREATE TABLE IF NOT EXISTS service_missing_output(session TEXT, worker TEXT, first INTEGER NOT NULL, last INTEGER NOT NULL, PRIMARY KEY(session,worker)) STRICT;
+        CREATE TABLE IF NOT EXISTS service_hibernated(session TEXT, worker TEXT, effect TEXT NOT NULL, position INTEGER NOT NULL, PRIMARY KEY(session,worker)) STRICT;
         CREATE TABLE IF NOT EXISTS service_forced_ends(session TEXT, worker TEXT, epoch INTEGER NOT NULL, effect TEXT UNIQUE NOT NULL,
             PRIMARY KEY(session,worker)) STRICT;
         CREATE TABLE IF NOT EXISTS service_late_events(id INTEGER PRIMARY KEY, session TEXT NOT NULL, worker TEXT NOT NULL, raw TEXT NOT NULL) STRICT;
@@ -93,6 +95,18 @@ pub(super) fn view(tx: &Transaction<'_>, session: &str) -> Result<Option<View>> 
 }
 pub(super) fn save(tx: &Transaction<'_>, prior: Option<&View>, next: &View) -> Result<()> {
     let id = &next.binding.launch.session_id;
+    // Retain the real Machine cursor before a synthetic exit occupies its
+    // next slot. Rebinding must never substitute another launch for this one.
+    if let Some(old) = prior
+        && let Some(worker) = &old.binding.worker
+        && (old.binding.epoch != next.binding.epoch
+            || (!old.exited && next.exited && super::anyway::closed(tx, id, worker)?))
+    {
+        tx.execute(
+            "INSERT OR IGNORE INTO service_past_workers VALUES(?,?,?)",
+            (id, worker, serde_json::to_vec(old)?),
+        )?;
+    }
     super::end::exited(tx, next)?;
     ensure!(view(tx, id)?.as_ref() == prior, "binding changed");
     tx.execute(
@@ -422,8 +436,21 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         frame: &machine_wire::MachineFrame,
     ) -> Result<Option<(String, ac::Signal)>, Error> {
         let scope = &self.service.scope;
-        let Some(report) =
-            super::account_refusal(self, scope, self.route.machine(), machine, frame)?
+        let Some(report) = super::account::classify(
+            scope,
+            self.route.machine(),
+            machine,
+            frame,
+            |s, w| {
+                if self.route.policy().is_none() {
+                    return Ok(None);
+                }
+                self.db().read_with(|tx| {
+                  let past=tx.query_row("SELECT body FROM service_past_workers WHERE session=? AND worker=?",(s,w),|r|r.get::<_,Vec<u8>>(0)).optional()?;
+                  match past {Some(bytes)=>Ok(Some(serde_json::from_slice(&bytes)?)),None=>view(tx,s)}
+               }).map_err(storage)
+            },
+        )?
         else {
             return Ok(None);
         };
@@ -498,7 +525,9 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                 {
                     let p = Stream::new(&old.binding.launch.session_id, w)?.position(tx)?;
                     ensure!(
-                        p.observed == old.position && p.received == old.position,
+                        p.received == old.position && (p.observed == old.position || tx.query_row(
+                          "SELECT EXISTS(SELECT 1 FROM service_missing_output WHERE session=? AND worker=? AND first=? AND last=?)",
+                          (&old.binding.launch.session_id,w,old.position,p.observed), |r|r.get::<_,bool>(0))?),
                         "replay pending"
                     );
                 }

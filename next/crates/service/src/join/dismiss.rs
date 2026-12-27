@@ -43,6 +43,10 @@ impl Joined {
             )?;
             Ok(())
         };
+        if q.input_id.starts_with("end:") || q.input_id.starts_with("cancel:end:") {
+            self.withdraw_end(q, record)?;
+            return Ok(receipt);
+        }
         // An unbound frame has already advanced the transcript. There is no
         // Pack input to discard and no command to repeat.
         if q.input_id.starts_with("unbound:") {

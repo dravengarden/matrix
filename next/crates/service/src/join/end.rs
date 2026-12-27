@@ -13,6 +13,14 @@ fn target(
 ) -> Result<View> {
     let v = machine::view(tx, session)?.context("no matching worker")?;
     let r = machine::receipt(tx, scope, id)?.context("no matching worker")?;
+    if !v.unreachable && !v.exited {
+        if !v.permissions.is_empty() {
+            anyhow::bail!("not accepted: session is waiting for a permission decision");
+        }
+        if let Some(reason) = &v.end_refusal {
+            anyhow::bail!("not accepted: {reason}");
+        }
+    }
     // Late prompt or Stop evidence cannot undo a person's request for
     // this worker to end. The original worker and target remain pinned.
     let repeat = !v.exited
@@ -406,6 +414,51 @@ impl Joined {
         Ok(())
     }
 
+    // Withdrawal and sending compete for the same unique claim. A writer
+    // holding an old reservation cannot send after this transaction.
+    pub(super) fn withdraw_end(
+        &self,
+        q: &Dismiss,
+        record: impl FnOnce(&Transaction<'_>) -> Result<()>,
+    ) -> Result<()> {
+        let s = &q.session;
+        let (epoch, id, _) = self.pending_end(s)?.context("no unsent End")?;
+        ensure!(id == q.input_id, "different End");
+        let reference = a::AttemptRef {
+            session: s.clone(),
+            epoch,
+            attempt_id: id.clone(),
+        };
+        let reason = "end-withdrawn";
+        self.db.claim_with(
+            &self.scope,
+            &format!("end:{s}"),
+            None,
+            &reference,
+            |tx, _| {
+                ensure!(
+                    !suspended(tx, &self.scope)?,
+                    "account suspension requires End"
+                );
+                ensure!(
+                    tx.execute(
+                        "DELETE FROM service_ends WHERE session=? AND epoch=? AND effect=?",
+                        (s, epoch, &id)
+                    )? == 1,
+                    "End changed"
+                );
+                tx.execute(
+                    "INSERT INTO service_retired VALUES(?,?,?,?,1)",
+                    (&id, s, &id, reason),
+                )?;
+                record(tx)
+            },
+        )?;
+        self.finish_one(s, &id, reason.into())?;
+        self.wake_dispatch();
+        Ok(())
+    }
+
     pub(super) fn pending_end(&self, session: &str) -> Result<Option<(u64, String, String)>> {
         self.db.read_with(|tx| {
             let Some(v) = machine::view(tx, session)? else {
@@ -427,7 +480,7 @@ impl Joined {
 
 // This is the durable hold set by the host's suspension and policy rules.
 // A normal quota hold must never end workers.
-fn suspended(tx: &Transaction<'_>, scope: &str) -> Result<bool> {
+pub(super) fn suspended(tx: &Transaction<'_>, scope: &str) -> Result<bool> {
     let bytes: Option<Vec<u8>> = tx
         .query_row("SELECT state FROM snapshots WHERE scope=?", [scope], |r| {
             r.get(0)

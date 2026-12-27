@@ -67,6 +67,9 @@ pub struct View {
     /// Private diagnostic for the current launch. Never evidence of delivery.
     #[serde(default)]
     pub start_failure: Option<(String, String)>,
+    /// Last authenticated snapshot, including subsequent event updates.
+    #[serde(default)]
+    pub end_refusal: Option<String>,
     pub position: u64,
     pub turn: Option<String>,
     pub permissions: BTreeSet<String>,
@@ -102,6 +105,7 @@ impl View {
             worker_fault: false,
             unreachable: false,
             start_failure: None,
+            end_refusal: None,
             position: 0,
             turn: None,
             permissions: BTreeSet::new(),
@@ -131,6 +135,28 @@ impl View {
         }
         self.materialized |= materialized;
         self.conversation |= materialized;
+    }
+
+    pub(crate) fn observe_controls(&mut self, s: &WorkerSnapshot) {
+        let pins = if s.reports_worker_pins {
+            s.worker_pinned_background_tasks
+        } else {
+            s.background_tasks
+        };
+        self.end_refusal = if s.state == machine_wire::WorkerState::Starting {
+            Some("session is starting")
+        } else if !s.pending_permissions.is_empty() {
+            Some("session is waiting for a permission decision")
+        } else if pins != Some(0) {
+            Some("session has background work in progress")
+        } else if s.pending_prompt_count > 0 {
+            Some("session has queued prompts")
+        } else if s.native_cycle_active || s.native_cycle_id.is_some() {
+            Some("session is busy")
+        } else {
+            None
+        }
+        .map(str::to_owned);
     }
 
     pub fn cursor(&self) -> u64 {
