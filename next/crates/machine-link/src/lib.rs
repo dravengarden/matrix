@@ -107,6 +107,8 @@ pub trait Ledger: Send {
     fn hibernated(&self, _view: &View, _last: u64) -> Result<(), Error> {
         Ok(())
     }
+    /// Positive evidence for every stale request in a caught-up worker snapshot.
+    fn questions_ended(&self, view: &View, requests: &[String]) -> Result<bool, Error>;
     fn inventory(&self, _workers: &[machine_wire::WorkerSnapshot]) -> Result<(), Error> {
         Ok(())
     }

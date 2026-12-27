@@ -266,7 +266,13 @@ impl<L: Ledger> Inner<L> {
                 Control::Request(req, expected) => {
                     // Revalidate the exact target after waiting, including turn and epoch.
                     if let Some(v) = self.ledger.view(&req.attempt.session)?
-                        && wire::command(&req, &v, self.workers.get(&req.attempt.session)).as_ref()
+                        && wire::command(
+                            &self.ledger,
+                            &req,
+                            &v,
+                            self.workers.get(&req.attempt.session),
+                        )
+                        .as_ref()
                             == Ok(&expected)
                     {
                         self.control(&req)?;
@@ -363,7 +369,8 @@ impl<L: Ledger> Inner<L> {
         } else {
             &stream
         };
-        let Ok(frame) = wire::command(req, wire_view, self.workers.get(session)) else {
+        let Ok(frame) = wire::command(&self.ledger, req, wire_view, self.workers.get(session))
+        else {
             return Ok(Err(not_written("waiting-worker")));
         };
         if self.pending.is_some() {

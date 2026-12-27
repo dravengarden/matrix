@@ -618,3 +618,119 @@ async fn after_stop_the_person_decides_the_exact_queue_once() -> Result<()> {
     }
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn stopped_question_without_resolution_releases_next_prompt() -> Result<()> {
+    stopped_question(false).await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn stopped_question_in_old_inventory_after_restart() -> Result<()> {
+    stopped_question(true).await
+}
+
+async fn stopped_question(restart: bool) -> Result<()> {
+    let mut s = Scene::new().await?;
+    s.feed(&event(2,json!({"event":"permission_request","request_id":"rq","tool_call":{"title":"Continue?"},"options":[{"optionId":"yes"}]})));
+    s.lab.service.recover(8).await?;
+    call(&s.lab.service, stop()).await?;
+    let cancel = s.lab.service.reserve(SESSION)?.unwrap();
+    let id = cancel.request().attempt.attempt_id.clone();
+    unknown(cancel.send(&s.link).await?);
+    s.feed(&ack(&id, true));
+    s.lab.service.recover(9).await?;
+    call(&s.lab.service, stop()).await?;
+    assert!(s.lab.service.reserve(SESSION)?.is_none());
+    assert_eq!(
+        s.peer
+            .commands()
+            .iter()
+            .filter(|c| c["command"] == "cancel_turn")
+            .count(),
+        1
+    );
+    s.feed(&ended(3, &s.turn));
+    s.lab.service.recover(10).await?;
+    call(&s.lab.service, prompt()).await?;
+    if restart {
+        drop(s.link);
+        s.lab = s.lab.reopen();
+        s.link = s.lab.line();
+        let mut w = worker(3);
+        w["pending_permissions"] = json!(["rq"]);
+        s.c = open(&s.link, &s.peer, "again", vec![w]);
+        s.lab.service.recover(11).await?;
+    }
+    s.drive("prompt").await?;
+    assert_eq!(
+        s.peer
+            .commands()
+            .iter()
+            .filter(|c| c["command"] == "prompt" && c["content"][0]["text"] == "next")
+            .count(),
+        1
+    );
+    assert!(s.lab.service.reserve(SESSION)?.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn stopped_question_crosses_answer_and_retires_it_without_a_write() -> Result<()> {
+    let mut s = Scene::new().await?;
+    let answer = s.queue("answer_permission").await?;
+    let mut w = worker(2);
+    w["pending_permissions"] = json!(["rq"]);
+    w["current_turn_id"] = json!(s.turn);
+    w["state"] = json!("busy");
+    s.c = open(&s.link, &s.peer, "again", vec![w]);
+    let svc = &s.lab.service;
+    call(svc, stop()).await?;
+    let stop = svc.reserve(SESSION)?.unwrap();
+    assert!(stop.request().action == Action::Cancel);
+    unknown(stop.send(&s.link).await?);
+    s.feed(&ended(3, &s.turn));
+    svc.recover(10).await?;
+    s.retired(&answer);
+    call(svc, prompt()).await?;
+    s.drive("prompt").await?;
+    assert_eq!(s.peer.commands().len(), 4);
+    assert!(svc.reserve(SESSION)?.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn stopped_command_needs_turn_end_and_never_clears_an_unrelated_question() -> Result<()> {
+    let s = Scene::new().await?;
+    let svc = &s.lab.service;
+    call(svc, stop()).await?;
+    let stop = svc.reserve(SESSION)?.unwrap();
+    let id = stop.request().attempt.attempt_id.clone();
+    unknown(stop.send(&s.link).await?);
+    s.feed(&ack(&id, true));
+    svc.recover(9).await?;
+    assert_eq!(history(svc).await?["items"][0]["state"]["tag"], "running");
+    // A new prompt may be accepted after the cancel acknowledgement,
+    // but even a successful cancel write is not proof the turn ended.
+    call(svc, prompt()).await?;
+    svc.recover(10).await?;
+    assert!(svc.reserve(SESSION)?.is_none());
+    assert_eq!(s.peer.commands().len(), 3);
+    s.feed(&ended(2, &s.turn));
+    svc.recover(11).await?;
+    let mut w = worker(2);
+    w["pending_permissions"] = json!(["unrelated"]);
+    s.feed(&frame(json!({"type":"snapshot","worker":w})));
+    let next = svc.reserve(SESSION)?.unwrap();
+    let attempt = next.request().attempt.attempt_id.clone();
+    let out = next.send(&s.link).await?;
+    assert!(matches!(&out,Outcome::NotWritten(n) if n.proof=="waiting-worker"));
+    assert!(s.lab.db.attempt(&attempt)?.is_none());
+    s.feed(&snap("w", 3, "running"));
+    s.drive("prompt").await?;
+    assert_eq!(s.peer.commands().len(), 4);
+    Ok(())
+}
