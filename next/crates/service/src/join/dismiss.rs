@@ -43,7 +43,10 @@ impl Joined {
             )?;
             Ok(())
         };
-        if q.input_id.starts_with("end:") || q.input_id.starts_with("cancel:end:") {
+        if q.input_id.starts_with("end:")
+            || q.input_id.starts_with("cancel:end:")
+            || q.input_id.starts_with("sleep:cancel:end:")
+        {
             self.withdraw_end(q, record)?;
             return Ok(receipt);
         }
