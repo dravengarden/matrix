@@ -70,6 +70,10 @@ async fn replacement_does_not_interrupt_running_worker() -> Result<()> {
     )
     .await?;
     call(&s,json!({"tag":"approve","session":"n-a","operation":"ap","request":"rq","epoch":1,"sequence":1,"option":"yes"})).await?;
+    assert!(matches!(
+        s.reserve("n-a")?.unwrap().request().action,
+        machine_link::Action::Permission { .. }
+    ));
     call(
         &s,
         json!({"tag":"prompt","session":"n-a","operation":"two","text":"other"}),

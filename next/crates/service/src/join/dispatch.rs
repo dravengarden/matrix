@@ -221,7 +221,9 @@ impl Joined {
             "wrong stored effect"
         );
         let reg = self.registration(session)?;
-        let _pin = self.provider(&reg)?;
+        let _pin = (effect.kind == "start_worker")
+            .then(|| self.provider(&reg))
+            .transpose()?;
         let checked = self.check(session, &turn, &reg, None)?;
         let (attempt, stored) =
             self.db
