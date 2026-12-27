@@ -241,6 +241,22 @@ The old scripted broker peer is restricted to the separate fixture provider.
   Codex hold and check its reply while Google remains held. Restore the
   route and require exactly one delivery of the waiting Google prompt.
 
+* `paired-recovery` and `paired-holds` use the same inputs and build
+  as `floor-story`. Run them separately. Both block two ACP calls in
+  parallel, finish the Codex turn, kill only the service and verify
+  both worker PIDs and the in-progress Google turn across reconnect.
+  End and Resume must reload the Codex thread while Google stays busy.
+  The recovery guest then cuts power during a new Codex turn. The
+  service and Machine share this guest and restart from the same disk.
+  Check the boot ID, retained replies, interrupted prompt and call logs.
+  The holds guest instead uses the authority to seed a Google hold
+  while the service is offline. It also returns an ACP error in a
+  separate turn. The guest policy holds unlisted signals for a person.
+  Codex must progress under each hold.
+  After the refusal, verify the crashed worker drain. The later Resume
+  case waits four seconds after confirmation. Check that the text kept
+  at worker exit is still visible and only a fresh prompt goes out.
+
 * `suite = "codex-thread";` uses the synthetic named profile and the
   host fixture's confirmed generation. For hosts with a login registry,
   guest setup binds the fixture grant and synthetic receipt to the

@@ -12,6 +12,14 @@ ip link add offline type dummy
 ip address add 192.0.2.10/32 dev offline
 ip link set offline up
 ip route add 1.1.1.1/32 dev offline src 192.0.2.10
+if [[ ${1:-} == restore ]]; then
+    cp /var/lib/policy restored.toml
+    ln -sfn "$(nix-store --add restored.toml)" /etc/guest-floor
+    cmp /var/lib/policy /etc/guest-floor
+    pin=$(cut -d" " -f2 /var/lib/story/antigravity/state/identity_ed25519.pub | base64 -d | sha256sum | cut -d" " -f1)
+    grep -q "$pin" restored.toml
+    exit
+fi
 ssh-keygen -q -t ed25519 -N '' -C cowboy-machine -f identity_ed25519
 pin=$(cut -d' ' -f2 identity_ed25519.pub | base64 -d | sha256sum | cut -d' ' -f1)
 cat > floor.toml <<POLICY

@@ -196,6 +196,8 @@ class Protected:
         else:
             raise AssertionError("no signed floor yet")
         self.release_proof()
+        # Sending the signed frame only queues it on the relay socket.
+        self.pump(.3)
         self.account_call("begin_login", operation="browser")
 
         def status():
@@ -234,11 +236,11 @@ class Protected:
     def release_side(self):
         assert not self.side and self.side_held()
         assert self.account_call("status", False)["holds"] == [self.hold]
-        print("Codex stayed held throughout Google turns", file=sys.stderr)
+        print("Codex held before release", file=sys.stderr)
         released = self.account_call("release", False, id=self.hold["id"], reason=self.hold["reason"])
         assert not released["holds"]
         self.wait_for(lambda: self.side_item()["state"]["tag"] == "delivered")
         assert self.side == ["ensure_session", "prompt"]
         assert self.side_item()["state"]["reply"] == "answer second"
         assert (self.codex.root/"provider-calls").read_text().splitlines().count("second") == 1
-        print("Codex delivered once with Google floor closed", file=sys.stderr)
+        print("Codex delivered once after release", file=sys.stderr)

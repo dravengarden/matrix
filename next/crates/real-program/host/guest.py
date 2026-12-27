@@ -49,7 +49,7 @@ class Host(story.Trial):
             if response.status == 500 and path == "/v1/commands":
                 op = json.loads(data).get("operation")
                 if op and json.loads(data)["tag"] != "lookup":
-                    lookup = json.dumps(dict(tag="lookup", session="n-test", operation=op))
+                    lookup = json.dumps(dict(tag="lookup", session=json.loads(data)["session"], operation=op))
                     print("HTTP 500",self.root,op,"checking original ID",file=sys.stderr)
                     found = self.request(path, lookup)
                     print("outcome unknown", self.root, op, "lookup", found, file=sys.stderr)
@@ -232,7 +232,8 @@ class Host(story.Trial):
                 self.wfile.write(reply)
         server = self.stack.enter_context(HTTPServer(addr,Enrollment))
         def serve_machine():
-            server.handle_request()
+            if not getattr(self, "enrolled", False):
+                server.handle_request()
             with serve(self.bridge,sock=server.socket,compression=None,
                        ping_interval=None,close_timeout=.2) as ws:
                 self.stack.callback(ws.shutdown)
@@ -312,7 +313,7 @@ class Host(story.Trial):
             "--state-dir",str(self.root/"state"),"--workspace","fixture="+str(BASE/"workspace"),
             "--spawn-mode","systemd-user","--desired-generation","fixture","--worker-command",sys.argv[2],
             "--controller-url",f"http://127.0.0.1:{port}","--max-sessions","2" if sys.argv[3]=="floor-story" else "1",
-            "--enrollment-token","synthetic-one-use-token"],stdout=subprocess.DEVNULL))
+            *([] if getattr(self, "enrolled", False) else ["--enrollment-token","synthetic-one-use-token"])],stdout=subprocess.DEVNULL))
         self.stack.callback(child.kill)
 
 

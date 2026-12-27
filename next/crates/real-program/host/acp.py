@@ -40,6 +40,21 @@ for line in sys.stdin:
         assert params["sessionId"] == session and turn is None
         turn = ident
         text, = [block["text"] for block in params["prompt"] if block["type"] == "text"]
+        if text.startswith("paired-"):
+            record(text)
+            if text == "paired-refusal":
+                send(id=turn, error=dict(code=-32000, message="synthetic provider refusal"))
+            else:
+                if text in ("paired-live", "paired-reboot"):
+                    deadline = time.monotonic() + 150
+                    while not (root/text).exists():
+                        assert time.monotonic() < deadline
+                        time.sleep(.05)
+                send(method="session/update", params=dict(sessionId=session, update=dict(
+                    sessionUpdate="agent_message_chunk", content=dict(type="text", text="answer " + text))))
+                send(id=turn, result=dict(stopReason="end_turn"))
+            turn = None
+            continue
         name = {"one": "first", "two": "second", "held after change": "third"}[text]
         record(name)
         if name == "first" and not (root/"no-question").exists():

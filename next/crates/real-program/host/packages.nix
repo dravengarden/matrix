@@ -1,5 +1,5 @@
 { pkgs, host, python, acpWorker, candidate, packages, suite, setup }:
-assert builtins.elem suite [ "floor-story" "codex" "startup" "antigravity" "normal" "refusals" "codex-refusals" "codex-login" "codex-thread" "codex-number" "codex-control" ];
+assert builtins.elem suite [ "paired-holds" "paired-recovery" "floor-story" "codex" "startup" "antigravity" "normal" "refusals" "codex-refusals" "codex-login" "codex-thread" "codex-number" "codex-control" ];
 assert acpWorker != null;
 let
   worker = pkgs.writeShellScript "guest-acp-worker" ''
@@ -15,6 +15,7 @@ pkgs.testers.runNixOSTest {
     virtualisation.writableStore = true;
     boot.kernelModules = [ "dummy" ];
     environment.systemPackages = [ pkgs.iproute2 ];
+    environment.etc."paired.py".source = ./paired.py;
     environment.etc."floor_story.py".source = ./floor_story.py;
     environment.etc."floor.sh".source = ./floor.sh;
     virtualisation.diskSize = 6000;
@@ -26,7 +27,35 @@ pkgs.testers.runNixOSTest {
     environment.etc."worker.py".source = ./worker.py;
     environment.etc."acp.py".source = ./acp.py;
   };
-  testScript = ''
+  testScript = if builtins.elem suite ["paired-holds" "paired-recovery"] then ''
+    home = "/run/user/1000/story"
+    run = ("runuser -u fixture -- env XDG_RUNTIME_DIR=/run/user/1000 "
+           "systemd-run --user -p Delegate=yes --unit=paired "
+           "${python}/bin/python3 -u /etc/paired.py "
+           "${candidate}/bin/next-machine-copy ${worker} floor-story ${packages.codex} ${packages.antigravity} ${suite}")
+    for phase in (["cut", "recovered"] if "${suite}" == "paired-recovery" else ["holds"]):
+        guest.start()
+        guest.wait_for_unit("user@1000.service")
+        guest.succeed("touch /run/real-program-guest",
+                      "for dev in /sys/class/net/eth*; do ip link set $(basename $dev) down; done",
+                      "install -d -o fixture -m700 /var/lib/story " + home,
+                      "mount --bind /var/lib/story " + home)
+        if phase != "recovered":
+            guest.succeed("${setup}", "bash /etc/floor.sh", "cp -L /etc/guest-floor /var/lib/policy")
+        else:
+            guest.succeed("bash /etc/floor.sh restore",
+                          "rm -f " + home + "/antigravity/{broker,usage}")
+        guest.succeed(run)
+        try:
+            guest.wait_until_succeeds("test -f " + home + "/" + phase +
+                " || ! systemctl --machine=fixture@.host --user is-active --quiet paired", timeout=180)
+            guest.succeed("test -f " + home + "/" + phase)
+        finally:
+            print(guest.succeed("journalctl -b --no-pager _SYSTEMD_USER_UNIT=paired.service | tail -60"))
+        if phase == "cut":
+            guest.succeed("sync")
+            guest.crash()
+  '' else ''
     guest.start()
     guest.wait_for_unit("user@1000.service")
     guest.succeed("${setup}", "for dev in /sys/class/net/eth*; do ip link set $(basename $dev) down; done")
