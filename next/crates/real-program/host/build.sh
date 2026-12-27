@@ -21,6 +21,36 @@ path = Path(sys.argv[1])
 text = path.read_text()
 marker = '    let manifest = dir.join("manifest.json");'
 assert text.count(marker) == 1
+# The login-aware host fixture pre-seeds an authority receipt. Bind that
+# receipt and its grant to the same offline package the Machine verifies.
+native = '    let (version, digest) = native::package(root)?;'
+if native in text:
+    text = text.replace('11111111-2222-3333-4444-555555555555', '11111111-1111-4111-8111-111111111111')
+    text = text.replace(native, native + """
+    let digest = if provider == "codex" {
+        let source = PathBuf::from(std::env::var("GUEST_PACKAGE")?);
+        let read = |name: &str| fs::read(source.join(name));
+        let release: Value = serde_json::from_slice(&read("plugin-release.json")?)?;
+        ensure!(release["plugin_id"] == provider && release["plugin_version"] == version);
+        let key = String::from_utf8(read("publisher.pub")?)?
+            .split_whitespace().take(2).collect::<Vec<_>>().join(" ");
+        let desired = serde_json::to_vec(&json!({
+            "publisher_public_key":key, "release":release,
+            "package_base64":base64::Engine::encode(&base64::engine::general_purpose::STANDARD,read("package.cowboy-plugin")?),
+            "host_bundle_base64":base64::Engine::encode(&base64::engine::general_purpose::STANDARD,read("plugin-hostbundle.json")?)
+        }))?;
+        let file = root.join("grant");
+        let mut grant: Value = serde_json::from_slice(&fs::read(&file)?)?;
+        grant["public_key"] = json!(key);
+        grant["release_sha256"] = json!(format!("sha256:{:x}",Sha256::digest(&desired)));
+        fs::write(file, grant.to_string())?;
+        fs::write(root.join("release.json"), desired)?;
+        let package: Value = serde_json::from_slice(&read("package.cowboy-provider")?)?;
+        cfg["account"]["auth_contract_fingerprint"] =
+            package["manifest"]["compatibility"]["auth_contract_fingerprint"].clone();
+        release["artifact_digest"].as_str().unwrap().to_owned()
+    } else { digest };""")
+    text = text.replace('"fingerprint":"native"', '"fingerprint":cfg["account"]["auth_contract_fingerprint"]')
 setup = []
 for provider in ("codex", "antigravity"):
     setup.append(f'    if provider == "{provider}" {{')

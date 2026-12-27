@@ -255,7 +255,8 @@ class Host(story.Trial):
         if self.mode == "die":
             (self.root/"die").touch()
         subprocess.run(["/etc/prepare","--ignored","--exact","websocket::guest_setup"],
-                       env=dict(os.environ,GUEST_PROVIDER=self.provider,SESSION_FIXTURE="/etc/session-fixture"),
+                       env=dict(os.environ, GUEST_PROVIDER=self.provider, SESSION_FIXTURE="/etc/session-fixture",
+                                GUEST_PACKAGE=str(getattr(self, "content", ""))),
                        cwd=self.root,check=True)
         path = self.root/"config"
         config = json.loads(path.read_text())
