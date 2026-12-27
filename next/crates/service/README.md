@@ -177,6 +177,16 @@ shown there. This evaluates the stored input without calling the Machine.
 Replaying the same review operation cannot reopen the input a second time.
 If review fails, inspect the hold before choosing a new operation.
 
+A person can instead use `dismiss OPERATION SESSION INPUT_ID` to skip
+that input permanently. The receipt, diagnostic and original input stay
+in the journal. Dismissing a worker event advances its transcript position
+without evaluating it or assigning a session number. No replacement
+command is sent. Prefer re-evaluation when the Pack needs the event to
+finish a turn. Reuse the same operation ID after a lost response.
+
+During a critical hold, Stop can still target the exact running prompt.
+It leaves the held input untouched. No other effect can pass the hold.
+
 Call `Joined::recover(now)` on reopen to process unconsumed results and
 pending transcript streams independently of Machine connections. The
 crash harness also kills the process immediately before and after the

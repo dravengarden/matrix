@@ -507,6 +507,82 @@ impl TryFrom<String> for DeliveredTag {
 pub type Detail = String;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Dismiss {
+    pub tag: DismissTag,
+    pub operation: Id,
+    pub session: Id,
+    pub input_id: Detail,
+}
+impl<'de> serde::Deserialize<'de> for Dismiss {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            tag: DismissTag,
+            operation: Id,
+            session: Id,
+            input_id: Detail,
+        }
+        let wire: Wire = object(d)?;
+
+        if wire.operation.len() > 128
+            || !wire.operation.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.operation.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "Dismiss.operation: expected Id token up to 128, got {:?}",
+                wire.operation
+            )));
+        }
+        if wire.session.len() > 128
+            || !wire.session.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.session.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "Dismiss.session: expected Id token up to 128, got {:?}",
+                wire.session
+            )));
+        }
+        if wire.input_id.chars().count() > 512 {
+            return Err(serde::de::Error::custom(format!(
+                "Dismiss.input_id: expected length <= 512, got {:?}",
+                wire.input_id.chars().count()
+            )));
+        }
+        Ok(Self {
+            tag: wire.tag,
+            operation: wire.operation,
+            session: wire.session,
+            input_id: wire.input_id,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub enum DismissTag {
+    #[serde(rename = "dismiss")]
+    Dismiss,
+}
+impl TryFrom<String> for DismissTag {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, String> {
+        match value.as_str() {
+            "dismiss" => Ok(Self::Dismiss),
+            _ => Err(format!("expected DismissTag, got {:?}", value)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Ended {
     pub tag: EndedTag,
     pub reason: Detail,
@@ -1664,6 +1740,7 @@ impl TryFrom<String> for ReplyTag {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(untagged)]
 pub enum Request {
+    Dismiss(Dismiss),
     Reevaluate(Reevaluate),
     ReadReply(ReadReply),
     Resume(Resume),

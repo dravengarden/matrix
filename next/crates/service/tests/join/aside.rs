@@ -306,3 +306,113 @@ async fn recovery_check() -> Result<()> {
     assert!(service.reserve("n-a")?.is_none());
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn dismissal_keeps_evidence_and_only_skips_the_reviewed_question() -> Result<()> {
+    let (dir, db, plugins, s) = fixture().await?;
+    written(&s)?;
+    s.step("n-a", 1).await?;
+    let id = written(&s)?;
+    s.step("n-a", 2).await?;
+    receive(&db, 1, &started(0, &id))?;
+    s.follow("n-a", "w", 3).await?;
+    for n in 1..=2 {
+        receive(
+            &db,
+            n + 1,
+            &event(
+                n,
+                json!({"event":"permission_request","request_id":format!("rq{n}"),"tool_call":{"title":"Continue?"},"options":[{"option_id":"yes"}]}),
+            ),
+        )?;
+    }
+    broken(&plugins, "{unexpected:'private-answer'}").await?;
+    assert!(s.follow("n-a", "w", 4).await.is_err());
+    let held = db
+        .items(ACTOR, 0, 16)?
+        .into_iter()
+        .find(|r| r.blocks)
+        .unwrap();
+    let review =
+        json!({"tag":"dismiss","session":"n-a","operation":"dismiss-one","input_id":held.input_id});
+    assert!(
+        s.execute(
+            Caller::AgentSession {
+                session: "creator".into()
+            },
+            serde_json::from_value(review.clone())?
+        )
+        .await
+        .is_err()
+    );
+    let mut conflict = review.clone();
+    conflict["operation"] = json!("one");
+    assert!(
+        s.execute(
+            Caller::Person {
+                subject: "reader".into()
+            },
+            serde_json::from_value(conflict)?
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(db.item(ACTOR, &held.input_id)?.unwrap(), held.item);
+    let receipt = call(&s, review.clone()).await?;
+    drop(s);
+    drop(db);
+    let db = Journal::open(&dir.path().join("db"), &dir.path().join("witness"))?;
+    let s = fixture_service(db.clone(), catalog().await?, "fixture".into());
+    assert_eq!(call(&s, review.clone()).await?, receipt);
+    let mut changed = review;
+    changed["tag"] = json!("reevaluate");
+    assert!(
+        s.execute(
+            Caller::Person {
+                subject: "reader".into()
+            },
+            serde_json::from_value(changed)?
+        )
+        .await
+        .is_err()
+    );
+    let kept = db
+        .items(ACTOR, 0, 16)?
+        .into_iter()
+        .find(|r| r.input_id == held.input_id)
+        .unwrap();
+    assert!(!kept.blocks);
+    assert_eq!(kept.raw, held.raw);
+    assert_eq!(kept.item.input, held.item.input);
+    assert_eq!(kept.reason, held.reason);
+    assert!(s.reserve("n-a")?.is_none());
+    s.follow("n-a", "w", 5).await?;
+    let page = history(&s).await?;
+    assert!(page["summary"]["issue"].is_null());
+    let q = &page["items"][0]["state"]["approval"];
+    assert_eq!(q["request"], "rq2");
+    assert_eq!(q["sequence"], 1);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn dismissing_an_end_preserves_the_terminal_evidence() -> Result<()> {
+    let (_dir, db, plugins, s) = fixture().await?;
+    running(&db, &s).await?;
+    broken(&plugins, "{unexpected:'private-answer'}").await?;
+    assert!(s.follow("n-a", "w", 4).await.is_err());
+    let held = history(&s).await?["summary"]["issue"]["input_id"].clone();
+    call(
+        &s,
+        json!({"tag":"dismiss","session":"n-a","operation":"dismiss-end","input_id":held}),
+    )
+    .await?;
+    let page = history(&s).await?;
+    assert!(page["summary"]["issue"].is_null());
+    assert_eq!(page["items"][0]["state"]["tag"], "ended");
+    assert!(s.reserve("n-a")?.is_none());
+    assert!(s.recover(5).await?.is_empty());
+    Ok(())
+}

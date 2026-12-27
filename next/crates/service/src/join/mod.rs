@@ -3,6 +3,7 @@
 mod account;
 pub use account::{AccountRefusal, PrivatePlacement, account_policy, account_refusal};
 mod actor;
+mod dismiss;
 mod dispatch;
 mod events;
 mod idle;
@@ -89,6 +90,7 @@ struct Intake {
     caller: Principal,
     id: String,
     create: bool,
+    stop: Option<String>,
 }
 
 impl Joined {
@@ -238,7 +240,10 @@ impl Joined {
         } else {
             ensure!(!self.review_exists(session, op)?, "operation conflict");
             if !create {
-                ensure!(!self.blocked(session)?, "session held");
+                ensure!(
+                    matches!(request, Request::Stop(_)) || !self.blocked(session)?,
+                    "session held"
+                );
                 self.check_action(session, request)?;
             }
             let intake = Intake {
@@ -247,6 +252,10 @@ impl Joined {
                 caller,
                 id,
                 create,
+                stop: match request {
+                    Request::Stop(q) => Some(q.prompt.clone()),
+                    _ => None,
+                },
             };
             let result = self.run_input(session, 0, None, Some(intake)).await?;
             ensure!(result == a::Commit::Committed, "concurrent change");
@@ -275,7 +284,9 @@ impl Backend for Joined {
             Caller::Person { subject } => Principal::Person(subject),
             Caller::AgentSession { session } => Principal::Agent(session),
         };
-        let result = if let Request::Reevaluate(q) = &request {
+        let result = if let Request::Dismiss(q) = &request {
+            self.dismiss(&owner, q)
+        } else if let Request::Reevaluate(q) = &request {
             self.reevaluate(&owner, q).await
         } else if request.key().is_some() {
             self.accept(owner, &request).await

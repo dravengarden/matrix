@@ -28,7 +28,9 @@ model ReadReply { tag: ReplyTag; session: Id; reference: Detail; offset: Count; 
 model ReplyPage { tag: ReplyTag; session: Id; reference: Detail; offset: Count; text: Body; next: Count; }
 alias ReevaluateTag = "reevaluate";
 model Reevaluate { tag: ReevaluateTag; operation: Id; session: Id; input_id: Detail; }
-union Request { Reevaluate, ReadReply, Resume, Create, Prompt, Stop, Approve, Lookup, ListSessions, History, Reasons }
+alias DismissTag = "dismiss";
+model Dismiss { tag: DismissTag; operation: Id; session: Id; input_id: Detail; }
+union Request { Dismiss, Reevaluate, ReadReply, Resume, Create, Prompt, Stop, Approve, Lookup, ListSessions, History, Reasons }
 
 alias ReadyTag = "ready";
 alias UnknownTag = "unknown";

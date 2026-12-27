@@ -52,7 +52,10 @@ impl TurnHost for Host {
         let db = &self.service.db;
         ensure!(!db.needs_review(), "review required");
         let (id, input) = if let Some(command) = &self.intake {
-            ensure!(!self.service.blocked(&self.session)?, "session held");
+            ensure!(
+                command.stop.is_some() || !self.service.blocked(&self.session)?,
+                "session held"
+            );
             ensure!(db.next(actor, self.now)?.is_none(), "pending actor input");
             (command.id.clone(), command.input.clone())
         } else {
@@ -68,6 +71,11 @@ impl TurnHost for Host {
                 t.proposal.state
             }
         };
+        // Bind the person's target to the exact revision supplied to the Pack.
+        if let Some(prompt) = self.intake.as_ref().and_then(|i| i.stop.as_deref()) {
+            let current: Value = serde_json::from_str(&state)?;
+            ensure!(current["cursor"]["current"] == prompt, "not running");
+        }
         let body = a::ActorInput {
             state,
             input_id: id,
@@ -106,6 +114,12 @@ impl Host {
         }
         if let Some(a::CommandAnswer::NotAccepted(n)) = &p.answer {
             bail!("not accepted: {}", n.reason)
+        }
+        if self.intake.as_ref().is_some_and(|i| i.stop.is_some()) {
+            ensure!(
+                p.effects.first().is_some_and(|e| e.kind == "stop"),
+                "not accepted: no stop proposed"
+            );
         }
         if p.effects.is_empty() {
             return Ok(None);
@@ -268,7 +282,7 @@ impl Joined {
         let actor = key(session);
         ensure!(!self.db.needs_review(), "review required");
         if let Some(pos) = &event {
-            let id = format!("event:{}", pos.sequence);
+            let id = pos.input_id.clone();
             let input = a::Input::WorkerEvent(a::WorkerEvent {
                 tag: a::WorkerEventTag::WorkerEvent,
                 payload: pos.payload.to_string(),
@@ -293,10 +307,7 @@ impl Joined {
             "resume via transcript"
         );
         if let Some(pos) = &event {
-            ensure!(
-                id == format!("event:{}", pos.sequence),
-                "pending input changed"
-            );
+            ensure!(id == pos.input_id, "pending input changed");
         }
         let revision = self
             .db

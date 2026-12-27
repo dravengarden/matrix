@@ -176,6 +176,7 @@ impl Joined {
         let sequence = self.db.read_with(|tx| Ok(stream.candidate(tx)?))?;
         let payload = json!({"tag":"exit","source":{"session":session,"epoch":epoch,"sequence":sequence},"normal_idle":normal});
         let pos = events::Position {
+            input_id: self.db.read_with(|tx| events::event_id(tx, session, sequence))?,
             worker: worker.into(),
             event,
             payload,
