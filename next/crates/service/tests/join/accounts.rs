@@ -532,7 +532,8 @@ pub(crate) async fn way_back(binary: &Path) -> Result<()> {
         let start = &page["summary"]["start"];
         if s == "n-extra" {
             assert_eq!(start["tag"], "held");
-            assert!(start["reason"].as_str().unwrap().contains("account"));
+            let reason = start["reason"].as_str().unwrap();
+            assert!(reason.to_lowercase().contains("account"), "{reason}");
             assert!(api(&host,&json!({"tag":"prompt","session":s,"operation":"forbidden","text":"not accepted"})).await.is_err());
         } else {
             api(

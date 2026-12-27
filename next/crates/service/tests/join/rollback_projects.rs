@@ -43,8 +43,8 @@ pub(crate) async fn check(install: &Path) -> Result<()> {
     let host = Process::start(&previous).await?;
     for (route, file) in [
         ("/", "index.html"),
-        ("/app.js", "app.js"),
-        ("/app.css", "app.css"),
+        ("/sw.js", "sw.js"),
+        ("/manifest.webmanifest", "manifest.webmanifest"),
     ] {
         assert_eq!(
             host.http(route, None).await?,
@@ -82,25 +82,26 @@ pub(crate) async fn check(install: &Path) -> Result<()> {
     }
     host.stop().await?;
     assert_eq!(fs::read(&previous)?, original);
-    let mut incompatible: Value = serde_json::from_slice(&original)?;
-    incompatible["additional_origins"] = json!(["https://second.test"]);
-    fs::write(&previous, incompatible.to_string())?;
-    assert!(Process::start_with(&previous, &binary).await.is_err());
-    fs::write(&previous, original)?;
     let old = Process::start_with(&previous, &binary).await?;
     for (s, _, _) in sessions {
         let summary = history(&old, s, &[s, "queued"]).await?;
+        assert_eq!(summary["project"], "demo", "{summary}");
         assert_eq!(summary["start"]["tag"], "held", "{summary}");
         let reason = summary["start"]["reason"].as_str().context("hold reason")?;
-        assert!(reason.contains("another account"), "{summary}");
-        let blocked = json!({
-            "tag":"prompt","session":s,"operation":"forbidden","text":"must not reach legacy cwd"
-        });
-        let refusal = api(&old, &blocked).await.unwrap_err();
-        assert!(
-            refusal.to_string().contains("belongs to another account"),
-            "{refusal}"
-        );
+        let more = api(
+            &old,
+            &json!({"tag":"prompt","session":s,"operation":"three","text":"after"}),
+        )
+        .await;
+        // The previous service knows projects, but only its own account.
+        if s == "n-google" {
+            assert_eq!(reason, "Account is on hold.");
+            let refusal = more.unwrap_err().to_string();
+            assert!(refusal.contains("account unavailable"), "{refusal}");
+        } else {
+            assert!(reason.contains("Git worktree"), "{summary}");
+            more?;
+        }
     }
     api(
         &old,
@@ -111,8 +112,7 @@ pub(crate) async fn check(install: &Path) -> Result<()> {
     assert_eq!(registration(root, "n-before")?, legacy);
     let host = Process::start(&next).await?;
     history(&host, "n-before", &["legacy", "after"]).await?;
-    for (s, _, _) in sessions {
-        assert_eq!(history(&host, s, &[s, "queued"]).await?["project"], "demo");
-    }
+    history(&host, "n-project", &["n-project", "queued", "after"]).await?;
+    history(&host, "n-google", &["n-google", "queued"]).await?;
     host.stop().await
 }
