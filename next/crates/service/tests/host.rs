@@ -213,6 +213,12 @@ async fn read(socket: &mut Socket) -> Result<Value> {
         .await?
         .context("closed")??;
     let frame: Value = serde_json::from_str(text.to_text()?)?;
+    if frame["type"] == "command" {
+        assert!(matches!(
+            frame["command"]["command"].as_str(),
+            Some("begin_native_login" | "query_native_profile" | "cancel_login_request")
+        ));
+    }
     assert_ne!(frame["frame"]["command"]["command"], "stop_session");
     Ok(frame)
 }

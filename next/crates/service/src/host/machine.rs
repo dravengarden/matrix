@@ -161,6 +161,25 @@ impl Machines {
     pub fn link(&self, id: &str) -> &Link<Adapter> {
         &self.peers[id].link
     }
+    pub fn login(
+        &self,
+        machine: &str,
+        cmd: crate::account_client::generated::AccountCommand,
+        who: &str,
+    ) -> Result<Option<crate::account_client::generated::LoginView>> {
+        let peer = self.peers.get(machine).context("unknown Machine")?;
+        let state = peer.presence.lock().unwrap();
+        let active = state
+            .active
+            .filter(|_| state.away.is_none() && !*self.stop.borrow() && !self.db.needs_review());
+        peer.route.login().context("login unavailable")?.operate(
+            &peer.route,
+            cmd,
+            who,
+            active.is_some(),
+            &|c| active.is_some_and(|id| peer.link.login(id, c).is_ok()),
+        )
+    }
     pub fn away(&self) -> BTreeMap<String, Option<u64>> {
         self.peers
             .iter()
@@ -245,6 +264,10 @@ impl Machines {
             peer.link
                 .receive(id, &text, now() as i64)
                 .map_err(|_| anyhow::anyhow!("proof refused"))?;
+            if let Some(login) = peer.route.login() {
+                login.disconnected();
+                login.inventory(&hello.plugins);
+            }
             state.active = Some(id);
             drop(state);
             Ok::<_, anyhow::Error>((Session { peer, id }, access))
@@ -269,9 +292,16 @@ impl Machines {
                                 let mut state=peer.presence.lock().unwrap();
                                 if state.active!=Some(id){return Err(Error::Stale)}
                                 peer.link.receive(id,&text,now() as i64)?;
-                                if let Ok(MachineFrame::Runtime{frame})=machine_wire::decode(&text){
+                                let decoded=machine_wire::decode(&text);
+                                if let Ok(MachineFrame::Event{event})=&decoded && let Some(login)=peer.route.login(){
+                                    let _=login.event(&peer.route,event,&text);
+                                }
+                                if let Ok(MachineFrame::Runtime{frame})=decoded{
                                     if matches!(frame,machine_wire::Frame::Welcome{..}) {
                                         state.away=None;
+                                        if let Some(login)=peer.route.login(){
+                                            let _=login.reconnect(&|c|peer.link.login(id,c).is_ok());
+                                        }
                                     }
                                     peer.route.wake();
                                 }
@@ -297,6 +327,9 @@ impl Drop for Session {
         let mut state = self.peer.presence.lock().unwrap();
         if state.active == Some(self.id) {
             let _ = self.peer.link.disconnect(self.id);
+            if let Some(login) = self.peer.route.login() {
+                login.disconnected()
+            }
             state.active = None;
             state.away.get_or_insert_with(now);
         }

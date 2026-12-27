@@ -1711,6 +1711,7 @@ dependencies = [
  "machine-link",
  "machine-wire",
  "pack-host",
+ "provider-plugins",
  "provider-signals",
  "rusqlite",
  "serde",

@@ -23,14 +23,17 @@ function array(raw: unknown): raw is readonly unknown[] { return Array.isArray(r
 
 declare const brand: unique symbol;
 
-export type T_AccountCommand = T_AccountStatus | T_OpenAccount | T_ConfirmLogin | T_ReleaseHold | T_Handover | T_BrakeSeen;
+export type T_AccountCommand = T_AccountStatus | T_OpenAccount | T_BeginLogin | T_LoginStatus | T_CancelLogin | T_SubmitLoginCode | T_ReleaseHold | T_Handover | T_BrakeSeen;
 
 export function decodeAccountCommand(raw: unknown): T_AccountCommand | Refusal {
   if (!record(raw) || !Object.hasOwn(raw, "tag")) return refusal;
   switch (raw["tag"]) {
     case "status": return decodeAccountStatus(raw);
     case "open": return decodeOpenAccount(raw);
-    case "login": return decodeConfirmLogin(raw);
+    case "begin_login": return decodeBeginLogin(raw);
+    case "login_status": return decodeLoginStatus(raw);
+    case "cancel_login": return decodeCancelLogin(raw);
+    case "submit_login_code": return decodeSubmitLoginCode(raw);
     case "release": return decodeReleaseHold(raw);
     case "handover": return decodeHandover(raw);
     case "brake_seen": return decodeBrakeSeen(raw);
@@ -70,12 +73,14 @@ export function decodeAccountStatus(raw: unknown): T_AccountStatus | Refusal {
   return { tag: v_tag };
 }
 
-export type T_AccountView = { readonly owner: T_Id; readonly login_confirmed: T_Flag; readonly brake_unseen: T_Flag; readonly holds: T_Holds };
+export type T_AccountView = { readonly login?: T_LoginView; readonly owner: T_Id; readonly login_confirmed: T_Flag; readonly brake_unseen: T_Flag; readonly holds: T_Holds };
 
 export function decodeAccountView(raw: unknown): T_AccountView | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["owner", "login_confirmed", "brake_unseen", "holds"];
+  const keys: readonly string[] = ["login", "owner", "login_confirmed", "brake_unseen", "holds"];
   for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  const v_login = Object.hasOwn(raw, "login") ? decodeLoginView(raw["login"]) : undefined;
+  if (v_login instanceof Refusal) return v_login.at("login");
   if (!Object.hasOwn(raw, "owner")) return new Refusal("owner", "required");
   const v_owner = decodeId(raw["owner"]);
   if (v_owner instanceof Refusal) return v_owner.at("owner");
@@ -88,7 +93,28 @@ export function decodeAccountView(raw: unknown): T_AccountView | Refusal {
   if (!Object.hasOwn(raw, "holds")) return new Refusal("holds", "required");
   const v_holds = decodeHolds(raw["holds"]);
   if (v_holds instanceof Refusal) return v_holds.at("holds");
-  return { owner: v_owner, login_confirmed: v_login_confirmed, brake_unseen: v_brake_unseen, holds: v_holds };
+  return { ...(v_login === undefined ? {} : { login: v_login }), owner: v_owner, login_confirmed: v_login_confirmed, brake_unseen: v_brake_unseen, holds: v_holds };
+}
+
+export type T_BeginLogin = { readonly tag: T_BeginTag; readonly operation: T_Id };
+
+export function decodeBeginLogin(raw: unknown): T_BeginLogin | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["tag", "operation"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
+  const v_tag = decodeBeginTag(raw["tag"]);
+  if (v_tag instanceof Refusal) return v_tag.at("tag");
+  if (!Object.hasOwn(raw, "operation")) return new Refusal("operation", "required");
+  const v_operation = decodeId(raw["operation"]);
+  if (v_operation instanceof Refusal) return v_operation.at("operation");
+  return { tag: v_tag, operation: v_operation };
+}
+
+export type T_BeginTag = "begin_login";
+
+export function decodeBeginTag(raw: unknown): T_BeginTag | Refusal {
+  return raw === "begin_login" ? raw : refusal;
 }
 
 export type T_Body = string & { readonly [brand]: "Account.Body" };
@@ -122,19 +148,31 @@ export function decodeBrakeSeenTag(raw: unknown): T_BrakeSeenTag | Refusal {
   return raw === "brake_seen" ? raw : refusal;
 }
 
-export type T_ConfirmLogin = { readonly tag: T_LoginTag; readonly generation: T_Count };
+export type T_CancelLogin = { readonly tag: T_CancelTag; readonly request_id: T_Id };
 
-export function decodeConfirmLogin(raw: unknown): T_ConfirmLogin | Refusal {
+export function decodeCancelLogin(raw: unknown): T_CancelLogin | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "generation"];
+  const keys: readonly string[] = ["tag", "request_id"];
   for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
-  const v_tag = decodeLoginTag(raw["tag"]);
+  const v_tag = decodeCancelTag(raw["tag"]);
   if (v_tag instanceof Refusal) return v_tag.at("tag");
-  if (!Object.hasOwn(raw, "generation")) return new Refusal("generation", "required");
-  const v_generation = decodeCount(raw["generation"]);
-  if (v_generation instanceof Refusal) return v_generation.at("generation");
-  return { tag: v_tag, generation: v_generation };
+  if (!Object.hasOwn(raw, "request_id")) return new Refusal("request_id", "required");
+  const v_request_id = decodeId(raw["request_id"]);
+  if (v_request_id instanceof Refusal) return v_request_id.at("request_id");
+  return { tag: v_tag, request_id: v_request_id };
+}
+
+export type T_CancelTag = "cancel_login";
+
+export function decodeCancelTag(raw: unknown): T_CancelTag | Refusal {
+  return raw === "cancel_login" ? raw : refusal;
+}
+
+export type T_CodeTag = "submit_login_code";
+
+export function decodeCodeTag(raw: unknown): T_CodeTag | Refusal {
+  return raw === "submit_login_code" ? raw : refusal;
 }
 
 export type T_Contract = { readonly command: T_AccountCommand; readonly state: T_AccountView };
@@ -235,10 +273,47 @@ export function decodeId(raw: unknown): T_Id | Refusal {
   return makeId(raw);
 }
 
-export type T_LoginTag = "login";
+export type T_LoginStatus = { readonly tag: T_QueryTag; readonly request_id?: T_Id };
 
-export function decodeLoginTag(raw: unknown): T_LoginTag | Refusal {
-  return raw === "login" ? raw : refusal;
+export function decodeLoginStatus(raw: unknown): T_LoginStatus | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["tag", "request_id"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
+  const v_tag = decodeQueryTag(raw["tag"]);
+  if (v_tag instanceof Refusal) return v_tag.at("tag");
+  const v_request_id = Object.hasOwn(raw, "request_id") ? decodeId(raw["request_id"]) : undefined;
+  if (v_request_id instanceof Refusal) return v_request_id.at("request_id");
+  return { tag: v_tag, ...(v_request_id === undefined ? {} : { request_id: v_request_id }) };
+}
+
+export type T_LoginView = { readonly request_id: T_Id; readonly generation: T_Count; readonly state: T_Id; readonly detail?: T_Detail; readonly verification_url?: T_Detail; readonly user_code?: T_Detail; readonly input_required?: T_Flag; readonly expires_at_ms: T_Count };
+
+export function decodeLoginView(raw: unknown): T_LoginView | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["request_id", "generation", "state", "detail", "verification_url", "user_code", "input_required", "expires_at_ms"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "request_id")) return new Refusal("request_id", "required");
+  const v_request_id = decodeId(raw["request_id"]);
+  if (v_request_id instanceof Refusal) return v_request_id.at("request_id");
+  if (!Object.hasOwn(raw, "generation")) return new Refusal("generation", "required");
+  const v_generation = decodeCount(raw["generation"]);
+  if (v_generation instanceof Refusal) return v_generation.at("generation");
+  if (!Object.hasOwn(raw, "state")) return new Refusal("state", "required");
+  const v_state = decodeId(raw["state"]);
+  if (v_state instanceof Refusal) return v_state.at("state");
+  const v_detail = Object.hasOwn(raw, "detail") ? decodeDetail(raw["detail"]) : undefined;
+  if (v_detail instanceof Refusal) return v_detail.at("detail");
+  const v_verification_url = Object.hasOwn(raw, "verification_url") ? decodeDetail(raw["verification_url"]) : undefined;
+  if (v_verification_url instanceof Refusal) return v_verification_url.at("verification_url");
+  const v_user_code = Object.hasOwn(raw, "user_code") ? decodeDetail(raw["user_code"]) : undefined;
+  if (v_user_code instanceof Refusal) return v_user_code.at("user_code");
+  const v_input_required = Object.hasOwn(raw, "input_required") ? decodeFlag(raw["input_required"]) : undefined;
+  if (v_input_required instanceof Refusal) return v_input_required.at("input_required");
+  if (!Object.hasOwn(raw, "expires_at_ms")) return new Refusal("expires_at_ms", "required");
+  const v_expires_at_ms = decodeCount(raw["expires_at_ms"]);
+  if (v_expires_at_ms instanceof Refusal) return v_expires_at_ms.at("expires_at_ms");
+  return { request_id: v_request_id, generation: v_generation, state: v_state, ...(v_detail === undefined ? {} : { detail: v_detail }), ...(v_verification_url === undefined ? {} : { verification_url: v_verification_url }), ...(v_user_code === undefined ? {} : { user_code: v_user_code }), ...(v_input_required === undefined ? {} : { input_required: v_input_required }), expires_at_ms: v_expires_at_ms };
 }
 
 export type T_OpenAccount = { readonly tag: T_OpenTag; readonly number: T_Count; readonly approval: T_Detail };
@@ -263,6 +338,12 @@ export type T_OpenTag = "open";
 
 export function decodeOpenTag(raw: unknown): T_OpenTag | Refusal {
   return raw === "open" ? raw : refusal;
+}
+
+export type T_QueryTag = "login_status";
+
+export function decodeQueryTag(raw: unknown): T_QueryTag | Refusal {
+  return raw === "login_status" ? raw : refusal;
 }
 
 export type T_ReleaseHold = { readonly tag: T_ReleaseTag; readonly id: T_Id; readonly reason: T_Body };
@@ -306,4 +387,22 @@ export function makeStepJson(raw: unknown): T_StepJson | Refusal {
 
 export function decodeStepJson(raw: unknown): T_StepJson | Refusal {
   return makeStepJson(raw);
+}
+
+export type T_SubmitLoginCode = { readonly tag: T_CodeTag; readonly request_id: T_Id; readonly code: T_Detail };
+
+export function decodeSubmitLoginCode(raw: unknown): T_SubmitLoginCode | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["tag", "request_id", "code"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
+  const v_tag = decodeCodeTag(raw["tag"]);
+  if (v_tag instanceof Refusal) return v_tag.at("tag");
+  if (!Object.hasOwn(raw, "request_id")) return new Refusal("request_id", "required");
+  const v_request_id = decodeId(raw["request_id"]);
+  if (v_request_id instanceof Refusal) return v_request_id.at("request_id");
+  if (!Object.hasOwn(raw, "code")) return new Refusal("code", "required");
+  const v_code = decodeDetail(raw["code"]);
+  if (v_code instanceof Refusal) return v_code.at("code");
+  return { tag: v_tag, request_id: v_request_id, code: v_code };
 }

@@ -455,6 +455,19 @@ impl<L: Ledger> Inner<L> {
             return Err(Error::Limit);
         }
         let frame = machine_wire::decode_from(machine_wire::FromPeer::Machine, text);
+        // Optional protocol messages must not tear down an authenticated line.
+        // Retain only a fixed marker. Unknown data may contain private fields.
+        match &frame {
+            Err(_) if machine_wire::extension(text, &self.machine) => {
+                return self.ledger.keep("unknown frame");
+            }
+            Ok(MachineFrame::Event { event }) if event.private_reply() => return Ok(()),
+            Err(_) => {
+                self.ledger.keep("invalid frame")?;
+                return Err(Error::UnknownFrame);
+            }
+            _ => {}
+        }
         if let Ok(MachineFrame::Runtime {
             frame:
                 Frame::WorkerEvent {

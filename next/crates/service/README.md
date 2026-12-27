@@ -132,8 +132,11 @@ fields in the private `account` object.
 | policy | Complete account-authority Policy, including explicit `places` and `own_login_allowed` |
 | plugin | Provider's additional policy restrictions (Extra) |
 | place | One effective place with `machine`, `exit` and `network`. Its Machine must be the sole configured peer. |
-| admitted, login | Explicit admission decision and the positive login generation already recorded for that Machine |
-| provider, provider_account_id, provider_version | Installed provider ID, Machine account ID and manifest version |
+| admitted | Explicit host admission decision, reapplied after a verified login |
+| provider_directory | Absolute directory of the native package wrapper (manifest.json, program.json, release.json) |
+| provider_policy | Absolute path to the independent provider-plugins grant for that wrapper |
+| auth_contract_fingerprint | Expected native authentication contract from the installed release |
+| provider, provider_account_id, provider_version | codex, named lowercase account UUID and installed manifest version |
 | provider_generation_digest, generation, cwd | Machine provider digest, worker build and absolute working directory on that Machine |
 
 Configuration never performs a handover or sign-in. The authority must
@@ -326,14 +329,36 @@ socket under the sign-in state directory. As the service user, run
 ```
 status
 open NUMBER APPROVAL
-login GENERATION
+login OPERATION
+login-status [REQUEST_ID]
+login-cancel REQUEST_ID
+login-code REQUEST_ID
 release ID REASON
 handover NUMBER STEP_JSON
 brake-seen
 ```
 
-Use `open` only for an approved first independent login. Confirm the
-configured generation on the configured Machine with `login`. For a transfer,
+Use `open` only for an approved first independent login. Both the catalog and
+the package grant must allow `start_worker` and `login`. The Machine must
+report the exact active release. Use the native `chatgpt-subscription` method.
+
+**Before signing in again**, old Codex conversations remain readable but
+cannot resume with a changed login. Start a new session after changing it.
+
+Send `{"tag":"begin_login","operation":"ID"}` once with a fresh opaque ID
+(alphanumeric first character, letters, digits, dash and underscore, at most
+128 characters, excluding the reserved `control-` prefix). The ID is also
+the request ID. Reusing it reads the same receipt. Use
+`{"tag":"login_status"}` for the latest request or supply `request_id`.
+The same requester can see the temporary device challenge. Keep this
+output private. After a lost line the service queries the Machine for
+the receipt. An absent profile remains unconfirmed. To cancel, send
+`{"tag":"cancel_login","request_id":"ID"}` and check the resulting state.
+Only a confirmed cancellation or failure permits retry of an unfinished
+login with a fresh ID. Codex never takes a code back. The reserved
+`login-code` command reads stdin and is refused for Codex.
+
+For a transfer,
 supply the authority step as one JSON string and keep the same number
 through all steps. Bearer credentials have no account access. Releasing a
 hold does not request a restart. A session created during the hold keeps
