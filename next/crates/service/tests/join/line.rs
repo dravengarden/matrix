@@ -320,6 +320,10 @@ fn t3_t6_killed_worker_and_placeholder() {
             snap("w", 1, "crashed")
         };
         peer.deliver(&link, c, &raw, 3).unwrap();
+        if !via_event {
+            assert!(link.bind(next_epoch()).is_err());
+            link.confirm_gone(&session(SESSION, Some("w"))).unwrap();
+        }
         assert!(lab.state().sessions[SESSION].start.is_none());
         link.disconnect(c).unwrap();
         link.bind(next_epoch()).unwrap();
@@ -390,6 +394,7 @@ fn u2_u3_replay_before_rebinding_even_after_restart() {
         let a = lab.effect("a", Action::Prompt("t".into()));
         unknown(run(link.write(&a, "t")));
         peer.deliver(&link, c, &snap("w", 3, "crashed"), 3).unwrap();
+        link.confirm_gone(&session(SESSION, Some("w"))).unwrap();
         let (lab, link, c) = if restart {
             drop(link);
             let lab = lab.reopen();
@@ -430,6 +435,7 @@ fn u4_u5_u6_review_before_or_after_rebinding_or_proven_turn() {
             4,
         )
         .unwrap();
+        link.confirm_gone(&session(SESSION, Some("w"))).unwrap();
         if mode == 4 {
             link.confirm_review(&a).unwrap();
         }

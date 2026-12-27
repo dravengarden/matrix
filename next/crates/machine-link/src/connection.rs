@@ -274,9 +274,6 @@ impl<L: Ledger> Inner<L> {
             && stream.accepts(worker)
         {
             self.ledger.observe(stream, worker.last_runtime_seq)?;
-            if !wire::live(worker) && !stream.exited {
-                self.worker_gone(stream)?;
-            }
             self.replay(id, stream.cursor())?;
         }
         Ok(())
@@ -359,6 +356,15 @@ impl<L: Ledger> Inner<L> {
         if worker.worker_epoch == format!("broker-{id}") {
             self.invalidate(&id);
             self.workers.remove(&id);
+            if let Some(old) = self.ledger.view(&id)?
+                && old.binding.worker.is_some()
+                && !old.exited
+                && !old.unreachable
+            {
+                let mut missing = old.clone();
+                missing.unreachable = true;
+                self.ledger.bind(&missing, Some(&old), None)?;
+            }
             return Ok(());
         }
         let Some(old) = self.ledger.view(&id)? else {
@@ -401,6 +407,7 @@ impl<L: Ledger> Inner<L> {
             return self.isolate(&id);
         }
         bound.worker_fault = false;
+        bound.unreachable = !bound.exited && !wire::live(&worker);
         if bound != old {
             self.ledger.bind(&bound, Some(&old), None)?;
         }

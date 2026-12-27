@@ -12,6 +12,12 @@ fn target(
     active: bool,
 ) -> Result<View> {
     let v = machine::view(tx, session)?.context("no matching worker")?;
+    // On this Machine an ordinary stop_session permanently deletes the session.
+    // Its acknowledgement can precede the unit stop. Never queue it for a lost route.
+    ensure!(
+        !v.unreachable,
+        "not accepted: Worker exit is unconfirmed. Check the worker on the Machine before resuming."
+    );
     let r = machine::receipt(tx, scope, id)?.context("no matching worker")?;
     // Late prompt or Stop evidence cannot undo a person's request for
     // this worker to end. The original worker and target remain pinned.
@@ -111,6 +117,14 @@ pub(super) fn exited(tx: &Transaction<'_>, v: &View) -> Result<()> {
 }
 
 impl Joined {
+    pub(super) fn unreachable_epoch(&self, session: &str) -> Result<Option<u64>> {
+        self.db.read_with(|tx| {
+            Ok(machine::view(tx, session)?
+                .filter(|v| v.unreachable)
+                .map(|v| v.binding.epoch))
+        })
+    }
+
     pub(super) fn end_worker(&self, owner: &Principal, q: &EndWorker) -> Result<Response> {
         ensure!(matches!(owner, Principal::Person(_)), "person required");
         let s = &q.session;

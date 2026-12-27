@@ -32,6 +32,127 @@ async fn prompt() -> Result<(Lab, Line, Machine, Connection, String)> {
     Ok((lab, link, peer, c, id))
 }
 
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn hard_kill_running() -> Result<()> {
+    killed("running").await
+}
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn hard_kill_idle() -> Result<()> {
+    killed("idle").await
+}
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn hard_kill_unknown() -> Result<()> {
+    killed("unknown").await
+}
+async fn killed(turn: &str) -> Result<()> {
+    use service::http::Backend;
+    let (lab, link, peer, c, id) = prompt().await?;
+    if turn != "unknown" {
+        peer.deliver(&link, c, &started(1, &id), 5).unwrap();
+    }
+    if turn == "idle" {
+        peer.deliver(&link, c, &ended(2, &id), 6).unwrap();
+    }
+    lab.service.recover(7).await?;
+    let raw = match turn {
+        "unknown" => snap("broker-n-a", 0, "crashed"),
+        "idle" => snap("w", 3, "crashed"),
+        _ => snap("w", 2, "crashed"),
+    };
+    peer.deliver(&link, c, &raw, 8).unwrap();
+    link.disconnect(c).unwrap();
+    let w: Value = serde_json::from_str(&raw)?;
+    drop(link);
+    let lab = lab.reopen();
+    let link = lab.line();
+    assert!(history(&lab.service).await?["summary"]["issue"].is_object());
+    let c = open(&link, &peer, "two", vec![w["frame"]["worker"].clone()]);
+    lab.service.recover(9).await?;
+    let h = history(&lab.service).await?;
+    assert!(
+        h["summary"]["issue"]["reason"]
+            .as_str()
+            .is_some_and(|s| s.contains("not reachable")),
+        "{h}"
+    );
+    assert!(link.bind(next_epoch()).is_err());
+    let refuse = async |body: Value| -> Result<String> {
+        let error = lab
+            .service
+            .execute(
+                Caller::Person {
+                    subject: "reader".into(),
+                },
+                serde_json::from_value(body)?,
+            )
+            .await
+            .unwrap_err();
+        Ok(format!("{error:?}"))
+    };
+    match turn {
+        "running" => {
+            assert_eq!(h["items"][0]["state"]["tag"], "held");
+            let reason =
+                refuse(json!({"tag":"stop","session":SESSION,"operation":"stop","prompt":"one"}))
+                    .await?;
+            assert!(
+                reason.contains("not reachable") && reason.contains("End"),
+                "{reason}"
+            );
+        }
+        "idle" => {
+            call(
+                &lab.service,
+                json!({"tag":"prompt","session":SESSION,"operation":"next","text":"second"}),
+            )
+            .await?;
+            assert_eq!(
+                history(&lab.service).await?["items"][1]["state"]["tag"],
+                "held"
+            );
+        }
+        _ => assert_eq!(h["items"][0]["state"]["tag"], "unknown"),
+    }
+    let reason =
+        refuse(json!({"tag":"end_worker","session":SESSION,"operation":"end","attempt_id":id}))
+            .await?;
+    assert!(reason.contains("unconfirmed"), "{reason}");
+    refuse(json!({"tag":"resume","session":SESSION,"operation":"resume"})).await?;
+    assert_eq!(peer.commands().len(), 2);
+    assert!(lab.state().sessions[SESSION].start.is_some());
+    // A worker can reappear after the broker lost contact. A replayed
+    // terminal event can now release it without inferring exit from absence.
+    if turn == "unknown" {
+        peer.deliver(&link, c, &snap("w", 1, "running"), 10)
+            .unwrap();
+        assert!(history(&lab.service).await?["summary"]["issue"].is_null());
+        assert!(link.bind(next_epoch()).is_err());
+        assert!(matches!(lab.receipt(&id), Some(Outcome::Unknown(_))));
+    } else {
+        let n = if turn == "idle" { 3 } else { 2 };
+        peer.deliver(
+            &link,
+            c,
+            &event(n, json!({"event":"status","state":"crashed"})),
+            10,
+        )
+        .unwrap();
+        lab.service.recover(11).await?;
+        assert!(history(&lab.service).await?["summary"]["issue"].is_null());
+        call(
+            &lab.service,
+            json!({"tag":"resume","session":SESSION,"operation":"after-exit"}),
+        )
+        .await?;
+        link.bind(next_epoch()).unwrap();
+    }
+    assert_eq!(peer.commands().len(), 2);
+    Ok(())
+}
+
 fn through(lab: &Lab) -> Result<u64> {
     lab.db
         .read_with(|tx| Ok(transcript::Stream::new(SESSION, "w")?.position(tx)?.through))

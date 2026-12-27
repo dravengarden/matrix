@@ -50,6 +50,15 @@ impl Joined {
                 reason: "Worker reported an unrecognized command. Review this session.".into(),
             }));
         }
+        if let Some(epoch) = self.unreachable_epoch(session)? {
+            return Ok(Some(InputIssue {
+                input_id: format!("worker:{epoch}"),
+                state: IssueState::Held,
+                reason:
+                    "Worker is not reachable. End requires confirmation that the worker stopped."
+                        .into(),
+            }));
+        }
         let Some(row) = self.failure(session)? else {
             return self.dispatch_error(session);
         };

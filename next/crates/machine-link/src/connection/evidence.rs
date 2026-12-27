@@ -128,6 +128,7 @@ impl<L: Ledger> Inner<L> {
 
     fn exit(&self, next: &mut View) -> Result<Option<(Attempt, Reported)>, Error> {
         next.exited = true;
+        next.unreachable = false;
         next.ready = None;
         next.held = true;
         Ok(self
