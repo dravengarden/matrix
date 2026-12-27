@@ -36,3 +36,15 @@ gate:
 
 measure:
     python3 -B tools/measure rust
+
+# Opt in only, pending the first real session.
+record-interfaces: setup
+    python3 -B tools/stability.py record
+
+check-interfaces: setup
+    python3 -B tools/stability.py check
+
+preview-stability crate="actor-contract":
+    python3 -B tools/stability_test.py
+    python3 -B tools/stability.py preview
+    python3 -B tools/measure crate {{quote(crate)}}

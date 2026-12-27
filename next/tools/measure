@@ -13,11 +13,11 @@ def run(directory, *cmd):
         sys.exit(result.returncode)
 
 
-def measure(directory, label):
+def measure(directory, label, selection):
     start = time.monotonic()
-    run(directory, "cargo", "build", "--locked", "--workspace")
+    run(directory, "cargo", "build", "--locked", *selection)
     built = time.monotonic()
-    run(directory, "cargo", "test", "--locked", "--workspace")
+    run(directory, "cargo", "test", "--locked", *selection)
     end = time.monotonic()
     print(f"{label}: build {built-start:.2f}s test {end-built:.2f}s total {end-start:.2f}s", flush=True)
     return end - start
@@ -34,12 +34,31 @@ if sys.argv[1] == "gate":
     if seconds > 600:
         sys.exit("gate exceeded ten minutes")
 else:
+    selection = ["--workspace"]
+    source_path = Path("contract/src/lib.rs")
+    if sys.argv[1] == "crate":
+        import json
+        from stability import check_time
+
+        crate = sys.argv[2]
+        metadata = json.loads(subprocess.check_output(
+            ["cargo", "metadata", "--no-deps", "--format-version=1", "--locked"]))
+        targets = [t for p in metadata["packages"] if p["name"] == crate
+                   for t in p["targets"] if "lib" in t["kind"] or "bin" in t["kind"]]
+        if not targets:
+            sys.exit(f"unknown crate: {crate}")
+        target = next((t for t in targets if "lib" in t["kind"]), targets[0])
+        source_path = Path(target["src_path"]).resolve().relative_to(Path.cwd())
+        selection = ["--package", crate]
     Path("target").mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir="target") as tmp:
         work = Path(tmp) / "workspace"
         shutil.copytree(".", work, ignore=shutil.ignore_patterns("target", "node_modules"))
-        measure(work, "cold")
-        with (work / "contract/src/lib.rs").open("a") as source:
+        measure(work, "cold", selection)
+        with (work / source_path).open("a") as source:
             source.write("\n#[test] fn one_line_change() { assert_eq!(1 + 1, 2); }\n")
-        if measure(work, "one-line") > 120:
+        elapsed = measure(work, "one-line", selection)
+        if sys.argv[1] == "crate":
+            check_time("one-line", elapsed)
+        elif elapsed > 120:
             sys.exit("incremental build and test exceeded two minutes")
