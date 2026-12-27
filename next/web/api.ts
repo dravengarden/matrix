@@ -1,11 +1,13 @@
 import {
-  decodeRequest,
-  decodeResponse,
+  request as decodeRequest,
+  reply as decodeResponse,
+  type Page as T_RecordPage,
+  type Request as T_Request,
+  type Reply as T_Response,
+} from "./preview.ts";
+import {
   Refusal,
   type T_Approval,
-  type T_Request,
-  type T_Response,
-  type T_RecordPage,
 } from "../crates/service/contract.generated.ts";
 import { strictJson } from "../contract/strict-json.ts";
 
@@ -45,7 +47,7 @@ function matches(q: T_Request, r: T_Response): boolean {
         return false;
       return q.tag === "create"
         ? r.start !== undefined &&
-            (r.start.tag === "ready" || r.start.attempt_id === q.operation)
+            (r.start.tag !== "unknown" || r.start.attempt_id === q.operation)
         : r.start === undefined;
   }
 }
@@ -73,8 +75,7 @@ export async function command(
   const value = decodeResponse(
     strictJson(await response.text(), 4 * 1024 * 1024, 24),
   );
-  if (value instanceof Refusal || !matches(request, value))
-    throw new Error("Unexpected service reply");
+  if (!matches(request, value)) throw new Error("Unexpected service reply");
   if (
     value.tag === "error" &&
     [400, 401, 403, 409, 422].includes(response.status)

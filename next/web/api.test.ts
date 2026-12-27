@@ -131,3 +131,55 @@ test("lookup is scoped to the operation and session", async () => {
     command({ ...query, operation: "other" }, answer(result)),
   ).rejects.toThrow();
 });
+
+test("resume is session scoped and carries neither prompt nor identity", async () => {
+  const resume = { tag: "resume", session: "s", operation: "op" };
+  expect<unknown>(
+    await command(resume, async (_, init) => {
+      expect(init.body).toBe(JSON.stringify(resume));
+      return Response.json(receipt);
+    }),
+  ).toEqual(receipt);
+  await expect(
+    command({ ...resume, caller: "other" }, answer(receipt)),
+  ).rejects.toBeInstanceOf(Refused);
+  await expect(
+    command(resume, answer({ ...receipt, operation: "other" })),
+  ).rejects.toThrow();
+});
+test("progress carries reasons and preserves every prompt, invalid states fail closed", async () => {
+  const q = { tag: "history", session: "s" };
+  const items = ["sending", "running", "ended"].map((tag) => ({
+    prompt: tag,
+    text: "x".repeat(8100),
+    state: { tag, reason: "progress" },
+  }));
+  for (const tag of ["held", "waiting", "starting", "refused"]) {
+    const record = {
+      tag: "record",
+      summary: { ...summary, paused: true, start: { tag, reason: "capacity" } },
+      items,
+    };
+    expect<unknown>(await command(q, answer(record))).toEqual(record);
+    await expect(
+      command(
+        q,
+        answer({ ...record, summary: { ...record.summary, paused: 1 } }),
+      ),
+    ).rejects.toThrow();
+    await expect(
+      command(
+        q,
+        answer({
+          ...record,
+          items: [
+            {
+              ...items[0],
+              state: { tag: "running", reason: "ok", extra: true },
+            },
+          ],
+        }),
+      ),
+    ).rejects.toThrow();
+  }
+});

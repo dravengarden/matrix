@@ -1,9 +1,9 @@
 import type {
-  T_Entry,
-  T_Request,
-  T_RecordPage,
-  T_Summary,
-} from "../crates/service/contract.generated.ts";
+  Entry as T_Entry,
+  Page as T_RecordPage,
+  Summary as T_Summary,
+  Request as T_Request,
+} from "./preview.ts";
 import { approval, command, Refused } from "./api.ts";
 
 function el<T extends HTMLElement = HTMLElement>(id: string): T {
@@ -57,8 +57,12 @@ let tab = "history";
 let sessions: readonly T_Summary[] = [];
 let page: T_RecordPage | undefined;
 let initialized = false,
-  busy = false,
   fresh = false;
+const active = new Set<string>();
+const messages = new Map<string, string>();
+function busy() {
+  return active.has(selected);
+}
 let revision = 0;
 let timer = 0;
 let rendered = "",
@@ -95,7 +99,6 @@ function run(task: Promise<void>) {
   );
 }
 function choose(id: string) {
-  if (busy) return;
   if (selected !== "") drafts.set(selected, text.value);
   selected = id;
   initialized = true;
@@ -108,7 +111,7 @@ function choose(id: string) {
   thread.replaceChildren();
   el("latest").hidden = true;
   text.value = drafts.get(id) ?? "";
-  show("notice", "");
+  show("notice", messages.get(id) ?? "");
   el("room").hidden = id === "";
   el("welcome").hidden = id !== "";
   if (phone.matches) drawer(false);
@@ -131,7 +134,14 @@ function list() {
     const b = button("", () => choose(s.session));
     b.append(
       line("strong", s.session),
-      line("span", s.start.tag === "unknown" ? "Start unknown" : s.provider),
+      line(
+        "span",
+        s.paused === true
+          ? "Paused"
+          : s.start.tag === "ready"
+            ? s.provider
+            : "Start " + s.start.tag,
+      ),
     );
     if (s.session === selected) b.setAttribute("aria-current", "page");
     return b;
@@ -153,15 +163,42 @@ function entry(item: T_Entry): HTMLElement {
   article.append(row, line("p", item.text, "body"));
   const state = item.state;
   switch (state.tag) {
+    case "sending":
+    case "running":
+    case "ended":
+      row.append(
+        line(
+          "span",
+          state.tag === "sending"
+            ? "Being sent"
+            : state.tag === "running"
+              ? "Running"
+              : "Ended without a reply",
+        ),
+      );
+      if (state.tag !== "ended")
+        row.append(
+          button(
+            "Stop",
+            () => run(change({ tag: "stop", prompt: item.prompt })),
+            "stop",
+          ),
+        );
+      article.append(line("p", state.reason, "reason"));
+      break;
     case "delivered":
-      row.append(line("span", "Delivered", "success"));
+      if (state.reply === "") {
+        row.append(line("span", "Ended without a reply"));
+        break;
+      }
+      row.append(line("span", "Answered", "success"));
       article.append(
         line("strong", "Reply", "reply"),
         line("p", state.reply, "body"),
       );
       break;
     case "kept":
-      row.append(line("span", "Kept"));
+      row.append(line("span", "Not sent"));
       article.append(line("p", state.reason, "reason"));
       break;
     case "waiting": {
@@ -176,9 +213,10 @@ function entry(item: T_Entry): HTMLElement {
       }
       switch (why.tag) {
         case "queued":
-          row.insertBefore(line("span", "Queued", "queued"), row.lastChild);
+          row.insertBefore(line("span", "Waiting", "queued"), row.lastChild);
           break;
         case "unavailable":
+          row.append(line("span", "Waiting"));
           article.append(line("p", why.reason, "reason"));
           break;
         case "unknown":
@@ -188,6 +226,7 @@ function entry(item: T_Entry): HTMLElement {
           );
           break;
         case "approval": {
+          row.insertBefore(line("span", "Waiting"), row.lastChild);
           const box = line("div", "", "approval");
           box.append(
             line("strong", "Approval needed"),
@@ -222,8 +261,15 @@ scroll.onscroll = () => {
   el("latest").hidden = atBottom();
 };
 el("latest").onclick = follow;
+function inProgress(i: T_Entry) {
+  return (
+    i.state.tag === "waiting" ||
+    i.state.tag === "sending" ||
+    i.state.tag === "running"
+  );
+}
 function history(record: T_RecordPage) {
-  const waiting = record.items.filter((i) => i.state.tag === "waiting");
+  const waiting = record.items.filter(inProgress);
   el("queue").textContent = "Queue · " + waiting.length;
   const items =
     tab === "history"
@@ -231,7 +277,7 @@ function history(record: T_RecordPage) {
       : tab === "queue"
         ? waiting
         : record.items.filter((i) => i.state.tag !== "delivered");
-  const key = JSON.stringify([tab, items, record.summary.start]);
+  const key = JSON.stringify([tab, items, record.summary]);
   if (rendered === key) return;
   rendered = key;
   const bottom = latest || atBottom();
@@ -246,6 +292,16 @@ function history(record: T_RecordPage) {
     );
     status.append(lookup(start.attempt_id));
     nodes.unshift(status);
+  } else if (start.tag !== "ready")
+    nodes.unshift(
+      line("p", "Start " + start.tag + " · " + start.reason, "reason"),
+    );
+  if (record.summary.paused === true) {
+    const paused = line("div", "Paused ", "reason");
+    paused.append(
+      button("Resume", () => run(change({ tag: "resume" })), "option"),
+    );
+    nodes.unshift(paused);
   }
   if (nodes.length === 0)
     nodes.push(
@@ -255,7 +311,7 @@ function history(record: T_RecordPage) {
           ? "No prompts yet. Send the first one below."
           : tab === "queue"
             ? "Nothing is waiting."
-            : "No waiting or kept prompts.",
+            : "No outstanding issues.",
         "empty",
       ),
     );
@@ -303,26 +359,26 @@ function render() {
     );
   }
   const locked =
-    busy ||
+    busy() ||
     !fresh ||
     uncertain !== undefined ||
-    page?.summary.start.tag === "unknown";
+    page?.summary.start.tag !== "ready";
   el<HTMLButtonElement>("send").disabled = locked || text.value.trim() === "";
-  el<HTMLButtonElement>("createButton").disabled = busy;
-  for (const field of [first, name, source]) field.readOnly = busy;
-  el<HTMLButtonElement>("new").disabled = busy;
+  el<HTMLButtonElement>("createButton").disabled = busy();
+  for (const field of [first, name, source]) field.readOnly = active.has("");
+
   for (const b of document.querySelectorAll(
     "article button, .reason button, #uncertain button",
   )) {
     if (b instanceof HTMLButtonElement)
-      b.disabled = busy || (!b.classList.contains("lookup") && locked);
+      b.disabled = busy() || (!b.classList.contains("lookup") && locked);
   }
-  el("hint").textContent = busy
+  el("hint").textContent = busy()
     ? "Waiting for the service…"
     : !fresh
       ? "Waiting for history…"
       : locked
-        ? "Check the unknown outcome before continuing."
+        ? "Check the session status before continuing."
         : phone.matches
           ? ""
           : "Ctrl / ⌘ + Enter to send";
@@ -332,14 +388,19 @@ async function refresh() {
   clearTimeout(timer);
   const token = ++revision;
   const id = selected;
-  if (busy || document.hidden) return;
+  if (busy() || document.hidden) return;
   try {
-    const [ls, record] = await Promise.all([
+    const [ls, result] = await Promise.allSettled([
       command({ tag: "list" }),
       id === "" ? undefined : command({ tag: "history", session: id }),
     ]);
-    if (token !== revision || ls.tag !== "listing") return;
-    sessions = ls.sessions;
+    if (token !== revision) return;
+    if (ls.status === "fulfilled" && ls.value.tag === "listing") {
+      sessions = ls.value.sessions;
+      list();
+    } else if (id === "") throw new Error("List unavailable");
+    if (result.status === "rejected") throw result.reason;
+    const record = result.value;
     if (record?.tag === "record") {
       page = record;
       fresh = true;
@@ -376,29 +437,32 @@ async function refresh() {
 document.addEventListener("visibilitychange", () => run(refresh()));
 
 async function inspect(id: string, operation: string) {
-  if (busy) return;
-  busy = true;
+  if (busy()) return;
+  active.add(id);
   revision++;
   render();
   try {
     const answer = await command({ tag: "lookup", session: id, operation });
-    if (answer.tag === "lookup_result") {
+    if (selected === id && answer.tag === "lookup_result") {
       page = answer.record;
       if (pending.get(id)?.operation === operation) pending.delete(id);
       fresh = true;
       show("notice", "");
     }
   } catch (e) {
-    show(
-      "notice",
-      e instanceof Refused
-        ? e.message
-        : "Could not check the outcome. No change was sent.",
-    );
+    if (selected === id)
+      show(
+        "notice",
+        e instanceof Refused
+          ? e.message
+          : "Could not check the outcome. No change was sent.",
+      );
   } finally {
-    busy = false;
-    render();
-    run(refresh());
+    active.delete(id);
+    if (selected === id) {
+      render();
+      run(refresh());
+    }
   }
 }
 
@@ -414,7 +478,9 @@ type FormFields<T> = {
       : string;
 };
 type Change =
-  | FormFields<Extract<T_Request, { tag: "stop" | "approve" | "prompt" }>>
+  | FormFields<
+      Extract<T_Request, { tag: "stop" | "approve" | "prompt" | "resume" }>
+    >
   | (FormFields<Extract<T_Request, { tag: "create" }>> & {
       readonly session: string;
     });
@@ -429,9 +495,11 @@ function observed(record: T_RecordPage, action: Change, operation: string) {
         (record.summary.start.tag === "unknown" &&
           record.summary.start.attempt_id === operation)
       );
+    case "resume":
+      return record.summary.paused === false;
     case "stop":
       return record.items.some(
-        (i) => i.prompt === action.prompt && i.state.tag !== "waiting",
+        (i) => i.prompt === action.prompt && !inProgress(i),
       );
     case "approve":
       return !record.items.some(
@@ -445,7 +513,7 @@ function observed(record: T_RecordPage, action: Change, operation: string) {
   }
 }
 async function change(action: Change) {
-  if (busy) return;
+  if (busy()) return;
   const creating = action.tag === "create";
   const session = creating ? action.session : selected;
   if (pending.has(session) || (!creating && !fresh)) return;
@@ -456,46 +524,44 @@ async function change(action: Change) {
       : creating
         ? (action.first ?? "")
         : "";
-  busy = true;
+  const origin = selected;
+  if (active.has(session)) return;
+  active.add(origin);
+  active.add(session);
+  messages.delete(origin);
   revision++;
   render();
   show("notice", "");
-  let select = false;
+  let submitted = false;
   try {
     await command({ ...action, operation, session });
-    if (creating) {
-      select = true;
+    submitted = true;
+  } catch (e) {
+    if (e instanceof Refused) {
+      const message = "Not accepted · " + e.message;
+      messages.set(origin, message);
+      if (selected === origin) show("notice", message);
+    } else {
+      pending.set(session, { operation, action, text: original });
+      submitted = true;
+    }
+  } finally {
+    active.delete(origin);
+    active.delete(session);
+    if (submitted && creating) {
       first.value = "";
       name.value = "";
     }
-    if (action.tag === "prompt" && text.value === original) {
-      text.value = "";
-      drafts.delete(session);
+    if (submitted && action.tag === "prompt") {
+      if (selected === session && text.value === original) text.value = "";
+      if (drafts.get(session) === original) drafts.delete(session);
     }
-    latest = action.tag === "prompt";
-    fresh = false;
-  } catch (e) {
-    if (e instanceof Refused) show("notice", e.message);
+    if (submitted && creating && selected === origin) choose(session);
     else {
-      pending.set(session, {
-        operation,
-        action,
-        text: original,
-      });
-      if (creating) {
-        select = true;
-        first.value = "";
-        name.value = "";
+      if (selected === session && submitted) {
+        latest = action.tag === "prompt";
+        fresh = false;
       }
-      if (action.tag === "prompt" && text.value === original) {
-        text.value = "";
-        drafts.delete(session);
-      }
-    }
-  } finally {
-    busy = false;
-    if (select) choose(session);
-    else {
       render();
       run(refresh());
     }
@@ -524,10 +590,10 @@ el<HTMLFormElement>("compose").onsubmit = (e) => {
 };
 text.oninput = () => {
   el<HTMLButtonElement>("send").disabled =
-    busy ||
+    busy() ||
     !fresh ||
     pending.has(selected) ||
-    page?.summary.start.tag === "unknown" ||
+    page?.summary.start.tag !== "ready" ||
     text.value.trim() === "";
 };
 text.onkeydown = (e) => {

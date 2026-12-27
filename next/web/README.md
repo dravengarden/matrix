@@ -40,3 +40,25 @@ node_modules/.bin/oxlint --type-aware --tsconfig web/tsconfig.json -c oxlint.jso
 bun build web/app.ts --target browser --outfile target/page/app.js
 bun test ./web
 ```
+
+## Preview contract
+
+The shared schema at 4f430ad949 supports prompt-specific Stop. A stopped
+prompt stays in history with its text. Resume applies to a paused session
+only and never sends the stopped text. The fixture cannot pause or resume yet.
+
+Until the service generates these fields, `preview.ts` accepts the following
+local extensions for synthetic tests. It still validates shared fields with
+the generated decoders.
+
+- A summary may include boolean `paused`. When true, Resume sends
+  `{tag:"resume", session, operation}` and expects a matching acceptance.
+- Starts may have tag `held`, `waiting`, `starting` or `refused` with a
+  `reason`. Prompt progress may have tag `sending`, `running` or `ended`
+  with a `reason`. A delivered empty reply also means ended without a reply.
+- A definite command refusal leaves the input available for correction.
+  An uncertain change remains visible without automatic replay.
+
+The fixture limits bodies to 8,192 characters and history to 32 entries.
+Larger native transcripts need a paged service contract. This page shows the
+complete text it receives. It does not persist drafts outside the tab.
