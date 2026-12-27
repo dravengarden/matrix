@@ -52,9 +52,13 @@ frame of at most 16 KiB within two seconds. SIGTERM stops admission,
 closes links and allows ten seconds for draining, then up to two seconds
 for remaining blocking work.
 
-The `signin` object requires `issuer`, `client_id`, `client_secret_file`,
-`public_origin`, `owner`, `session_seconds` and `state_dir`. Use an absolute
-private state directory and an absolute private client secret file.
+The `signin` object requires `issuer` in the form `https://name/oauth2/v4`,
+`client_id`, `account_epoch`, `key_generation`, `capability_generation`,
+`client_secret_file`, `public_origin`, `owner`, `session_seconds` and
+`state_dir`. Use the three counters from the registration. Update them
+when the registration changes. Use an absolute private state directory.
+Point `client_secret_file` at the absolute path of the private key export.
+Its issuer and principal ID must match `issuer` and `client_id` exactly.
 The public origin is `https://` followed by `public_name`. The owner is
 the permitted issuer subject. The static page opens `/auth/sign-in`,
 the issuer returns to `/auth/callback` and the browser signs out with

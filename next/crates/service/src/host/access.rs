@@ -113,13 +113,19 @@ mod tests {
         let tmp = tempfile::tempdir()?;
         let root = tmp.path();
         let file = root.join("client");
-        fs::write(&file, "fixture")?;
+        fs::write(
+            &file,
+            include_bytes!("../../../signin/testdata/client.json"),
+        )?;
         fs::set_permissions(&file, fs::Permissions::from_mode(0o600))?;
         let origin = "https://service.invalid";
-        let issuer = "https://issuer.invalid";
+        let issuer = "https://issuer.test/oauth2/v4";
         let auth = SignIn::open(signin::Config {
             issuer: issuer.into(),
-            client_id: "fixture".into(),
+            client_id: "AQEBAQEBAQEBAQEBAQEBAQ".into(),
+            account_epoch: 5,
+            key_generation: 3,
+            capability_generation: 2,
             owner: "person".into(),
             public_origin: origin.into(),
             session_seconds: 600,

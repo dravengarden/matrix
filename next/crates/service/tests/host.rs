@@ -77,12 +77,13 @@ fn setup(root: &Path) -> Result<PathBuf> {
     }
     use std::os::unix::fs::PermissionsExt;
     let secret = root.join("client");
-    fs::write(&secret, "synthetic")?;
+    fs::write(&secret, include_bytes!("../../signin/testdata/client.json"))?;
     fs::set_permissions(&secret, fs::Permissions::from_mode(0o600))?;
     let config = root.join("config");
     fs::write(&config,json!({
         "listen":SocketAddr::from((Ipv4Addr::LOCALHOST,0)),"public_name":NAME,"scope":"fixture",
-        "signin":{"issuer":"https://issuer.invalid","client_id":"fixture","owner":"person",
+        "signin":{"issuer":"https://issuer.test/oauth2/v4","client_id":"AQEBAQEBAQEBAQEBAQEBAQ","owner":"person",
+        "account_epoch":5,"key_generation":3,"capability_generation":2,
         "public_origin":format!("https://{NAME}"),"client_secret_file":secret,"session_seconds":600,"state_dir":root.join("auth")},
         "ledger":root.join("ledger"),"witness":root.join("witness"),"page":root.join("page"),"backup":root.join("backups"),
         "plugins":[{"directory":session,"digest":Directory::read(&session)?.digest(),"replay":replay},
@@ -702,4 +703,31 @@ async fn incomplete_headers_time_out() -> Result<()> {
     timeout(Duration::from_secs(5), head.read_to_string(&mut reply)).await??;
     assert!(!reply.contains("200 OK"));
     host.stop().await
+}
+
+#[tokio::test]
+async fn sign_in_requires_registration_counters_and_the_matching_export() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = setup(temp.path())?;
+    let original: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    for field in ["account_epoch", "key_generation", "capability_generation"] {
+        let mut config = original.clone();
+        config["signin"].as_object_mut().unwrap().remove(field);
+        fs::write(&path, config.to_string())?;
+        assert!(Config::read(&path).is_err(), "{field}");
+    }
+    for (field, value) in [
+        ("issuer", "https://issuer.test"),
+        ("issuer", "https://other.test/oauth2/v4"),
+        ("client_id", "AgICAgICAgICAgICAgICAg"),
+    ] {
+        let mut config = original.clone();
+        config["signin"][field] = json!(value);
+        fs::write(&path, config.to_string())?;
+        let settings = Config::read(&path)?;
+        assert!(service::host::initialize(&settings).await.is_err());
+        assert!(!settings.witness.exists());
+    }
+    fs::write(&path, original.to_string())?;
+    service::host::initialize(&Config::read(&path)?).await
 }
