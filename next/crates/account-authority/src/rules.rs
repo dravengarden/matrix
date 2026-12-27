@@ -828,6 +828,7 @@ fn make_room(state: &mut State, policy: &Policy, now: &Now, id: &str) -> Result<
 }
 
 /// The last look, directly before the first byte of the admitted attempt.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn look(
     state: &State,
     policy: &Policy,

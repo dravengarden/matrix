@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 
 use account_authority::{
-    Answer, Authority, By, Extra, Kind, Lift, Limits, Owner, Points, Policy, Reason, Reported,
-    Sent, Signal, SignalRule, Stage, State, Step,
+    Answer, Authority, By, Extra, Failed, Kind, Lift, Limits, Owner, Points, Policy, Reason,
+    Reported, Sent, Signal, SignalRule, Stage, State, Step,
 };
 use common::*;
 
@@ -159,7 +159,9 @@ fn a_report_about_a_send_that_goes_on_frees_nothing() {
     let mut sending = pin!(lease.send(&mut wire, b"frame", || Some(())));
     pending(sending.as_mut());
     for what in [Reported::Began, Reported::Ended] {
-        let _ = world.accounts.report(ACCOUNT, of(&first, what));
+        // Not lost: whoever told it hears that it has to be told again.
+        let told = world.accounts.report(ACCOUNT, of(&first, what));
+        assert!(matches!(told, Err(Failed::Refused(it)) if it.why == Reason::Leaving));
     }
     world.time.pass(4 * SECOND);
     assert!(world.ask(&start("s", 2)).is_err());
@@ -557,7 +559,7 @@ fn a_turn_that_began_to_leave_before_a_recovery_is_none_of_its_round() {
     assert_eq!(finish(sending), Sent::Written);
     world.tell(&turn_a, Reported::Began);
     world.tell(&turn_a, Reported::Ended);
-    world.time.pass(MINUTE);
+    world.time.pass(30 * SECOND);
     whole(&world, &turn("b", 4, 2));
     // The session takes its turn like all others.
     assert_eq!(world.ask(&turn("a", 5, 1)).unwrap_err().why, Reason::Pace);
