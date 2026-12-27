@@ -1,5 +1,6 @@
 //! A host can dedicate one joined account to one cross-Machine route.
 //! The session and the worker cannot choose or override that route.
+mod reconnect;
 use super::*;
 use machine_link::{Error, Execution, View};
 use machine_wire::StartSession;
@@ -8,7 +9,7 @@ use std::{
     sync::{Mutex, mpsc::SyncSender},
 };
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Target {
     pub service: String,
@@ -98,6 +99,12 @@ impl Network {
             "invalid execution placement"
         );
         db.write_with(|tx|{
+            let tracked=tx.prepare("SELECT 1 FROM sqlite_master WHERE name='execution_pending'")?.exists([])?;
+            tx.execute_batch(storage::SCHEMA)?;
+            if !tracked {
+                // Older journals had no completion evidence.
+                tx.execute("INSERT INTO execution_pending SELECT session,operation,lower(hex(randomblob(16))) FROM execution_operations",[])?;
+            }
             tx.execute_batch("CREATE TABLE IF NOT EXISTS execution_routes(session TEXT PRIMARY KEY, target BLOB NOT NULL, request TEXT NOT NULL, reason BLOB)")?;
             Ok(())
         })?;
@@ -123,6 +130,12 @@ impl Network {
             return Err(Error::Untrusted);
         }
         let mut table = self.lock()?;
+        if matches!(
+            table.sessions.get(s),
+            Some(Entry::Held(Reason::WorkerOffline | Reason::CodeOffline))
+        ) {
+            table.sessions.remove(s);
+        }
         if let Some(entry) = table.sessions.get(s) {
             if let Entry::Active(r) = entry
                 && let Some(binding) = r.for_start()
@@ -135,26 +148,72 @@ impl Network {
             return Err(Error::Busy);
         }
         if table.sessions.len() >= 64 {
-            return Err(Error::Limit);
+            return self.capacity(s);
         }
         let Some(line) = table.lines.current(machine) else {
             return Err(Error::Closed);
         };
+        if let Some(mut r) = self.saved(s, &line)? {
+            if matches!(
+                r.state,
+                State::Closing
+                    | State::Closed
+                    | State::Held(Reason::UnconfirmedClose | Reason::InvalidBinding)
+            ) {
+                return Err(Error::Busy);
+            }
+            if r.binding.is_some() {
+                if r.state != State::Dormant
+                    && r.worker
+                        .as_ref()
+                        .is_some_and(|(_, epoch)| !epoch.is_empty())
+                {
+                    return Err(Error::Busy);
+                }
+                if self.ticket(s).map_err(|_| Error::Storage)?.is_some() {
+                    return Err(Error::Busy);
+                }
+                r.worker = Some((line, String::new()));
+                r.verify(&mut table.lines)?;
+            } else {
+                if table.lines.current(&self.target.code).is_none() {
+                    return Err(Error::Busy);
+                }
+                r.code = table.lines.current(&self.target.code);
+                r.state = State::Preparing;
+                r.dispatch(
+                    &mut table.lines,
+                    Action::Prepare {
+                        session_id: s.clone(),
+                        workspace_id: r.intent.workspace_id.clone(),
+                        runtime: r.intent.runtime.clone(),
+                    },
+                    Kind::Prepare,
+                )
+                .map_err(|_| Error::Storage)?;
+            }
+            table.sessions.insert(s.clone(), Entry::Active(Box::new(r)));
+            return Err(Error::Busy);
+        }
         let id = self
             .db
             .write_with(|tx| {
                 let id = tx.query_row("SELECT lower(hex(randomblob(16)))", [], |r| {
                     r.get::<_, String>(0)
                 })?;
-                tx.execute(
-                    "INSERT INTO execution_routes(session,target,request) VALUES(?,?,?)",
+                let count = tx.execute(
+                    "INSERT INTO execution_routes(session,target,request) VALUES(?,?,?)
+                     ON CONFLICT(session) DO UPDATE SET request=excluded.request,reason=NULL
+                     WHERE target=excluded.target",
                     rusqlite::params![s, serde_json::to_vec(&self.target)?, id],
                 )?;
+                ensure!(count == 1, "execution placement changed");
                 Ok(id)
             })
             .map_err(|_| Error::Storage)?;
         let entry = if table.lines.current(&self.target.code).is_none() {
-            self.failed(s, Reason::CodeOffline)?
+            self.failed(s, Reason::CodeOffline)?;
+            return Err(Error::Busy);
         } else if table.lines.send(
             &line,
             Frame::Command {
@@ -176,7 +235,8 @@ impl Network {
                 since: Instant::now(),
             }
         } else {
-            self.failed(s, Reason::WorkerOffline)?
+            self.failed(s, Reason::WorkerOffline)?;
+            return Err(Error::Busy);
         };
         table.sessions.insert(s.clone(), entry);
         Err(Error::Busy)
@@ -205,6 +265,9 @@ impl Network {
                 Entry::Runtime { .. } => State::Preparing,
             }));
         }
+        if self.ticket(s)?.is_some() {
+            return Ok(Some(State::Held(Reason::UnknownCall)));
+        }
         use rusqlite::OptionalExtension;
         let prior = self.db.read_with(|tx| {
             Ok(tx
@@ -218,9 +281,10 @@ impl Network {
         Ok(match prior {
             None => None,
             Some(Some(bytes)) => Some(State::Held(serde_json::from_slice(&bytes)?)),
-            Some(None) => {
-                Some(Relay::after_restart(&self.db, s)?.unwrap_or(State::Held(Reason::Interrupted)))
-            }
+            Some(None) => Some(match Relay::after_restart(&self.db, s)? {
+                None | Some(State::Held(Reason::UnknownCall)) => State::Held(Reason::Interrupted),
+                Some(state) => state,
+            }),
         })
     }
     fn tick(&self, table: &mut Table) -> Checked<()> {
@@ -237,10 +301,26 @@ impl Network {
                 }
                 Entry::Active(r) => {
                     r.tick(&mut table.lines, now).map_err(|_| Error::Storage)?;
+                    if r.state == State::Held(Reason::CodeOffline)
+                        && r.binding.is_some()
+                        && table.lines.current(&self.target.code).is_some()
+                    {
+                        r.verify(&mut table.lines)?;
+                    }
                 }
                 _ => {}
             }
         }
+        table.sessions.retain(|_, entry| match entry {
+            Entry::Held(_) => false,
+            Entry::Active(r) => {
+                !matches!(
+                    r.state,
+                    State::Closed | State::Dormant | State::Held(Reason::WorkerOffline)
+                ) && !(r.binding.is_none() && matches!(r.state, State::Held(_)))
+            }
+            _ => true,
+        });
         Ok(())
     }
     fn response(&self, table: &mut Table, line: &Line, event: Event) -> Checked<()> {
@@ -333,6 +413,9 @@ impl Execution for Network {
         {
             t.lines.0.remove(&line.machine);
             let _ = self.tick(&mut t);
+            if line.machine == self.target.worker {
+                t.sessions.clear();
+            }
             self.notify.notify_one();
         }
     }
@@ -378,37 +461,7 @@ impl Execution for Network {
     }
     fn worker(&self, line: &Line, view: &View) -> Checked<()> {
         let mut table = self.lock()?;
-        let Table { sessions, lines } = &mut *table;
-        let Some(Entry::Active(r)) = sessions.get_mut(&view.binding.launch.session_id) else {
-            return Ok(());
-        };
-        if r.worker.as_ref().map(|p| &p.0) != Some(line) || !current(lines, line) {
-            return Err(Error::Stale);
-        }
-        if r.state == State::Running
-            && r.worker.as_ref().map(|(_, epoch)| epoch) != view.binding.worker.as_ref()
-        {
-            return Err(Error::Stale);
-        }
-        if view.exited {
-            if r.state == State::Running {
-                // Event polls and Describe have no side effects. The worker is
-                // gone, so their late responses have no recipient.
-                r.pending.retain(|_, slot| slot.operation.is_some());
-                if r.pending.is_empty() {
-                    r.close(lines).map_err(|_| Error::Storage)?;
-                } else {
-                    r.hold(lines, Reason::UnknownCall)
-                        .map_err(|_| Error::Storage)?;
-                }
-            }
-        } else if r.state == State::Prepared
-            && let Some(epoch) = &view.binding.worker
-        {
-            r.activate(lines, line.clone(), epoch.clone())
-                .map_err(|_| Error::Stale)?;
-        }
-        Ok(())
+        self.observe(&mut table, line, view)
     }
     fn first_byte(&self, s: &str, start: bool, write: &mut dyn FnMut()) -> Checked<()> {
         let table = self.table.try_lock().map_err(|e| match e {

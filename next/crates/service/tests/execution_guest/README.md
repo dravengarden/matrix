@@ -21,11 +21,20 @@ strings. `service` matches the enrollment service identity, `worker` is
 the account placement, and `code` names the other enrolled Machine.
 `workspace`, `source_path` and `executor_digest` pin the code Machine's
 workspace ID, canonical source and accepted SHA-256 digest. This placement
-applies to the whole joined scope. Sessions cannot change it. An interrupted
-route requires review. The service never moves execution back to the worker.
+applies to the whole joined scope. Sessions cannot change it. After an interruption the relay
+checks both Machines again. An unknown command needs human review.
+The service never moves execution back to the worker.
 
 The guest bridge also delays the first snapshot and sends synthetic
 `Describe` requests with the real session binding. Before a worker event
 the reply must be retryable. A synthetic event from that worker must
 enable its epoch alone, before readiness. The bridge consumes the probe
 replies and releases the snapshot for normal transcript replay.
+
+For the recovery trial pass `--resume` as the second argument to
+`overlay.py`. The guest has only loopback. It disconnects the code and
+worker links in turn, kills and restarts the service with the original
+worker running, then exercises Stop and queued delivery. It hibernates
+that worker, restarts the service again and checks that Resume loads the
+native thread in a new epoch on the original workspace. The file written
+by the first turn must still contain exactly one write.
