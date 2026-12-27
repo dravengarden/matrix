@@ -51,7 +51,7 @@ async fn replacement_does_not_interrupt_running_worker() -> Result<()> {
         2,
         &event(
             1,
-            json!({"event":"permission_request","request_id":"rq","tool_call":{"title":"Continue?"},"options":[{"option_id":"yes"}]}),
+            json!({"event":"permission_request","request_id":"rq","tool_call":{"title":"Continue?"},"options":[{"optionId":"yes"}]}),
         ),
     )?;
     s.follow("n-a", "w", 4).await?;
@@ -134,7 +134,7 @@ async fn long_question_can_be_read_and_answered() -> Result<()> {
         2,
         &event(
             1,
-            json!({"event":"permission_request","request_id":"rq","tool_call":{"title":title},"options":[{"option_id":"yes"}]}),
+            json!({"event":"permission_request","request_id":"rq","tool_call":{"title":title},"options":[{"optionId":"yes"}]}),
         ),
     )?;
     s.follow("n-a", "w", 4).await?;

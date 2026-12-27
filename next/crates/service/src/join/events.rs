@@ -275,7 +275,7 @@ pub(super) fn decision_event(
             .as_array()
             .context("missing options")?
             .iter()
-            .map(|opt| opt["option_id"].as_str().context("missing option ID"))
+            .map(|opt| opt["optionId"].as_str().context("missing option ID"))
             .collect::<Result<Vec<_>>>()?;
         ensure!(!options.is_empty(), "no options");
         (

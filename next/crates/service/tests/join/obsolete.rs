@@ -58,7 +58,7 @@ impl Scene {
     }
     async fn queue(&self, kind: &str) -> Result<String> {
         match kind {
-            "answer_permission"=>self.feed(&event(2,json!({"event":"permission_request","request_id":"rq","tool_call":{"title":"Continue?"},"options":[{"option_id":"yes"}]}))),
+            "answer_permission"=>self.feed(&event(2,json!({"event":"permission_request","request_id":"rq","tool_call":{"title":"Continue?"},"options":[{"optionId":"yes"}]}))),
             "write_prompt"=>self.feed(&ended(2,&self.turn)),
             "stop"=>{},
             _=>unreachable!(),
@@ -456,7 +456,7 @@ async fn answer_next_question(offline: bool) -> Result<()> {
             n,
             json!({
                 "event":"permission_request","request_id":id,
-                "tool_call":{"title":id},"options":[{"option_id":"yes"}]
+                "tool_call":{"title":id},"options":[{"optionId":"yes"}]
             }),
         )
     };
