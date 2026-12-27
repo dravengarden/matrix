@@ -168,7 +168,9 @@ fn valid_detail(value: &str) -> bool {
 }
 
 fn valid_unknown(value: &Unknown, session: &str) -> bool {
-    id("attempt", &value.attempt_id).is_ok() && value.link == format!("/sessions/{session}")
+    value.reason.as_deref().is_none_or(valid_detail)
+        && id("attempt", &value.attempt_id).is_ok()
+        && value.link == format!("/sessions/{session}")
 }
 
 fn valid_approval(y: &Approval) -> bool {

@@ -876,3 +876,6 @@ async fn floor_kind_holds_unclaimed_start_and_explains_why() -> Result<()> {
 
 #[path = "projects.rs"]
 mod projects;
+
+#[path = "trusted.rs"]
+mod trusted;

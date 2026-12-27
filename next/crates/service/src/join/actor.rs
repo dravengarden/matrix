@@ -258,12 +258,20 @@ impl Ledger for Host {
                 save(tx)
             });
         }
-        // A prompt that also requested this worker already owns its start
-        // effect. Keep its write on the result input in that case.
-        let start_input = if link.is_some() {
+        // An input owns at most one effect. After a refused start and
+        // Resume, the original prompt still owns its first start, even
+        // though service_runs now points to the Resume command.
+        let start_input = if let Some((id, _)) = &link {
+            let revision: u64 = self.service.db.read_with(|tx| {
+                Ok(tx.query_row(
+                    "SELECT revision FROM log WHERE actor=? AND input_id=?",
+                    (&turn.actor, id),
+                    |r| r.get(0),
+                )?)
+            })?;
             self.service
                 .db
-                .read(&key(session), Some(self.service.run_revision(session)?))?
+                .read(&turn.actor, Some(revision))?
                 .filter(|t| {
                     t.proposal
                         .effects

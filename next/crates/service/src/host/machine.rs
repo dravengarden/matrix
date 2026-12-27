@@ -149,7 +149,7 @@ impl account_authority::Stream for Controls {
 }
 
 mod workspace;
-pub(super) use workspace::project_path;
+
 struct Presence {
     preparing: workspace::Pending,
     active: Option<Connection>,
@@ -318,6 +318,9 @@ impl Machines {
             peer.link
                 .receive(id, &text, now() as i64)
                 .map_err(|_| anyhow::anyhow!("proof refused"))?;
+            for route in &peer.routes {
+                route.workspaces(&hello.workspaces);
+            }
             for login in peer.routes.iter().filter_map(Route::login) {
                 login.disconnected();
                 login.inventory(&hello.plugins);

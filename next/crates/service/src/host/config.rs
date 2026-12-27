@@ -164,7 +164,7 @@ impl Config {
                 crate::id("project", &p.name).is_ok()
                     && projects.insert(&p.name)
                     && cfg.machines.contains_key(&p.machine)
-                    && super::machine::project_path(&p.source_path),
+                    && crate::join::project::project_path(&p.source_path),
                 "invalid project or duplicate project name"
             );
         }

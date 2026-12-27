@@ -2549,6 +2549,8 @@ pub struct Unknown {
     pub tag: UnknownTag,
     pub attempt_id: Id,
     pub link: Detail,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<Detail>,
 }
 impl<'de> serde::Deserialize<'de> for Unknown {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -2558,6 +2560,8 @@ impl<'de> serde::Deserialize<'de> for Unknown {
             tag: UnknownTag,
             attempt_id: Id,
             link: Detail,
+            #[serde(default, deserialize_with = "present")]
+            reason: Option<Detail>,
         }
         let wire: Wire = object(d)?;
 
@@ -2580,10 +2584,19 @@ impl<'de> serde::Deserialize<'de> for Unknown {
                 wire.link.chars().count()
             )));
         }
+        for value in wire.reason.as_slice() {
+            if value.chars().count() > 512 {
+                return Err(serde::de::Error::custom(format!(
+                    "Unknown.reason: expected length <= 512, got {:?}",
+                    value.chars().count()
+                )));
+            }
+        }
         Ok(Self {
             tag: wire.tag,
             attempt_id: wire.attempt_id,
             link: wire.link,
+            reason: wire.reason,
         })
     }
 }
