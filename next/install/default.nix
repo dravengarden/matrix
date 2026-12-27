@@ -21,6 +21,7 @@ in runCommand "matrix-next-install" {
   substituteAll ${./matrix-next-backup.service} "$units/matrix-next-backup.service"
   cp ${./matrix-next-backup.timer} "$units/matrix-next-backup.timer"
   cp ${uploadUnits}/lib/systemd/system/matrix-next-upload.{service,timer} "$units/"
+  ln -s ${uploadUnits}/upload "$share/upload"
   substituteAll ${./init.conf} "$share/init.conf"
   substitute ${./service.example.json} "$share/service.example.json" --replace-fail '@out@' "$out"
   cp ${./Caddyfile} "$share/Caddyfile"

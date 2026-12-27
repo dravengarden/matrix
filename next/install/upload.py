@@ -12,6 +12,8 @@ import subprocess
 import sys
 import tempfile
 import time
+from urllib.parse import urlencode
+import xml.etree.ElementTree as ET
 
 BACKUPS = Path("/var/lib/matrix-next/backups")
 FINAL = re.compile(r"ledger-without-witness-([0-9]+)-\.tmp[A-Za-z0-9]+\.sqlite")
@@ -45,6 +47,9 @@ def settings():
     config = json.loads((root / "upload.json").read_bytes())
     token = json.loads((root / "s3.json").read_bytes())
     endpoint, bucket, region = (config[k] for k in ("endpoint", "bucket", "region"))
+    prefix = config.get("prefix")
+    if not isinstance(prefix, str) or not re.fullmatch(r"(?:[A-Za-z0-9_-]+/)+", prefix):
+        raise RuntimeError("upload.json requires a relative object prefix ending in /")
     recipients = config["recipients"]
     if not (re.fullmatch(r"https://[a-zA-Z0-9.-]+(:[0-9]+)?", endpoint)
             and re.fullmatch(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]", bucket)
@@ -57,13 +62,51 @@ def settings():
     if not all(re.fullmatch(r"[A-Za-z0-9/+=_-]+", val) for val in (key, secret)):
         raise ValueError
     auth = f'user = "{key}:{secret}"\n'.encode()
-    return recipients, f"{endpoint}/{bucket}", region, auth
+    return recipients, f"{endpoint}/{bucket}", prefix, region, auth
+
+
+def signed_request(url, region):
+    return ["curl", "-q", "--silent", "--fail", "--proto", "=https", "--globoff",
+            "--connect-timeout", "30", "--max-time", "1200", "--config", "-",
+            "--aws-sigv4", f"aws:amz:{region}:s3", url]
+
+
+def newest():
+    # Listing is an explicit read-only operation. Routine uploads need no list grant.
+    _, bucket, prefix, region, auth = settings()
+    pattern = re.compile(re.escape(prefix) + r"ledger-without-witness-([0-9]+)-[0-9a-f]{64}\.sqlite\.age")
+    query = {"list-type": "2", "prefix": prefix}
+    seen = set()
+    best = None
+    while True:
+        url = bucket + "?" + urlencode(sorted(query.items()))
+        page = subprocess.run(signed_request(url, region) + [
+            "--max-filesize", "8388608", "--write-out", "%{stderr}%{response_code}"],
+            input=auth, capture_output=True)
+        if page.returncode or page.stderr != b"200":
+            raise RuntimeError("listing backup prefix failed")
+        root = ET.fromstring(page.stdout)
+        for key in root.findall("{*}Contents/{*}Key"):
+            match = pattern.fullmatch(key.text or "")
+            if match:
+                candidate = (int(match[1]), match[0])
+                if best is None or candidate > best:
+                    best = candidate
+        truncated = root.findtext("{*}IsTruncated")
+        if truncated == "false":
+            break
+        token = root.findtext("{*}NextContinuationToken")
+        if truncated != "true" or not token or token in seen:
+            raise RuntimeError("incomplete backup listing")
+        seen.add(token)
+        query["continuation-token"] = token
+    if best is None:
+        raise RuntimeError("no backup found under configured prefix")
+    print(best[1])
 
 
 def transfer(cipher, url, region, auth, digest):
-    common = ["curl", "-q", "--silent", "--fail", "--proto", "=https", "--globoff",
-              "--connect-timeout", "30", "--max-time", "1200", "--config", "-",
-              "--aws-sigv4", f"aws:amz:{region}:s3", url]
+    common = signed_request(url, region)
     fd = cipher.fileno()
     put = subprocess.run(common + [
         "--header", "If-None-Match: *", "--header", "x-amz-content-sha256: " + digest,
@@ -98,7 +141,7 @@ def check_timestamp(stamp):
 
 
 def upload(stamp, path, info):
-    recipients, bucket, region, auth = settings()
+    recipients, bucket, prefix, region, auth = settings()
     cache = os.environ["CACHE_DIRECTORY"]
     # Leave headroom for the ledger even when staging on the same filesystem.
     if shutil.disk_usage(cache).free < info.st_size + info.st_size // 100 + (16 << 20):
@@ -121,7 +164,7 @@ def upload(stamp, path, info):
         os.fsync(cipher.fileno())
         cipher.seek(0)
         digest = hashlib.file_digest(cipher, "sha256").hexdigest()
-        name = f"ledger-without-witness-{stamp}-{digest}.sqlite.age"
+        name = f"{prefix}ledger-without-witness-{stamp}-{digest}.sqlite.age"
         cipher.seek(0)
         check_timestamp(stamp)
         transfer(cipher, f"{bucket}/{name}", region, auth, digest)
@@ -150,7 +193,12 @@ def main():
 
 if __name__ == "__main__":
     try:
-        main()
+        if sys.argv[1:] == ["--newest"]:
+            newest()
+        elif len(sys.argv) == 1:
+            main()
+        else:
+            sys.exit("usage: upload [--newest]")
     except RuntimeError as error:
         sys.exit(str(error))
     except Exception as error:

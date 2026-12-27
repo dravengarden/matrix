@@ -3,7 +3,7 @@
 pkgs.testers.runNixOSTest {
   name = "matrix-next-install";
   nodes.guest = {
-    virtualisation.memorySize = 2304;
+    virtualisation.memorySize = 3072;
     virtualisation.cores = 2;
     systemd.packages = [ installation ];
     environment.systemPackages = [ pkgs.curl pkgs.caddy pkgs.jq pkgs.age pkgs.openssl ];
@@ -40,6 +40,7 @@ pkgs.testers.runNixOSTest {
     guest.succeed(f"{get}/ | cmp - {share}/page/index.html")
     health = get + "/healthz"
     guest.wait_until_succeeds(health + " | jq -e '.blocked == false and .last_backup_ms != null'")
+    print("Service peak before pressure test:", guest.succeed("systemctl show matrix-next -p MemoryPeak"))
     initial = int(guest.succeed(health + " | jq .last_backup_ms"))
     copies = f"{state}/backups/ledger-without-witness-*.sqlite"
     guest.succeed("systemctl start matrix-next-backup.service")
@@ -55,7 +56,23 @@ pkgs.testers.runNixOSTest {
     guest.wait_until_succeeds(health + " | jq -e '.blocked == false'")
     guest.succeed("systemctl stop matrix-next-backup.timer matrix-next.service")
     guest.succeed("test $(systemctl show -p Result --value matrix-next.service) = success")
+    # Only change the command in this guest. Keep the packaged limits and
+    # restart policy. Refuse to run the memory filler without the hard cap.
+    # Keep panic on global exhaustion, allow a local cgroup OOM kill.
+    guest.succeed("sysctl -w vm.panic_on_oom=1")
+    show = "systemctl show matrix-next.service --value -p "
+    assert guest.succeed(show + "MemoryMax").strip() == "1610612736"
+    assert guest.succeed(show + "MemoryHigh").strip() == "infinity"
+    guest.succeed("printf '[Service]\\nExecStart=\\nExecStart=%s\\n' "
+                  "'${pkgs.python3}/bin/python3 ${./pressure.py} ${installation}/bin/service --config %d/service.json' "
+                  ">/run/systemd/system/matrix-next.service.d/pressure.conf")
+    guest.succeed("systemctl daemon-reload && systemctl start matrix-next.service")
+    guest.wait_until_succeeds(health + " | jq -e '.blocked == false'", timeout=timedelta(seconds=40))
+    assert guest.succeed(show + "NRestarts").strip() == "1"
+    guest.succeed("test -s /var/lib/matrix-next/store/pressure-test")
+    guest.succeed("journalctl -b -u matrix-next.service | grep -F 'oom-kill'")
+    guest.succeed("systemctl stop matrix-next.service")
     guest.succeed("systemd-analyze verify matrix-next-upload.service matrix-next-upload.timer")
-    print(guest.succeed("${pkgs.python3}/bin/python3 -u ${./upload-test.py}"))
+    print(guest.succeed(f"${pkgs.python3}/bin/python3 -u ${./upload-test.py} {share}/upload"))
   '';
 }

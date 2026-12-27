@@ -8,6 +8,12 @@ the page, session Pack, replay data and Codex manifest, and contains no
 operator secrets. Test it with `import ./next/install/guest.nix { inherit pkgs installation; }`.
 Here `installation` is the assembled output. The guest uses synthetic data.
 
+The service has a 1,536 MiB hard memory limit and restarts automatically
+after a cgroup OOM kill. Leave MemoryHigh at infinity. Remove any old
+throttling override and check the effective limits and restart count with
+`systemctl show matrix-next -p MemoryHigh -p MemoryMax -p NRestarts`.
+Investigate repeated restarts and check health after recovery.
+
 ## Before first start
 
 1. Pin the installation and its closure. Install the files in
@@ -69,11 +75,15 @@ The upload unit loads them as systemd credentials. Keep both outside Nix.
 The private age identities stay off the service machine.
 
 - `upload.json` requires `endpoint` (HTTPS origin without a trailing slash),
-  `bucket`, `region` (the signing region), and `recipients` (an array of
+  `bucket`, `region` (the signing region), `prefix`, and `recipients` (an array of
   public native age recipients, hybrid or classic). Check every recipient
-  before enabling uploads.
+  before enabling uploads. Set `"prefix": "hourly/"` for hourly copies.
+  Each path segment must contain only ASCII letters, digits, hyphens or
+  underscores and end with a slash. There is no bucket-root default.
+  Verify object lock and expiry cover that prefix before enabling the timer.
+  One run writes one object under that prefix.
 - `s3.json` contains `access_key_id` and `secret_access_key` for a dedicated
-  bucket token. Grant only GetObject and conditional PutObject. Require
+  bucket token. Scope GetObject and conditional PutObject to that prefix. Require
   support for path-style S3, SigV4, and `If-None-Match: *`. Enforce create-only
   writes at the bucket too. Remote expiry is a separate operator decision.
 
@@ -99,6 +109,19 @@ or verification leaves them in place and fails the unit. Check the journal,
 free space elsewhere if necessary, then start the upload unit again.
 Local `last_backup_ms` alone does not prove an off-site copy exists.
 
+To find the newest object by backup timestamp, use a recovery credential
+with ListBucket restricted by `s3:prefix` to the configured prefix. The
+timer needs no list permission. With `installation` pointing to the install
+output, run this command as root.
+
+```sh
+systemd-run --pipe --wait --quiet --collect -p User=matrix-next \
+  -p LoadCredential=upload.json:/etc/matrix-next/upload.json \
+  -p LoadCredential=s3.json:/etc/matrix-next/recovery-s3.json \
+  "$installation/share/matrix-next/upload" --newest
+```
+
+This prints the matching object key without downloading or pruning copies.
 For recovery, verify the object against its name, decrypt with a separate
 recovery identity, and check SQLite integrity in an isolated directory.
 Only restore the ledger copy. Keep the witness, Machine registry and

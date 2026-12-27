@@ -9,8 +9,10 @@ import shutil
 import sqlite3
 import ssl
 import subprocess
+import sys
 import threading
 import time
+from urllib.parse import parse_qs, urlsplit
 
 unit = "matrix-next-upload.service"
 backups = Path("/var/lib/matrix-next/backups")
@@ -18,6 +20,7 @@ private = Path("/etc/matrix-next")
 scratch = Path("/run/upload-test")
 objects = {}
 requests = []
+selected = "hourly/archive/ledger-without-witness-20-" + "a" * 64 + ".sqlite.age"
 mode = "offline"
 access = secrets.token_hex(12)
 
@@ -51,6 +54,23 @@ class Bucket(BaseHTTPRequestHandler):
         self.reply(200)
 
     def do_GET(self):
+        if self.path.startswith("/fixture?"):
+            requests.append(("list", self.path))
+            query = parse_qs(urlsplit(self.path).query)
+            assert query["list-type"] == ["2"] and query["prefix"] == ["hourly/archive/"]
+            if "continuation-token" in query:
+                assert query["continuation-token"] == ["page+/2="]
+                keys = [selected]
+                rest = "<IsTruncated>false</IsTruncated>"
+            else:
+                # A misbehaving store must not steer recovery to a sibling.
+                keys = [selected.replace("hourly/archive/", "hourly/").replace("-20-", "-99-"),
+                        selected.replace("-20-", "-10-")]
+                rest = ("<IsTruncated>true</IsTruncated>"
+                        "<NextContinuationToken>page+/2=</NextContinuationToken>")
+            rows = "".join(f"<Contents><Key>{k}</Key></Contents>" for k in keys)
+            xml = f'<ListBucketResult xmlns="urn:s3">{rows}{rest}</ListBucketResult>'
+            return self.reply(200, xml.encode())
         requests.append(("get", self.path))
         data = objects[self.path]
         if mode == "corrupt":
@@ -92,7 +112,7 @@ def setup():
         subprocess.run(["age-keygen", "-o", identity], check=True, stderr=subprocess.DEVNULL)
     (private / "upload.json").write_text(json.dumps({
         "endpoint": f"https://127.0.0.1:{server.server_port}", "region": "auto",
-        "bucket": "fixture", "recipients": [run("age-keygen", "-y", i) for i in identities]}))
+        "bucket": "fixture", "prefix": "hourly/", "recipients": [run("age-keygen", "-y", i) for i in identities]}))
     (private / "s3.json").write_text(json.dumps({
         "access_key_id": access, "secret_access_key": secrets.token_hex(32)}))
     drop = Path("/run/systemd/system") / (unit + ".d")
@@ -109,6 +129,18 @@ def setup():
 def exercise():
     global mode
     identities = setup()
+    config = private / "upload.json"
+    valid = json.loads(config.read_text())
+    for prefix in (None, "", "/", "hourly", "hourly/../", "hourly//", "hourly/%2e/"):
+        bad = valid.copy()
+        if prefix is None:
+            del bad["prefix"]
+        else:
+            bad["prefix"] = prefix
+        config.write_text(json.dumps(bad))
+        failed()
+        assert not requests, "invalid prefix reached storage"
+    config.write_text(json.dumps(valid))
     actual = sorted(backups.glob("ledger-without-witness-*.sqlite"))
     newest = actual[-1]
     stamp = int(newest.name.split("-")[3])
@@ -174,8 +206,17 @@ def exercise():
     assert all(objects[k] == v for k, v in unchanged.items())
     assert all(verb != "delete" for verb, _ in requests)
     digest = hashlib.sha256(objects[name]).hexdigest()
-    assert name == f"/fixture/ledger-without-witness-{stamp}-{digest}.sqlite.age"
+    assert all(path.startswith("/fixture/hourly/") for _, path in requests)
+    assert name == f"/fixture/hourly/ledger-without-witness-{stamp}-{digest}.sqlite.age"
     assert set(backups.iterdir()) == set((copies + actual)[-48:] + [fresh, unrelated])
+    config.write_text(json.dumps({**valid, "prefix": "hourly/archive/"}))
+    listing = run("systemd-run", "--pipe", "--wait", "--quiet", "--collect",
+                  "-p", "User=matrix-next", "-p", f"Environment=CURL_CA_BUNDLE={scratch}/cert",
+                  "-p", f"LoadCredential=upload.json:{private}/upload.json",
+                  "-p", f"LoadCredential=s3.json:{private}/s3.json", sys.argv[1], "--newest")
+    assert listing == selected and [v for v, _ in requests[-2:]] == ["list", "list"]
+    config.write_text(json.dumps(valid))
+    print("prefix required for upload and read-back, newest lookup scoped across pages", flush=True)
     for identity in identities:
         restored = scratch / (identity.name + ".sqlite")
         subprocess.run(["age", "-d", "-i", identity, "-o", restored],
