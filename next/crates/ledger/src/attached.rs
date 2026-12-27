@@ -1,0 +1,148 @@
+//! Trusted native extensions can maintain their own tables, but cannot end
+//! our transaction or change journal-owned rows. No external work in callbacks.
+use crate::Journal;
+use actor_contract::{CommandAnswer, Commit, Input, Turn};
+use anyhow::{Result, ensure};
+use rusqlite::{
+    Connection, Transaction,
+    hooks::{AuthAction, AuthContext, Authorization},
+};
+use std::sync::{
+    Arc,
+    atomic::{AtomicU8, Ordering},
+};
+
+const IDLE: u8 = 0;
+const READ: u8 = 1;
+const WRITE: u8 = 2;
+const FAILED: u8 = 3;
+
+#[derive(Clone, Default)]
+pub(crate) struct Access(Arc<AtomicU8>);
+
+impl Access {
+    pub(crate) fn install(db: &mut Connection) -> Result<Self> {
+        let guard = Self::default();
+        let mode = guard.clone();
+        db.set_prepared_statement_cache_capacity(0);
+        db.authorizer(Some(move |ctx: AuthContext<'_>| {
+            use AuthAction::*;
+            let access = mode.0.load(Ordering::Relaxed);
+            let allowed = match ctx.action {
+                Read { .. } | Select | Function { .. } | Recursive => true,
+                CreateTable { .. } | CreateIndex { .. } | Reindex { .. } => access == WRITE,
+                Insert { table_name } | Update { table_name, .. } | Delete { table_name } => {
+                    access == WRITE
+                        && ![
+                            "home",
+                            "log",
+                            "effects",
+                            "deliveries",
+                            "attempts",
+                            "snapshots",
+                            "reviews",
+                        ]
+                        .iter()
+                        .any(|name| table_name.eq_ignore_ascii_case(name))
+                }
+                _ => false,
+            };
+            if access == IDLE || allowed {
+                Authorization::Allow
+            } else {
+                mode.0.store(FAILED, Ordering::Relaxed);
+                Authorization::Deny
+            }
+        }))?;
+        Ok(guard)
+    }
+
+    fn run<T>(&self, access: u8, f: impl FnOnce() -> Result<T>) -> Result<T> {
+        self.0.store(access, Ordering::Relaxed);
+        let result = f();
+        ensure!(
+            self.0.swap(IDLE, Ordering::Relaxed) != FAILED,
+            "invalid transaction operation"
+        );
+        result
+    }
+}
+
+impl Journal {
+    /// A snapshot for bounded native queries. Do not re-enter the journal.
+    pub fn read_with<T>(&self, read: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
+        let mut db = self.lock()?;
+        let guard = db.access.clone();
+        let tx = db.db.transaction()?;
+        let value = guard.run(READ, || read(&tx))?;
+        tx.rollback()?;
+        Ok(value)
+    }
+
+    /// Install or update private tables without consuming a turn.
+    pub fn write_with<T>(&self, write: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
+        let mut db = self.lock()?;
+        let guard = db.access.clone();
+        db.transact(true, |tx| guard.run(WRITE, || write(tx)))
+    }
+
+    /// The callback must propagate every error. Only fresh turns invoke it.
+    pub fn commit_with(
+        &mut self,
+        turn: Turn,
+        apply: impl FnOnce(&Transaction<'_>) -> Result<()>,
+    ) -> Result<Commit> {
+        self.apply(turn, None, &[], apply)
+    }
+
+    /// Retain a newly admitted input and all its outputs in one commit.
+    /// The caller returns a refusal to its source without accepting it.
+    pub fn command_with(
+        &mut self,
+        turn: Turn,
+        input: &Input,
+        apply: impl FnOnce(&Transaction<'_>) -> Result<()>,
+    ) -> Result<Commit> {
+        ensure!(
+            matches!(turn.proposal.answer, Some(CommandAnswer::Accepted(_))),
+            "explicit acceptance required"
+        );
+        self.apply(turn, Some(crate::encode(input)?), &[], apply)
+    }
+
+    /// Bind effects to earlier items when the current input advances a queue.
+    pub fn commit_for(
+        &mut self,
+        turn: Turn,
+        bindings: &[(&str, &str)],
+        apply: impl FnOnce(&Transaction<'_>) -> Result<()>,
+    ) -> Result<Commit> {
+        self.apply(turn, None, bindings, apply)
+    }
+
+    fn apply(
+        &mut self,
+        turn: Turn,
+        input: Option<Vec<u8>>,
+        bindings: &[(&str, &str)],
+        apply: impl FnOnce(&Transaction<'_>) -> Result<()>,
+    ) -> Result<Commit> {
+        ensure!(
+            !matches!(turn.proposal.answer, Some(CommandAnswer::NotAccepted(_)))
+                || (turn.proposal.effects.is_empty()
+                    && turn.proposal.messages.is_empty()
+                    && turn.proposal.timers.is_empty()),
+            "refused input"
+        );
+        let bytes = crate::encode(&turn)?;
+        let mut db = self.lock()?;
+        let guard = db.access.clone();
+        db.write(|tx| {
+            let decision = crate::turns::record(tx, &turn, &bytes, input.as_deref(), bindings)?;
+            if decision == Commit::Committed {
+                guard.run(WRITE, || apply(tx))?;
+            }
+            Ok(decision)
+        })
+    }
+}
