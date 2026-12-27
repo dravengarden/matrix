@@ -22,7 +22,7 @@ async fn oldest_first_without_claiming() -> Result<()> {
     let db = Journal::create(&path, &witness)?;
     Joined::install_events(&db)?;
     let cat = catalog().await?;
-    let s = Joined::new(db.clone(), cat.clone(), "fixture".into());
+    let s = fixture_service(db.clone(), cat.clone(), "fixture".into());
     create(&s, "n-b").await?;
     create(&s, "n-a").await?;
     call(
@@ -35,7 +35,7 @@ async fn oldest_first_without_claiming() -> Result<()> {
     drop(s);
     drop(db);
     let db = Journal::open(&path, &witness)?;
-    let s = Joined::new(db.clone(), cat, "fixture".into());
+    let s = fixture_service(db.clone(), cat, "fixture".into());
     assert_eq!(wake(&s).await?, ["n-b", "n-a"]);
     let c = s.reserve("n-b")?.unwrap();
     assert_eq!(s.pending_sessions()?, ["n-a"]);
@@ -56,7 +56,7 @@ async fn start_is_not_prompt_evidence() -> Result<()> {
     let root = tempfile::tempdir()?;
     let db = Journal::create(&root.path().join("journal"), &root.path().join("stamp"))?;
     Joined::install_events(&db)?;
-    let s = Joined::new(db.clone(), catalog().await?, "fixture".into());
+    let s = fixture_service(db.clone(), catalog().await?, "fixture".into());
     create(&s, "n-a").await?;
     let c = s.reserve("n-a")?.unwrap();
     let attempt = &c.request().attempt;
@@ -91,7 +91,7 @@ async fn restored_directory_waits_for_person() -> Result<()> {
     let db = Journal::create(&dir, &stamp)?;
     Joined::install_events(&db)?;
     let cat = catalog().await?;
-    let s = Joined::new(db.clone(), cat.clone(), "fixture".into());
+    let s = fixture_service(db.clone(), cat.clone(), "fixture".into());
     create(&s, "n-a").await?;
     drop(s);
     drop(db);
@@ -100,7 +100,7 @@ async fn restored_directory_waits_for_person() -> Result<()> {
         let f = f?;
         fs::copy(f.path(), copy.join(f.file_name()))?;
     }
-    let s = Joined::new(Journal::open(&dir, &stamp)?, cat.clone(), "fixture".into());
+    let s = fixture_service(Journal::open(&dir, &stamp)?, cat.clone(), "fixture".into());
     let c = s.reserve("n-a")?.unwrap();
     let number = c.request().attempt.number;
     drop(c);
@@ -109,7 +109,7 @@ async fn restored_directory_waits_for_person() -> Result<()> {
     fs::rename(copy, &dir)?;
     let db = Journal::open(&dir, &stamp)?;
     assert!(db.needs_review());
-    let s = Joined::new(db.clone(), cat, "fixture".into());
+    let s = fixture_service(db.clone(), cat, "fixture".into());
     assert!(s.pending_sessions().is_err());
     assert!(
         s.release_after_review(
@@ -142,7 +142,7 @@ async fn one_wake_drains_more_than_one_page() -> Result<()> {
         &root.path().join("generation"),
     )?;
     Joined::install_events(&db)?;
-    let s = Joined::new(db.clone(), catalog().await?, "fixture".into());
+    let s = fixture_service(db.clone(), catalog().await?, "fixture".into());
     create(&s, "n-a").await?;
     create(&s, "n-b").await?;
     let stream = transcript::Stream::new("n-a", "w")?;
@@ -179,7 +179,7 @@ async fn reopen_drains_every_page_without_a_link() -> Result<()> {
     let db = Journal::create(&path, &stamp)?;
     Joined::install_events(&db)?;
     let cat = catalog().await?;
-    let s = Joined::new(db.clone(), cat.clone(), "fixture".into());
+    let s = fixture_service(db.clone(), cat.clone(), "fixture".into());
     create(&s, "n-a").await?;
     create(&s, "n-b").await?;
     let sources: Vec<_> = (0..35)
@@ -203,7 +203,7 @@ async fn reopen_drains_every_page_without_a_link() -> Result<()> {
     drop(s);
     drop(db);
     let db = Journal::open(&path, &stamp)?;
-    let reopened = Joined::new(db.clone(), cat, "fixture".into());
+    let reopened = fixture_service(db.clone(), cat, "fixture".into());
     assert!(reopened.recover(5).await?.is_empty());
     db.read_with(|tx| {
         for (session, worker) in &sources {

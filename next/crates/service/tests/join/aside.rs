@@ -10,7 +10,7 @@ async fn fixture_at(path: &Path) -> Result<(Journal, Arc<Catalog>, Joined)> {
     let db = Journal::create(&path.join("db"), &path.join("witness"))?;
     Joined::install_events(&db)?;
     let plugins = catalog().await?;
-    let s = Joined::new(db.clone(), plugins.clone(), "fixture".into());
+    let s = fixture_service(db.clone(), plugins.clone(), "fixture".into());
     let request = json!({"tag":"create","session":"n-a","operation":"one","provider":"fixture","first":"hello"});
     s.execute(
         Caller::AgentSession {
@@ -122,7 +122,7 @@ async fn removal_retries_then_holds_result() -> Result<()> {
         );
         assert_eq!(db.next(ACTOR, 1)?.is_none(), n == 3);
     }
-    let good = Joined::new(db.clone(), catalog().await?, "fixture".into());
+    let good = fixture_service(db.clone(), catalog().await?, "fixture".into());
     assert!(good.reserve("n-a")?.is_none());
     let retry = json!({"tag":"reevaluate","session":"n-a","operation":"review","input_id":input.0});
     call(&good, retry).await?;
@@ -152,7 +152,7 @@ async fn rejected_end_survives_and_requires_person() -> Result<()> {
     drop(s);
     drop(db);
     let db = Journal::open(&dir.path().join("db"), &dir.path().join("witness"))?;
-    let s = Joined::new(db.clone(), catalog().await?, "fixture".into());
+    let s = fixture_service(db.clone(), catalog().await?, "fixture".into());
     let blocked = json!({"tag":"prompt","session":"n-a","operation":"later","text":"another"});
     assert!(
         s.execute(
@@ -231,7 +231,7 @@ async fn open_input_found_without_link() -> Result<()> {
     drop(s);
     drop(db);
     let db = Journal::open(&dir.path().join("db"), &dir.path().join("witness"))?;
-    let restored = Joined::new(db.clone(), catalog().await?, "fixture".into());
+    let restored = fixture_service(db.clone(), catalog().await?, "fixture".into());
     assert!(restored.recover(5).await?.is_empty());
     assert_eq!(db.read(ACTOR, None)?.unwrap().input_id, prior.0);
     assert!(restored.recover(6).await?.is_empty());
@@ -278,7 +278,7 @@ async fn recovery_interrupt() -> Result<()> {
 async fn recovery_check() -> Result<()> {
     let path = std::path::PathBuf::from(std::env::var_os("JOIN_TEST_ROOT").unwrap());
     let db = Journal::open(&path.join("db"), &path.join("witness"))?;
-    let service = Joined::new(db.clone(), catalog().await?, "fixture".into());
+    let service = fixture_service(db.clone(), catalog().await?, "fixture".into());
     let row = db
         .items(ACTOR, 0, 16)?
         .into_iter()

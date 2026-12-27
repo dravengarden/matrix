@@ -234,6 +234,9 @@ impl Joined {
             "wrong stored effect"
         );
         let reg = self.registration(session)?;
+        if effect.kind == "start_worker" && !matches!((self.gate)(session), StartGate::Open) {
+            return Ok(None);
+        }
         let _pin = (effect.kind == "start_worker")
             .then(|| self.provider(&reg))
             .transpose()?;

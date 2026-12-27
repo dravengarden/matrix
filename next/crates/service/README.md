@@ -122,11 +122,24 @@ It prints the item as JSON and exits with 0 for delivered, 2 for ended or
 kept, and 3 for a hold, uncertainty, unavailability or timeout. Errors
 exit with 1. Waiting never resubmits the prompt.
 
-The fake Machine carries a provider error name in `update.signal`. Only
-`contextWindowExceeded`, `badRequest`, `toolError`, `toolFailure`,
-`sandboxError` and `sandboxFailure` stay local to the session. Every other
-name goes to the account authority, including new names. These exact names
-are fixture inputs. The service has no live account configuration or writer.
+### Account admission and provider errors
+
+The host must load the account policy and plugin limits for the selected
+provider and pass an explicit private placement to `join::account_policy`.
+Both `places` and `own_login_allowed` are required. Install the admission
+callback only after opening the authority with the resulting policy.
+The join defaults to held and rechecks the gate before claiming a start.
+The Machine writer still makes the final authority check.
+
+Use `join::account_refusal` inside the authenticated Machine ledger's
+refusal hook. This join reports a failure once at the error ending of the
+current turn. The binding supplies the provider. The [shared classifier](../provider-signals/README.md)
+lists local errors, including bad requests, tool and sandbox failures,
+and Codex context exhaustion. Display text and arbitrary update fields
+cannot set account policy. An unknown error ending reaches the authority
+as `unknown_refusal`. A suspension or policy violation also requires the
+host to stop the account's workers. The scripted adapter can only pause
+its fake transport.
 
 ## Reading joined sessions
 

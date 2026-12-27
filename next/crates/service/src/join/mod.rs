@@ -1,5 +1,7 @@
 //! Native intake, followed by Pack decisions and separate, numbered dispatch.
 //! Only the fixture transport is enabled until the Machine can prove a start.
+mod account;
+pub use account::{AccountRefusal, PrivatePlacement, account_policy, account_refusal};
 mod actor;
 mod dispatch;
 mod events;
@@ -98,11 +100,13 @@ impl Joined {
             catalog,
             scope,
             idle_plugins: Default::default(),
-            gate: Arc::new(|_| StartGate::Open),
+            gate: Arc::new(|_| StartGate::Held),
         };
         service.check_pending();
         service
     }
+    /// Install only after opening the authority with a checked private placement.
+    /// Without a host-supplied gate, both new and recovered starts stay held.
     pub fn with_admission(
         mut self,
         gate: impl Fn(&str) -> StartGate + Send + Sync + 'static,
@@ -305,24 +309,5 @@ impl Backend for Joined {
             };
             problem("operation", &rule.chars().take(256).collect::<String>(), "")
         })
-    }
-}
-
-/// Only exact, known conversation failures are local. Unknown provider
-/// signals go to the authority for its configured hold policy.
-pub fn account_signal(name: &str) -> Option<account_authority::Signal> {
-    match name {
-        "contextWindowExceeded"
-        | "badRequest"
-        | "toolError"
-        | "toolFailure"
-        | "sandboxError"
-        | "sandboxFailure" => None,
-        _ => Some(account_authority::Signal {
-            name: name.into(),
-            group: None,
-            login: None,
-            for_ms: None,
-        }),
     }
 }

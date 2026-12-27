@@ -21,7 +21,7 @@ async fn scenario(
     Joined::install_events(&db)?;
     let catalog = catalog_for(provider).await?;
     let digest = catalog.pin(provider)?.digest().to_string();
-    let s = Joined::new(db.clone(), catalog.clone(), "fixture".into())
+    let s = fixture_service(db.clone(), catalog.clone(), "fixture".into())
         .with_idle_plugins([digest.clone()]);
     let caller = if agent {
         Caller::AgentSession {
@@ -89,7 +89,7 @@ async fn scenario(
     drop(db);
     let db = Journal::open(&dir.path().join("db"), &dir.path().join("witness"))?;
     let grant = (!matches!(exit, NoGrant)).then_some(digest);
-    let s = Joined::new(db.clone(), catalog, "fixture".into())
+    let s = fixture_service(db.clone(), catalog, "fixture".into())
         .with_idle_plugins(grant)
         .with_admission(move |_| {
             if held {

@@ -17,7 +17,7 @@ async fn setup() -> Result<(tempfile::TempDir, Journal, Joined)> {
     let dir = tempfile::tempdir()?;
     let db = Journal::create(&dir.path().join("db"), &dir.path().join("witness"))?;
     Joined::install_events(&db)?;
-    let service = Joined::new(db.clone(), catalog().await?, "fixture".into());
+    let service = fixture_service(db.clone(), catalog().await?, "fixture".into());
     Ok((dir, db, service))
 }
 fn receive(db: &Journal, pos: u64, raw: &str) -> Result<()> {

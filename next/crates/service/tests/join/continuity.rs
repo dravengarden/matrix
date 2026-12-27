@@ -44,7 +44,7 @@ async fn replacement_does_not_interrupt_running_worker() -> Result<()> {
     let db = Journal::create(&dir.path().join("db"), &dir.path().join("witness"))?;
     Joined::install_events(&db)?;
     let cat = catalog().await?;
-    let s = Joined::new(db.clone(), cat.clone(), "fixture".into());
+    let s = fixture_service(db.clone(), cat.clone(), "fixture".into());
     let id = running(&db, &s, person()).await?;
     receive(
         &db,
