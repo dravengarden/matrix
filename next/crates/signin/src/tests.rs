@@ -660,7 +660,10 @@ async fn a_session_ends_by_time_by_sign_out_and_by_configuration() {
     w.reopen(|_| {});
     assert_eq!(w.who(Ask::default().session(&token)), owner());
 
-    // Signing in again in the same browser ends its earlier session.
+    // Another browser's sign-in leaves this one alone; one in the same browser
+    // ends its earlier session.
+    let second = w.sign_in().await;
+    assert_eq!(w.who(Ask::default().session(&token)), owner());
     let started = w.start().await;
     let back = w.approve(&started, Token::default());
     let ask = Ask::default()
@@ -668,6 +671,7 @@ async fn a_session_ends_by_time_by_sign_out_and_by_configuration() {
         .with(header::COOKIE, format!("__Host-sign-in={}", started.cookie));
     call(w.signin.routes(), Method::GET, &back, ask).await;
     assert_eq!(w.who(Ask::default().session(&token)), refused);
+    assert_eq!(w.who(Ask::default().session(&second)), owner());
 }
 
 #[tokio::test]

@@ -148,7 +148,11 @@ impl Persons {
                 .and_then(|text| serde_json::from_str::<Person>(&text).ok())
                 .is_some_and(|person| person.expires <= now);
             if expired {
-                fs::remove_file(path)?;
+                match fs::remove_file(path) {
+                    // Another sign-in cleared it away first.
+                    Err(e) if e.kind() == ErrorKind::NotFound => {}
+                    done => done?,
+                }
             }
         }
         Ok(())
