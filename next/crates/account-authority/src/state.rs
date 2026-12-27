@@ -54,7 +54,8 @@ pub struct Hold {
     pub until_day_ms: u64,
 }
 
-/// A sign-in on one Machine. Its generation grows with each new one.
+/// A sign-in on one Machine. Its generation grows with each new one. After an
+/// older copy came back it has to be higher than the number told then.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Login {
@@ -133,6 +134,16 @@ pub struct Leaving {
     pub at: Stamp,
     /// A recovery began since, so it is no turn of that round.
     pub before_round: bool,
+    /// For what no person sends: what is used up once it has left. It is
+    /// worked out with the rules and the clock of the admission.
+    pub charge: Option<Charge>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Charge {
+    pub session: Used,
+    pub account: Used,
 }
 
 /// How the one write of an attempt ended.
@@ -345,9 +356,17 @@ pub struct State {
     pub opened: Option<Stamp>,
     /// The last opening was closed on purpose.
     pub closed: bool,
-    /// The last openings after a crash.
+    /// The last openings after a crash. A loop is decided at the opening; once
+    /// it has ended, only another crash begins one. If the window becomes longer
+    /// before anything noticed the end, the loop lasts for the longer one.
     pub crashes: Vec<Stamp>,
     pub looping: bool,
+    /// What the crashes were counted with.
+    pub brake: Option<Brake>,
+    /// Nobody knows whether the brake would have held: it became tighter since,
+    /// or the last boot cannot be told from this one. Nothing leaves without a
+    /// person until one has looked.
+    pub brake_unseen: bool,
     /// How long the account was open when that was last stored.
     pub lasted_ms: u64,
     pub next_hold: u64,
@@ -355,6 +374,9 @@ pub struct State {
     pub admitted: Option<bool>,
     /// By Machine. One that was signed out keeps its generation.
     pub logins: BTreeMap<String, SignedIn>,
+    /// Nobody knows which sign-ins were refused, so all allowed Machines have
+    /// to sign in again before anything leaves.
+    pub all_anew: bool,
     pub last_start: Option<Stamp>,
     pub starts: Vec<Stamp>,
     pub used: Used,
@@ -369,9 +391,19 @@ pub struct State {
     pub sessions: BTreeMap<String, Session>,
     /// No number up to this one comes from a session that is new here.
     pub floor: u64,
+    /// All numbers up to this one may have been used before an older copy came
+    /// back: of attempts, handovers and sign-ins.
+    pub lost: u64,
     /// The old owner told nothing about its sessions, so a session that is
     /// new here has no points until a person sends something.
     pub strangers: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Brake {
+    pub crashes: u32,
+    pub window_ms: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -396,11 +428,14 @@ impl Default for State {
             closed: true,
             crashes: Vec::new(),
             looping: false,
+            brake: None,
+            brake_unseen: false,
             lasted_ms: 0,
             next_hold: 1,
             holds: Vec::new(),
             admitted: None,
             logins: BTreeMap::new(),
+            all_anew: false,
             last_start: None,
             starts: Vec::new(),
             used: Used::default(),
@@ -413,6 +448,7 @@ impl Default for State {
             leaving: None,
             sessions: BTreeMap::new(),
             floor: 0,
+            lost: 0,
             strangers: false,
         }
     }
@@ -471,6 +507,15 @@ impl State {
         } else {
             Err("leaving: its session does not know it")
         }
+    }
+
+    /// A session that is new here begins at the floor.
+    pub(crate) fn session(&mut self, id: &str) -> &mut Session {
+        let last = self.floor;
+        self.sessions.entry(id.into()).or_insert_with(|| Session {
+            last,
+            ..Session::default()
+        })
     }
 
     pub(crate) fn stamp(&self, now: &Now) -> Stamp {
