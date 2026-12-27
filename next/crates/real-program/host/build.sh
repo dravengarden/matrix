@@ -73,6 +73,7 @@ fn guest_setup() -> Result<()> {
     Ok(())
 }
 RUST
+if [[ ${3:-} == --floor ]]; then python3 "$p/host/floor-build.py"; fi
 cargo test --offline --locked -p service --test host --no-run --message-format=json-render-diagnostics >artifacts
 cp target/debug/service "$out/service"
 python3 - "$out" <<'PYTHON'

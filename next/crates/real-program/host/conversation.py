@@ -1,10 +1,10 @@
-"""Person-driven commands against the installed Codex worker in the offline VM."""
+"""Person-driven commands against the installed worker in the offline VM."""
 import json
 from pathlib import Path
 import sys
 
 
-def exercise(installed, base, source, ask):
+def exercise(installed, base, source, ask, provider="codex"):
     class Conversation(installed):
         ending = None
         exited = False
@@ -22,7 +22,9 @@ def exercise(installed, base, source, ask):
             if not ask:
                 (self.root/"no-question").touch()
             self.order = ["start", "first"] + (["approve"] if ask else []) + ["stop", "second"]
-            self.call("create", "one", first="one", provider="codex")
+            self.call("create", "one", first="one", provider=self.provider)
+            if provider == "antigravity":
+                self.release_proof()
             self.until(lambda: "turn_started" in self.events())
             (self.root/"queued").touch()
             if ask:
@@ -54,7 +56,11 @@ def exercise(installed, base, source, ask):
             self.input("inspect")
             before = len(self.state["events"])
             self.resuming = True
+            if provider == "antigravity":
+                self.replace()
             self.call("resume", "resume")
+            if provider == "antigravity":
+                self.release_proof()
             self.until(lambda: any(e.get("state") == "running" and e["event"] == "status"
                                    for e in self.state["events"][before:])
                        and self.snapshot["worker_epoch"] != self.old
@@ -66,17 +72,20 @@ def exercise(installed, base, source, ask):
             assert old != new and (Path("/proc")/new/"exe").samefile("/etc/release-worker")
             calls = (self.root/"provider-calls").read_text().splitlines()
             print("ACP after Resume", calls, file=sys.stderr)
-            self.check_acp(calls[:-3])
-            assert calls[-3:-1] == ["initialize", "initialize"]
-            assert calls[-1] == "session/load"
-            assert self.snapshot["agent_session_id"] == "guest-thread-codex"
+            suffix = [*self.initial, "session/load"]
+            assert calls[-len(suffix):] == suffix, calls
+            self.check_acp(calls[:-len(suffix)])
+            assert self.snapshot["agent_session_id"] == "guest-thread-" + self.provider
+
+            if provider == "antigravity":
+                self.drift()
 
         def check_acp(self, calls):
             if self.resuming:
                 # Shutting down an idle worker can itself cancel the ACP session.
                 assert calls in (self.before_end, self.before_end + ["cancel-after-finish"]), calls
                 return
-            expected = ["initialize", "initialize", "session/new", *self.order[1:]]
+            expected = [*self.initial, "session/new", *self.order[1:]]
             # The Stop handler and its prompt waiter may both notify ACP.
             # Require one active cancellation and at most one late notification.
             late = expected.copy()
@@ -108,7 +117,7 @@ def exercise(installed, base, source, ask):
                 return
             if cmd.get("command") == "ensure_session" and self.writes:
                 assert self.resuming and self.confirmed and not self.pid.exists()
-                assert cmd["session"]["agent_session_id"] == "guest-thread-codex"
+                assert cmd["session"]["agent_session_id"] == "guest-thread-" + self.provider
             super().send(body)
 
         def observe(self, frame):
@@ -126,8 +135,8 @@ def exercise(installed, base, source, ask):
                 assert self.exited and frame["accepted"] and frame["session_id"] == "n-test"
                 self.confirmed = True
 
-    trial = Conversation(base/"codex", None, False)
+    trial = Conversation(base/provider, None, False)
     trial.account = "11111111-1111-4111-8111-111111111111"
-    trial.provider = "codex"
+    trial.provider = provider
     trial.content = source
     trial.run()

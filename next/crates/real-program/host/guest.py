@@ -143,14 +143,17 @@ class Host(story.Trial):
             return
         killed = self.killed
         try:
+            options = {"create_connection": self.client(peer)} if hasattr(self, "client") else {}
             with connect("ws://"+NAME+"/api/machine/connect",
                          sock=socket.create_connection(("127.0.0.1",self.port)),
-                         compression=None,ping_interval=None,close_timeout=.2,proxy=None) as host:
+                         compression=None,ping_interval=None,close_timeout=.2,proxy=None, **options) as host:
                 self.ws = peer
                 observation = self.floor() if self.floor else None
                 def relay():
                     try:
                         for raw in peer:
+                            if options and host.evidence(raw):
+                                continue
                             if observation and observation.consume(raw):
                                 continue
                             packet = json.loads(raw)

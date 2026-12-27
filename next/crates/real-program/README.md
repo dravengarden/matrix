@@ -222,6 +222,24 @@ The old scripted broker peer is restricted to the separate fixture provider.
   the process executable and the Machine snapshot with the pinned release.
   ACP v1 negotiation starts two adapter processes and creates one session.
 
+* `suite = "floor-story";` runs the conversation below with Antigravity.
+  Supply both package paths. Build a separate guest executable with
+  `bash next/crates/real-program/host/build.sh "$HOST_COMMIT" "$BINARIES" --floor`.
+  Use the service floor wiring with typed worker reports and exact
+  ACP request IDs (b0badf9bd3 plus a775b23cac). The disposable
+  archive selects only the Antigravity placement, digest kind, native login
+  method and synthetic profile. The installed host still admits only Codex.
+  Neither the Machine nor the floor verifier is patched. This covers no
+  interactive login or account migration.
+
+  The guest generates its own Machine key and immutable test policy. The
+  relay forwards the service's Ping to the Machine. On each of two sockets
+  it withholds the first signed Text until history explains the wait and
+  the ledger shows no new attempt. After the worker resumes the same thread,
+  the guest changes the selected source address on its dummy interface.
+  A new prompt must remain visible and held, with unchanged attempts,
+  outbound commands and ACP calls.
+
 * `suite = "codex-thread";` uses the synthetic named profile and the
   host fixture's confirmed generation. For hosts with a login registry,
   guest setup binds the fixture grant and synthetic receipt to the

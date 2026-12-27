@@ -150,11 +150,15 @@ class Installed(Host):
         assert events[4]["state"] == "running"
         calls = (self.root/"provider-calls").read_text().splitlines()
         print("release worker", executable.resolve().name, "ACP", calls, file=sys.stderr)
-        assert calls[:3] == ["initialize", "initialize", "session/new"]
+        assert calls[:len(self.initial)+1] == [*self.initial, "session/new"], calls
         self.check_acp(calls)
 
+    @property
+    def initial(self):
+        return ["initialize"] * (1 if self.provider == "antigravity" else 2)
+
     def check_acp(self, calls):
-        assert calls[3:] == [w.split()[0] for w in self.writes[1:]], calls
+        assert calls[len(self.initial)+1:] == [w.split()[0] for w in self.writes[1:]], calls
 
     def story(self):
         plugin, = [p for p in self.inventory if p["plugin_id"] == self.provider]
@@ -228,6 +232,15 @@ if __name__ == "__main__":
     BASE.mkdir()
     (BASE/"workspace").mkdir()
     failed = []
+    if sys.argv[3] == "floor-story":
+        from conversation import exercise
+        from floor_story import Protected
+
+        class Google(Protected, Installed):
+            pass
+
+        exercise(Google, BASE, Path(sys.argv[5]), True, "antigravity")
+        sys.exit(0)
     if sys.argv[3] in ("codex-thread", "codex-number", "codex-control"):
         from conversation import exercise
         exercise(Installed, BASE, Path(sys.argv[4]), sys.argv[3] != "codex-control")
