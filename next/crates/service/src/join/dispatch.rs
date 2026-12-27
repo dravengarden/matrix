@@ -213,6 +213,20 @@ impl Joined {
             };
             (epoch, action)
         };
+        // A worker event may advance a previously queued prompt. Authorize
+        // the original command, never the event or a Pack-supplied label.
+        if matches!(action, Action::Start | Action::Prompt(_))
+            && self.person_only(&reg.provider, Some(&reg.digest))
+        {
+            let source = item.as_deref().unwrap_or(&turn.input_id);
+            let person = if let Some(i) = intake.filter(|i| i.id == source) {
+                i.caller.signed_in()
+            } else {
+                self.db
+                    .read_with(|tx| machine::person_command(tx, session, source))?
+            };
+            ensure!(person, "person required");
+        }
         Ok(Checked {
             reference: AttemptRef {
                 attempt_id: id.clone(),
@@ -326,6 +340,14 @@ impl Joined {
             effect.kind.as_str(),
             "start_worker" | "write_prompt" | "answer_permission"
         ) && (self.check_provider(&reg).is_err() || self.login_block(session, &reg)?.is_some())
+        {
+            return Ok(None);
+        }
+        if matches!(effect.kind.as_str(), "start_worker" | "write_prompt")
+            && self.person_only(&reg.provider, Some(&reg.digest))
+            && !self
+                .db
+                .read_with(|tx| machine::person_command(tx, session, &pending.item))?
         {
             return Ok(None);
         }

@@ -89,6 +89,10 @@ enum Principal {
 }
 
 impl Principal {
+    fn signed_in(&self) -> bool {
+        matches!(self, Self::Person(subject) if !subject.trim().is_empty() && subject.len() <= 512)
+    }
+
     fn sender(&self) -> &'static str {
         match self {
             Self::Person(_) => "person",
@@ -271,6 +275,10 @@ impl Joined {
                 session.starts_with("n-") && session.len() > 2,
                 "invalid session"
             );
+            ensure!(
+                caller.signed_in() || !self.person_only(&c.provider, None),
+                "person required"
+            );
             Self::check_name(&c.provider)?;
             let provider = self.catalog.pin(&c.provider)?;
             registration = Some(Registration {
@@ -298,6 +306,10 @@ impl Joined {
             request,
             Request::Create(_) | Request::Prompt(_) | Request::Resume(_) | Request::Approve(_)
         ) {
+            ensure!(
+                caller.signed_in() || !self.person_only(&reg.provider, Some(&reg.digest)),
+                "person required"
+            );
             self.check_provider(reg)?;
         }
         let by = caller.sender();

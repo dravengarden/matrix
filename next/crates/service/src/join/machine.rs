@@ -379,7 +379,7 @@ fn command_evidence(
     }
 }
 
-fn person_stop(tx: &Transaction<'_>, session: &str, item: &str) -> Result<bool> {
+pub(super) fn person_command(tx: &Transaction<'_>, session: &str, item: &str) -> Result<bool> {
     let principal: Option<Vec<u8>> = tx
         .query_row(
             "SELECT principal FROM service_ops WHERE session=? AND id=?",
@@ -392,7 +392,7 @@ fn person_stop(tx: &Transaction<'_>, session: &str, item: &str) -> Result<bool> 
             .as_deref()
             .map(serde_json::from_slice)
             .transpose()?,
-        Some(super::Principal::Person(_))
+        Some(p) if super::Principal::signed_in(&p)
     ))
 }
 
@@ -463,7 +463,7 @@ fn available(tx: &Transaction<'_>, request: &Request, v: &View, item: &str) -> R
                     && v.turn == r.get::<_, Option<String>>(1)?
                     && !tx.query_row("SELECT EXISTS(SELECT 1 FROM service_ends WHERE session=? AND epoch=? AND effect=? AND target=?)",
                     (&a.session,a.epoch,&a.attempt_id,&v.turn), |row|row.get::<_,bool>(0))?
-                    && !person_stop(tx, &a.session, item)?
+                    && !person_command(tx, &a.session, item)?
             }
             _ => false,
         };

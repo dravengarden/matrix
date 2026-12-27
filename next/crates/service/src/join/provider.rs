@@ -27,6 +27,18 @@ impl Joined {
         self
     }
 
+    // Independent of the temporary cutover gate. A host-approved digest
+    // can identify Claude even when the plugin uses a different name.
+    pub(crate) fn person_only(&self, provider: &str, digest: Option<&str>) -> bool {
+        protected(provider)
+            || digest.is_some_and(|d| self.provider_kinds.get(d) == Some(&ProviderKind::Claude))
+    }
+
+    pub(crate) fn person_only_account(&self, provider: &str) -> bool {
+        let pin = self.catalog.pin(provider).ok();
+        self.person_only(provider, pin.as_ref().map(|p| p.digest()))
+    }
+
     pub(super) fn check_name(id: &str) -> Result<()> {
         ensure!(
             !BEFORE_CUTOVER || !protected(id),
