@@ -271,7 +271,10 @@ impl<L: Ledger> Inner<L> {
         if r.reviewed
             || r.worker.is_some()
             || !matches!(r.outcome, Outcome::Unknown(_))
-            || (ack.is_some() && sent.as_ref() != Some(&a.attempt_id))
+            || (ack.is_some()
+                && sent
+                    .as_ref()
+                    .is_none_or(|start| start.attempt != a.attempt_id))
         {
             return Ok(());
         }
@@ -284,6 +287,7 @@ impl<L: Ledger> Inner<L> {
         // Offline guest probes with Machine copy 38ca607887, protocol 81.
         // A different generation requires new probes before enabling proof.
         if let Some(raw) = ack
+            && sent.is_some_and(|start| !start.saw_worker)
             && v.binding.worker.is_none()
             && !v.exited
             && !self.workers.get(session).is_some_and(super::wire::live)

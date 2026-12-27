@@ -2022,6 +2022,8 @@ fn pre_spawn_refusal_requires_the_exact_launch_and_line() {
         "default",
         "login",
         "worker",
+        "crashed_then_placeholder",
+        "event_without_snapshot",
         "generation",
         "prefix",
     ] {
@@ -2073,12 +2075,28 @@ fn pre_spawn_refusal_requires_the_exact_launch_and_line() {
             "antigravity" => "machine_floor_missing_policy",
             _ => "session Provider auth replica is missing",
         };
-        peer.refuse_start(reason, false);
+        peer.refuse_start(reason, case == "crashed_then_placeholder");
         let a = commit(&store, "launch", Action::Start);
         unknown(run(link.start(&a)));
-        let reply = peer.replies().pop().unwrap();
+        let mut replies = peer.replies();
+        let reply = replies.pop().unwrap();
         if case == "late" {
             c = connect("replacement");
+        }
+        if case == "event_without_snapshot" {
+            peer.deliver(
+                &link,
+                c,
+                &event(0, json!({"event":"status","state":"crashed"})),
+                3,
+            )
+            .unwrap();
+        }
+        if case == "crashed_then_placeholder" {
+            w["state"] = json!("crashed");
+            peer.deliver(&link, c, &frame(json!({"type":"snapshot","worker":w})), 3)
+                .unwrap();
+            peer.deliver(&link, c, &replies.pop().unwrap(), 3).unwrap();
         }
         if case == "worker" {
             peer.deliver(&link, c, &frame(json!({"type":"snapshot","worker":w})), 3)
