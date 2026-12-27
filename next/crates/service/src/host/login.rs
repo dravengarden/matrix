@@ -131,8 +131,9 @@ impl Login {
         Ok(())
     }
     pub fn reconnect(&self, send: &SendFrame) -> Result<()> {
+        let mut live = self.live.lock().unwrap();
         if let Some(row) = self.records.read(None)?.filter(Row::open) {
-            self.observe(&row, &mut self.live.lock().unwrap(), send)?;
+            self.observe(&row, &mut live, send)?;
         }
         Ok(())
     }
@@ -248,7 +249,7 @@ impl Login {
             Command::CancelLogin(q) => Some(q.request_id.as_str()),
             _ => anyhow::bail!("unsupported login command"),
         };
-        let Some(row) = self.records.read(id)? else {
+        let Some(mut row) = self.records.read(id)? else {
             ensure!(id.is_none(), "unknown login");
             return Ok(None);
         };
@@ -285,13 +286,17 @@ impl Login {
                 "submission unconfirmed"
             );
         }
-        if row.open() && online {
+        if row.open() && row.binding.adopted && matches!(cmd, Command::CancelLogin(_)) {
+            self.records.cancel_adoption(&row)?;
+            live.query = None;
+            live.reason = None;
+            row.state = "cancelled".into();
+        } else if row.open() && online {
             match cmd {
                 Command::LoginStatus(_) => {
                     let _ = self.observe(&row, &mut live, send);
                 }
                 Command::CancelLogin(_) => {
-                    ensure!(!row.binding.adopted, "no login process");
                     let key = nonce()?;
                     if send(Out::CancelLoginRequest {
                         request_id: key.clone(),

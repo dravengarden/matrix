@@ -374,6 +374,17 @@ consumes it before sending the code once with the original request ID.
 A code acknowledgement leaves login pending until verified profile evidence
 arrives. After a lost response use **Check status**.
 Receipt adoption remains separate. Live use requires network policy and handover approvals.
+After an approved handover, a person can adopt a named login already on
+its Machine. Send `{"tag":"adopt","account_id":"UUID","generation":7,"request_id":"ORIGINAL_ID"}`
+with the original values. This queries the native receipt only. A missing,
+unrelated or mismatched receipt leaves admission closed. The same requester
+can check again with `login-status`. Reconnect also queries the receipt.
+To correct an unconfirmed adoption, the original requester can use
+`login-cancel REQUEST_ID` even while the Machine is offline. This discards
+only the local adoption request. The original ID and correct generation can
+then be used again. The service never reads a credential file or starts a
+login to recover an adoption. Antigravity uses receipt adoption with `google-subscription`.
+Its live use also requires the separate network policy and handover approvals.
 
 **Before signing in again**, old Codex conversations remain readable but
 cannot resume with a changed login. Start a new session after changing it.
