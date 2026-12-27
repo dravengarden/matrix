@@ -41,7 +41,11 @@ impl Hub {
         }
         let src = &sessions[from];
         if !caller.is_person() && src.pause_needs_person {
-            return Err(PAUSE_NEEDS_A_PERSON);
+            // End a waiting request too. It must not move the draft later
+            // when a person resumes the session.
+            drop(sessions);
+            self.broadcast_error(Some(from.to_owned()), PAUSE_NEEDS_A_PERSON.to_owned());
+            return Ok(None);
         }
         // A waiting move can be replayed after the pair has committed.
         let Some(pos) = src.drafts.iter().position(|d| d.id == id) else {
