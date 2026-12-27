@@ -166,7 +166,7 @@ pub(super) async fn return_rows(store: &Store, rows: &Rows) -> Result<()> {
             "at_ms": chrono::Utc::now().timestamp_millis()});
         let there = rows.clone();
         tokio::task::spawn_blocking(move || {
-            super::settle::private_copy::save(&path, copy, &old, &there)
+            super::settle::private_copy::save(&path, &copy, &old, &there)
         })
         .await??;
         let drop_mark = format!("{DROP_MARK} AND request_hash=$3");

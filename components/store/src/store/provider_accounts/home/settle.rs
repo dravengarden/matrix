@@ -393,7 +393,7 @@ impl Settle for Tables {
         main: &Rows,
         there: &Rows,
     ) -> Result<std::path::PathBuf> {
-        private_copy::save(home, header, main, there)
+        private_copy::save(home, &header, main, there)
     }
 
     fn join(mut kept: Rows, other: Option<&Rows>, (): &()) -> Result<Rows> {

@@ -155,13 +155,22 @@ async fn registry_differing_return_preserves_authority_and_only_copies_safe_fiel
                 panic!("unsafe return succeeded")
             };
             assert!(!format!("{error:#}").contains("sensitive"));
-            assert!(Tables::read_main(&store).await? == before);
-            assert!(store.mark("account_registry").await? == mark);
+            ensure!(
+                Tables::read_main(&store).await? == before,
+                "refused return changed Main"
+            );
+            ensure!(
+                store.mark("account_registry").await? == mark,
+                "refused return changed placement"
+            );
             assert!(!folder.exists() || folder.read_dir()?.count() == 0);
             continue;
         }
         result?;
-        assert!(Tables::read_main(&store).await? == after);
+        ensure!(
+            Tables::read_main(&store).await? == after,
+            "accepted return changed evidence"
+        );
         let files = folder.read_dir()?.collect::<std::io::Result<Vec<_>>>()?;
         assert_eq!(files.len(), 1);
         let saved = fs::read_to_string(files[0].path())?;
@@ -245,7 +254,10 @@ fn registry_projection_keeps_safe_bytes_and_compares_both_sides() -> Result<()> 
     let saved = fs::read_to_string(path)?;
     assert!(!saved.contains("sensitive"));
     let copy: Value = serde_json::from_str(&saved)?;
-    assert!(copy["home"]["provider_account_operations"][0][3] == raw);
+    ensure!(
+        copy["home"]["provider_account_operations"][0][3] == raw,
+        "approved evidence was rewritten"
+    );
     assert!(
         copy["omissions"]
             .as_array()

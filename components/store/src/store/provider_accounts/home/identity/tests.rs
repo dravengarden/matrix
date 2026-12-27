@@ -158,7 +158,10 @@ async fn links_and_verified_pools_are_owner_scoped_and_round_trip() -> Result<()
     assert_eq!(snapshot["identity_link_operations"].len(), 3);
     let projection = Tables::copy(&snapshot)?;
     assert!(!projection.to_string().contains("test-hash"));
-    assert!(projection["identity_link_operations"] == json!(snapshot["identity_link_operations"]));
+    assert_eq!(
+        projection["identity_link_operations"],
+        json!(snapshot["identity_link_operations"])
+    );
     assert_eq!(snapshot["identity_links"].len(), 1);
     drop(handle);
     store.return_domain::<Tables>(&ledger).await?;
@@ -332,7 +335,7 @@ fn check_private_copy(main: &Rows, home: &Rows) -> Result<()> {
     assert_eq!(path.metadata()?.permissions().mode() & 0o777, 0o600);
     let saved: Value = serde_json::from_slice(&std::fs::read(path)?)?;
     for (side, rows) in [("main", main), ("home", home)] {
-        assert!(saved[side] == json!(rows));
+        assert_eq!(saved[side], json!(rows));
     }
     Ok(())
 }

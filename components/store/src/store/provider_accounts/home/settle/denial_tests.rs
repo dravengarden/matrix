@@ -27,7 +27,7 @@ fn registry_one_sided_owner_no_service_default() -> Result<()> {
                 );
                 assert!(closed.accounts[0].portable_credentials);
                 assert!(closed.revision > registry.revision);
-                assert!(Tables::join(joined.clone(), Some(other), &())? == joined);
+                assert_eq!(Tables::join(joined.clone(), Some(other), &())?, joined);
                 let shown = Tables::loses(&joined, &[main, home]);
                 assert!(
                     shown
@@ -40,7 +40,7 @@ fn registry_one_sided_owner_no_service_default() -> Result<()> {
                 closed
                     .apply(&Change::SetDefault {
                         provider_id: "codex".into(),
-                        id: Default::default(),
+                        id: crate::provider_account::ProviderAccountId::default(),
                     })
                     .unwrap();
                 assert!(closed.resolve("codex", None).unwrap().is_default());
@@ -83,7 +83,7 @@ fn registry_newer_enabled_older_revoked() -> Result<()> {
             assert!(account.revoking && !account.enabled && account.portable_credentials);
             assert_eq!(joined["account_metadata"][0][6], state);
             assert!(closed.revision > registry.revision);
-            assert!(Tables::join(joined.clone(), Some(other), &())? == joined);
+            assert_eq!(Tables::join(joined.clone(), Some(other), &())?, joined);
         }
     }
     Ok(())

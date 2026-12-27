@@ -272,7 +272,7 @@ fn omissions(main: &Evidence, home: &Evidence, retained: &Evidence) -> Result<Va
 
 pub(in crate::store::provider_accounts::home) fn save(
     home: &Path,
-    header: Value,
+    header: &Value,
     main: &Rows,
     there: &Rows,
 ) -> Result<PathBuf> {
