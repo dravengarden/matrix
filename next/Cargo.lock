@@ -1148,6 +1148,7 @@ dependencies = [
  "machine-link",
  "machine-wire",
  "pack-host",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",

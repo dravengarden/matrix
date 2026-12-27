@@ -68,13 +68,15 @@ impl Joined {
             }))
         };
         Ok(match status {
-            Status::Waiting if state.is_null() || self.catalog.pin("session").is_err() => {
+            Status::Waiting | Status::Evaluated(_)
+                if state.is_null() || self.catalog.pin("session").is_err() =>
+            {
                 unavailable("session Pack unavailable")
             }
-            Status::Waiting if state["cursor"]["stopped"] == true => {
+            Status::Waiting | Status::Evaluated(_) if state["cursor"]["stopped"] == true => {
                 unavailable("stopped, waiting for a person to resume")
             }
-            Status::Waiting => waiting(Wait::Queued(Queued {
+            Status::Waiting | Status::Evaluated(_) => waiting(Wait::Queued(Queued {
                 tag: QueuedTag::Queued,
             })),
             Status::Held => unavailable("review required"),
@@ -106,7 +108,7 @@ impl Joined {
                 }
                 let open = state["decisions"].as_array().and_then(|all| {
                     all.iter().find(|d| {
-                        d["closed"] == false
+                        (d["closed"].is_null() || d["closed"] == false)
                             && d["answer_id"].is_null()
                             && d["question"]["source"]["attempt_id"] == id
                     })
@@ -123,16 +125,49 @@ impl Joined {
         })
     }
 
+    pub(super) fn prompt_status(&self, session: &str, id: &str) -> Result<Status> {
+        let effect: Option<String> = self.db.read_with(|tx| {
+            Ok(tx.query_row(
+                "SELECT attempt FROM service_ops WHERE session=? AND id=?",
+                (session, id),
+                |row| row.get(0),
+            )?)
+        })?;
+        if let Some(effect) = effect
+            && let Some((scope, attempt, result)) = self.db.attempt(&effect)?
+        {
+            ensure!(
+                scope == self.scope && attempt.session == session,
+                "wrong scope"
+            );
+            return Ok(match result {
+                Some(o) => Status::Recorded(attempt, o),
+                None => Status::Possible(attempt),
+            });
+        }
+        Ok(if self.db.needs_review() {
+            Status::Held
+        } else {
+            Status::Waiting
+        })
+    }
+
     fn page(&self, session: &str, reg: &Registration) -> Result<RecordPage> {
-        let (_, operations) = self.index::<Vec<String>>(&format!("intake:{session}"))?;
+        let operations = self.db.read_with(|tx| {
+            let mut stmt =
+                tx.prepare("SELECT id FROM service_ops WHERE session=? ORDER BY rowid")?;
+            Ok(stmt
+                .query_map([session], |row| row.get(0))?
+                .collect::<rusqlite::Result<Vec<String>>>()?)
+        })?;
         let actor = key(session);
         let state = match self.db.read(&actor, None)? {
             Some(t) => serde_json::from_str(&t.proposal.state).unwrap_or(Value::Null),
             None => json!({}),
         };
         let mut items = Vec::new();
-        for op in std::iter::once(&reg.creation).chain(&operations) {
-            let id = command(op);
+        for id in operations {
+            let op = id.strip_prefix("command:").context("invalid operation")?;
             let data = self.message(session, &id)?;
             let Some(text) = data["first"]["text"]
                 .as_str()
@@ -140,9 +175,9 @@ impl Joined {
             else {
                 continue;
             };
-            let status = self.db.item(&actor, &id)?.context("missing item")?.status;
+            let status = self.prompt_status(session, &id)?;
             items.push(Entry {
-                prompt: op.clone(),
+                prompt: op.into(),
                 text: text.into(),
                 state: self.visible(session, status, &state)?,
             });
@@ -175,7 +210,7 @@ impl Joined {
     }
 
     pub(super) fn read(&self, owner: &Principal, r: &Request) -> Result<Response> {
-        let (_, directory) = self.register()?;
+        let directory = self.register()?;
         let session = match r {
             Request::ListSessions(_) => {
                 return Ok(Response::Listing(Listing {

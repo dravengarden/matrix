@@ -14,7 +14,9 @@ impl Joined {
     pub fn install_events(db: &Journal) -> Result<()> {
         db.write_with(|tx|{
             transcript::install(tx)?;
-            tx.execute_batch("CREATE TABLE IF NOT EXISTS service_cursor (
+            tx.execute_batch("CREATE TABLE IF NOT EXISTS service_sessions(session TEXT PRIMARY KEY,registration BLOB NOT NULL) STRICT;
+            CREATE TABLE IF NOT EXISTS service_ops(session TEXT NOT NULL,id TEXT NOT NULL,principal BLOB NOT NULL,attempt TEXT UNIQUE,PRIMARY KEY(session,id)) STRICT;
+            CREATE TABLE IF NOT EXISTS service_cursor (
                 session TEXT PRIMARY KEY, seq INTEGER NOT NULL, active TEXT
             ) STRICT;
             CREATE TABLE IF NOT EXISTS service_end (
@@ -87,7 +89,7 @@ impl Joined {
             }
             let id = active.context("no running attempt")?;
             let (_, attempt, _) = self.db.attempt(&id)?.context("missing attempt")?;
-            let sequence = seq + 1;
+            let sequence = self.db.read_with(|tx| Ok(stream.candidate(tx)?))?;
             let source = json!({"session":session,"attempt_id":id,"sequence":sequence,"epoch":attempt.epoch});
             let (payload, ended) = if tag == "turn_ended" {
                 ensure!(body["turn_id"] == id, "foreign end");
@@ -113,7 +115,7 @@ impl Joined {
                 ended,
             };
             ensure!(
-                self.run_input(session, now, Some(pos)).await? == a::Commit::Committed,
+                self.run_input(session, now, Some(pos), None).await? == a::Commit::Committed,
                 "uncommitted event"
             );
         }

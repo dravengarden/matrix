@@ -64,8 +64,22 @@ impl Joined {
         Ok(serde_json::from_str(&m.payload)?)
     }
 
-    fn check(&self, session: &str, turn: &a::Turn) -> Result<Checked> {
-        let reg = self.registration(session)?;
+    fn check(
+        &self,
+        session: &str,
+        turn: &a::Turn,
+        reg: &Registration,
+        intake: Option<&Intake>,
+    ) -> Result<Checked> {
+        let message = |id: &str| -> Result<Value> {
+            if let Some(i) = intake
+                && i.id == id
+                && let a::Input::Message(m) = &i.input
+            {
+                return Ok(serde_json::from_str(&m.payload)?);
+            }
+            self.message(session, id)
+        };
         let effect = turn.proposal.effects.first().context("no effect")?;
         let data: Value = serde_json::from_str(&effect.payload)?;
         let mut item = None;
@@ -79,9 +93,9 @@ impl Joined {
         ensure!(effect.class == expected, "wrong effect class");
         let (epoch, action) = if kind == "answer_permission" {
             let answer: a::AnswerIntent = a::decode(effect.payload.as_bytes())?;
-            let input = self.message(session, &turn.input_id)?;
+            let input = message(&turn.input_id)?;
             ensure!(
-                reg.owner.sender() == "person"
+                input["by"] == "person"
                     && answer.attempt.session == session
                     && answer.answer_id == *id
                     && input["tag"] == "approve"
@@ -124,24 +138,29 @@ impl Joined {
                 }
                 "write_prompt" => {
                     let prompt = &data["prompt"];
-                    let original = command(string(prompt, "id")?);
-                    let input = self.message(session, &original)?;
+                    let name = string(prompt, "prompt")?;
+                    ensure!(prompt["text_id"] == name, "wrong text reference");
+                    let original = command(name);
+                    let input = message(&original)?;
+                    let source = if input["tag"] == "create" {
+                        &input["first"]
+                    } else {
+                        &input["prompt"]
+                    };
                     ensure!(
-                        (input["tag"] == "create" && input["first"] == *prompt)
-                            || (input["tag"] == "submit" && input["prompt"] == *prompt),
-                        "changed prompt"
+                        source["id"] == name && source["by"] == reg.owner.sender(),
+                        "unbound prompt"
                     );
                     item = Some(original);
-                    Action::Prompt(string(prompt, "text")?.into())
+                    Action::Prompt(string(source, "text")?.into())
                 }
                 "stop" => {
-                    let input = self.message(session, &turn.input_id)?;
+                    let input = message(&turn.input_id)?;
                     ensure!(input["tag"] == "stop", "unexpected stop");
-                    let target = self
-                        .db
-                        .item(&key(session), &command(string(&input, "prompt")?))?
-                        .context("unknown target")?;
-                    let ledger::Status::Recorded(a, Outcome::Written(_)) = target.status else {
+                    let id = command(string(&input, "prompt")?);
+                    let ledger::Status::Recorded(a, Outcome::Written(_)) =
+                        self.prompt_status(session, &id)?
+                    else {
                         bail!("not running")
                     };
                     ensure!(
@@ -165,29 +184,45 @@ impl Joined {
         })
     }
 
-    pub(super) fn validate_effect(&self, session: &str, turn: &a::Turn) -> Result<()> {
-        self.check(session, turn).map(drop)
+    pub(super) fn validate_effect(
+        &self,
+        session: &str,
+        turn: &a::Turn,
+        reg: &Registration,
+        intake: Option<&Intake>,
+    ) -> Result<Option<String>> {
+        Ok(self.check(session, turn, reg, intake)?.item)
     }
 
-    /// Claim only a committed effect. Duplicate claims cannot yield bytes.
+    /// Each sweep includes effects from earlier turns, even after a restart.
     pub fn reserve(&self, session: &str) -> Result<Option<Reservation>> {
         let actor = key(session);
-        let turn = self.db.read(&actor, None)?.context("missing turn")?;
-        let Some(effect) = turn.proposal.effects.first() else {
-            return Ok(None);
+        let mut cursor = 0;
+        let pending = loop {
+            let batch = self.db.unclaimed(cursor, 64)?;
+            let Some(last) = batch.last() else {
+                return Ok(None);
+            };
+            cursor = last.cursor;
+            if let Some(next) = batch.into_iter().find(|p| p.actor == actor) {
+                break next;
+            }
         };
-        if self.db.attempt(&effect.effect_id)?.is_some() {
-            return Ok(None);
-        }
+        let turn = self
+            .db
+            .read(&actor, Some(pending.revision))?
+            .context("missing turn")?;
+        let effect = &pending.effect;
+        ensure!(
+            turn.proposal.effects.first() == Some(effect),
+            "wrong stored effect"
+        );
         let reg = self.registration(session)?;
         let _pin = self.provider(&reg)?;
-        let checked = self.check(session, &turn)?;
-        let (attempt, stored) = self.db.claim(
-            &self.scope,
-            &actor,
-            checked.item.as_deref(),
-            &checked.reference,
-        )?;
+        let checked = self.check(session, &turn, &reg, None)?;
+        let (attempt, stored) =
+            self.db
+                .claim(&self.scope, &actor, Some(&pending.item), &checked.reference)?;
         ensure!(stored == *effect, "changed effect");
         Ok(Some(Reservation {
             request: machine_link::Request {
@@ -200,24 +235,8 @@ impl Joined {
         }))
     }
 
-    /// Native results enter the inbox separately. Reconciliation can repeat this
-    /// step after a kill without acquiring a second reservation.
+    /// The ledger settles and enqueues the actor input atomically.
     pub fn record_result(&self, attempt: &a::Attempt, outcome: &Outcome) -> Result<()> {
-        self.db.settle(&self.scope, attempt, outcome)?;
-        let tag = match outcome {
-            Outcome::Written(_) => "written",
-            Outcome::NotWritten(_) => "refused",
-            Outcome::Unknown(_) => "unknown",
-        };
-        self.db.accept(
-            &key(&attempt.session),
-            &format!("result:{tag}:{}", attempt.attempt_id),
-            &a::Input::EffectResult(a::EffectResult {
-                tag: a::EffectResultTag::EffectResult,
-                attempt_id: attempt.attempt_id.clone(),
-                outcome: outcome.clone(),
-            }),
-        )?;
-        Ok(())
+        self.db.settle(&self.scope, attempt, outcome)
     }
 }

@@ -64,15 +64,12 @@ fn command(id: &str) -> String {
     format!("command:{id}")
 }
 
-fn proposal(state: String) -> a::Proposal {
-    a::Proposal {
-        answer: None,
-        state,
-        log: vec![],
-        messages: vec![],
-        effects: vec![],
-        timers: vec![],
-    }
+struct Intake {
+    input: a::Input,
+    registration: Registration,
+    caller: Principal,
+    id: String,
+    create: bool,
 }
 
 impl Joined {
@@ -81,15 +78,19 @@ impl Joined {
         Self { db, catalog, scope }
     }
 
-    fn index<T: serde::de::DeserializeOwned + Default>(&self, actor: &str) -> Result<(u64, T)> {
-        match self.db.read(actor, None)? {
-            None => Ok((0, T::default())),
-            Some(t) => Ok((t.expected_rev + 1, serde_json::from_str(&t.proposal.state)?)),
-        }
-    }
-
-    fn register(&self) -> Result<(u64, BTreeMap<String, Registration>)> {
-        self.index("directory")
+    fn register(&self) -> Result<BTreeMap<String, Registration>> {
+        self.db.read_with(|tx| {
+            let mut stmt = tx.prepare(
+                "SELECT session, registration FROM service_sessions ORDER BY rowid LIMIT 65",
+            )?;
+            let mut rows = stmt.query([])?;
+            let mut directory = BTreeMap::new();
+            while let Some(r) = rows.next()? {
+                directory.insert(r.get(0)?, serde_json::from_slice(&r.get::<_, Vec<u8>>(1)?)?);
+            }
+            ensure!(directory.len() <= 64, "session limit");
+            Ok(directory)
+        })
     }
 
     fn provider(&self, reg: &Registration) -> Result<Pinned> {
@@ -101,9 +102,9 @@ impl Joined {
         Ok(pin)
     }
 
-    fn accept(&self, caller: Principal, request: &Request) -> Result<Response> {
+    async fn accept(&self, caller: Principal, request: &Request) -> Result<Response> {
         let (op, session) = request.key().context("expected command")?;
-        let (revision, mut directory) = self.register()?;
+        let mut directory = self.register()?;
         let create = matches!(request, Request::Create(_));
         if let Request::Create(c) = request
             && !directory.contains_key(session)
@@ -168,43 +169,31 @@ impl Joined {
         let actor = key(session);
         let id = command(op);
         if let Some(previous) = self.db.item(&actor, &id)? {
+            let recorded: Vec<u8> = self.db.read_with(|tx| {
+                Ok(tx.query_row(
+                    "SELECT principal FROM service_ops WHERE session=? AND id=?",
+                    (session, &id),
+                    |row| row.get(0),
+                )?)
+            })?;
             ensure!(
-                previous.input == a::Input::Message(input),
+                previous.input == a::Input::Message(input)
+                    && serde_json::from_slice::<Principal>(&recorded)? == caller,
                 "operation conflict"
             );
         } else {
-            let _pin = self.provider(reg)?;
-            let (recipient, rev, state) = if create {
-                (
-                    "directory".into(),
-                    revision,
-                    serde_json::to_string(&directory)?,
-                )
-            } else {
-                let recipient = format!("intake:{session}");
-                let (rev, mut commands) = self.index::<Vec<String>>(&recipient)?;
-                ensure!(commands.len() < 128, "full");
+            if !create {
                 self.check_action(session, reg, request)?;
-                commands.push(op.into());
-                (recipient, rev, serde_json::to_string(&commands)?)
+            }
+            let intake = Intake {
+                input: a::Input::Message(input),
+                registration: reg.clone(),
+                caller,
+                id,
+                create,
             };
-            let mut p = proposal(state);
-            p.messages.push(a::Outgoing {
-                actor,
-                input_id: id,
-                input,
-            });
-            let turn = a::Turn {
-                actor: recipient,
-                expected_rev: rev,
-                source_pos: rev + 1,
-                input_id: format!("index:{}", rev + 1),
-                proposal: p,
-            };
-            ensure!(
-                self.db.clone().commit(turn)? == a::Commit::Committed,
-                "concurrent change"
-            );
+            let result = self.run_input(session, 0, None, Some(intake)).await?;
+            ensure!(result == a::Commit::Committed, "concurrent change");
         }
         Ok(Response::Accepted(Accepted {
             tag: AcceptedTag::Accepted,
@@ -226,23 +215,33 @@ impl Backend for Joined {
             Caller::Person { subject } => Principal::Person(subject),
             Caller::AgentSession { session } => Principal::Agent(session),
         };
-        let service = self.clone();
-        let error = || {
+        let result = if request.key().is_some() {
+            self.accept(owner, &request).await
+        } else {
+            self.read(&owner, &request)
+        };
+        result.map_err(|err| {
+            let reason = err.to_string();
+            let reason = reason
+                .strip_prefix("not accepted: ")
+                .unwrap_or(match reason.as_str() {
+                    "person required"
+                    | "unknown session"
+                    | "operation conflict"
+                    | "history full"
+                    | "stale approval"
+                    | "not running"
+                    | "unknown attempt"
+                    | "session already exists"
+                    | "invalid session or full"
+                    | "unavailable provider" => &reason,
+                    _ => "unavailable, inspect history before acting",
+                });
             problem(
                 "operation",
-                "inspect history before acting",
-                "unavailable or refused",
+                &reason.chars().take(256).collect::<String>(),
+                "",
             )
-        };
-        tokio::task::spawn_blocking(move || {
-            if request.key().is_some() {
-                service.accept(owner, &request)
-            } else {
-                service.read(&owner, &request)
-            }
         })
-        .await
-        .map_err(|_| error())?
-        .map_err(|_| error())
     }
 }

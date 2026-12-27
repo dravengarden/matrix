@@ -9,31 +9,22 @@ struct Host {
     input: String,
     pin: Pinned,
     event: Option<events::Position>,
+    intake: Option<Intake>,
 }
 
 impl TurnHost for Host {
     fn set_aside(&mut self, snapshot: &Snapshot, reason: &str) -> Result<()> {
-        let input: a::ActorInput = a::decode(&snapshot.input)?;
-        ensure!(
-            snapshot.expected_rev == self.revision && self.input == input.input_id,
-            "stale failure"
-        );
-        let mut p = proposal(input.state);
-        p.log.push(format!(
-            "Pack unavailable: {}",
-            reason.chars().take(256).collect::<String>()
-        ));
-        let turn = a::Turn {
-            actor: key(&self.session),
-            expected_rev: self.revision,
-            input_id: self.input.clone(),
-            source_pos: snapshot.source_pos,
-            proposal: p,
-        };
-        ensure!(
-            self.service.db.commit(turn)? == a::Commit::Committed,
-            "stale failure"
-        );
+        ensure!(snapshot.expected_rev == self.revision, "stale failure");
+        if self.intake.is_none() {
+            self.service.db.set_aside(
+                &key(&self.session),
+                &self.input,
+                self.revision,
+                ledger::Cause::Failed,
+                reason,
+                None,
+            )?;
+        }
         Ok(())
     }
 
@@ -44,15 +35,26 @@ impl TurnHost for Host {
         );
         let db = &self.service.db;
         ensure!(!db.needs_review(), "review required");
-        let (id, input) = if let Some(pos) = &self.event {
-            (
-                format!("event:{}", pos.sequence),
-                a::Input::WorkerEvent(a::WorkerEvent {
-                    tag: a::WorkerEventTag::WorkerEvent,
-                    payload: pos.payload.to_string(),
-                }),
-            )
+        let (id, input) = if let Some(command) = &self.intake {
+            ensure!(db.next(actor, self.now)?.is_none(), "pending actor input");
+            (command.id.clone(), command.input.clone())
+        } else if let Some(pos) = &self.event {
+            let id = format!("event:{}", pos.sequence);
+            let input = a::Input::WorkerEvent(a::WorkerEvent {
+                tag: a::WorkerEventTag::WorkerEvent,
+                payload: pos.payload.to_string(),
+            });
+            db.accept(actor, &id, &input)?;
+            ensure!(
+                db.next(actor, self.now)? == Some((id.clone(), input.clone())),
+                "pending input"
+            );
+            (id, input)
         } else if let Some(next) = db.next(actor, self.now)? {
+            ensure!(
+                !matches!(next.1, a::Input::WorkerEvent(_)),
+                "resume via transcript"
+            );
             next
         } else {
             return Ok(None);
@@ -101,14 +103,62 @@ impl Ledger for Host {
                     && wake.due_ms == self.now + 30000,
                 "invalid timer"
             );
-            self.service.validate_effect(&self.session, &turn)?;
         }
-        let Some(pos) = &self.event else {
-            return self.service.db.commit(turn);
-        };
         let session = &self.session;
-        self.service.db.commit_with(turn,|tx|{
-            transcript::Stream::new(session,&pos.worker)?.advance(tx,&pos.event)?;
+        let reg = self
+            .intake
+            .as_ref()
+            .map(|i| i.registration.clone())
+            .map_or_else(|| self.service.registration(session), Ok)?;
+        if let Some(a::CommandAnswer::NotAccepted(n)) = &p.answer {
+            bail!("not accepted: {}", n.reason)
+        }
+        let binding = if p.effects.is_empty() {
+            None
+        } else {
+            self.service
+                .validate_effect(session, &turn, &reg, self.intake.as_ref())?
+        };
+        let link = binding
+            .as_ref()
+            .map(|id| (id.clone(), p.effects[0].effect_id.clone()));
+        let save = |tx: &rusqlite::Transaction<'_>| -> Result<()> {
+            if let Some((ref id, ref attempt)) = link {
+                ensure!(tx.execute("UPDATE service_ops SET attempt=?1 WHERE session=?2 AND id=?3 AND attempt IS NULL",(attempt,session,id))?==1,"prompt already bound");
+            }
+            Ok(())
+        };
+        if let Some(i) = &self.intake {
+            return self.service.db.command_with(turn, &i.input, |tx| {
+                if i.create {
+                    ensure!(
+                        tx.query_row("SELECT count(*) FROM service_sessions", [], |r| r
+                            .get::<_, u64>(0))?
+                            < 64,
+                        "full"
+                    );
+                    tx.execute(
+                        "INSERT INTO service_sessions VALUES(?,?)",
+                        (session, serde_json::to_vec(&i.registration)?),
+                    )?;
+                }
+                tx.execute(
+                    "INSERT INTO service_ops(session,id,principal) VALUES(?,?,?)",
+                    (session, &i.id, serde_json::to_vec(&i.caller)?),
+                )?;
+                save(tx)
+            });
+        }
+        let binds = link
+            .as_ref()
+            .filter(|(id, _)| *id != command(&reg.creation))
+            .map(|(id, effect)| (effect.as_str(), id.as_str()))
+            .into_iter()
+            .collect::<Vec<_>>();
+        self.service.db.commit_for(turn,&binds,|tx|{
+            save(tx)?;
+            let Some(pos)=&self.event else{return Ok(())};
+            transcript::Stream::new(session,&pos.worker)?.advance_accepted(tx,&pos.event,pos.sequence)?;
             let updated=tx.execute("UPDATE service_cursor SET seq=?1,active=CASE WHEN ?2 THEN NULL ELSE active END WHERE session=?3 AND seq=?4",
                 (pos.sequence,pos.ended.is_some(),session,pos.sequence-1))?;
             ensure!(updated==1,"stale worker position");
@@ -123,15 +173,19 @@ impl Ledger for Host {
 impl Joined {
     /// One input per call. No automatic resend or replay of a failed Pack call.
     pub async fn step(&self, session: &str, now: u64) -> Result<a::Commit> {
-        self.run_input(session, now, None).await
+        self.run_input(session, now, None, None).await
     }
     pub(super) async fn run_input(
         &self,
         session: &str,
         now: u64,
         event: Option<events::Position>,
+        intake: Option<Intake>,
     ) -> Result<a::Commit> {
-        let registration = self.registration(session)?;
+        let registration = intake
+            .as_ref()
+            .map(|i| i.registration.clone())
+            .map_or_else(|| self.registration(session), Ok)?;
         let _provider = self.provider(&registration)?;
         let host = Host {
             service: self.clone(),
@@ -141,6 +195,7 @@ impl Joined {
             input: String::new(),
             pin: self.catalog.pin("session")?,
             event,
+            intake,
         };
         self.catalog
             .run(
@@ -154,9 +209,6 @@ impl Joined {
     }
 
     pub(super) fn registration(&self, session: &str) -> Result<Registration> {
-        self.register()?
-            .1
-            .remove(session)
-            .context("missing session")
+        self.register()?.remove(session).context("missing session")
     }
 }

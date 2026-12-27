@@ -164,14 +164,14 @@ async fn story() -> Result<()> {
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| root.path().into())
         .join("db");
-    let db = Journal::create(&path)?;
+    let db = Journal::create(&path, &path.with_extension("witness"))?;
     Joined::install_events(&db)?;
     let plugins = catalog().await?;
     let service = Joined::new(db.clone(), plugins.clone(), "fixture".into());
     let create = json!({"tag":"create","provider":"fixture","session":"n-a","operation":"one","first":"first text"});
     call(&service, create.clone()).await?;
     assert_eq!(history(&service).await?["items"][0]["text"], "first text");
-    service.step("n-a", 0).await?;
+
     let store = Store::default();
     let account = account::Adapter::new(db.clone(), store.clone());
     let link = machine_link::Link::new("node".into(), account, store.clone());
@@ -207,15 +207,17 @@ async fn story() -> Result<()> {
         }),
     )?;
     service.step("n-a", 1).await?;
+    service.step("n-a", 1).await?;
     let prompt = send().await?;
     feed(started(1, &prompt.attempt_id));
     let proof = link.lookup(&prompt.attempt_id).await;
     assert!(matches!(proof, Outcome::Written(_)));
     service.record_result(&prompt, &proof)?;
     service.step("n-a", 2).await?;
+    service.step("n-a", 2).await?;
     let second = json!({"tag":"prompt","session":"n-a","operation":"two","text":"queued"});
     call(&service, second.clone()).await?;
-    service.step("n-a", 3).await?;
+
     assert!(service.reserve("n-a")?.is_none());
     let page = history(&service).await?;
     assert_eq!(page["items"][0]["state"]["tag"], "running");
@@ -226,8 +228,9 @@ async fn story() -> Result<()> {
     ));
     service.follow(&link, "n-a", "w", 4).await?;
     call(&service,json!({"tag":"approve","session":"n-a","operation":"approval","request":"request","epoch":1,"sequence":1,"option":"yes"})).await?;
-    service.step("n-a", 5).await?;
+
     send().await?;
+    service.step("n-a", 5).await?;
     feed(event(
         3,
         json!({"event":"permission_resolved","request_id":"request","option_id":"yes"}),
@@ -237,9 +240,10 @@ async fn story() -> Result<()> {
         json!({"tag":"stop","session":"n-a","operation":"cancel","prompt":"one"}),
     )
     .await?;
-    service.step("n-a", 6).await?;
+
     send().await?;
     assert_eq!(peer.commands().len(), 4);
+    service.step("n-a", 6).await?;
     feed(event(
         4,
         json!({"event":"turn_ended","turn_id":prompt.attempt_id,"stop_reason":"cancelled"}),
@@ -249,7 +253,11 @@ async fn story() -> Result<()> {
     drop(link);
     drop(service);
     drop(db);
-    let restored = Joined::new(Journal::open(&path)?, plugins, "fixture".into());
+    let restored = Joined::new(
+        Journal::open(&path, &path.with_extension("witness"))?,
+        plugins,
+        "fixture".into(),
+    );
     call(&restored, create).await?;
     call(&restored, second).await?;
     let page = history(&restored).await?;
@@ -264,7 +272,7 @@ async fn story() -> Result<()> {
 #[ignore = "reopens the killed child journal in test-kills.py"]
 async fn recovery() -> Result<()> {
     let path = std::path::PathBuf::from(std::env::var_os("JOIN_TEST_ROOT").unwrap()).join("db");
-    let db = Journal::open(&path)?;
+    let db = Journal::open(&path, &path.with_extension("witness"))?;
     assert!(!db.needs_review());
     if let Some(bytes) =
         account_authority::Store::load(&db, "fixture").map_err(anyhow::Error::msg)?
