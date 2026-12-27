@@ -41,6 +41,7 @@ pub struct Joined {
     scope: String,
     gate: Arc<dyn Fn(&str) -> StartGate + Send + Sync>,
     clock: fn() -> u64,
+    recovered: Option<Arc<tokio::sync::Notify>>,
     dispatch: Arc<tokio::sync::Notify>,
 }
 
@@ -95,6 +96,7 @@ impl Joined {
         let service = Self {
             dispatch: Arc::default(),
             clock: || 0,
+            recovered: None,
             db,
             catalog,
             scope,
@@ -105,10 +107,35 @@ impl Joined {
     }
     pub(crate) fn with_clock(mut self, clock: fn() -> u64) -> Self {
         self.clock = clock;
+        self.recovered = Some(Arc::default());
         self
     }
     pub(crate) fn provider_id(&self, session: &str) -> Result<String> {
         Ok(self.registration(session)?.provider)
+    }
+    pub(crate) fn recovered(&self) {
+        if let Some(done) = &self.recovered {
+            done.notify_waiters();
+        }
+    }
+    // A command can arrive while the actor still owes the preceding result.
+    // Wait before intake, never resubmit the command or skip the head.
+    async fn wait_for_input(&self, actor: &str) -> Result<()> {
+        let Some(done) = &self.recovered else {
+            return Ok(());
+        };
+        self.wake();
+        let drain = async {
+            loop {
+                let next = done.notified();
+                if self.db.next(actor, (self.clock)())?.is_none() {
+                    return Ok::<_, anyhow::Error>(());
+                }
+                next.await;
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(1), drain).await??;
+        Ok(())
     }
     pub(crate) fn wake(&self) {
         self.dispatch.notify_one();
@@ -234,6 +261,7 @@ impl Joined {
             ensure!(!self.review_exists(session, op)?, "operation conflict");
             if !create {
                 ensure!(!self.blocked(session)?, "session held");
+                self.wait_for_input(&actor).await?;
                 self.check_action(session, reg, request)?;
             }
             let intake = Intake {

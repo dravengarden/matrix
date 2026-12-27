@@ -174,6 +174,7 @@ impl MachineRoute for Route {
     fn guard(&self, r: &Request) -> Result<Guard, Error> {
         let a = self.account.as_ref().ok_or(Error::Account)?;
         if !self.guard.valid()
+            || (!a.admitted && r.action != Action::Cancel)
             || self.service.provider_id(&r.attempt.session).as_ref().ok() != Some(&a.provider)
         {
             return Err(Error::Busy);
@@ -308,6 +309,7 @@ pub(super) fn connect(
                     eprintln!("session recovery pending");
                     continue;
                 }
+                joined.recovered();
                 let Ok(sessions) = joined.pending_sessions() else {
                     continue;
                 };
@@ -347,6 +349,10 @@ async fn dispatch(
             .ok()
             .context("binding refused")?;
     }
-    ticket.send(link).await?;
+    let outcome = ticket.send(link).await?;
+    if !matches!(outcome, actor_contract::Outcome::NotWritten(ref n) if n.proof.starts_with("waiting-"))
+    {
+        service.wake();
+    }
     Ok(())
 }

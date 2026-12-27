@@ -201,7 +201,13 @@ async fn dispatch_across_kill() -> Result<()> {
     api(&host, &second).await?;
     event(&mut ws,3,json!({"event":"permission_request","request_id":"request","tool_call":{"title":"Continue?"},"options":[{"option_id":"yes"},{"option_id":"no"}]})).await?;
     let approve = json!({"tag":"approve","session":"n-a","operation":"approval","request":"request","epoch":1,"sequence":1,"option":"yes"});
-    tokio::time::sleep(Duration::from_millis(250)).await;
+    timeout(Duration::from_secs(4), async {
+        while api(&host, &history).await?["items"][0]["state"]["approval"]["request"] != "request" {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
     api(&host, &approve).await?;
     command(&mut ws, &store, &mut fake, "permission").await?;
     event(
