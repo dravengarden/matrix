@@ -81,27 +81,29 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
             get(move || async move { ([(header::CONTENT_TYPE, mime)], bytes) }),
         );
     }
-    Ok(
-        router.layer(middleware::from_fn(move |req: Request, next: Next| {
-            let valid = req
-                .headers()
-                .get(header::HOST)
-                .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(name.as_bytes()));
-            async move {
-                if !valid {
-                    return StatusCode::MISDIRECTED_REQUEST.into_response();
-                }
-                let (parts, body) = req.into_parts();
-                let bytes =
-                    match tokio::time::timeout(BODY, axum::body::to_bytes(body, 64 * 1024)).await {
-                        Err(_) => return StatusCode::REQUEST_TIMEOUT.into_response(),
-                        Ok(Err(_)) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
-                        Ok(Ok(data)) => data,
-                    };
-                next.run(Request::from_parts(parts, bytes.into())).await
+    Ok(requests(router, name))
+}
+
+fn requests(router: Router, name: String) -> Router {
+    router.layer(middleware::from_fn(move |req: Request, next: Next| {
+        let valid = req
+            .headers()
+            .get(header::HOST)
+            .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(name.as_bytes()));
+        async move {
+            if !valid {
+                return StatusCode::MISDIRECTED_REQUEST.into_response();
             }
-        })),
-    )
+            let (parts, body) = req.into_parts();
+            let bytes =
+                match tokio::time::timeout(BODY, axum::body::to_bytes(body, 64 * 1024)).await {
+                    Err(_) => return StatusCode::REQUEST_TIMEOUT.into_response(),
+                    Ok(Err(_)) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+                    Ok(Ok(data)) => data,
+                };
+            next.run(Request::from_parts(parts, bytes.into())).await
+        }
+    }))
 }
 
 const BODY: Duration = Duration::from_secs(30);
@@ -146,29 +148,37 @@ pub async fn serve(cfg: Config) -> Result<()> {
             _=term.recv()=>break,
             accepted=axum::serve::Listener::accept(&mut listener)=>accepted,
         };
-        let mut closing = shutdown.subscribe();
-        let router = hyper_util::service::TowerToHyperService::new(app.clone());
-        tokio::spawn(async move {
-            let connection = hyper::server::conn::http1::Builder::new()
-                .timer(hyper_util::rt::TokioTimer::new())
-                .header_read_timeout(HEADERS)
-                .serve_connection(hyper_util::rt::TokioIo::new(tcp), router)
-                .with_upgrades();
-            tokio::pin!(connection);
-            tokio::select! {
-                _=&mut connection=>{},
-                _=closing.changed()=>{
-                    connection.as_mut().graceful_shutdown();
-                    let _=connection.await;
-                }
-            }
-        });
+        tokio::spawn(connection(tcp, app.clone(), shutdown.subscribe()));
     }
     drop(listener);
     drop(app);
     drain(shutdown).await;
     Ok(())
 }
+
+async fn connection(
+    stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin + 'static,
+    app: Router,
+    mut closing: watch::Receiver<bool>,
+) {
+    let router = hyper_util::service::TowerToHyperService::new(app);
+    let connection = hyper::server::conn::http1::Builder::new()
+        .timer(hyper_util::rt::TokioTimer::new())
+        .header_read_timeout(HEADERS)
+        .serve_connection(hyper_util::rt::TokioIo::new(stream), router)
+        .with_upgrades();
+    tokio::pin!(connection);
+    tokio::select! {
+        _=&mut connection=>{},
+        _=closing.changed()=>{
+            connection.as_mut().graceful_shutdown();
+            let _=connection.await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod deadlines;
 
 async fn drain(shutdown: watch::Sender<bool>) {
     shutdown.send_replace(true);

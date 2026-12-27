@@ -679,19 +679,6 @@ async fn partial(host: &Process) -> Result<TcpStream> {
 }
 
 #[tokio::test]
-async fn incomplete_body_times_out() -> Result<()> {
-    let temp = tempfile::tempdir()?;
-    let host = fresh(temp.path()).await?;
-    let mut stream = partial(&host).await?;
-    let mut text = String::new();
-    let start = tokio::time::Instant::now();
-    timeout(Duration::from_secs(35), stream.read_to_string(&mut text)).await??;
-    assert!(start.elapsed() >= Duration::from_secs(29));
-    assert!(text.starts_with("HTTP/1.1 408"), "{text}");
-    host.stop().await
-}
-
-#[tokio::test]
 async fn stop_with_an_incomplete_request() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let host = fresh(temp.path()).await?;
@@ -738,20 +725,6 @@ async fn one_small_hello_frame_before_proof() -> Result<()> {
         .write_all(&[0x01, 0xfe, 0x01, 0x00])
         .await?;
     timeout(Duration::from_secs(1), closed(&mut socket)).await??;
-    host.stop().await
-}
-
-#[tokio::test]
-async fn incomplete_headers_time_out() -> Result<()> {
-    let temp = tempfile::tempdir()?;
-    let host = fresh(temp.path()).await?;
-    let mut head = TcpStream::connect(host.addr).await?;
-    head.write_all(b"GET /healthz HTTP/1.1\r\nHost: ").await?;
-    let mut reply = String::new();
-    let start = tokio::time::Instant::now();
-    timeout(Duration::from_secs(80), head.read_to_string(&mut reply)).await??;
-    assert!(start.elapsed() >= Duration::from_secs(74));
-    assert!(!reply.contains("200 OK"));
     host.stop().await
 }
 
