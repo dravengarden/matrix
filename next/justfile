@@ -18,33 +18,33 @@ isolation:
     python3 -B tools/isolation_test.py
 
 build:
-    cargo build --locked --workspace
+    bash tools/with-c-cache cargo build --locked --workspace
 
 test:
-    cargo test --locked --workspace
+    bash tools/with-c-cache python3 -B tools/measure test
 
 lint:
     cargo fmt --all --check
-    cargo clippy --locked --workspace --all-targets -- -D warnings
+    bash tools/with-c-cache cargo clippy --locked --workspace --all-targets -- -D warnings
 
 typescript: setup
     tools/check-ts
     bun test ./contract ./packs
 
 gate:
-    python3 -B tools/measure gate
+    bash tools/with-c-cache python3 -B tools/measure gate
 
 measure:
-    python3 -B tools/measure rust
+    bash tools/with-c-cache python3 -B tools/measure rust
 
 # Opt in only, pending the first real session.
 record-interfaces: setup
-    python3 -B tools/stability.py record
+    bash tools/with-c-cache python3 -B tools/stability.py record
 
 check-interfaces: setup
-    python3 -B tools/stability.py check
+    bash tools/with-c-cache python3 -B tools/stability.py check
 
 preview-stability crate="actor-contract":
     python3 -B tools/stability_test.py
-    python3 -B tools/stability.py preview
-    python3 -B tools/measure crate {{quote(crate)}}
+    bash tools/with-c-cache python3 -B tools/stability.py preview
+    bash tools/with-c-cache python3 -B tools/measure crate {{quote(crate)}}

@@ -12,6 +12,10 @@ with that target and Clippy.
   runs strict TypeScript and Rust lint, builds the workspace and runs the tests.
   It fails above ten minutes. The first run restores locked npm dependencies
   with lifecycle scripts disabled.
+  After isolation, Rust runs alongside the contract and Pack checks. Nextest
+  runs up to eight Rust tests at once without retries. Cargo runs doctests
+  separately. When available, sccache shares native objects across builds
+  in the user cache under `next-c` using a socket private to each run.
 - `just measure` uses a disposable copy under `target/`. It times a fresh
   Rust build and test, adds one line to the contract crate and repeats.
   The second pass must take at most two minutes. Compiler caches stay enabled.
