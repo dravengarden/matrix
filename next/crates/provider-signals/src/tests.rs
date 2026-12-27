@@ -560,19 +560,31 @@ fn claude_answer_and_normal_endings() {
     }
     for reason in [
         "EndTurn",
+        "end_turn",
+        "MaxTokens",
+        "max_tokens",
+        "MaxTurnRequests",
+        "max_turn_requests",
         "Cancelled",
-        "verification_required",
-        "the model quoted worker sess-1 exited before readiness: Refusal",
+        "cancelled",
     ] {
-        assert_eq!(end(reason), None);
+        assert_eq!(end(reason), None, "{reason}");
     }
     for reason in [
         "error",
         "error:",
         "error: Refusal",
         "error: serverOverloaded",
+        "Unknown",
+        "Error",
+        "refused",
+        "invented",
+        "",
+        "EndTurn ",
+        "verification_required",
+        "the model quoted worker sess-1 exited before readiness: Refusal",
     ] {
-        assert_eq!(end(reason), Some(account("unknown_refusal")));
+        assert_eq!(end(reason), Some(account("unknown_refusal")), "{reason}");
     }
 }
 

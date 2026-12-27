@@ -31,10 +31,10 @@ pub(super) fn event(event: &RuntimeEvent) -> Option<Decision> {
         RuntimeEvent::Status { state, detail } => status(state, detail.as_deref()),
         RuntimeEvent::TurnEnded { stop_reason, .. } => match stop_reason.as_str() {
             "Refusal" | "refusal" => Some(Decision::HoldSession),
-            reason if reason.starts_with("error:") || reason == "error" => {
-                Some(failure(Some(reason)))
-            }
-            _ => None,
+            "EndTurn" | "end_turn" | "MaxTokens" | "max_tokens" | "MaxTurnRequests"
+            | "max_turn_requests" | "Cancelled" | "cancelled" => None,
+            reason if reason.starts_with("error: ") => Some(failure(Some(reason))),
+            _ => Some(UNKNOWN),
         },
         _ => None,
     }
