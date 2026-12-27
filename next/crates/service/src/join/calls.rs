@@ -98,6 +98,9 @@ impl Record {
             )?,
             "children cannot call"
         );
+        if self.purpose == "review" {
+            same_repository(tx, caller, child)?;
+        }
         let count = |sql: &str| tx.query_row(sql, [caller], |r| r.get::<_, u32>(0));
         ensure!(
             count("SELECT count(*) FROM agent_calls WHERE caller=? AND state='open'")? < l.open,
@@ -377,10 +380,7 @@ pub async fn invoke(
         }
         "calls.start" => {
             let q: CallStart = serde_json::from_value(args)?;
-            ensure!(
-                q.purpose == CallPurpose::Task && q.commit.is_none() && q.base.is_none(),
-                "expected task"
-            );
+            let (purpose, text) = instruction(&q, reg.project())?;
             let child = format!("n-{id}");
             let project = q.project.or_else(|| reg.project().map(str::to_owned));
             ensure!(
@@ -393,20 +393,30 @@ pub async fn invoke(
                 session: child,
                 project,
                 provider: q.provider,
-                first: Some(q.text.clone()),
+                first: Some(text.clone()),
             });
             (
                 req,
                 q.account,
                 Some(q.title),
-                "task".to_owned(),
-                q.text,
+                purpose.to_owned(),
+                text,
                 None,
             )
         }
         "calls.continue" => {
-            let q: CallContinue = serde_json::from_value(args)?;
+            let mut q: CallContinue = serde_json::from_value(args)?;
             let row = get(&q.call)?;
+            if row.purpose == "review" {
+                let original = root.registration(&row.child)?;
+                let input = root.message(&row.child, &command(&original.creation))?;
+                let first = input["first"]["text"].as_str().context("missing review")?;
+                let (header, _) = first
+                    .split_once("\nNotes:\n")
+                    .context("missing review range")?;
+                ensure!(!q.text.trim().is_empty(), "empty review notes");
+                q.text = format!("{header}\nNotes:\n{}", q.text);
+            }
             let req = Request::Prompt(Prompt {
                 tag: PromptTag::Prompt,
                 operation: id.clone(),
@@ -450,4 +460,115 @@ pub async fn invoke(
     }
     result?;
     bail!("call receipt unavailable")
+}
+
+fn instruction(q: &CallStart, project: Option<&str>) -> Result<(&'static str, String)> {
+    if q.purpose == CallPurpose::Task {
+        ensure!(
+            q.commit.is_none() && q.base.is_none(),
+            "unexpected review range"
+        );
+        return Ok(("task", q.text.clone()));
+    }
+    let project = project.context("review requires a project")?;
+    ensure!(
+        q.project.as_deref().unwrap_or(project) == project,
+        "review requires the same project"
+    );
+    let base = q.base.as_deref().context("missing base")?;
+    let commit = q.commit.as_deref().context("missing commit")?;
+    ensure!(
+        matches!(base.len(), 40 | 64)
+            && base.len() == commit.len()
+            && [base, commit].iter().all(
+                |id| id.bytes().all(|b| b.is_ascii_hexdigit()) && id.bytes().any(|b| b != b'0')
+            ),
+        "expected full commit IDs"
+    );
+    ensure!(!q.text.trim().is_empty(), "empty review notes");
+    Ok((
+        "review",
+        format!(
+            "{}Range: {base}..{commit}\nNotes:\n{}",
+            include_str!("review.txt"),
+            q.text
+        ),
+    ))
+}
+
+fn same_repository(tx: &Transaction<'_>, parent: &str, child: &str) -> Result<()> {
+    ensure!(
+        tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM service_projects p JOIN service_projects c
+        ON c.machine=p.machine AND c.root=p.root WHERE p.session=? AND c.session=?)",
+            (parent, child),
+            |r| r.get::<_, bool>(0)
+        )?,
+        "review requires the same Machine and repository"
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn review() -> CallStart {
+        serde_json::from_value(json!({
+            "provider":"fixture","title":"Check","purpose":"review",
+            "text":"Check ordering","base":"a".repeat(40),"commit":"b".repeat(40)
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn review_requires_full_range_and_same_project() -> Result<()> {
+        let mut q = review();
+        let (_, text) = instruction(&q, Some("example"))?;
+        assert!(text.ends_with("Check ordering"));
+        assert!(text.contains("missing commit"));
+        assert!(text.contains(&format!("{}..{}", "a".repeat(40), "b".repeat(40))));
+        assert!(text.contains("Change nothing") && text.contains("one verdict line"));
+        assert!(instruction(&q, None).is_err());
+        q.project = Some("another".into());
+        assert!(instruction(&q, Some("example")).is_err());
+        for bad in [
+            None,
+            Some("abc1234".into()),
+            Some("g".repeat(40)),
+            Some("0".repeat(40)),
+            Some("a".repeat(64)),
+        ] {
+            let mut q = review();
+            q.commit = bad.clone();
+            assert!(instruction(&q, Some("example")).is_err());
+            q = review();
+            q.base = bad;
+            assert!(instruction(&q, Some("example")).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn review_requires_both_pins_in_same_repository() -> Result<()> {
+        let mut db = rusqlite::Connection::open_in_memory()?;
+        let tx = db.transaction()?;
+        tx.execute_batch(
+            "CREATE TABLE service_projects(session TEXT PRIMARY KEY,machine TEXT,root TEXT);
+          INSERT INTO service_projects VALUES('p','one','/source'),('c','two','/source');",
+        )?;
+        assert!(same_repository(&tx, "p", "c").is_err());
+        tx.execute(
+            "UPDATE service_projects SET machine='one',root='/other' WHERE session='c'",
+            [],
+        )?;
+        assert!(same_repository(&tx, "p", "c").is_err());
+        tx.execute(
+            "UPDATE service_projects SET root='/source' WHERE session='c'",
+            [],
+        )?;
+        same_repository(&tx, "p", "c")?;
+        assert!(same_repository(&tx, "p", "absent").is_err());
+        Ok(())
+    }
 }
