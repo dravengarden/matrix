@@ -23,17 +23,23 @@ model Unknown { tag: UnknownTag; }
 union Outcome { Written, NotWritten, Unknown }
 
 model Attempt { attempt_id: Id; session: Id; epoch: Number; }
-alias StartWorkerTag = "start_worker";
-alias WritePromptTag = "write_prompt";
-alias StopTag = "stop";
 alias AnswerPermissionTag = "answer_permission";
-alias NotifyTag = "notify";
-model StartWorker { tag: StartWorkerTag; attempt: Attempt; }
-model WritePrompt { tag: WritePromptTag; attempt: Attempt; content: Data; }
-model Stop { tag: StopTag; attempt: Attempt; }
 model AnswerPermission { tag: AnswerPermissionTag; attempt: Attempt; answer_id: Id; request_id: Id; option_id: Id; }
-model Notify { tag: NotifyTag; attempt: Attempt; content: Data; }
-union Effect { StartWorker, WritePrompt, Stop, AnswerPermission, Notify }
+
+enum EffectClass { repeatable, lookup, never_repeat }
+model Effect { effect_id: Id; kind: Id; class: EffectClass; payload: Data; }
+
+alias Actors = List<Id, 128>;
+alias Rights = List<Id, 128>;
+model Manifest {
+  id: Id;
+  version: Id;
+  actors: Actors;
+  contract_version: Id;
+  requested_rights: Rights;
+  settings_schema: Data;
+  machine_program?: Id;
+}
 
 model Outgoing { actor: Id; input_id: Id; input: Input; }
 model Schedule { due_ms: Number; timer: Timer; }
