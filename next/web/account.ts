@@ -52,10 +52,12 @@ export async function account(
     redirect: "error",
     signal: AbortSignal.timeout(8000),
   });
-  if (response.status === 403 || response.status === 404)
-    throw new Unavailable();
+  if ([401, 403, 404].includes(response.status)) throw new Unavailable();
   if (response.status !== 200) throw new Error("Account unavailable");
   const value = strictJson(await response.text(), 1024 * 1024, 8);
+  return accountView(value);
+}
+export function accountView(value: unknown): Status {
   if (record(value)) {
     const owner = value["owner"],
       login_confirmed = value["login_confirmed"],
@@ -77,7 +79,10 @@ export async function account(
 
 // A failed release leads to a read only. Supersede any earlier poll so
 // that it cannot restore a stale button after a person's click.
-export function accountPanel(panel: HTMLElement): () => Promise<void> {
+export function accountPanel(
+  panel: HTMLElement,
+  signedIn: (owner: string) => void,
+): () => Promise<void> {
   let reading = false,
     releasing = false,
     last = "",
@@ -118,10 +123,12 @@ export function accountPanel(panel: HTMLElement): () => Promise<void> {
       const status = await account(hold);
       if (token === revision) {
         releasing = false;
+        signedIn(status.owner);
         display("", status.holds);
       }
     } catch (e) {
       if (token !== revision) return;
+      if (e instanceof Unavailable) signedIn("");
       releasing = false;
       if (hold !== undefined) {
         display("Release unconfirmed. Checking account…", []);
