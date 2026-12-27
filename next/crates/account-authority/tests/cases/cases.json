@@ -1,0 +1,525 @@
+[
+  {
+    "policy": {
+      "admission_needed": true,
+      "alone": {
+        "account": {
+          "back_ms": 120000,
+          "full": 8
+        },
+        "recovery_gap_ms": 30000,
+        "restarts": 1,
+        "session": {
+          "back_ms": 300000,
+          "full": 5
+        },
+        "unasked_gap_ms": 15000,
+        "unasked_in_row": 3
+      },
+      "aside": {
+        "after_failure_ms": 300000,
+        "gap_ms": 30000,
+        "per_hour": 3
+      },
+      "brake_crashes": 2,
+      "brake_lets_person": true,
+      "brake_window_ms": 600000,
+      "confirm_needed": true,
+      "cut_ms": 60,
+      "first_start_ms": 15000,
+      "lease_ms": 10000,
+      "limits": {
+        "sessions_at_once": 4,
+        "sessions_kept": 8,
+        "starts_per_hour": 6,
+        "turns_at_once": 3
+      },
+      "longest_hold_ms": 691200000,
+      "own_login_allowed": false,
+      "places": [
+        {
+          "exit": "exit",
+          "machine": "machine",
+          "network": "net"
+        }
+      ],
+      "recovered_ms": 60000,
+      "signals": {
+        "limit": {
+          "by_group": true,
+          "least_ms": 0,
+          "lift": "time",
+          "reason": "usage_limit",
+          "untold_ms": 3600000
+        },
+        "sign_in": {
+          "by_group": false,
+          "least_ms": 0,
+          "lift": "login",
+          "reason": "sign_in_rejected",
+          "untold_ms": 3600000
+        },
+        "verify": {
+          "by_group": false,
+          "least_ms": 0,
+          "lift": "person",
+          "reason": "verification",
+          "untold_ms": 3600000
+        }
+      },
+      "start_gap_ms": 15000,
+      "unlisted_signal_holds": false,
+      "write_ms": 5000
+    },
+    "state": null,
+    "steps": [
+      {
+        "now": {
+          "boot": "boot-1",
+          "day_ms": 3600000000,
+          "up_ms": 3600000
+        },
+        "op": {
+          "older": false,
+          "op": "open"
+        }
+      },
+      {
+        "now": {
+          "boot": "boot-1",
+          "day_ms": 3600001000,
+          "up_ms": 3601000
+        },
+        "op": {
+          "op": "handover",
+          "step": {
+            "proof": "seen",
+            "step": "disabled"
+          }
+        }
+      },
+      {
+        "now": {
+          "boot": "boot-1",
+          "day_ms": 3600002000,
+          "up_ms": 3602000
+        },
+        "op": {
+          "op": "handover",
+          "step": {
+            "proof": "seen",
+            "step": "turns_ended"
+          }
+        }
+      },
+      {
+        "now": {
+          "boot": "boot-1",
+          "day_ms": 3600003000,
+          "up_ms": 3603000
+        },
+        "op": {
+          "op": "handover",
+          "step": {
+            "items": [],
+            "step": "uncertain"
+          }
+        }
+      },
+      {
+        "now": {
+          "boot": "boot-1",
+          "day_ms": 3600004000,
+          "up_ms": 3604000
+        },
+        "op": {
+          "op": "handover",
+          "step": {
+            "carried": {
+              "admitted": true,
+              "aside_unclear": false,
+              "asides_last_hour": 0,
+              "holds": [],
+              "logins": [
+                {
+                  "generation": 1,
+                  "machine": "machine"
+                }
+              ],
+              "points_used": 0,
+              "sessions": {},
+              "starts_last_hour": 0,
+              "stops_open": false,
+              "usage_limits": [],
+              "verification_open": false
+            },
+            "step": "recorded"
+          }
+        }
+      },
+      {
+        "now": {
+          "boot": "boot-1",
+          "day_ms": 3600005000,
+          "up_ms": 3605000
+        },
+        "op": {
+          "op": "handover",
+          "step": {
+            "step": "enabled"
+          }
+        }
+      },
+      {
+        "now": {
+          "boot": "boot-1",
+          "day_ms": 3600006000,
+          "up_ms": 3606000
+        },
+        "op": {
+          "attempt": {
+            "by": "person",
+            "confirms": true,
+            "groups": null,
+            "id": "attempt-1",
+            "kind": "start",
+            "login": 1,
+            "number": 1,
+            "place": {
+              "exit": "exit",
+              "machine": "machine",
+              "network": "net"
+            },
+            "session": "s",
+            "worker": null
+          },
+          "op": "admit"
+        }
+      },
+      {
+        "now": {
+          "boot": "boot-1",
+          "day_ms": 3600021000,
+          "up_ms": 3621000
+        },
+        "op": {
+          "attempt": {
+            "by": "person",
+            "confirms": true,
+            "groups": null,
+            "id": "attempt-1",
+            "kind": "start",
+            "login": 1,
+            "number": 1,
+            "place": {
+              "exit": "exit",
+              "machine": "machine",
+              "network": "net"
+            },
+            "session": "s",
+            "worker": null
+          },
+          "op": "admit"
+        }
+      },
+      {
+        "now": {
+          "boot": "boot-1",
+          "day_ms": 3600021000,
+          "up_ms": 3621000
+        },
+        "op": {
+          "attempt": {
+            "by": "person",
+            "confirms": true,
+            "groups": null,
+            "id": "attempt-1",
+            "kind": "start",
+            "login": 1,
+            "number": 1,
+            "place": {
+              "exit": "exit",
+              "machine": "machine",
+              "network": "net"
+            },
+            "session": "s",
+            "worker": null
+          },
+          "op": "admit"
+        }
+      },
+      {
+        "now": {
+          "boot": "boot-1",
+          "day_ms": 3600022000,
+          "up_ms": 3622000
+        },
+        "op": {
+          "op": "report",
+          "report": {
+            "id": "attempt-1",
+            "number": 1,
+            "session": "s",
+            "what": "began"
+          }
+        }
+      },
+      {
+        "now": {
+          "boot": "boot-1",
+          "day_ms": 3600023000,
+          "up_ms": 3623000
+        },
+        "op": {
+          "attempt": {
+            "by": "person",
+            "confirms": true,
+            "groups": null,
+            "id": "attempt-2",
+            "kind": "turn",
+            "login": 1,
+            "number": 2,
+            "place": {
+              "exit": "exit",
+              "machine": "machine",
+              "network": "net"
+            },
+            "session": "s",
+            "worker": 1
+          },
+          "op": "admit"
+        }
+      },
+      {
+        "now": {
+          "boot": "boot-1",
+          "day_ms": 3600024000,
+          "up_ms": 3624000
+        },
+        "op": {
+          "op": "signal",
+          "signal": {
+            "for_ms": null,
+            "group": null,
+            "login": null,
+            "name": "limit"
+          }
+        }
+      },
+      {
+        "now": {
+          "boot": "boot-1",
+          "day_ms": 3600025000,
+          "up_ms": 3625000
+        },
+        "op": {
+          "attempt": {
+            "by": "person",
+            "confirms": true,
+            "groups": null,
+            "id": "attempt-3",
+            "kind": "start",
+            "login": 1,
+            "number": 3,
+            "place": {
+              "exit": "exit",
+              "machine": "machine",
+              "network": "net"
+            },
+            "session": "t",
+            "worker": null
+          },
+          "op": "admit"
+        }
+      },
+      {
+        "now": {
+          "boot": "boot-1",
+          "day_ms": 3600026000,
+          "up_ms": 3626000
+        },
+        "op": {
+          "older": false,
+          "op": "open"
+        }
+      },
+      {
+        "now": {
+          "boot": "boot-1",
+          "day_ms": 3600027000,
+          "up_ms": 3627000
+        },
+        "op": {
+          "older": true,
+          "op": "open"
+        }
+      }
+    ]
+  },
+  {
+    "policy": {
+      "admission_needed": true,
+      "alone": {
+        "account": {
+          "back_ms": 120000,
+          "full": 8
+        },
+        "recovery_gap_ms": 30000,
+        "restarts": 1,
+        "session": {
+          "back_ms": 300000,
+          "full": 5
+        },
+        "unasked_gap_ms": 15000,
+        "unasked_in_row": 3
+      },
+      "aside": {
+        "after_failure_ms": 300000,
+        "gap_ms": 30000,
+        "per_hour": 3
+      },
+      "brake_crashes": 2,
+      "brake_lets_person": true,
+      "brake_window_ms": 600000,
+      "confirm_needed": true,
+      "cut_ms": 60,
+      "first_start_ms": 15000,
+      "lease_ms": 10000,
+      "limits": {
+        "sessions_at_once": 4,
+        "sessions_kept": 8,
+        "starts_per_hour": 6,
+        "turns_at_once": 3
+      },
+      "longest_hold_ms": 691200000,
+      "own_login_allowed": false,
+      "places": [
+        {
+          "exit": "exit",
+          "machine": "machine",
+          "network": "net"
+        }
+      ],
+      "recovered_ms": 60000,
+      "signals": {
+        "limit": {
+          "by_group": true,
+          "least_ms": 0,
+          "lift": "time",
+          "reason": "usage_limit",
+          "untold_ms": 3600000
+        },
+        "sign_in": {
+          "by_group": false,
+          "least_ms": 0,
+          "lift": "login",
+          "reason": "sign_in_rejected",
+          "untold_ms": 3600000
+        },
+        "verify": {
+          "by_group": false,
+          "least_ms": 0,
+          "lift": "person",
+          "reason": "verification",
+          "untold_ms": 3600000
+        }
+      },
+      "start_gap_ms": 15000,
+      "unlisted_signal_holds": false,
+      "write_ms": 5000
+    },
+    "state": {
+      "admitted": true,
+      "aside_failed": null,
+      "aside_unclear": false,
+      "asides": [],
+      "closed": false,
+      "crashes": [],
+      "floor": 0,
+      "holds": [],
+      "last_start": {
+        "boot": "boot-1",
+        "run": 1,
+        "up_ms": 3600000
+      },
+      "last_unasked": null,
+      "logins": {
+        "machine": {
+          "generation": 1,
+          "usable": true
+        }
+      },
+      "looping": false,
+      "next_hold": 1,
+      "opened": {
+        "boot": "boot-1",
+        "run": 1,
+        "up_ms": 3600000
+      },
+      "owner": "new",
+      "rev": 6,
+      "round": {
+        "had": [],
+        "wanted": {
+          "boot": "boot-1",
+          "run": 1,
+          "up_ms": 3600000
+        }
+      },
+      "run": 1,
+      "schema": "account-authority/v1",
+      "sessions": {},
+      "starts": [],
+      "steps": [
+        {
+          "proof": "seen",
+          "step": "disabled"
+        },
+        {
+          "proof": "seen",
+          "step": "turns_ended"
+        },
+        {
+          "items": [],
+          "step": "uncertain"
+        },
+        {
+          "carried": {
+            "admitted": true,
+            "aside_unclear": false,
+            "asides_last_hour": 0,
+            "holds": [],
+            "logins": [
+              {
+                "generation": 1,
+                "machine": "machine"
+              }
+            ],
+            "points_used": 0,
+            "sessions": {},
+            "starts_last_hour": 0,
+            "stops_open": false,
+            "usage_limits": [],
+            "verification_open": false
+          },
+          "step": "recorded"
+        },
+        {
+          "step": "enabled"
+        }
+      ],
+      "strangers": false,
+      "used": {
+        "at": {
+          "boot": "boot-1",
+          "run": 1,
+          "up_ms": 3600000
+        },
+        "ms": 0,
+        "spent": false
+      },
+      "waited": null
+    },
+    "steps": []
+  }
+]
