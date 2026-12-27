@@ -1,7 +1,7 @@
 impl Ledger for Journal
 impl Store for Journal
 pub enum Cause { NotEvaluated, Failed, AnswerRefused, }
-pub enum Status { Waiting, Evaluated(Option<CommandAnswer>), Held, Possible(Attempt), Recorded(Attempt, Outcome), }
+pub enum Status { Waiting, Evaluated(Option<CommandAnswer>), Held(String), Possible(Attempt), Recorded(Attempt, Outcome), }
 pub fn accept(&self, actor: &str, input_id: &str, input: &Input) -> Result<bool>
 pub fn attempt(&self, key: &str) -> Result<Option<(String, Attempt, Option<Outcome>)>>
 pub fn claim( &self, scope: &str, actor: &str, item: Option<&str>, reference: &AttemptRef, ) -> Result<(Attempt, Effect)>

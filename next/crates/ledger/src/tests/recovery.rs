@@ -125,7 +125,10 @@ fn held_input_keeps_evidence_and_does_not_starve_others() {
             if left == 0 { "j" } else { "i" }
         );
     }
-    assert_eq!(db.item("a", "i").unwrap().unwrap().status, Status::Held);
+    assert_eq!(
+        db.item("a", "i").unwrap().unwrap().status,
+        Status::Held("busy".into())
+    );
     assert!(db.commit(turn()).is_err());
     db.resume("a", "i").unwrap();
     db.commit(turn()).unwrap();
@@ -170,6 +173,23 @@ fn consumed_input_and_refusal_are_visible() {
     assert_eq!(
         db.item("a", "i").unwrap().unwrap().status,
         Status::Evaluated(Some(answer))
+    );
+    assert!(db.next("a", 0).unwrap().is_none());
+}
+
+#[test]
+fn held_reason_is_nonblank_after_reopen() {
+    let (_dir, path, db) = fixture();
+    db.accept("a", "i", &input()).unwrap();
+    db.set_aside("a", "i", 0, Cause::Failed, "   ", None)
+        .unwrap();
+    drop(db);
+    let db = Journal::open(&path, &witness(&path)).unwrap();
+    let page = db.items("a", 0, 1).unwrap();
+    assert_eq!(page[0].reason.as_deref(), Some("evaluation unavailable"));
+    assert_eq!(
+        page[0].item.status,
+        Status::Held("evaluation unavailable".into())
     );
     assert!(db.next("a", 0).unwrap().is_none());
 }

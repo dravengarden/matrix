@@ -12,7 +12,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 pub enum Status {
     Waiting,
     Evaluated(Option<CommandAnswer>),
-    Held,
+    Held(String),
     Possible(Attempt),
     Recorded(Attempt, Outcome),
 }
@@ -219,7 +219,7 @@ pub(crate) fn item(
         .db
         .query_row(
             "SELECT d.payload,attempt_id,consumed,answer,parked,
-             EXISTS(SELECT 1 FROM effects WHERE item=d.id AND held=1)
+             EXISTS(SELECT 1 FROM effects WHERE item=d.id AND held=1),d.reason
              FROM deliveries d LEFT JOIN attempts a ON a.item=d.id
             WHERE recipient=? AND input_id=?",
             [actor, input_id],
@@ -230,11 +230,12 @@ pub(crate) fn item(
                     r.get::<_, Option<i64>>(2)?,
                     r.get::<_, Option<Vec<u8>>>(3)?,
                     r.get::<_, bool>(4)? || r.get::<_, bool>(5)?,
+                    r.get::<_, Option<String>>(6)?,
                 ))
             },
         )
         .optional()?;
-    row.map(|(bytes, key, consumed, answer, held)| {
+    row.map(|(bytes, key, consumed, answer, held, reason)| {
         let status = match key {
             Some(key) => {
                 let (_, a, outcome) =
@@ -244,7 +245,11 @@ pub(crate) fn item(
                     Some(result) => Status::Recorded(a, result),
                 }
             }
-            None if db.blocked || held => Status::Held,
+            None if db.blocked || held => Status::Held(
+                reason
+                    .filter(|value| !value.trim().is_empty())
+                    .unwrap_or_else(|| "review required".into()),
+            ),
             None if consumed.is_some() => {
                 Status::Evaluated(answer.as_deref().map(decode).transpose()?)
             }
