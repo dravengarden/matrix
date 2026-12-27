@@ -54,6 +54,7 @@ pub struct Joined {
     now: Arc<dyn Fn() -> u64 + Send + Sync>,
     absence: Arc<std::sync::Mutex<Option<machine_link::CheckGone>>>,
     dispatch: Arc<tokio::sync::Notify>,
+    active: Arc<Active>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
@@ -120,6 +121,7 @@ impl Joined {
             }),
             absence: Default::default(),
             dispatch: Arc::default(),
+            active: Arc::default(),
             db,
             catalog,
             scope,
@@ -339,6 +341,56 @@ impl Joined {
     }
 }
 
+// Cover preparation as well as the actor lane. Only the ledger answers
+// completed operations, including after restart.
+type Active = std::sync::Mutex<BTreeMap<(String, String), Principal>>;
+
+struct Submission<'a> {
+    active: &'a Active,
+    key: (String, String),
+}
+
+impl Drop for Submission<'_> {
+    fn drop(&mut self) {
+        self.active
+            .lock()
+            .expect("active operations")
+            .remove(&self.key);
+    }
+}
+
+impl Joined {
+    fn entering(
+        &self,
+        owner: &Principal,
+        request: &Request,
+    ) -> Result<Option<Submission<'_>>, Problem> {
+        let (op, session) = match request {
+            Request::Lookup(q) => (&*q.operation, &*q.session),
+            _ => match request.key() {
+                Some(pair) => pair,
+                None => return Ok(None),
+            },
+        };
+        let key = (session.to_owned(), op.to_owned());
+        let mut active = self.active.lock().expect("active operations");
+        if let Some(first) = active.get(&key) {
+            if first == owner || matches!(owner, Principal::Person(_)) {
+                return Err(problem("operation", crate::http::IN_PROGRESS, ""));
+            }
+            return Err(problem("operation", "unknown session", ""));
+        }
+        if matches!(request, Request::Lookup(_)) {
+            return Ok(None);
+        }
+        active.insert(key.clone(), owner.clone());
+        Ok(Some(Submission {
+            active: &self.active,
+            key,
+        }))
+    }
+}
+
 impl Backend for Joined {
     async fn execute(&self, caller: Caller, request: Request) -> Result<Response, Problem> {
         request.validate()?;
@@ -346,6 +398,7 @@ impl Backend for Joined {
             Caller::Person { subject } => Principal::Person(subject),
             Caller::AgentSession { session } => Principal::Agent(session),
         };
+        let _submission = self.entering(&owner, &request)?;
         let result = if let Request::EndAnyway(q) = &request {
             self.end_anyway(&owner, q)
         } else if let Request::EndWorker(q) = &request {
