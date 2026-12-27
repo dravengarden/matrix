@@ -73,9 +73,14 @@ def exercise(installed, base, source, suite):
             return
         raise AssertionError("duplicate approval passed")
 
+    trial_class = Sweep
+    if suite == "codex-resend":
+        from resend import control as resend_control
+        trial_class = resend_control(Sweep)
+
     def run(cut):
         root = base/"codex"
-        trial = Sweep(root, cut, suite == "codex-stop")
+        trial = trial_class(root, cut, suite == "codex-stop")
         trial.provider = "codex"
         trial.content = source
         trial.account = "11111111-1111-4111-8111-111111111111"
@@ -104,6 +109,9 @@ def exercise(installed, base, source, suite):
     if suite == "codex-hold":
         from hold import suspension
         suspension(installed, base, source)
+        return
+    if suite == "codex-resend":
+        run("second")
         return
     normal = run(None)
     cuts = normal.order + list(range(1,normal.finished_commits+1))
