@@ -1,7 +1,6 @@
 // Retired sessions are a projection, never a replacement for the joined
 // shelf. Only a binding witnessed during joined use can reopen a dataset.
 import { array, record } from "../crates/service/contract.generated.ts";
-
 import { Saved } from "./shelf.ts";
 import type { Json } from "./wire.ts";
 
@@ -139,17 +138,19 @@ export function locked(signedOut: boolean): void {
   dialog.showModal();
 }
 
-const valid = (id: unknown): id is string =>
+const old = (id: unknown): id is string =>
   typeof id === "string" && !id.startsWith("n-") && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(id);
 export function deviceRows(saved: readonly Json[]): Json[] {
-  const rows = new Map<string, Json>();
-  for (const row of saved) if (valid(row["id"])) rows.set(row["id"], row);
-  return [...rows].map(([id, row]) => ({
-    ...row,
-    status: "exited",
-    title:
-      "Device copy · " +
-      (typeof row["title"] === "string" && row["title"] !== "" ? row["title"] : id),
-    history_unavailable: "Device copy · read only",
-  }));
+  return saved.flatMap((row) => {
+    const { id, title } = row;
+    if (!old(id)) return [];
+    return [
+      {
+        ...row,
+        status: "exited",
+        title: "Device copy · " + (typeof title === "string" && title !== "" ? title : id),
+        history_unavailable: "Device copy · read only",
+      },
+    ];
+  });
 }

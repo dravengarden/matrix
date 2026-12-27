@@ -56,3 +56,11 @@ disabled, with the reason on hover, tap and focus, and without any request.
 To switch a finished function on, delete its line or name the offer the
 service makes for it. In the joined page the same list holds only what belongs
 to a new session.
+
+## Selection check
+
+`PAGE=/path/to/assembled-page nix develop -c bash tests/session-choice/select.sh`
+opens the page against a stand-in service whose list can be late. On phone and
+desktop, in Chromium and WebKit, it creates, opens and reloads a conversation
+that the saved list lacks. It compares the session of each arriving prompt with
+the conversation on the screen. Run it for every changed page.

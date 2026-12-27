@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
 import { expect, test } from "bun:test";
 import { Saved } from "./shelf.ts";
 import { validDataset, deviceDataset, deviceRows } from "./off.ts";
@@ -77,13 +79,34 @@ test("a stored dataset must belong to the current principal and match the GUI sc
     expect(validDataset({ ...descriptor, ...change }, "u")).toBe(false);
   }
 });
-test("browser bundle has no archive endpoint", async () => {
+test("nothing of the page asks for an archive", async () => {
   const build = await Bun.build({
     entrypoints: [import.meta.dir + "/install.ts"],
     target: "browser",
   });
   expect(build.success).toBe(true);
-  expect(build.outputs.length).toBeGreaterThan(0);
-  for (const output of build.outputs)
-    expect((await output.text()).includes("/v1/archive")).toBe(false);
+  const worker = await Bun.file(import.meta.dir + "/off-worker.js").text();
+  for (const text of [worker, ...(await Promise.all(build.outputs.map((file) => file.text())))])
+    expect(text).not.toContain("/v1/archive");
+});
+test("the retired worker answers a picture itself", () => {
+  let receive: (event: unknown) => void = () => undefined;
+  const self = {
+    location: { origin: "https://fixture.invalid" },
+    addEventListener: (_: string, listener: typeof receive) => {
+      receive = listener;
+    },
+  };
+  runInNewContext(readFileSync(new URL("off-worker.js", import.meta.url), "utf8"), {
+    self,
+    URL,
+    Response,
+  });
+  const replies: number[] = [];
+  receive({
+    request: new Request("https://fixture.invalid/api/artifacts/" + "a".repeat(64) + ".png"),
+    respondWith: (reply: Response) => replies.push(reply.status),
+    stopImmediatePropagation: () => undefined,
+  });
+  expect(replies).toEqual([410]);
 });

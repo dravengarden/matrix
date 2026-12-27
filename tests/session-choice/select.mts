@@ -1,0 +1,414 @@
+// Which conversation is open and which one a prompt reaches. The page is the
+// assembled old-off build, the service is a small stand-in with a list that can
+// be held back. Only commands that arrive at the stand-in count as sent.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { createServer } from "node:https";
+import type { ServerResponse } from "node:http";
+import { tmpdir } from "node:os";
+import { extname, join, normalize } from "node:path";
+import { text as readText } from "node:stream/consumers";
+import { setTimeout as pause } from "node:timers/promises";
+import { chromium, webkit, type BrowserContext, type Page } from "playwright";
+
+type Json = Readonly<Record<string, unknown>>;
+const record = (value: unknown): value is Json =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+interface Prompt {
+  readonly operation: string;
+  readonly text: string;
+}
+const dist = process.env["PAGE"] ?? "";
+assert(dist !== "", "PAGE is the assembled page directory");
+const results = process.env["RESULTS"];
+const rounds = Number(process.env["ROUNDS"] ?? "2");
+
+const sessions = new Map<string, Prompt[]>();
+let commands: Json[] = [];
+let requests: string[] = [];
+let held = 0;
+const pages = new Set<ServerResponse>();
+const at = Date.now() - 60_000;
+const history = (id: string): string => "History of " + id;
+
+function summary(id: string): Json {
+  const prompts = sessions.get(id) ?? [];
+  return {
+    session: id,
+    title: "Title " + id,
+    provider: "codex",
+    project: "demo",
+    created_ms: at + [...sessions.keys()].indexOf(id),
+    changed_ms: at + 5000,
+    last: 1 + 3 * prompts.length,
+    activity: "idle",
+    approvals: 0,
+    questions: 0,
+    queued: 0,
+    start: { tag: "ready" },
+  };
+}
+function transcript(id: string): Json {
+  const events: Json[] = [];
+  function put(event: unknown, prompt?: string): void {
+    const position = events.length + 1;
+    const frame = {
+      type: "worker_event",
+      session_id: id,
+      worker_epoch: "w",
+      runtime_seq: position,
+      event,
+    };
+    events.push({
+      position,
+      frame: JSON.stringify({ type: "runtime", frame }),
+      ...(prompt === undefined ? {} : { prompt }),
+    });
+  }
+  const say = (sessionUpdate: string, text: string): Json => ({
+    event: "update",
+    update: { sessionUpdate, content: { type: "text", text } },
+  });
+  put(say("agent_message_chunk", history(id)));
+  for (const { operation, text } of sessions.get(id) ?? []) {
+    put({ event: "turn_started", turn_id: operation, command_id: operation });
+    put(say("user_message_chunk", text), operation);
+    put({ event: "turn_ended", turn_id: operation, stop_reason: "end_turn" });
+  }
+  return { events, first: 1, last: events.length };
+}
+function page(id: string): Json {
+  const items = (sessions.get(id) ?? []).map(({ operation, text }) => ({
+    prompt: operation,
+    text,
+    state: { tag: "ended", reason: "done" },
+  }));
+  return { tag: "record", summary: summary(id), items, queue: { prompts: [] } };
+}
+async function command(asked: Json): Promise<readonly [number, Json]> {
+  const id = String(asked["session"]);
+  const operation = String(asked["operation"]);
+  if (asked["tag"] === "list") {
+    // Read before the wait: a held answer is also an old one.
+    const rows = [...sessions.keys()].map(summary);
+    await pause(held);
+    return [200, { tag: "listing", sessions: rows }];
+  }
+  if (asked["tag"] === "create") sessions.set(id, []);
+  const prompts = sessions.get(id);
+  if (prompts === undefined)
+    return [422, { tag: "error", field: "session", rule: "expected an existing session", value: id }];
+  switch (asked["tag"]) {
+    case "history":
+      return [200, page(id)];
+    case "create":
+      return [200, { tag: "accepted", session: id, operation }];
+    case "prompt":
+      prompts.push({ operation, text: String(asked["text"]) });
+      for (const watcher of pages) watcher.write(JSON.stringify({ session: id }) + "\n");
+      return [200, { tag: "accepted", session: id, operation }];
+    default:
+      return [200, { tag: "lookup_result", operation, record: page(id) }];
+  }
+}
+const types: Readonly<Record<string, string>> = {
+  ".html": "text/html",
+  ".js": "text/javascript",
+  ".css": "text/css",
+  ".json": "application/json",
+  ".svg": "image/svg+xml",
+  ".wasm": "application/wasm",
+};
+async function serve(path: string, body: string, reply: ServerResponse): Promise<void> {
+  const json = (value: unknown, status = 200): void => {
+    reply.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(value));
+  };
+  requests.push(path);
+  if (path === "/v1/me") return json({ person: "fixture", expires_ms: Date.now() + 3_600_000 });
+  if (path === "/v1/projects")
+    return json({
+      accounts: [{ machine: "fixture", provider: "codex", scope: "fixture" }],
+      projects: [{ machine: "fixture", name: "demo" }],
+    });
+  if (path === "/v1/watch") {
+    reply.writeHead(200, { "content-type": "application/x-ndjson" }).write("{}\n");
+    pages.add(reply);
+    reply.on("close", () => pages.delete(reply));
+    return;
+  }
+  const asked: unknown = body === "" ? {} : JSON.parse(body);
+  assert(record(asked));
+  if (path === "/v1/transcript") return json(transcript(String(asked["session"])));
+  if (path.endsWith("/v1/commands")) {
+    commands.push(asked);
+    const [status, answer] = await command(asked);
+    return json(answer, status);
+  }
+  const file = path === "/" ? "/index.html" : normalize(path);
+  const bytes = await readFile(join(dist, file)).catch(() => undefined);
+  if (bytes === undefined) return json({}, 404);
+  reply
+    .writeHead(200, {
+      "content-type": types[extname(file)] ?? "application/octet-stream",
+      "cache-control": "no-cache",
+    })
+    .end(bytes);
+}
+
+const editorOf = (page: Page, phone: boolean) =>
+  page
+    .locator(
+      phone
+        ? "textarea[data-mobile-native-textarea]"
+        : "[data-desktop-region='prompt.composer'] [contenteditable=true]",
+    )
+    .first();
+const read = (page: Page, phone: boolean) =>
+  editorOf(page, phone).evaluate((el) =>
+    el instanceof HTMLTextAreaElement ? el.value : el.textContent,
+  );
+async function type(page: Page, phone: boolean, text: string): Promise<void> {
+  await editorOf(page, phone).click();
+  if (!phone) await page.keyboard.press("i");
+  await page.keyboard.insertText(text);
+}
+/** Everything a person can do to send. A refused attempt must not throw here. */
+async function send(page: Page, phone: boolean, timeout: number): Promise<void> {
+  const button = page.getByRole("button", { name: phone ? /^send$/i : /Choose delivery mode/ });
+  try {
+    await button.first().click({ timeout });
+    if (!phone)
+      await page.getByRole("menuitem", { name: "Send", exact: true }).click({ timeout });
+  } catch {
+    if (!phone) await page.keyboard.press("Escape");
+  }
+}
+const prompts = (): Json[] => commands.filter((row) => row["tag"] === "prompt");
+async function until(what: string, check: () => boolean | Promise<boolean>): Promise<void> {
+  const end = Date.now() + 15_000;
+  while (!(await check())) {
+    if (Date.now() > end) throw new Error("timeout: " + what);
+    await pause(50);
+  }
+}
+
+const cases: Readonly<
+  Record<string, (context: BrowserContext, url: string, phone: boolean) => Promise<void>>
+> = {
+  async create(context, url, phone) {
+    const page = await opened(context, url, phone);
+    if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).click();
+    await page.getByRole("button", { name: /new session|create/i }).first().click();
+    const form = page.locator("[data-service-create]");
+    await form.locator('select[aria-label="Project"] option').first().waitFor({ state: "attached" });
+    held = 2500;
+    commands = [];
+    await form.getByRole("button", { name: "Create session", exact: true }).click();
+    await until("create", () => commands.some((row) => row["tag"] === "create"));
+    const id = String(commands.find((row) => row["tag"] === "create")?.["session"]);
+    await settle(page, phone, id);
+  },
+  async link(context, url, phone) {
+    const page = await opened(context, url, phone);
+    const id = "n-elsewhere";
+    sessions.set(id, []);
+    held = 2500;
+    commands = [];
+    await page.goto(url + "?session=" + id);
+    await settle(page, phone, id);
+  },
+  // The first load ends before the live list arrives, so the cached list never
+  // learns of the session. This is the ordinary reload.
+  async reload(context, url, phone) {
+    const page = await opened(context, url, phone);
+    const id = "n-elsewhere";
+    sessions.set(id, []);
+    held = 2500;
+    await page.goto(url + "?session=" + id);
+    await editorOf(page, phone).waitFor();
+    await pause(500);
+    commands = [];
+    await page.reload();
+    await settle(page, phone, id);
+  },
+  // Past four seconds the adapter gives up waiting and shows its saved rows.
+  async silent(context, url, phone) {
+    const page = await opened(context, url, phone);
+    const id = "n-elsewhere";
+    sessions.set(id, []);
+    held = 7000;
+    commands = [];
+    await page.goto(url + "?session=" + id);
+    await editorOf(page, phone).waitFor();
+    await pause(5000);
+    void pause(3000).then(() => {
+      held = 0;
+    });
+    await settle(page, phone, id);
+  },
+  async missing(context, url, phone) {
+    const page = await opened(context, url, phone);
+    commands = [];
+    await page.goto(url + "?session=n-gone");
+    await page.getByText("Conversation not found", { exact: false }).first().waitFor();
+    if ((await editorOf(page, phone).count()) > 0) {
+      await type(page, phone, "to nobody");
+      await send(page, phone, 700);
+    }
+    await pause(700);
+    assert.deepEqual(prompts(), []);
+    assert.equal(await page.getByText(/^History of /).filter({ visible: true }).count(), 0);
+  },
+  async tabs(context, url, phone) {
+    const one = await opened(context, url, phone);
+    await one.goto(url + "?session=n-second");
+    await one.getByText(history("n-second")).first().waitFor();
+    const two = await context.newPage();
+    await two.goto(url + "?session=n-third");
+    await two.getByText(history("n-third")).first().waitFor();
+    commands = [];
+    await one.bringToFront();
+    await one.reload();
+    await settle(one, phone, "n-second");
+    await two.bringToFront();
+    await two.reload();
+    commands = [];
+    await settle(two, phone, "n-third");
+  },
+};
+
+async function opened(context: BrowserContext, url: string, phone: boolean): Promise<Page> {
+  held = 0;
+  requests = [];
+  sessions.clear();
+  for (const id of ["n-first", "n-second", "n-third"]) sessions.set(id, []);
+  const page = context.pages()[0] ?? (await context.newPage());
+  await page.goto(url);
+  await page.waitForFunction(() => navigator.serviceWorker.controller?.state === "activated");
+  await editorOf(page, phone).waitFor();
+  await page.getByText(/^History of /).filter({ visible: true }).first().waitFor();
+  // The saved list is written after the live one. Later loads start from it.
+  await until("saved list", async () => await saved(page));
+  return page;
+}
+/** The device copy of the list, which paints before the service answers. */
+const saved = (page: Page): Promise<boolean> =>
+  page.evaluate(async () => {
+    for (const { name } of await indexedDB.databases()) {
+      const db = await new Promise<IDBDatabase>((ok, no) => {
+        const open = indexedDB.open(name ?? "");
+        open.onsuccess = () => ok(open.result);
+        open.onerror = () => no(new Error("open"));
+      });
+      try {
+        for (const store of db.objectStoreNames) {
+          const rows = await new Promise<unknown[]>((ok, no) => {
+            const all = db.transaction(store).objectStore(store).getAll();
+            all.onsuccess = () => ok(all.result);
+            all.onerror = () => no(new Error("read"));
+          });
+          if (rows.some((row) => /"sessions":\[.*n-third/.test(JSON.stringify(row)))) return true;
+        }
+      } finally {
+        db.close();
+      }
+    }
+    return false;
+  });
+/** Type and send at once, then again once the list is there. */
+async function settle(page: Page, phone: boolean, id: string): Promise<void> {
+  const early = "early " + id;
+  const waiting = held > 0;
+  if (waiting) {
+    await editorOf(page, phone).waitFor();
+    await type(page, phone, early);
+    await send(page, phone, 500);
+    assert.deepEqual(prompts(), [], "sent before the live list");
+  }
+  await until(
+    "history of " + id,
+    async () => (await page.getByText(history(id)).filter({ visible: true }).count()) > 0,
+  ).catch(async (error: unknown) => {
+    // Another conversation is open: show in the failure where a prompt goes.
+    await send(page, phone, 2000);
+    await pause(500);
+    throw error;
+  });
+  await pause(600);
+  held = 0;
+  if (waiting) {
+    assert.deepEqual(prompts(), [], "sent by itself after the live list");
+    assert.equal(await read(page, phone), early, "typed text is kept");
+  } else await type(page, phone, early);
+  await send(page, phone, 5000);
+  await until("prompt", () => prompts().length > 0);
+  await pause(300);
+  assert.deepEqual(
+    prompts().map((row) => [row["session"], row["text"]]),
+    [[id, early]],
+  );
+  const shown = await page.getByText(/^History of /).filter({ visible: true }).allTextContents();
+  assert(shown.length > 0 && shown.every((text) => text === history(id)), shown.join());
+}
+
+const dir = await mkdtemp(join(tmpdir(), "matrix-select-"));
+const [key, cert] = [join(dir, "key"), join(dir, "cert")];
+execFileSync(
+  "openssl",
+  ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=localhost"].concat(
+    ["-keyout", key, "-out", cert],
+  ),
+  { stdio: "ignore" },
+);
+const server = createServer({ key: await readFile(key), cert: await readFile(cert) }, (ask, reply) => {
+  readText(ask)
+    .then((body) => serve(new URL(ask.url ?? "/", "https://localhost").pathname, body, reply))
+    .catch((error: unknown) => {
+      console.error(error);
+      reply.destroy();
+    });
+});
+await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
+const address = server.address();
+assert(record(address));
+const url = `https://localhost:${String(address["port"])}/`;
+const chosen = process.argv.slice(2);
+let failed = 0;
+try {
+  for (const [engine, browser] of [["chromium", chromium], ["webkit", webkit]] as const)
+    for (const phone of [true, false])
+      for (const [name, run] of Object.entries(cases)) {
+        const label = `${engine}-${phone ? "phone" : "desktop"} ${name}`;
+        if (chosen.length > 0 && !chosen.some((part) => label.includes(part))) continue;
+        for (let round = 1; round <= rounds; round++) {
+          const context = await browser.launchPersistentContext(join(dir, label + String(round)), {
+            args: engine === "chromium" ? ["--ignore-certificate-errors"] : [],
+            ignoreHTTPSErrors: true,
+            isMobile: phone,
+            hasTouch: phone,
+            viewport: phone ? { width: 390, height: 844 } : { width: 1400, height: 920 },
+          });
+          context.setDefaultTimeout(12_000);
+          try {
+            await run(context, url, phone);
+            assert.deepEqual(requests.filter((path) => /^\/(api|ws|v1\/archive)/.test(path)), []);
+            console.log("ok", label, round);
+          } catch (error) {
+            failed++;
+            const sent = prompts().map((row) => row["session"]);
+            console.log("FAILED", label, round, String(error).slice(0, 400), "prompts to:", sent);
+            if (results !== undefined)
+              await context.pages()[0]?.screenshot({ path: join(results, `${label}-${String(round)}.png`) });
+          } finally {
+            await context.close();
+          }
+        }
+      }
+} finally {
+  server.closeAllConnections();
+  server.close();
+  await rm(dir, { recursive: true, force: true });
+}
+
+process.exitCode = failed === 0 ? 0 : 1;

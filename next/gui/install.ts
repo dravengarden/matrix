@@ -15,12 +15,12 @@ import { LATER } from "./held.ts";
 import type { Edit, Edited } from "./queue.ts";
 import { signedTransport } from "./proof.ts";
 import {
-  deviceRows,
   deviceDataset,
-  validDataset,
+  deviceRows,
   localTransport,
   locked,
   openMain,
+  validDataset,
 } from "./off.ts";
 const migrating = document.currentScript?.dataset["old"] !== "off";
 const main = document.currentScript?.dataset["main"];
