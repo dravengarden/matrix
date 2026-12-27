@@ -130,6 +130,7 @@ function matches(q: T_Request, r: T_Response): boolean {
 }
 
 export class Refused extends Error {}
+export class InProgress extends Error {}
 export async function command(
   raw: unknown,
   send: (url: string, options: RequestInit) => Promise<Response> = fetch,
@@ -186,6 +187,12 @@ export async function command(
         continue;
       }
     }
+    if (
+      response.status === 409 &&
+      value.tag === "error" &&
+      value.rule === "still in progress"
+    )
+      throw new InProgress(value.rule);
     if (value.tag === "error" && refusalStatus)
       throw new Refused(value.field + " · " + value.rule);
     if (!response.ok || value.tag === "error")

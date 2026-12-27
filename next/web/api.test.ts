@@ -6,6 +6,7 @@ import {
   startLabels,
   command,
   Refused,
+  InProgress,
   approval,
 } from "./api.ts";
 import {
@@ -280,4 +281,20 @@ test("prompt retries only explicit contention and stops after three posts", asyn
     else await expect(result).rejects.toThrow("No confirmed response");
     expect(calls).toBe(expected);
   }
+});
+
+test("in-progress writes and lookups stay unconfirmed without a retry", async () => {
+  let calls = 0;
+  for (const request of [prompt, { tag: "lookup", session: "s", operation: "op" }]) {
+    await expect(
+      command(request, async () => {
+        calls++;
+        return Response.json(
+          { tag: "error", field: "operation", rule: "still in progress", value: "" },
+          { status: 409 },
+        );
+      }),
+    ).rejects.toBeInstanceOf(InProgress);
+  }
+  expect(calls).toBe(2);
 });

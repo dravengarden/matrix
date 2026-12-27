@@ -3,6 +3,7 @@ use service::{http::Backend, join::StartGate};
 
 enum Exit {
     Planned,
+    Concurrent,
     Unexpected,
     UnknownWrite,
     NoGrant,
@@ -101,6 +102,9 @@ async fn scenario(
     assert!(s.recover(3).await?.is_empty());
     assert!(s.reserve("n-a")?.is_none());
     let prompt = json!({"tag":"prompt","operation":"two","session":"n-a","text":"next"});
+    if matches!(exit, Concurrent) {
+        return concurrent(s, caller, prompt).await;
+    }
     for _ in 0..2 {
         s.execute(caller.clone(), serde_json::from_value(prompt.clone())?)
             .await
@@ -159,4 +163,39 @@ async fn no_inferred_restart() -> Result<()> {
     scenario("codex", Unexpected, false, true, false).await?;
     scenario("codex", Planned, true, true, false).await?;
     scenario("other", Planned, false, true, false).await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn overlap_idle_prompt_with_changed_admission_and_lookup() -> Result<()> {
+    scenario("codex", Concurrent, false, false, false).await
+}
+
+async fn concurrent(s: Joined, caller: Caller, prompt: Value) -> Result<()> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let calls = std::sync::Arc::new(AtomicUsize::new(0));
+    let gate = calls.clone();
+    let s = s.with_admission(move |_| {
+        if gate.fetch_add(1, Ordering::SeqCst) == 0 {
+            StartGate::Spacing
+        } else {
+            StartGate::Open
+        }
+    });
+    let lookup = json!({"tag":"lookup","operation":"two","session":"n-a"});
+    let (first, second, read) = tokio::join!(biased;
+        s.execute(caller.clone(), serde_json::from_value(prompt.clone())?),
+        s.execute(caller.clone(), serde_json::from_value(prompt.clone())?),
+        s.execute(caller, serde_json::from_value(lookup.clone())?));
+    assert!(matches!(first, Ok(Response::Accepted(_))));
+    assert!(
+        matches!(&second, Err(e) if e.rule == "still in progress")
+            && matches!(&read, Err(e) if e.rule == "still in progress"),
+        "repeat {second:?}, lookup {read:?}"
+    );
+    assert_eq!(call(&s, prompt).await?["tag"], "accepted");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let page = call(&s, lookup).await?;
+    assert_eq!(page["record"]["items"].as_array().unwrap().len(), 1);
+    Ok(())
 }
