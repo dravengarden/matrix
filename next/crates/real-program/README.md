@@ -6,7 +6,7 @@ browser-free Machine copy as CANDIDATE and the staged session Pack directory
 router in process, a real Journal with its own witness, the native transcript,
 account authority, Pack host, and one continuous dispatcher for the account.
 The example is never installed. It uses the join at
-0306707ed657b458a35b39188fa711c6d4807eb7.
+175a2e1ff7336b92e84fe4289fb96dc43742df8c.
 
 Run from the repository root in the queued development shell. Build on a
 disposable copy so the after-commit pause never enters the workspace ledger.
@@ -100,3 +100,13 @@ channel at the 30-second idle deadline without any further input. Only
 then does the transport close the socket. The supervisor checks that the
 channel expired before it restores traffic and checks replay and worker
 calls as above. All elapsed times use local monotonic clocks.
+
+## Worker end is a separate case
+
+The stop in each story cancels a turn. These results do not establish that
+a person can end a worker and resume on a fresh worker. In a separate guest
+probe on this join, the Machine acknowledged `stop_session` and logged the
+process exit. The service did not receive the exit event. After reconnect,
+Resume was refused with “not accepted: worker not resolved”. The Machine
+routes this command through session deletion. Neither an acknowledgement
+nor an empty inventory proves exit to the service.
