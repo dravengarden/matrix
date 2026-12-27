@@ -34,6 +34,8 @@ let held = 0;
 let slow: (() => number) | undefined;
 /** What this service offers. An older one offers nothing of it. */
 let offers = new Set<string>();
+/** Fields of a still newer service, which this page does not know. */
+const later = (): Json => (offers.has("later") ? { later: { tag: "new" } } : {});
 const modes = [
   { value: "read-only", name: "Read-only" },
   { value: "workspace-write", name: "Workspace access" },
@@ -68,6 +70,8 @@ function summary(id: string): Json {
     options: [{ id: "mode", name: "Mode", type: "select", currentValue: "agent-full-access", options: modes }],
     ...(offers.has("mode") ? { mode: chosenModes.get(id) ?? "agent-full-access" } : {}),
     ...(id === asking ? { last: transcript(id)["last"], ...asks.counts } : {}),
+    ...(offers.has("steer") && id === running ? { steer: { prompt: "p-running", ...later() } } : {}),
+    ...later(),
   };
 }
 function transcript(id: string, after = 0): Json {
@@ -181,7 +185,8 @@ const types: Readonly<Record<string, string>> = {
 };
 async function serve(path: string, body: string, reply: ServerResponse): Promise<void> {
   const json = (value: unknown, status = 200): void => {
-    reply.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(value));
+    const body = record(value) && status === 200 ? { ...value, ...later() } : value;
+    reply.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
   };
   requests.push(path);
   if (path.startsWith("/v1/")) await pause(slow?.() ?? 0);
@@ -194,14 +199,17 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
           provider: "codex",
           scope: "fixture",
           ...(offers.has("mode") ? { access_modes: modes } : {}),
+          ...later(),
         },
       ],
       projects: [{ machine: "fixture", name: "demo" }],
       ...(offers.has("rename") ? { rename: true } : {}),
       ...(offers.has("trash") ? { trash: true } : {}),
+      ...(offers.has("options") ? { session_options: true } : {}),
+      ...(offers.has("uploads") ? { uploads: true } : {}),
     });
   if (path === "/v1/watch") {
-    reply.writeHead(200, { "content-type": "application/x-ndjson" }).write("{}\n");
+    reply.writeHead(200, { "content-type": "application/x-ndjson" }).write(JSON.stringify(later()) + "\n");
     pages.add(reply);
     reply.on("close", () => pages.delete(reply));
     return;
@@ -472,6 +480,31 @@ const cases: Readonly<
     await page.goto(url + "?session=" + asking);
     await answerAll(page, phone, asks);
     assert.equal(await page.getByText(/old Matrix/i).count(), 0);
+  },
+  // The service restarts with everything switched on while text stands in the page.
+  async switched(context, url, phone) {
+    const page = await opened(context, url, phone);
+    await page.goto(url + "?session=n-second");
+    await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
+    await type(page, phone, "typed before");
+    await page.evaluate(() => Object.assign(globalThis, { sameLoad: true }));
+    offers = new Set(["mode", "rename", "trash", "options", "uploads", "steer", "later"]);
+    trashed.set("n-third", Date.now());
+    commands = [];
+    for (const watcher of pages) watcher.end();
+    const control = page.getByRole("button", { name: /^Access, model and effort/ });
+    await until("the new function", async () => (await control.getAttribute("aria-disabled")) !== "true");
+    await pause(6000);
+    assert.equal(await page.getByText(/cannot be reached|Can't reach Matrix/).filter({ visible: true }).count(), 0);
+    assert.equal(commands.filter((row) => row["tag"] === "list").length, 1, "one new connection");
+    assert.equal(await read(page, phone), "typed before");
+    assert.deepEqual(prompts(), [], "nothing is sent by itself");
+    await send(page, phone, 5000);
+    await until("prompt", () => prompts().length > 0);
+    assert.deepEqual(prompts().map((row) => [row["session"], row["text"]]), [["n-second", "typed before"]]);
+    const menu = await rowMenu(page, phone, "n-second");
+    assert.notEqual(await menu.getByRole("menuitem", { name: /^Rename/ }).getAttribute("aria-disabled"), "true");
+    assert.equal(await page.evaluate(() => "sameLoad" in globalThis), true, "without a reload");
   },
   async missing(context, url, phone) {
     const page = await opened(context, url, phone);

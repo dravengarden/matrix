@@ -2,6 +2,7 @@ import {
   decodeServerKey,
   decodeRequest,
   decodeStored,
+  fromService,
   Refusal,
 } from "../crates/push/contract.generated.ts";
 import { heldButton, LATER } from "./held.ts";
@@ -24,7 +25,8 @@ export async function sender(call: Call): Promise<{ key: string } | "away" | und
     const response = await call(path, init());
     if (response.status === 404) return undefined;
     if (!response.ok) return "away";
-    const key = decodeServerKey(await response.json());
+    const raw: unknown = await response.json();
+    const key = fromService(() => decodeServerKey(raw));
     return key instanceof Refusal ? undefined : { key: key.public_key };
   } catch {
     return "away";
@@ -51,7 +53,8 @@ export async function updateSubscription(
       body: JSON.stringify(request),
     });
     if (!reply.ok) return false;
-    const result = decodeStored(await reply.json());
+    const raw: unknown = await reply.json();
+    const result = fromService(() => decodeStored(raw));
     return !(result instanceof Refusal) && result.operation === operation;
   } catch {
     return false;

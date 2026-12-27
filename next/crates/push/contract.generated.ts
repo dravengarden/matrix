@@ -19,6 +19,18 @@ function record(raw: unknown): raw is Readonly<Record<string, unknown>> {
     && (Object.getPrototypeOf(raw) === Object.prototype || Object.getPrototypeOf(raw) === null);
 }
 
+let newer = false;
+/** Reads an answer of a service that can be newer than this page. A field that
+ * only the newer one knows is left out; everything else is checked as always. */
+export function fromService<T>(read: () => T): T {
+  newer = true;
+  try {
+    return read();
+  } finally {
+    newer = false;
+  }
+}
+
 declare const brand: unique symbol;
 
 export type T_Contract = { readonly command: T_Request; readonly state: T_Replies; readonly effects: T_Notice };
@@ -26,7 +38,7 @@ export type T_Contract = { readonly command: T_Request; readonly state: T_Replie
 export function decodeContract(raw: unknown): T_Contract | Refusal {
   if (!record(raw)) return refusal;
   const keys: readonly string[] = ["command", "state", "effects"];
-  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "command")) return new Refusal("command", "required");
   const v_command = decodeRequest(raw["command"]);
   if (v_command instanceof Refusal) return v_command.at("command");
@@ -83,7 +95,7 @@ export type T_Keys = { readonly auth: T_Key; readonly p256dh: T_Key };
 export function decodeKeys(raw: unknown): T_Keys | Refusal {
   if (!record(raw)) return refusal;
   const keys: readonly string[] = ["auth", "p256dh"];
-  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "auth")) return new Refusal("auth", "required");
   const v_auth = decodeKey(raw["auth"]);
   if (v_auth instanceof Refusal) return v_auth.at("auth");
@@ -104,7 +116,7 @@ export type T_Notice = { readonly session: T_Id; readonly kind: T_Kind };
 export function decodeNotice(raw: unknown): T_Notice | Refusal {
   if (!record(raw)) return refusal;
   const keys: readonly string[] = ["session", "kind"];
-  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
   const v_session = decodeId(raw["session"]);
   if (v_session instanceof Refusal) return v_session.at("session");
@@ -119,7 +131,7 @@ export type T_Remove = { readonly tag: T_RemoveTag; readonly operation: T_Id; re
 export function decodeRemove(raw: unknown): T_Remove | Refusal {
   if (!record(raw)) return refusal;
   const keys: readonly string[] = ["tag", "operation", "endpoint"];
-  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
   const v_tag = decodeRemoveTag(raw["tag"]);
   if (v_tag instanceof Refusal) return v_tag.at("tag");
@@ -143,7 +155,7 @@ export type T_Replies = { readonly stored: T_Stored; readonly key: T_ServerKey }
 export function decodeReplies(raw: unknown): T_Replies | Refusal {
   if (!record(raw)) return refusal;
   const keys: readonly string[] = ["stored", "key"];
-  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "stored")) return new Refusal("stored", "required");
   const v_stored = decodeStored(raw["stored"]);
   if (v_stored instanceof Refusal) return v_stored.at("stored");
@@ -169,7 +181,7 @@ export type T_ServerKey = { readonly public_key: T_Key };
 export function decodeServerKey(raw: unknown): T_ServerKey | Refusal {
   if (!record(raw)) return refusal;
   const keys: readonly string[] = ["public_key"];
-  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "public_key")) return new Refusal("public_key", "required");
   const v_public_key = decodeKey(raw["public_key"]);
   if (v_public_key instanceof Refusal) return v_public_key.at("public_key");
@@ -181,7 +193,7 @@ export type T_Stored = { readonly tag: T_StoredTag; readonly operation: T_Id };
 export function decodeStored(raw: unknown): T_Stored | Refusal {
   if (!record(raw)) return refusal;
   const keys: readonly string[] = ["tag", "operation"];
-  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
   const v_tag = decodeStoredTag(raw["tag"]);
   if (v_tag instanceof Refusal) return v_tag.at("tag");
@@ -202,7 +214,7 @@ export type T_Subscribe = { readonly tag: T_SubscribeTag; readonly operation: T_
 export function decodeSubscribe(raw: unknown): T_Subscribe | Refusal {
   if (!record(raw)) return refusal;
   const keys: readonly string[] = ["tag", "operation", "endpoint", "keys"];
-  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
   const v_tag = decodeSubscribeTag(raw["tag"]);
   if (v_tag instanceof Refusal) return v_tag.at("tag");
