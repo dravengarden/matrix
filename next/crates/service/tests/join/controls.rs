@@ -119,6 +119,7 @@ async fn lost_control(running: bool, ending: bool) -> Result<()> {
 #[ignore = "staged Pack"]
 async fn bh_refuse_protected_create_even_when_installed() -> Result<()> {
     for id in [
+        "anthropic",
         "claude-code",
         "claude",
         "claude-deepseek",
@@ -127,7 +128,10 @@ async fn bh_refuse_protected_create_even_when_installed() -> Result<()> {
         let root = tempfile::tempdir()?;
         let db = Journal::create(&root.path().join("db"), &root.path().join("stamp"))?;
         Joined::install_events(&db)?;
-        let s = fixture_service(db.clone(), catalog_for(id).await?, "fixture".into());
+        let cat = catalog_for(id).await?;
+        let digest = cat.pin(id)?.digest().to_owned();
+        let s = fixture_service(db.clone(), cat, "fixture".into())
+            .with_provider_kinds([(digest, service::join::ProviderKind::Codex)]);
         let create = json!({"tag":"create","provider":id,"session":SESSION,"operation":"one","first":"first"});
         let error = s
             .execute(person(), serde_json::from_value(create)?)
@@ -145,18 +149,23 @@ async fn bh_protected_restored_session_refuses_all_work() -> Result<()> {
     let root = tempfile::tempdir()?;
     let db = Journal::create(&root.path().join("db"), &root.path().join("stamp"))?;
     Joined::install_events(&db)?;
-    let s = fixture_service(db.clone(), catalog().await?, "fixture".into());
+    let cat = catalog().await?;
+    let s = fixture_service(db.clone(), cat.clone(), "fixture".into());
     call(&s,json!({"tag":"create","provider":"fixture","session":SESSION,"operation":"one","first":"first"})).await?;
     assert!(s.reserve(SESSION)?.is_some());
-    let cat = catalog_for("claude-code").await?;
-    let digest = cat.pin("claude-code")?.digest().to_owned();
-    db.write_with(|tx|{
-        let reg=json!({"owner":{"Person":"reader"},"provider":"claude-code","creation":"one","digest":digest});
-        tx.execute("UPDATE service_sessions SET registration=? WHERE session=?",(serde_json::to_vec(&reg)?,SESSION))?;
-        Ok(())
-    })?;
-    let restored = fixture_service(db.clone(), cat, "fixture".into());
+    let digest = cat.pin("fixture")?.digest().to_owned();
+    let restored = fixture_service(db.clone(), cat, "fixture".into())
+        .with_provider_kinds([(digest, service::join::ProviderKind::Claude)]);
+    assert!(restored.reserve(SESSION)?.is_none());
+    assert!(
+        restored
+            .clone()
+            .with_provider_kinds([])
+            .reserve(SESSION)?
+            .is_none()
+    );
     for body in [
+        json!({"tag":"create","provider":"fixture","session":"n-b","operation":"another"}),
         json!({"tag":"prompt","operation":"two","session":SESSION,"text":"second"}),
         json!({"tag":"resume","operation":"resume","session":SESSION}),
         json!({"tag":"approve","operation":"approve","session":SESSION,"request":"r","epoch":1,"sequence":1,"option":"yes"}),

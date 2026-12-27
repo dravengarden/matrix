@@ -158,5 +158,5 @@ async fn no_inferred_restart() -> Result<()> {
     scenario("codex", UnknownWrite, false, true, false).await?;
     scenario("codex", Unexpected, false, true, false).await?;
     scenario("codex", Planned, true, true, false).await?;
-    scenario("claude", Planned, false, true, false).await
+    scenario("other", Planned, false, true, false).await
 }
