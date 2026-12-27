@@ -139,6 +139,11 @@ impl Backend for Fake {
         let Some((operation, session)) = request.key() else {
             return memory.read(&caller, &request);
         };
+        if matches!(request, Request::Approve(_) | Request::Resume(_))
+            && !matches!(caller, Caller::Person { .. })
+        {
+            return Err(problem("caller", "not accepted: person required", ""));
+        }
         let creating = matches!(request, Request::Create(_));
         let mut receipt = Accepted {
             start: None,
@@ -157,6 +162,14 @@ impl Backend for Fake {
         } else {
             let provider = match &request {
                 Request::Create(x) => &x.provider,
+                Request::Prompt(_)
+                    if memory
+                        .sessions
+                        .get(session)
+                        .is_none_or(|s| s.owner != caller) =>
+                {
+                    return Err(missing(session));
+                }
                 _ => &memory.owned(&caller, session)?.provider,
             };
             let plugin = memory.plugins.get(provider).ok_or_else(|| {
@@ -328,7 +341,7 @@ impl Memory {
     fn owned(&self, caller: &Caller, id: &str) -> Result<&Session, Problem> {
         self.sessions
             .get(id)
-            .filter(|s| &s.owner == caller)
+            .filter(|s| &s.owner == caller || matches!(caller, Caller::Person { .. }))
             .ok_or_else(|| missing(id))
     }
 
@@ -340,7 +353,7 @@ impl Memory {
                     sessions: self
                         .sessions
                         .values()
-                        .filter(|s| &s.owner == caller)
+                        .filter(|s| &s.owner == caller || matches!(caller, Caller::Person { .. }))
                         .map(|s| s.summary(&self.attempts))
                         .collect(),
                 }));
@@ -374,6 +387,7 @@ impl Memory {
                     record: session.page(self, false),
                 }));
             }
+            Request::ReadReply(x) => return Err(missing(&x.session)),
             Request::History(x) => &x.session,
             Request::Reasons(x) => &x.session,
             _ => unreachable!("mutation"),

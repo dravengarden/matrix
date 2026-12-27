@@ -53,6 +53,13 @@ enum Action {
     List,
     /// Show every accepted prompt and its current state.
     History { session: Id },
+    /// Read the full answer using its history reference and the next character offset.
+    Reply {
+        session: Id,
+        reference: Detail,
+        #[arg(default_value_t = 0)]
+        offset: Count,
+    },
     /// Follow one accepted prompt until it ends. A timeout never sends a command.
     Wait {
         session: Id,
@@ -124,6 +131,16 @@ impl From<Action> for Request {
                 tag: LookupTag::Lookup,
                 session,
                 operation,
+            }),
+            Action::Reply {
+                session,
+                reference,
+                offset,
+            } => Self::ReadReply(ReadReply {
+                tag: ReplyTag::Reply,
+                session,
+                reference,
+                offset,
             }),
             Action::List => Self::ListSessions(ListSessions { tag: ListTag::List }),
             Action::History { session } | Action::Wait { session, .. } => Self::History(History {

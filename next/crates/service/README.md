@@ -60,8 +60,6 @@ cargo run -p cli -- --endpoint "$endpoint" prompt p s 'First question'
 cargo run -p cli -- --endpoint "$endpoint" prompt q s 'Second question'
 cargo run -p cli -- --endpoint "$endpoint" list
 cargo run -p cli -- --endpoint "$endpoint" history s
-cargo run -p cli -- --endpoint "$endpoint" approve a s p allow 1 1
-cargo run -p cli -- --endpoint "$endpoint" lookup s a
 cargo run -p cli -- --endpoint "$endpoint" stop b s q
 cargo run -p cli -- --endpoint "$endpoint" reasons s
 ```
@@ -116,9 +114,11 @@ caller headers cannot supply it. The CLI has no identity switch.
 
 The fixture binary assigns one synthetic agent identity to its loopback
 listener. Anyone reaching that listener shares it. Only use synthetic data.
-Tests simulate distinct verified callers. The fake has no sharing grants,
-so only the creator can see or change a session. Receipts also bind the
-caller to the exact operation and request.
+Tests simulate distinct verified callers. Agents see their own sessions.
+A verified person can inspect every session and answer an agent session's
+pending request. Only a person can approve or resume. The standalone agent
+fixture cannot exercise these actions. Receipts bind the caller to the
+exact operation and request.
 
 At integration, map a verified person acting directly to `By::Person` and
 an agent to `By::Program`. Keep the agent session with the accepted operation
@@ -172,3 +172,24 @@ The fake Machine carries a provider error name in `update.signal`. Only
 `sandboxError` and `sandboxFailure` stay local to the session. Every other
 name goes to the account authority, including new names. These exact names
 are fixture inputs. The service has no live account configuration or writer.
+
+## Reading joined sessions
+
+A trusted admission snapshot supplies hold, spacing and brake decisions.
+The account authority checks again at the writer. A create receipt can
+report held, waiting, starting, ready, refused or unknown. Lookup uses
+the session and original attempt. A refusal before acceptance has no
+waiting entry. A lost HTTP response leaves the turn running independently.
+
+After a stop, the person uses `resume OPERATION SESSION` to release the
+queue once the stop is settled. A completed turn leaves the worker ready.
+An exit closes that worker. Neither event makes a sent prompt unsent.
+
+The wire tags `waiting`, `sending`, `running`, `delivered`, `ended`,
+`kept` and `unknown` distinguish queued, being sent, running, answered,
+sent without a reply, unsent with text retained, and uncertain outcomes.
+A held item shows its reason. A history entry carries at most 8,192
+characters of an answer. Use `reply SESSION REFERENCE 0` with its exact
+reference, then pass each returned `next` character offset until zero.
+The service reads original text chunks from the transcript with the
+same access checks as history.

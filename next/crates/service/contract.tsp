@@ -22,7 +22,10 @@ model History { tag: HistoryTag; session: Id; }
 model Reasons { tag: ReasonsTag; session: Id; }
 alias ResumeTag = "resume";
 model Resume { tag: ResumeTag; operation: Id; session: Id; }
-union Request { Resume, Create, Prompt, Stop, Approve, Lookup, ListSessions, History, Reasons }
+alias ReplyTag = "reply";
+model ReadReply { tag: ReplyTag; session: Id; reference: Detail; offset: Count; }
+model ReplyPage { tag: ReplyTag; session: Id; reference: Detail; offset: Count; text: Body; next: Count; }
+union Request { ReadReply, Resume, Create, Prompt, Stop, Approve, Lookup, ListSessions, History, Reasons }
 
 alias ReadyTag = "ready";
 alias UnknownTag = "unknown";
@@ -75,5 +78,5 @@ model RecordPage { tag: RecordTag; summary: Summary; items: Entries; }
 model Problem { tag: ErrorTag; field: Detail; rule: Detail; value: Detail; }
 alias LookupResultTag = "lookup_result";
 model LookupResult { tag: LookupResultTag; operation: Id; record: RecordPage; }
-union Response { Accepted, LookupResult, Listing, RecordPage, Problem }
+union Response { ReplyPage, Accepted, LookupResult, Listing, RecordPage, Problem }
 model Contract { command: Request; state: Response; }

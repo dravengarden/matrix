@@ -1145,6 +1145,59 @@ impl TryFrom<String> for QueuedTag {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ReadReply {
+    pub tag: ReplyTag,
+    pub session: Id,
+    pub reference: Detail,
+    pub offset: Count,
+}
+impl<'de> serde::Deserialize<'de> for ReadReply {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            tag: ReplyTag,
+            session: Id,
+            reference: Detail,
+            offset: Count,
+        }
+        let wire: Wire = object(d)?;
+
+        if wire.session.len() > 128
+            || !wire.session.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.session.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "ReadReply.session: expected Id token up to 128, got {:?}",
+                wire.session
+            )));
+        }
+        if wire.reference.chars().count() > 512 {
+            return Err(serde::de::Error::custom(format!(
+                "ReadReply.reference: expected length <= 512, got {:?}",
+                wire.reference.chars().count()
+            )));
+        }
+        if !(0..=9007199254740991).contains(&wire.offset) {
+            return Err(serde::de::Error::custom(format!(
+                "ReadReply.offset: expected 0..=9007199254740991, got {:?}",
+                wire.offset
+            )));
+        }
+        Ok(Self {
+            tag: wire.tag,
+            session: wire.session,
+            reference: wire.reference,
+            offset: wire.offset,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Ready {
     pub tag: ReadyTag,
 }
@@ -1318,9 +1371,97 @@ impl TryFrom<String> for RefusedTag {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ReplyPage {
+    pub tag: ReplyTag,
+    pub session: Id,
+    pub reference: Detail,
+    pub offset: Count,
+    pub text: Body,
+    pub next: Count,
+}
+impl<'de> serde::Deserialize<'de> for ReplyPage {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            tag: ReplyTag,
+            session: Id,
+            reference: Detail,
+            offset: Count,
+            text: Body,
+            next: Count,
+        }
+        let wire: Wire = object(d)?;
+
+        if wire.session.len() > 128
+            || !wire.session.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.session.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "ReplyPage.session: expected Id token up to 128, got {:?}",
+                wire.session
+            )));
+        }
+        if wire.reference.chars().count() > 512 {
+            return Err(serde::de::Error::custom(format!(
+                "ReplyPage.reference: expected length <= 512, got {:?}",
+                wire.reference.chars().count()
+            )));
+        }
+        if !(0..=9007199254740991).contains(&wire.offset) {
+            return Err(serde::de::Error::custom(format!(
+                "ReplyPage.offset: expected 0..=9007199254740991, got {:?}",
+                wire.offset
+            )));
+        }
+        if wire.text.chars().count() > 8192 {
+            return Err(serde::de::Error::custom(format!(
+                "ReplyPage.text: expected length <= 8192, got {:?}",
+                wire.text.chars().count()
+            )));
+        }
+        if !(0..=9007199254740991).contains(&wire.next) {
+            return Err(serde::de::Error::custom(format!(
+                "ReplyPage.next: expected 0..=9007199254740991, got {:?}",
+                wire.next
+            )));
+        }
+        Ok(Self {
+            tag: wire.tag,
+            session: wire.session,
+            reference: wire.reference,
+            offset: wire.offset,
+            text: wire.text,
+            next: wire.next,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub enum ReplyTag {
+    #[serde(rename = "reply")]
+    Reply,
+}
+impl TryFrom<String> for ReplyTag {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, String> {
+        match value.as_str() {
+            "reply" => Ok(Self::Reply),
+            _ => Err(format!("expected ReplyTag, got {:?}", value)),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(untagged)]
 pub enum Request {
+    ReadReply(ReadReply),
     Resume(Resume),
     Create(Create),
     Prompt(Prompt),
@@ -1335,6 +1476,7 @@ pub enum Request {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(untagged)]
 pub enum Response {
+    ReplyPage(ReplyPage),
     Accepted(Accepted),
     LookupResult(LookupResult),
     Listing(Listing),
