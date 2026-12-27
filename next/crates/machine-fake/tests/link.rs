@@ -1482,3 +1482,181 @@ fn replaced_owner_never_resumes_a_send() {
 
 #[path = "link/silence.rs"]
 mod silence;
+mod a28c {
+    use super::*;
+    fn ended(seq: u64, id: &str) -> String {
+        event(
+            seq,
+            json!({"event":"turn_ended","turn_id":id,"stop_reason":"done"}),
+        )
+    }
+    fn snap(epoch: &str, seq: u64, state: &str) -> String {
+        let mut w = worker(0);
+        w["worker_epoch"] = json!(epoch);
+        w["last_runtime_seq"] = json!(seq);
+        w["state"] = json!(state);
+        frame(json!({"type":"snapshot","worker":w}))
+    }
+    #[test]
+    fn t1_kill_after_commit_before_the_account_hears_of_the_end() {
+        let (store, link) = setup(Some("w"));
+        let peer = Machine::new(&store, None);
+        let c = open(&link, &peer, "x", vec![worker(0)]).unwrap();
+        let a = commit(&store, "a", Action::Prompt("t".into()));
+        unknown(run(link.write(&a, "t")));
+        peer.deliver(&link, c, &started(1, "a"), 3).unwrap();
+        store.fail_commit(Edge::After);
+        assert_eq!(
+            peer.deliver(&link, c, &ended(2, "a"), 4),
+            Err(Error::Storage)
+        );
+        let next = store.link();
+        let c = open(&next, &peer, "y", vec![worker(2)]).unwrap();
+        peer.deliver(&next, c, &ended(2, "a"), 5).unwrap();
+        let b = commit(&store, "b", Action::Prompt("u".into()));
+        let out = run(next.write(&b, "u"));
+        println!("T1 next prompt: {out:?} proof {:?}", store.proof("b"));
+        assert!(
+            account(&store).sessions["n-a"]
+                .turn
+                .as_ref()
+                .is_none_or(|t| t.attempt.id != "a")
+        );
+    }
+    fn t2(raw: String) {
+        let (store, link) = setup(Some("w"));
+        let peer = Machine::new(&store, None);
+        let c = open(&link, &peer, "x", vec![worker(0)]).unwrap();
+        let a = commit(&store, "a", Action::Prompt("t".into()));
+        peer.stall_after(0);
+        let out = run(async {
+            let mut p = std::pin::pin!(link.write(&a, "t"));
+            std::future::poll_fn(|cx| {
+                assert!(p.as_mut().poll(cx).is_pending());
+                std::task::Poll::Ready(())
+            })
+            .await;
+            peer.deliver(&link, c, &raw, 3).unwrap();
+            peer.resume();
+            p.await
+        });
+        let alive = peer.deliver(&link, c, &frame(json!({"type":"heartbeat"})), 5);
+        println!(
+            "T2 {out:?} bytes {} commands {} connection after: {alive:?}",
+            peer.bytes(),
+            peer.commands().len()
+        );
+        assert!(!(peer.bytes() == 0 && matches!(out, Outcome::Unknown(_))));
+    }
+    #[test]
+    fn t2_own_event_before_the_first_byte() {
+        t2(event(1, json!({"event":"context_usage","used":1,"size":2})));
+    }
+    #[test]
+    fn t2b_own_snapshot_before_the_first_byte() {
+        t2(snap("w", 1, "running"));
+    }
+    #[test]
+    fn t3_killed_worker_can_be_replaced() {
+        let (store, link) = setup(Some("w"));
+        let peer = Machine::new(&store, None);
+        let c = open(&link, &peer, "x", vec![worker(0)]).unwrap();
+        peer.deliver(&link, c, &snap("w", 1, "crashed"), 3).unwrap();
+        let mut next = session("n-a", None);
+        next.epoch += 1;
+        let bound = link.bind(next);
+        println!(
+            "T3 bind {bound:?} start slot {:?}",
+            account(&store).sessions["n-a"].start.is_some()
+        );
+        assert_eq!(bound, Ok(()));
+    }
+    #[test]
+    fn t4_stop_works_in_two_turns() {
+        let (store, link) = setup(Some("w"));
+        let peer = Machine::new(&store, None);
+        let c = open(&link, &peer, "x", vec![worker(0)]).unwrap();
+        let mut seq = 1;
+        for id in ["a", "b"] {
+            let a = commit(&store, id, Action::Prompt("t".into()));
+            unknown(run(link.write(&a, "t")));
+            peer.deliver(&link, c, &started(seq, id), 3).unwrap();
+            let stop = commit(&store, &format!("stop-{id}"), Action::Cancel);
+            println!("T4 {id}: {:?}", run(link.stop(&stop)));
+            peer.deliver(
+                &link,
+                c,
+                &ack(&format!("stop-{id}"), true)
+                    .replace("\"reason\":\"unhanded: fixture\"", "\"reason\":null"),
+                3,
+            )
+            .unwrap();
+            peer.deliver(&link, c, &ended(seq + 1, id), 4).unwrap();
+            println!(
+                "T4 {id} later: {:?}",
+                run(link.lookup(&format!("stop-{id}")))
+            );
+            seq += 2;
+        }
+        assert_eq!(
+            peer.commands()
+                .iter()
+                .filter(|c| c["command"] == "cancel_turn")
+                .count(),
+            2
+        );
+    }
+    #[test]
+    fn t5_failed_launch_leaves_a_way_on() {
+        let (store, link) = setup(None);
+        let peer = Machine::new(&store, None);
+        let c = open(&link, &peer, "x", vec![]).unwrap();
+        let a = commit(&store, "s1", Action::Start);
+        unknown(run(link.start(&a)));
+        peer.deliver(
+            &link,
+            c,
+            &ack("ensure:n-a", false).replace("unhanded: fixture", "provider package missing"),
+            3,
+        )
+        .unwrap();
+        let review = link.confirm_review(&a);
+        let b = commit(&store, "s2", Action::Start);
+        println!("T5 review {review:?} second {:?}", run(link.start(&b)));
+        assert_eq!(review, Ok(()));
+    }
+    #[test]
+    fn t6_resume_after_reconnect_with_the_machines_placeholder() {
+        let (store, link) = setup(Some("w"));
+        let peer = Machine::new(&store, None);
+        let c = open(&link, &peer, "x", vec![worker(0)]).unwrap();
+        peer.deliver(
+            &link,
+            c,
+            &event(1, json!({"event":"status","state":"crashed"})),
+            3,
+        )
+        .unwrap();
+        link.disconnect(c).unwrap();
+        let mut next = session("n-a", None);
+        next.epoch += 1;
+        link.bind(next).unwrap();
+        let mut w = worker(0);
+        w["worker_epoch"] = json!("broker-n-a");
+        w["last_runtime_seq"] = json!(0);
+        w["state"] = json!("crashed");
+        open(&link, &peer, "y", vec![w]).unwrap();
+        let a = store.approve(Request {
+            attempt: Attempt {
+                session: "n-a".into(),
+                epoch: 3,
+                number: 0,
+                attempt_id: "again".into(),
+            },
+            action: Action::Start,
+        });
+        let out = run(link.start(&a));
+        println!("T6 {out:?}");
+        assert_eq!(peer.commands().len(), 1);
+    }
+}
