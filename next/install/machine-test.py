@@ -1,0 +1,85 @@
+"""Synthetic Machine packaging checks. Never start a resident on the build host."""
+import json
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+here = Path(__file__).parent
+unit = (here / "matrix-next-machine.service").read_text().splitlines()
+for line in ("Restart=on-failure", "RestartSec=15s", "StartLimitBurst=6",
+             "StartLimitIntervalSec=5min", "WantedBy=default.target", "PrivateTmp=no",
+             "RuntimeDirectoryPreserve=no", "RuntimeDirectoryMode=0700"):
+    assert line in unit, line
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    source = root / "service.json"
+    output = root / "workspaces.json"
+
+    def generate(config, ok=True):
+        source.write_text(json.dumps(config))
+        result = subprocess.run([sys.executable, "-I", here / "workspaces.py",
+                                 source, "one", output], capture_output=True)
+        assert (result.returncode == 0) == ok, result.stderr
+        assert b"private-value" not in result.stderr + result.stdout
+        assert output.stat().st_mode & 0o777 == 0o600
+        return json.loads(output.read_text())
+
+    legacy = {"place": {"machine": "one"}, "cwd": "/legacy"}
+    cfg = {"machines": {"one": "private-value", "two": ""}, "account": legacy}
+    old = generate(cfg)
+    assert old["version"] == 1 and old["revision"]
+    assert [s.split("=", 1)[1] for s in old["workspaces"]] == ["/legacy"]
+    del cfg["account"]
+    cfg["accounts"] = {"a": legacy, "b": legacy, "c": {"place": {"machine": "two"}, "cwd": "/other"}}
+    cfg["projects"] = [{"name": "demo", "machine": "one", "source_path": "/source tree"},
+                       {"name": "elsewhere", "machine": "two", "source_path": "/foreign"}]
+    new = generate(cfg)
+    assert new == generate(cfg) and new["revision"] != old["revision"]
+    assert sorted(s.split("=", 1)[1] for s in new["workspaces"]) == ["/legacy", "/source tree"]
+    assert len({s.split("=", 1)[0] for s in new["workspaces"]}) == 2
+    assert "private-value" not in output.read_text()
+    for path in ("/", "relative", "/source/../other", "/a\nb", "//a"):
+        cfg["projects"][0]["source_path"] = path
+        assert generate(cfg, False) == new
+    assert generate({"machines": {"one": ""}}, False) == new
+    assert generate({"machines": {}, "account": legacy}, False) == new
+
+    # Inspect the exec boundary with an inert resident, before any enrollment.
+    import os
+    import runpy
+    from unittest.mock import patch
+    launcher = (here / "machine.py").resolve()
+    os.chdir(root)
+    for directory in ("pins/machine/bin", "state", "worktrees", "config"):
+        Path(directory).mkdir(parents=True)
+    resident = Path("pins/machine/bin/next-machine-copy").resolve()
+    resident.touch(mode=0o700)
+    Path("state/machine-id").write_text("one")
+    output.rename("config/workspaces.json")
+    settings = dict(NEXT_SERVICE_ID="service", NEXT_MACHINE_ID="one", NEXT_URL="fixture",
+                    NEXT_GENERATION="test", NEXT_WORKER=str(resident), UNRELATED="excluded")
+
+    def launch(**overrides):
+        with patch.dict(os.environ, {**settings, **overrides}, clear=True), \
+                patch.object(sys, "argv", [str(launcher), tmp, "fixture", tmp]), \
+                patch.object(os, "execve") as execute:
+            runpy.run_path(str(launcher))
+            _, args, env = execute.call_args.args
+            assert "UNRELATED" not in env and "NEXT_WORKER" not in env
+            return args[args.index("--max-sessions") + 1], env
+
+    assert launch()[0] == "2"
+    places, env = launch(NEXT_MAX_SESSIONS="4", NEXT_TMPDIR=tmp, NEXT_XDG_CACHE_HOME=tmp,
+                         NEXT_CARGO_BUILD_JOBS="3")
+    assert places == "4" and env["TMPDIR"] == env["XDG_CACHE_HOME"] == tmp
+    assert env["CARGO_BUILD_JOBS"] == "3"
+    for invalid in (dict(NEXT_MAX_SESSIONS="7"), dict(NEXT_TMPDIR="relative"),
+                    dict(NEXT_CARGO_BUILD_JOBS="0")):
+        try:
+            launch(**invalid)
+        except SystemExit as error:
+            assert error.code == 78
+        else:
+            raise AssertionError(invalid)

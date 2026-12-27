@@ -16,7 +16,7 @@ FILE is a private JSON object with these required fields.
 | backup | Absolute path to an existing, separate, private directory for ledger copies |
 | ledger | Absolute directory for the ledger, absent on first initialization |
 | witness | Absolute filename in a separate existing private directory |
-| page | Absolute directory containing index.html, app.js and app.css |
+| page | Absolute public directory containing index.html and either app.js and app.css or bundled JS and CSS under assets/. Resolved at startup. See [page replacement](../../install/README.md#replace-the-public-directory). |
 | signin | Sign-in settings described below |
 | scope | Native account scope for the join |
 | machines | Object mapping Machine IDs to distinct lowercase SHA-256 hex digests of random single-use tokens |

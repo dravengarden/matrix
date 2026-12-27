@@ -163,13 +163,7 @@ impl Config {
                 "invalid Machine or repeated token digest"
             );
         }
-        for name in ["index.html", "app.js", "app.css"] {
-            let file = cfg.page.join(name);
-            ensure!(
-                file.is_file() && !fs::read(file)?.is_empty(),
-                "missing page file {name}"
-            );
-        }
+        super::page::validate(&cfg.page)?;
         let mut projects = BTreeSet::new();
         for p in &cfg.projects {
             ensure!(

@@ -1,0 +1,255 @@
+"""Only completed ledger copies leave this directory, and only as ciphertext."""
+from contextlib import closing
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import sqlite3
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+from urllib.parse import urlencode
+import xml.etree.ElementTree as ET
+
+BACKUPS = Path("/var/lib/matrix-next/backups")
+FINAL = re.compile(r"ledger-without-witness-([0-9]+)-\.tmp[A-Za-z0-9]+\.sqlite")
+TEMP = re.compile(r"\.tmp[A-Za-z0-9]*")
+KEEP = 48
+
+
+def inventory():
+    copies, partial = [], []
+    for path in BACKUPS.iterdir():
+        match = FINAL.fullmatch(path.name)
+        if not match and not TEMP.fullmatch(path.name):
+            continue
+        try:
+            info = path.lstat()
+        except FileNotFoundError:  # The writer just published its temporary file.
+            continue
+        if stat.S_ISREG(info.st_mode):
+            if match:
+                copies.append((int(match[1]), path, info))
+            else:
+                partial.append((path, info))
+    if not copies:
+        raise RuntimeError("no completed ledger backup")
+    copies.sort(key=lambda row: (row[0], row[2].st_mtime_ns, row[1]), reverse=True)
+    return copies, partial
+
+
+def settings():
+    root = Path(os.environ["CREDENTIALS_DIRECTORY"])
+    config = json.loads((root / "upload.json").read_bytes())
+    token = json.loads((root / "s3.json").read_bytes())
+    endpoint, bucket, region = (config[k] for k in ("endpoint", "bucket", "region"))
+    prefix, daily = config.get("prefix"), config.get("daily_prefix")
+    for name, value in (("prefix", prefix), ("daily_prefix", daily)):
+        if not isinstance(value, str) or not re.fullmatch(r"(?:[A-Za-z0-9_-]+/)+", value):
+            raise RuntimeError(f"upload.json requires a relative {name} ending in /")
+    if prefix.startswith(daily) or daily.startswith(prefix):
+        raise RuntimeError("hourly and daily prefixes must be disjoint")
+    recipients = config["recipients"]
+    if not (re.fullmatch(r"https://[a-zA-Z0-9.-]+(:[0-9]+)?", endpoint)
+            and re.fullmatch(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]", bucket)
+            and re.fullmatch(r"[a-z0-9-]+", region)
+            and isinstance(recipients, list) and 1 <= len(recipients) <= 32
+            and all(re.fullmatch(r"age1([a-z0-9]{58}|pq1[a-z0-9]{1952})", r) for r in recipients)):
+        raise ValueError
+    # Give curl only fixed directives on stdin. Never put the secret in argv.
+    key, secret = token["access_key_id"], token["secret_access_key"]
+    if not all(re.fullmatch(r"[A-Za-z0-9/+=_-]+", val) for val in (key, secret)):
+        raise ValueError
+    auth = f'user = "{key}:{secret}"\n'.encode()
+    return recipients, f"{endpoint}/{bucket}", prefix, daily, region, auth
+
+
+def signed_request(url, region):
+    return ["curl", "-q", "--silent", "--fail", "--proto", "=https", "--globoff",
+            "--connect-timeout", "30", "--max-time", "1200", "--config", "-",
+            "--aws-sigv4", f"aws:amz:{region}:s3", url]
+
+
+def newest():
+    # Listing is an explicit read-only operation. Routine uploads need no list grant.
+    _, bucket, prefix, _, region, auth = settings()
+    pattern = re.compile(re.escape(prefix) + r"ledger-without-witness-([0-9]+)-[0-9a-f]{64}\.sqlite\.age")
+    query = {"list-type": "2", "prefix": prefix}
+    seen = set()
+    best = None
+    while True:
+        url = bucket + "?" + urlencode(sorted(query.items()))
+        page = subprocess.run(signed_request(url, region) + [
+            "--max-filesize", "8388608", "--write-out", "%{stderr}%{response_code}"],
+            input=auth, capture_output=True)
+        if page.returncode or page.stderr != b"200":
+            raise RuntimeError("listing backup prefix failed")
+        root = ET.fromstring(page.stdout)
+        for key in root.findall("{*}Contents/{*}Key"):
+            match = pattern.fullmatch(key.text or "")
+            if match:
+                candidate = (int(match[1]), match[0])
+                if best is None or candidate > best:
+                    best = candidate
+        truncated = root.findtext("{*}IsTruncated")
+        if truncated == "false":
+            break
+        token = root.findtext("{*}NextContinuationToken")
+        if truncated != "true" or not token or token in seen:
+            raise RuntimeError("incomplete backup listing")
+        seen.add(token)
+        query["continuation-token"] = token
+    if best is None:
+        raise RuntimeError("no backup found under configured prefix")
+    print(best[1])
+
+
+def read_back(common, auth, expected=None):
+    # A fixed daily key needs the original ciphertext hash even after restart.
+    report = "%{stderr}%{response_code}:%header{x-amz-meta-sha256}"
+    with subprocess.Popen(common + ["--write-out", report], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE) as get:
+        get.stdin.write(auth)
+        get.stdin.close()
+        actual = hashlib.file_digest(get.stdout, "sha256").hexdigest().encode()
+        status, _, stored = get.stderr.read().partition(b":")
+        code = get.wait()
+    if expected is None and code == 22 and status in (b"404", b"403"):
+        # Without ListBucket a missing key can return 403. Only a conditional
+        # create may follow, and it too must pass a full read-back.
+        return False
+    if code or status != b"200" or stored != actual or (expected and expected.encode() != actual):
+        raise RuntimeError("encrypted backup read-back failed")
+    return True
+
+
+def transfer(cipher, url, region, auth, digest, stamp, *, daily=False):
+    common = signed_request(url, region)
+    if daily and read_back(common, auth):
+        return
+    cipher.seek(0)
+    check_timestamp(stamp)
+    fd = cipher.fileno()
+    put = subprocess.run(common + [
+        "--header", "If-None-Match: *", "--header", "x-amz-content-sha256: " + digest,
+        "--header", "x-amz-meta-sha256: " + digest,
+        "--upload-file", f"/proc/self/fd/{fd}", "--output", "/dev/null",
+        "--write-out", "%{response_code}"],
+        input=auth, stdout=subprocess.PIPE, pass_fds=(fd,))
+    if put.returncode or put.stdout != b"200":
+        raise RuntimeError("conditional upload failed")
+    read_back(common, auth, digest)
+
+
+def unchanged(before, after):
+    return (os.path.samestat(before, after) and before.st_size == after.st_size
+            and before.st_mtime_ns == after.st_mtime_ns and before.st_ctime_ns == after.st_ctime_ns)
+
+
+def check_timestamp(stamp):
+    # The writer names copies in Unix milliseconds. Never skip a bad newest
+    # timestamp and let an older upload authorize cleanup.
+    age_ms = time.time_ns() // 1_000_000 - stamp
+    if age_ms < 0:
+        raise RuntimeError("newest ledger backup is dated in the future")
+    if age_ms > 3 * 60 * 60 * 1000:
+        raise RuntimeError("newest ledger backup is over three hours old")
+
+
+def utc_day(stamp):
+    return time.strftime("%Y-%m-%d", time.gmtime(stamp // 1000))
+
+
+def upload(stamp, path, info, *, newest):
+    recipients, bucket, prefix, daily, region, auth = settings()
+    cache = os.environ["CACHE_DIRECTORY"]
+    # Leave headroom for the ledger even when staging on the same filesystem.
+    if shutil.disk_usage(cache).free < info.st_size + info.st_size // 100 + (16 << 20):
+        raise RuntimeError("insufficient space for encrypted backup")
+    # A damaged newest copy must never authorize removal of older good ones.
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
+        if (db.execute("SELECT blocked FROM home WHERE singleton=1").fetchone() != (1,)
+                or db.execute("PRAGMA quick_check(1)").fetchone() != ("ok",)):
+            raise RuntimeError("invalid ledger copy")
+    with tempfile.TemporaryFile(dir=cache) as cipher:
+        args = ["age", "--encrypt"]
+        for recipient in recipients:
+            args.extend(["-r", recipient])
+        with path.open("rb") as source:
+            if not unchanged(info, os.fstat(source.fileno())):
+                raise RuntimeError("backup changed before encryption")
+            result = subprocess.run(args, stdin=source, stdout=cipher, stderr=subprocess.DEVNULL)
+        if result.returncode:
+            raise RuntimeError("backup encryption failed")
+        os.fsync(cipher.fileno())
+        cipher.seek(0)
+        digest = hashlib.file_digest(cipher, "sha256").hexdigest()
+        name = f"{prefix}ledger-without-witness-{stamp}-{digest}.sqlite.age"
+        day = utc_day(stamp)
+        daily_name = f"{daily}ledger-without-witness-{day}.sqlite.age"
+        if stamp == newest:
+            transfer(cipher, f"{bucket}/{name}", region, auth, digest, newest)
+            print("Verified", name)
+            # Remember only the source filename. A failed daily transfer must
+            # survive a restart even when the next backup is on a new UTC day.
+            marker = Path(os.environ["STATE_DIRECTORY"]) / path.name
+            marker.touch(exist_ok=True)
+        check_timestamp(newest)
+        transfer(cipher, f"{bucket}/{daily_name}", region, auth, digest, newest, daily=True)
+    print("Verified", daily_name)
+
+
+def finish_pending(copies, newest):
+    pending = Path(os.environ["STATE_DIRECTORY"])
+    sources = {path.name: (stamp, path, info) for stamp, path, info in copies}
+    verified = {utc_day(newest)}
+    for marker in sorted(pending.iterdir()):
+        match = FINAL.fullmatch(marker.name)
+        if not match:
+            continue
+        day = utc_day(int(match[1]))
+        if day not in verified:
+            if marker.name not in sources:
+                raise RuntimeError("missing local source for pending daily backup")
+            upload(*sources[marker.name], newest=newest)
+            verified.add(day)
+        marker.unlink()
+
+
+def main():
+    copies, partial = inventory()
+    stamp, latest, info = copies[0]
+    check_timestamp(stamp)
+    upload(stamp, latest, info, newest=stamp)
+    finish_pending(copies, stamp)
+    check_timestamp(stamp)
+    if not unchanged(info, latest.lstat()):
+        raise RuntimeError("backup changed during upload")
+    cutoff = min(stamp * 1_000_000, time.time_ns() - 7200 * 1_000_000_000)
+    obsolete = [(p, s) for t, p, s in copies[KEEP:] if t < stamp]
+    obsolete.extend((p, s) for p, s in partial if s.st_mtime_ns < cutoff)
+    for path, old in obsolete:
+        try:
+            current = path.lstat()
+            if unchanged(old, current):
+                path.unlink()
+        except FileNotFoundError:
+            pass
+
+
+if __name__ == "__main__":
+    try:
+        if sys.argv[1:] == ["--newest"]:
+            newest()
+        elif len(sys.argv) == 1:
+            main()
+        else:
+            sys.exit("usage: upload [--newest]")
+    except RuntimeError as error:
+        sys.exit(str(error))
+    except Exception as error:
+        sys.exit(f"Backup upload failed ({type(error).__name__}). Check credentials, settings and local storage.")

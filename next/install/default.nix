@@ -1,0 +1,49 @@
+# Assemble an already checked program, page and staged session Pack.
+# No registration export or operator configuration enters the store.
+{ callPackage, runCommand, python3, writeShellScript, findutils, systemd, package, page, session }:
+let
+  uploadUnits = callPackage ./upload.nix {};
+  machineUnits = callPackage ./machine.nix {};
+  rollback = writeShellScript "matrix-next-rollback" ''
+    set -eu
+    state=$(${systemd}/bin/systemctl show -p ActiveState --value matrix-next.service)
+    if [[ "$state" != inactive ]]; then
+      echo "Rollback refused. Stop matrix-next.service first." >&2
+      exit 1
+    fi
+    exec ${python3}/bin/python3 -I ${./rollback.py} "$@"
+  '';
+  overdue = writeShellScript "matrix-next-backup-due" ''
+    set -eu
+    recent=$(${findutils}/bin/find /var/lib/matrix-next/backups -maxdepth 1 \
+      -type f -name 'ledger-without-witness-*.sqlite' -mmin -65 -print -quit)
+    test -z "$recent"
+  '';
+in runCommand "matrix-next-install" {
+  inherit package systemd overdue;
+} ''
+  units=$out/lib/systemd/system
+  share=$out/share/matrix-next
+  mkdir -p "$units" "$share"/{page,provider,session} "$out/lib/sysusers.d"
+  ln -s ${rollback} "$share/rollback"
+  ln -s "$package/bin" "$out/bin"
+  ln -s ${machineUnits}/lib/systemd/user "$out/lib/systemd/user"
+  ln -s ${machineUnits} "$share/machine"
+  echo 'u matrix-next - "Matrix session service" /var/lib/matrix-next' > "$out/lib/sysusers.d/matrix-next.conf"
+  substituteAll ${./matrix-next.service} "$units/matrix-next.service"
+  substituteAll ${./matrix-next-backup.service} "$units/matrix-next-backup.service"
+  cp ${./matrix-next-backup.timer} "$units/matrix-next-backup.timer"
+  cp ${uploadUnits}/lib/systemd/system/matrix-next-upload.{service,timer} "$units/"
+  ln -s ${uploadUnits}/upload "$share/upload"
+  substituteAll ${./init.conf} "$share/init.conf"
+  substitute ${./service.example.json} "$share/service.example.json" --replace-fail '@out@' "$out"
+  cp ${./Caddyfile} "$share/Caddyfile"
+  cp ${./README.md} "$share/README.md"
+  test -s "${page}/index.html"
+  ${python3}/bin/python3 ${./check-pages.py} "${page}"
+  cp -R "${page}/." "$share/page/"
+  cp ${session}/{index.js,manifest.json,*.wasm} "$share/session/"
+  cp ${../plugins/codex/manifest.json} "$share/provider/manifest.json"
+  cp ${../crates/service/tests/join/replay.jsonl} "$share/replay.jsonl"
+  ${python3}/bin/python3 ${./digests.py} "$share" > "$share/digests"
+''

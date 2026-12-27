@@ -8,6 +8,12 @@ pub(super) fn pair(root: &Path, separate: bool) -> Result<PathBuf> {
 fn placements(root: &Path, separate: bool, provider: &str) -> Result<PathBuf> {
     let path = prepare(root)?;
     let mut cfg: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    add_placement(root, &mut cfg, separate, provider)?;
+    fs::write(&path, cfg.to_string())?;
+    Ok(path)
+}
+
+fn add_placement(root: &Path, cfg: &mut Value, separate: bool, provider: &str) -> Result<()> {
     cfg["service_id"] = json!(SERVICE);
     let dir = root.join("other");
     fs::create_dir(&dir)?;
@@ -33,8 +39,7 @@ fn placements(root: &Path, separate: bool, provider: &str) -> Result<PathBuf> {
         cfg["provider_kinds"][&pin] = json!("antigravity");
         cfg["plugins"].as_array_mut().unwrap().push(json!({"directory":package,"digest":pin,"effects":{"start_worker":"lookup","login":"never_repeat"}}));
     }
-    fs::write(&path, cfg.to_string())?;
-    Ok(path)
+    Ok(())
 }
 pub(super) async fn other(host: &Process, cmd: Value) -> Result<Value> {
     let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
@@ -663,3 +668,6 @@ async fn first_start_waits_for_login_and_continues_without_resume() -> Result<()
     assert_eq!(prompt["content"][0]["text"], "kept", "{prompt}");
     host.stop().await
 }
+
+#[path = "rollback_projects.rs"]
+pub(crate) mod rollback_projects;

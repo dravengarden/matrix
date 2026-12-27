@@ -1061,15 +1061,35 @@ async fn the_way_out_takes_no_redirect_no_large_answer_and_no_plain_text() {
 #[tokio::test]
 async fn r10_browser_session() {
     let mut w = World::new();
-    w.reopen(|c| c.session_seconds = 91);
+    w.reopen(|c| c.session_seconds = 43_200);
+    let first = w.sign_in().await;
+    let done = call(
+        w.signin.routes(),
+        Method::POST,
+        SIGN_OUT,
+        Ask::default().session(&first).origin(ORIGIN),
+    )
+    .await;
+    assert_eq!(done.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        call(
+            w.signin.routes(),
+            Method::GET,
+            "/v1/me",
+            Ask::default().session(&first)
+        )
+        .await
+        .status(),
+        StatusCode::UNAUTHORIZED
+    );
     let me = |ask| call(w.signin.routes(), Method::GET, "/v1/me", ask);
     let agent = w.signin.credentials().issue("test").unwrap();
     for ask in [Ask::default(), Ask::default().bearer(agent.expose())] {
         assert_eq!(me(ask).await.status(), StatusCode::UNAUTHORIZED);
     }
     let token = w.sign_in().await;
-    let expires = (w.issuer.now() + 91) * 1000;
-    w.pass(90);
+    let expires = (w.issuer.now() + 43_200) * 1000;
+    w.pass(43_199);
     let response = me(Ask::default().session(&token)).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");

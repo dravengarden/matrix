@@ -1,0 +1,91 @@
+"""Restore the saved configuration only while holding the service's ledger lock."""
+from contextlib import closing
+import fcntl
+import json
+import os
+from pathlib import Path
+import sqlite3
+import sys
+import tempfile
+
+
+class Refused(Exception):
+    pass
+
+
+def check(db):
+    db.execute("BEGIN")
+    # Return the names behind the review's count, with the same two exclusions.
+    pending = db.execute("""
+        SELECT DISTINCT r.session FROM service_replacements r JOIN service_ops o USING(session,id)
+        WHERE NOT EXISTS(SELECT 1 FROM service_dropped d WHERE d.session=r.session AND d.id=r.id)
+        AND NOT EXISTS(SELECT 1 FROM attempts a WHERE a.attempt_id=o.attempt)
+        ORDER BY r.session
+    """)
+    problems = [f"pending replacement in {name}" for name, in pending]
+    # A start can be outstanding before the Machine supplies a worker ID.
+    for name, epoch, worker, exited in db.execute("""
+        SELECT p.session,r.epoch,r.worker,r.exited
+        FROM service_projects p LEFT JOIN service_runs r USING(session)
+        WHERE r.exited IS NOT 1 ORDER BY p.session
+    """):
+        if worker is None and epoch is not None:
+            attempts = db.execute(
+                "SELECT outcome FROM attempts WHERE destination=? AND epoch=?", (name, epoch)
+            )
+            if all(not_written(row[0]) for row in attempts):
+                continue
+        problems.append(f"project worker exit unconfirmed in {name}")
+    if problems:
+        raise Refused("\n".join(problems))
+
+
+def not_written(raw):
+    if raw is None:
+        return False
+    outcome = json.loads(raw)
+    return (isinstance(outcome, dict) and outcome.get("tag") == "not_written"
+            and isinstance(outcome.get("proof"), str) and bool(outcome["proof"]))
+
+
+def restore(current, saved):
+    try:
+        original = current.read_bytes()
+        replacement = saved.read_bytes()
+        cfg, previous = map(json.loads, (original, replacement))
+        for key in ("service_id", "ledger", "witness"):
+            if not cfg[key] or cfg[key] != previous[key]:
+                raise Refused("saved configuration belongs to a different service or ledger")
+        ledger = Path(cfg["ledger"])
+        lock = os.open(ledger, os.O_DIRECTORY)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            path = ledger / "ledger.sqlite"
+            if path.is_symlink() or not path.is_file():
+                raise Refused("expected a regular ledger file")
+            with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0)) as db:
+                check(db)
+                if current.read_bytes() != original:
+                    raise Refused("configuration changed during check")
+                with tempfile.NamedTemporaryFile(dir=current.parent, delete=False) as temp:
+                    try:
+                        temp.write(replacement)
+                        temp.flush()
+                        os.fsync(temp.fileno())
+                        os.replace(temp.name, current)
+                    finally:
+                        Path(temp.name).unlink(missing_ok=True)
+        finally:
+            os.close(lock)
+    except (OSError, sqlite3.Error, ValueError, KeyError, TypeError) as error:
+        raise Refused("cannot verify stopped ledger or restore configuration") from error
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        sys.exit("usage: rollback SAVED_SERVICE_JSON")
+    try:
+        restore(Path("/etc/matrix-next/service.json"), Path(sys.argv[1]))
+    except Refused as error:
+        sys.exit(f"Rollback refused. Keep the newer installation.\n{error}")
+    print("Saved configuration restored. Keep the service stopped until the previous unit is in place.")

@@ -1,0 +1,9 @@
+[Unit]
+Description=Request a local Matrix backup if the hourly copy is overdue
+Requisite=matrix-next.service
+After=matrix-next.service
+
+[Service]
+Type=oneshot
+ExecCondition=@overdue@
+ExecStart=@systemd@/bin/systemctl kill --kill-whom=main --signal=USR1 matrix-next.service

@@ -5,6 +5,7 @@ mod config;
 pub use access::credential;
 pub use config::Config;
 mod machine;
+mod page;
 mod proof;
 mod push;
 mod storage;
@@ -15,7 +16,7 @@ use anyhow::{Result, ensure};
 use axum::{
     Json, Router,
     extract::Request,
-    http::{StatusCode, header},
+    http::StatusCode,
     middleware::{self, Next},
     response::IntoResponse,
     routing::get,
@@ -100,46 +101,44 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         .merge(account)
         .merge(notifications)
         .fallback(|| async { StatusCode::NOT_FOUND });
-    let mut router = access::protect(auth, api)
+    let router = access::protect(auth, api)
         .merge(routes)
         .route("/healthz", get(health));
-    for (route, file, mime) in [
-        ("/", "index.html", "text/html; charset=utf-8"),
-        ("/app.js", "app.js", "text/javascript"),
-        ("/app.css", "app.css", "text/css"),
-    ] {
-        let bytes = axum::body::Bytes::from(std::fs::read(cfg.page.join(file))?);
-        router = router.route(
-            route,
-            get(move || async move { ([(header::CONTENT_TYPE, mime)], bytes) }),
-        );
-    }
-    Ok(
-        router.layer(middleware::from_fn(move |req: Request, next: Next| {
-            let valid = hosts.accepts_host(req.headers());
-            async move {
-                if !valid {
-                    return StatusCode::MISDIRECTED_REQUEST.into_response();
-                }
-                let path = req.uri().path();
-                let max = if cfg_uploads && path.starts_with("/v1/uploads/") {
-                    crate::join::uploads::LIMIT
-                } else if cfg_uploads && path.ends_with(crate::PATH) {
-                    crate::http::COMMAND_LIMIT
-                } else {
-                    65536
-                };
-                let (parts, body) = req.into_parts();
-                let bytes = match tokio::time::timeout(BODY, axum::body::to_bytes(body, max)).await
-                {
-                    Err(_) => return StatusCode::REQUEST_TIMEOUT.into_response(),
-                    Ok(Err(_)) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
-                    Ok(Ok(data)) => data,
-                };
-                next.run(Request::from_parts(parts, bytes.into())).await
+    Ok(requests(
+        page::mount(router, &cfg.page)?,
+        cfg_uploads,
+        move |headers| hosts.accepts_host(headers),
+    ))
+}
+
+fn requests(
+    router: Router,
+    uploads: bool,
+    accepts: impl Fn(&axum::http::HeaderMap) -> bool + Clone + Send + Sync + 'static,
+) -> Router {
+    router.layer(middleware::from_fn(move |req: Request, next: Next| {
+        let valid = accepts(req.headers());
+        async move {
+            if !valid {
+                return StatusCode::MISDIRECTED_REQUEST.into_response();
             }
-        })),
-    )
+            let path = req.uri().path();
+            let max = if uploads && path.starts_with("/v1/uploads/") {
+                crate::join::uploads::LIMIT
+            } else if uploads && path.ends_with(crate::PATH) {
+                crate::http::COMMAND_LIMIT
+            } else {
+                65536
+            };
+            let (parts, body) = req.into_parts();
+            let bytes = match tokio::time::timeout(BODY, axum::body::to_bytes(body, max)).await {
+                Err(_) => return StatusCode::REQUEST_TIMEOUT.into_response(),
+                Ok(Err(_)) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+                Ok(Ok(data)) => data,
+            };
+            next.run(Request::from_parts(parts, bytes.into())).await
+        }
+    }))
 }
 
 const BODY: Duration = Duration::from_secs(30);
@@ -184,29 +183,37 @@ pub async fn serve(cfg: Config) -> Result<()> {
             _=term.recv()=>break,
             accepted=axum::serve::Listener::accept(&mut listener)=>accepted,
         };
-        let mut closing = shutdown.subscribe();
-        let router = hyper_util::service::TowerToHyperService::new(app.clone());
-        tokio::spawn(async move {
-            let connection = hyper::server::conn::http1::Builder::new()
-                .timer(hyper_util::rt::TokioTimer::new())
-                .header_read_timeout(HEADERS)
-                .serve_connection(hyper_util::rt::TokioIo::new(tcp), router)
-                .with_upgrades();
-            tokio::pin!(connection);
-            tokio::select! {
-                _=&mut connection=>{},
-                _=closing.changed()=>{
-                    connection.as_mut().graceful_shutdown();
-                    let _=connection.await;
-                }
-            }
-        });
+        tokio::spawn(connection(tcp, app.clone(), shutdown.subscribe()));
     }
     drop(listener);
     drop(app);
     drain(shutdown).await;
     Ok(())
 }
+
+async fn connection(
+    stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin + 'static,
+    app: Router,
+    mut closing: watch::Receiver<bool>,
+) {
+    let router = hyper_util::service::TowerToHyperService::new(app);
+    let connection = hyper::server::conn::http1::Builder::new()
+        .timer(hyper_util::rt::TokioTimer::new())
+        .header_read_timeout(HEADERS)
+        .serve_connection(hyper_util::rt::TokioIo::new(stream), router)
+        .with_upgrades();
+    tokio::pin!(connection);
+    tokio::select! {
+        _=&mut connection=>{},
+        _=closing.changed()=>{
+            connection.as_mut().graceful_shutdown();
+            let _=connection.await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod deadlines;
 
 async fn drain(shutdown: watch::Sender<bool>) {
     shutdown.send_replace(true);

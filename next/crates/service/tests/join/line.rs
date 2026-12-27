@@ -1,4 +1,5 @@
 //! Scripted frames with real SQLite reservations, transcript and account authority.
+mod cf2;
 mod login;
 mod worker_events;
 use super::*;

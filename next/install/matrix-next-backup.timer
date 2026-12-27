@@ -1,0 +1,9 @@
+[Unit]
+Description=Check the Matrix hourly backup
+
+[Timer]
+OnActiveSec=5min
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target
