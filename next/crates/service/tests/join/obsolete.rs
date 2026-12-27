@@ -128,6 +128,13 @@ async fn closed_turn_releases_controls_even_on_reopen() -> Result<()> {
             let svc = &s.lab.service;
             svc.recover(10).await?;
             s.retired(&id);
+            let op = if kind == "stop" { "halt" } else { "ok" };
+            let receipt = call(
+                svc,
+                json!({"tag":"lookup","session":SESSION,"operation":op}),
+            )
+            .await?;
+            assert_eq!(receipt["not_written"], "turn-ended");
             call(svc, prompt()).await?;
             if kind == "stop" {
                 call(svc, resume()).await?;
@@ -158,6 +165,13 @@ async fn stop_precedes_open_answer_and_resolution_proves_closure() -> Result<()>
     ));
     svc.recover(10).await?;
     s.retired(&id);
+    let receipt = call(
+        svc,
+        json!({"tag":"lookup","session":SESSION,"operation":"ok"}),
+    )
+    .await?;
+    assert_eq!(receipt["not_written"], "question-closed");
+    assert!(history(svc).await?["items"][0]["state"]["approval"].is_null());
     assert_eq!(s.peer.commands().len(), 3);
     Ok(())
 }
@@ -208,5 +222,53 @@ async fn bad_session_cannot_end_account_dispatch() -> Result<()> {
     s.drive("ensure_session").await?;
     assert!(s.lab.db.attempt(&id)?.is_none());
     assert!(history(&s.lab.service).await?["summary"]["issue"]["reason"].is_string());
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn reopen_completes_only_the_claim_with_retirement_proof() -> Result<()> {
+    let mut s = Scene::new().await?;
+    let id = s.queue("stop").await?;
+    s.reconnect(2);
+    s.feed(&ended(2, &s.turn));
+    s.lab.service.follow(SESSION, "w", 10).await?;
+    let pending = s.lab.db.unclaimed(0, 1)?.pop().unwrap();
+    // Reopen in the window between storing the proof and settling the claim.
+    let reference = a::AttemptRef {
+        session: SESSION.into(),
+        attempt_id: id.clone(),
+        epoch: 1,
+    };
+    s.lab.db.claim_with(
+        "fixture",
+        ACTOR,
+        Some(&pending.item),
+        &reference,
+        |tx, _| {
+            tx.execute(
+                "INSERT INTO service_retired VALUES(?,?,?,'turn-ended',1)",
+                (&id, SESSION, &pending.item),
+            )?;
+            Ok(())
+        },
+    )?;
+    drop(s.link);
+    let lab = s.lab.reopen();
+    unknown(lab.receipt(&id).unwrap());
+    for now in [12, 13] {
+        lab.service.recover(now).await?;
+        assert!(matches!(lab.receipt(&id), Some(Outcome::NotWritten(_))));
+    }
+    let results = lab
+        .db
+        .items(ACTOR, 0, 32)?
+        .into_iter()
+        .filter(|row| {
+            matches!(&row.item.input,
+        a::Input::EffectResult(r) if r.attempt_id==id && matches!(r.outcome,Outcome::NotWritten(_)))
+        })
+        .count();
+    assert_eq!(results, 1);
     Ok(())
 }
