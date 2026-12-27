@@ -141,7 +141,7 @@ async fn overlap_prompt_and_question_keep_one_copy() -> Result<()> {
 async fn question_and_prompt(prompt_first: bool) -> Result<()> {
     let s = Scene::new().await?;
     let svc = &s.lab.service;
-    s.feed(&event(2,json!({"event":"permission_request","request_id":"rq","tool_call":{"title":"Continue?"},"options":[{"option_id":"yes"}]})));
+    s.feed(&event(2,json!({"event":"permission_request","request_id":"rq","tool_call":{"title":"Continue?"},"options":[{"optionId":"yes"}]})));
     // Race both orders. The worker can enter the durable inbox
     // before the command prepares its snapshot in the session lane.
     let request = post(svc, prompt());
@@ -508,7 +508,7 @@ async fn answer_next_question(offline: bool) -> Result<()> {
 async fn long_open_question_allows_a_durable_queued_prompt() -> Result<()> {
     const LATER: u64 = 3 * 60 * 60 * 1000;
     let mut s = Scene::new().await?;
-    s.feed(&event(2,json!({"event":"permission_request","request_id":"rq","tool_call":{"title":"Continue?"},"options":[{"option_id":"yes"}]})));
+    s.feed(&event(2,json!({"event":"permission_request","request_id":"rq","tool_call":{"title":"Continue?"},"options":[{"optionId":"yes"}]})));
     s.lab.service.recover(7).await?;
     s.lab.service = s.lab.service.clone().with_clock(|| LATER);
     s.lab.service.recover(LATER).await?;
