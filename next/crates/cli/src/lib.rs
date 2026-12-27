@@ -30,6 +30,8 @@ enum Action {
         #[arg(allow_hyphen_values = true)]
         text: Body,
     },
+    /// Resume a stopped queue as a person.
+    Resume { operation: Id, session: Id },
     /// Stop the specified pending prompt and keep its text.
     Stop {
         operation: Id,
@@ -86,6 +88,11 @@ impl From<Action> for Request {
                 operation,
                 session,
                 text,
+            }),
+            Action::Resume { operation, session } => Self::Resume(Resume {
+                tag: ResumeTag::Resume,
+                operation,
+                session,
             }),
             Action::Stop {
                 operation,
@@ -171,13 +178,14 @@ impl Cli {
                 .ok_or("prompt absent from history")?;
             match &item.state {
                 Visible::Delivered(_) => return Ok((0, serde_json::json!(item))),
-                Visible::Kept(_) => return Ok((2, serde_json::json!(item))),
+                Visible::Unknown(_) => return Ok((3, serde_json::json!(item))),
+                Visible::Ended(_) | Visible::Kept(_) => return Ok((2, serde_json::json!(item))),
                 Visible::Waiting(w)
                     if matches!(w.reason, Wait::Unknown(_) | Wait::Unavailable(_)) =>
                 {
                     return Ok((3, serde_json::json!(item)));
                 }
-                Visible::Waiting(_) => {
+                Visible::Running(_) | Visible::Sending(_) | Visible::Waiting(_) => {
                     tokio::time::sleep_until(
                         deadline.min(tokio::time::Instant::now() + Duration::from_secs(1)),
                     )

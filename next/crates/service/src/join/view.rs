@@ -1,0 +1,225 @@
+use super::*;
+use a::Outcome;
+use ledger::Status;
+
+fn unknown(session: &str, id: &str) -> Unknown {
+    Unknown {
+        tag: UnknownTag::Unknown,
+        attempt_id: id.into(),
+        link: format!("/sessions/{session}"),
+    }
+}
+fn waiting(reason: Wait) -> Visible {
+    Visible::Waiting(Waiting {
+        tag: WaitingTag::Waiting,
+        reason,
+    })
+}
+fn can_read(owner: &Principal, reg: &Registration) -> bool {
+    owner == &reg.owner || matches!(owner, Principal::Person(_))
+}
+
+impl Joined {
+    pub(super) fn summary(&self, session: &str, reg: &Registration) -> Result<Summary> {
+        let first = self.db.read(&key(session), Some(1))?;
+        let start = match first {
+            None => Start::Pending(Pending {
+                tag: PendingTag::Waiting,
+                reason: "waiting for admission".into(),
+            }),
+            Some(t) => match t.proposal.effects.first() {
+                None => Start::Held(Held {
+                    tag: HeldTag::Held,
+                    reason: t
+                        .proposal
+                        .log
+                        .first()
+                        .cloned()
+                        .unwrap_or_else(|| "held".into()),
+                }),
+                Some(e) => match self.db.attempt(&e.effect_id)? {
+                    Some((_, _, Some(Outcome::Written(_)))) => Start::Ready(Ready {
+                        tag: ReadyTag::Ready,
+                    }),
+                    Some((_, _, Some(Outcome::NotWritten(n)))) => Start::Refused(Refused {
+                        tag: RefusedTag::Refused,
+                        reason: n.proof,
+                    }),
+                    Some(_) => Start::Unknown(unknown(session, &e.effect_id)),
+                    None => Start::Starting(Starting {
+                        tag: StartingTag::Starting,
+                        attempt_id: e.effect_id.clone(),
+                    }),
+                },
+            },
+        };
+        Ok(Summary {
+            session: session.into(),
+            provider: reg.provider.clone(),
+            start,
+        })
+    }
+
+    fn visible(&self, session: &str, status: Status, state: &Value) -> Result<Visible> {
+        let unavailable = |s: &str| {
+            waiting(Wait::Unavailable(Unavailable {
+                tag: UnavailableTag::Unavailable,
+                reason: s.into(),
+            }))
+        };
+        Ok(match status {
+            Status::Waiting if state.is_null() || self.catalog.pin("session").is_err() => {
+                unavailable("session Pack unavailable")
+            }
+            Status::Waiting if state["cursor"]["stopped"] == true => {
+                unavailable("stopped, waiting for a person to resume")
+            }
+            Status::Waiting => waiting(Wait::Queued(Queued {
+                tag: QueuedTag::Queued,
+            })),
+            Status::Held => unavailable("review required"),
+            Status::Possible(attempt) => Visible::Sending(Sending {
+                tag: SendingTag::Sending,
+                attempt_id: attempt.attempt_id,
+            }),
+            Status::Recorded(attempt, Outcome::Unknown(_)) => {
+                Visible::Unknown(unknown(session, &attempt.attempt_id))
+            }
+            Status::Recorded(_, Outcome::NotWritten(n)) => Visible::Kept(Kept {
+                tag: KeptTag::Kept,
+                reason: n.proof,
+            }),
+            Status::Recorded(attempt, Outcome::Written(_)) => {
+                let id = attempt.attempt_id;
+                if let Some(item) = self.db.item(&key(session), &format!("end:{id}"))? {
+                    let a::Input::WorkerEvent(w) = item.input else {
+                        bail!("missing worker event")
+                    };
+                    let data: Value = serde_json::from_str(&w.payload)?;
+                    if let Some(text) = data["text"].as_str() {
+                        return Ok(Visible::Delivered(Delivered {
+                            tag: DeliveredTag::Delivered,
+                            reply: text.chars().take(8192).collect(),
+                            reference: None,
+                        }));
+                    }
+                    return Ok(Visible::Ended(Ended {
+                        tag: EndedTag::Ended,
+                        reason: "worker ended the turn without a reply".into(),
+                    }));
+                }
+                let open = state["decisions"].as_array().and_then(|all| {
+                    all.iter().find(|d| {
+                        d["closed"] == false
+                            && d["answer_id"].is_null()
+                            && d["question"]["source"]["attempt_id"] == id
+                    })
+                });
+                let approval=open.and_then(|d|{
+                    let q=&d["question"];
+                    serde_json::from_value(json!({"tag":"approval","epoch":q["source"]["epoch"],"sequence":q["source"]["sequence"],"request":q["request"],"question":q["text"],"options":q["options"]})).ok()
+                });
+                Visible::Running(Running {
+                    tag: RunningTag::Running,
+                    approval,
+                })
+            }
+        })
+    }
+
+    fn page(&self, session: &str, reg: &Registration) -> Result<RecordPage> {
+        let (_, operations) = self.index::<Vec<String>>(&format!("intake:{session}"))?;
+        let actor = key(session);
+        let state = match self.db.read(&actor, None)? {
+            Some(t) => serde_json::from_str(&t.proposal.state).unwrap_or(Value::Null),
+            None => json!({}),
+        };
+        let mut items = Vec::new();
+        for op in std::iter::once(&reg.creation).chain(&operations) {
+            let id = command(op);
+            let data = self.message(session, &id)?;
+            let Some(text) = data["first"]["text"]
+                .as_str()
+                .or_else(|| data["prompt"]["text"].as_str())
+            else {
+                continue;
+            };
+            let status = self.db.item(&actor, &id)?.context("missing item")?.status;
+            items.push(Entry {
+                prompt: op.clone(),
+                text: text.into(),
+                state: self.visible(session, status, &state)?,
+            });
+        }
+        Ok(RecordPage {
+            tag: RecordTag::Record,
+            summary: self.summary(session, reg)?,
+            items,
+        })
+    }
+
+    pub(super) fn check_action(
+        &self,
+        session: &str,
+        reg: &Registration,
+        r: &Request,
+    ) -> Result<()> {
+        let page = self.page(session, reg)?;
+        match r{
+            Request::Prompt(x)=>{
+                ensure!(page.items.len()<32,"history full");
+                ensure!(!page.items.iter().any(|i|i.text==x.text && matches!(i.state,Visible::Unknown(_)|Visible::Sending(_))),"unknown attempt");
+            }
+            Request::Approve(x)=>ensure!(page.items.iter().any(|i|matches!(&i.state,Visible::Running(Running{approval:Some(q),..}) if q.epoch==x.epoch && q.sequence==x.sequence && q.request==x.request && q.options.contains(&x.option))),"stale approval"),
+            Request::Stop(x)=>ensure!(page.items.iter().any(|i| i.prompt==x.prompt && matches!(i.state,Visible::Running(_))),"not running"),
+            Request::Resume(_)=>{},
+            _=>bail!("invalid action"),
+        }
+        Ok(())
+    }
+
+    pub(super) fn read(&self, owner: &Principal, r: &Request) -> Result<Response> {
+        let (_, directory) = self.register()?;
+        let session = match r {
+            Request::ListSessions(_) => {
+                return Ok(Response::Listing(Listing {
+                    tag: ListingTag::Listing,
+                    sessions: directory
+                        .iter()
+                        .filter(|(_, reg)| can_read(owner, reg))
+                        .map(|(s, reg)| self.summary(s, reg))
+                        .collect::<Result<_>>()?,
+                }));
+            }
+            Request::History(h) => &h.session,
+            Request::Lookup(h) => &h.session,
+            Request::Reasons(h) => &h.session,
+            _ => bail!("not a read"),
+        };
+        let reg = directory
+            .get(session)
+            .filter(|r| can_read(owner, r))
+            .context("missing session")?;
+        let mut page = self.page(session, reg)?;
+        if let Request::Lookup(x) = r {
+            ensure!(
+                x.operation == reg.creation
+                    || self
+                        .db
+                        .attempt(&x.operation)?
+                        .is_some_and(|(_, a, _)| a.session == *session),
+                "unknown attempt"
+            );
+            return Ok(Response::LookupResult(LookupResult {
+                tag: LookupResultTag::LookupResult,
+                operation: x.operation.clone(),
+                record: page,
+            }));
+        }
+        if matches!(r, Request::Reasons(_)) {
+            page.items
+                .retain(|i| !matches!(i.state, Visible::Delivered(_)))
+        }
+        Ok(Response::RecordPage(page))
+    }
+}
