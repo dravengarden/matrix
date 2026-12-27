@@ -151,7 +151,7 @@ async fn concurrent_replay_does_not_duplicate_or_retarget() {
 #[tokio::test]
 async fn uncertainty_is_visible_without_a_second_draft_or_send() {
     let s = Server::fixture(Fixture::LostStart).await;
-    let unknown = json!({"tag":"unknown","link":"/previous/sessions/s"});
+    let unknown = json!({"tag":"unknown","attempt_id":"c","link":"/previous/sessions/s"});
     assert_eq!(s.call(CREATE).await["start"], unknown);
     assert_eq!(s.call(CREATE).await["start"], unknown);
     s.refuse(FIRST, "session").await;
@@ -169,6 +169,7 @@ async fn uncertainty_is_visible_without_a_second_draft_or_send() {
         "request",
     )
     .await;
+    let unknown = json!({"tag":"unknown","attempt_id":"a","link":"/previous/sessions/s"});
     let rows = s.page("reasons").await;
     assert_eq!(rows.len(), 2);
     assert_eq!(
@@ -285,4 +286,133 @@ async fn create_preserves_first_text_and_only_its_exact_approval_can_settle_it()
     let pending = lost.page("reasons").await;
     assert_eq!(pending[0]["text"], "begin here");
     assert_eq!(pending[0]["state"]["reason"]["tag"], "unknown");
+}
+
+#[tokio::test]
+async fn unknown_text_cannot_be_submitted_again_under_a_fresh_id() {
+    let s = Server::fixture(Fixture::LostWrite).await;
+    s.accept(CREATE).await;
+    s.accept(FIRST).await;
+    s.accept(APPROVE).await;
+    s.refuse(&["prompt", "copy", "s", FIRST[3]], "text").await;
+    assert_eq!(s.page("history").await.len(), 1);
+}
+
+#[tokio::test]
+async fn lookup_is_bound_to_the_original_start_and_cannot_create() {
+    let s = Server::fixture(Fixture::LostStartFound).await;
+    s.refuse(&["lookup", "s", "c"], "session").await;
+    s.accept(CREATE).await;
+    assert_eq!(s.call(CREATE).await["start"]["tag"], "unknown");
+    s.refuse(&["lookup", "s", "different"], "operation").await;
+    s.refuse(FIRST, "session").await;
+    let result = s.call(&["lookup", "s", "c"]).await;
+    assert_eq!(result["record"]["summary"]["start"]["tag"], "ready");
+    assert_eq!(s.call(&["lookup", "s", "c"]).await, result);
+    s.accept(FIRST).await;
+    assert_eq!(
+        s.call(&["list"]).await["sessions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let lost = Server::fixture(Fixture::LostStart).await;
+    lost.accept(CREATE).await;
+    assert_eq!(
+        lost.call(&["lookup", "s", "c"]).await["record"]["summary"]["start"]["tag"],
+        "unknown"
+    );
+    lost.refuse(FIRST, "session").await;
+}
+
+#[tokio::test]
+async fn a_remote_draft_is_never_a_local_send_option() {
+    let s = Server::fixture(Fixture::HeldAsDraft).await;
+    s.accept(CREATE).await;
+    s.accept(FIRST).await;
+    s.accept(APPROVE).await;
+    s.accept(APPROVE).await;
+    s.refuse(&["prompt", "copy", "s", FIRST[3]], "text").await;
+    s.refuse(&["stop", "stop", "s", "p"], "prompt").await;
+    s.refuse(
+        &["approve", "again", "s", "p", "allow", "1", "1"],
+        "request",
+    )
+    .await;
+    let rows = s.page("reasons").await;
+    assert_eq!(
+        rows,
+        vec![
+            json!({"prompt":"p","text":FIRST[3],"state":{"tag":"waiting","reason":{"tag":"unknown","attempt_id":"a","link":"/previous/sessions/s"}}})
+        ]
+    );
+    assert_eq!(rows, s.page("history").await);
+    assert_eq!(
+        s.call(&["lookup", "s", "a"]).await["record"]["items"],
+        json!(rows)
+    );
+}
+
+#[tokio::test]
+async fn native_reads_survive_pack_failure_without_losing_an_accepted_item() {
+    use service::fake::PackFailure;
+    let fake = Fake::new("fixture".into(), Fixture::Normal);
+    let s = Server::serve(router(fake.clone())).await;
+    s.accept(CREATE).await;
+    s.accept(FIRST).await;
+    s.accept(APPROVE).await;
+    s.accept(SECOND).await;
+    s.accept(&["stop", "st", "s", "q"]).await;
+    s.accept(&["prompt", "pending", "s", "later"]).await;
+    for failure in [
+        PackFailure::Failed,
+        PackFailure::Timeout,
+        PackFailure::Limit,
+        PackFailure::Unreadable,
+    ] {
+        fake.set_pack_failure(Some(failure));
+        s.accept(FIRST).await;
+        s.refuse(&["prompt", "new", "s", "refuse"], "operation")
+            .await;
+        let rows = s.page("history").await;
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0]["state"]["tag"], "delivered");
+        assert_eq!(rows[0]["text"], FIRST[3]);
+        assert_eq!(rows[1]["state"]["tag"], "kept");
+        assert_eq!(rows[1]["text"], "two");
+        assert_eq!(rows[2]["state"]["reason"]["tag"], "unavailable");
+        assert_eq!(rows[2]["text"], "later");
+        assert_eq!(s.page("reasons").await, rows[1..]);
+    }
+    fake.set_pack_failure(None);
+    assert_eq!(
+        s.page("history").await[2]["state"]["reason"]["tag"],
+        "approval"
+    );
+}
+
+#[tokio::test]
+async fn lookup_only_settles_the_matching_write() {
+    let s = Server::fixture(Fixture::LostWriteFound).await;
+    s.accept(CREATE).await;
+    s.accept(FIRST).await;
+    s.accept(APPROVE).await;
+    s.accept(SECOND).await;
+    s.accept(&["create", "other", "t", "fixture"]).await;
+    s.refuse(&["lookup", "t", "a"], "operation").await;
+    s.refuse(&["lookup", "s", "p"], "operation").await;
+    let before = s.page("history").await;
+    assert_eq!(before[0]["state"]["reason"]["attempt_id"], "a");
+    assert_eq!(before[1]["state"]["reason"]["tag"], "queued");
+    let result = s.call(&["lookup", "s", "a"]).await;
+    assert_eq!(result["record"]["items"][0]["state"]["tag"], "delivered");
+    assert_eq!(
+        result["record"]["items"][1]["state"]["reason"]["tag"],
+        "approval"
+    );
+    assert_eq!(result, s.call(&["lookup", "s", "a"]).await);
+    s.accept(APPROVE).await;
+    assert_eq!(s.page("history").await.len(), 2);
 }
