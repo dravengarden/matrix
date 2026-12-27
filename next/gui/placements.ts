@@ -126,7 +126,7 @@ function mount(dialog: HTMLElement, close: HTMLButtonElement, ports: Ports): voi
       return;
     }
     wait("Loading choices…");
-    const response = await ports.call("/v1/projects", { signal: AbortSignal.timeout(10000) });
+    const response = await ports.call("/v1/projects", { signal: AbortSignal.timeout(30_000) });
     if (!response.ok) {
       ready("Cannot load choices. Check your sign-in and connection.");
       return;

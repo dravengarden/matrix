@@ -280,10 +280,10 @@ export class Matrix {
   }
 
   async connect(send: Send, offers?: unknown): Promise<void> {
-    this.#actions.reset(offers);
     const generation = ++this.#generation;
-    const rows = await this.#listing();
+    const [rows, offered] = await Promise.all([this.#listing(), offers]);
     if (generation !== this.#generation) return;
+    this.#actions.reset(offered);
     send({ type: "sessions", sessions: rows.map((row) => this.#meta(row)) });
     send({ type: "machines", revision: 1, machines: [], resync: true });
     for (const [state, value] of [

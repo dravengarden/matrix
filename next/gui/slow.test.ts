@@ -1,0 +1,193 @@
+import { expect, test } from "bun:test";
+import { record } from "../crates/service/contract.generated.ts";
+
+// Every wait runs twenty times faster, the proportions stay.
+const FASTER = 20;
+interface Opened {
+  readonly seen: readonly string[];
+  readonly closed: Promise<number>;
+  readonly line: WebSocket;
+}
+
+const row = (session: string) => ({
+  session,
+  title: session,
+  provider: "codex",
+  project: "demo",
+  created_ms: 1,
+  changed_ms: 1,
+  last: 0,
+  activity: "idle",
+  approvals: 0,
+  questions: 0,
+  queued: 0,
+  start: { tag: "ready" },
+});
+
+let delay = 0;
+let late: string | undefined;
+let silent: string | undefined;
+let pages = 1;
+let asked: string[] = [];
+let commands: string[] = [];
+const network = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+  const path = new URL(input instanceof Request ? input.url : input, "https://fixture.invalid")
+    .pathname;
+  const body = typeof init?.body === "string" ? init.body : "";
+  asked.push(path);
+  if (path === "/v1/commands") commands.push(body);
+  await new Promise<void>((resolve, reject) => {
+    init?.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+    if (path !== silent) setTimeout(resolve, path === late ? 4000 : delay);
+  });
+  if (path === "/v1/me")
+    return Response.json({ person: "p", expires_ms: Date.now() + 1_000_000 });
+  if (path === "/v1/projects") return Response.json({ accounts: [], projects: [] });
+  if (path === "/v1/watch")
+    return new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode("{}\n"));
+        },
+      }),
+    );
+  const page = commands.length;
+  return Response.json({
+    tag: "listing",
+    sessions: [row("n-" + String(page))],
+    ...(page < pages ? { next: { position: page } } : {}),
+  });
+};
+
+test("a slow answer to each request still connects, a missing one does not", async () => {
+  const originals = new Map<string, PropertyDescriptor | undefined>();
+  const store = new Map<string, string>();
+  const wait = globalThis.setTimeout;
+  const every = globalThis.setInterval;
+  const limit = AbortSignal.timeout.bind(AbortSignal);
+  let start: () => void = () => undefined;
+  const target = new EventTarget();
+  const globals = {
+    fetch: network,
+    WebSocket: class {},
+    location: new URL("https://fixture.invalid"),
+    document: {
+      currentScript: { dataset: { old: "off" } },
+      readyState: "loading",
+      addEventListener: (type: string, run: () => void) => {
+        if (type === "DOMContentLoaded") start = run;
+      },
+      hidden: true,
+      // Counts as a dialog that is there already: this test draws nothing.
+      querySelector: () => true,
+    },
+    dispatchEvent: target.dispatchEvent.bind(target),
+    localStorage: {
+      get length() {
+        return store.size;
+      },
+      key: (at: number) => [...store.keys()][at] ?? null,
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => store.set(key, value),
+      removeItem: (key: string) => store.delete(key),
+    },
+    setTimeout: (run: () => void, ms = 0) => wait(run, ms / FASTER),
+    setInterval: (run: () => void, ms = 0) => every(run, ms / FASTER),
+  };
+  for (const key of [
+    ...Object.keys(globals),
+    "matrixNewAccess",
+    "matrixOnlyNew",
+    "matrixQueue",
+    "matrixSteer",
+    "CowboyDeviceProof",
+  ])
+    originals.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+  const open = (): Opened => {
+    commands = [];
+    asked = [];
+    const seen: string[] = [];
+    const line = new WebSocket("wss://fixture.invalid/ws", ["one"]);
+    line.onmessage = (event: MessageEvent<string>) => {
+      const message: unknown = JSON.parse(event.data);
+      if (record(message)) seen.push(String(message["type"]));
+    };
+    const closed = new Promise<number>((resolve) => {
+      line.onclose = (event) => resolve(event.code);
+    });
+    return { seen, closed, line };
+  };
+  const has = (opened: Opened, type: string) => opened.seen.includes(type);
+  const send = (opened: Opened) =>
+    opened.line.send(
+      JSON.stringify({ type: "submit", session_id: "n-1", text: "early", cmid: "c" }),
+    );
+  const sent = () => commands.some((body) => !body.includes('"list"'));
+  try {
+    Object.assign(globalThis, globals);
+    AbortSignal.timeout = (ms) => limit(ms / FASTER);
+    // Another test may have loaded the joined form of the same module already.
+    const page: string = "./install.ts?old-off";
+    await import(page);
+    start();
+    while (Reflect.get(globalThis, "matrixNewAccess") !== "ready")
+      await new Promise((resolve) => wait(resolve, 5));
+    for (const [ms, count, slowest] of [
+      [1500, 1, undefined],
+      [3000, 1, undefined],
+      [3000, 2, undefined],
+      [9000, 1, undefined],
+      [300, 1, "/v1/me"],
+      [300, 1, "/v1/watch"],
+      [300, 1, "/v1/projects"],
+      [300, 1, "/v1/commands"],
+    ] as const) {
+      delay = ms;
+      pages = count;
+      late = slowest;
+      const opened = open();
+      const began = Date.now();
+      while (!has(opened, "bootstrap_complete")) {
+        if (opened.line.readyState === WebSocket.CLOSED) throw new Error("cut at " + String(ms));
+        if (opened.line.readyState === WebSocket.OPEN) send(opened);
+        await new Promise((resolve) => wait(resolve, 5));
+      }
+      const took = (Date.now() - began) * FASTER;
+      // The sign-in, the watch and the offers do not wait for each other.
+      expect(took).toBeLessThan((1 + count) * ms + (late === undefined ? 0 : 4000) + 2000);
+      expect(asked.filter((path) => path === "/v1/watch")).toHaveLength(1);
+      expect(commands).toHaveLength(count);
+      expect(sent()).toBe(false);
+      // The GUI gives a quiet line 8 seconds.
+      if (took > 8000) expect(opened.seen[0]).toBe("ping");
+      opened.line.close();
+    }
+    delay = 100;
+    pages = 1;
+    late = undefined;
+    for (const path of ["/v1/me", "/v1/watch", "/v1/commands"]) {
+      silent = path;
+      const opened = open();
+      const began = Date.now();
+      const early = setInterval(() => send(opened), 100);
+      expect(await opened.closed).toBe(1006);
+      clearInterval(early);
+      const took = (Date.now() - began) * FASTER;
+      expect(took).toBeGreaterThan(14_000);
+      expect(took).toBeLessThan(20_000);
+      expect(has(opened, "bootstrap_complete")).toBe(false);
+      expect(sent()).toBe(false);
+    }
+    // The sign-in answered just before. The next attempt does not ask again.
+    silent = undefined;
+    const last = open();
+    while (!has(last, "bootstrap_complete")) await new Promise((resolve) => wait(resolve, 5));
+    expect(asked).not.toContain("/v1/me");
+    last.line.close();
+  } finally {
+    AbortSignal.timeout = limit;
+    for (const [key, value] of originals)
+      if (value === undefined) Reflect.deleteProperty(globalThis, key);
+      else Object.defineProperty(globalThis, key, value);
+  }
+}, 20_000);

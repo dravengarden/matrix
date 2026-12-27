@@ -28,6 +28,8 @@ const sessions = new Map<string, Prompt[]>();
 let commands: Json[] = [];
 let requests: string[] = [];
 let held = 0;
+/** How long the next answer of the service takes, like on a slow mobile line. */
+let slow: (() => number) | undefined;
 const pages = new Set<ServerResponse>();
 const at = Date.now() - 60_000;
 const history = (id: string): string => "History of " + id;
@@ -125,6 +127,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     reply.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(value));
   };
   requests.push(path);
+  if (path.startsWith("/v1/")) await pause(slow?.() ?? 0);
   if (path === "/v1/me") return json({ person: "fixture", expires_ms: Date.now() + 3_600_000 });
   if (path === "/v1/projects")
     return json({
@@ -186,7 +189,7 @@ async function send(page: Page, phone: boolean, timeout: number): Promise<void> 
 }
 const prompts = (): Json[] => commands.filter((row) => row["tag"] === "prompt");
 async function until(what: string, check: () => boolean | Promise<boolean>): Promise<void> {
-  const end = Date.now() + 15_000;
+  const end = Date.now() + (slow === undefined ? 15_000 : 45_000);
   while (!(await check())) {
     if (Date.now() > end) throw new Error("timeout: " + what);
     await pause(50);
@@ -232,20 +235,51 @@ const cases: Readonly<
     await page.reload();
     await settle(page, phone, id);
   },
-  // Past four seconds the adapter gives up waiting and shows its saved rows.
+  // The list takes longer than the GUI allows a quiet line.
   async silent(context, url, phone) {
     const page = await opened(context, url, phone);
     const id = "n-elsewhere";
     sessions.set(id, []);
-    held = 7000;
+    held = 9000;
     commands = [];
     await page.goto(url + "?session=" + id);
     await editorOf(page, phone).waitFor();
-    await pause(5000);
+    await pause(7000);
     void pause(3000).then(() => {
       held = 0;
     });
     await settle(page, phone, id);
+  },
+  // The whole start takes longer than any single limit, and still ends connected.
+  async slow(context, url, phone) {
+    await line(context, url, phone, () => 1500);
+  },
+  async slower(context, url, phone) {
+    await line(context, url, phone, () => 3000);
+  },
+  // A long round trip, and every third answer takes four seconds.
+  async uneven(context, url, phone) {
+    let answers = 0;
+    await line(context, url, phone, () => (++answers % 3 === 0 ? 4000 : 300));
+  },
+  // Without a live list the page says so and sends nothing.
+  async unanswered(context, url, phone) {
+    const page = await opened(context, url, phone);
+    held = 60_000;
+    commands = [];
+    await page.goto(url + "?session=n-second");
+    await type(page, phone, "to a silent service");
+    for (const end = Date.now() + 25_000; Date.now() < end; ) {
+      await send(page, phone, 700);
+      await pause(1500);
+      await page
+        .getByText(/Connecting to Matrix|Reconnecting|Can't reach Matrix/)
+        .filter({ visible: true })
+        .first()
+        .waitFor();
+    }
+    assert.deepEqual(prompts(), [], "sent without a live list");
+    assert(commands.length > 1, "it asks again");
   },
   async missing(context, url, phone) {
     const page = await opened(context, url, phone);
@@ -278,8 +312,30 @@ const cases: Readonly<
   },
 };
 
+async function line(
+  context: BrowserContext,
+  url: string,
+  phone: boolean,
+  delay: () => number,
+): Promise<void> {
+  const page = await opened(context, url, phone);
+  slow = delay;
+  commands = [];
+  requests = [];
+  await page.goto(url + "?session=n-second");
+  const notice = page.getByText("Connecting to Matrix", { exact: false });
+  await notice.waitFor();
+  await settle(page, phone, "n-second");
+  // One attempt was enough and nothing was asked twice.
+  assert.equal(commands.filter((row) => row["tag"] === "list").length, 1, "one list");
+  for (const path of ["/v1/me", "/v1/watch"])
+    assert.equal(requests.filter((asked) => asked === path).length, 1, path);
+  assert.equal(await notice.count(), 0, "the notice goes away");
+}
+
 async function opened(context: BrowserContext, url: string, phone: boolean): Promise<Page> {
   held = 0;
+  slow = undefined;
   requests = [];
   sessions.clear();
   for (const id of ["n-first", "n-second", "n-third"]) sessions.set(id, []);
@@ -319,7 +375,7 @@ const saved = (page: Page): Promise<boolean> =>
 /** Type and send at once, then again once the list is there. */
 async function settle(page: Page, phone: boolean, id: string): Promise<void> {
   const early = "early " + id;
-  const waiting = held > 0;
+  const waiting = held > 0 || slow !== undefined;
   if (waiting) {
     await editorOf(page, phone).waitFor();
     await type(page, phone, early);

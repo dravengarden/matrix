@@ -9,6 +9,7 @@ import { Matrix } from "./line.ts";
 import { Service } from "./service.ts";
 import type { Json } from "./wire.ts";
 
+import { connecting, settled } from "./waiting.ts";
 import { installPlacements, supported } from "./placements.ts";
 import { accountAction } from "./address.ts";
 import { LATER } from "./held.ts";
@@ -50,6 +51,8 @@ function activate(line: Line): void {
 let state: Access | undefined;
 let expires = 0;
 let timer: ReturnType<typeof setTimeout> | undefined;
+/** When the service last confirmed this sign-in for a line that is not open yet. */
+let confirmed = 0;
 
 let unmount: (() => void) | undefined;
 let signOutGeneration = 0;
@@ -69,6 +72,10 @@ function publish(next: Access, finishReply = false): void {
       : undefined;
   Object.assign(globalThis, { matrixNewAccess: state });
   globalThis.dispatchEvent(new CustomEvent("matrix-new-access", { detail: { state } }));
+  if (next === "signed-out") {
+    confirmed = 0;
+    settled();
+  }
   if (next !== "ready") {
     const line = active;
     // Block new work immediately. Let the command handler deliver its
@@ -209,6 +216,7 @@ async function check(signal: AbortSignal): Promise<boolean> {
     timer = setTimeout(() => publish("signed-out"), Math.min(2147483647, expires - Date.now()));
   }
   publish(next);
+  confirmed = next === "ready" ? Date.now() : 0;
   return next === "ready";
 }
 
@@ -313,6 +321,12 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
 }
 Object.assign(globalThis, { fetch: intercepted });
 
+/** How long the service may take for one answer while a line is opened. The
+ *  joined page has two sides to wait for and keeps its one short limit. */
+const ANSWER_MS = migrating ? 4000 : 15_000;
+/** A sign-in confirmed for the page or for a failed attempt counts this long. */
+const KEPT_MS = 30_000;
+
 class Line extends EventTarget {
   static readonly CONNECTING = 0;
   static readonly OPEN = 1;
@@ -327,7 +341,15 @@ class Line extends EventTarget {
   onerror: ((event: Event) => void) | null = null;
   readonly #end = new AbortController();
   readonly #both = new Both(saved(), (message) => this.#emit(message));
-  readonly #matrix = new Matrix(new Service(call));
+  readonly #matrix = new Matrix(
+    new Service(async (path, init) => {
+      const reply = await call(path, init);
+      if (reply.ok) this.#answered();
+      return reply;
+    }),
+  );
+  #limit: ReturnType<typeof setTimeout> | undefined;
+  readonly #alive: ReturnType<typeof setInterval> | undefined;
   readonly #lostSides = new Set<Side>();
   connected(): Matrix | undefined {
     return this.#both.up.has("new") && state === "ready" ? this.#matrix : undefined;
@@ -346,12 +368,35 @@ class Line extends EventTarget {
     else if (migrating) this.#lost("old");
 
     this.#newSide().catch(() => this.#lost("new"));
-    // A side that stays silent must not keep the other one from working.
-    setTimeout(() => {
+    this.#wait();
+    if (migrating) return;
+    connecting();
+    // The GUI drops a line that is quiet for 8 seconds. It counts as connected,
+    // and sends, after the live list alone.
+    this.#alive = setInterval(() => this.#emit({ type: "ping" }), 3000);
+  }
+
+  // A side that stays silent must not keep the other one from working.
+  #wait(): void {
+    clearTimeout(this.#limit);
+    this.#limit = setTimeout(() => {
       if (this.readyState === Line.CLOSED || this.#both.open) return;
       if (this.#both.up.size === 0) return this.#finish(1006, false);
       for (const side of sides) if (!this.#both.up.has(side)) this.#lost(side);
-    }, 4000);
+    }, ANSWER_MS);
+  }
+
+  // Without an old side the limit is one per answer: a slow line gets through
+  // step by step.
+  #answered(): void {
+    if (!migrating && this.readyState !== Line.CLOSED && !this.#both.open) this.#wait();
+  }
+
+  #connected(): void {
+    clearInterval(this.#alive);
+    if (!this.#both.up.has("new")) return;
+    confirmed = 0;
+    settled();
   }
 
   #emit(message: Json): void {
@@ -374,7 +419,11 @@ class Line extends EventTarget {
     if (this.#lostSides.has(side)) return;
     this.#lostSides.add(side);
     if (side === "old") this.#old?.close();
-    else if (state !== "signed-out") publish("away");
+    else if (state !== "signed-out") {
+      publish("away");
+      // The GUI's own waits then lead to the next attempt.
+      if (!migrating && !this.#both.settled("old")) return this.#finish(1006, false);
+    }
     this.#both.missing(side);
     if (this.#both.open && this.#both.up.size === 0) return this.#finish(1006, false);
     if (side === "new" || migrating) this.#await(side).catch(() => this.#finish(1012, false));
@@ -409,21 +458,34 @@ class Line extends EventTarget {
 
   async #newSide(): Promise<void> {
     try {
-      if (!(await check(this.#end.signal))) return this.#lost("new");
-      if (!migrating) {
-        if (this.#end.signal.aborted || state !== "ready") return this.#lost("new");
-        this.#both.deviceOnly(deviceRows(saved().read("old") ?? []));
-      }
+      // The sign-in and the watch do not depend on each other. Nothing of the
+      // new side is read or shown before both have answered.
+      const kept = !migrating && Date.now() < Math.min(expires, confirmed + KEPT_MS);
+      if (kept) publish("ready");
+      const open = !migrating && state === "ready" && Date.now() < expires;
+      const signed = kept ? Promise.resolve(true) : check(this.#end.signal);
+      if (!open && !(await signed)) return this.#lost("new");
       const offers = network("/v1/projects", {
         cache: "no-store",
         redirect: "error",
-        signal: AbortSignal.any([this.#end.signal, AbortSignal.timeout(2500)]),
+        signal: AbortSignal.any([this.#end.signal, AbortSignal.timeout(migrating ? 2500 : ANSWER_MS)]),
       })
         .then(async (r): Promise<unknown> => (r.ok ? await r.json() : undefined))
         .catch(() => undefined);
       const notices = this.#matrix.watch(this.#end.signal);
+      const [greeting, ready] = await Promise.all([
+        notices.next(),
+        signed.then((ok) => {
+          if (migrating || !ok) return ok;
+          if (this.#end.signal.aborted || state !== "ready") return false;
+          this.#answered();
+          this.#both.deviceOnly(deviceRows(saved().read("old") ?? []));
+          return true;
+        }),
+      ]);
+      if (!ready) return this.#lost("new");
       // The first line proves the connection. Notices start before the list is read.
-      if ((await notices.next()).done === true) throw new Error("watch");
+      if (greeting.done === true) throw new Error("watch");
       await this.#matrix.connect(
         (message) => {
           // While the old server exists, titles, order, folders and Machines come from there.
@@ -433,8 +495,9 @@ class Line extends EventTarget {
           if (!this.#end.signal.aborted && !(migrating && shared))
             this.#both.receive("new", message);
         },
-        await offers,
+        offers.finally(() => this.#answered()),
       );
+      this.#connected();
       for await (const session of notices) {
         if (session === null) this.#both.receive("new", { type: "ping" });
         else if (session.startsWith("n-")) await this.#matrix.changed(session);
@@ -448,6 +511,9 @@ class Line extends EventTarget {
   #finish(code: number, wasClean: boolean): void {
     if (this.readyState === Line.CLOSED) return;
     this.readyState = Line.CLOSED;
+    clearTimeout(this.#limit);
+    clearInterval(this.#alive);
+    if (!migrating && state !== "signed-out") connecting();
     if (active === this) {
       active = undefined;
       clearTimeout(timer);
@@ -515,9 +581,11 @@ Object.assign(globalThis, {
 // module. A missing or expired new sign-in must never boot a cached user.
 if (!migrating) {
   const start = (): void => {
-    check(AbortSignal.timeout(10000))
+    connecting();
+    check(AbortSignal.timeout(ANSWER_MS))
       .then((ok) => {
         if (!ok) {
+          settled();
           locked(state === "signed-out");
           return;
         }
@@ -525,7 +593,10 @@ if (!migrating) {
         installPlacements({ saved: saved(), call, create });
         openMain(main);
       })
-      .catch(() => locked(false));
+      .catch(() => {
+        settled();
+        locked(false);
+      });
   };
   if (document.readyState === "loading")
     document.addEventListener("DOMContentLoaded", start, { once: true });

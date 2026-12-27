@@ -89,6 +89,10 @@ export class Both {
     return sides.every((side) => this.#settled.has(side));
   }
 
+  settled(side: Side): boolean {
+    return this.#settled.has(side);
+  }
+
   /** The side did not answer when the line was opened. */
   missing(side: Side): void {
     if (this.#settled.has(side)) return;
@@ -201,6 +205,7 @@ export class Both {
     this.#list();
     for (const { side, message } of this.#waiting.splice(0))
       if (this.#up.has(side)) this.#send(message);
-    this.#send({ type: "bootstrap_complete" });
+    // Saved rows alone are no connection.
+    if (this.#up.size > 0 || this.#device === undefined) this.#send({ type: "bootstrap_complete" });
   }
 }
