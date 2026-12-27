@@ -19,6 +19,7 @@ backups = Path("/var/lib/matrix-next/backups")
 private = Path("/etc/matrix-next")
 scratch = Path("/run/upload-test")
 objects = {}
+metadata = {}
 requests = []
 selected = "hourly/archive/ledger-without-witness-20-" + "a" * 64 + ".sqlite.age"
 mode = "offline"
@@ -31,6 +32,8 @@ class Bucket(BaseHTTPRequestHandler):
     def reply(self, status, data=b""):
         self.send_response(status)
         self.send_header("Content-Length", str(len(data)))
+        if self.path in metadata:
+            self.send_header("x-amz-meta-sha256", metadata[self.path])
         self.end_headers()
         self.wfile.write(data)
 
@@ -50,6 +53,11 @@ class Bucket(BaseHTTPRequestHandler):
             objects[self.path] = b"previous"
         if self.path in objects:
             return self.reply(412)
+        if self.path.startswith("/fixture/daily/"):
+            if mode == "daily-down":
+                return self.reply(503)
+        metadata[self.path] = self.headers["x-amz-meta-sha256"]
+        assert metadata[self.path] == hashlib.sha256(body).hexdigest()
         objects[self.path] = body[:len(body) // 2] if mode == "half" else body
         self.reply(200)
 
@@ -72,7 +80,11 @@ class Bucket(BaseHTTPRequestHandler):
             xml = f'<ListBucketResult xmlns="urn:s3">{rows}{rest}</ListBucketResult>'
             return self.reply(200, xml.encode())
         requests.append(("get", self.path))
+        if self.path not in objects:
+            return self.reply(404)
         data = objects[self.path]
+        if mode == "daily-corrupt" and self.path.startswith("/fixture/daily/"):
+            data = data[:-1]
         if mode == "corrupt":
             data = bytes([data[0] ^ 1]) + data[1:]
         self.reply(200, data)
@@ -112,7 +124,8 @@ def setup():
         subprocess.run(["age-keygen", "-o", identity], check=True, stderr=subprocess.DEVNULL)
     (private / "upload.json").write_text(json.dumps({
         "endpoint": f"https://127.0.0.1:{server.server_port}", "region": "auto",
-        "bucket": "fixture", "prefix": "hourly/", "recipients": [run("age-keygen", "-y", i) for i in identities]}))
+        "bucket": "fixture", "prefix": "hourly/", "daily_prefix": "daily/",
+        "recipients": [run("age-keygen", "-y", i) for i in identities]}))
     (private / "s3.json").write_text(json.dumps({
         "access_key_id": access, "secret_access_key": secrets.token_hex(32)}))
     drop = Path("/run/systemd/system") / (unit + ".d")
@@ -140,6 +153,15 @@ def exercise():
         config.write_text(json.dumps(bad))
         failed()
         assert not requests, "invalid prefix reached storage"
+    for daily in (None, "", "/daily/", "../", "hourly/", "hourly/sub/"):
+        bad = valid.copy()
+        if daily is None:
+            del bad["daily_prefix"]
+        else:
+            bad["daily_prefix"] = daily
+        config.write_text(json.dumps(bad))
+        failed()
+        assert not requests, "invalid daily prefix reached storage"
     config.write_text(json.dumps(valid))
     actual = sorted(backups.glob("ledger-without-witness-*.sqlite"))
     newest = actual[-1]
@@ -200,13 +222,33 @@ def exercise():
         run("umount", cache)
     print("conflict, half upload, changed byte and nearly full disk retained all copies", flush=True)
 
+    assert all(path.startswith("/fixture/hourly/") for _, path in requests)
+    day = time.strftime("%Y-%m-%d", time.gmtime(stamp // 1000))
+    daily = f"/fixture/daily/ledger-without-witness-{day}.sqlite.age"
+    mode = "daily-down"
+    failed()
+    assert requests[-1] == ("put", daily) and daily not in objects
+    pending = Path("/var/lib/matrix-next-upload")
+    assert (pending / newest.name).exists()
+    mode = "daily-corrupt"
+    failed()
+    assert requests[-1] == ("get", daily)
+    first = objects[daily]
+    name = next(path for verb, path in reversed(requests) if verb == "put" and path != daily)
+    assert first == objects[name]
+    mode = "ok"
     run("systemctl", "start", unit)
-    method, name = requests[-1]
-    assert method == "get" and requests[-2] == ("put", name)
+    assert requests[-1] == ("get", daily) and objects[daily] == first
+    assert requests.count(("put", daily)) == 2
+    del objects[daily], metadata[daily]
+    run("systemctl", "start", unit)
+    assert requests[-2:] == [("put", daily), ("get", daily)]
+    assert objects[daily] == objects[requests[-4][1]]
+    print("daily failure holds cleanup, first copy survives retry, missing copy repaired", flush=True)
     assert all(objects[k] == v for k, v in unchanged.items())
     assert all(verb != "delete" for verb, _ in requests)
     digest = hashlib.sha256(objects[name]).hexdigest()
-    assert all(path.startswith("/fixture/hourly/") for _, path in requests)
+    assert all(path.startswith("/fixture/hourly/") or path == daily for _, path in requests)
     assert name == f"/fixture/hourly/ledger-without-witness-{stamp}-{digest}.sqlite.age"
     assert set(backups.iterdir()) == set((copies + actual)[-48:] + [fresh, unrelated])
     config.write_text(json.dumps({**valid, "prefix": "hourly/archive/"}))
@@ -226,6 +268,21 @@ def exercise():
             assert db.execute("pragma integrity_check").fetchone() == ("ok",)
             assert db.execute("select blocked from home").fetchone() == (1,)
     print("48 retained, both recipients restored the exact blocked SQLite image", flush=True)
+
+    # A failure before UTC midnight leaves the source pending on the next day.
+    assert not list(pending.iterdir())
+    previous = next(p for p in copies if p.name.startswith(f"ledger-without-witness-{stamp - 86400000}-"))
+    yesterday = time.strftime("%Y-%m-%d", time.gmtime(stamp // 1000 - 86400))
+    marker = pending / previous.name
+    marker.touch()
+    current = objects[daily]
+    run("systemctl", "start", unit)
+    prior = daily.replace(day, yesterday)
+    assert objects[daily] == current and not marker.exists()
+    assert requests[-2:] == [("put", prior), ("get", prior)]
+    restored = subprocess.check_output(["age", "-d", "-i", identities[0]], input=objects[prior])
+    assert restored == old.read_bytes()
+    print("missed UTC day repaired from its own ledger without replacing today", flush=True)
 
     # A valid upload cannot retire an abandoned file newer than that copy.
     for path in actual:

@@ -78,15 +78,17 @@ The upload unit loads them as systemd credentials. Keep both outside Nix.
 The private age identities stay off the service machine.
 
 - `upload.json` requires `endpoint` (HTTPS origin without a trailing slash),
-  `bucket`, `region` (the signing region), `prefix`, and `recipients` (an array of
+  `bucket`, `region` (the signing region), `prefix`, `daily_prefix`, and
+  `recipients` (an array of
   public native age recipients, hybrid or classic). Check every recipient
-  before enabling uploads. Set `"prefix": "hourly/"` for hourly copies.
+  before enabling uploads. Set `"prefix": "hourly/"` and
+  `"daily_prefix": "daily/"`. Use separate prefixes that do not overlap.
   Each path segment must contain only ASCII letters, digits, hyphens or
   underscores and end with a slash. There is no bucket-root default.
-  Verify object lock and expiry cover that prefix before enabling the timer.
-  One run writes one object under that prefix.
+  Check object lock and expiry on both prefixes before enabling the timer.
+  Keep daily copies beyond the two-day hourly retention window.
 - `s3.json` contains `access_key_id` and `secret_access_key` for a dedicated
-  bucket token. Scope GetObject and conditional PutObject to that prefix. Require
+  bucket token. Scope GetObject and conditional PutObject to both prefixes. Require
   support for path-style S3, SigV4, and `If-None-Match: *`. Enforce create-only
   writes at the bucket too. Remote expiry is a separate operator decision.
 
@@ -97,7 +99,17 @@ ledger plus 1% and 16 MiB, preferably on separate storage. The uploader
 checks that the ledger copy is intact and marked for review. It uploads the newest
 published copy under a name containing the original Unix millisecond timestamp
 and the ciphertext SHA-256. One PUT must fit the bucket's single-object limit.
-A fresh encryption can produce a different name for the same source.
+A fresh encryption can produce a different hourly name for the same source.
+
+The first successful run for each UTC backup date also stores the same
+ciphertext under `daily_prefix` as `ledger-without-witness-YYYY-MM-DD.sqlite.age`.
+Each run reads back the daily object and checks its SHA-256 against the
+`x-amz-meta-sha256` object metadata. A missing daily object is created
+conditionally on the next run for that date. The unit records pending
+source filenames in `/var/lib/matrix-next-upload`. If a daily transfer
+fails across UTC midnight, the next run also repairs that day from its
+own local copy before pruning. A corrupt object fails the
+unit and remains untouched. Investigate it before retrying.
 
 The newest copy must have a filename timestamp between three hours ago
 and now, inclusive. A future or stale timestamp fails the unit before upload
@@ -115,7 +127,7 @@ To recover after a clock error, follow these steps in order.
 4. Run `systemctl start matrix-next-upload.service` and confirm that
    `systemctl show matrix-next-upload.service -p Result` reports `Result=success`.
 
-Only a complete GET with a matching hash permits local cleanup. Keep the
+Both copies must pass full read-back verification before local cleanup. Keep the
 newest 48 completed copies. Remove older copies only after a newer copy is
 verified. The same rule applies to abandoned temporary files, which must
 also be over two hours old. A failed transfer
@@ -123,7 +135,7 @@ or verification leaves them in place and fails the unit. Check the journal,
 free space elsewhere if necessary, then start the upload unit again.
 Local `last_backup_ms` alone does not prove an off-site copy exists.
 
-To find the newest object by backup timestamp, use a recovery credential
+To find the newest hourly object by backup timestamp, use a recovery credential
 with ListBucket restricted by `s3:prefix` to the configured prefix. The
 timer needs no list permission. With `installation` pointing to the install
 output, run this command as root.
@@ -136,7 +148,8 @@ systemd-run --pipe --wait --quiet --collect -p User=matrix-next \
 ```
 
 This prints the matching object key without downloading or pruning copies.
-For recovery, verify the object against its name, decrypt with a separate
+For recovery, verify the ciphertext SHA-256 against the hourly filename
+or daily object metadata. Decrypt with a separate
 recovery identity, and check SQLite integrity in an isolated directory.
 Only restore the ledger copy. Keep the witness, Machine registry and
 spent-token records apart from the ledger. Never back up the sign-in

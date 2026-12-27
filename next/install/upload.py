@@ -47,9 +47,12 @@ def settings():
     config = json.loads((root / "upload.json").read_bytes())
     token = json.loads((root / "s3.json").read_bytes())
     endpoint, bucket, region = (config[k] for k in ("endpoint", "bucket", "region"))
-    prefix = config.get("prefix")
-    if not isinstance(prefix, str) or not re.fullmatch(r"(?:[A-Za-z0-9_-]+/)+", prefix):
-        raise RuntimeError("upload.json requires a relative object prefix ending in /")
+    prefix, daily = config.get("prefix"), config.get("daily_prefix")
+    for name, value in (("prefix", prefix), ("daily_prefix", daily)):
+        if not isinstance(value, str) or not re.fullmatch(r"(?:[A-Za-z0-9_-]+/)+", value):
+            raise RuntimeError(f"upload.json requires a relative {name} ending in /")
+    if prefix.startswith(daily) or daily.startswith(prefix):
+        raise RuntimeError("hourly and daily prefixes must be disjoint")
     recipients = config["recipients"]
     if not (re.fullmatch(r"https://[a-zA-Z0-9.-]+(:[0-9]+)?", endpoint)
             and re.fullmatch(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]", bucket)
@@ -62,7 +65,7 @@ def settings():
     if not all(re.fullmatch(r"[A-Za-z0-9/+=_-]+", val) for val in (key, secret)):
         raise ValueError
     auth = f'user = "{key}:{secret}"\n'.encode()
-    return recipients, f"{endpoint}/{bucket}", prefix, region, auth
+    return recipients, f"{endpoint}/{bucket}", prefix, daily, region, auth
 
 
 def signed_request(url, region):
@@ -73,7 +76,7 @@ def signed_request(url, region):
 
 def newest():
     # Listing is an explicit read-only operation. Routine uploads need no list grant.
-    _, bucket, prefix, region, auth = settings()
+    _, bucket, prefix, _, region, auth = settings()
     pattern = re.compile(re.escape(prefix) + r"ledger-without-witness-([0-9]+)-[0-9a-f]{64}\.sqlite\.age")
     query = {"list-type": "2", "prefix": prefix}
     seen = set()
@@ -105,24 +108,41 @@ def newest():
     print(best[1])
 
 
-def transfer(cipher, url, region, auth, digest):
+def read_back(common, auth, expected=None):
+    # A fixed daily key needs the original ciphertext hash even after restart.
+    report = "%{stderr}%{response_code}:%header{x-amz-meta-sha256}"
+    with subprocess.Popen(common + ["--write-out", report], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE) as get:
+        get.stdin.write(auth)
+        get.stdin.close()
+        actual = hashlib.file_digest(get.stdout, "sha256").hexdigest().encode()
+        status, _, stored = get.stderr.read().partition(b":")
+        code = get.wait()
+    if expected is None and code == 22 and status in (b"404", b"403"):
+        # Without ListBucket a missing key can return 403. Only a conditional
+        # create may follow, and it too must pass a full read-back.
+        return False
+    if code or status != b"200" or stored != actual or (expected and expected.encode() != actual):
+        raise RuntimeError("encrypted backup read-back failed")
+    return True
+
+
+def transfer(cipher, url, region, auth, digest, stamp, *, daily=False):
     common = signed_request(url, region)
+    if daily and read_back(common, auth):
+        return
+    cipher.seek(0)
+    check_timestamp(stamp)
     fd = cipher.fileno()
     put = subprocess.run(common + [
         "--header", "If-None-Match: *", "--header", "x-amz-content-sha256: " + digest,
+        "--header", "x-amz-meta-sha256: " + digest,
         "--upload-file", f"/proc/self/fd/{fd}", "--output", "/dev/null",
         "--write-out", "%{response_code}"],
         input=auth, stdout=subprocess.PIPE, pass_fds=(fd,))
     if put.returncode or put.stdout != b"200":
         raise RuntimeError("conditional upload failed")
-    with subprocess.Popen(common + ["--write-out", "%{stderr}%{response_code}"],
-                          stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                          stderr=subprocess.PIPE) as get:
-        get.stdin.write(auth)
-        get.stdin.close()
-        actual = hashlib.file_digest(get.stdout, "sha256").hexdigest()
-        if get.wait() or get.stderr.read() != b"200" or actual != digest:
-            raise RuntimeError("encrypted backup read-back failed")
+    read_back(common, auth, digest)
 
 
 def unchanged(before, after):
@@ -140,8 +160,12 @@ def check_timestamp(stamp):
         raise RuntimeError("newest ledger backup is over three hours old")
 
 
-def upload(stamp, path, info):
-    recipients, bucket, prefix, region, auth = settings()
+def utc_day(stamp):
+    return time.strftime("%Y-%m-%d", time.gmtime(stamp // 1000))
+
+
+def upload(stamp, path, info, *, newest):
+    recipients, bucket, prefix, daily, region, auth = settings()
     cache = os.environ["CACHE_DIRECTORY"]
     # Leave headroom for the ledger even when staging on the same filesystem.
     if shutil.disk_usage(cache).free < info.st_size + info.st_size // 100 + (16 << 20):
@@ -165,17 +189,43 @@ def upload(stamp, path, info):
         cipher.seek(0)
         digest = hashlib.file_digest(cipher, "sha256").hexdigest()
         name = f"{prefix}ledger-without-witness-{stamp}-{digest}.sqlite.age"
-        cipher.seek(0)
-        check_timestamp(stamp)
-        transfer(cipher, f"{bucket}/{name}", region, auth, digest)
-    print("Verified", name)
+        day = utc_day(stamp)
+        daily_name = f"{daily}ledger-without-witness-{day}.sqlite.age"
+        if stamp == newest:
+            transfer(cipher, f"{bucket}/{name}", region, auth, digest, newest)
+            print("Verified", name)
+            # Remember only the source filename. A failed daily transfer must
+            # survive a restart even when the next backup is on a new UTC day.
+            marker = Path(os.environ["STATE_DIRECTORY"]) / path.name
+            marker.touch(exist_ok=True)
+        check_timestamp(newest)
+        transfer(cipher, f"{bucket}/{daily_name}", region, auth, digest, newest, daily=True)
+    print("Verified", daily_name)
+
+
+def finish_pending(copies, newest):
+    pending = Path(os.environ["STATE_DIRECTORY"])
+    sources = {path.name: (stamp, path, info) for stamp, path, info in copies}
+    verified = {utc_day(newest)}
+    for marker in sorted(pending.iterdir()):
+        match = FINAL.fullmatch(marker.name)
+        if not match:
+            continue
+        day = utc_day(int(match[1]))
+        if day not in verified:
+            if marker.name not in sources:
+                raise RuntimeError("missing local source for pending daily backup")
+            upload(*sources[marker.name], newest=newest)
+            verified.add(day)
+        marker.unlink()
 
 
 def main():
     copies, partial = inventory()
     stamp, latest, info = copies[0]
     check_timestamp(stamp)
-    upload(stamp, latest, info)
+    upload(stamp, latest, info, newest=stamp)
+    finish_pending(copies, stamp)
     check_timestamp(stamp)
     if not unchanged(info, latest.lstat()):
         raise RuntimeError("backup changed during upload")

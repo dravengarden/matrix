@@ -11,6 +11,8 @@ UMask=0077
 LoadCredential=upload.json:/etc/matrix-next/upload.json
 LoadCredential=s3.json:/etc/matrix-next/s3.json
 Environment=CURL_CA_BUNDLE=@cacert@/etc/ssl/certs/ca-bundle.crt
+StateDirectory=matrix-next-upload
+StateDirectoryMode=0700
 CacheDirectory=matrix-next-upload
 CacheDirectoryMode=0700
 ProtectSystem=strict
