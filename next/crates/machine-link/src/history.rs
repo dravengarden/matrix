@@ -58,6 +58,8 @@ struct Record {
 pub(crate) struct Stream {
     pub binding: Session,
     events: Vec<String>,
+    #[serde(default)]
+    private: BTreeSet<usize>,
     turn: Option<String>,
     permissions: BTreeSet<String>,
     held: bool,
@@ -99,6 +101,14 @@ impl History {
         self.revision = self.revision.checked_add(1).ok_or(Error::Limit)?;
         ledger.commit(self, request)
     }
+    pub(crate) fn save_event<L: Ledger>(
+        &mut self,
+        ledger: &mut L,
+        source: crate::Source<'_>,
+    ) -> Result<(), Error> {
+        self.revision = self.revision.checked_add(1).ok_or(Error::Limit)?;
+        ledger.commit_event(self, source)
+    }
     pub(crate) fn bind(&mut self, session: Session) -> Result<(), Error> {
         let id = &session.launch.session_id;
         if session.account.is_empty()
@@ -135,6 +145,7 @@ impl History {
             Stream {
                 binding: session,
                 events: vec![],
+                private: BTreeSet::new(),
                 turn: None,
                 permissions: BTreeSet::new(),
                 held: false,
@@ -305,7 +316,7 @@ impl History {
         session: &str,
         worker: &str,
         seq: u64,
-        event: &RuntimeEvent,
+        event: Option<&RuntimeEvent>,
         raw: &str,
     ) -> Result<(), Error> {
         let stream = self.sessions.get_mut(session).ok_or(Error::Stale)?;
@@ -320,6 +331,10 @@ impl History {
         }
         stream.events.push(raw.into());
         self.bytes += raw.len();
+        let Some(event) = event else {
+            stream.private.insert(stream.events.len() - 1);
+            return Ok(());
+        };
         match event {
             RuntimeEvent::TurnStarted {
                 turn_id,
@@ -385,27 +400,45 @@ impl History {
         };
         let rows = stream.events.get(start..).ok_or(Error::Cursor)?;
         let mut budget = 1_048_576 - 128;
-        let events = rows
-            .iter()
-            .take(64)
-            .map(|payload| WorkerEvent {
+        let mut events = Vec::new();
+        let mut next = start;
+        for raw in rows {
+            if stream.private.contains(&next) {
+                next += 1;
+                continue;
+            }
+            if events.len() == 64 {
+                break;
+            }
+            // The follow cursor is opaque. Source positions belong to the
+            // private transcript input and cannot serve as session numbers.
+            let mut value: serde_json::Value =
+                serde_json::from_str(raw).map_err(|_| Error::Storage)?;
+            value["frame"]
+                .as_object_mut()
+                .ok_or(Error::Storage)?
+                .remove("runtime_seq")
+                .ok_or(Error::Storage)?;
+            let event = WorkerEvent {
                 tag: WorkerEventTag::WorkerEvent,
-                payload: payload.clone(),
-            })
-            .take_while(|event| {
-                let bytes = serde_json::to_vec(event).map_or(usize::MAX, |text| text.len() + 1);
-                if bytes > budget {
-                    return false;
-                }
-                budget -= bytes;
-                true
-            })
-            .collect::<Vec<_>>();
-        if events.is_empty() && !rows.is_empty() {
+                payload: value.to_string(),
+            };
+            let bytes = serde_json::to_vec(&event)
+                .map_err(|_| Error::Storage)?
+                .len()
+                + 1;
+            if bytes > budget {
+                break;
+            }
+            budget -= bytes;
+            events.push(event);
+            next += 1;
+        }
+        if next == start && !rows.is_empty() {
             return Err(Error::Limit);
         }
         Ok(Page {
-            cursor: (start + events.len()).to_string(),
+            cursor: next.to_string(),
             events,
         })
     }
@@ -422,7 +455,7 @@ impl Stream {
             .is_some_and(|old| {
                 old == text
                     || matches!(
-                        (machine_wire::decode(old),machine_wire::decode(text)),
+                        (serde_json::from_str::<serde_json::Value>(old),serde_json::from_str::<serde_json::Value>(text)),
                         (Ok(original),Ok(replay)) if original==replay
                     )
             })

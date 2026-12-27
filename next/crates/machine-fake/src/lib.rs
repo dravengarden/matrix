@@ -3,16 +3,25 @@
 mod account;
 use account_authority::{Authority, Signal, Stream};
 use machine_link::{
-    Admission, Challenge, Channel, Connection, Error, Gate, History, Ledger, Link, Request, Trust,
+    Admission, Challenge, Channel, Connection, Error, Gate, History, Ledger, Link, Request, Source,
+    Trust,
 };
 use machine_wire::{MachineEnrollRequest, MachineEnrollResponse, MachineHello};
+use machine_wire::{RuntimeEvent, WorkerState};
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Clone)]
+pub struct Accepted {
+    pub number: u64,
+    pub event: RuntimeEvent,
+}
 use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
 struct Durable {
     history: History,
+    transcript: BTreeMap<String, Vec<(u64, Accepted)>>,
     committed: Vec<Request>,
     lost: Vec<String>,
     fail: Option<Edge>,
@@ -66,6 +75,28 @@ impl Store {
     }
     pub fn fail_commit(&self, edge: Edge) {
         self.0.lock().unwrap().fail = Some(edge);
+    }
+    pub fn accepted(&self, session: &str) -> Vec<Accepted> {
+        self.0
+            .lock()
+            .unwrap()
+            .transcript
+            .get(session)
+            .into_iter()
+            .flatten()
+            .map(|(_, e)| e.clone())
+            .collect()
+    }
+    pub fn positions(&self, session: &str) -> Vec<u64> {
+        self.0
+            .lock()
+            .unwrap()
+            .transcript
+            .get(session)
+            .into_iter()
+            .flatten()
+            .map(|(p, _)| *p)
+            .collect()
     }
     pub fn kept(&self) -> Vec<String> {
         self.0.lock().unwrap().lost.clone()
@@ -137,7 +168,20 @@ impl Ledger for Store {
         self.0.lock().unwrap().lost.push(raw.into());
         Ok(())
     }
+    fn commit_event(&mut self, next: &History, source: Source<'_>) -> Result<(), Error> {
+        self.save(next, None, Some(source)).map(drop)
+    }
     fn commit(&mut self, next: &History, request: Option<&Request>) -> Result<Guard, Error> {
+        self.save(next, request, None)
+    }
+}
+impl Store {
+    fn save(
+        &self,
+        next: &History,
+        request: Option<&Request>,
+        source: Option<Source<'_>>,
+    ) -> Result<Guard, Error> {
         let mut d = self.0.lock().unwrap();
         let fail = d.fail.take();
         if fail == Some(Edge::Before) || d.leased || d.history.revision() + 1 != next.revision() {
@@ -150,6 +194,33 @@ impl Ledger for Store {
         }
         let bytes = serde_json::to_vec(next).map_err(|_| Error::Storage)?;
         d.history = serde_json::from_slice(&bytes).map_err(|_| Error::Storage)?;
+        if let Some(source) = source {
+            // Stand in for the native transcript's selection and numbering.
+            if let Some(event) = source.event {
+                if matches!(
+                    event,
+                    RuntimeEvent::TurnStarted { .. }
+                        | RuntimeEvent::TurnEnded { .. }
+                        | RuntimeEvent::PermissionRequest { .. }
+                        | RuntimeEvent::Status {
+                            state: WorkerState::Exited | WorkerState::Crashed,
+                            ..
+                        }
+                ) {
+                    let rows = d.transcript.entry(source.session.into()).or_default();
+                    let number = rows.len() as u64 + 1;
+                    rows.push((
+                        source.position,
+                        Accepted {
+                            number,
+                            event: event.clone(),
+                        },
+                    ));
+                }
+            } else {
+                d.lost.push(source.raw.into());
+            }
+        }
         if fail == Some(Edge::After) {
             return Err(Error::Storage);
         }
