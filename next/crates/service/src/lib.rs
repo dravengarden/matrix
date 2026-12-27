@@ -64,6 +64,26 @@ fn text(field: &str, value: &str) -> Result<(), Problem> {
 }
 
 impl Request {
+    fn edited_order(&self, mut order: Vec<Id>) -> Option<Vec<Id>> {
+        match self {
+            Self::Withdraw(x) => {
+                order.remove(order.iter().position(|id| id == &x.prompt)?);
+            }
+            Self::Replace(x) if order.contains(&x.prompt) => {}
+            Self::Reorder(x) if order == x.expected => {
+                order.sort_unstable();
+                let mut sorted = x.prompts.clone();
+                sorted.sort_unstable();
+                if order != sorted {
+                    return None;
+                }
+                return Some(x.prompts.clone());
+            }
+            _ => return None,
+        }
+        Some(order)
+    }
+
     pub fn key(&self) -> Option<(&str, &str)> {
         match self {
             Self::Create(x) => Some((&x.operation, &x.session)),
@@ -73,6 +93,9 @@ impl Request {
             Self::EndAnyway(x) => Some((&x.operation, &x.session)),
             Self::EndWorker(x) => Some((&x.operation, &x.session)),
             Self::Resume(x) => Some((&x.operation, &x.session)),
+            Self::Reorder(x) => Some((&x.operation, &x.session)),
+            Self::Replace(x) => Some((&x.operation, &x.session)),
+            Self::Withdraw(x) => Some((&x.operation, &x.session)),
             Self::Stop(x) => Some((&x.operation, &x.session)),
             Self::Approve(x) => Some((&x.operation, &x.session)),
             Self::ReadReply(_)
@@ -111,6 +134,22 @@ impl Request {
             Self::EndAnyway(x) => id("end_id", &x.end_id),
             Self::EndWorker(x) => id("attempt_id", &x.attempt_id),
             Self::Resume(_) => Ok(()),
+            Self::Withdraw(x) => id("prompt", &x.prompt),
+            Self::Replace(x) => {
+                id("prompt", &x.prompt)?;
+                text("text", &x.text)
+            }
+            Self::Reorder(x) => {
+                for (name, ids) in [("expected", &x.expected), ("prompts", &x.prompts)] {
+                    if ids.len() > 128 {
+                        return Err(problem(name, "queue too long", ""));
+                    }
+                    for value in ids {
+                        id(name, value)?;
+                    }
+                }
+                Ok(())
+            }
             Self::Stop(x) => id("prompt", &x.prompt),
             Self::Approve(x) => {
                 for (field, count) in [("epoch", x.epoch), ("sequence", x.sequence)] {
@@ -216,6 +255,16 @@ impl Response {
                 request.key() == Some((&x.operation, &x.session))
                     && match (&x.start, request) {
                         (Some(start), Request::Create(q)) => valid_summary(&Summary {
+                            options: None,
+                            title: String::new(),
+                            created_ms: 0,
+                            changed_ms: 0,
+                            last: 0,
+                            activity: Activity::Idle,
+                            approvals: 0,
+                            questions: 0,
+                            queued: 0,
+                            context: None,
                             project: q.project.clone(),
                             worker: None,
                             issue: None,
@@ -234,7 +283,7 @@ impl Response {
                 if x.operation == q.operation && valid_page(&x.record,&q.session)),
             Self::Listing(x) => {
                 matches!(request, Request::ListSessions(_))
-                    && x.sessions.len() <= 64
+                    && x.sessions.len() <= 200
                     && x.sessions
                         .iter()
                         .all(|s| valid_summary(s) && seen.insert(&s.session))

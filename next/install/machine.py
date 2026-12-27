@@ -44,7 +44,24 @@ if not json.loads(workspaces.read_bytes())["workspaces"]:
 env = dict(HOME=home, USER=user, LOGNAME=user, LANG="C.UTF-8", PATH="/run/current-system/sw/bin",
            XDG_RUNTIME_DIR=runtime, DBUS_SESSION_BUS_ADDRESS=f"unix:path={runtime}/bus",
            SSL_CERT_FILE="/etc/ssl/certs/ca-certificates.crt")
-args = [str(resident), "--no-browser", "--spawn-mode", "systemd-user", "--max-sessions", "2",
+places = os.environ.get("NEXT_MAX_SESSIONS", "2")
+if places not in ("1", "2", "3", "4", "5", "6"):
+    refuse("invalid Machine session limit")
+for name in ("TMPDIR", "XDG_CACHE_HOME", "SCCACHE_DIR", "BUN_INSTALL_CACHE_DIR",
+             "NPM_CONFIG_CACHE", "PIP_CACHE_DIR", "GOCACHE", "GOMODCACHE"):
+    value = os.environ.get("NEXT_" + name)
+    if value is not None:
+        if not Path(value).is_absolute() or not Path(value).is_dir():
+            refuse("missing Machine tool directory " + name)
+        env[name] = value
+for name in ("CARGO_BUILD_JOBS", "RAYON_NUM_THREADS", "CMAKE_BUILD_PARALLEL_LEVEL",
+             "GOMAXPROCS", "NIX_BUILD_CORES"):
+    value = os.environ.get("NEXT_" + name)
+    if value is not None:
+        if not value.isascii() or not value.isdecimal() or len(value) > 4 or int(value) == 0:
+            refuse("invalid Machine parallelism " + name)
+        env[name] = value
+args = [str(resident), "--no-browser", "--spawn-mode", "systemd-user", "--max-sessions", places,
         "--draining=false", "--controller-url=" + os.environ["NEXT_URL"],
         "--service-id=" + os.environ["NEXT_SERVICE_ID"], "--machine-id=" + machine,
         "--display-name=next-01", "--worker-command=" + worker,

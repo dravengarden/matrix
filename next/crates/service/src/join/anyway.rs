@@ -90,6 +90,9 @@ impl Joined {
             let held = |input_id, reason: &str| Some(InputIssue {
                 input_id, state: IssueState::Held, reason: reason.into(),
             });
+            if let Some(id)=super::waking::unconfirmed(tx,s)? {
+                return Ok(held(id,"Worker hibernation is unconfirmed. Prompts are queued until the Machine reports this worker."));
+            }
             if let Some(v)=machine::view(tx,s)?.filter(|v|!v.exited)
                 && let Some(id)=tx.query_row("SELECT effect FROM service_ends WHERE session=? AND epoch=? AND worker=?
                   AND NOT EXISTS(SELECT 1 FROM attempts WHERE attempt_id=effect)",(s,v.binding.epoch,v.end_epoch()),|r|r.get::<_,String>(0)).optional()? {

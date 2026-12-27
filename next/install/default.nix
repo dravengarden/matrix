@@ -1,6 +1,6 @@
 # Assemble an already checked program, page and staged session Pack.
 # No registration export or operator configuration enters the store.
-{ callPackage, runCommand, python3, writeShellScript, findutils, systemd, package, page, session }:
+{ callPackage, runCommand, python3, writeShellScript, findutils, systemd, package, page, oldOffPage, session }:
 let
   uploadUnits = callPackage ./upload.nix {};
   machineUnits = callPackage ./machine.nix {};
@@ -30,6 +30,8 @@ in runCommand "matrix-next-install" {
   cp ${./Caddyfile} "$share/Caddyfile"
   cp ${./README.md} "$share/README.md"
   test -s "${page}/index.html"
+  ${python3}/bin/python3 ${./check-pages.py} "${page}" "${oldOffPage}"
+  cp -R "${oldOffPage}" "$share/old-off"
   cp -R "${page}/." "$share/page/"
   cp ${session}/{index.js,manifest.json,*.wasm} "$share/session/"
   cp ${../plugins/codex/manifest.json} "$share/provider/manifest.json"

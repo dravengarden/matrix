@@ -19,6 +19,12 @@ enum QueueAction { send_all, drop }
 model QueueView { prompts: StoppedQueue; }
 model QueueChoice { action: QueueAction; prompts: StoppedQueue; }
 model Prompt { tag: PromptTag; operation: Id; session: Id; text: Body; after_stop?: QueueChoice; }
+alias WithdrawTag = "withdraw";
+model Withdraw { tag: WithdrawTag; operation: Id; session: Id; prompt: Id; }
+alias ReplaceTag = "replace";
+model Replace { tag: ReplaceTag; operation: Id; session: Id; prompt: Id; text: Body; }
+alias ReorderTag = "reorder";
+model Reorder { tag: ReorderTag; operation: Id; session: Id; expected: StoppedQueue; prompts: StoppedQueue; }
 model Stop { tag: StopTag; operation: Id; session: Id; prompt: Id; }
 model Approve { tag: ApproveTag; operation: Id; session: Id; epoch: Count; sequence: Count; request: Id; option: Id; }
 model Lookup { tag: LookupTag; session: Id; operation: Id; }
@@ -38,7 +44,7 @@ alias EndWorkerTag = "end_worker";
 model EndWorker { tag: EndWorkerTag; operation: Id; session: Id; attempt_id: Id; }
 alias EndAnywayTag = "end_anyway";
 model EndAnyway { tag: EndAnywayTag; operation: Id; session: Id; end_id: Id; }
-union Request { EndAnyway, EndWorker, Dismiss, Reevaluate, ReadReply, Resume, Create, Prompt, Stop, Approve, Lookup, ListSessions, History, Reasons }
+union Request { EndAnyway, EndWorker, Dismiss, Reevaluate, ReadReply, Resume, Create, Prompt, Withdraw, Replace, Reorder, Stop, Approve, Lookup, ListSessions, History, Reasons }
 
 alias ReadyTag = "ready";
 alias UnknownTag = "unknown";
@@ -58,8 +64,18 @@ enum IssueState { waiting, held }
 model InputIssue { input_id: Detail; state: IssueState; reason: HeldReason; }
 enum WorkerState { available, ending, ended, `unknown` }
 model WorkerView { attempt_id: Id; state: WorkerState; reason?: Detail; }
-model Summary { session: Id; provider: Id; project?: Id; start: Start; issue?: InputIssue; worker?: WorkerView; }
-alias Sessions = List<Summary, 64>;
+alias TranscriptLimit = Int<1, 128>;
+model TranscriptAsk { session: Id; before?: Count; after?: Count; limit?: TranscriptLimit; }
+alias FrameText = Text<33554432>;
+model Event { position: Count; prompt?: Id; frame: FrameText; }
+alias Events = List<Event, 128>;
+model Transcript { events: Events; first: Count; last: Count; }
+model Notice { session?: Id; }
+enum Activity { idle, busy, starting, stopping }
+model UsageContext { used: Count; size: Count; }
+alias SessionOptions = Json<8192>;
+model Summary { options?: SessionOptions; title: Detail; created_ms: Count; changed_ms: Count; last: Count; activity: Activity; approvals: Count; questions: Count; queued: Count; context?: UsageContext; session: Id; provider: Id; project?: Id; start: Start; issue?: InputIssue; worker?: WorkerView; }
+alias Sessions = List<Summary, 200>;
 
 alias ApprovalTag = "approval";
 alias QueuedTag = "queued";
@@ -91,7 +107,7 @@ alias RecordTag = "record";
 alias ErrorTag = "error";
 model Accepted { tag: AcceptedTag; session: Id; operation: Id; start?: Start; }
 model Listing { tag: ListingTag; sessions: Sessions; next?: PageCursor; }
-model RecordPage { tag: RecordTag; summary: Summary; items: Entries; next?: PageCursor; stopped_queue?: QueueView; }
+model RecordPage { tag: RecordTag; summary: Summary; items: Entries; next?: PageCursor; stopped_queue?: QueueView; queue?: QueueView; }
 model Problem { tag: ErrorTag; field: Detail; rule: Detail; value: Detail; }
 alias LookupResultTag = "lookup_result";
 model LookupResult { tag: LookupResultTag; operation: Id; record: RecordPage; not_written?: Detail; }

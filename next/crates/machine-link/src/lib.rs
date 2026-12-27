@@ -97,6 +97,10 @@ pub trait Ledger: Send {
     fn late(&self, _session: &str, _epoch: &str, _text: &str) -> Result<bool, Error> {
         Ok(false)
     }
+    /// A fresh live snapshot on reconnect or a pre-stop refusal of an idle End.
+    fn idle_returned(&self, _view: &View, _refused: Option<&str>) -> Result<(), Error> {
+        Ok(())
+    }
     fn hibernated(&self, _view: &View, _last: u64) -> Result<(), Error> {
         Ok(())
     }

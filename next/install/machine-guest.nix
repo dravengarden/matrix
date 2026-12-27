@@ -6,6 +6,10 @@ let
     set -eu
     test -z "''${NEXT_MACHINE_ID-}"
     test "$XDG_RUNTIME_DIR" = /run/user/1100
+    test "$TMPDIR" = /tmp
+    test "$XDG_CACHE_HOME" = /var/tmp
+    test "$CARGO_BUILD_JOBS" = 3
+    [[ " $* " == *" --max-sessions 4 "* ]]
     test -d "$XDG_RUNTIME_DIR/matrix-next-01"
     test ! -e "$XDG_RUNTIME_DIR/matrix-next-01/stale"
     touch "$XDG_RUNTIME_DIR/matrix-next-01/stale"
@@ -45,7 +49,7 @@ in pkgs.testers.runNixOSTest {
       cp ${units}/lib/systemd/user/{unit} ../systemd/user/
       echo '{{"machines":{{"fixture":""}},"projects":[{{"machine":"fixture","source_path":"/source"}}]}}' >/tmp/fixture.json
       ${units}/bin/matrix-next-workspaces /tmp/fixture.json fixture config/workspaces.json
-      printf '%s\n' NEXT_MACHINE_ID=fixture NEXT_SERVICE_ID=test NEXT_URL=test NEXT_WORKER=${pkgs.coreutils}/bin/true NEXT_GENERATION=test >config/resident.env
+      printf '%s\n' NEXT_MACHINE_ID=fixture NEXT_SERVICE_ID=test NEXT_URL=test NEXT_WORKER=${pkgs.coreutils}/bin/true NEXT_GENERATION=test NEXT_MAX_SESSIONS=4 NEXT_TMPDIR=/tmp NEXT_XDG_CACHE_HOME=/var/tmp NEXT_CARGO_BUILD_JOBS=3 >config/resident.env
       echo fixture > config/enroll.once
       chown -R runner:users /home/runner/.config
       {ctl} daemon-reload

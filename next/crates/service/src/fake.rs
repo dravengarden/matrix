@@ -75,6 +75,7 @@ struct Session {
 }
 
 struct Item {
+    rank: usize,
     prompt: Id,
     text: String,
     stage: Stage,
@@ -167,8 +168,14 @@ impl Fake {
                 ));
             }
         } else {
-            if matches!(request, Request::Approve(_) | Request::Resume(_))
-                && !matches!(caller, Caller::Person { .. })
+            if matches!(
+                request,
+                Request::Approve(_)
+                    | Request::Resume(_)
+                    | Request::Withdraw(_)
+                    | Request::Replace(_)
+                    | Request::Reorder(_)
+            ) && !matches!(caller, Caller::Person { .. })
             {
                 memory.owned(&caller, session)?;
                 return Err(problem("caller", "a person must decide", session));
@@ -178,7 +185,14 @@ impl Fake {
                 _ => {
                     let target = memory.owned(&caller, session)?;
                     if target.owner != caller
-                        && !matches!(request, Request::Approve(_) | Request::Resume(_))
+                        && !matches!(
+                            request,
+                            Request::Approve(_)
+                                | Request::Resume(_)
+                                | Request::Withdraw(_)
+                                | Request::Replace(_)
+                                | Request::Reorder(_)
+                        )
                     {
                         return Err(missing(session));
                     }
@@ -279,8 +293,42 @@ impl Session {
         }
     }
 
-    fn summary(&self, attempts: &Attempts) -> Summary {
+    fn summary(&self, memory: &Memory) -> Summary {
+        let attempts = &memory.attempts;
+        let approvals = u64::from(
+            !self.stopped
+                && self.unavailable(memory).is_none()
+                && matches!(self.start(attempts), Start::Ready(_))
+                && self
+                    .head(attempts)
+                    .is_some_and(|i| matches!(self.items[i].stage, Stage::Pending)),
+        );
+        let pending = self
+            .items
+            .iter()
+            .filter(|item| matches!(item.stage, Stage::Pending))
+            .count() as u64;
         Summary {
+            options: None,
+            title: self
+                .items
+                .first()
+                .map_or(self.id.as_str(), |i| i.text.trim())
+                .chars()
+                .take(80)
+                .collect(),
+            created_ms: 0,
+            changed_ms: 0,
+            last: 0,
+            activity: if self.turn.is_some() {
+                Activity::Busy
+            } else {
+                Activity::Idle
+            },
+            approvals,
+            questions: 0,
+            queued: pending - approvals,
+            context: None,
             project: None,
             worker: None,
             issue: None,
@@ -291,15 +339,37 @@ impl Session {
     }
 
     fn head(&self, attempts: &Attempts) -> Option<usize> {
-        self.items.iter().position(|item| match &item.stage {
-            Stage::Pending => true,
-            Stage::Attempt(id) => attempts.outcome(id) == Outcome::Unknown,
-            Stage::Kept(_) => false,
-        })
+        self.items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| match &item.stage {
+                Stage::Pending => true,
+                Stage::Attempt(id) => attempts.outcome(id) == Outcome::Unknown,
+                Stage::Kept(_) => false,
+            })
+            .min_by_key(|(_, item)| item.rank)
+            .map(|(i, _)| i)
+    }
+
+    fn queue(&self) -> Vec<Id> {
+        let mut pending: Vec<_> = self
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(i, item)| {
+                matches!(item.stage, Stage::Pending)
+                    && (self.stopped || Some(*i) != self.turn.map(|t| t.0))
+            })
+            .collect();
+        pending.sort_by_key(|(_, item)| item.rank);
+        pending
+            .into_iter()
+            .map(|(_, item)| item.prompt.clone())
+            .collect()
     }
 
     fn page(&self, memory: &Memory, reasons: bool) -> RecordPage {
-        let summary = self.summary(&memory.attempts);
+        let summary = self.summary(memory);
         let head = self.head(&memory.attempts);
         let mut items = Vec::new();
         for (index, item) in self.items.iter().enumerate() {
@@ -343,6 +413,9 @@ impl Session {
         }
         RecordPage {
             tag: RecordTag::Record,
+            queue: Some(QueueView {
+                prompts: self.queue(),
+            }),
             stopped_queue: None,
             next: None,
             summary,
@@ -379,7 +452,7 @@ impl Memory {
                         .sessions
                         .values()
                         .filter(|s| &s.owner == caller || matches!(caller, Caller::Person { .. }))
-                        .map(|s| s.summary(&self.attempts))
+                        .map(|s| s.summary(self))
                         .collect(),
                 }));
             }
@@ -428,10 +501,10 @@ impl Memory {
         if x.project.is_some() {
             return Err(problem("project", "projects require a Machine", ""));
         }
-        if self.sessions.contains_key(&x.session) || self.sessions.len() >= 64 {
+        if self.sessions.contains_key(&x.session) || self.sessions.len() >= 200 {
             return Err(problem(
                 "session",
-                "expected a new ID and fewer than 64 sessions",
+                "expected a new ID and fewer than 200 sessions",
                 &x.session,
             ));
         }
@@ -439,6 +512,7 @@ impl Memory {
             .first
             .iter()
             .map(|first| Item {
+                rank: 0,
                 prompt: x.operation.clone(),
                 text: first.clone(),
                 stage: Stage::Pending,
@@ -499,6 +573,7 @@ impl Memory {
                     ));
                 }
                 s.items.push(Item {
+                    rank: s.items.len(),
                     prompt: x.operation.clone(),
                     text: x.text.clone(),
                     stage: Stage::Pending,
@@ -515,6 +590,29 @@ impl Memory {
                     return Err(problem("session", "queue is not stopped", session));
                 }
                 s.stopped = false;
+            }
+            Request::Withdraw(_) | Request::Replace(_) | Request::Reorder(_) => {
+                let order = request
+                    .edited_order(s.queue())
+                    .ok_or_else(|| problem("prompt", "queue changed", session))?;
+                for (index, item) in s.items.iter_mut().enumerate() {
+                    match request {
+                        Request::Withdraw(x) if x.prompt == item.prompt => {
+                            item.stage = Stage::Kept("Withdrawn by a person.")
+                        }
+                        Request::Replace(x) if x.prompt == item.prompt => {
+                            item.text.clone_from(&x.text)
+                        }
+                        Request::Reorder(_) => {
+                            if let Some(rank) = order.iter().position(|p| p == &item.prompt) {
+                                item.rank = rank + usize::from(!s.stopped);
+                            } else if Some(index) == s.turn.map(|t| t.0) {
+                                item.rank = 0;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
             }
             Request::Stop(x) => {
                 let item = s
@@ -561,7 +659,7 @@ impl Memory {
                     _ => return Err(problem("option", "expected allow or deny", &x.option)),
                 };
             }
-            _ => unreachable!("only prompt, stop and approve edit a session"),
+            _ => unreachable!("expected a session mutation"),
         }
         Ok(())
     }

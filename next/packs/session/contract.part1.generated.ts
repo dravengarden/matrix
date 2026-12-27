@@ -321,15 +321,17 @@ export function decodeQueueChoice(raw: unknown): T_QueueChoice | Refusal {
   return { action: v_action, prompts: v_prompts };
 }
 
-export type T_Submit = { readonly tag: T_SubmitTag; readonly prompt: T_Submission; readonly start?: T_RestartGate; readonly after_stop?: T_QueueChoice };
+export type T_Submit = { readonly tag: T_SubmitTag; readonly defer?: T_Count; readonly prompt: T_Submission; readonly start?: T_RestartGate; readonly after_stop?: T_QueueChoice };
 
 export function decodeSubmit(raw: unknown): T_Submit | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "prompt", "start", "after_stop"];
+  const keys: readonly string[] = ["tag", "defer", "prompt", "start", "after_stop"];
   for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
   const v_tag = decodeSubmitTag(raw["tag"]);
   if (v_tag instanceof Refusal) return v_tag.at("tag");
+  const v_defer = Object.hasOwn(raw, "defer") ? decodeCount(raw["defer"]) : undefined;
+  if (v_defer instanceof Refusal) return v_defer.at("defer");
   if (!Object.hasOwn(raw, "prompt")) return new Refusal("prompt", "required");
   const v_prompt = decodeSubmission(raw["prompt"]);
   if (v_prompt instanceof Refusal) return v_prompt.at("prompt");
@@ -337,7 +339,33 @@ export function decodeSubmit(raw: unknown): T_Submit | Refusal {
   if (v_start instanceof Refusal) return v_start.at("start");
   const v_after_stop = Object.hasOwn(raw, "after_stop") ? decodeQueueChoice(raw["after_stop"]) : undefined;
   if (v_after_stop instanceof Refusal) return v_after_stop.at("after_stop");
-  return { tag: v_tag, prompt: v_prompt, ...(v_start === undefined ? {} : { start: v_start }), ...(v_after_stop === undefined ? {} : { after_stop: v_after_stop }) };
+  return { tag: v_tag, ...(v_defer === undefined ? {} : { defer: v_defer }), prompt: v_prompt, ...(v_start === undefined ? {} : { start: v_start }), ...(v_after_stop === undefined ? {} : { after_stop: v_after_stop }) };
+}
+
+export type T_WakeTag = "idle_wake";
+
+export function decodeWakeTag(raw: unknown): T_WakeTag | Refusal {
+  return raw === "idle_wake" ? raw : refusal;
+}
+
+export type T_IdleWake = { readonly tag: T_WakeTag; readonly epoch: T_Count; readonly head: T_Key; readonly start?: T_RestartGate };
+
+export function decodeIdleWake(raw: unknown): T_IdleWake | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["tag", "epoch", "head", "start"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
+  const v_tag = decodeWakeTag(raw["tag"]);
+  if (v_tag instanceof Refusal) return v_tag.at("tag");
+  if (!Object.hasOwn(raw, "epoch")) return new Refusal("epoch", "required");
+  const v_epoch = decodeCount(raw["epoch"]);
+  if (v_epoch instanceof Refusal) return v_epoch.at("epoch");
+  if (!Object.hasOwn(raw, "head")) return new Refusal("head", "required");
+  const v_head = decodeKey(raw["head"]);
+  if (v_head instanceof Refusal) return v_head.at("head");
+  const v_start = Object.hasOwn(raw, "start") ? decodeRestartGate(raw["start"]) : undefined;
+  if (v_start instanceof Refusal) return v_start.at("start");
+  return { tag: v_tag, epoch: v_epoch, head: v_head, ...(v_start === undefined ? {} : { start: v_start }) };
 }
 
 export type T_StartTag = "start";
@@ -362,6 +390,84 @@ export function decodeStart(raw: unknown): T_Start | Refusal {
   const v_provider = decodeProvider(raw["provider"]);
   if (v_provider instanceof Refusal) return v_provider.at("provider");
   return { tag: v_tag, admission: v_admission, provider: v_provider };
+}
+
+export type T_WithdrawTag = "withdraw";
+
+export function decodeWithdrawTag(raw: unknown): T_WithdrawTag | Refusal {
+  return raw === "withdraw" ? raw : refusal;
+}
+
+export type T_Withdraw = { readonly tag: T_WithdrawTag; readonly by: T_Sender; readonly prompt: T_Key };
+
+export function decodeWithdraw(raw: unknown): T_Withdraw | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["tag", "by", "prompt"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
+  const v_tag = decodeWithdrawTag(raw["tag"]);
+  if (v_tag instanceof Refusal) return v_tag.at("tag");
+  if (!Object.hasOwn(raw, "by")) return new Refusal("by", "required");
+  const v_by = decodeSender(raw["by"]);
+  if (v_by instanceof Refusal) return v_by.at("by");
+  if (!Object.hasOwn(raw, "prompt")) return new Refusal("prompt", "required");
+  const v_prompt = decodeKey(raw["prompt"]);
+  if (v_prompt instanceof Refusal) return v_prompt.at("prompt");
+  return { tag: v_tag, by: v_by, prompt: v_prompt };
+}
+
+export type T_ReplaceTag = "replace";
+
+export function decodeReplaceTag(raw: unknown): T_ReplaceTag | Refusal {
+  return raw === "replace" ? raw : refusal;
+}
+
+export type T_Replace = { readonly tag: T_ReplaceTag; readonly by: T_Sender; readonly prompt: T_Key; readonly text: T_Body };
+
+export function decodeReplace(raw: unknown): T_Replace | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["tag", "by", "prompt", "text"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
+  const v_tag = decodeReplaceTag(raw["tag"]);
+  if (v_tag instanceof Refusal) return v_tag.at("tag");
+  if (!Object.hasOwn(raw, "by")) return new Refusal("by", "required");
+  const v_by = decodeSender(raw["by"]);
+  if (v_by instanceof Refusal) return v_by.at("by");
+  if (!Object.hasOwn(raw, "prompt")) return new Refusal("prompt", "required");
+  const v_prompt = decodeKey(raw["prompt"]);
+  if (v_prompt instanceof Refusal) return v_prompt.at("prompt");
+  if (!Object.hasOwn(raw, "text")) return new Refusal("text", "required");
+  const v_text = decodeBody(raw["text"]);
+  if (v_text instanceof Refusal) return v_text.at("text");
+  return { tag: v_tag, by: v_by, prompt: v_prompt, text: v_text };
+}
+
+export type T_ReorderTag = "reorder";
+
+export function decodeReorderTag(raw: unknown): T_ReorderTag | Refusal {
+  return raw === "reorder" ? raw : refusal;
+}
+
+export type T_Reorder = { readonly tag: T_ReorderTag; readonly by: T_Sender; readonly expected: T_Keys; readonly prompts: T_Keys };
+
+export function decodeReorder(raw: unknown): T_Reorder | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["tag", "by", "expected", "prompts"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
+  const v_tag = decodeReorderTag(raw["tag"]);
+  if (v_tag instanceof Refusal) return v_tag.at("tag");
+  if (!Object.hasOwn(raw, "by")) return new Refusal("by", "required");
+  const v_by = decodeSender(raw["by"]);
+  if (v_by instanceof Refusal) return v_by.at("by");
+  if (!Object.hasOwn(raw, "expected")) return new Refusal("expected", "required");
+  const v_expected = decodeKeys(raw["expected"]);
+  if (v_expected instanceof Refusal) return v_expected.at("expected");
+  if (!Object.hasOwn(raw, "prompts")) return new Refusal("prompts", "required");
+  const v_prompts = decodeKeys(raw["prompts"]);
+  if (v_prompts instanceof Refusal) return v_prompts.at("prompts");
+  return { tag: v_tag, by: v_by, expected: v_expected, prompts: v_prompts };
 }
 
 export type T_StopTag = "stop";
@@ -427,14 +533,18 @@ export function decodeRestart(raw: unknown): T_Restart | Refusal {
   return { tag: v_tag, restored: v_restored };
 }
 
-export type T_Command = T_Create | T_Submit | T_Start | T_Stop | T_Resume | T_Approve | T_Restart;
+export type T_Command = T_Create | T_Submit | T_IdleWake | T_Start | T_Withdraw | T_Replace | T_Reorder | T_Stop | T_Resume | T_Approve | T_Restart;
 
 export function decodeCommand(raw: unknown): T_Command | Refusal {
   if (!record(raw) || !Object.hasOwn(raw, "tag")) return refusal;
   switch (raw["tag"]) {
     case "create": return decodeCreate(raw);
     case "submit": return decodeSubmit(raw);
+    case "idle_wake": return decodeIdleWake(raw);
     case "start": return decodeStart(raw);
+    case "withdraw": return decodeWithdraw(raw);
+    case "replace": return decodeReplace(raw);
+    case "reorder": return decodeReorder(raw);
     case "stop": return decodeStop(raw);
     case "resume": return decodeResume(raw);
     case "approve": return decodeApprove(raw);
@@ -661,127 +771,4 @@ export type T_Operation = "submit" | "start" | "stop" | "resume" | "written" | "
 
 export function decodeOperation(raw: unknown): T_Operation | Refusal {
   return raw === "submit" || raw === "start" || raw === "stop" || raw === "resume" || raw === "written" || raw === "not_written" || raw === "uncertain" || raw === "echo" || raw === "finished" || raw === "question" || raw === "exit" || raw === "restart" || raw === "timeout" ? raw : new Refusal("", "submit | start | stop | resume | written | not_written | uncertain | echo | finished | question | exit | restart | timeout", raw);
-}
-
-export type T_Step = { readonly operation: T_Operation; readonly attempt_id: T_Key; readonly item?: T_Key; readonly source?: T_Source };
-
-export function decodeStep(raw: unknown): T_Step | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["operation", "attempt_id", "item", "source"];
-  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "operation")) return new Refusal("operation", "required");
-  const v_operation = decodeOperation(raw["operation"]);
-  if (v_operation instanceof Refusal) return v_operation.at("operation");
-  if (!Object.hasOwn(raw, "attempt_id")) return new Refusal("attempt_id", "required");
-  const v_attempt_id = decodeKey(raw["attempt_id"]);
-  if (v_attempt_id instanceof Refusal) return v_attempt_id.at("attempt_id");
-  const v_item = Object.hasOwn(raw, "item") ? decodeKey(raw["item"]) : undefined;
-  if (v_item instanceof Refusal) return v_item.at("item");
-  const v_source = Object.hasOwn(raw, "source") ? decodeSource(raw["source"]) : undefined;
-  if (v_source instanceof Refusal) return v_source.at("source");
-  return { operation: v_operation, attempt_id: v_attempt_id, ...(v_item === undefined ? {} : { item: v_item }), ...(v_source === undefined ? {} : { source: v_source }) };
-}
-
-export type T_CoreCall = { readonly state: T_Cursor; readonly step: T_Step; readonly next: T_Key; readonly admission?: T_Admission };
-
-export function decodeCoreCall(raw: unknown): T_CoreCall | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["state", "step", "next", "admission"];
-  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "state")) return new Refusal("state", "required");
-  const v_state = decodeCursor(raw["state"]);
-  if (v_state instanceof Refusal) return v_state.at("state");
-  if (!Object.hasOwn(raw, "step")) return new Refusal("step", "required");
-  const v_step = decodeStep(raw["step"]);
-  if (v_step instanceof Refusal) return v_step.at("step");
-  if (!Object.hasOwn(raw, "next")) return new Refusal("next", "required");
-  const v_next = decodeKey(raw["next"]);
-  if (v_next instanceof Refusal) return v_next.at("next");
-  const v_admission = Object.hasOwn(raw, "admission") ? decodeAdmission(raw["admission"]) : undefined;
-  if (v_admission instanceof Refusal) return v_admission.at("admission");
-  return { state: v_state, step: v_step, next: v_next, ...(v_admission === undefined ? {} : { admission: v_admission }) };
-}
-
-export type T_CoreReply = { readonly state: T_Cursor; readonly code: T_Code; readonly action?: T_Action };
-
-export function decodeCoreReply(raw: unknown): T_CoreReply | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["state", "code", "action"];
-  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "state")) return new Refusal("state", "required");
-  const v_state = decodeCursor(raw["state"]);
-  if (v_state instanceof Refusal) return v_state.at("state");
-  if (!Object.hasOwn(raw, "code")) return new Refusal("code", "required");
-  const v_code = decodeCode(raw["code"]);
-  if (v_code instanceof Refusal) return v_code.at("code");
-  const v_action = Object.hasOwn(raw, "action") ? decodeAction(raw["action"]) : undefined;
-  if (v_action instanceof Refusal) return v_action.at("action");
-  return { state: v_state, code: v_code, ...(v_action === undefined ? {} : { action: v_action }) };
-}
-
-export type T_EchoTag = "echo";
-
-export function decodeEchoTag(raw: unknown): T_EchoTag | Refusal {
-  return raw === "echo" ? raw : refusal;
-}
-
-export type T_Echo = { readonly tag: T_EchoTag; readonly source: T_Source };
-
-export function decodeEcho(raw: unknown): T_Echo | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "source"];
-  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
-  const v_tag = decodeEchoTag(raw["tag"]);
-  if (v_tag instanceof Refusal) return v_tag.at("tag");
-  if (!Object.hasOwn(raw, "source")) return new Refusal("source", "required");
-  const v_source = decodeSource(raw["source"]);
-  if (v_source instanceof Refusal) return v_source.at("source");
-  return { tag: v_tag, source: v_source };
-}
-
-export type T_ExitTag = "exit";
-
-export function decodeExitTag(raw: unknown): T_ExitTag | Refusal {
-  return raw === "exit" ? raw : refusal;
-}
-
-export type T_Exit = { readonly tag: T_ExitTag; readonly source: T_Source; readonly normal_idle?: T_Flag };
-
-export function decodeExit(raw: unknown): T_Exit | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "source", "normal_idle"];
-  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
-  const v_tag = decodeExitTag(raw["tag"]);
-  if (v_tag instanceof Refusal) return v_tag.at("tag");
-  if (!Object.hasOwn(raw, "source")) return new Refusal("source", "required");
-  const v_source = decodeSource(raw["source"]);
-  if (v_source instanceof Refusal) return v_source.at("source");
-  const v_normal_idle = Object.hasOwn(raw, "normal_idle") ? decodeFlag(raw["normal_idle"]) : undefined;
-  if (v_normal_idle instanceof Refusal) return v_normal_idle.at("normal_idle");
-  return { tag: v_tag, source: v_source, ...(v_normal_idle === undefined ? {} : { normal_idle: v_normal_idle }) };
-}
-
-export type T_FinishedTag = "finished";
-
-export function decodeFinishedTag(raw: unknown): T_FinishedTag | Refusal {
-  return raw === "finished" ? raw : refusal;
-}
-
-export type T_Finished = { readonly tag: T_FinishedTag; readonly source: T_Source; readonly reply?: T_ReplyRef };
-
-export function decodeFinished(raw: unknown): T_Finished | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "source", "reply"];
-  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
-  const v_tag = decodeFinishedTag(raw["tag"]);
-  if (v_tag instanceof Refusal) return v_tag.at("tag");
-  if (!Object.hasOwn(raw, "source")) return new Refusal("source", "required");
-  const v_source = decodeSource(raw["source"]);
-  if (v_source instanceof Refusal) return v_source.at("source");
-  const v_reply = Object.hasOwn(raw, "reply") ? decodeReplyRef(raw["reply"]) : undefined;
-  if (v_reply instanceof Refusal) return v_reply.at("reply");
-  return { tag: v_tag, source: v_source, ...(v_reply === undefined ? {} : { reply: v_reply }) };
 }

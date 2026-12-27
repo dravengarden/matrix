@@ -62,6 +62,9 @@ impl Ledger for Placed {
             None => Ok(false),
         }
     }
+    fn idle_returned(&self, v: &View, refused: Option<&str>) -> Result<(), Error> {
+        self.target(&v.binding)?.idle_returned(v, refused)
+    }
     fn hibernated(&self, v: &View, last: u64) -> Result<(), Error> {
         self.target(&v.binding)?.hibernated(v, last)
     }

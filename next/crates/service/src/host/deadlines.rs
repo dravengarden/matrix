@@ -9,10 +9,9 @@ use tokio::{
 async fn partial(request: &[u8], seconds: u64, body: bool) -> String {
     let (mut client, server) = tokio::io::duplex(1024);
     let (_shutdown, closing) = watch::channel(false);
-    let app = requests(
-        Router::new().fallback(|| async { "unexpected" }),
-        "example.test".into(),
-    );
+    let app = requests(Router::new().fallback(|| async { "unexpected" }), |h| {
+        h["host"] == "example.test"
+    });
     client.write_all(request).await.unwrap();
     let start = Instant::now();
     let task = tokio::spawn(connection(server, app, closing));

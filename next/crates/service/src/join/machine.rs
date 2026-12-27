@@ -25,6 +25,7 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
         CREATE TABLE IF NOT EXISTS service_end_returns(
             session TEXT PRIMARY KEY, effect TEXT NOT NULL
         ) STRICT;
+        CREATE TABLE IF NOT EXISTS service_idle_queue(session TEXT PRIMARY KEY,epoch INTEGER NOT NULL) STRICT;
         CREATE TABLE IF NOT EXISTS service_ends(session TEXT, epoch INTEGER, worker TEXT NOT NULL,
             target TEXT NOT NULL, effect TEXT UNIQUE NOT NULL, reported INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(session,epoch)) STRICT;
         CREATE TABLE IF NOT EXISTS service_reported_crashes(
@@ -572,6 +573,68 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
     }
     fn late(&self, session: &str, worker: &str, raw: &str) -> Result<bool, Error> {
         self.service.late(session, worker, raw).map_err(storage)
+    }
+    fn idle_returned(&self, v: &View, refused: Option<&str>) -> Result<(), Error> {
+        let s = &v.binding.launch.session_id;
+        if v.binding.account != self.service.scope || v.exited || v.worker_fault || v.crashed {
+            return Ok(());
+        }
+        // Inventory can arrive after a kill between the decision and its
+        // claim. Retire that unused effect under the same fence as Dismiss.
+        if refused.is_none()
+            && let Some((epoch, id, worker)) = self.service.pending_end(s).map_err(storage)?
+            && id.starts_with("end:idle:")
+            && epoch == v.binding.epoch
+            && v.binding.worker.as_deref() == Some(worker.as_str())
+            && !self
+                .db()
+                .read_with(|tx| super::end::suspended(tx, &self.service.scope))
+                .map_err(storage)?
+        {
+            self.service
+                .withdraw_end(s, &id, |tx| {
+                    ensure!(view(tx, s)?.as_ref() == Some(v), "worker changed");
+                    Ok(())
+                })
+                .map_err(storage)?;
+            self.service.changed(s);
+            return Ok(());
+        }
+        let changed = self
+            .db()
+            .write_with(|tx| {
+                if view(tx, s)?.as_ref() != Some(v) {
+                    return Ok(false);
+                }
+                let Some(id) = super::waking::unconfirmed(tx, s)? else {
+                    return Ok(false);
+                };
+                if refused.is_some_and(|r| r != id) {
+                    return Ok(false);
+                }
+                let Some(r) = receipt(tx, &self.service.scope, &id)? else {
+                    return Ok(false);
+                };
+                if r.request.action != Action::Hibernate
+                    || r.request.attempt.epoch != v.binding.epoch
+                    || r.worker != v.binding.worker
+                    || r.request.attempt.session != *s
+                    || (refused.is_some() && !matches!(r.outcome, a::Outcome::Unknown(_)))
+                {
+                    return Ok(false);
+                }
+                Ok(tx.execute(
+                    "DELETE FROM service_ends WHERE session=? AND epoch=? AND worker=? AND effect=?
+               AND NOT EXISTS(SELECT 1 FROM service_hibernated WHERE effect=service_ends.effect)",
+                    (s, v.binding.epoch, &v.binding.worker, &id),
+                )? == 1)
+            })
+            .map_err(storage)?;
+        if changed {
+            self.service.changed(s);
+            self.service.wake_dispatch();
+        }
+        Ok(())
     }
     fn hibernated(&self, v: &View, last: u64) -> Result<(), Error> {
         let s = &v.binding.launch.session_id;

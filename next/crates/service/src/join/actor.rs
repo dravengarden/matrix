@@ -18,6 +18,7 @@ struct Host {
 impl TurnHost for Host {
     fn after_commit(&mut self) {
         if !self.staged {
+            self.service.changed(&self.session);
             self.service.check_pending();
         }
     }
@@ -173,6 +174,14 @@ impl Host {
         if let Some(a::CommandAnswer::NotAccepted(n)) = &p.answer {
             bail!("not accepted: {}", n.reason)
         }
+        if let Some(edit) = self.intake.as_ref().and_then(|i| i.edit.as_ref()) {
+            let prior = self
+                .service
+                .db
+                .read(&turn.actor, Some(self.revision))?
+                .context("missing session")?;
+            queue::validate(edit, &prior.proposal.state, p)?;
+        }
         if self.intake.as_ref().is_some_and(|i| i.stop.is_some()) {
             ensure!(
                 p.effects.first().is_some_and(|e| e.kind == "stop"),
@@ -225,6 +234,7 @@ impl Ledger for Host {
             .as_ref()
             .map(|id| (id.clone(), p.effects[0].effect_id.clone()));
         let save = |tx: &rusqlite::Transaction<'_>| -> Result<()> {
+            summary::record(tx, session, self.now, self.intake.as_ref())?;
             if let Some((ref id, ref attempt)) = link {
                 ensure!(tx.execute("UPDATE service_ops SET attempt=?1 WHERE session=?2 AND id=?3 AND attempt IS NULL AND NOT EXISTS(SELECT 1 FROM service_dropped WHERE session=?2 AND id=?3)",(attempt,session,id))?==1,"prompt already bound");
             }
@@ -247,6 +257,8 @@ impl Ledger for Host {
                         .context("missing start epoch")
                 })
                 .transpose()?;
+            let emptied = matches!(i.edit, Some(Request::Withdraw(_)))
+                && serde_json::from_str::<Value>(&p.state)?["cursor"]["queue"] == json!([]);
             let revision = turn.expected_rev + 1;
             let service = self.service.clone();
             return self.service.db.command_with(turn, &i.input, |tx| {
@@ -266,12 +278,21 @@ impl Ledger for Host {
                     "INSERT INTO service_ops(session,id,principal) VALUES(?,?,?)",
                     (session, &i.id, serde_json::to_vec(&i.caller)?),
                 )?;
+                if let Some(edit)=&i.edit {
+                    queue::save(tx,session,&i.id,edit)?;
+                }
                 if let Some(choice)=&i.choice && choice.action==QueueAction::Drop {
                     for op in &choice.prompts{
                         ensure!(tx.execute("INSERT INTO service_dropped(session,id,decision)
                             SELECT session,id,? FROM service_ops WHERE session=? AND id=? AND attempt IS NULL",
                             (&i.id,session,command(op)))?==1,"not accepted: prompt already dispatched");
                     }
+                }
+                if let Some(epoch)=i.id.strip_prefix("command:idle-wake/") {
+                    ensure!((start.is_some() || link.is_some()) && waking::unconfirmed(tx,session)?.is_none()
+                        && tx.execute("DELETE FROM service_idle_queue WHERE session=? AND epoch=?", (session,epoch.parse::<u64>()?))?==1,CHANGED);
+                } else if start.is_some() || emptied {
+                    tx.execute("DELETE FROM service_idle_queue WHERE session=?",[session])?;
                 }
                 Joined::record_start(tx, session, i, revision, start)?;
                 save(tx)
@@ -311,6 +332,7 @@ impl Ledger for Host {
             save(tx)?;
             let Some(pos)=&self.event else{return Ok(())};
             transcript::Stream::new(session,&pos.worker)?.advance_accepted(tx,&pos.event,pos.sequence)?;
+            reads::index(tx,session,&pos.worker,pos.event.sequence(),self.now)?;
             if pos.payload["tag"]=="exit"{
                 let normal=pos.payload["normal_idle"]==true;
                 let epoch=pos.payload["source"]["epoch"].as_u64().context("missing worker epoch")?;

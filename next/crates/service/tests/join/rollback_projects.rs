@@ -58,6 +58,7 @@ pub(crate) async fn check(install: &Path) -> Result<()> {
     config["plugins"][0]["directory"] = json!(staged);
     config["plugins"][0]["digest"] = json!(Directory::read(&staged)?.digest());
     add_placement(root, &mut config, false, "antigravity")?;
+    config["additional_origins"] = json!(["https://second.test"]);
     config["projects"] = json!([{"name":"demo","machine":"fixture","source_path":"/source"}]);
     let next = root.join("next.json");
     fs::write(&next, config.to_string())?;
@@ -81,6 +82,11 @@ pub(crate) async fn check(install: &Path) -> Result<()> {
     }
     host.stop().await?;
     assert_eq!(fs::read(&previous)?, original);
+    let mut incompatible: Value = serde_json::from_slice(&original)?;
+    incompatible["additional_origins"] = json!(["https://second.test"]);
+    fs::write(&previous, incompatible.to_string())?;
+    assert!(Process::start_with(&previous, &binary).await.is_err());
+    fs::write(&previous, original)?;
     let old = Process::start_with(&previous, &binary).await?;
     for (s, _, _) in sessions {
         let summary = history(&old, s, &[s, "queued"]).await?;

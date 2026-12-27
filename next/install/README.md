@@ -1,8 +1,10 @@
 # Matrix service installation
 
-Assemble the Linux package with `pkgs.callPackage ./next/install { inherit package page session; }`.
-Use the checked Rust output for `package`, the currently installed
-`share/matrix-next/page` directory for `page`, and the staged session Pack directory for `session`.
+Assemble the Linux package with `pkgs.callPackage ./next/install { inherit package page oldOffPage session; }`.
+Use the checked Rust output for `package`, the joined GUI for `page`,
+the archive GUI for `oldOffPage` and the staged session Pack for `session`.
+Set `signin.session_seconds` to 43200 in the private configuration as in the
+template. Leave execution and agent calls unset. Keep Claude disabled.
 Use immutable store inputs. The install output reuses the binaries, includes
 the page, session Pack, replay data and Codex manifest, and contains no
 operator secrets. Test it with `import ./next/install/guest.nix { inherit pkgs installation; }`.
@@ -47,8 +49,27 @@ Investigate repeated restarts and check health after recovery.
 
 ## Replace the public directory
 
-Keep the installed page unchanged for sign-in and tests until the replacement
-GUI is ready. The service binary and the public directory are independent
+Build the production web directory once. For each approved adapter, run
+`bash next/install/adapter.sh "$adapter_checkout/next/gui" adapter.js`
+from the target service checkout. Both adapters must use that service's
+generated decoders. Older bindings can reject a history reply containing
+the queue and hide open approvals. Use two increasing numeric generations above the installed worker.
+
+```sh
+python3 next/install/assemble.py "$web" "$joined_adapter" page "$generation"
+python3 next/install/assemble.py "$web" "$off_adapter" old-off "$((generation+1))" "$off_worker"
+python3 next/install/check-pages.py page old-off
+```
+
+Use the archive adapter's `gui/off-worker.js` for `off_worker`.
+Keep the joined directory at the existing origin with the split proxy.
+The second directory `share/matrix-next/old-off` is for the later switch.
+To reverse that switch, assemble the joined shell with a newer generation,
+restore both upstreams and reload without clearing browser data. Before
+returning to the old GUI alone warn that new sessions and device drafts
+will be hidden until the joined GUI returns.
+
+The service binary and the public directory are independent
 inputs. Store only public files in this directory. Use an immutable directory
 with no internal symlinks. Keep the previous directory pinned.
 
@@ -74,8 +95,8 @@ each worker's exit and keep starts closed. If exit is uncertain, postpone
 the rollback. The previous service cannot end a running project worker
 and may refuse its history while it is active.
 
-Stop the newer service and use the previous binary, Pack, page
-and configuration with the current ledger and witness. Never initialize
+Stop the newer service and **restore the old service.json first**. The old
+binary refuses additional_origins. Use the previous binary, Pack and page with the current ledger and witness. Never initialize
 the ledger again. Check health and history. Legacy sessions remain usable.
 Project sessions and sessions on other accounts remain readable and held.
 Their prompts must stay in history until the newer version is available.
@@ -227,7 +248,18 @@ and `config/resident.env` (0600). The environment file supplies `NEXT_URL`,
 `NEXT_SERVICE_ID`, `NEXT_MACHINE_ID`, `NEXT_WORKER` (absolute executable)
 and `NEXT_GENERATION`. The unit reserves its own runtime directory and sockets.
 Keep the first resident's state, shared temporary links and their targets
-visible. Check shared worker capacity before allowing the two-session limit.
+visible. The default is two sessions. Set `NEXT_MAX_SESSIONS` in the private
+environment file to raise it one place at a time, up to six, after checking
+shared worker headroom under load. Match the service's configured places.
+Regenerate the workspace list whenever project assignments change.
+
+Copy the old Machine's tool settings into that file with a `NEXT_` prefix.
+The launcher passes only the following tool variables without the prefix.
+Use existing absolute directories for TMPDIR, XDG_CACHE_HOME, SCCACHE_DIR,
+BUN_INSTALL_CACHE_DIR, NPM_CONFIG_CACHE, PIP_CACHE_DIR, GOCACHE and GOMODCACHE.
+Use positive integers for CARGO_BUILD_JOBS, RAYON_NUM_THREADS,
+CMAKE_BUILD_PARALLEL_LEVEL, GOMAXPROCS and NIX_BUILD_CORES. Check the
+effective environment in a disposable worker before increasing capacity.
 
 For first enrollment only, provision `config/enroll.once` (0600). The launcher
 moves it to `config/enroll.pending` before passing its path once. The resident

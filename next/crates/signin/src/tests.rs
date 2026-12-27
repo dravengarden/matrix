@@ -149,7 +149,7 @@ impl Fake {
             .collect();
         assert_eq!(form.len(), fields);
         assert_eq!(form["client_id"], CLIENT);
-        assert_eq!(form["redirect_uri"], principal.callbacks[0]);
+        assert!(principal.callbacks.contains(&form["redirect_uri"]));
         form
     }
 
@@ -173,6 +173,7 @@ impl Fake {
         assert_eq!(form["grant_type"], "authorization_code");
         let (id, token) = self.codes.lock().unwrap().remove(&form["code"])?;
         let pushed = self.pushed.lock().unwrap()[&id].0.clone();
+        assert_eq!(form["redirect_uri"], pushed["redirect_uri"]);
         let challenge = cardea_oidc_client::pkce_challenge(&form["code_verifier"]);
         assert_eq!(challenge.as_ref(), Some(&pushed["code_challenge"]));
         let mut body = serde_json::json!({
@@ -382,7 +383,10 @@ impl World {
     }
 
     async fn start(&self) -> Started {
-        let response = call(self.signin.routes(), Method::GET, SIGN_IN, Ask::default()).await;
+        self.start_at(Ask::default()).await
+    }
+    async fn start_at(&self, ask: Ask) -> Started {
+        let response = call(self.signin.routes(), Method::GET, SIGN_IN, ask).await;
         assert_eq!(response.status(), StatusCode::SEE_OTHER);
         let to = url::Url::parse(response.headers()[header::LOCATION].to_str().unwrap()).unwrap();
         assert!(to.as_str().starts_with(&format!("{ISSUER}/authorize?")));
@@ -1052,4 +1056,194 @@ async fn the_way_out_takes_no_redirect_no_large_answer_and_no_plain_text() {
     assert!(https(true).unwrap()(get("/full")).await.is_err());
     assert_eq!(hits.load(Ordering::SeqCst), 3);
     assert!(oidc::unix_now() > 1_700_000_000);
+}
+
+#[tokio::test]
+async fn r10_browser_session() {
+    let mut w = World::new();
+    w.reopen(|c| c.session_seconds = 43_200);
+    let first = w.sign_in().await;
+    let done = call(
+        w.signin.routes(),
+        Method::POST,
+        SIGN_OUT,
+        Ask::default().session(&first).origin(ORIGIN),
+    )
+    .await;
+    assert_eq!(done.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        call(
+            w.signin.routes(),
+            Method::GET,
+            "/v1/me",
+            Ask::default().session(&first)
+        )
+        .await
+        .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let me = |ask| call(w.signin.routes(), Method::GET, "/v1/me", ask);
+    let agent = w.signin.credentials().issue("test").unwrap();
+    for ask in [Ask::default(), Ask::default().bearer(agent.expose())] {
+        assert_eq!(me(ask).await.status(), StatusCode::UNAUTHORIZED);
+    }
+    let token = w.sign_in().await;
+    let expires = (w.issuer.now() + 43_200) * 1000;
+    w.pass(43_199);
+    let response = me(Ask::default().session(&token)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    let body = axum::body::to_bytes(response.into_body(), 1024)
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+        serde_json::json!({"person":OWNER,"expires_ms":expires})
+    );
+    w.pass(1);
+    assert_eq!(
+        me(Ask::default().session(&token)).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn r10_origin_bound_sign_in() {
+    let mut w = World::new();
+    let other = "https://second.test:8443";
+    w.signin = w.signin.with_origins(vec![other.into()]).unwrap();
+    for ask in [
+        Ask::default(),
+        Ask::default().with(header::HOST, "third.test"),
+        Ask::default()
+            .with(header::HOST, "service.test")
+            .with(header::HOST, "second.test:8443"),
+    ] {
+        assert!(!w.signin.accepts_host(&ask.headers()));
+    }
+    assert!(
+        w.signin.accepts_host(
+            &Ask::default()
+                .with(header::HOST, "second.test:8443")
+                .headers()
+        )
+    );
+    w.issuer
+        .principal
+        .lock()
+        .unwrap()
+        .callbacks
+        .push(format!("{other}{CALLBACK}"));
+    let at = |origin: &str| Ask::default().with(header::HOST, &origin[8..]);
+    for (here, there) in [(other, ORIGIN), (ORIGIN, other)] {
+        let start = w.start_at(at(here)).await;
+        assert_eq!(
+            w.issuer.pushed.lock().unwrap()[&start.request].0["redirect_uri"],
+            format!("{here}{CALLBACK}")
+        );
+        let back = w.approve(&start, Token::default());
+        let finish = |origin| {
+            call(
+                w.signin.routes(),
+                Method::GET,
+                &back,
+                at(origin).with(header::COOKIE, format!("__Host-sign-in={}", start.cookie)),
+            )
+        };
+        let before = w.token_requests();
+        assert_eq!(finish(there).await.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(w.token_requests(), before);
+        let response = finish(here).await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        let token = cookie_of(&response, SESSION_COOKIE).unwrap();
+        let who = |host, origin| {
+            w.signin.identify(
+                &Method::POST,
+                &at(host).session(&token).origin(origin).headers(),
+            )
+        };
+        assert_eq!(who(here, here), owner());
+        let info = call(
+            w.signin.routes(),
+            Method::GET,
+            "/v1/me",
+            at(here).session(&token),
+        )
+        .await;
+        assert_eq!(info.status(), StatusCode::OK);
+        assert_eq!(who(here, there), Err(Refusal::WrongOrigin));
+        assert!(who(there, there).is_err());
+        let end = call(
+            w.signin.routes(),
+            Method::POST,
+            SIGN_OUT,
+            at(here).session(&token).origin(here),
+        )
+        .await;
+        assert_eq!(end.status(), StatusCode::NO_CONTENT);
+        assert_eq!(
+            call(
+                w.signin.routes(),
+                Method::GET,
+                "/v1/me",
+                at(here).session(&token)
+            )
+            .await
+            .status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+}
+
+fn primary_host() -> Ask {
+    Ask::default().with(header::HOST, &ORIGIN["https://".len()..])
+}
+
+#[tokio::test]
+async fn dd1_me_rejects_the_other_configured_origin() {
+    let mut w = World::new();
+    let token = w.sign_in().await;
+    let other = "https://second.test";
+    w.signin = w.signin.with_origins(vec![other.into()]).unwrap();
+    for (origin, expected) in [(other, StatusCode::FORBIDDEN), (ORIGIN, StatusCode::OK)] {
+        let ask = primary_host().session(&token).origin(origin);
+        let response = call(w.signin.routes(), Method::GET, "/v1/me", ask).await;
+        assert_eq!(response.status(), expected);
+    }
+}
+
+#[tokio::test]
+async fn dd1_sign_in_rejects_the_other_configured_origin_before_contacting_issuer() {
+    let mut w = World::new();
+    let other = "https://second.test";
+    w.signin = w.signin.with_origins(vec![other.into()]).unwrap();
+    let ask = primary_host().origin(other);
+    let response = call(w.signin.routes(), Method::GET, SIGN_IN, ask).await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert!(w.issuer.pushed.lock().unwrap().is_empty());
+    w.start_at(primary_host().origin(ORIGIN)).await;
+}
+
+#[tokio::test]
+async fn dd1_me_rejects_bearer_alongside_valid_browser_cookie() {
+    let w = World::new();
+    let token = w.sign_in().await;
+    let agent = w.signin.credentials().issue("test").unwrap();
+    let me = |ask| call(w.signin.routes(), Method::GET, "/v1/me", ask);
+    let both = primary_host().session(&token).bearer(agent.expose());
+    assert_eq!(me(both).await.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        me(primary_host().session(&token)).await.status(),
+        StatusCode::OK
+    );
+}
+
+#[test]
+fn dd1_single_origin_outer_guard_requires_host() {
+    let w = World::new();
+    assert!(w.signin.accepts_host(&primary_host().headers()));
+    assert!(
+        !w.signin
+            .accepts_host(&Ask::default().origin(ORIGIN).headers())
+    );
 }

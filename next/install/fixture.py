@@ -20,6 +20,7 @@ for line in (share / "digests").read_text().splitlines():
     text = text.replace(f"<{name}-digest>", digest)
 text = text.replace("<service-id>", "svc-" + os.urandom(16).hex())
 cfg = json.loads(text.replace("<public-name>", "service.invalid"))
+assert cfg["signin"]["session_seconds"] == 43200
 cfg["signin"].update(issuer=client["issuer"], client_id=client["principal_id"],
                      owner="fixture", account_epoch=5, key_generation=3, capability_generation=2)
 cfg["scope"] = "fixture"

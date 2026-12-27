@@ -93,6 +93,18 @@ impl Joined {
                         reason: floor.clone().unwrap_or_default(),
                     }),
                     None => match (self.gate)(session) {
+                        StartGate::CrashUntil(ms) => Start::Pending(Pending {
+                            tag: PendingTag::Waiting,
+                            reason: format!(
+                                "waiting after crashes until {:02}:{:02} UTC",
+                                ms / 3_600_000 % 24,
+                                ms / 60_000 % 60
+                            ),
+                        }),
+                        StartGate::Brake => Start::Held(Held {
+                            tag: HeldTag::Held,
+                            reason: "Crash brake needs a person to review it.".into(),
+                        }),
                         StartGate::LoginPending => Start::Held(Held {
                             tag: HeldTag::Held,
                             reason: "Waiting for login confirmation before starting.".into(),
@@ -151,7 +163,17 @@ impl Joined {
                 reason,
             });
         }
-        Ok(Summary {
+        let mut summary = Summary {
+            options: None,
+            title: String::new(),
+            created_ms: 0,
+            changed_ms: 0,
+            last: 0,
+            activity: Activity::Idle,
+            approvals: 0,
+            questions: 0,
+            queued: 0,
+            context: None,
             project: reg.project().map(str::to_owned),
             worker: None,
             issue: issue.or_else(|| {
@@ -164,7 +186,22 @@ impl Joined {
             session: session.into(),
             provider: reg.provider.clone(),
             start,
-        })
+        };
+        self.describe(&mut summary, reg)?;
+        Ok(summary)
+    }
+
+    pub(super) fn open_question(&self, session: &str, id: &str, d: &Value) -> Result<bool> {
+        let q = &d["question"];
+        Ok((d["closed"].is_null() || d["closed"] == false)
+            && (d["answer_id"].is_null() || self.reopen_answer(session, d)?)
+            && q["source"]["attempt_id"] == id
+            && !self.closed(
+                session,
+                id,
+                q["request"].as_str().unwrap_or_default(),
+                q["source"]["sequence"].as_u64().unwrap_or(u64::MAX),
+            )?)
     }
 
     fn visible(&self, session: &str, status: Status, state: &Value) -> Result<Visible> {
@@ -235,17 +272,7 @@ impl Joined {
                 // A question the worker closed itself must not hide a later one.
                 let mut open = None;
                 for d in state["decisions"].as_array().into_iter().flatten() {
-                    let q = &d["question"];
-                    if (d["closed"].is_null() || d["closed"] == false)
-                        && (d["answer_id"].is_null() || self.reopen_answer(session, d)?)
-                        && q["source"]["attempt_id"] == id
-                        && !self.closed(
-                            session,
-                            &id,
-                            q["request"].as_str().unwrap_or_default(),
-                            q["source"]["sequence"].as_u64().unwrap_or(u64::MAX),
-                        )?
-                    {
+                    if self.open_question(session, &id, d)? {
                         open = Some(d);
                         break;
                     }
@@ -332,13 +359,14 @@ impl Joined {
             else {
                 continue;
             };
+            let text = self.effective_text(session, &id, text)?;
             if dropped {
                 items.push(Entry {
                     prompt: op.into(),
-                    text: text.into(),
+                    text,
                     state: Visible::Kept(Kept {
                         tag: KeptTag::Kept,
-                        reason: "Dropped from the stopped queue by a person.".into(),
+                        reason: "Removed from the queue by a person.".into(),
                     }),
                 });
                 continue;
@@ -387,7 +415,7 @@ impl Joined {
             }
             items.push(Entry {
                 prompt: op.into(),
-                text: text.into(),
+                text,
                 state: visible,
             });
         }
@@ -400,6 +428,9 @@ impl Joined {
             None
         };
         Ok(RecordPage {
+            queue: serde_json::from_value(state["cursor"]["queue"].clone())
+                .ok()
+                .map(|prompts| QueueView { prompts }),
             stopped_queue,
             next,
             tag: RecordTag::Record,
@@ -434,8 +465,12 @@ impl Joined {
                 })?;
                 if let Some(id) = id {
                     let body = self.message(session, &id)?;
+                    let original = body["first"]["text"]
+                        .as_str()
+                        .or_else(|| body["prompt"]["text"].as_str())
+                        .context("missing prompt")?;
                     ensure!(
-                        body["first"]["text"] != text && body["prompt"]["text"] != text,
+                        self.effective_text(session, &id, original)? != text,
                         "unknown attempt"
                     );
                 }
@@ -445,6 +480,8 @@ impl Joined {
 
     pub(super) fn check_action(&self, session: &str, r: &Request) -> Result<()> {
         match r {
+            Request::Withdraw(_) | Request::Reorder(_) => return Ok(()),
+            Request::Replace(x) => return self.check_prompt(session, &x.text),
             Request::Prompt(x) => return self.check_prompt(session, &x.text),
             Request::Resume(_) => {
                 ensure!(
@@ -494,15 +531,15 @@ impl Joined {
                 let reg=serde_json::from_slice(&row.get::<_,Vec<u8>>(2)?)?;
                 if can_read(owner,&reg) && (self.selected.is_none() || self.member(&reg).is_some()){
                     out.push((row.get::<_,u64>(0)?,row.get::<_,String>(1)?,reg));
-                    if out.len()==65 {break;}
+                    if out.len()==201 {break;}
                 }
             }
             Ok(out)
         })?;
-        let next = (directory.len() > 64).then(|| PageCursor {
-            position: directory[63].0,
+        let next = (directory.len() > 200).then(|| PageCursor {
+            position: directory[199].0,
         });
-        directory.truncate(64);
+        directory.truncate(200);
         let sessions = directory
             .into_iter()
             .map(|(_, session, reg)| {
@@ -560,12 +597,11 @@ impl Joined {
             Request::Lookup(q) => {
                 // Check receipt existence before reading the page. A restored
                 // journal awaiting review cannot prove non-acceptance.
+                let mut target = command(&q.operation);
+                let receipt = self.db.item(&key(session), &target)?;
                 let known = q.operation == reg.creation
                     || self.review_exists(session, &q.operation)?
-                    || self
-                        .db
-                        .item(&key(session), &command(&q.operation))?
-                        .is_some()
+                    || receipt.is_some()
                     || self
                         .db
                         .attempt(&q.operation)?
@@ -574,11 +610,21 @@ impl Joined {
                     ensure!(!self.db.needs_review(), "review required");
                     bail!("never accepted");
                 }
+                // An edit does not add a second prompt to history. Anchor
+                // lookup at the edited submission, even after later edits.
+                if let Some(item) = receipt
+                    && let a::Input::Message(m) = item.input
+                {
+                    let body: Value = serde_json::from_str(&m.payload)?;
+                    if matches!(body["tag"].as_str(), Some("replace" | "withdraw")) {
+                        target = command(body["prompt"].as_str().context("missing prompt")?);
+                    }
+                }
                 self.db.read_with(|tx| {
                     Ok(tx.query_row(
                         "SELECT coalesce(min(rowid)-1,0) FROM service_ops
                          WHERE session=? AND (attempt=? OR id=?)",
-                        (session, &q.operation, command(&q.operation)),
+                        (session, &q.operation, target),
                         |row| row.get(0),
                     )?)
                 })?

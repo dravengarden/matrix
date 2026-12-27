@@ -17,7 +17,7 @@
     "capability_generation": 0,
     "client_secret_file": "/run/credentials/matrix-next.service/signin-key.json",
     "state_dir": "/var/lib/matrix-next/signin",
-    "session_seconds": 3600
+    "session_seconds": 43200
   },
   "machines": { "<machine-id>": "<one-use-token-sha256>" },
   "provider_kinds": { "<provider-digest>": "codex" },

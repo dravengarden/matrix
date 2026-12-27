@@ -178,11 +178,20 @@ impl Process {
         body: Option<&str>,
         headers: &str,
     ) -> Result<(u16, String)> {
+        self.request_at(NAME, path, body, headers).await
+    }
+    async fn request_at(
+        &self,
+        host: &str,
+        path: &str,
+        body: Option<&str>,
+        headers: &str,
+    ) -> Result<(u16, String)> {
         let mut stream = TcpStream::connect(self.addr).await?;
         let method = if body.is_some() { "POST" } else { "GET" };
         let body = body.unwrap_or_default();
         let request = format!(
-            "{method} {path} HTTP/1.1\r\nHost: {NAME}\r\n{headers}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            "{method} {path} HTTP/1.1\r\nHost: {host}\r\n{headers}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         );
         stream.write_all(request.as_bytes()).await?;
@@ -915,5 +924,49 @@ async fn static_directory_switch_uses_one_binary() -> Result<()> {
     let host = Process::start(&cfg).await?;
     assert_eq!(host.http("/app.css", None).await?.1, "app.css");
     assert_ne!(host.http("/assets/main-a1.js", None).await?.0, 200);
+    host.stop().await
+}
+
+#[test]
+fn r10_exact_origins() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let file = setup(temp.path())?;
+    let mut config: Value = serde_json::from_slice(&fs::read(&file)?)?;
+    config["additional_origins"] = json!(["https://second.test:8443"]);
+    fs::write(&file, config.to_string())?;
+    Config::read(&file)?;
+    for invalid in [
+        "http://other.test",
+        "https://*.test",
+        "https://other.test/",
+        "https://other.test#x",
+        "https://user@other.test",
+        "https://second.test:8443",
+        &format!("https://{NAME}"),
+    ] {
+        config["additional_origins"] = json!(["https://second.test:8443", invalid]);
+        fs::write(&file, config.to_string())?;
+        assert!(Config::read(&file).is_err(), "{invalid}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn r10_public_names() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let file = setup(temp.path())?;
+    let mut config: Value = serde_json::from_slice(&fs::read(&file)?)?;
+    config["additional_origins"] = json!(["https://second.test:8443"]);
+    fs::write(&file, config.to_string())?;
+    service::host::initialize(&Config::read(&file)?).await?;
+    let host = Process::start(&file).await?;
+    for (name, status) in [
+        (NAME, 401),
+        ("second.test:8443", 401),
+        ("second.test", 421),
+        ("third.test", 421),
+    ] {
+        assert_eq!(host.request_at(name, "/v1/me", None, "").await?.0, status);
+    }
     host.stop().await
 }

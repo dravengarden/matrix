@@ -321,6 +321,7 @@ pub(super) fn connect(
     );
     let authority = Arc::new(Authority::new(store, time.clone()));
     let mut routes = std::collections::BTreeMap::new();
+    let notices = tokio::sync::broadcast::channel(256).0;
     let mut members = std::collections::BTreeMap::new();
     // Worker and code connections must share one router, including on a
     // Machine with no local account routes.
@@ -346,6 +347,7 @@ pub(super) fn connect(
         let key = scope.clone();
         let configured = account.clone();
         let logins = account.clone();
+        let clock = time.clone();
         let service = Joined::new(db.clone(), catalog, scope.clone())
             .with_projects(&cfg.projects, &machine)
             .with_idle_plugins(cfg.provider_kinds().map(|(digest, _)| digest))
@@ -378,13 +380,29 @@ pub(super) fn connect(
                 if !state.holds.is_empty() {
                     return StartGate::AccountHold;
                 }
-                if state.looping || state.brake_unseen {
+                if state.brake_unseen {
                     return StartGate::Brake;
+                }
+                // The persisted flag only clears on the next authority operation.
+                // Apply the same monotonic window as admission before that operation.
+                if state.looping {
+                    let Some(opened) = state.opened else {
+                        return StartGate::Brake;
+                    };
+                    let at = clock.now();
+                    let left = a
+                        .policy
+                        .brake_window_ms
+                        .saturating_sub(at.up_ms.saturating_sub(opened.up_ms));
+                    if left > 0 {
+                        return StartGate::CrashUntil(at.day_ms.saturating_add(left));
+                    }
                 }
                 StartGate::Open
             });
 
         let mut service = service;
+        service.notices = notices.clone();
         if let Some(target) = &cfg.execution
             && !db.needs_review()
         {
@@ -404,7 +422,7 @@ pub(super) fn connect(
             },
         );
     }
-    let service = Joined::new(db.clone(), catalog, cfg.scope.clone())
+    let mut service = Joined::new(db.clone(), catalog, cfg.scope.clone())
         .with_provider_kinds(cfg.provider_kinds())
         .with_clock(now)
         .directory(members);
@@ -424,6 +442,7 @@ pub(super) fn connect(
             Ok(tx.execute_batch("CREATE TABLE service_workspace_upgrade(done INTEGER) STRICT")?)
         })?;
     }
+    service.notices = notices;
     let machines = Machines::new(cfg, db.clone(), stop.clone(), |id| Adapter {
         original: cfg.scope.clone(),
         execution: execution.clone().filter(|network| network.participates(id)),

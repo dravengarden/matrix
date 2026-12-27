@@ -891,3 +891,6 @@ mod projects;
 mod trusted;
 #[path = "waits.rs"]
 mod waits;
+
+#[path = "gui_guest.rs"]
+mod gui_guest;

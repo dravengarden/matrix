@@ -5,7 +5,7 @@ use crate::{
     cookies,
     issuer::{Fetch, Issuer, Started},
     set_cookie,
-    store::{Person, Persons, Secret, digest},
+    store::{Person, Persons, Secret, browser_key},
 };
 use axum::{
     Router,
@@ -64,16 +64,7 @@ pub struct Inner {
 
 impl Inner {
     pub fn new(config: Config, fetch: Fetch, clock: Clock) -> Result<Self, Error> {
-        let origin =
-            url::Url::parse(&config.public_origin).map_err(|e| Error::new("public_origin", e))?;
-        if origin.scheme() != "https"
-            || origin.origin().ascii_serialization() != config.public_origin
-        {
-            return Err(Error::new(
-                "public_origin",
-                "https://name, nothing after the name",
-            ));
-        }
+        config.check_origins(&[])?;
         if config.owner.trim().is_empty() || config.owner.len() > 512 {
             return Err(Error::new("owner", "nonblank, at most 512 bytes"));
         }
@@ -90,14 +81,22 @@ impl Inner {
         })
     }
 
-    pub fn person(&self, token: &str) -> Result<String, Refusal> {
-        let person = self.persons.read(token)?;
+    fn scope<'a>(&self, origin: &'a str) -> &'a str {
+        if origin == self.config.public_origin {
+            ""
+        } else {
+            origin
+        }
+    }
+
+    pub fn person(&self, origin: &str, token: &str) -> Result<Person, Refusal> {
+        let person = self.persons.read(self.scope(origin), token)?;
         let now = (self.clock)();
         // The upper end makes a shorter configured lifetime count at once.
         let current = person.expires > now
             && person.expires <= now.saturating_add(self.config.session_seconds);
         if current && person.issuer == self.config.issuer && person.subject == self.config.owner {
-            Ok(person.subject)
+            Ok(person)
         } else {
             Err(Refusal::BadCredential)
         }
@@ -107,7 +106,7 @@ impl Inner {
         self.starts.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    async fn begin(&self) -> Result<Response, Refusal> {
+    async fn begin(&self, origin: &str) -> Result<Response, Refusal> {
         let now = (self.clock)();
         {
             let mut starts = self.starts();
@@ -119,18 +118,20 @@ impl Inner {
             // Counted before the issuer is asked, and also if that fails.
             starts.recent.push(now);
         }
-        let (address, started) = self.issuer.push(now).await?;
+        let (address, started) = self.issuer.push(now, origin).await?;
         let secret = Secret::random().map_err(|_| Refusal::Unavailable("random numbers"))?;
         let cookie = set_cookie(PENDING_COOKIE, secret.expose(), PENDING_SECONDS)?;
         let expires = now.saturating_add(PENDING_SECONDS);
-        self.starts()
-            .pending
-            .insert(digest(secret.expose()), Pending { started, expires });
+        self.starts().pending.insert(
+            browser_key(self.scope(origin), secret.expose()),
+            Pending { started, expires },
+        );
         redirect(&address, [cookie])
     }
 
     async fn finish(
         self: &Arc<Self>,
+        origin: &str,
         headers: &HeaderMap,
         answer: Answer,
     ) -> Result<Response, Refusal> {
@@ -139,7 +140,8 @@ impl Inner {
             return Err(Refusal::SignIn("start again in this browser"));
         };
         // Taken out before anything else is looked at: one try each.
-        let pending = self.starts().pending.remove(&digest(token));
+        let scope = self.scope(origin).to_owned();
+        let pending = self.starts().pending.remove(&browser_key(&scope, token));
         let started = pending
             .filter(|p| p.expires > (self.clock)())
             .map(|p| p.started)
@@ -160,11 +162,12 @@ impl Inner {
         let subject = self.issuer.exchange(code, started, || clock()).await?;
         let earlier = cookies(headers, SESSION_COOKIE)?;
         let this = Arc::clone(self);
-        let secret = tokio::task::spawn_blocking(move || this.open_session(subject, &earlier))
-            .await
-            .map_err(io::Error::other)
-            .flatten()
-            .map_err(|_| Refusal::Unavailable("session store"))?;
+        let secret =
+            tokio::task::spawn_blocking(move || this.open_session(&scope, subject, &earlier))
+                .await
+                .map_err(io::Error::other)
+                .flatten()
+                .map_err(|_| Refusal::Unavailable("session store"))?;
         redirect(
             "/",
             [
@@ -174,17 +177,20 @@ impl Inner {
         )
     }
 
-    fn open_session(&self, subject: String, earlier: &[String]) -> io::Result<Secret> {
+    fn open_session(&self, scope: &str, subject: String, earlier: &[String]) -> io::Result<Secret> {
         let now = (self.clock)();
         self.persons.sweep(now)?;
         for token in earlier {
-            self.persons.remove(token)?;
+            self.persons.remove(scope, token)?;
         }
-        self.persons.create(&Person {
-            issuer: self.config.issuer.clone(),
-            subject,
-            expires: now.saturating_add(self.config.session_seconds),
-        })
+        self.persons.create(
+            scope,
+            &Person {
+                issuer: self.config.issuer.clone(),
+                subject,
+                expires: now.saturating_add(self.config.session_seconds),
+            },
+        )
     }
 }
 
@@ -200,14 +206,40 @@ struct Answer {
 
 pub fn routes(signin: SignIn) -> Router {
     Router::new()
+        .route("/v1/me", get(me))
         .route(SIGN_IN, get(begin))
         .route(CALLBACK, get(finish))
         .route(SIGN_OUT, post(end))
         .with_state(signin)
 }
 
-async fn begin(State(signin): State<SignIn>) -> Response {
-    signin.0.begin().await.unwrap_or_else(page)
+async fn me(State(signin): State<SignIn>, headers: HeaderMap) -> Result<Response, Refusal> {
+    signin.origin(&headers)?;
+    let sessions = cookies(&headers, SESSION_COOKIE)?;
+    let [token] = sessions.as_slice() else {
+        return Err(Refusal::BadCredential);
+    };
+    if headers.contains_key(header::AUTHORIZATION) {
+        return Err(Refusal::BadCredential);
+    }
+    let person = signin.0.person(signin.address(&headers)?, token)?;
+    let view = crate::generated::BrowserSession {
+        person: person.subject,
+        expires_ms: person
+            .expires
+            .checked_mul(1000)
+            .ok_or(Refusal::Unavailable("session expiry"))?,
+    };
+    Ok(private(axum::Json(view).into_response()))
+}
+
+async fn begin(State(signin): State<SignIn>, headers: HeaderMap) -> Result<Response, Refusal> {
+    signin.origin(&headers)?;
+    Ok(signin
+        .0
+        .begin(signin.address(&headers)?)
+        .await
+        .unwrap_or_else(page))
 }
 
 async fn finish(
@@ -215,8 +247,16 @@ async fn finish(
     headers: HeaderMap,
     answer: Result<Query<Answer>, QueryRejection>,
 ) -> Response {
+    let origin = match signin.address(&headers) {
+        Ok(origin) => origin,
+        Err(e) => return page(e),
+    };
     match answer {
-        Ok(Query(answer)) => signin.0.finish(&headers, answer).await.unwrap_or_else(page),
+        Ok(Query(answer)) => signin
+            .0
+            .finish(origin, &headers, answer)
+            .await
+            .unwrap_or_else(page),
         Err(_) => page(Refusal::SignIn("answer of the issuer")),
     }
 }
@@ -227,11 +267,12 @@ async fn end(State(signin): State<SignIn>, headers: HeaderMap) -> Result<Respons
         return Err(Refusal::WrongOrigin);
     }
     let tokens = cookies(&headers, SESSION_COOKIE)?;
+    let scope = signin.0.scope(signin.address(&headers)?).to_owned();
     let inner = Arc::clone(&signin.0);
     tokio::task::spawn_blocking(move || {
         tokens
             .iter()
-            .try_for_each(|token| inner.persons.remove(token).map(drop))
+            .try_for_each(|token| inner.persons.remove(&scope, token).map(drop))
     })
     .await
     .map_err(io::Error::other)

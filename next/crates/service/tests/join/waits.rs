@@ -234,3 +234,6 @@ async fn idle_frees_place() -> Result<()> {
 async fn terminal_before_hibernation_snapshot() -> Result<()> {
     sleep_worker(false, true).await
 }
+
+#[path = "idle_recovery.rs"]
+mod idle_recovery;

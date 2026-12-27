@@ -481,14 +481,14 @@ impl Joined {
     // holding an old reservation cannot send after this transaction.
     pub(super) fn withdraw_end(
         &self,
-        q: &Dismiss,
+        s: &str,
+        input_id: &str,
         record: impl FnOnce(&Transaction<'_>) -> Result<()>,
     ) -> Result<()> {
-        let s = &q.session;
         let (epoch, id, _) = self.pending_end(s)?.context("no unsent End")?;
-        ensure!(id == q.input_id, "different End");
+        ensure!(id == input_id, "different End");
         let reference = a::AttemptRef {
-            session: s.clone(),
+            session: s.to_owned(),
             epoch,
             attempt_id: id.clone(),
         };
