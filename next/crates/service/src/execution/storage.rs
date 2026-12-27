@@ -1,7 +1,10 @@
 use super::*;
 use rusqlite::{OptionalExtension, params};
 
-const SCHEMA: &str = "
+pub(super) const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS execution_pending(
+ session TEXT NOT NULL,operation TEXT NOT NULL, ticket TEXT NOT NULL,
+ PRIMARY KEY(session,operation));
 CREATE TABLE IF NOT EXISTS execution_sessions(
  session TEXT PRIMARY KEY, service TEXT NOT NULL, intent BLOB NOT NULL,
  state BLOB NOT NULL, binding BLOB, epoch TEXT, stored INTEGER NOT NULL DEFAULT 0);
@@ -26,6 +29,19 @@ impl Relay {
         })
     }
 
+    fn completed_inner(&self, operation: &str) -> Result<()> {
+        self.db.write_with(|tx| {
+            tx.execute(
+                "DELETE FROM execution_pending WHERE session=? AND operation=?",
+                params![self.session, operation],
+            )?;
+            Ok(())
+        })
+    }
+    pub(super) fn completed(&mut self, operation: &str) -> Result<()> {
+        self.completed_inner(operation)
+            .inspect_err(|_| self.state = State::Held(Reason::Storage))
+    }
     pub(super) fn record(&mut self, state: State) -> Result<()> {
         self.state = State::Held(Reason::Storage);
         self.db.write_with(|tx| {
@@ -68,6 +84,7 @@ impl Relay {
                 .map(|s| {
                     Ok(match serde_json::from_slice(&s)? {
                         terminal @ (State::Closed | State::Held(_)) => terminal,
+                        State::Dormant => State::Dormant,
                         State::Closing => State::Held(Reason::UnconfirmedClose),
                         State::Running => State::Held(Reason::UnknownCall),
                         _ => State::Held(Reason::Interrupted),
@@ -130,6 +147,7 @@ impl Relay {
                         "INSERT INTO execution_operations(session,epoch,operation,body) VALUES(?,?,?,?)",
                         params![self.session,epoch,invocation.operation_id,body],
                     )?;
+                    tx.execute("INSERT INTO execution_pending VALUES(?,?,lower(hex(randomblob(16))))",params![self.session,invocation.operation_id])?;
                     Ok(Some((Command::Invoke { invocation, wait_ms }, Expected::Operation)))
                 })
             }

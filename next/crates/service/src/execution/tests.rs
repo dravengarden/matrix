@@ -532,12 +532,8 @@ fn end_does_not_wait_for_an_event_poll() {
     .unwrap();
     view.exited = true;
     n.worker(&line("worker"), &view).unwrap();
-    assert_eq!(n.state("n-test").unwrap(), Some(State::Closing));
-    assert!(matches!(
-        reply_to(&n, "code", Response::Closed),
-        Action::Close { .. }
-    ));
-    assert_eq!(n.state("n-test").unwrap(), Some(State::Closed));
+    assert!(drain(&n, "code").is_empty());
+    assert_eq!(n.state("n-test").unwrap(), Some(State::Dormant));
 }
 
 #[test]
@@ -562,7 +558,7 @@ fn placement_and_cut_at_writer() {
     assert!(!n.allowed("n-test", false));
     assert_eq!(
         n.state("n-test").unwrap(),
-        Some(State::Held(Reason::WorkerOffline))
+        Some(State::Held(Reason::UnknownCall))
     );
 }
 
@@ -580,11 +576,17 @@ fn offline_route_cannot_fall_back_after_restart() {
     next.online(line("worker"), tx.clone()).unwrap();
     next.online(line("code"), tx).unwrap();
     assert!(next.place("worker", &mut launch()).is_err());
-    assert_eq!(
-        next.state("n-test").unwrap(),
-        Some(State::Held(Reason::CodeOffline))
-    );
-    assert!(drain(&next, "worker").is_empty());
+    assert_eq!(next.state("n-test").unwrap(), Some(State::Preparing));
+    assert!(matches!(
+        reply_to(
+            &next,
+            "worker",
+            Response::RuntimePrepared {
+                runtime: intent().runtime
+            }
+        ),
+        Action::PrepareRuntime { .. }
+    ));
 }
 
 #[test]
@@ -665,4 +667,314 @@ fn checkout_has_six_minutes_but_calls_have_one() {
             assert_eq!(r.state(), State::Held(Reason::UnknownCall));
         }
     }
+}
+
+fn proof(n: &Network, generation: u64, scope: Scope) {
+    let code = Line {
+        generation,
+        ..line("code")
+    };
+    let mut frames = vec![];
+    n.flush(&code, &mut |text| {
+        frames.push(Frame::decode(FromPeer::Controller, text).unwrap());
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(frames.len(), 1, "expected one binding check");
+    let Frame::Command {
+        command: Control::Execution {
+            request_id,
+            request,
+        },
+    } = frames.pop().unwrap()
+    else {
+        panic!()
+    };
+    assert!(
+        matches!(request.action,Action::Call{command:Command::Describe,binding:b,..} if *b==binding())
+    );
+    n.accept(
+        &code,
+        Frame::Event {
+            event: event(
+                &request_id,
+                Response::Call {
+                    response: p::Response::Ready {
+                        scope,
+                        initialization: json!({}),
+                        event_cursor: 0,
+                    },
+                },
+            ),
+        },
+    )
+    .unwrap();
+}
+fn reopen(root: &tempfile::TempDir) -> (Network, std::sync::mpsc::Receiver<()>) {
+    let n = network(Journal::open(&root.path().join("db"), &root.path().join("witness")).unwrap());
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    for m in ["code", "worker"] {
+        n.online(line(m), tx.clone()).unwrap();
+    }
+    (n, rx)
+}
+fn resume(restart: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut n, mut v, mut _rx) = online_pair(&dir);
+    v.exited = true;
+    n.worker(&line("worker"), &v).unwrap();
+    assert!(
+        drain(&n, "code").is_empty(),
+        "worker exit must preserve workspace"
+    );
+    if restart {
+        drop(n);
+        (n, _rx) = reopen(&dir);
+    }
+    let mut next = launch();
+    assert!(n.place("worker", &mut next).is_err());
+    proof(&n, 1, Scope::from_binding(&binding()));
+    n.place("worker", &mut next).unwrap();
+    assert_eq!(next.execution_binding.as_deref(), Some(&binding()));
+    v.exited = false;
+    v.binding.epoch += 1;
+    v.binding.worker = Some("next".into());
+    n.worker(&line("worker"), &v).unwrap();
+    assert!(n.allowed("n-test", false));
+    n.worker(&line("worker"), &v).unwrap();
+}
+#[test]
+fn resume_after_exit() {
+    resume(false)
+}
+#[test]
+fn resume_after_restart() {
+    resume(true)
+}
+#[test]
+fn code_reconnect() {
+    let dir = tempfile::tempdir().unwrap();
+    let (n, _v, _rx) = online_pair(&dir);
+    n.offline(&line("code"));
+    let (tx, _r) = std::sync::mpsc::sync_channel(1);
+    n.online(
+        Line {
+            generation: 2,
+            ..line("code")
+        },
+        tx,
+    )
+    .unwrap();
+    assert!(!n.allowed("n-test", false));
+    proof(&n, 2, Scope::from_binding(&binding()));
+    assert!(n.allowed("n-test", false));
+}
+#[test]
+fn worker_reconnect() {
+    let dir = tempfile::tempdir().unwrap();
+    let (n, v, _rx) = online_pair(&dir);
+    n.offline(&line("worker"));
+    let (tx, _r) = std::sync::mpsc::sync_channel(1);
+    let worker = Line {
+        generation: 2,
+        ..line("worker")
+    };
+    n.online(worker.clone(), tx).unwrap();
+    assert!(drain(&n, "code").is_empty());
+    n.worker(&worker, &v).unwrap();
+    assert!(!n.allowed("n-test", false));
+    proof(&n, 1, Scope::from_binding(&binding()));
+    assert!(n.allowed("n-test", false));
+}
+#[test]
+fn service_restart_live() {
+    let dir = tempfile::tempdir().unwrap();
+    let (n, v, _rx) = online_pair(&dir);
+    drop(n);
+    let (n, _rx) = reopen(&dir);
+    n.worker(&line("worker"), &v).unwrap();
+    assert!(!n.allowed("n-test", false));
+    proof(&n, 1, Scope::from_binding(&binding()));
+    assert!(n.allowed("n-test", false));
+}
+#[test]
+fn sixty_fifth_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let (n, mut v, _rx) = online_pair(&dir);
+    for i in 0..65 {
+        v.exited = true;
+        n.worker(&line("worker"), &v).unwrap();
+        if n.state(&v.binding.launch.session_id).unwrap() == Some(State::Closing) {
+            reply_to(&n, "code", Response::Closed);
+        }
+        let mut start = launch();
+        start.session_id = format!("n-{i}");
+        assert_ne!(
+            n.place("worker", &mut start),
+            Err(machine_link::Error::Limit)
+        );
+        reply_to(
+            &n,
+            "worker",
+            Response::RuntimePrepared {
+                runtime: intent().runtime,
+            },
+        );
+        let mut b = binding();
+        b.workspace.worktree_id = start.session_id.clone();
+        reply_to(
+            &n,
+            "code",
+            Response::Prepared {
+                binding: Box::new(b),
+            },
+        );
+        n.place("worker", &mut start).unwrap();
+        v.binding.launch = start;
+        v.exited = false;
+        n.worker(&line("worker"), &v).unwrap();
+    }
+}
+#[test]
+fn full_table_visible() {
+    let dir = tempfile::tempdir().unwrap();
+    let (n, _, _rx) = online_pair(&dir);
+    for i in 0..64 {
+        let mut l = launch();
+        l.session_id = format!("n-{i}");
+        let result = n.place("worker", &mut l);
+        if i == 63 {
+            assert_eq!(result, Err(machine_link::Error::Limit));
+            assert!(matches!(
+                n.state(&l.session_id).unwrap(),
+                Some(State::Held(_))
+            ));
+        } else {
+            assert_eq!(drain(&n, "worker").len(), 1);
+        }
+    }
+}
+
+#[test]
+fn crash_with_unconfirmed_call_requires_specific_review() {
+    let dir = tempfile::tempdir().unwrap();
+    let (n, v, _rx) = online_pair(&dir);
+    let invoke = || Frame::Runtime {
+        frame: Runtime::ExecutionRequest {
+            request: Box::new(request()),
+        },
+    };
+    n.accept(&line("worker"), invoke()).unwrap();
+    assert_eq!(drain(&n, "code").len(), 1);
+    drop(n);
+    let (n, _rx) = reopen(&dir);
+    n.worker(&line("worker"), &v).unwrap();
+    assert!(drain(&n, "code").is_empty());
+    assert_eq!(
+        n.state("n-test").unwrap(),
+        Some(State::Held(Reason::UnknownCall))
+    );
+    let ticket = n.ticket("n-test").unwrap().unwrap();
+    assert!(n.acknowledge("n-test", "wrong", |_| Ok(())).is_err());
+    assert!(
+        n.acknowledge("n-test", &ticket, |_| anyhow::bail!("cut"))
+            .is_err()
+    );
+    assert!(!n.allowed("n-test", false));
+    n.acknowledge("n-test", &ticket, |_| Ok(())).unwrap();
+    assert!(n.acknowledge("n-test", &ticket, |_| Ok(())).is_err());
+    proof(&n, 1, Scope::from_binding(&binding()));
+    n.accept(&line("worker"), invoke()).unwrap();
+    assert!(matches!(
+        reply_to(
+            &n,
+            "code",
+            result(p::Outcome::Completed { reply: json!(null) })
+        ),
+        Action::Call {
+            command: Command::Observe { .. },
+            ..
+        }
+    ));
+}
+
+#[test]
+fn recovery_rejects_unproven_owners() {
+    for mismatch in 0..3 {
+        let dir = tempfile::tempdir().unwrap();
+        let (n, mut v, _rx) = online_pair(&dir);
+        drop(n);
+        let (n, _rx) = reopen(&dir);
+        match mismatch {
+            0 => v.binding.worker = Some("stale".into()),
+            1 => {
+                v.binding
+                    .launch
+                    .execution_binding
+                    .as_mut()
+                    .unwrap()
+                    .workspace
+                    .cwd = "/other".into()
+            }
+            _ => {}
+        }
+        let answer = n.worker(&line("worker"), &v);
+        if mismatch < 2 {
+            assert!(answer.is_err());
+            assert!(drain(&n, "code").is_empty());
+        } else {
+            answer.unwrap();
+            let mut scope = Scope::from_binding(&binding());
+            scope.incarnation = "another".into();
+            proof(&n, 1, scope);
+        }
+        assert!(!n.allowed("n-test", false));
+        assert!(matches!(n.state("n-test").unwrap(), Some(State::Held(_))));
+    }
+}
+
+#[test]
+fn completed_call_survives_worker_first_reconnect() {
+    let dir = tempfile::tempdir().unwrap();
+    let (n, v, _rx) = online_pair(&dir);
+    n.accept(
+        &line("worker"),
+        Frame::Runtime {
+            frame: Runtime::ExecutionRequest {
+                request: Box::new(request()),
+            },
+        },
+    )
+    .unwrap();
+    reply_to(
+        &n,
+        "code",
+        result(p::Outcome::Completed { reply: json!(null) }),
+    );
+    drop(n);
+    let n = network(Journal::open(&dir.path().join("db"), &dir.path().join("witness")).unwrap());
+    let (tx, _rx) = std::sync::mpsc::sync_channel(1);
+    n.online(line("worker"), tx.clone()).unwrap();
+    n.worker(&line("worker"), &v).unwrap();
+    assert!(!n.allowed("n-test", false));
+    n.online(line("code"), tx).unwrap();
+    proof(&n, 1, Scope::from_binding(&binding()));
+    assert!(n.allowed("n-test", false));
+}
+
+#[test]
+fn late_terminal_commit_allows_a_new_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let (n, mut v, _rx) = online_pair(&dir);
+    v.unreachable = true;
+    n.worker(&line("worker"), &v).unwrap();
+    v.exited = true;
+    v.unreachable = false;
+    n.ended(&v).unwrap();
+    assert_eq!(n.state("n-test").unwrap(), Some(State::Dormant));
+    assert!(n.place("worker", &mut launch()).is_err());
+    n.ended(&v).unwrap();
+    proof(&n, 1, Scope::from_binding(&binding()));
+    n.ended(&v).unwrap();
+    n.place("worker", &mut launch()).unwrap();
 }

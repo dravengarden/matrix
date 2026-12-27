@@ -87,6 +87,38 @@ class Split(Installed):
         print("PASS early Describe unavailable, event activates only its epoch before snapshot",
               file=sys.stderr, flush=True)
 
+    def restart_host(self):
+        import signal
+        self.ready.clear()
+        os.killpg(self.driver.pid, signal.SIGKILL)
+        self.driver.wait(timeout=10)
+        self.start()
+        self.peer.port = self.port
+        self.peer.driver = self.driver
+        self.peer.killed = self.killed
+        self.ready.set()
+        self.wait_for(lambda: all(value is None for value in
+                                 self.request("/healthz")["machine_away_since_ms"].values()), 40)
+
+    def interruptions(self):
+        self.original = self.binding
+        epoch = self.snapshot["worker_epoch"]
+        for machine in (self.peer, self, None):
+            checks = self.peer.descriptions
+            if machine is None:
+                self.restart_host()
+            else:
+                previous = machine.ws
+                previous.close()
+                self.wait_for(lambda: previous is not machine.ws, 40)
+            self.wait_for(lambda: self.peer.descriptions > checks, 35)
+            self.until(lambda: not self.state["sessions"][0].get("issue"))
+            assert self.snapshot["worker_epoch"] == epoch
+            assert self.binding == self.original
+            print("PASS live split recovery", checks, flush=True)
+
+    descriptions = 0
+
     def machine_only(self, packet):
         if self.code_peer:
             print("code frame", packet.get("type"), packet.get("frame", {}).get("type"), packet.get("event", {}).get("event"), flush=True, file=sys.stderr)
@@ -106,6 +138,9 @@ class Split(Installed):
         if action:
             assert self.code_peer == (action["kind"] != "prepare_runtime")
             cmd = action.get("command", {})
+            if cmd.get("kind") == "describe":
+                self.descriptions += 1
+            assert action["kind"] != "close"
             print("execution", action["kind"], cmd.get("kind"),
                   cmd.get("invocation", {}).get("method"), flush=True, file=sys.stderr)
         launch = packet.get("frame", {}).get("command", {}).get("session")

@@ -43,6 +43,14 @@ impl Joined {
             )?;
             Ok(())
         };
+        if let Some(ticket) = q.input_id.strip_prefix("execution:") {
+            self.execution
+                .as_ref()
+                .context("execution unavailable")?
+                .acknowledge(session, ticket, record)?;
+            self.wake_dispatch();
+            return Ok(receipt);
+        }
         if q.input_id.starts_with("end:")
             || q.input_id.starts_with("cancel:end:")
             || q.input_id.starts_with("sleep:cancel:end:")

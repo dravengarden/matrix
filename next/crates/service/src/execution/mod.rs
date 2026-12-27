@@ -34,6 +34,8 @@ pub enum State {
     Preparing,
     Prepared,
     Running,
+    Dormant,
+    Verifying,
     Closing,
     Closed,
     Held(Reason),
@@ -47,6 +49,8 @@ pub enum Reason {
     UnknownCall,
     Interrupted,
     Storage,
+    Capacity,
+    Proof,
 }
 
 const LIMIT: usize = 24;
@@ -60,6 +64,7 @@ struct Pending {
     operation: Option<String>,
 }
 enum Kind {
+    Verify,
     Prepare,
     Close,
     Call(Box<RuntimeReply>, Expected),
@@ -249,9 +254,12 @@ impl Relay {
         }
         // Describe can precede the first worker observation. Only the
         // authenticated start path may establish its epoch.
-        if self.state == State::Prepared
+        if matches!(self.state, State::Prepared | State::Verifying)
             && from.machine == self.intent.runtime.machine_id
-            && self.worker.as_ref().is_none_or(|(line, _)| line == from)
+            && self
+                .worker
+                .as_ref()
+                .is_none_or(|(line, e)| line == from && (e.is_empty() || *e == reply.worker_epoch))
         {
             reply.response = Response::Refused {
                 reason: Refusal::Unavailable,
@@ -315,6 +323,25 @@ impl Relay {
             return Ok(false);
         };
         match (pending.kind, *response) {
+            (
+                Kind::Verify,
+                Response::Call {
+                    response: p::Response::Ready { scope, .. },
+                },
+            ) if self
+                .binding
+                .as_ref()
+                .is_some_and(|b| Scope::from_binding(b) == scope)
+                && self.worker.as_ref().is_some_and(|(w, _)| current(lines, w)) =>
+            {
+                let live = self.worker.as_ref().is_some_and(|(_, e)| !e.is_empty());
+                self.record(if live {
+                    State::Running
+                } else {
+                    State::Prepared
+                })?;
+            }
+            (Kind::Verify, _) => self.hold(lines, Reason::Proof)?,
             (Kind::Prepare, Response::Prepared { binding })
                 if self.intent.accepts(&binding)
                     && binding.revision == 1
@@ -328,6 +355,18 @@ impl Relay {
             (Kind::Close, _) => self.hold(lines, Reason::UnconfirmedClose)?,
             (Kind::Call(mut reply, expected), response) => {
                 let valid = expected.accepts(&response, &reply.scope);
+                if let Some(op) = pending.operation
+                    && matches!(
+                        response,
+                        Response::Call {
+                            response: p::Response::Operation {
+                                outcome: p::Outcome::Completed { .. }
+                            }
+                        }
+                    )
+                {
+                    self.completed(&op)?;
+                }
                 reply.response = if valid { response } else { unknown(expected) };
                 if let Some((line, _)) = &self.worker {
                     answer(lines, line, reply);
@@ -387,6 +426,7 @@ impl Relay {
                 match self.state {
                     State::Closing => Reason::UnconfirmedClose,
                     State::Preparing => Reason::Interrupted,
+                    State::Verifying => Reason::Proof,
                     _ => Reason::UnknownCall,
                 },
             )?;

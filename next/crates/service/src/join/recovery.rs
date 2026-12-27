@@ -40,25 +40,54 @@ impl Joined {
         } else {
             None
         };
+        if state == Some(State::Verifying) {
+            return Ok(Some(InputIssue {
+                input_id: format!("execution:{session}"),
+                state: IssueState::Held,
+                reason: "Checking the original workspace on the code Machine before continuing."
+                    .into(),
+            }));
+        }
         if let Some(State::Held(reason)) = state {
+            let ticket = self
+                .execution
+                .as_ref()
+                .map(|r| r.ticket(session))
+                .transpose()?
+                .flatten();
             let detail = match reason {
+                Reason::Capacity => {
+                    "Execution is full (64 sessions). End an idle worker to free a place."
+                }
+                Reason::Proof => {
+                    "Code workspace ownership is unconfirmed. Restore the original workspace and reconnect the Machines."
+                }
+                Reason::UnknownCall => "Execution paused. A tool result is unknown.",
                 Reason::CodeOffline => {
                     "Code Machine offline. An open tool call may have run. Nothing will run locally."
                 }
-                Reason::WorkerOffline => "Worker Machine offline. Execution paused.",
+                Reason::WorkerOffline => {
+                    "Worker Machine offline. Reconnect it to verify the worker."
+                }
                 Reason::InvalidBinding => {
-                    "Code workspace preparation was refused or did not match."
+                    "Code workspace preparation was refused or did not match. Check the original workspace and reconnect both Machines."
                 }
                 Reason::UnconfirmedClose => "Code Machine closure is unconfirmed.",
                 Reason::Storage => "Execution storage unavailable or full.",
                 _ => {
-                    "Execution interrupted. A tool result may be unknown. Review before continuing."
+                    "Execution interrupted. Reconnect both Machines to verify the original worker and workspace."
                 }
             };
             return Ok(Some(InputIssue {
-                input_id: format!("execution:{session}"),
+                input_id: format!("execution:{}", ticket.as_deref().unwrap_or(session)),
                 state: IssueState::Held,
-                reason: detail.into(),
+                reason: if ticket.is_some() {
+                    format!(
+                        "{detail} A command outcome is unknown. Check the workspace, then dismiss this warning to acknowledge it. The command will not run again."
+                    )
+                } else {
+                    detail.into()
+                },
             }));
         }
         if let Some(input_id) = self

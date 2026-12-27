@@ -513,6 +513,11 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         {
             return Err(Error::Untrusted);
         }
+        if let Some(v) = self.view(&launch.session_id)?
+            && v.exited
+        {
+            router.ended(&v)?;
+        }
         router.place(machine, launch)
     }
     fn register_check(&self, check: machine_link::CheckGone) {
