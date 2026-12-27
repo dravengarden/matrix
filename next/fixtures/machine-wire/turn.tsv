@@ -1,0 +1,32 @@
+controller	{"challenge_id":"c","expires_at_ms":100,"nonce":"fake","proof_version":3,"type":"challenge"}
+machine	{"device_report":{"body":"schema = 1\n","signature":"fake-report"},"hello":{"arch":"test","capacity":{"draining":false,"max_sessions":1},"challenge_id":"c","challenge_signature":"fake-signature","components":[],"connection_mode":"outbound_tls","display_name":"Test","encryption_public_key":"fake-key","host_build":"test","machine_id":"fixture","max_protocol":81,"max_runtime_protocol":13,"min_protocol":1,"min_runtime_protocol":1,"platform":"linux","plugins":[],"workspace_identities":[],"workspaces":[]},"type":"hello"}
+controller	{"controller_epoch":1,"desired_components":[],"heartbeat_interval_ms":1000,"protocol":81,"type":"welcome"}
+machine	{"sent_at_ms":1,"type":"heartbeat"}
+controller	{"frame":{"build":"test","executable":null,"fallback_for":null,"generation":null,"max_protocol":13,"min_protocol":5,"outer_machine_protocol":81,"role":"core","session_id":null,"type":"hello","worker_epoch":null},"type":"runtime"}
+machine	{"frame":{"controller_epoch":1,"protocol":13,"type":"welcome","workers":[]},"type":"runtime"}
+controller	{"frame":{"type":"heartbeat"},"type":"runtime"}
+machine	{"frame":{"type":"heartbeat"},"type":"runtime"}
+controller	{"frame":{"command":{"command":"ensure_session","session":{"adopt_only":false,"agent_session_id":null,"cwd":"/test","fallback_for":null,"generation":"fixture","provider":"fixture","provider_account_id":"default","provider_generation_digest":"fake","provider_version":"1","session_id":"n-1","system":false}},"type":"core_command"},"type":"runtime"}
+machine	{"frame":{"type":"snapshot","worker":{"agent_session_id":null,"config_options":null,"context_size":null,"context_used":null,"current_turn_id":null,"delivery_controls":{"next_checkpoint":false,"version":1},"drain_requested":false,"executable":null,"generation":"fixture","last_runtime_seq":0,"launch":{"adopt_only":false,"agent_session_id":null,"cwd":"/test","fallback_for":null,"generation":"fixture","provider":"fixture","provider_account_id":"default","provider_generation_digest":"fake","provider_version":"1","session_id":"n-1","system":false},"pending_permissions":[],"pending_prompt_count":0,"session_id":"n-1","state":"running","supports_current_turn":true,"worker_epoch":"worker-1"}},"type":"runtime"}
+machine	{"frame":{"accepted":true,"command_id":"ensure:n-1","reason":null,"session_id":"n-1","type":"command_ack"},"type":"runtime"}
+machine	{"frame":{"event":{"agent_session_id":null,"event":"ready"},"runtime_seq":1,"session_id":"n-1","type":"worker_event","worker_epoch":"worker-1"},"type":"runtime"}
+machine	{"frame":{"event":{"detail":null,"event":"status","state":"running"},"runtime_seq":2,"session_id":"n-1","type":"worker_event","worker_epoch":"worker-1"},"type":"runtime"}
+machine	{"frame":{"event":{"agent_session_id":"thread-1","event":"agent_session_id","materialized":true},"runtime_seq":3,"session_id":"n-1","type":"worker_event","worker_epoch":"worker-1"},"type":"runtime"}
+controller	{"frame":{"command":{"cmid":"a","command":"prompt","command_id":"a","content":[{"text":"Hello 🦊","type":"text"}],"expected_worker_epoch":"worker-1","session_id":"n-1","turn_id":"a"},"type":"core_command"},"type":"runtime"}
+machine	{"frame":{"accepted":true,"command_id":"a","reason":null,"session_id":"n-1","type":"command_ack"},"type":"runtime"}
+machine	{"frame":{"event":{"command_id":"a","event":"turn_started","turn_id":"a"},"runtime_seq":4,"session_id":"n-1","type":"worker_event","worker_epoch":"worker-1"},"type":"runtime"}
+machine	{"frame":{"event":{"cmid":"a","event":"update","update":{"content":{"text":"Hello 🦊","type":"text"},"sessionUpdate":"user_message_chunk"}},"runtime_seq":5,"session_id":"n-1","type":"worker_event","worker_epoch":"worker-1"},"type":"runtime"}
+machine	{"frame":{"event":{"event":"permission_request","options":[{"kind":"allow_once","optionId":"once"}],"request_id":"ask-1","tool_call":{"title":"Read fixture"}},"runtime_seq":6,"session_id":"n-1","type":"worker_event","worker_epoch":"worker-1"},"type":"runtime"}
+controller	{"frame":{"runtime_seq":5,"session_id":"n-1","type":"ack","worker_epoch":"worker-1"},"type":"runtime"}
+controller	{"frame":{"after_runtime_seq":5,"session_id":"n-1","type":"replay","worker_epoch":"worker-1"},"type":"runtime"}
+machine	{"frame":{"event":{"event":"permission_request","options":[{"kind":"allow_once","optionId":"once"}],"request_id":"ask-1","tool_call":{"title":"Read fixture"}},"runtime_seq":6,"session_id":"n-1","type":"worker_event","worker_epoch":"worker-1"},"type":"runtime"}
+controller	{"frame":{"command":{"command":"permission","command_id":"b","option_id":"once","request_id":"ask-1","session_id":"n-1"},"type":"core_command"},"type":"runtime"}
+machine	{"frame":{"accepted":true,"command_id":"b","reason":null,"session_id":"n-1","type":"command_ack"},"type":"runtime"}
+machine	{"frame":{"event":{"event":"permission_resolved","option_id":"once","request_id":"ask-1"},"runtime_seq":7,"session_id":"n-1","type":"worker_event","worker_epoch":"worker-1"},"type":"runtime"}
+controller	{"frame":{"command":{"cmid":"a","command":"cancel_turn","command_id":"c","session_id":"n-1","target":{"turn_id":"a","worker_epoch":"worker-1"}},"type":"core_command"},"type":"runtime"}
+machine	{"frame":{"accepted":true,"command_id":"c","reason":null,"session_id":"n-1","type":"command_ack"},"type":"runtime"}
+machine	{"frame":{"event":{"event":"turn_ended","stop_reason":"cancelled","turn_id":"a"},"runtime_seq":8,"session_id":"n-1","type":"worker_event","worker_epoch":"worker-1"},"type":"runtime"}
+controller	{"frame":{"command":{"command":"hibernate_session","command_id":"d","expected_worker_epoch":"worker-1","session_id":"n-1"},"type":"core_command"},"type":"runtime"}
+machine	{"frame":{"accepted":true,"command_id":"d","reason":null,"session_id":"n-1","type":"command_ack"},"type":"runtime"}
+controller	{"frame":{"command":{"command":"stop_session","command_id":"e","session_id":"n-1"},"type":"core_command"},"type":"runtime"}
+machine	{"frame":{"accepted":true,"command_id":"e","reason":null,"session_id":"n-1","type":"command_ack"},"type":"runtime"}

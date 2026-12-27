@@ -1,0 +1,290 @@
+use anyhow::Result;
+use pack_host::{Host, Limits, Pack, Rejected, Runtime, Sample};
+use serde_json::json;
+use std::{collections::BTreeMap, time::Duration};
+
+fn input(id: &str) -> Vec<u8> {
+    json!({"now_ms":1,"input_id":id,"state":"21","input":{"tag":"message","payload":"hello"}})
+        .to_string()
+        .into_bytes()
+}
+
+fn samples() -> [Sample; 1] {
+    [Sample {
+        input: input("probe"),
+        answer: br#"{"state":"42","log":[],"messages":[],"timers":[],"effects":[]}"#.to_vec(),
+    }]
+}
+
+fn pack(code: &str) -> Pack {
+    let source = format!(
+        r#"
+        export function turn(input: {{input_id: string, state: string}}, modules: ReadonlyMap<string, WebAssembly.Module>) {{
+            let state: string = "42";
+            if (input.input_id !== "probe") {{ {code} }}
+            return {{state,log:[],messages:[],timers:[],effects:[]}};
+        }}"#
+    );
+    Pack {
+        source,
+        modules: BTreeMap::new(),
+    }
+}
+
+async fn start(code: &str) -> Result<Host> {
+    Host::start(
+        Runtime::pinned().await?,
+        Limits::default(),
+        pack(code),
+        &samples(),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn rust_wasm_by_digest() -> Result<()> {
+    let digest = "7a2429f4d8fc09f5e83fd8acf990f8cea76cdc427c321824595bc05b32d5cde1";
+    let wasm = Pack {
+        source: format!(
+            r#"
+            export function turn(input: {{state:string}}, modules: ReadonlyMap<string,WebAssembly.Module>) {{
+                const module = modules.get("{digest}");
+                if (!module) return null;
+                const twice = new WebAssembly.Instance(module).exports["twice"];
+                if (typeof twice !== "function") return null;
+                return {{state:String(twice(Number(input.state))),log:[],messages:[],timers:[],effects:[]}};
+            }}"#
+        ),
+        modules: BTreeMap::from([(digest.to_owned(), include_bytes!("tiny.wasm").to_vec())]),
+    };
+    let mut host = Host::start(
+        Runtime::pinned().await?,
+        Limits::default(),
+        wasm,
+        &samples(),
+    )
+    .await?;
+    let live = String::from_utf8(input("live"))?.replace("21", "23");
+    assert_eq!(host.turn(live.as_bytes()).await?.state, "46");
+    let mut bad = pack("");
+    bad.modules
+        .insert("0".repeat(64), include_bytes!("tiny.wasm").to_vec());
+    assert!(
+        host.switch(bad, &samples())
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("digest")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn switch_and_return_between_inputs() -> Result<()> {
+    let mut host = start("state='old'").await?;
+    assert_eq!(host.turn(&input("first")).await?.state, "old");
+    host.switch(pack("state='new'"), &samples()).await?;
+    assert_eq!(host.turn(&input("second")).await?.state, "new");
+    host.rollback().await?;
+    assert_eq!(host.turn(&input("third")).await?.state, "old");
+    Ok(())
+}
+
+#[tokio::test]
+async fn failed_preflight_preserves_both_slots() -> Result<()> {
+    let mut host = start("state='old'").await?;
+    host.switch(pack("state='new'"), &samples()).await?;
+    let mut bad = pack("");
+    bad.source
+        .push_str("export function health(){return false}");
+    assert!(
+        host.switch(bad, &samples())
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("unhealthy")
+    );
+    let mut changed = samples();
+    changed[0].answer[10] = b'9';
+    assert!(
+        host.switch(pack(""), &changed)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("mismatch")
+    );
+    assert!(host.switch(pack(""), &[]).await.is_err());
+    assert_eq!(host.turn(&input("first")).await?.state, "new");
+    host.rollback().await?;
+    assert_eq!(host.turn(&input("second")).await?.state, "old");
+    Ok(())
+}
+
+#[tokio::test]
+async fn unknown_effect_is_kept() -> Result<()> {
+    let mut host = start("return {state, log:[],messages:[],timers:[],effects:[{effect_id:'id',kind:'other',class:'lookup',payload:'kept'}]}").await?;
+    let err = host.turn(&input("live")).await.unwrap_err();
+    let rejected = err.downcast_ref::<Rejected>().unwrap();
+    assert!(rejected.to_string().contains("Proposal.effects[0].kind"));
+    assert!(String::from_utf8_lossy(&rejected.answer).contains("kept"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn limits_and_explicit_recovery() -> Result<()> {
+    let limits = Limits {
+        deadline: Duration::from_millis(700),
+        bytes: 256,
+        memory_mb: 64,
+    };
+    let mut host = Host::start(
+        Runtime::pinned().await?,
+        limits,
+        pack(
+            "
+        if(input.input_id==='slow') while(true) {}
+        if(input.input_id==='big') state='a'.repeat(257)
+    ",
+        ),
+        &samples(),
+    )
+    .await?;
+    assert!(
+        host.turn(&[0; 257])
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("oversized Pack input")
+    );
+    assert!(
+        host.turn(&input("big"))
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("oversized worker")
+    );
+    host.restart().await?;
+    assert!(
+        tokio::time::timeout(Duration::from_secs(2), host.turn(&input("slow")))
+            .await
+            .expect("turn deadline was not enforced")
+            .unwrap_err()
+            .to_string()
+            .contains("timeout")
+    );
+    assert!(
+        host.turn(&input("next"))
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("stopped")
+    );
+    host.restart().await?;
+    assert_eq!(host.turn(&input("next")).await?.state, "42");
+    Ok(())
+}
+
+#[tokio::test]
+async fn candidate_cannot_change_granted_class() -> Result<()> {
+    use actor_contract::EffectClass;
+    let runtime = Runtime::pinned().await?.with_rights(BTreeMap::from([(
+        "publish".into(),
+        EffectClass::NeverRepeat,
+    )]));
+    let good = "return {state, log:[],messages:[],timers:[],effects:[{effect_id:'id',kind:'publish',class:'never_repeat',payload:'ok'}]}";
+    let mut host = Host::start(runtime, Limits::default(), pack(good), &samples()).await?;
+    assert_eq!(host.turn(&input("before")).await?.effects.len(), 1);
+    let bad = good.replace("never_repeat", "repeatable");
+    let sample = Sample { input: input("live"), answer: br#"{"state":"42","log":[],"messages":[],"timers":[],"effects":[{"effect_id":"id","kind":"publish","class":"repeatable","payload":"ok"}]}"#.to_vec() };
+    assert!(
+        host.switch(pack(&bad), &[sample])
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("no grant")
+    );
+    assert_eq!(
+        host.turn(&input("after")).await?.effects[0].class,
+        EffectClass::NeverRepeat
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn nested_bounds_checked_on_live_answers() -> Result<()> {
+    let mut host = start(r#"
+        if(input.input_id==="count") return {state,log:Array(129).fill(""),messages:[],timers:[],effects:[]};
+        const timer = {tag:"timer", timer_id:"bad id", payload:""};
+        return {state,log:[],messages:[],timers:[{due_ms:0,timer}],effects:[]};
+    "#).await?;
+    for (id, field) in [
+        ("count", "Proposal.log"),
+        ("token", "Proposal.timers[0].timer.timer_id"),
+    ] {
+        let err = host.turn(&input(id)).await.unwrap_err();
+        assert!(
+            err.downcast_ref::<Rejected>()
+                .unwrap()
+                .to_string()
+                .contains(field),
+            "{err}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn invalid_input_never_reaches_pack() -> Result<()> {
+    let mut host = start("").await?;
+    let bytes=br#"{"now_ms":9007199254740992,"input_id":"x","state":"","input":{"tag":"message","payload":"a"}}"#;
+    assert!(
+        host.turn(bytes)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("ActorInput.now_ms")
+    );
+    assert!(
+        host.turn(&input("bad id"))
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("ActorInput.input_id")
+    );
+    assert_eq!(host.turn(&input("valid")).await?.state, "42");
+    Ok(())
+}
+
+#[tokio::test]
+async fn cancelled_input_needs_explicit_restart() -> Result<()> {
+    let mut host = start("while(true){}").await?;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(80), host.turn(&input("cancel")))
+            .await
+            .is_err()
+    );
+    assert!(
+        host.turn(&input("another"))
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("stopped")
+    );
+    host.restart().await?;
+    assert_eq!(host.turn(&input("probe")).await?.state, "42");
+    Ok(())
+}
+
+#[tokio::test]
+async fn replay_checks_the_answer_even_before_comparison() -> Result<()> {
+    let mut host = start("state='current'").await?;
+    let candidate = Pack {
+        source: "export function turn(){return {state:'bad',log:[],messages:[],timers:[],effects:[],extra:true}}".into(),
+        modules: BTreeMap::new(),
+    };
+    let err = host.switch(candidate, &samples()).await.unwrap_err();
+    let rejected = err.downcast_ref::<Rejected>().unwrap();
+    assert!(rejected.to_string().contains("Proposal.extra"));
+    assert_eq!(host.turn(&input("live")).await?.state, "current");
+    Ok(())
+}

@@ -1,0 +1,51 @@
+# New service workspace
+
+Run commands in this directory inside the repository's pinned development
+shell. On a shared builder, submit the command through its build queue.
+From the repository root the command is `nix develop -c just --justfile next/justfile gate`.
+
+- `just gate` checks isolation before compiling, verifies generated files,
+  runs strict TypeScript and Rust lint, builds the workspace and runs the tests.
+  It fails above ten minutes. The first run restores locked npm dependencies
+  with lifecycle scripts disabled.
+- `just measure` uses a disposable copy under `target/`. It times a fresh
+  Rust build and test, adds one line to the contract crate and repeats.
+  The second pass must take at most two minutes. Compiler caches stay enabled.
+- `just generate` updates the checked-in TypeScript, Rust and descriptor
+  from `contract/contract.tsp`. The generator and strict JSON reader originated
+  at `68e580ad7ad79c634f211474a3e522253b27a265`. The compiler settings and
+  typed lint rules come from the same revision's actor checks.
+- `default.nix` exposes the independent Rust build for a supplied
+  `rustPlatform` and `lib`. Nothing here installs or starts the service.
+
+## Contract
+
+Rust crates use `actor-contract` from workspace dependencies. The two public
+traits are in `contract/src/lib.rs`. Use `actor_contract::decode` on wire bytes.
+TypeScript imports the `T_*` types and `decode*` functions from
+`contract/contract.generated.ts`. Parse untrusted text first with
+`strictJson(text, 1048576, 32)`. Retain rejected input for inspection.
+Treat rejection details as private input.
+
+The envelope carries opaque state and payload strings. Each actor owns their
+schema and validates them before use. A proposal becomes actionable only
+after its entire turn commits. A requested effect class grants no rights.
+The host must enforce its own rights and retry limits. A Pack can send
+messages and request timers. Native code supplies timer firings, events and
+effect results. Treat message payloads as untrusted even if they resemble
+a receipt.
+
+The ledger must retain the accepted text and derive its visible status from
+attempts independently of Pack state. On startup compare the generation
+against a witness outside the database. A mismatch must mark every unsettled
+attempt unknown and stop dispatch until a person reviews it.
+
+After a lost start or write response, use lookup with the original attempt
+ID. Never issue another create for that attempt. While the bridge may hold
+the text, show the unknown status and a link to the original, with no local
+resend action. These are implementation requirements for the ledger,
+service and link crates. The skeleton defines their boundaries only.
+
+The isolation check reads Cargo metadata and scans tracked and unignored
+source paths in both directions. Use literal imports and includes. This
+check does not sandbox arbitrary build scripts.

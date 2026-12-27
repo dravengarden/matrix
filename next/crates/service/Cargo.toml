@@ -8,4 +8,15 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-actor-contract.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"], optional = true }
+tokio = { version = "1", features = ["rt", "macros", "net"], optional = true }
+
+[features]
+default = ["server"]
+server = ["dep:axum", "dep:tokio"]
+
+[[bin]]
+name = "service"
+required-features = ["server"]

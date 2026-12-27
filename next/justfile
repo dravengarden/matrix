@@ -1,8 +1,20 @@
 default:
     @just --list
 
-generate:
-    bun contract/build.ts
+setup:
+    tools/setup
+
+generate: setup
+    just bindings
+
+bindings flag="":
+    bun contract/build.ts contract {{flag}}
+    bun contract/build.ts crates/service {{flag}}
+    bash packs/session/generate.sh {{flag}}
+
+isolation:
+    tools/check-isolation
+    python3 -B tools/isolation_test.py
 
 build:
     cargo build --locked --workspace
@@ -14,5 +26,12 @@ lint:
     cargo fmt --all --check
     cargo clippy --locked --workspace --all-targets -- -D warnings
 
-gate: build lint test
-    bun contract/build.ts contract --check
+typescript: setup
+    tools/check-ts
+    bun test ./contract ./packs
+
+gate:
+    python3 -B tools/measure gate
+
+measure:
+    python3 -B tools/measure rust
