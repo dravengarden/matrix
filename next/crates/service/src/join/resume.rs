@@ -52,7 +52,7 @@ impl Joined {
             .context("unavailable provider")?;
         reg.digest = pin.digest().into();
         reg.idle_restart = self.idle_plugins.contains(&reg.digest);
-        let start = json!({"tag":"start","provider":idle::provider_data(reg),"admission":self.admission(session)});
+        let start = json!({"tag":"start","provider":idle::provider_data(reg),"admission":self.admission(session,false)});
         Ok(Some(Restart {
             revision: turn.expected_rev + 1,
             start,

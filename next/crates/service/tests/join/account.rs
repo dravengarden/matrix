@@ -159,8 +159,8 @@ pub fn state(db: &Journal) -> anyhow::Result<account_authority::State> {
 impl service::join::MachineRoute for Route {
     type Time = Time;
     type Guard = Guard;
-    fn policy(&self) -> (Policy, Now) {
-        (policy(), self.time.now())
+    fn policy(&self) -> Option<(Policy, Now)> {
+        Some((policy(), self.time.now()))
     }
     fn machine(&self) -> &str {
         "node"

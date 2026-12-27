@@ -1,9 +1,14 @@
 //! Public HTTP contract shared by the transport and its clients.
+mod account_client;
 pub mod generated;
+pub use account_client::account;
+pub use account_client::generated as account_contract;
 use generated::*;
 
 #[cfg(feature = "server")]
 pub mod fake;
+#[cfg(feature = "server")]
+pub mod host;
 #[cfg(feature = "server")]
 pub mod http;
 #[cfg(feature = "server")]
@@ -201,6 +206,7 @@ impl Response {
                 request.key() == Some((&x.operation, &x.session))
                     && match (&x.start, request) {
                         (Some(start), Request::Create(q)) => valid_summary(&Summary {
+                            worker: None,
                             issue: None,
                             session: q.session.clone(),
                             provider: q.provider.clone(),

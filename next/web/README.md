@@ -8,20 +8,25 @@ the root of the configured HTTPS origin. The build contains no deployment
 address, user identity or credential. Set the HTML and assets to revalidate
 on load. Do not expose the workspace, preview server or source files.
 
-Serve the files through the TLS proxy. Forward `POST /v1/commands` on that
+Serve the files through the TLS proxy. Forward `POST /v1/commands` and `POST /v1/account` on that
 same origin to the authenticated service, preserving Origin and cookies.
 Disable proxy retries and caching for commands. Use the configured sign-in
 routes for authentication. The page does not supply an agent credential.
 The static assets require only same-origin scripts, styles and connections.
 
-Before sending, the page saves each change, including its full text and
+Before sending, the page saves each session change, including its full text and
 operation ID, in this origin's local storage. Use a private browser profile.
 If storage cannot be written, the page keeps the input and refuses to send.
-Reload and reconnect only read history. When the outcome remains unknown,
+Reload and reconnect only read status and history. When the outcome remains unknown,
 **Send again** repeats the exact request with its original ID. **Dismiss**
 removes the saved copy after confirmation and cannot cancel work that
 already reached the service. Stop and approvals remain available while
 another change is unresolved. Clearing site data removes saved copies.
+
+Account holds come from signed-in account status. Release
+sends the hold ID and displayed reason once, then checks status on uncertainty.
+End targets the worker attempt supplied by the service. An accepted request
+does not prove the worker has exited.
 
 ## Local fixture
 

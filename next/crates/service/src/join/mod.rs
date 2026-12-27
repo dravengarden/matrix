@@ -39,6 +39,8 @@ use std::{collections::BTreeMap, sync::Arc};
 pub enum StartGate {
     Open,
     Held,
+    /// Keep a first start pending until the authority opens.
+    AccountHold,
     Spacing,
     Brake,
 }
@@ -53,6 +55,7 @@ pub struct Joined {
     login_generation: Arc<dyn Fn() -> Option<u64> + Send + Sync>,
     gate: Arc<dyn Fn(&str) -> StartGate + Send + Sync>,
     now: Arc<dyn Fn() -> u64 + Send + Sync>,
+    recovered: Option<Arc<tokio::sync::Notify>>,
     absence: Arc<std::sync::Mutex<Option<machine_link::CheckGone>>>,
     dispatch: Arc<tokio::sync::Notify>,
     active: Arc<Active>,
@@ -122,6 +125,7 @@ impl Joined {
             }),
             absence: Default::default(),
             dispatch: Arc::default(),
+            recovered: None,
             active: Arc::default(),
             db,
             catalog,
@@ -133,6 +137,37 @@ impl Joined {
         };
         service.check_pending();
         service
+    }
+    pub(crate) fn hosted(mut self) -> Self {
+        self.recovered = Some(Arc::default());
+        self
+    }
+    pub(crate) fn provider_id(&self, session: &str) -> Result<String> {
+        Ok(self.registration(session)?.provider)
+    }
+    pub(crate) fn recovered(&self) {
+        if let Some(done) = &self.recovered {
+            done.notify_waiters();
+        }
+    }
+    // A command can arrive while the actor still owes the preceding result.
+    // Wait before intake, never resubmit the command or skip the head.
+    async fn wait_for_input(&self, actor: &str) -> Result<()> {
+        let Some(done) = &self.recovered else {
+            return Ok(());
+        };
+        self.wake_dispatch();
+        let drain = async {
+            loop {
+                let next = done.notified();
+                if self.db.next(actor, (self.now)())?.is_none() {
+                    return Ok::<_, anyhow::Error>(());
+                }
+                next.await;
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(1), drain).await??;
+        Ok(())
     }
     /// One service clock for command deadlines and the dispatcher.
     pub fn with_clock(mut self, now: impl Fn() -> u64 + Send + Sync + 'static) -> Self {
@@ -252,7 +287,7 @@ impl Joined {
                     let original = self.message(session, &command(op))?;
                     (original["provider"].clone(), original["admission"].clone())
                 } else {
-                    (idle::provider_data(reg), self.admission(session))
+                    (idle::provider_data(reg), self.admission(session, true))
                 };
                 let mut body = json!({"tag":"create","session":session,"provider":provider,"admission":admission});
                 if let Some(text) = &c.first {
@@ -318,6 +353,9 @@ impl Joined {
                     matches!(request, Request::Stop(_)) || !self.blocked(session)?,
                     "session held"
                 );
+                if !self.blocked(session)? {
+                    self.wait_for_input(&key(session)).await?;
+                }
                 self.check_action(session, request)?;
             }
             let result = self
