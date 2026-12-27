@@ -127,7 +127,7 @@ fn startup_observers_ambiguous_or_damaged_attempt_is_not_absence() {
         payload: serde_json::json!({
             "id":"1","native":"n","account":"a","start_ms":10,"end_ms":11,
             "start_source":"start","usage_source":"end","index":1,"success":true,
-            "cowboy_turn":"t","role":"parent","model":"m","epoch":"e","generation":"g","route":"r","prefix":"p"
+            "role":"parent","model":"m","epoch":"e","generation":"g","route":"r","prefix":"p"
         })
         .to_string(),
     }

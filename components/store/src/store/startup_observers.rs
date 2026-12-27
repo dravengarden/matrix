@@ -141,7 +141,6 @@ pub fn first_request(
             ensure!(
                 attempt.valid()
                     && attempt.role == "parent"
-                    && attempt.cowboy_turn.as_deref() == Some(turn)
                     && attempt.start_ms == event.at_ms
                     && event.native_session_id.as_ref() == Some(&attempt.native),
                 "inconsistent request evidence"
