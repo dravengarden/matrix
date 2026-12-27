@@ -17,6 +17,8 @@ def exercise(installed, base, source, ask):
 
         def story(self):
             (self.root/"thread-story").touch()
+            if sys.argv[3] == "codex-number":
+                (self.root/"numeric-id").touch()
             if not ask:
                 (self.root/"no-question").touch()
             self.order = ["start", "first"] + (["approve"] if ask else []) + ["stop", "second"]

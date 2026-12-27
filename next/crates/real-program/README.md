@@ -230,6 +230,9 @@ The old scripted broker peer is restricted to the separate fixture provider.
   question, stops that turn, queues a second prompt, explicitly
   resumes the stopped queue, ends the worker
   by its HTTP history target and resumes the same native thread.
+  The ACP request ID is the string `"ask"`. Use `"codex-number"` for
+  the same story with the number `42`. The worker JSON-encodes either
+  ID and preserves the quotes on string IDs.
   `"codex-control"` omits only the question and approval to isolate
   later steps. The relay
   forwards the worker's original options and request ID unchanged.

@@ -228,9 +228,9 @@ if __name__ == "__main__":
     BASE.mkdir()
     (BASE/"workspace").mkdir()
     failed = []
-    if sys.argv[3] in ("codex-thread", "codex-control"):
+    if sys.argv[3] in ("codex-thread", "codex-number", "codex-control"):
         from conversation import exercise
-        exercise(Installed, BASE, Path(sys.argv[4]), sys.argv[3] == "codex-thread")
+        exercise(Installed, BASE, Path(sys.argv[4]), sys.argv[3] != "codex-control")
         sys.exit(0)
     if sys.argv[3] == "codex-login":
         from login import exercise

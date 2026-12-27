@@ -1,5 +1,5 @@
 { pkgs, host, python, acpWorker, candidate, packages, suite, setup }:
-assert builtins.elem suite [ "codex" "startup" "antigravity" "normal" "refusals" "codex-refusals" "codex-login" "codex-thread" "codex-control" ];
+assert builtins.elem suite [ "codex" "startup" "antigravity" "normal" "refusals" "codex-refusals" "codex-login" "codex-thread" "codex-number" "codex-control" ];
 assert acpWorker != null;
 let
   worker = pkgs.writeShellScript "guest-acp-worker" ''
@@ -38,7 +38,7 @@ pkgs.testers.runNixOSTest {
         "${candidate}/bin/next-machine-copy ${worker} ${suite} ${packages.codex} ${pkgs.lib.optionalString (builtins.elem suite ["antigravity" "normal" "refusals"]) (toString packages.antigravity)}",
         timeout=300)
     print(output)
-    if "${suite}" in ("codex-thread", "codex-control"):
+    if "${suite}" in ("codex-thread", "codex-number", "codex-control"):
         for frame in guest.succeed("cat /run/user/1000/story/codex/worker-events.jsonl").splitlines():
             print("guest-worker-frame", frame)
     assert status == 0
