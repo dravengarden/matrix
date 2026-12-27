@@ -1,8 +1,8 @@
 # Matrix service installation
 
-Assemble the Linux package with `pkgs.callPackage ./next/install { inherit package page oldOffPage session; }`.
-Use the checked Rust output for `package`, the joined GUI for `page`,
-the archive GUI for `oldOffPage` and the staged session Pack for `session`.
+Assemble the Linux package with `pkgs.callPackage ./next/install { inherit package page session; }`.
+Use the checked Rust output for `package`, the standalone old-off GUI for `page`
+and the staged session Pack for `session`.
 Set `signin.session_seconds` to 43200 in the private configuration as in the
 template. Leave execution and agent calls unset. Keep Claude disabled.
 Use immutable store inputs. The install output reuses the binaries, includes
@@ -53,24 +53,21 @@ Build the production web directory once. Build the shared adapter once with
 `bash next/install/adapter.sh "$adapter_checkout/next/gui" adapter.js`
 from the target service checkout. The adapter must use that service's
 generated decoders. Older bindings can reject a history reply containing
-the queue and hide open approvals. Use two increasing numeric generations above the installed worker.
+the queue and hide open approvals. Choose a numeric generation
+above the installed worker and use the adapter checkout’s `next/gui/off-worker.js`
+for `off_worker`.
 
 ```sh
-python3 next/install/assemble.py "$web" adapter.js page "$generation"
-python3 next/install/assemble.py "$web" adapter.js old-off "$((generation+1))" "$off_worker"
-python3 next/install/check-pages.py page old-off
+python3 next/install/assemble.py "$web" adapter.js page "$generation" "$off_worker"
+python3 next/install/check-pages.py page
 ```
 
-Use the same checkout's `gui/off-worker.js` for `off_worker`.
-Keep the joined directory at the existing origin with the split proxy.
-The second directory `share/matrix-next/old-off` is for the later switch.
-Its shell registers the guarded worker at load even if the session check
-delays loading the main module. Test a cold browser as well as a browser
-with a controlling worker, a saved dataset, a draft and a waiting prompt.
-To reverse that switch, assemble the joined shell with a newer generation,
-restore both upstreams and reload without clearing browser data. Before
-returning to the old GUI alone warn that new sessions and device drafts
-will be hidden until the joined GUI returns.
+Serve `share/matrix-next/page` at the new service’s own address. Configure
+`signin.public_origin` as HTTPS with that same `public_name`. Leave additional
+origins unset. The service serves the GUI, sign-in and API together. The shell
+registers the guarded worker at load even when the sign-in check delays the
+main module. Check both a cold browser and a returning browser with a draft.
+Waiting prompts are read-only in this release.
 
 The service binary and the public directory are independent
 inputs. Store only public files in this directory. Use an immutable directory

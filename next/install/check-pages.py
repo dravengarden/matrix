@@ -1,4 +1,4 @@
-"""Check the two assembled release inputs before copying them to the store output."""
+"""Check assembled release inputs before copying them to the store output."""
 import hashlib
 import json
 import re
@@ -30,5 +30,10 @@ def check(root, joined):
     return int(generation), main, adapter
 
 
-on, off = [check(Path(sys.argv[n]), n == 1) for n in (1, 2)]
-assert on[0] < off[0] and on[1:] == off[1:]
+if len(sys.argv) == 2:
+    check(Path(sys.argv[1]), False)
+elif len(sys.argv) == 3:
+    on, off = [check(Path(sys.argv[n]), n == 1) for n in (1, 2)]
+    assert on[0] < off[0] and on[1:] == off[1:]
+else:
+    sys.exit("usage: check-pages.py [joined] old-off")

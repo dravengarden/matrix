@@ -38,6 +38,9 @@ pkgs.testers.runNixOSTest {
     guest.wait_for_open_port(8080)
     get = "curl -fsS -H 'Host: service.invalid' http://127.0.0.1:8080"
     guest.succeed(f"{get}/ | cmp - {share}/page/index.html")
+    guest.succeed(f"{get}/sw.js | cmp - {share}/page/sw.js")
+    guest.succeed(f"""grep -F 'data-old="off"' {share}/page/index.html >/dev/null""")
+    guest.succeed(f"test ! -e {share}/old-off")
     enroll = get + "/api/machine/enroll --data-binary @/run/enroll.json"
     expected = guest.succeed("jq -r .service_id /etc/matrix-next/service.json").strip()
     assert expected.startswith("svc-") and len(expected) == 36
