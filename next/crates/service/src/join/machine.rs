@@ -32,6 +32,7 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
         CREATE TABLE IF NOT EXISTS link_views(
             session TEXT PRIMARY KEY, body BLOB NOT NULL
         ) STRICT;
+        CREATE TABLE IF NOT EXISTS service_reasked(answer TEXT PRIMARY KEY REFERENCES attempts(attempt_id)) STRICT;
         CREATE TABLE IF NOT EXISTS link_targets(
             id TEXT PRIMARY KEY REFERENCES attempts(attempt_id), worker TEXT,
             action BLOB NOT NULL, turn TEXT, reviewed INTEGER NOT NULL DEFAULT 0, proof TEXT
@@ -360,7 +361,10 @@ fn available(tx: &Transaction<'_>, request: &Request, v: &View, item: &str) -> R
                 ..
             },
         ) = (&request.action, &action)
-            && (answer == old || (request == other && a.epoch == r.get::<_, u64>(2)?))
+            && (answer == old
+                || (request == other
+                    && a.epoch == r.get::<_, u64>(2)?
+                    && !super::answers::reasked(tx, old)?))
         {
             return Ok(false);
         }

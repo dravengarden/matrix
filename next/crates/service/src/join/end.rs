@@ -14,10 +14,13 @@ fn target(
     let v = machine::view(tx, session)?.context("no matching worker")?;
     let r = machine::receipt(tx, scope, id)?.context("no matching worker")?;
     if !v.unreachable && !v.exited {
-        if !v.permissions.is_empty() {
+        let awaiting = super::answers::all_waiting(tx, &v)?;
+        if !v.permissions.is_empty() && !awaiting {
             anyhow::bail!("not accepted: session is waiting for a permission decision");
         }
-        if let Some(reason) = &v.end_refusal {
+        if let Some(reason) = &v.end_refusal
+            && !(awaiting && reason == "session is waiting for a permission decision")
+        {
             anyhow::bail!("not accepted: {reason}");
         }
     }

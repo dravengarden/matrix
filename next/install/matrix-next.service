@@ -22,6 +22,7 @@ PrivateTmp=yes
 ProtectHome=yes
 ProtectSystem=strict
 MemoryMax=1536M
+MemorySwapMax=256M
 TasksMax=512
 OOMScoreAdjust=500
 OOMPolicy=stop

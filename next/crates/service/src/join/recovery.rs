@@ -108,6 +108,12 @@ impl Joined {
         if let Some(issue) = self.end_issue(session)? {
             return Ok(Some(issue));
         }
+        if self.db.read_with(|tx| match machine::view(tx, session)? {
+            Some(v) => super::answers::waiting(tx, &v),
+            None => Ok(false),
+        })? {
+            return Ok(Some(InputIssue{input_id:"approval".into(),state:IssueState::Waiting,reason:"Approval outcome unknown. Waiting for the worker to confirm whether the question is still open.".into()}));
+        }
         let Some(row) = self.failure(session)? else {
             return self.dispatch_error(session);
         };

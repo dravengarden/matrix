@@ -185,7 +185,7 @@ impl Joined {
                 for d in state["decisions"].as_array().into_iter().flatten() {
                     let q = &d["question"];
                     if (d["closed"].is_null() || d["closed"] == false)
-                        && d["answer_id"].is_null()
+                        && (d["answer_id"].is_null() || self.reopen_answer(session, d)?)
                         && q["source"]["attempt_id"] == id
                         && !self.closed(
                             session,
@@ -199,7 +199,12 @@ impl Joined {
                     }
                 }
                 let approval = match open {
-                    Some(d) => match self.approval(session, &id, &d["question"]) {
+                    Some(d) => match self.approval(
+                        session,
+                        &id,
+                        &d["question"],
+                        d["answer_id"].is_string(),
+                    ) {
                         Ok(q) => Some(q),
                         Err(_) => {
                             return Ok(Visible::Held(Held {
