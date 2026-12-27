@@ -30,8 +30,21 @@ Treat rejection details as private input.
 The envelope carries opaque state and payload strings. Each actor owns their
 schema and validates them before use. A proposal becomes actionable only
 after its entire turn commits. A requested effect class grants no rights.
-The host must enforce its own rights and retry limits. A worker attempt with
-unknown delivery permits only lookup.
+The host must enforce its own rights and retry limits. A Pack can send
+messages and request timers. Native code supplies timer firings, events and
+effect results. Treat message payloads as untrusted even if they resemble
+a receipt.
+
+The ledger must retain the accepted text and derive its visible status from
+attempts independently of Pack state. On startup compare the generation
+against a witness outside the database. A mismatch must mark every unsettled
+attempt unknown and stop dispatch until a person reviews it.
+
+After a lost start or write response, use lookup with the original attempt
+ID. Never issue another create for that attempt. While the bridge may hold
+the text, show the unknown status and a link to the original, with no local
+resend action. These are implementation requirements for the ledger,
+service and link crates. The skeleton defines their boundaries only.
 
 The isolation check reads Cargo metadata and scans tracked and unignored
 source paths in both directions. Use literal imports and includes. This
