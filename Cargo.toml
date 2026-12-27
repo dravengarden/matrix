@@ -12,7 +12,7 @@ resolver = "3"
 members = ["components/cli", "components/codeact-runtime", "components/integration-tests", "components/machine", "components/plugin-sdk", "components/provider-sdk", "components/server", "components/server-accounts",
   "components/server-auth", "components/server-code",
   "components/server-code-buffers", "components/server-plugins", "components/server-agent-api", "components/server-routes", "components/server-runtime", "components/server-telemetry", "components/store", "components/wire", "components/sqlite-observe", "components/signal-codes", "components/evals-stats"]
-exclude = ["plugins/zed/adapter"]
+exclude = ["plugins/zed/adapter", "next"]
 
 [workspace.dependencies]
 matrix-evals-stats = { version = "0.1.0", path = "components/evals-stats" }

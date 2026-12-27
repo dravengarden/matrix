@@ -1,0 +1,18 @@
+default:
+    @just --list
+
+generate:
+    bun contract/build.ts
+
+build:
+    cargo build --locked --workspace
+
+test:
+    cargo test --locked --workspace
+
+lint:
+    cargo fmt --all --check
+    cargo clippy --locked --workspace --all-targets -- -D warnings
+
+gate: build lint test
+    bun contract/build.ts contract --check

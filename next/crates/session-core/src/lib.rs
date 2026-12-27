@@ -1,0 +1,1 @@
+//! Pure, portable session transitions.
