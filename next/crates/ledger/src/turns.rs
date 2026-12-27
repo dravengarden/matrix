@@ -24,6 +24,10 @@ impl Journal {
                 ensure!(prior == bytes, "input conflict");
                 return Ok(false);
             }
+            ensure!(
+                !matches!(input, Input::EffectResult(_)),
+                "outcomes require settlement"
+            );
             enqueue(tx, actor, input_id, &bytes, 0, None)?;
             Ok(true)
         })
@@ -218,6 +222,20 @@ pub(crate) fn record(
     }
     for effect in &turn.proposal.effects {
         let item = bound.get(effect.effect_id.as_str()).copied().unwrap_or(key);
+        let prior: Option<Vec<u8>> = tx.query_row(
+            "SELECT answer FROM deliveries WHERE recipient=? AND input_id=?",
+            [actor.as_str(), item],
+            |r| r.get(0),
+        )?;
+        if let Some(prior) = prior {
+            ensure!(
+                matches!(
+                    decode::<actor_contract::CommandAnswer>(&prior)?,
+                    actor_contract::CommandAnswer::Accepted(_)
+                ),
+                "refused item"
+            );
+        }
         let changed = tx.execute(
             "INSERT INTO effects(effect_id,receipt,payload,item) SELECT ?1,?2,?3,id FROM deliveries
              WHERE recipient=?4 AND input_id=?5 AND consumed IS NOT NULL AND parked=0",

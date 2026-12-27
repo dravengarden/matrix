@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 pub(crate) struct Database {
     pub(crate) db: Connection,
     pub(crate) access: crate::attached::Access,
-    _dir: File,
+    _dir: Held,
     witness: Witness,
     pub(crate) blocked: bool,
 }
@@ -19,7 +19,7 @@ pub(crate) struct Database {
 struct Witness {
     path: PathBuf,
     parent: File,
-    _lock: File,
+    _lock: Held,
 }
 
 impl Witness {
@@ -50,7 +50,7 @@ impl Witness {
             .truncate(false)
             .mode(0o600)
             .open(dir.join(lock_name))?;
-        lock.try_lock()?;
+        let lock = Held::take(lock)?;
         Ok(Self {
             path,
             parent: File::open(dir)?,
@@ -100,7 +100,7 @@ impl Journal {
 
     fn connect(path: &Path, witness: &Path, create: bool) -> Result<Self> {
         let dir = File::open(path)?;
-        dir.try_lock()?;
+        let dir = Held::take(dir)?;
         let witness = Witness::outside(path, witness)?;
         let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
         if create {
@@ -138,6 +138,7 @@ impl Journal {
                 (SELECT 1 FROM attempts WHERE attempt_id=effect_id)",
                 [],
             )?;
+            tx.execute("UPDATE deliveries SET parked=1,reason=coalesce(reason,'review required') WHERE consumed IS NULL",[])?;
             crate::attempts::recover(&tx)?;
             tx.commit()?;
         } else {
@@ -244,4 +245,34 @@ impl Database {
         }
         Ok(value)
     }
+}
+
+// A descriptor inherited between fork and exec can outlive its owner.
+struct Held(File);
+
+impl Held {
+    fn take(file: File) -> Result<Self> {
+        file.try_lock()?;
+        Ok(Self(file))
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+#[test]
+fn release_even_with_an_inherited_descriptor() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("journal");
+    let stamp = tmp.path().join("stamp");
+    let db = Journal::create(&path, &stamp).unwrap();
+    let dir = db.lock().unwrap()._dir.0.try_clone().unwrap();
+    let lock = db.lock().unwrap().witness._lock.0.try_clone().unwrap();
+    drop(db);
+    let reopened = Journal::open(&path, &stamp).unwrap();
+    assert!(!reopened.needs_review());
+    drop((dir, lock));
 }
