@@ -1,9 +1,9 @@
 // Retired sessions are a projection, never a replacement for the joined
 // shelf. Only a binding witnessed during joined use can reopen a dataset.
 import { array, record } from "../crates/service/contract.generated.ts";
-import type { Call } from "./service.ts";
-import type { Json } from "./wire.ts";
+export { Archive } from "./archive.ts";
 import { Saved } from "./shelf.ts";
+import type { Json } from "./wire.ts";
 
 const schema = "dravengarden.cowboy.product-sync-dataset/v1";
 type Store = Pick<Storage, "getItem" | "setItem" | "length" | "key">;
@@ -49,94 +49,6 @@ export async function deviceDataset(storage: Store, person: string): Promise<Jso
   };
 }
 
-const valid = (id: unknown): id is string =>
-  typeof id === "string" && !id.startsWith("n-") && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(id);
-const position = (v: unknown): v is number =>
-  typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
-const absent = () => new Response("Only the saved device copy is available.", { status: 404 });
-
-export class Archive {
-  readonly #rows = new Map<string, Json>();
-  async load(call: Call): Promise<void> {
-    this.#rows.clear();
-    try {
-      const reply = await call("/v1/archive", { signal: AbortSignal.timeout(1500) });
-      if (!reply.ok) return;
-      const result: unknown = await reply.json();
-      if (!record(result) || !array(result["sessions"])) return;
-      for (const row of result["sessions"])
-        if (record(row) && valid(row["id"])) this.#rows.set(row["id"], row);
-    } catch {
-      // An optional archive outage leaves every device row readable.
-    }
-  }
-  rows(saved: readonly Json[]): Json[] {
-    const all = new Map<string, Json>();
-    for (const row of saved) if (valid(row["id"])) all.set(row["id"], row);
-    for (const [id, row] of this.#rows) all.set(id, row);
-    return [...all].map(([id, row]) => {
-      const source = this.#rows.has(id) ? "Archive" : "Device copy";
-      return {
-        ...row,
-        status: "exited",
-        title:
-          source +
-          " · " +
-          (typeof row["title"] === "string" && row["title"] !== "" ? row["title"] : id),
-        history_unavailable: source + " · read only",
-      };
-    });
-  }
-  async read(req: Request, call: Call): Promise<Response> {
-    const url = new URL(req.url);
-    const match = /^\/api\/(?:sessions\/([^/]+)\/bootstrap|history\/([^/]+))$/.exec(url.pathname);
-    if (req.method !== "GET" || match === null) return absent();
-    const id = decodeURIComponent(match[1] ?? match[2] ?? "");
-    if (!this.#rows.has(id)) return absent();
-    const history = match[2] !== undefined;
-    const before = Number(url.searchParams.get("before_seq"));
-    if (history && (!position(before) || before === 0)) return absent();
-    const path =
-      "/v1/archive/" + encodeURIComponent(id) + (history ? "?before=" + String(before) : "");
-    try {
-      const reply = await call(path, { signal: req.signal });
-      if (!reply.ok) return absent();
-      const raw: unknown = await reply.json();
-      if (
-        !record(raw) ||
-        !array(raw["events"]) ||
-        !position(raw["first"]) ||
-        !position(raw["last"]) ||
-        raw["last"] < raw["first"]
-      )
-        return absent();
-      const events = raw["events"];
-      let from = history ? before : raw["last"] + 1;
-      for (let i = events.length - 1; i >= 0; i--) {
-        const event = events[i];
-        if (
-          !record(event) ||
-          event["session_id"] !== id ||
-          !position(event["seq"]) ||
-          event["seq"] >= from ||
-          event["seq"] < raw["first"] ||
-          event["seq"] > raw["last"]
-        )
-          return absent();
-        from = event["seq"];
-      }
-      if (events.length === 0 && raw["last"] !== 0 && from > raw["first"]) return absent();
-      const reached = events.length === 0 || from === raw["first"];
-      return Response.json(
-        history
-          ? { events, reached_start: reached, next_before_seq: reached ? null : from }
-          : { messages: [{ type: "snapshot", session_id: id, events, reached_start: reached }] },
-      );
-    } catch {
-      return absent();
-    }
-  }
-}
 // The old proof module is never installed in this build. Only the local
 // socket facade consumes this marker. No server receives it.
 export function localTransport(): void {

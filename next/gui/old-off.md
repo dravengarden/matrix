@@ -24,6 +24,10 @@ Do not forward unmatched paths to the retired service.
    reuses the dataset bound to that same person. A fresh browser gets its own
    stable local dataset. Confirm the same drafts and pending text on reload.
 4. Compare a known conversation with the archive, including an older page.
+   Open a picture, an earlier fork segment and a helper with several pages.
+   Verify both direct image loads and page fetches use the signed-in archive.
+   Remove one of each in the fixture. Check the missing-part notices and
+   the reason beside any excluded session retained on the device.
    Disable the archive in a fixture and check the **Device copy** label.
    Only previously saved portions can be available in that case. Neither
    source accepts writes. A partial archive must keep device-only rows.
