@@ -143,22 +143,26 @@ mod tests {
     use super::*;
     #[test]
     fn recorded_worker_events() {
-        let mut saw_question = false;
+        let mut questions = Vec::new();
+        let mut resolved = Vec::new();
         let mut saw_text = false;
         for raw in include_str!("../../../machine-wire/tests/data/worker-events.jsonl").lines() {
             match Body::decode(raw).unwrap() {
                 Body::Ask(q) => {
-                    assert_eq!(q.request_id, machine_link::question_key(r#""ask""#));
                     assert_eq!(q.title, "fixture");
                     assert_eq!(q.options[0].option_id, "yes");
                     assert_eq!(q.options[1].option_id, "no");
                     assert_eq!(q.options[1].kind.as_deref(), Some("reject_once"));
-                    saw_question = true;
+                    questions.push(q.request_id);
                 }
+                Body::Resolved(r) => resolved.push(r),
                 Body::Text(t) => saw_text |= t == "answer first",
                 _ => {}
             }
         }
-        assert!(saw_question && saw_text);
+        assert!(saw_text);
+        assert!(questions.contains(&machine_link::question_key(r#""ask""#)));
+        assert!(questions.iter().any(|q| q == "42"));
+        assert!(resolved.iter().any(|q| q == "42"));
     }
 }
