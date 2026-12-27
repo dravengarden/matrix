@@ -21,6 +21,43 @@ fn present<'de, T: serde::Deserialize<'de>, D: serde::Deserializer<'de>>(
 ) -> Result<Option<T>, D::Error> {
     T::deserialize(d).map(Some)
 }
+pub type AppCode = String;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct AppExchange {
+    pub code: AppCode,
+    pub verifier: Verifier,
+}
+impl<'de> serde::Deserialize<'de> for AppExchange {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            code: AppCode,
+            verifier: Verifier,
+        }
+        let wire: Wire = object(d)?;
+        if wire.code.chars().count() > 43 {
+            return Err(serde::de::Error::custom(format!(
+                "AppExchange.code: expected length <= 43, got {:?}",
+                wire.code.chars().count()
+            )));
+        }
+        if wire.verifier.chars().count() > 128 {
+            return Err(serde::de::Error::custom(format!(
+                "AppExchange.verifier: expected length <= 128, got {:?}",
+                wire.verifier.chars().count()
+            )));
+        }
+        Ok(Self {
+            code: wire.code,
+            verifier: wire.verifier,
+        })
+    }
+}
+
+pub type AppFlag = String;
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct BrowserSession {
     pub person: Subject,
@@ -78,4 +115,47 @@ impl<'de> serde::Deserialize<'de> for Contract {
 
 pub type Milliseconds = u64;
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct SignInQuery {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app: Option<AppFlag>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub challenge: Option<AppCode>,
+}
+impl<'de> serde::Deserialize<'de> for SignInQuery {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            #[serde(default, deserialize_with = "present")]
+            app: Option<AppFlag>,
+            #[serde(default, deserialize_with = "present")]
+            challenge: Option<AppCode>,
+        }
+        let wire: Wire = object(d)?;
+        for value in wire.app.as_slice() {
+            if value.chars().count() > 1 {
+                return Err(serde::de::Error::custom(format!(
+                    "SignInQuery.app: expected length <= 1, got {:?}",
+                    value.chars().count()
+                )));
+            }
+        }
+        for value in wire.challenge.as_slice() {
+            if value.chars().count() > 43 {
+                return Err(serde::de::Error::custom(format!(
+                    "SignInQuery.challenge: expected length <= 43, got {:?}",
+                    value.chars().count()
+                )));
+            }
+        }
+        Ok(Self {
+            app: wire.app,
+            challenge: wire.challenge,
+        })
+    }
+}
+
 pub type Subject = String;
+
+pub type Verifier = String;

@@ -128,6 +128,7 @@ mod tests {
             capability_generation: 2,
             owner: "person".into(),
             public_origin: origin.into(),
+            app_return: None,
             session_seconds: 600,
             state_dir: root.join("auth"),
             client_secret_file: file,

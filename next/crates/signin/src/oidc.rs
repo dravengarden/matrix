@@ -23,6 +23,9 @@ use std::{
 };
 use subtle::ConstantTimeEq;
 
+#[path = "app.rs"]
+mod app;
+
 const PENDING_COOKIE: &str = "__Host-sign-in";
 /// Time to finish at the issuer, which keeps a started sign-in as long.
 const PENDING_SECONDS: u64 = 300;
@@ -43,6 +46,7 @@ pub fn unix_now() -> u64 {
 
 struct Pending {
     started: Started,
+    challenge: Option<[u8; 32]>,
     expires: u64,
 }
 
@@ -51,6 +55,7 @@ struct Starts {
     /// By digest of the browser's cookie. Lost in a restart: start again.
     pending: HashMap<String, Pending>,
     recent: Vec<u64>,
+    apps: HashMap<String, app::Grant>,
 }
 
 pub struct Inner {
@@ -65,6 +70,9 @@ pub struct Inner {
 impl Inner {
     pub fn new(config: Config, fetch: Fetch, clock: Clock) -> Result<Self, Error> {
         config.check_origins(&[])?;
+        if let Some(link) = &config.app_return {
+            app::check_link(link)?;
+        }
         if config.owner.trim().is_empty() || config.owner.len() > 512 {
             return Err(Error::new("owner", "nonblank, at most 512 bytes"));
         }
@@ -106,7 +114,7 @@ impl Inner {
         self.starts.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    async fn begin(&self, origin: &str) -> Result<Response, Refusal> {
+    async fn begin(&self, origin: &str, challenge: Option<[u8; 32]>) -> Result<Response, Refusal> {
         let now = (self.clock)();
         {
             let mut starts = self.starts();
@@ -124,7 +132,11 @@ impl Inner {
         let expires = now.saturating_add(PENDING_SECONDS);
         self.starts().pending.insert(
             browser_key(self.scope(origin), secret.expose()),
-            Pending { started, expires },
+            Pending {
+                started,
+                expires,
+                challenge,
+            },
         );
         redirect(&address, [cookie])
     }
@@ -142,9 +154,10 @@ impl Inner {
         // Taken out before anything else is looked at: one try each.
         let scope = self.scope(origin).to_owned();
         let pending = self.starts().pending.remove(&browser_key(&scope, token));
-        let started = pending
+        let Pending {
+            started, challenge, ..
+        } = pending
             .filter(|p| p.expires > (self.clock)())
-            .map(|p| p.started)
             .ok_or(Refusal::SignIn("expired or already used"))?;
         let state = answer.state.unwrap_or_default();
         if !bool::from(state.as_bytes().ct_eq(started.state.as_bytes())) {
@@ -160,6 +173,19 @@ impl Inner {
 
         let clock = &self.clock;
         let subject = self.issuer.exchange(code, started, || clock()).await?;
+        if let Some(challenge) = challenge {
+            return self.return_to_app(origin, challenge, subject);
+        }
+        let cookie = self.session_cookie(scope, subject, headers).await?;
+        redirect("/", [cookie, set_cookie(PENDING_COOKIE, "", 0)?])
+    }
+
+    async fn session_cookie(
+        self: &Arc<Self>,
+        scope: String,
+        subject: String,
+        headers: &HeaderMap,
+    ) -> Result<HeaderValue, Refusal> {
         let earlier = cookies(headers, SESSION_COOKIE)?;
         let this = Arc::clone(self);
         let secret =
@@ -168,13 +194,7 @@ impl Inner {
                 .map_err(io::Error::other)
                 .flatten()
                 .map_err(|_| Refusal::Unavailable("session store"))?;
-        redirect(
-            "/",
-            [
-                set_cookie(SESSION_COOKIE, secret.expose(), self.config.session_seconds)?,
-                set_cookie(PENDING_COOKIE, "", 0)?,
-            ],
-        )
+        set_cookie(SESSION_COOKIE, secret.expose(), self.config.session_seconds)
     }
 
     fn open_session(&self, scope: &str, subject: String, earlier: &[String]) -> io::Result<Secret> {
@@ -205,7 +225,14 @@ struct Answer {
 }
 
 pub fn routes(signin: SignIn) -> Router {
-    Router::new()
+    let mut routes = Router::new();
+    if signin.0.config.app_return.is_some() {
+        routes = routes.route(
+            crate::APP,
+            post(app::exchange).layer(axum::extract::DefaultBodyLimit::max(2048)),
+        );
+    }
+    routes
         .route("/v1/me", get(me))
         .route(SIGN_IN, get(begin))
         .route(CALLBACK, get(finish))
@@ -233,11 +260,24 @@ async fn me(State(signin): State<SignIn>, headers: HeaderMap) -> Result<Response
     Ok(private(axum::Json(view).into_response()))
 }
 
-async fn begin(State(signin): State<SignIn>, headers: HeaderMap) -> Result<Response, Refusal> {
+async fn begin(
+    State(signin): State<SignIn>,
+    headers: HeaderMap,
+    query: Result<Query<crate::generated::SignInQuery>, QueryRejection>,
+) -> Result<Response, Refusal> {
     signin.origin(&headers)?;
+    let Ok(challenge) = query
+        .map_err(|_| ())
+        .and_then(|Query(q)| app::challenge(&signin.0.config, q).map_err(|_| ()))
+    else {
+        return Ok(app::problem(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid sign-in request",
+        ));
+    };
     Ok(signin
         .0
-        .begin(signin.address(&headers)?)
+        .begin(signin.address(&headers)?, challenge)
         .await
         .unwrap_or_else(page))
 }

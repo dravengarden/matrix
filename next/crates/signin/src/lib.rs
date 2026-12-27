@@ -40,9 +40,12 @@ pub const CALLBACK: &str = "/auth/callback";
 /// `POST` ends the session of this browser.
 pub const SIGN_OUT: &str = "/auth/sign-out";
 
+/// Exchange a one-time app code after returning from the browser.
+pub const APP: &str = "/auth/app";
+
 const SESSION_COOKIE: &str = "__Host-session";
 
-/// Read from the configuration file. Every field is required.
+/// Read from the configuration file. App sign-in is optional.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -58,6 +61,8 @@ pub struct Config {
     pub client_secret_file: PathBuf,
     /// Scheme and host as the browser sees them, without a trailing slash.
     pub public_origin: String,
+    /// Fixed verified HTTPS app link. Absent disables app sign-in.
+    pub app_return: Option<String>,
     /// The only subject that may become a person here.
     pub owner: String,
     /// Fixed lifetime of a person's session; use does not extend it.

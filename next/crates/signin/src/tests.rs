@@ -234,6 +234,7 @@ fn config(dir: &tempfile::TempDir) -> Config {
         capability_generation: 2,
         client_secret_file: dir.path().join("secret"),
         public_origin: ORIGIN.into(),
+        app_return: None,
         owner: OWNER.into(),
         session_seconds: DAY,
         state_dir: dir.path().join("state"),
@@ -386,7 +387,11 @@ impl World {
         self.start_at(Ask::default()).await
     }
     async fn start_at(&self, ask: Ask) -> Started {
-        let response = call(self.signin.routes(), Method::GET, SIGN_IN, ask).await;
+        self.start_uri(SIGN_IN, ask).await
+    }
+
+    async fn start_uri(&self, uri: &str, ask: Ask) -> Started {
+        let response = call(self.signin.routes(), Method::GET, uri, ask).await;
         assert_eq!(response.status(), StatusCode::SEE_OTHER);
         let to = url::Url::parse(response.headers()[header::LOCATION].to_str().unwrap()).unwrap();
         assert!(to.as_str().starts_with(&format!("{ISSUER}/authorize?")));
@@ -1227,3 +1232,6 @@ fn dd1_single_origin_outer_guard_requires_host() {
             .accepts_host(&Ask::default().origin(ORIGIN).headers())
     );
 }
+
+#[path = "app_tests.rs"]
+mod app;

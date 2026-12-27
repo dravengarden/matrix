@@ -21,6 +21,47 @@ function record(raw: unknown): raw is Readonly<Record<string, unknown>> {
 
 declare const brand: unique symbol;
 
+export type T_AppCode = string & { readonly [brand]: "SignIn.AppCode" };
+
+export function isAppCode(raw: unknown): raw is T_AppCode {
+  return typeof raw === "string" && raw.isWellFormed() && Array.from(raw).length <= 43;
+}
+export function makeAppCode(raw: unknown): T_AppCode | Refusal {
+  return isAppCode(raw) ? raw : new Refusal("", "AppCode", raw);
+}
+
+export function decodeAppCode(raw: unknown): T_AppCode | Refusal {
+  return makeAppCode(raw);
+}
+
+export type T_AppExchange = { readonly code: T_AppCode; readonly verifier: T_Verifier };
+
+export function decodeAppExchange(raw: unknown): T_AppExchange | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["code", "verifier"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "code")) return new Refusal("code", "required");
+  const v_code = decodeAppCode(raw["code"]);
+  if (v_code instanceof Refusal) return v_code.at("code");
+  if (!Object.hasOwn(raw, "verifier")) return new Refusal("verifier", "required");
+  const v_verifier = decodeVerifier(raw["verifier"]);
+  if (v_verifier instanceof Refusal) return v_verifier.at("verifier");
+  return { code: v_code, verifier: v_verifier };
+}
+
+export type T_AppFlag = string & { readonly [brand]: "SignIn.AppFlag" };
+
+export function isAppFlag(raw: unknown): raw is T_AppFlag {
+  return typeof raw === "string" && raw.isWellFormed() && Array.from(raw).length <= 1;
+}
+export function makeAppFlag(raw: unknown): T_AppFlag | Refusal {
+  return isAppFlag(raw) ? raw : new Refusal("", "AppFlag", raw);
+}
+
+export function decodeAppFlag(raw: unknown): T_AppFlag | Refusal {
+  return makeAppFlag(raw);
+}
+
 export type T_BrowserSession = { readonly person: T_Subject; readonly expires_ms: T_Milliseconds };
 
 export function decodeBrowserSession(raw: unknown): T_BrowserSession | Refusal {
@@ -61,6 +102,19 @@ export function decodeMilliseconds(raw: unknown): T_Milliseconds | Refusal {
   return makeMilliseconds(raw);
 }
 
+export type T_SignInQuery = { readonly app?: T_AppFlag; readonly challenge?: T_AppCode };
+
+export function decodeSignInQuery(raw: unknown): T_SignInQuery | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["app", "challenge"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  const v_app = Object.hasOwn(raw, "app") ? decodeAppFlag(raw["app"]) : undefined;
+  if (v_app instanceof Refusal) return v_app.at("app");
+  const v_challenge = Object.hasOwn(raw, "challenge") ? decodeAppCode(raw["challenge"]) : undefined;
+  if (v_challenge instanceof Refusal) return v_challenge.at("challenge");
+  return { ...(v_app === undefined ? {} : { app: v_app }), ...(v_challenge === undefined ? {} : { challenge: v_challenge }) };
+}
+
 export type T_Subject = string & { readonly [brand]: "SignIn.Subject" };
 
 export function isSubject(raw: unknown): raw is T_Subject {
@@ -72,4 +126,17 @@ export function makeSubject(raw: unknown): T_Subject | Refusal {
 
 export function decodeSubject(raw: unknown): T_Subject | Refusal {
   return makeSubject(raw);
+}
+
+export type T_Verifier = string & { readonly [brand]: "SignIn.Verifier" };
+
+export function isVerifier(raw: unknown): raw is T_Verifier {
+  return typeof raw === "string" && raw.isWellFormed() && Array.from(raw).length <= 128;
+}
+export function makeVerifier(raw: unknown): T_Verifier | Refusal {
+  return isVerifier(raw) ? raw : new Refusal("", "Verifier", raw);
+}
+
+export function decodeVerifier(raw: unknown): T_Verifier | Refusal {
+  return makeVerifier(raw);
 }
