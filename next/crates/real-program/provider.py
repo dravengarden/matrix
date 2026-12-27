@@ -83,6 +83,7 @@ def worker():
     history = []
     turn = None
     calls = []
+    materialized = bool(installed.get("agent_session_id"))
     stop_first = Path("stop-first").exists()
     expected = ["first", "approve", "stop"] if stop_first else ["first", "approve", "second", "stop"]
 
@@ -107,15 +108,18 @@ def worker():
         assert 0 < size < 1_000_000
         return json.loads(incoming.read(size))
 
-    def snapshot():
+    def snapshot(state, pending=0):
         launch = dict(session_id="n-test", provider=provider, provider_version=arg("provider-version"),
                       generation=arg("generation"), cwd=arg("cwd"), **installed)
-        send(type="snapshot", worker=dict(launch=launch, agent_session_id=native,
+        # Fresh native IDs become materialized only when the first turn starts.
+        thread = installed.get("agent_session_id") if state == "starting" else native
+        send(type="snapshot", worker=dict(launch=launch, agent_session_id=thread,
+            native_thread_materialized=materialized if installed else None,
             session_id="n-test", worker_epoch=epoch, generation="fixture",
-            state="busy" if turn else "running", current_turn_id=turn,
+            state=state, current_turn_id=turn,
             supports_current_turn=True, delivery_controls=dict(version=2, next_checkpoint=False),
             last_runtime_seq=len(history), pending_permissions=[],
-            pending_prompt_count=0, drain_requested=False))
+            pending_prompt_count=pending, drain_requested=False))
 
     def event(name, **fields):
         history.append(dict(type="worker_event", session_id="n-test", worker_epoch=epoch,
@@ -130,8 +134,13 @@ def worker():
     if remote:
         threading.Thread(target=heartbeat, daemon=True).start()
         Path("registered").touch()
-    snapshot()
-    event("ready", agent_session_id=native)
+    # ACP announces configuration before Status::Running. There is no Ready.
+    snapshot("starting")
+    if installed and epoch != "fresh":
+        event("agent_session_id", agent_session_id=native)
+    event("config_options", options=[])
+    event("status", state="running", detail=None)
+    snapshot("running")
     while True:
         frame = read()
         if frame["type"] == "ack":
@@ -159,13 +168,17 @@ def worker():
         if Path("die").exists():
             Path("dying").touch()
             os.kill(os.getpid(), 9)
-        send(type="command_ack", command_id=ident, accepted=True, session_id="n-test")
         if cmd["command"] == "prompt":
             assert turn is None
+            # The worker reports a queued prompt before acknowledging. The
+            # broker observes the subsequent turn transitions via events.
+            snapshot("running", pending=1)
+        send(type="command_ack", command_id=ident, accepted=True, session_id="n-test")
+        if cmd["command"] == "prompt":
             assert cmd["content"][0]["text"] == ("one" if name == "first" else "two")
             turn = cmd["turn_id"]
             assert turn == ident
-            snapshot()
+            materialized = True
             event("turn_started", turn_id=turn, command_id=ident)
             if remote and name == "first":
                 wait_for("offline", 30)
@@ -189,7 +202,6 @@ def worker():
                 reason = "cancelled"
             event("turn_ended", turn_id=turn, stop_reason=reason)
             turn = None
-            snapshot()
 
 
 if __name__ == "__main__":

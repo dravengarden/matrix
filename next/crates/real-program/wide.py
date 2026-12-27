@@ -68,7 +68,7 @@ class Remote(Trial):
     def check_queue(self):
         assert [s.split()[0] for s in self.writes] == ["start", "first"]
         assert self.state["items"][1]["state"]["reason"]["tag"] == "queued"
-        assert [e["event"] for e in self.state["events"]] == ["ready", "turn_started"]
+        assert [e["event"] for e in self.state["events"]] == ["config_options", "status", "turn_started"]
 
     def verify_calls(self):
         # The independent worker log is checked in the other guest.

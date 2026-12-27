@@ -118,7 +118,8 @@ class TLS(Remote):
         assert self.writes == self.original
         self.resuming = True
         self.call("resume", "resume")
-        self.until(lambda: self.events().count("ready") == 2)
+        self.until(lambda: sum(e["event"] == "status" and e["state"] == "running"
+                               for e in self.state["events"]) == 2)
         self.pump(2)
         assert self.snapshot["worker_epoch"] == "fresh"
         assert [i["text"] for i in self.state["items"]] == ["one"]

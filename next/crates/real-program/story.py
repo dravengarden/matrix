@@ -242,12 +242,14 @@ class Trial:
     def check_history(self):
         assert [s.split()[0] for s in self.writes] == self.order
         assert [a[0] for a in self.state["attempts"]][1:] == [s.split()[1] for s in self.writes[1:]]
-        expected = ["ready", "turn_started", "update", "permission_request",
+        expected = ["config_options", "status", "turn_started", "update", "permission_request",
                     "permission_resolved", "turn_ended"]
         answers = ["answer first"]
         if not self.stop_first:
             expected.extend(["turn_started", "update", "turn_ended"])
             answers.append("answer second")
+        if self.provider != "fixture":
+            expected.insert(0, "agent_session_id")
         assert self.events() == expected
         assert [e["update"]["content"]["text"] for e in self.state["events"]
                 if e["event"] == "update"] == answers

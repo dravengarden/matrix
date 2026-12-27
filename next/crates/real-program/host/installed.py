@@ -51,6 +51,7 @@ class Observation:
         assert facts["authorized"] == dict(google=True, anthropic=False)
         assert facts["ipv4_egress"] == "192.0.2.10"
         assert not facts["global_ipv6_route"]
+        assert facts["boot_id"] == Path("/proc/sys/kernel/random/boot_id").read_text().strip()
         assert facts["confinement_capable"] and abs(time.time()*1000-facts["observed_at_ms"]) < 10000
         self.nonce = None
         assert self.peer is self.trial.ws

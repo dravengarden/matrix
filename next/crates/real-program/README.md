@@ -234,3 +234,11 @@ interface with no gateway. This exercises the Machine side only.
 The relay refuses deletion commands before forwarding them, even in the
 loss tests. A hibernation needs a matching epoch, the hibernated snapshot
 and a positive acknowledgement.
+
+The guest follows ACP startup order. A new installed worker reports the
+native thread ID, configuration options and running status. It sends a
+snapshot with one pending prompt before the prompt acknowledgement.
+Turn events then carry progress without a synthetic idle snapshot. Older
+runs with an explicit ready event cannot establish prompt delivery with
+this protocol. A session stuck before the first prompt fails the story
+even if the broker successfully admitted the worker.

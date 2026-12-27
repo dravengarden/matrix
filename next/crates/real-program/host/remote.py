@@ -21,7 +21,7 @@ class Remote(Host):
         self.rtt()
         self.input("inspect")
         assert self.state["items"][1]["state"]["reason"]["tag"] == "queued"
-        assert self.events() == ["ready","turn_started"]
+        assert self.events() == ["config_options","status","turn_started"]
         old = self.ws
         self.wait_for(lambda: self.request("/healthz")["machine_away_since_ms"]["fixture"] is None)
         (self.root/"queued-offline").touch()
