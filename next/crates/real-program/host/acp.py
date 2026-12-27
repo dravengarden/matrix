@@ -43,24 +43,30 @@ for line in sys.stdin:
         name = {"one": "first", "two": "second"}[text]
         record(name)
         if name == "first" and not (root/"no-question").exists():
-            deadline = time.monotonic() + 15
+            deadline = time.monotonic() + (420 if (root/"remote").exists() else 45)
             while not (root/"queued").exists():
                 assert time.monotonic() < deadline
                 time.sleep(.02)
         send(method="session/update", params=dict(sessionId=session, update=dict(
             sessionUpdate="agent_message_chunk", content=dict(type="text", text="answer " + name))))
-        if name == "first" and not (root/"no-question").exists():
+        if name == "first" and (root/"suspend").exists():
+            send(id=turn, error=dict(code=-32603, message="Internal error",
+                                     data=dict(codexErrorInfo="misalignmentPolicyViolation")))
+            turn = None
+        elif name == "first" and not (root/"no-question").exists():
             send(method="session/request_permission", id=request_id, params=dict(
                 sessionId=session, toolCall=dict(toolCallId="fixture-tool", title="fixture"),
                 options=[dict(kind="allow_once", optionId="yes", name="Allow once"),
                          dict(kind="reject_once", optionId="no", name="Reject")]))
+            if (root/"remote").exists():
+                (root/"produced").touch()
         elif name == "second" and (root/"thread-story").exists():
             send(id=turn, result=dict(stopReason="end_turn"))
             turn = None
     elif method is None and ident == request_id:
         assert turn is not None and frame["result"]["outcome"]["optionId"] == "yes"
         record("approve")
-        if (root/"thread-story").exists():
+        if (root/"thread-story").exists() or (root/"stop-first").exists():
             continue
         send(id=turn, result=dict(stopReason="end_turn"))
         turn = None

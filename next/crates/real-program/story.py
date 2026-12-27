@@ -190,6 +190,10 @@ class Trial:
         return [e["update"]["content"]["text"] for e in self.state["events"]
                 if e["event"] == "update" and e["update"]["sessionUpdate"] == "agent_message_chunk"]
 
+    def approve(self):
+        self.call("approve", "approval", request=self.approval["request"],
+                  epoch=self.approval["epoch"], sequence=self.approval["sequence"], option="yes")
+
     def story(self):
         self.call("create", "one", first="one", provider=self.provider)
         if self.mode in ("refuse", "die"):
@@ -203,12 +207,10 @@ class Trial:
         # Act on the HTTP view. A replay uses the existing receipt.
         if "approval" not in self.restored:
             self.until(lambda: self.state["items"][0]["state"].get("approval"))
-        if self.provider == "fixture":
-            self.call("approve", "approval", request="ask", epoch=1, sequence=1, option="yes")
-        else:
-            approval = self.state["items"][0]["state"]["approval"]
-            self.call("approve", "approval", request=approval["request"],
-                      epoch=approval["epoch"], sequence=approval["sequence"], option="yes")
+        if not hasattr(self, "approval"):
+            self.approval = (dict(request="ask", epoch=1, sequence=1) if self.provider == "fixture"
+                             else self.state["items"][0]["state"]["approval"])
+        self.approve()
         self.until(lambda: "permission_resolved" in self.events())
         if not self.stop_first:
             self.until(lambda: len(self.answers()) == 2)
@@ -312,7 +314,7 @@ class Trial:
             if "two" in ops:
                 self.call("prompt", "two", text="two")
             if "approval" in ops:
-                self.call("approve", "approval", request="ask", epoch=1, sequence=1, option="yes")
+                self.approve()
             if "cancel" in ops:
                 self.call("stop", "cancel", prompt="one" if self.stop_first else "two")
             self.pump(1.2)

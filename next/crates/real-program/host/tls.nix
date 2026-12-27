@@ -1,5 +1,9 @@
-{ pkgs, common, host, python, worker, candidate, pack, suite, edge }:
+{ pkgs, common, host, python, worker, candidate, pack, suite, edge, acpWorker, packages }:
 let
+  real = packages != null;
+  command = if real then pkgs.writeShellScript "guest-worker" ''
+    exec ${python}/bin/python3 -u /etc/worker.py ${acpWorker}/bin/matrix-acp-worker ${python}/bin/python3 "$@"
+  '' else worker;
   name = "svc-11111111111111111111111111111111";
   cert = pkgs.runCommand "disposable-guest-tls" { nativeBuildInputs = [ pkgs.openssl ]; } ''
     mkdir "$out"
@@ -13,6 +17,15 @@ let
   '';
   network = {
     environment.systemPackages = [ pkgs.iproute2 ];
+    environment.etc = pkgs.lib.optionalAttrs real {
+      "installed.py".source = ./installed.py;
+      "worker.py".source = ./worker.py;
+      "acp.py".source = ./acp.py;
+      "guest.py".source = ./guest.py;
+      "codex.py".source = ./codex.py;
+      "release-worker".source = "${acpWorker}/bin/matrix-acp-worker";
+      "codex-package".source = packages.codex;
+    };
     boot.kernelModules = [ "sch_netem" ];
     security.pki.certificateFiles = [ "${cert}/ca.pem" ];
     networking.hosts."100.64.0.1" = [ name ];
@@ -38,7 +51,8 @@ in pkgs.testers.runNixOSTest {
   testScript = ''
     import time
     case = "${suite}"
-    assert case in ("tls", "worker", "power", "wide", "silent")
+    real = ${if real then "True" else "False"}
+    assert case in ("tls", "worker", "power", "wide", "silent", "restart")
     loss = case in ("power", "worker")
     start_all()
     home = "/run/user/1000/story"
@@ -52,6 +66,8 @@ in pkgs.testers.runNixOSTest {
         node.succeed(user + "touch " + home + "/" + marker)
 
     def prepare(node, address):
+        if real:
+            node.succeed("ip link set eth0 down")
         node.wait_for_unit("user@1000.service")
         node.succeed("touch /run/real-program-guest")
         node.succeed(user + "mkdir -m700 " + home)
@@ -61,17 +77,27 @@ in pkgs.testers.runNixOSTest {
     def resident(first):
         prepare(peer, "100.64.0.2")
         peer.succeed("install -d -m700 -o fixture /var/lib/story && mount --bind /var/lib/story " + home)
+        if real:
+            peer.succeed(user + "mkdir -p " + home + "/codex")
+            if first:
+                peer.succeed(user + "${python}/bin/python3 /etc/codex.py stage")
+                mark(peer, "codex/remote")
+                if loss:
+                    mark(peer, "codex/no-question")
+            else:
+                peer.succeed("rm -f " + home + "/codex/broker " + home + "/codex/usage")
         peer.succeed("rm -f " + home + "/broker " + home + "/usage")
         peer.succeed(user + "mkdir -p -m700 " + home + "/workspace " + home + "/state")
         mark(peer, "remote")
         if loss:
             mark(peer, "loss")
+        root = home + "/codex" if real else home
         peer.succeed(launch + "resident ${candidate}/bin/next-machine-copy --no-browser "
                      "--machine-id fixture --service-id ${name} "
-                     "--socket " + home + "/broker --provider-usage-socket " + home + "/usage "
-                     "--state-dir " + home + "/state --workspace fixture=" + home + "/workspace "
+                     "--socket " + root + "/broker --provider-usage-socket " + root + "/usage "
+                     "--state-dir " + root + "/state --workspace fixture=" + home + "/workspace "
                      "--spawn-mode systemd-user --desired-generation fixture "
-                     "--worker-command ${worker} --controller-url https://${name} --max-sessions 1"
+                     "--worker-command ${command} --controller-url https://${name} --max-sessions 1"
                      + (" --enrollment-token synthetic-one-use-token" if first else ""))
 
     prepare(service, "100.64.0.1")
@@ -85,23 +111,33 @@ in pkgs.testers.runNixOSTest {
         if case == "silent":
             mark(service, "silent")
         service.succeed("systemctl start matrix-next-edge")
-        service.succeed(launch + "endpoint ${python}/bin/python3 -u /etc/tls.py " + case)
+        script = "codex" if real else "tls"
+        service.succeed(launch + "endpoint ${python}/bin/python3 -u /etc/" + script + ".py " + case)
         wait(service, "listener")
         resident(True)
         if loss:
             wait(service,"busy")
             peer.succeed("sync")
-            assert peer.succeed("cut -d' ' -f1 " + home + "/calls").splitlines() == ["start","first"]
+            if real:
+                assert peer.succeed("tail -1 " + home + "/codex/provider-calls").strip() == "first"
+            else:
+                assert peer.succeed("cut -d' ' -f1 " + home + "/calls").splitlines() == ["start","first"]
             if case == "power":
                 peer.crash()
                 mark(service,"killed")
                 wait(service,"away",45)
                 resident(False)
+            elif real:
+                peer.succeed("pid=$(cat " + home + "/codex/worker-pids); test /etc/release-worker -ef /proc/$pid/exe && kill -KILL $pid")
+                mark(service,"killed")
             else:
                 peer.succeed("pid=$(cat " + home + "/pid); grep -aq /etc/provider.py /proc/$pid/cmdline && kill -KILL $pid")
                 mark(service,"killed")
         else:
             wait(service,"queued-offline")
+            if case == "restart":
+                peer.succeed(user + "systemctl --user kill -s KILL resident")
+                wait(service,"away")
             if case == "silent":
                 for node in (peer,service):
                     node.succeed("tc qdisc change dev eth1 root netem delay 100ms loss 100%")
@@ -109,36 +145,63 @@ in pkgs.testers.runNixOSTest {
             elif case == "wide":
                 service.succeed("systemctl stop matrix-next-edge")
             start = time.monotonic()
-            mark(peer,"offline")
-            wait(peer,"produced")
+            if real:
+                mark(peer, "codex/queued")
+                wait(peer, "codex/produced")
+            else:
+                mark(peer,"offline")
+                wait(peer,"produced")
             if case == "silent":
                 wait(service,"expired",35)
                 service.succeed("systemctl is-active matrix-next-edge")
-            if case != "tls":
+            if case == "restart":
+                peer.succeed(user + "systemctl --user is-failed resident")
+                peer.succeed(user + "rm -f " + home + "/codex/broker " + home + "/codex/usage")
+                peer.succeed(user + "systemctl --user restart resident")
+            elif case != "tls":
                 duration = 36 if case == "silent" else 300
                 time.sleep(max(0, duration - (time.monotonic() - start)))
                 assert time.monotonic() - start >= duration
-                assert peer.succeed("cut -d' ' -f1 " + home + "/calls").splitlines() == ["start","first"]
+                if real:
+                    assert peer.succeed("tail -1 " + home + "/codex/provider-calls").strip() == "first"
+                else:
+                    assert peer.succeed("cut -d' ' -f1 " + home + "/calls").splitlines() == ["start","first"]
                 if case == "silent":
                     for node in (service,peer):
                         node.succeed("tc qdisc change dev eth1 root netem delay 100ms loss 0%")
                 else:
                     service.succeed("systemctl start matrix-next-edge")
-        if loss:
-            service.wait_until_succeeds("test -f " + home + "/verified || test -f " + home + "/closed", timeout=40)
+        if real:
+            wait(service, "verified", 115)
+            calls = peer.succeed("cat " + home + "/codex/provider-calls").splitlines()
+            peer.succeed("test ! -e " + home + "/codex/overlap")
+            pids = peer.succeed("cat " + home + "/codex/worker-pids").splitlines()
+            expected = ["initialize","initialize","session/new","first"]
+            if loss:
+                expected.extend(["initialize","initialize","session/load"])
+                assert len(pids) == 2
+            else:
+                expected.extend(["approve","second","stop"])
+                assert len(pids) == 1
+            assert calls == expected or (not loss and calls == expected + ["cancel-after-finish"]), calls
+            peer.succeed("test /etc/release-worker -ef /proc/" + pids[-1] + "/exe")
+            print("real worker TLS verified", case, calls)
         else:
-            wait(service,"verified",95 if case in ("wide","silent") else 40)
-        if loss:
-            peer.succeed("test ! -e " + home + "/overlap")
-        else:
-            wait(peer,"complete")
-        calls = peer.succeed("cat " + home + "/calls").splitlines()
-        assert calls == service.succeed("cat " + home + "/expected").splitlines(), calls
-        if loss:
-            print("worker log after loss", calls)
-            service.succeed("test -f " + home + "/verified")
-            peer.succeed("kill -0 $(cat " + home + "/pid)")
-        print("TLS verified",case,calls)
+            if loss:
+                service.wait_until_succeeds("test -f " + home + "/verified || test -f " + home + "/closed", timeout=40)
+            else:
+                wait(service,"verified",95 if case in ("wide","silent") else 40)
+            if loss:
+                peer.succeed("test ! -e " + home + "/overlap")
+            else:
+                wait(peer,"complete")
+            calls = peer.succeed("cat " + home + "/calls").splitlines()
+            assert calls == service.succeed("cat " + home + "/expected").splitlines(), calls
+            if loss:
+                print("worker log after loss", calls)
+                service.succeed("test -f " + home + "/verified")
+                peer.succeed("kill -0 $(cat " + home + "/pid)")
+            print("TLS verified",case,calls)
         mark(service,"finish")
     finally:
         print(service.succeed("journalctl -b -u matrix-next-edge --no-pager -n 8"))

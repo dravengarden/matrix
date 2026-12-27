@@ -1,0 +1,91 @@
+"""One fresh Machine state per kill. The actual ACP peer records every call."""
+import os
+from pathlib import Path
+import signal
+import sys
+import time
+import traceback
+
+
+def calls(root):
+    path = root/"provider-calls"
+    return path.read_text().splitlines() if path.exists() else []
+
+
+def compare(actual, order):
+    expected = ["initialize", "initialize", "session/new", *order[1:]] if order else []
+    assert actual == expected or (order[-1:] == ["stop"]
+                                  and actual == expected + ["cancel-after-finish"]), (actual, expected)
+
+
+def exercise(installed, base, source, suite):
+    class Sweep(installed):
+        def verify_calls(self):
+            names = [w.split()[0] for w in self.writes]
+            assert names == self.order[:len(names)]
+            self.pump(.4)
+            assert [w.split()[0] for w in self.writes] == names
+            if names:
+                super().verify_calls()
+            else:
+                assert not (self.root/"worker-pids").exists()
+                compare(calls(self.root), names)
+
+        def check_acp(self, actual):
+            compare(actual, [w.split()[0] for w in self.writes])
+
+    # Deliberate duplicate in a copy of the actual provider call list.
+    def control(trial):
+        actual = calls(trial.root)
+        i = actual.index("approve")
+        try:
+            compare(actual[:i] + ["approve"] + actual[i:], trial.order)
+        except AssertionError:
+            return
+        raise AssertionError("duplicate approval passed")
+
+    def run(cut):
+        root = base/"codex"
+        trial = Sweep(root, cut, suite == "codex-stop")
+        trial.provider = "codex"
+        trial.content = source
+        trial.account = "11111111-1111-4111-8111-111111111111"
+        try:
+            trial.run()
+            assert not (root/"overlap").exists()
+            if not cut:
+                control(trial)
+            return trial
+        finally:
+            # The Machine runs each worker in a separate systemd unit.
+            # Retire it before reusing the guest's single session name.
+            pids = root/"worker-pids"
+            if pids.exists():
+                for pid in pids.read_text().splitlines():
+                    proc = Path("/proc")/pid
+                    if proc.exists():
+                        assert (proc/"exe").samefile("/etc/release-worker")
+                        os.kill(int(pid), signal.SIGKILL)
+                        deadline = time.monotonic()+5
+                        while proc.exists():
+                            assert time.monotonic() < deadline
+                            time.sleep(.02)
+            root.rename(base/str(cut))
+
+    if suite == "codex-hold":
+        from hold import suspension
+        suspension(installed, base, source)
+        return
+    normal = run(None)
+    cuts = normal.order + list(range(1,normal.finished_commits+1))
+    failed = []
+    for cut in cuts:
+        print("testing",suite,cut,file=sys.stderr,flush=True)
+        try:
+            run(cut)
+        except Exception:
+            print("failed cut",suite,cut,calls(base/str(cut)),file=sys.stderr,flush=True)
+            traceback.print_exc()
+            failed.append(cut)
+    print(suite,len(cuts),"cuts, failures",failed,file=sys.stderr)
+    assert not failed

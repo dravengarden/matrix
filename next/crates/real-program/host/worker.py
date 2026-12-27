@@ -41,6 +41,13 @@ for i, (name, path) in enumerate(commands.items()):
 assert os.environ["COWBOY_PROVIDER_ENTRYPOINT"] in bound.values()
 os.environ["COWBOY_PROVIDER_PACKAGE_PATH"] = str(package)
 os.environ["COWBOY_PROVIDER_COMPONENT_COMMANDS"] = json.dumps(bound)
+# Observe overlap without serializing or preventing either start.
+for proc in Path("/proc").glob("[0-9]*"):
+    try:
+        if (proc/"exe").samefile(binary) and b"n-test" in (proc/"cmdline").read_bytes().split(b"\0"):
+            (root/"overlap").touch()
+    except (FileNotFoundError, PermissionError, ProcessLookupError):
+        pass
 with (root/"worker-pids").open("a") as log:
     print(os.getpid(), file=log)
 os.execv(binary, [binary, *args])

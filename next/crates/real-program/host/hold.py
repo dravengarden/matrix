@@ -1,0 +1,82 @@
+"""The real worker reports the ACP refusal. Only the person lifts the hold."""
+import json
+import sys
+from pathlib import Path
+
+from cuts import calls
+from guest import Refused
+
+
+def suspension(installed, base, source):
+    class Hold(installed):
+        ending = None
+        sleeping = False
+        released = False
+
+        def send(self, raw):
+            cmd = json.loads(raw).get("frame", {}).get("command", {})
+            if cmd.get("command") == "hibernate_session":
+                assert self.ending is None
+                assert cmd["expected_worker_epoch"] == self.snapshot["worker_epoch"]
+                self.ending = cmd["command_id"]
+                self.ws.send(raw)
+                return
+            if cmd.get("command") == "ensure_session" and self.writes:
+                assert self.released and self.sleeping and not self.pid.exists()
+                assert cmd["session"]["agent_session_id"] == "guest-thread-codex"
+            super().send(raw)
+
+        def observe(self, frame):
+            super().observe(frame)
+            if self.ending and frame.get("type") == "snapshot":
+                worker = frame["worker"]
+                if worker["state"] == "exited":
+                    assert worker["exit_detail"] == "hibernated"
+                    self.sleeping = True
+
+        def admin(self, tag="status", **args):
+            return self.request("/v1/account", json.dumps(dict(tag=tag, **args)))["holds"]
+
+        def story(self):
+            (self.root/"suspend").touch()
+            (self.root/"thread-story").touch()
+            self.order = ["start", "first", "start", "second"]
+            self.call("create","one",first="one",provider="codex")
+            self.until(lambda: "turn_started" in self.events())
+            self.pid = Path("/proc")/(self.root/"worker-pids").read_text().strip()
+            assert (self.pid/"exe").samefile("/etc/release-worker")
+            (self.root/"queued").touch()
+            self.until(lambda: "turn_ended" in self.events())
+            self.wait_for(self.admin)
+            hold, = self.admin()
+            assert hold["releasable"], hold
+            print("person hold", hold["reason"], file=sys.stderr)
+            self.wait_for(lambda: self.sleeping and not self.pid.exists(), 35)
+            self.call("prompt","two",text="two")
+            self.pump(1)
+            assert [i["text"] for i in self.state["items"]] == ["one","two"]
+            assert self.state["items"][1]["state"]["tag"] in ("waiting","held")
+            try:
+                self.admin("release", id=hold["id"], reason="wrong")
+            except Refused:
+                pass
+            else:
+                raise AssertionError("wrong hold reason accepted")
+            assert self.admin() == [hold] and len(self.writes) == 2
+            self.released = True
+            assert not self.admin("release", id=hold["id"], reason=hold["reason"])
+            self.pump(1)
+            if len(self.writes) == 2:
+                self.call("resume", "resume")
+            self.until(lambda: self.answers() == ["answer first","answer second"])
+            self.until(lambda: self.state["items"][1]["state"]["tag"] == "delivered")
+            assert [w.split()[0] for w in self.writes] == self.order
+            actual = calls(self.root)
+            assert actual[:4] == ["initialize","initialize","session/new","first"]
+            assert actual[4:-4] in ([], ["cancel-after-finish"])
+            assert actual[-4:] == ["initialize","initialize","session/load","second"]
+            print("released", actual, file=sys.stderr)
+
+    trial = Hold(base/"codex",None,False)
+    trial.provider, trial.account, trial.content = "codex", "11111111-1111-4111-8111-111111111111", source
+    trial.run()

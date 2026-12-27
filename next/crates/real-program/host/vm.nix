@@ -24,10 +24,10 @@ let
     environment.etc."prepare".source = program "prepare";
   };
   setup = "touch /run/real-program-guest && cp -r ${pack} /etc/session-fixture";
-in if packages != null then
+in if edge != null then
+  import ./tls.nix { inherit pkgs common host python worker candidate pack suite edge acpWorker packages; }
+else if packages != null then
   import ./packages.nix { inherit pkgs host python acpWorker candidate packages suite setup; }
-else if edge != null then
-  import ./tls.nix { inherit pkgs common host python worker candidate pack suite edge; }
 else if suite == "wide" || suite == "silent" then
   import ./remote.nix { inherit pkgs common host python worker candidate pack suite; }
 else pkgs.testers.runNixOSTest {
