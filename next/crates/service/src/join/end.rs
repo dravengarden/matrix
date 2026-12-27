@@ -330,3 +330,80 @@ impl Joined {
         })
     }
 }
+
+impl Joined {
+    // Use the same target check as End. A prompt ID from the page alone
+    // cannot identify a worker. The command checks again inside its commit.
+    pub(super) fn worker_view(&self, s: &str, reg: &Registration) -> Result<Option<WorkerView>> {
+        if self.db.needs_review() {
+            return Ok(None);
+        }
+        let Some(turn) = self.db.read(&key(s), None)? else {
+            return Ok(None);
+        };
+        let state: Value = serde_json::from_str(&turn.proposal.state)?;
+        self.db.read_with(|tx| {
+            let Some(v) = machine::view(tx, s)? else {
+                return Ok(None);
+            };
+            let Some(w) = &v.binding.worker else {
+                return Ok(None);
+            };
+            if v.binding.account != self.scope || v.worker_fault {
+                return Ok(None);
+            }
+            let end: Option<String> = tx
+                .query_row(
+                    "SELECT target FROM service_ends WHERE session=? AND epoch=? AND worker=?",
+                    (s, v.binding.epoch, w),
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if v.exited {
+                let confirmed = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM service_hibernated WHERE session=? AND worker=?)",
+                    (s, w),
+                    |r| r.get::<_, bool>(0),
+                )?;
+                if !confirmed && anyway::closed(tx, s, w)? {
+                    return Ok(None);
+                }
+                return Ok(end.map(|attempt_id| WorkerView {
+                    attempt_id,
+                    state: WorkerState::Ended,
+                    reason: None,
+                }));
+            }
+            let id = if let Some(id) = &end {
+                id.clone()
+            } else if v.unreachable {
+                let Some(id) = anyway::latest(tx, s, &v)? else {
+                    return Ok(None);
+                };
+                id
+            } else {
+                let Some(id) = state["cursor"]["attempt_id"].as_str() else {
+                    return Ok(None);
+                };
+                id.to_owned()
+            };
+            if target(tx, &self.scope, s, &id, state["cursor"]["attempt_id"] == id).is_err()
+                || (v.unreachable && self.check_end_provider(reg, &v).is_err())
+            {
+                return Ok(None);
+            }
+            let state = if v.unreachable {
+                WorkerState::Unknown
+            } else if end.is_some() {
+                WorkerState::Ending
+            } else {
+                WorkerState::Available
+            };
+            Ok(Some(WorkerView {
+                attempt_id: id,
+                state,
+                reason: None,
+            }))
+        })
+    }
+}

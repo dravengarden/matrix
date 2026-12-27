@@ -772,3 +772,9 @@ export function decodeInputIssue(raw: unknown): T_InputIssue | Refusal {
   if (v_reason instanceof Refusal) return v_reason.at("reason");
   return { input_id: v_input_id, state: v_state, reason: v_reason };
 }
+
+export type T_WorkerState = "available" | "ending" | "ended" | "unknown";
+
+export function decodeWorkerState(raw: unknown): T_WorkerState | Refusal {
+  return raw === "available" || raw === "ending" || raw === "ended" || raw === "unknown" ? raw : new Refusal("", "available | ending | ended | unknown", raw);
+}

@@ -348,7 +348,7 @@ impl Joined {
                     "session held"
                 );
                 if !self.blocked(session)? {
-                    self.wait_for_input(&actor).await?;
+                    self.wait_for_input(&key(session)).await?;
                 }
                 self.check_action(session, request)?;
             }

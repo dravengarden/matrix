@@ -360,7 +360,7 @@ async fn suspension_survives_restart_without_deleting_workers() -> Result<()> {
 }
 #[tokio::test]
 #[ignore = "requires the staged session Pack"]
-async fn end_refused_until_safe_control_is_available() -> Result<()> {
+async fn history_targets_the_exact_worker_for_hibernation() -> Result<()> {
     let root = tempfile::tempdir()?;
     let cfg = prepare(root.path())?;
     let host = Process::start(&cfg).await?;
@@ -389,13 +389,39 @@ async fn end_refused_until_safe_control_is_available() -> Result<()> {
         assert_eq!(status, 409, "{body}");
         assert!(body.contains("person required"), "{body}");
     }
-    assert!(
-        api(&host, &end)
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("worker end unavailable")
+    let history = json!({"tag":"history","session":"n-a"});
+    let page = api(&host, &history).await?;
+    assert_eq!(
+        page["summary"]["worker"]["attempt_id"], prompt["command_id"],
+        "{page}"
     );
+    assert_eq!(page["summary"]["worker"]["state"], "available");
+    let (_, agent) = host
+        .request(service::PATH, Some(&history.to_string()), &headers)
+        .await?;
+    assert!(
+        serde_json::from_str::<Value>(&agent)?["summary"]
+            .get("worker")
+            .is_none()
+    );
+    api(&host, &end).await?;
+    let sleep = command(&mut ws, &store, &mut fake, "hibernate_session").await?;
+    assert_eq!(sleep["expected_worker_epoch"], "w");
+    assert_eq!(
+        api(&host, &history).await?["summary"]["worker"]["state"],
+        "ending"
+    );
+    let mut ended = snapshot(&start);
+    ended["state"] = json!("exited");
+    ended["exit_detail"] = json!("hibernated");
+    send(&mut ws, json!({"type":"snapshot","worker":ended})).await?;
+    timeout(Duration::from_secs(4), async {
+        while api(&host, &history).await?["summary"]["worker"]["state"] != "ended" {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
     host.stop().await?;
     Ok(())
 }

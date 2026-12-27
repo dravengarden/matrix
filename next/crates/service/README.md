@@ -307,8 +307,8 @@ lists local errors, including bad requests, tool and sandbox failures,
 and Codex context exhaustion. Display text and arbitrary update fields
 cannot set account policy. An unknown error ending reaches the authority
 as `unknown_refusal`. A suspension or policy violation holds new work across
-restarts. Stop and denial remain available. The host refuses worker End
-until the link supports confirmed non-deleting shutdown.
+restarts. Stop, denial and eligible worker End requests remain available.
+A hold alone does not prove that any worker has exited.
 
 ## Operating the account
 
@@ -352,7 +352,12 @@ queue once the stop is settled. A completed turn leaves the worker ready.
 An exit closes that worker. Neither event makes a sent prompt unsent.
 
 The signed-in `POST /v1/commands` route requires a person for Resume and
-returns a visible refusal for `end_worker`. An unknown attempt stays in history.
+End. History includes optional `summary.worker` with an attempt ID and
+state. Only offer End for a target supplied by the service. Send
+`end_worker` with that exact `attempt_id`. Acceptance means the request
+was recorded. Wait for confirmed exit before treating the worker as ended.
+An unknown prompt stays in history. See the [Machine update runbook](../../machine-update.md)
+before changing the worker generation.
 
 On a cold session, including a held creation or a proven unwritten start,
 Resume asks the Pack to start under current admission and the current

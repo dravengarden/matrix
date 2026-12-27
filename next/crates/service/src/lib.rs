@@ -206,6 +206,7 @@ impl Response {
                 request.key() == Some((&x.operation, &x.session))
                     && match (&x.start, request) {
                         (Some(start), Request::Create(q)) => valid_summary(&Summary {
+                            worker: None,
                             issue: None,
                             session: q.session.clone(),
                             provider: q.provider.clone(),

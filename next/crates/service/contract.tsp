@@ -52,7 +52,9 @@ model Refused { tag: RefusedTag; reason: HeldReason; }
 union Start { Ready, Unknown, Held, Pending, Starting, Refused }
 enum IssueState { waiting, held }
 model InputIssue { input_id: Detail; state: IssueState; reason: HeldReason; }
-model Summary { session: Id; provider: Id; start: Start; issue?: InputIssue; }
+enum WorkerState { available, ending, ended, `unknown` }
+model WorkerView { attempt_id: Id; state: WorkerState; reason?: Detail; }
+model Summary { session: Id; provider: Id; start: Start; issue?: InputIssue; worker?: WorkerView; }
 alias Sessions = List<Summary, 64>;
 
 alias ApprovalTag = "approval";
