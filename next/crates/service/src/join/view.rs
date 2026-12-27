@@ -326,7 +326,7 @@ impl Joined {
             let mut stmt=tx.prepare("SELECT o.rowid,o.id,d.id IS NOT NULL FROM service_ops o LEFT JOIN service_dropped d USING(session,id) WHERE o.session=? AND o.rowid>? ORDER BY o.rowid LIMIT 33")?;
             Ok(stmt.query_map((session,after),|row|Ok((row.get::<_,u64>(0)?,row.get::<_,String>(1)?,row.get::<_,bool>(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?)
         })?;
-        let next = (operations.len() > 32).then(|| PageCursor {
+        let mut next = (operations.len() > 32).then(|| PageCursor {
             position: operations[31].0,
         });
         operations.truncate(32);
@@ -342,7 +342,8 @@ impl Joined {
             .filter(|i| i.state == IssueState::Held)
             .map(|i| i.reason.clone());
         let mut items = Vec::new();
-        for (_, id, dropped) in operations {
+        let mut bytes = 0;
+        for (rowid, id, dropped) in operations {
             let op = id.strip_prefix("command:").context("invalid operation")?;
             let data = self.message(session, &id)?;
             let Some(text) = data["first"]["text"]
@@ -413,9 +414,19 @@ impl Joined {
                     reason: reason.clone(),
                 });
             }
+            let steers = self.steers(session, op)?;
+            if let Some(extra) = &steers {
+                bytes += serde_json::to_vec(extra)?.len();
+                if bytes > crate::MAX_RESPONSE / 2 && !items.is_empty() {
+                    next = Some(PageCursor {
+                        position: rowid - 1,
+                    });
+                    break;
+                }
+            }
             items.push(Entry {
                 origin,
-                steers: None,
+                steers,
                 prompt: op.into(),
                 text,
                 state: visible,
@@ -601,6 +612,9 @@ impl Joined {
                 // journal awaiting review cannot prove non-acceptance.
                 let mut target = command(&q.operation);
                 let receipt = self.db.item(&key(session), &target)?;
+                if let Some(prompt) = self.steer_prompt(session, &q.operation)? {
+                    target = command(&prompt);
+                }
                 let known = q.operation == reg.creation
                     || self.review_exists(session, &q.operation)?
                     || receipt.is_some()
@@ -636,6 +650,9 @@ impl Joined {
         let mut page = self.page(session, &reg, after)?;
         if matches!(owner, Principal::Person(_)) && matches!(r, Request::History(_)) {
             page.summary.worker = self.worker_view(session)?;
+            if page.summary.activity == Activity::Busy {
+                page.summary.steer = self.steer_target(session, &reg)?;
+            }
             if let Some(worker) = &mut page.summary.worker
                 && worker.state == WorkerState::Ended
                 && self.finishing_end(session)?

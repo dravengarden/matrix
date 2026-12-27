@@ -96,6 +96,7 @@ impl Request {
             Self::Reorder(x) => Some((&x.operation, &x.session)),
             Self::Replace(x) => Some((&x.operation, &x.session)),
             Self::Withdraw(x) => Some((&x.operation, &x.session)),
+            Self::Steer(x) => Some((&x.operation, &x.session)),
             Self::Stop(x) => Some((&x.operation, &x.session)),
             Self::Approve(x) => Some((&x.operation, &x.session)),
             Self::ReadReply(_)
@@ -149,6 +150,10 @@ impl Request {
                     }
                 }
                 Ok(())
+            }
+            Self::Steer(x) => {
+                id("prompt", &x.prompt)?;
+                text("text", &x.text)
             }
             Self::Stop(x) => id("prompt", &x.prompt),
             Self::Approve(x) => {

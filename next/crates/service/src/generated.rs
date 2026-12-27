@@ -3075,6 +3075,7 @@ impl TryFrom<String> for ReplyTag {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(untagged)]
 pub enum Request {
+    Steer(Steer),
     EndAnyway(EndAnyway),
     EndWorker(EndWorker),
     Dismiss(Dismiss),

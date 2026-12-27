@@ -30,6 +30,7 @@ pub use dispatch::Reservation;
 #[cfg(test)]
 mod gui_read;
 mod reads;
+mod steer;
 mod summary;
 mod view;
 
@@ -73,6 +74,7 @@ pub struct Joined {
     projects: Option<Arc<BTreeMap<String, project::Project>>>,
     provider_kinds: Arc<BTreeMap<String, ProviderKind>>,
     person_prompts: bool,
+    steering: bool,
     idle_delay: Option<std::time::Duration>,
     runtime: Arc<std::sync::Mutex<wait::Runtime>>,
     idle_plugins: std::collections::BTreeSet<String>,
@@ -181,6 +183,7 @@ impl Joined {
             projects: None,
             provider_kinds: Arc::default(),
             person_prompts: false,
+            steering: false,
             idle_delay: None,
             runtime: Default::default(),
             idle_plugins: Default::default(),
@@ -587,7 +590,9 @@ impl Backend for Joined {
 impl Joined {
     async fn execute_here(&self, owner: Principal, request: Request) -> Result<Response, Problem> {
         let _submission = self.entering(&owner, &request)?;
-        let result = if let Request::EndAnyway(q) = &request {
+        let result = if let Request::Steer(q) = &request {
+            self.steer(&owner, q)
+        } else if let Request::EndAnyway(q) = &request {
             self.end_anyway(&owner, q).await
         } else if let Request::EndWorker(q) = &request {
             self.end_worker(&owner, q)

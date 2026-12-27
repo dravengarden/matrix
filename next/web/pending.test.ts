@@ -148,3 +148,18 @@ test("End anyway names the risk and keeps the exact stop reference", () => {
   expect(description(q)).toContain("may still be running");
   expect(description(q)).toContain("will not be resent");
 });
+
+test("steering never enters the retry queue", () => {
+  const store = new BrowserStore();
+  store.setItem(
+    "matrix.pending.v1.edit",
+    JSON.stringify({
+      tag: "steer",
+      operation: "edit",
+      session: "n-a",
+      prompt: "first",
+      text: "additional",
+    }),
+  );
+  expect(restore(store)).toEqual([]);
+});

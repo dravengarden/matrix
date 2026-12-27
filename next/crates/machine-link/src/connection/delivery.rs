@@ -277,7 +277,10 @@ impl<L: Ledger> Inner<L> {
         Ok(())
     }
     pub(crate) fn control(&mut self, req: &Request) -> Result<Outcome, Error> {
-        if matches!(req.action, Action::Prompt(_) | Action::Start) {
+        if matches!(
+            req.action,
+            Action::Prompt(_) | Action::Start | Action::Steer { .. }
+        ) {
             return Err(Error::Protocol);
         }
         match self.prepare(req)? {
@@ -325,6 +328,7 @@ impl<L: Ledger> Inner<L> {
         let kind = match req.action {
             Action::Start => Some(Kind::Start),
             Action::Prompt(_) => Some(Kind::Turn),
+            Action::Steer { .. } => Some(Kind::More),
             _ => None,
         };
         if self.phase != Phase::Online {
@@ -344,7 +348,7 @@ impl<L: Ledger> Inner<L> {
                 return Ok(Err(not_written("waiting-worker-limit")));
             }
         }
-        if kind == Some(Kind::Turn) && stream.ready.is_none() {
+        if matches!(kind, Some(Kind::Turn | Kind::More)) && stream.ready.is_none() {
             return Ok(Err(not_written("waiting-worker")));
         }
         let Ok(frame) = wire::command(req, &stream, self.workers.get(session)) else {

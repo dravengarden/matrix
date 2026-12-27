@@ -190,6 +190,7 @@ pub(super) fn save(tx: &Transaction<'_>, prior: Option<&View>, next: &View) -> R
         super::anyway::reattached(tx, next)?;
     }
     super::end::exited(tx, next)?;
+    super::steer::observe(tx, next)?;
     ensure!(view(tx, id)?.as_ref() == prior, "binding changed");
     tx.execute(
         "INSERT INTO link_views VALUES(?,?) ON CONFLICT(session) DO UPDATE SET body=excluded.body",
@@ -586,6 +587,9 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         self.service.wake_dispatch();
         Ok(())
     }
+    fn line_closed(&self) -> Result<(), Error> {
+        self.service.steer_offline().map_err(storage)
+    }
     fn inventory(&self, workers: &[machine_wire::WorkerSnapshot]) -> Result<(), Error> {
         if self
             .execution()
@@ -845,7 +849,11 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                         refused = Some(Error::Untrusted);
                         anyhow::bail!("launch provider not admitted");
                     }
-                    if matches!(request.action, Action::Start | Action::Prompt(_)) {
+                    super::steer::claim(tx, request, v)?;
+                    if matches!(
+                        request.action,
+                        Action::Start | Action::Prompt(_) | Action::Steer { .. }
+                    ) {
                         match Joined::checkout_in(tx, &a.session)? {
                             super::project::Checkout::Legacy => {}
                             super::project::Checkout::Ready(path)
@@ -892,6 +900,9 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         self.db()
             .settle_with(&self.service.scope, a, outcome, |tx, _| {
                 super::calls_notice::outcome(tx, a, outcome, (self.service.now)())?;
+                if matches!(outcome, a::Outcome::NotWritten(_)) {
+                    super::steer::refused(tx, &a.attempt_id)?;
+                }
                 // A proven unhanded launch has no worker to wait for.
                 if matches!(outcome, a::Outcome::NotWritten(_))
                     && let Some(r) = receipt(tx, &self.service.scope, &a.attempt_id)?
@@ -1010,6 +1021,7 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                 unchanged.position = s.position;
                 return save(tx, Some(prior), &unchanged);
             }
+            super::steer::event(tx, &s, prior, (self.service.now)())?;
             save(tx, Some(prior), next)?;
             if next.unreachable {
                 super::anyway::finish_hibernation(tx, next)?;
@@ -1035,7 +1047,13 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
             }
             queue(tx, report)
         };
-        if let Evidence::Returned(a) = &evidence {
+        if let Some((attempt, outcome)) =
+            super::steer::proof(self.db(), &self.service.scope, &s, prior).map_err(storage)?
+        {
+            self.db()
+                .settle_with(&self.service.scope, &attempt, &outcome, |tx, _| apply(tx))
+                .map_err(storage)
+        } else if let Evidence::Returned(a) = &evidence {
             let outcome = a::Outcome::NotWritten(a::NotWritten {
                 tag: a::NotWrittenTag::NotWritten,
                 proof: UNDELIVERED.into(),

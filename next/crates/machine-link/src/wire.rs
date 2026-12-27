@@ -139,6 +139,25 @@ pub fn command(
                     expected_worker_epoch: Some(worker_epoch),
                 }
             }
+            Action::Steer { worker, turn, text }
+                if worker == &worker_epoch
+                    && stream.turn() == Some(turn)
+                    && s.current_turn_id.as_ref() == Some(turn)
+                    && s.supports_current_turn
+                    && !s.native_cycle_active
+                    && !text.trim().is_empty()
+                    && !text.trim_start().starts_with('/') =>
+            {
+                CoreCommand::Steer {
+                    session_id,
+                    worker_epoch,
+                    turn_id: turn.clone(),
+                    content: vec![json!({"type":"text","text":text})],
+                    cmid: command_id.clone(),
+                    command_id,
+                    next_checkpoint: false,
+                }
+            }
             Action::Cancel => {
                 let turn_id = stream.turn().ok_or(Error::Stale)?.to_owned();
                 CoreCommand::CancelTurn {

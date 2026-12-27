@@ -19,6 +19,7 @@ impl Joined {
             machine::install(tx)?;
             project::install(tx)?;
             calls::install(tx)?;
+            steer::install(tx)?;
             obsolete::install(tx)?;
             tx.execute_batch("CREATE TABLE IF NOT EXISTS service_sessions(session TEXT PRIMARY KEY,registration BLOB NOT NULL) STRICT;
             CREATE TABLE IF NOT EXISTS service_runs (

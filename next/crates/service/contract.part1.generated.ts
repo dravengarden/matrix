@@ -590,6 +590,36 @@ export function decodeCallView(raw: unknown): T_CallView | Refusal {
   return { id: v_id, purpose: v_purpose, state: v_state, notice: v_notice };
 }
 
+export type T_SteerTag = "steer";
+
+export function decodeSteerTag(raw: unknown): T_SteerTag | Refusal {
+  return raw === "steer" ? raw : refusal;
+}
+
+export type T_Steer = { readonly tag: T_SteerTag; readonly operation: T_Id; readonly session: T_Id; readonly prompt: T_Id; readonly text: T_Body };
+
+export function decodeSteer(raw: unknown): T_Steer | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["tag", "operation", "session", "prompt", "text"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
+  const v_tag = decodeSteerTag(raw["tag"]);
+  if (v_tag instanceof Refusal) return v_tag.at("tag");
+  if (!Object.hasOwn(raw, "operation")) return new Refusal("operation", "required");
+  const v_operation = decodeId(raw["operation"]);
+  if (v_operation instanceof Refusal) return v_operation.at("operation");
+  if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
+  const v_session = decodeId(raw["session"]);
+  if (v_session instanceof Refusal) return v_session.at("session");
+  if (!Object.hasOwn(raw, "prompt")) return new Refusal("prompt", "required");
+  const v_prompt = decodeId(raw["prompt"]);
+  if (v_prompt instanceof Refusal) return v_prompt.at("prompt");
+  if (!Object.hasOwn(raw, "text")) return new Refusal("text", "required");
+  const v_text = decodeBody(raw["text"]);
+  if (v_text instanceof Refusal) return v_text.at("text");
+  return { tag: v_tag, operation: v_operation, session: v_session, prompt: v_prompt, text: v_text };
+}
+
 export type T_EndAnywayTag = "end_anyway";
 
 export function decodeEndAnywayTag(raw: unknown): T_EndAnywayTag | Refusal {
@@ -753,35 +783,4 @@ export type T_CreateTag = "create";
 
 export function decodeCreateTag(raw: unknown): T_CreateTag | Refusal {
   return raw === "create" ? raw : refusal;
-}
-
-export type T_Create = { readonly tag: T_CreateTag; readonly operation: T_Id; readonly session: T_Id; readonly provider: T_Id; readonly project?: T_Id; readonly first?: T_Body };
-
-export function decodeCreate(raw: unknown): T_Create | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "operation", "session", "provider", "project", "first"];
-  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
-  const v_tag = decodeCreateTag(raw["tag"]);
-  if (v_tag instanceof Refusal) return v_tag.at("tag");
-  if (!Object.hasOwn(raw, "operation")) return new Refusal("operation", "required");
-  const v_operation = decodeId(raw["operation"]);
-  if (v_operation instanceof Refusal) return v_operation.at("operation");
-  if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
-  const v_session = decodeId(raw["session"]);
-  if (v_session instanceof Refusal) return v_session.at("session");
-  if (!Object.hasOwn(raw, "provider")) return new Refusal("provider", "required");
-  const v_provider = decodeId(raw["provider"]);
-  if (v_provider instanceof Refusal) return v_provider.at("provider");
-  const v_project = Object.hasOwn(raw, "project") ? decodeId(raw["project"]) : undefined;
-  if (v_project instanceof Refusal) return v_project.at("project");
-  const v_first = Object.hasOwn(raw, "first") ? decodeBody(raw["first"]) : undefined;
-  if (v_first instanceof Refusal) return v_first.at("first");
-  return { tag: v_tag, operation: v_operation, session: v_session, provider: v_provider, ...(v_project === undefined ? {} : { project: v_project }), ...(v_first === undefined ? {} : { first: v_first }) };
-}
-
-export type T_PromptTag = "prompt";
-
-export function decodePromptTag(raw: unknown): T_PromptTag | Refusal {
-  return raw === "prompt" ? raw : refusal;
 }

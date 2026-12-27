@@ -199,6 +199,9 @@ impl<L: Ledger> Link<L> {
             Ok(id)
         })
     }
+    pub fn flush_reports(&self) -> Result<(), Error> {
+        self.with(|i| i.retry_reports())
+    }
     pub fn disconnect(&self, conn: Connection) -> Result<(), Error> {
         self.with(|i| {
             if i.candidate.as_ref().is_some_and(|c| c.id == conn) {
@@ -272,7 +275,9 @@ impl<L: Ledger> Inner<L> {
         self.starting.clear();
         self.workers.clear();
         if authenticated {
+            let closed = self.ledger.line_closed();
             self.recover()?;
+            closed?;
         }
         Ok(())
     }
@@ -503,7 +508,7 @@ impl<L: Ledger> Inner<L> {
         bound.retired_through = (!wire::live(&worker)).then_some(worker.last_runtime_seq);
         bound.worker_fault = false;
         bound.unreachable = !bound.exited && !wire::live(&worker);
-        if bound != old {
+        if bound != old || bound.turn.is_some() {
             self.ledger.bind(&bound, Some(&old), None)?;
         }
         // The worker can publish Exited before the broker confirms hibernation.

@@ -586,6 +586,7 @@ impl Memory {
                 });
             }
             Request::EndAnyway(_)
+            | Request::Steer(_)
             | Request::EndWorker(_)
             | Request::Dismiss(_)
             | Request::Reevaluate(_) => {

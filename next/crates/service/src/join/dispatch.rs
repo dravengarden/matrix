@@ -30,6 +30,9 @@ impl Reservation {
         let result = match self.request.action {
             Action::Start => link.start(&attempt).await,
             Action::Prompt(text) => link.write(&attempt, &text).await,
+            Action::Steer { worker, turn, text } => {
+                link.steer(&attempt, &worker, &turn, &text).await
+            }
             Action::Hibernate if attempt.attempt_id.starts_with("end:idle:") => {
                 link.hibernate_idle(&attempt)
             }
@@ -375,6 +378,15 @@ impl Joined {
             }
             for p in batch {
                 cursor = p.cursor;
+                if ending.is_none()
+                    && !blocked
+                    && oldest.is_none()
+                    && p.actor.strip_prefix("steer:") == Some(session)
+                    && self.pending_steer(&p.effect.effect_id)?.is_some()
+                {
+                    oldest = Some(p);
+                    continue;
+                }
                 if p.actor != actor {
                     continue;
                 }
@@ -392,6 +404,7 @@ impl Joined {
         let Some(pending) = pending else {
             return Ok(None);
         };
+        let actor = pending.actor;
         let turn = self
             .db
             .read(&actor, Some(pending.revision))?
@@ -444,7 +457,24 @@ impl Joined {
         } else {
             None
         };
-        let checked = if let Some((epoch, id, _)) = &ending {
+        let checked = if effect.kind == "steer" {
+            ensure!(
+                effect.class == EffectClass::NeverRepeat && actor == format!("steer:{session}"),
+                "invalid steer effect"
+            );
+            let Some((reference, action)) = self.pending_steer(&effect.effect_id)? else {
+                return Ok(None);
+            };
+            if reference.session != session || !self.steer_allowed(session, &reg)? {
+                return Ok(None);
+            }
+            Checked {
+                reference,
+                action,
+                by: account_authority::By::Person,
+                item: None,
+            }
+        } else if let Some((epoch, id, _)) = &ending {
             ensure!(
                 matches!(effect.kind.as_str(), "end_worker" | "end_cancel")
                     && effect.class == EffectClass::NeverRepeat,
@@ -530,6 +560,12 @@ impl Joined {
                 }
                 let (session, eligible) = if let Some(id) = row.actor.strip_prefix("end:") {
                     (id, self.pending_end(id).map(|v| v.is_some()))
+                } else if let Some(id) = row.actor.strip_prefix("steer:") {
+                    (
+                        id,
+                        self.pending_steer(&row.effect.effect_id)
+                            .map(|p| p.is_some()),
+                    )
                 } else if let Some(id) = row.actor.strip_prefix("session:") {
                     (
                         id,
@@ -630,6 +666,9 @@ impl Joined {
             if !self.db.needs_review() {
                 let pending = self.recover((self.now)()).await?;
                 self.recovered();
+                // A timeout can finish More without another incoming frame.
+                link.flush_reports()
+                    .map_err(|_| anyhow::anyhow!("account reports pending"))?;
                 let sessions = self.pending_sessions()?;
                 let mut waiting = Vec::new();
                 for session in sessions {

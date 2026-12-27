@@ -348,6 +348,7 @@ pub(super) fn connect(
         let configured = account.clone();
         let logins = account.clone();
         let service = Joined::new(db.clone(), catalog, scope.clone())
+            .with_steer(cfg.steer)
             .with_projects(&cfg.projects, &machine)
             .with_idle_plugins(cfg.provider_kinds().map(|(digest, _)| digest))
             .with_idle_delay(cfg.idle_hibernate_ms)

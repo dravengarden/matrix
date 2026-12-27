@@ -127,6 +127,9 @@ pub trait Ledger: Send {
         machine: &str,
         frame: &machine_wire::MachineFrame,
     ) -> Result<Vec<(String, Signal)>, Error>;
+    fn line_closed(&self) -> Result<(), Error> {
+        Ok(())
+    }
     fn pending_report(&self) -> Result<Option<PendingReport>, Error>;
     fn reported(&mut self, report: &PendingReport) -> Result<(), Error>;
     fn bind(
@@ -236,6 +239,17 @@ impl<L: Ledger> Link<L> {
     }
     pub fn hibernate(&self, attempt: &Attempt) -> Outcome {
         self.perform(attempt, Action::Hibernate)
+    }
+    pub async fn steer(&self, a: &Attempt, worker: &str, turn: &str, text: &str) -> Outcome {
+        self.deliver(
+            a,
+            Action::Steer {
+                worker: worker.into(),
+                turn: turn.into(),
+                text: text.into(),
+            },
+        )
+        .await
     }
     pub fn stop_session(&self, attempt: &Attempt) -> Outcome {
         self.perform(attempt, Action::StopSession)
