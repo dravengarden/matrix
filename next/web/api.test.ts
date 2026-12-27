@@ -254,34 +254,36 @@ test("history keeps held, running, ended and referenced answers distinct", async
   expect<unknown>(page).toEqual(history);
 });
 
-test("prompt retries only explicit contention and stops after three posts", async () => {
-  for (const [status, reason, succeed, expected] of [
-    [409, "session busy", true, 3],
-    [409, "session changed", false, 3],
-    [409, "something else", false, 1],
-    [500, "session busy", false, 1],
-  ] as const) {
-    let calls = 0;
-    const result = command(prompt, async (_, init) => {
-      calls++;
-      expect(init.body).toBe(JSON.stringify(prompt));
-      if (succeed && calls === 3) return Response.json(receipt);
-      return Response.json(
-        {
-          tag: "error",
-          field: "operation",
-          value: "",
-          rule: `not accepted: ${reason}, retry with the same operation ID`,
-        },
-        { status },
-      );
-    });
-    if (succeed) expect<unknown>(await result).toEqual(receipt);
-    else if (status === 409) await expect(result).rejects.toBeInstanceOf(Refused);
-    else await expect(result).rejects.toThrow("No confirmed response");
-    expect(calls).toBe(expected);
-  }
-});
+for (const request of [prompt, { tag: "resume", operation: "op", session: "s" }]) {
+  test(request.tag + " retries only explicit contention and stops after three posts", async () => {
+    for (const [status, reason, succeed, expected] of [
+      [409, "session busy", true, 3],
+      [409, "session changed", false, 3],
+      [409, "something else", false, 1],
+      [500, "session busy", false, 1],
+    ] as const) {
+      let calls = 0;
+      const result = command(request, async (_, init) => {
+        calls++;
+        expect(init.body).toBe(JSON.stringify(request));
+        if (succeed && calls === 3) return Response.json(receipt);
+        return Response.json(
+          {
+            tag: "error",
+            field: "operation",
+            value: "",
+            rule: `not accepted: ${reason}, retry with the same operation ID`,
+          },
+          { status },
+        );
+      });
+      if (succeed) expect<unknown>(await result).toEqual(receipt);
+      else if (status === 409) await expect(result).rejects.toBeInstanceOf(Refused);
+      else await expect(result).rejects.toThrow("No confirmed response");
+      expect(calls).toBe(expected);
+    }
+  });
+}
 
 test("End uses the selected worker attempt and accepts only a matching receipt", async () => {
   const end = {

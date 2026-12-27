@@ -65,10 +65,7 @@ impl TurnHost for Host {
             );
             // Worker inputs enter the inbox before taking the lane. Leave
             // their order intact and refuse before evaluating this command.
-            ensure!(
-                db.next(actor, self.now)?.is_none(),
-                "not accepted: session busy, retry with the same operation ID"
-            );
+            ensure!(db.next(actor, self.now)?.is_none(), BUSY);
             (command.id.clone(), command.input.clone())
         } else {
             let next = db.next(actor, self.now)?.context("no longer pending")?;

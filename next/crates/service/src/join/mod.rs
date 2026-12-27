@@ -110,6 +110,9 @@ impl Principal {
     }
 }
 
+const BUSY: &str = "not accepted: session busy, retry with the same operation ID";
+const CHANGED: &str = "not accepted: session changed, retry with the same operation ID";
+
 fn key(session: &str) -> String {
     format!("session:{session}")
 }
@@ -423,7 +426,7 @@ impl Joined {
                     matches!(request, Request::Stop(_)) || !self.blocked(session)?,
                     "session held"
                 );
-                if !self.blocked(session)? {
+                if !matches!(request, Request::Resume(_)) && !self.blocked(session)? {
                     self.wait_for_input(&key(session)).await?;
                 }
                 self.check_action(session, request)?;
@@ -431,10 +434,7 @@ impl Joined {
             let result = self
                 .run_input(session, (self.now)(), None, Some(intake))
                 .await?;
-            ensure!(
-                result != a::Commit::Stale,
-                "not accepted: session changed, retry with the same operation ID"
-            );
+            ensure!(result != a::Commit::Stale, CHANGED);
         }
         Ok(Response::Accepted(Accepted {
             tag: AcceptedTag::Accepted,

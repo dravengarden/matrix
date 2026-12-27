@@ -537,6 +537,12 @@ impl Joined {
         let mut page = self.page(session, &reg, after)?;
         if matches!(owner, Principal::Person(_)) && matches!(r, Request::History(_)) {
             page.summary.worker = self.worker_view(session)?;
+            if let Some(worker) = &mut page.summary.worker
+                && worker.state == WorkerState::Ended
+                && self.finishing_end(session)?
+            {
+                worker.state = WorkerState::Ending;
+            }
         }
         Self::private_issue(owner, &mut page.summary);
         if matches!(owner, Principal::Agent(_)) {
@@ -583,7 +589,8 @@ impl Joined {
             }
             let end: Option<String> = tx
                 .query_row(
-                    "SELECT target FROM service_ends WHERE session=? AND epoch=? AND worker=?",
+                    "SELECT target FROM service_ends e JOIN service_runs USING(session,epoch)
+                     WHERE session=? AND epoch=? AND e.worker=?",
                     (s, v.binding.epoch, w),
                     |row| row.get(0),
                 )

@@ -352,7 +352,7 @@ async fn send(
             return Err("response does not match request".into());
         }
         if status == reqwest::StatusCode::CONFLICT
-            && matches!(request, Request::Prompt(_))
+            && matches!(request, Request::Prompt(_) | Request::Resume(_))
             && let Response::Problem(problem) = &reply
             && problem.field == "operation"
             && problem.value.is_empty()

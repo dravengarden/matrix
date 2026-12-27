@@ -174,7 +174,7 @@ export async function command(
     if (!matches(request, value)) throw new Error("Unexpected service reply");
     if (
       response.status === 409 &&
-      request.tag === "prompt" &&
+      (request.tag === "prompt" || request.tag === "resume") &&
       value.tag === "error" &&
       value.field === "operation" &&
       value.value === "" &&
