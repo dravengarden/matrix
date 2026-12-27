@@ -76,7 +76,11 @@ fn policy() -> Policy {
     }
 }
 pub fn adapter(db: Journal, service: service::join::Joined, transport: Store) -> Adapter {
-    let time = Time(Arc::new(AtomicU64::new(1000)));
+    // Each reopen advances the fixture clock on the same simulated boot.
+    static START: AtomicU64 = AtomicU64::new(1000);
+    let time = Time(Arc::new(AtomicU64::new(
+        START.fetch_add(1000, Ordering::SeqCst),
+    )));
     let authority = Authority::new(db.clone(), time.clone());
     authority
         .open(ACCOUNT, policy(), &[], db.older(ACCOUNT).unwrap())
@@ -112,6 +116,8 @@ pub fn adapter(db: Journal, service: service::join::Joined, transport: Store) ->
             authority.handover(ACCOUNT, 1, step).unwrap();
         }
     }
+    // A fresh process must re-establish admission even when its handover survived.
+    authority.admission(ACCOUNT, Some(true)).unwrap();
     service::join::MachineJournal::new(service, Route { transport, time }, Arc::new(authority))
 }
 

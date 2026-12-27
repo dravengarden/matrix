@@ -538,3 +538,6 @@ fn fixture_claim(db: &Journal, s: &Joined, session: &str) -> Result<service::joi
     assert_eq!(stored, *a);
     Ok(candidate)
 }
+
+#[path = "join/line.rs"]
+mod line;
