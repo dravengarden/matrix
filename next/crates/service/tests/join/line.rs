@@ -38,7 +38,22 @@ impl Lab {
         } = self;
         drop(service);
         drop(db);
-        let db = Journal::open(&root.path().join("db"), &root.path().join("stamp")).unwrap();
+        // The idle timer can briefly upgrade its weak link while we drop it.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let db = loop {
+            match Journal::open(&root.path().join("db"), &root.path().join("stamp")) {
+                Ok(db) => break db,
+                Err(e)
+                    if matches!(
+                        e.downcast_ref::<std::fs::TryLockError>(),
+                        Some(std::fs::TryLockError::WouldBlock)
+                    ) && std::time::Instant::now() < deadline =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(1))
+                }
+                Err(e) => panic!("cannot reopen journal: {e}"),
+            }
+        };
         let service = fixture_service(db.clone(), cat.clone(), "fixture".into());
         Self {
             root,

@@ -156,8 +156,9 @@ async fn stop_precedes_open_answer_and_resolution_proves_closure() -> Result<()>
     svc.recover(9).await?;
     assert!(s.lab.db.attempt(&id)?.is_none());
     call(svc, stop()).await?;
-    assert!(svc.reserve(SESSION)?.unwrap().request().action == Action::Cancel);
-    s.drive("cancel_turn").await?;
+    let first = svc.reserve(SESSION)?.unwrap();
+    assert!(first.request().action == Action::Cancel);
+    unknown(first.send(&s.link).await?);
     assert!(s.lab.db.attempt(&id)?.is_none());
     s.feed(&event(
         3,
