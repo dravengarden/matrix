@@ -42,13 +42,11 @@ impl Joined {
     ) -> Result<()> {
         let stream = Stream::new(source.session, source.epoch)?;
         let event = stream.decode(source.raw.to_owned())?;
-        let raw: Value = serde_json::from_str(event.raw())?;
-        let body = &raw["frame"]["event"];
+        let body = body::Body::decode(event.raw())?;
         ensure!(
             event.sequence() == source.position
                 && !event.is_opaque()
-                && body["event"] == "status"
-                && body["state"] == "exited",
+                && matches!(body, body::Body::Exit(machine_wire::WorkerState::Exited)),
             "expected worker exit"
         );
         db.write_with(|tx|{

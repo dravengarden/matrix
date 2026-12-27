@@ -183,3 +183,35 @@ impl View {
         self.permissions.contains(id)
     }
 }
+
+/// ACP IDs may contain JSON quotes. The Pack and HTTP boundary take tokens.
+/// Reserve the prefix even for token-shaped worker IDs, so a literal ID
+/// cannot impersonate the reference for another pending question.
+pub fn question_key(raw: &str) -> String {
+    use sha2::{Digest, Sha256};
+    if !raw.starts_with("acp-")
+        && raw.len() <= 128
+        && raw
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b))
+    {
+        raw.to_owned()
+    } else {
+        format!("acp-{:x}", Sha256::digest(raw.as_bytes()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn quoted_and_literal_requests_cannot_alias() {
+        use super::question_key;
+        let key = question_key(r#""ask""#);
+        assert_ne!(key, question_key("ask"));
+        assert_ne!(key, question_key(&key));
+    }
+}
