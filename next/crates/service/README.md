@@ -83,8 +83,26 @@ must keep the request's Access extension through the upgrade and close
 on revocation. Machine connections independently recheck their enrolled
 identity every second.
 
-Machine transport accepts control and observation frames. Dispatch stays
-closed until the join supplies native account and session bindings.
+An installation without `account` can enroll a Machine but cannot start
+work. This version supports one placement per service scope. Set these
+fields in the private `account` object.
+
+| Field | Value |
+| --- | --- |
+| policy | Complete account-authority Policy, including explicit `places` and `own_login_allowed` |
+| plugin | Provider's additional policy restrictions (Extra) |
+| place | One effective place with `machine`, `exit` and `network`. Its Machine must be the sole configured peer. |
+| admitted, login | Explicit admission decision and the positive login generation already recorded for that Machine |
+| provider, provider_account_id, provider_version | Installed provider ID, Machine account ID and manifest version |
+| provider_generation_digest, generation, cwd | Machine provider digest, worker build and absolute working directory on that Machine |
+
+Configuration never performs a handover or sign-in. The authority must
+already own the account and recognize the login. The host uses its own
+clock for deadlines and recovery. It binds the launch before the start
+and accepts the first worker epoch only from a matching launch snapshot.
+A Ready event proves the start. A socket write alone leaves it unknown.
+The WebSocket story in `test-join.sh` kills the process after a prompt
+write and replays the worker's evidence through a new connection.
 
 # Session HTTP fixture
 
@@ -189,9 +207,25 @@ From `next/` in the pinned shell with the Wasm target available, run
 `bash crates/service/test-join.sh`. This stages the session Pack and its
 compiled core in a temporary directory. The test sends requests through
 the HTTP router with a fixture identity. It uses the SQLite journal,
-Pack host, account authority, transcript and Machine link. The test
-drives the dispatch loop explicitly and supplies a scripted Machine.
+Pack host, account authority, transcript and Machine link. The tests
+use a scripted Machine with both individual steps and continuous dispatch.
 The standalone `--fake` server still uses memory.
+
+Build one `MachineJournal` with the same `Joined`, route and account
+authority as the dispatcher. Keep the `Link` across socket replacements.
+Run `service.dispatch_until(&link, stop_receiver)` once per account, with
+a Tokio watch channel initially set to false. Signal true and await the
+loop to shut down. The default clock is service Unix time in milliseconds.
+For a controlled clock install `with_clock` before cloning the service.
+
+On reconnect, authenticate the peer, feed inventory and call
+`service.wake_dispatch()`. Bind each session to its authenticated worker.
+Commits, worker events and outcomes wake the loop. It processes due
+inputs and pending streams before scanning unclaimed effects. A one-second
+fallback covers timers and admission changes. Only the link claims a write.
+The test `line::continuous_dispatch_after_reconnect` disconnects after the
+first prompt write, reopens SQLite, replays worker evidence, then sends
+a second prompt and checks the Machine command list.
 
 The story queues another prompt before claiming the first prompt's write,
 answers a permission request and stops the turn. On reopening the journal,
@@ -210,11 +244,23 @@ It prints the item as JSON and exits with 0 for delivered, 2 for ended or
 kept, and 3 for a hold, uncertainty, unavailability or timeout. Errors
 exit with 1. Waiting never resubmits the prompt.
 
-The fake Machine carries a provider error name in `update.signal`. Only
-`contextWindowExceeded`, `badRequest`, `toolError`, `toolFailure`,
-`sandboxError` and `sandboxFailure` stay local to the session. Every other
-name goes to the account authority, including new names. These exact names
-are fixture inputs. The service has no live account configuration or writer.
+### Account admission and provider errors
+
+The host must load the account policy and plugin limits for the selected
+provider and pass an explicit private placement to `join::account_policy`.
+Both `places` and `own_login_allowed` are required. Install the admission
+callback only after opening the authority with the resulting policy.
+The join defaults to held and rechecks the gate before claiming a start.
+The Machine writer still makes the final authority check.
+
+The Machine journal calls `join::account_refusal` from its refusal hook. This join reports a failure once at the error ending of the
+current turn. The binding supplies the provider. The [shared classifier](../provider-signals/README.md)
+lists local errors, including bad requests, tool and sandbox failures,
+and Codex context exhaustion. Display text and arbitrary update fields
+cannot set account policy. An unknown error ending reaches the authority
+as `unknown_refusal`. A suspension or policy violation also requires the
+host to stop the account's workers. The installed adapter currently pauses further dispatch. Worker termination
+requires a separate native end-worker operation before live use.
 
 ## Reading joined sessions
 
@@ -252,6 +298,16 @@ shown there. This evaluates the stored input without calling the Machine.
 Replaying the same review operation cannot reopen the input a second time.
 If review fails, inspect the hold before choosing a new operation.
 
+A person can instead use `dismiss OPERATION SESSION INPUT_ID` to skip
+that input permanently. The receipt, diagnostic and original input stay
+in the journal. Dismissing a worker event advances its transcript position
+without evaluating it or assigning a session number. No replacement
+command is sent. Prefer re-evaluation when the Pack needs the event to
+finish a turn. Reuse the same operation ID after a lost response.
+
+During a critical hold, Stop can still target the exact running prompt.
+It leaves the held input untouched. No other effect can pass the hold.
+
 Call `Joined::recover(now)` on reopen to process unconsumed results and
 pending transcript streams independently of Machine connections. The
 crash harness also kills the process immediately before and after the
@@ -276,3 +332,27 @@ ineligible after release.
 A transcript wake drains the prefix present at the start of the sweep.
 Batches yield to other work. Unknown frames are retained in transcript
 history and never become actor input or reply text.
+
+### Questions and idle exits
+
+The native transcript retains the complete question. The session Pack
+receives its request ID, source and answer options. A decision stays pending
+until the answer has a written receipt.
+
+Keep one shared catalog alive for the process. The Pack host owns the
+launcher thread. Its sandbox needs `setpriv` and `bash` on PATH. The
+journal allows two retries for an input the Pack did not see. The third
+such failure holds it for review.
+
+Pass the provider digests that opt into idle restart through
+`Joined::with_idle_plugins`. The default set is empty. Only the authenticated
+adapter may use `Joined::receive_idle_exit`, with evidence that the exact
+worker was shut down normally while idle. Ordinary status events, including
+ones that say “idle” in their detail, go through `Joined::receive`.
+
+The exit starts nothing. The next accepted prompt from the owner (person
+or agent) can request a fresh start for Codex or Antigravity. The old and
+current provider versions must opt in. The service checks fresh admission
+and requires the old stream to be drained before recording the new epoch.
+The writer must still obtain account authority before sending. In this
+fixture the tests supply the shutdown evidence and admission snapshot.

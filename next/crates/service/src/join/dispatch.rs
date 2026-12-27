@@ -146,10 +146,23 @@ impl Joined {
             let epoch = data["epoch"].as_u64().context("missing epoch")?;
             let action = match kind {
                 "start_worker" => {
+                    let input = message(&turn.input_id)?;
+                    let gate =
+                        if turn.input_id == command(&reg.creation) && input["tag"] == "create" {
+                            &input
+                        } else {
+                            ensure!(
+                                input["tag"] == "submit"
+                                    && reg.idle_restart
+                                    && idle::permits_idle(&reg.provider),
+                                "unauthorized restart"
+                            );
+                            &input["start"]
+                        };
                     ensure!(
-                        turn.input_id == command(&reg.creation)
-                            && data["provider"]
-                                == json!({"id":reg.provider,"digest":reg.digest,"enabled":true}),
+                        gate["admission"] == json!({"held":false,"spaced":true,"brake":false})
+                            && data["provider"] == gate["provider"]
+                            && gate["provider"] == idle::provider_data(reg),
                         "wrong start"
                     );
                     Action::Start
@@ -214,9 +227,7 @@ impl Joined {
 
     /// Each sweep includes effects from earlier turns, even after a restart.
     pub fn reserve(&self, session: &str) -> Result<Option<Reservation>> {
-        if self.blocked(session)? {
-            return Ok(None);
-        }
+        let blocked = self.blocked(session)?;
         let actor = key(session);
         let mut cursor = 0;
         let pending = loop {
@@ -225,7 +236,10 @@ impl Joined {
                 return Ok(None);
             };
             cursor = last.cursor;
-            if let Some(next) = batch.into_iter().find(|p| p.actor == actor) {
+            if let Some(next) = batch
+                .into_iter()
+                .find(|p| p.actor == actor && (!blocked || p.effect.kind == "stop"))
+            {
                 break next;
             }
         };
@@ -239,9 +253,19 @@ impl Joined {
             "wrong stored effect"
         );
         let reg = self.registration(session)?;
-        let _pin = (effect.kind == "start_worker")
-            .then(|| self.provider(&reg))
-            .transpose()?;
+        if effect.kind == "start_worker" && !matches!((self.gate)(session), StartGate::Open) {
+            return Ok(None);
+        }
+        // An unavailable provider holds only its own launch. Keep sweeping
+        // other sessions and let an already-running worker finish.
+        let _pin = if effect.kind == "start_worker" {
+            let Ok(pin) = self.provider(&reg) else {
+                return Ok(None);
+            };
+            Some(pin)
+        } else {
+            None
+        };
         let checked = self.check(session, &turn, &reg, None)?;
         // Journal::claim_with allocates the authoritative number and rolls
         // back if the preview is stale.
@@ -295,8 +319,8 @@ impl Joined {
             for row in page {
                 cursor = row.cursor;
                 if let Some(session) = row.actor.strip_prefix("session:")
+                    && (row.effect.kind == "stop" || !self.blocked(session)?)
                     && seen.insert(session.to_owned())
-                    && !self.blocked(session)?
                 {
                     sessions.push(session.to_owned());
                 }
@@ -326,6 +350,68 @@ impl Joined {
         };
         self.db.release(subject, floor)?;
         self.check_pending();
+        Ok(())
+    }
+}
+
+impl Joined {
+    /// Wake the single account dispatcher after inventory or an admission change.
+    /// A wake never supplies a payload or grants permission to write.
+    pub fn wake_dispatch(&self) {
+        self.dispatch.notify_one();
+    }
+
+    /// Run once per joined account. The host keeps the same link across sockets.
+    /// Finish the current bounded write before observing shutdown.
+    pub async fn dispatch_until<R: MachineRoute>(
+        &self,
+        link: &machine_link::Link<MachineJournal<R>>,
+        stop: tokio::sync::watch::Receiver<bool>,
+    ) -> Result<()> {
+        self.dispatch_bound(link, stop, |_| true).await
+    }
+
+    pub(crate) async fn dispatch_bound<R: MachineRoute>(
+        &self,
+        link: &machine_link::Link<MachineJournal<R>>,
+        mut stop: tokio::sync::watch::Receiver<bool>,
+        bind: impl Fn(&machine_link::Request) -> bool,
+    ) -> Result<()> {
+        while !*stop.borrow() && stop.has_changed().is_ok() {
+            if !self.db.needs_review() {
+                let pending = self.recover((self.now)()).await?;
+                self.recovered();
+                for session in self.pending_sessions()? {
+                    if *stop.borrow() || stop.has_changed().is_err() {
+                        return Ok(());
+                    }
+                    let Some(candidate) = self.reserve(&session)? else {
+                        continue;
+                    };
+                    if pending.binary_search(&session).is_ok()
+                        && !matches!(candidate.request.action, Action::Cancel)
+                    {
+                        continue;
+                    }
+                    if !bind(candidate.request()) {
+                        continue;
+                    }
+                    let id = candidate.request.attempt.attempt_id.clone();
+                    let result = candidate.send(link).await?;
+                    // Only a committed result needs an immediate inbox pass.
+                    // Waiting for a line or capacity must not spin or claim.
+                    if !waiting(&result) && self.db.attempt(&id)?.is_some() {
+                        self.wake_dispatch();
+                    }
+                }
+            }
+            tokio::select! {
+                _ = stop.changed() => {},
+                _ = self.dispatch.notified() => {},
+                // Time-based admission and due inputs can change without I/O.
+                _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {},
+            }
+        }
         Ok(())
     }
 }

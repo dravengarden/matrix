@@ -95,16 +95,6 @@ fn frame(inner: Value) -> String {
 fn inventory(workers: Vec<Value>) -> String {
     frame(json!({"type":"welcome","protocol":13,"controller_epoch":1,"workers":workers}))
 }
-// The wire decoder now retains unknown kinds as ordered events. Compare
-// original bytes in durable history, including the private source position.
-fn after_ready(store: &Store) -> Vec<String> {
-    let history = serde_json::to_value(store.load().unwrap()).unwrap();
-    let events = history["sessions"]["n-a"]["events"].as_array().unwrap();
-    events[1..]
-        .iter()
-        .map(|v| v.as_str().unwrap().to_owned())
-        .collect()
-}
 fn displayed(raw: &str) -> String {
     let mut v: Value = serde_json::from_str(raw).unwrap();
     v["frame"]
@@ -485,7 +475,7 @@ fn start_cut_before_or_after_delivery_never_causes_another_create() {
 }
 
 #[test]
-fn opaque_frames_are_kept_and_never_settle_commands() {
+fn a_missing_epoch_does_not_advance_the_cursor() {
     let (store, link) = setup(Some("w"));
     let peer = Machine::new(&store, None);
     let c = open(&link, &peer, "a", vec![worker(0)]).unwrap();
@@ -503,6 +493,24 @@ fn opaque_frames_are_kept_and_never_settle_commands() {
     let page = run(link.follow("n-a", "1")).unwrap();
     assert!(page.events.is_empty());
     assert_eq!(page.cursor, "1"); // A malformed frame consumes no position.
+}
+
+#[test]
+fn opaque_frames_are_kept_and_never_settle_commands() {
+    let (store, link) = setup(Some("w"));
+    let peer = Machine::new(&store, None);
+    let c = open(&link, &peer, "a", vec![worker(0)]).unwrap();
+    let a = commit(&store, "p", Action::Prompt("test".into()));
+    unknown(run(link.write(&a, "test")));
+    let text = event(1, json!({"event":"future","command_id":"p"}));
+    peer.deliver(&link, c, &text, 3).unwrap();
+    assert_eq!(peer.sent().last().unwrap()["frame"]["runtime_seq"], 2);
+    assert_eq!(store.kept(), [text]);
+    unknown(run(link.lookup("p")));
+    assert!(store.accepted("n-a").is_empty());
+    let page = run(link.follow("n-a", "1")).unwrap();
+    assert!(page.events.is_empty());
+    assert_eq!(page.cursor, "2");
 }
 
 #[test]
@@ -905,9 +913,8 @@ fn unknown_event_preserves_the_frame_and_position_without_settling_the_command()
     peer.deliver(&link, c, &text, 3).unwrap();
     let page = run(link.follow("n-a", "1")).unwrap();
     assert_eq!(page.cursor, "2");
-    assert_eq!(page.events.len(), 1);
-    assert_eq!(page.events[0].payload, displayed(&text));
-    assert_eq!(after_ready(&store), [text]);
+    assert!(page.events.is_empty());
+    assert_eq!(store.kept(), [text]);
     let sent = peer.sent();
     let ack = &sent.last().unwrap()["frame"];
     assert_eq!(ack["type"], "ack");
@@ -1023,7 +1030,7 @@ fn unused_worker_events_commit_in_order_before_ack() {
     }
     peer.deliver(&link, c, &inputs[3], 5).unwrap();
     assert_eq!(peer.sent().last().unwrap()["frame"]["runtime_seq"], 5);
-    assert_eq!(after_ready(&store), inputs);
+    assert_eq!(store.kept(), inputs);
     unknown(run(link.lookup("p")));
     peer.deliver(&link, c, &started(5, "p"), 6).unwrap();
     written(run(link.lookup("p")));
@@ -1102,7 +1109,7 @@ fn lost_opaque_commit_reply_never_acks_or_duplicates_the_event() {
             if edge == Edge::Before { 1 } else { 2 }
         );
         peer.deliver(&link, c, &text, 6).unwrap();
-        assert_eq!(after_ready(&store), [text]);
+        assert_eq!(store.kept(), [text]);
         assert_eq!(peer.sent().last().unwrap()["frame"]["runtime_seq"], 2);
         let changed = event(1, json!({"event":"future","opaque":2}));
         assert_eq!(peer.deliver(&link, c, &changed, 7), Err(Error::Conflict));

@@ -158,14 +158,8 @@ impl Machines {
         }))
     }
 
-    pub fn online(&self, id: &str) -> Option<&Link<Adapter>> {
-        let peer = self.peers.get(id)?;
-        peer.presence
-            .lock()
-            .unwrap()
-            .away
-            .is_none()
-            .then_some(&peer.link)
+    pub fn link(&self, id: &str) -> &Link<Adapter> {
+        &self.peers[id].link
     }
     pub fn away(&self) -> BTreeMap<String, Option<u64>> {
         self.peers

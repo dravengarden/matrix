@@ -61,6 +61,7 @@ impl Request {
         match self {
             Self::Create(x) => Some((&x.operation, &x.session)),
             Self::Prompt(x) => Some((&x.operation, &x.session)),
+            Self::Dismiss(x) => Some((&x.operation, &x.session)),
             Self::Reevaluate(x) => Some((&x.operation, &x.session)),
             Self::Resume(x) => Some((&x.operation, &x.session)),
             Self::Stop(x) => Some((&x.operation, &x.session)),
@@ -87,8 +88,9 @@ impl Request {
                 Ok(())
             }
             Self::Prompt(x) => text("text", &x.text),
-            Self::Reevaluate(x) => {
-                if valid_detail(&x.input_id) {
+            Self::Reevaluate(Reevaluate { input_id, .. })
+            | Self::Dismiss(Dismiss { input_id, .. }) => {
+                if valid_detail(input_id) {
                     Ok(())
                 } else {
                     Err(problem("input_id", "expected held input", ""))

@@ -21,7 +21,9 @@ fn can_read(owner: &Principal, reg: &Registration) -> bool {
 
 impl Joined {
     pub(super) fn summary(&self, session: &str, reg: &Registration) -> Result<Summary> {
-        let first = self.db.read(&key(session), Some(1))?;
+        let first = self
+            .db
+            .read(&key(session), Some(self.run_revision(session)?))?;
         let start = match first {
             None => Start::Pending(Pending {
                 tag: PendingTag::Waiting,
@@ -154,10 +156,18 @@ impl Joined {
                             && d["question"]["source"]["attempt_id"] == id
                     })
                 });
-                let approval=open.and_then(|d|{
-                    let q=&d["question"];
-                    serde_json::from_value(json!({"tag":"approval","epoch":q["source"]["epoch"],"sequence":q["source"]["sequence"],"request":q["request"],"question":q["text"],"options":q["options"]})).ok()
-                });
+                let approval = match open {
+                    Some(d) => match self.approval(session, &id, &d["question"]) {
+                        Ok(q) => Some(q),
+                        Err(_) => {
+                            return Ok(Visible::Held(Held {
+                                tag: HeldTag::Held,
+                                reason: "Question unavailable. Review this turn.".into(),
+                            }));
+                        }
+                    },
+                    None => None,
+                };
                 Visible::Running(Running {
                     tag: RunningTag::Running,
                     approval,
@@ -193,14 +203,15 @@ impl Joined {
         })
     }
 
-    fn page(&self, session: &str, reg: &Registration) -> Result<RecordPage> {
-        let operations = self.db.read_with(|tx| {
-            let mut stmt =
-                tx.prepare("SELECT id FROM service_ops WHERE session=? ORDER BY rowid")?;
-            Ok(stmt
-                .query_map([session], |row| row.get(0))?
-                .collect::<rusqlite::Result<Vec<String>>>()?)
+    fn page(&self, session: &str, reg: &Registration, after: u64) -> Result<RecordPage> {
+        let mut operations=self.db.read_with(|tx|{
+            let mut stmt=tx.prepare("SELECT rowid,id FROM service_ops WHERE session=? AND rowid>? ORDER BY rowid LIMIT 33")?;
+            Ok(stmt.query_map((session,after),|row|Ok((row.get::<_,u64>(0)?,row.get::<_,String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?)
         })?;
+        let next = (operations.len() > 32).then(|| PageCursor {
+            position: operations[31].0,
+        });
+        operations.truncate(32);
         let actor = key(session);
         let state = match self.db.read(&actor, None)? {
             Some(t) => serde_json::from_str(&t.proposal.state).unwrap_or(Value::Null),
@@ -213,7 +224,7 @@ impl Joined {
             .filter(|i| i.state == IssueState::Held)
             .map(|i| i.reason.clone());
         let mut items = Vec::new();
-        for id in operations {
+        for (_, id) in operations {
             let op = id.strip_prefix("command:").context("invalid operation")?;
             let data = self.message(session, &id)?;
             let Some(text) = data["first"]["text"]
@@ -250,49 +261,116 @@ impl Joined {
             });
         }
         Ok(RecordPage {
+            next,
             tag: RecordTag::Record,
             summary,
             items,
         })
     }
 
-    pub(super) fn check_action(
-        &self,
-        session: &str,
-        reg: &Registration,
-        r: &Request,
-    ) -> Result<()> {
-        let page = self.page(session, reg)?;
-        match r{
-            Request::Prompt(x)=>{
-                ensure!(page.items.len()<32,"history full");
-                ensure!(!page.items.iter().any(|i|i.text==x.text && matches!(i.state,Visible::Unknown(_)|Visible::Sending(_))),"unknown attempt");
+    // Only unsettled attempts need a text comparison. Do not materialize
+    // completed turns and their transcript pages to accept a command.
+    fn check_prompt(&self, session: &str, text: &str) -> Result<()> {
+        use rusqlite::OptionalExtension;
+        let mut after = 0;
+        loop {
+            let page = self.db.unresolved(after, 64)?;
+            if page.is_empty() {
+                return Ok(());
             }
-            Request::Approve(x)=>ensure!(page.items.iter().any(|i|matches!(&i.state,Visible::Running(Running{approval:Some(q),..}) if q.epoch==x.epoch && q.sequence==x.sequence && q.request==x.request && q.options.contains(&x.option))),"stale approval"),
-            Request::Stop(x)=>ensure!(page.items.iter().any(|i| i.prompt==x.prompt && matches!(i.state,Visible::Running(_))),"not running"),
-            Request::Resume(_)=>{},
-            _=>bail!("invalid action"),
+            for row in page {
+                after = row.cursor;
+                if row.attempt.session != session {
+                    continue;
+                }
+                let id = self.db.read_with(|tx| {
+                    Ok(tx
+                        .query_row(
+                            "SELECT id FROM service_ops WHERE session=? AND attempt=?",
+                            (session, &row.attempt.attempt_id),
+                            |r| r.get::<_, String>(0),
+                        )
+                        .optional()?)
+                })?;
+                if let Some(id) = id {
+                    let body = self.message(session, &id)?;
+                    ensure!(
+                        body["first"]["text"] != text && body["prompt"]["text"] != text,
+                        "unknown attempt"
+                    );
+                }
+            }
+        }
+    }
+
+    pub(super) fn check_action(&self, session: &str, r: &Request) -> Result<()> {
+        match r {
+            Request::Prompt(x) => return self.check_prompt(session, &x.text),
+            Request::Resume(_) => return Ok(()),
+            Request::Stop(_) | Request::Approve(_) => {}
+            _ => bail!("invalid action"),
+        }
+        let latest = self
+            .db
+            .read(&key(session), None)?
+            .context("missing session")?;
+        let state: Value = serde_json::from_str(&latest.proposal.state)?;
+        let current = state["cursor"]["current"].as_str().context("not running")?;
+        let status = self.prompt_status(session, &command(current))?;
+        let Visible::Running(turn) = self.visible(session, status, &state)? else {
+            bail!("not running")
+        };
+        match r {
+            Request::Stop(x) => ensure!(x.prompt == current, "not running"),
+            Request::Approve(x) => ensure!(
+                turn.approval.is_some_and(|q| q.epoch == x.epoch
+                    && q.sequence == x.sequence
+                    && q.request == x.request
+                    && q.options.contains(&x.option)),
+                "stale approval"
+            ),
+            _ => bail!("invalid action"),
         }
         Ok(())
     }
 
+    fn listing(&self, owner: &Principal, after: u64) -> Result<Response> {
+        let mut directory=self.db.read_with(|tx|{
+            let mut stmt=tx.prepare("SELECT rowid,session,registration FROM service_sessions WHERE rowid>? ORDER BY rowid")?;
+            let mut rows=stmt.query([after])?;
+            let mut out=Vec::new();
+            while let Some(row)=rows.next()?{
+                let reg=serde_json::from_slice(&row.get::<_,Vec<u8>>(2)?)?;
+                if can_read(owner,&reg){
+                    out.push((row.get::<_,u64>(0)?,row.get::<_,String>(1)?,reg));
+                    if out.len()==65 {break;}
+                }
+            }
+            Ok(out)
+        })?;
+        let next = (directory.len() > 64).then(|| PageCursor {
+            position: directory[63].0,
+        });
+        directory.truncate(64);
+        let sessions = directory
+            .into_iter()
+            .map(|(_, session, reg)| {
+                let mut summary = self.summary(&session, &reg)?;
+                Self::private_issue(owner, &mut summary);
+                Ok(summary)
+            })
+            .collect::<Result<_>>()?;
+        Ok(Response::Listing(Listing {
+            tag: ListingTag::Listing,
+            sessions,
+            next,
+        }))
+    }
+
     pub(super) fn read(&self, owner: &Principal, r: &Request) -> Result<Response> {
-        let directory = self.register()?;
         let session = match r {
-            Request::ListSessions(_) => {
-                return Ok(Response::Listing(Listing {
-                    tag: ListingTag::Listing,
-                    sessions: directory
-                        .iter()
-                        .filter(|(_, reg)| can_read(owner, reg))
-                        .map(|(s, reg)| {
-                            self.summary(s, reg).map(|mut summary| {
-                                Self::private_issue(owner, &mut summary);
-                                summary
-                            })
-                        })
-                        .collect::<Result<_>>()?,
-                }));
+            Request::ListSessions(q) => {
+                return self.listing(owner, q.after.as_ref().map_or(0, |c| c.position));
             }
             Request::ReadReply(h) => &h.session,
             Request::History(h) => &h.session,
@@ -300,11 +378,20 @@ impl Joined {
             Request::Reasons(h) => &h.session,
             _ => bail!("not a read"),
         };
-        let reg = directory
-            .get(session)
+        let reg = self
+            .find_registration(session)?
             .filter(|r| can_read(owner, r))
             .context("missing session")?;
         if let Request::ReadReply(q) = r {
+            if let Some(reference) = q
+                .reference
+                .strip_prefix(&format!("/sessions/{session}/question/"))
+            {
+                let (seq, attempt) = reference.split_once('/').context("wrong reference")?;
+                let (_, page) = self.question_page(session, attempt, seq.parse()?, q.offset)?;
+                ensure!(page.reference == q.reference, "wrong reference");
+                return Ok(Response::ReplyPage(page));
+            }
             let prefix = format!("/sessions/{session}/transcript/");
             let id = q
                 .reference
@@ -315,7 +402,13 @@ impl Joined {
                 .map(Response::ReplyPage)
                 .context("missing reply");
         }
-        let mut page = self.page(session, reg)?;
+        let after=match r {
+            Request::History(q)=>q.after.as_ref().map_or(0,|c|c.position),
+            Request::Reasons(q)=>q.after.as_ref().map_or(0,|c|c.position),
+            Request::Lookup(q)=>self.db.read_with(|tx|Ok(tx.query_row("SELECT coalesce(min(rowid)-1,0) FROM service_ops WHERE session=? AND (attempt=? OR id=?)",(session,&q.operation,command(&q.operation)),|row|row.get(0))?))?,
+            _=>0,
+        };
+        let mut page = self.page(session, &reg, after)?;
         Self::private_issue(owner, &mut page.summary);
         if matches!(owner, Principal::Agent(_)) {
             for entry in &mut page.items {
@@ -327,6 +420,11 @@ impl Joined {
         if let Request::Lookup(x) = r {
             ensure!(
                 x.operation == reg.creation
+                    || self.review_exists(session, &x.operation)?
+                    || self
+                        .db
+                        .item(&key(session), &command(&x.operation))?
+                        .is_some()
                     || self
                         .db
                         .attempt(&x.operation)?

@@ -52,7 +52,10 @@ impl TurnHost for Host {
         let db = &self.service.db;
         ensure!(!db.needs_review(), "review required");
         let (id, input) = if let Some(command) = &self.intake {
-            ensure!(!self.service.blocked(&self.session)?, "session held");
+            ensure!(
+                command.stop.is_some() || !self.service.blocked(&self.session)?,
+                "session held"
+            );
             ensure!(db.next(actor, self.now)?.is_none(), "pending actor input");
             (command.id.clone(), command.input.clone())
         } else {
@@ -68,6 +71,11 @@ impl TurnHost for Host {
                 t.proposal.state
             }
         };
+        // Bind the person's target to the exact revision supplied to the Pack.
+        if let Some(prompt) = self.intake.as_ref().and_then(|i| i.stop.as_deref()) {
+            let current: Value = serde_json::from_str(&state)?;
+            ensure!(current["cursor"]["current"] == prompt, "not running");
+        }
         let body = a::ActorInput {
             state,
             input_id: id,
@@ -106,6 +114,12 @@ impl Host {
         }
         if let Some(a::CommandAnswer::NotAccepted(n)) = &p.answer {
             bail!("not accepted: {}", n.reason)
+        }
+        if self.intake.as_ref().is_some_and(|i| i.stop.is_some()) {
+            ensure!(
+                p.effects.first().is_some_and(|e| e.kind == "stop"),
+                "not accepted: no stop proposed"
+            );
         }
         if p.effects.is_empty() {
             return Ok(None);
@@ -159,6 +173,17 @@ impl Ledger for Host {
             Ok(())
         };
         if let Some(i) = &self.intake {
+            let start = p
+                .effects
+                .first()
+                .filter(|e| e.kind == "start_worker")
+                .map(|e| -> Result<u64> {
+                    serde_json::from_str::<Value>(&e.payload)?["epoch"]
+                        .as_u64()
+                        .context("missing start epoch")
+                })
+                .transpose()?;
+            let revision = turn.expected_rev + 1;
             return self.service.db.command_with(turn, &i.input, |tx| {
                 ensure!(!tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM service_reviews WHERE session=? AND operation=?)",
@@ -166,12 +191,6 @@ impl Ledger for Host {
                     |r|r.get::<_,bool>(0)
                 )?,"operation conflict");
                 if i.create {
-                    ensure!(
-                        tx.query_row("SELECT count(*) FROM service_sessions", [], |r| r
-                            .get::<_, u64>(0))?
-                            < 64,
-                        "full"
-                    );
                     tx.execute(
                         "INSERT INTO service_sessions VALUES(?,?)",
                         (session, serde_json::to_vec(&i.registration)?),
@@ -181,12 +200,29 @@ impl Ledger for Host {
                     "INSERT INTO service_ops(session,id,principal) VALUES(?,?,?)",
                     (session, &i.id, serde_json::to_vec(&i.caller)?),
                 )?;
+                Joined::record_start(tx, session, i, revision, start)?;
                 save(tx)
             });
         }
+        // A prompt that also requested this worker already owns its start
+        // effect. Keep its write on the result input in that case.
+        let start_input = if link.is_some() {
+            self.service
+                .db
+                .read(&key(session), Some(self.service.run_revision(session)?))?
+                .filter(|t| {
+                    t.proposal
+                        .effects
+                        .first()
+                        .is_some_and(|e| e.kind == "start_worker")
+                })
+                .map(|t| t.input_id)
+        } else {
+            None
+        };
         let binds = link
             .as_ref()
-            .filter(|(id, _)| *id != command(&reg.creation))
+            .filter(|(id, _)| start_input.as_ref() != Some(id))
             .map(|(id, effect)| (effect.as_str(), id.as_str()))
             .into_iter()
             .collect::<Vec<_>>();
@@ -194,6 +230,13 @@ impl Ledger for Host {
             save(tx)?;
             let Some(pos)=&self.event else{return Ok(())};
             transcript::Stream::new(session,&pos.worker)?.advance_accepted(tx,&pos.event,pos.sequence)?;
+            if pos.payload["tag"]=="exit"{
+                let normal=pos.payload["normal_idle"]==true;
+                let epoch=pos.payload["source"]["epoch"].as_u64().context("missing worker epoch")?;
+                ensure!(tx.execute("UPDATE service_runs SET exited=1,restart=? WHERE session=? AND worker=? AND epoch=? AND exited=0",
+                    (normal,session,&pos.worker,epoch))?==1,"wrong exit worker");
+                tx.execute("INSERT OR IGNORE INTO service_cursor VALUES(?,0,NULL)",[session])?;
+            }
             let updated=tx.execute("UPDATE service_cursor SET seq=?1,active=CASE WHEN ?2 THEN NULL ELSE active END WHERE session=?3 AND seq=?4",
                 (pos.sequence,pos.ended.is_some(),session,pos.sequence-1))?;
             ensure!(updated==1,"stale worker position");
@@ -239,7 +282,7 @@ impl Joined {
         let actor = key(session);
         ensure!(!self.db.needs_review(), "review required");
         if let Some(pos) = &event {
-            let id = format!("event:{}", pos.sequence);
+            let id = pos.input_id.clone();
             let input = a::Input::WorkerEvent(a::WorkerEvent {
                 tag: a::WorkerEventTag::WorkerEvent,
                 payload: pos.payload.to_string(),
@@ -264,10 +307,7 @@ impl Joined {
             "resume via transcript"
         );
         if let Some(pos) = &event {
-            ensure!(
-                id == format!("event:{}", pos.sequence),
-                "pending input changed"
-            );
+            ensure!(id == pos.input_id, "pending input changed");
         }
         let revision = self
             .db
@@ -301,11 +341,13 @@ impl Joined {
         input: String,
         prepared: Arc<AtomicBool>,
     ) -> Result<a::Commit> {
-        let registration = intake
+        // The provider is selected at worker start. Existing workers keep
+        // their version even when the catalog changes mid-turn.
+        let _provider = intake
             .as_ref()
-            .map(|i| i.registration.clone())
-            .map_or_else(|| self.registration(session), Ok)?;
-        let _provider = self.provider(&registration)?;
+            .filter(|i| i.create || matches!(&i.input,a::Input::Message(m) if serde_json::from_str::<Value>(&m.payload).is_ok_and(|v|v.get("start").is_some())))
+            .map(|i| self.provider(&i.registration))
+            .transpose()?;
         let host = Host {
             service: self.clone(),
             session: session.into(),
@@ -329,6 +371,6 @@ impl Joined {
     }
 
     pub(super) fn registration(&self, session: &str) -> Result<Registration> {
-        self.register()?.remove(session).context("missing session")
+        self.find_registration(session)?.context("missing session")
     }
 }

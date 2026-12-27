@@ -35,7 +35,8 @@ pub trait MachineRoute: Send {
     fn admission(&self, request: &Request) -> Result<Admission, Error>;
     fn policy(&self) -> Option<(ac::Policy, ac::Now)>;
     fn guard(&self, request: &Request) -> Result<Self::Guard, Error>;
-    fn refusal(&self, frame: &machine_wire::MachineFrame) -> Result<Option<ac::Signal>, Error>;
+    /// Request a stop for workers on this account without re-entering the link.
+    fn stop_workers(&self, account: &str);
 }
 pub struct MachineJournal<R: MachineRoute> {
     service: Joined,
@@ -261,13 +262,16 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         machine: &str,
         frame: &machine_wire::MachineFrame,
     ) -> Result<Option<(String, ac::Signal)>, Error> {
-        if machine != self.route.machine() {
-            return Err(Error::Untrusted);
+        let scope = &self.service.scope;
+        let Some(report) =
+            super::account_refusal(self, scope, self.route.machine(), machine, frame)?
+        else {
+            return Ok(None);
+        };
+        if report.stop_workers {
+            self.route.stop_workers(scope);
         }
-        Ok(self
-            .route
-            .refusal(frame)?
-            .map(|s| (self.service.scope.clone(), s)))
+        Ok(Some((scope.clone(), report.signal)))
     }
     fn pending_report(&self) -> Result<Option<PendingReport>, Error> {
         let scope = &self.service.scope;
@@ -333,7 +337,9 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                 save(tx, prior, next)?;
                 queue(tx, report)
             })
-            .map_err(storage)
+            .map_err(storage)?;
+        self.service.wake_dispatch();
+        Ok(())
     }
     fn view(&self, session: &str) -> Result<Option<View>, Error> {
         if self.route.policy().is_none() {
@@ -422,16 +428,25 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
     ) -> Result<(), Error> {
         self.db()
             .settle_with(&self.service.scope, a, outcome, |tx, _| {
-                ensure!(
-                    tx.execute(
-                        "UPDATE link_targets SET proof=? WHERE id=? AND reviewed=0",
-                        (proof, &a.attempt_id)
-                    )? == 1,
-                    "missing target"
-                );
+                // The first proof and report commit together. The authority
+                // may already have consumed the report when settlement repeats.
+                let proved: bool = tx.query_row(
+                    "SELECT proof IS NOT NULL FROM link_targets WHERE id=? AND reviewed=0",
+                    [&a.attempt_id],
+                    |r| r.get(0),
+                )?;
+                if proved {
+                    return Ok(());
+                }
+                tx.execute(
+                    "UPDATE link_targets SET proof=? WHERE id=?",
+                    (proof, &a.attempt_id),
+                )?;
                 queue(tx, report)
             })
-            .map_err(storage)
+            .map_err(storage)?;
+        self.service.wake_dispatch();
+        Ok(())
     }
     fn confirm_review(&mut self, a: &a::Attempt, report: PendingReport) -> Result<(), Error> {
         self.db()
@@ -484,7 +499,14 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                 stream.decode(s.raw.into())?.sequence() == s.position,
                 "position mismatch"
             );
+            // receive checks the original bytes even on a replay. The view
+            // records which frames have already queued their account reports.
             stream.receive(tx, s.raw.into())?;
+            if view(tx, s.session)?.is_some_and(|current| {
+                current.binding == next.binding && current.position >= s.position
+            }) {
+                return Ok(());
+            }
             save(tx, Some(prior), next)?;
             queue(tx, report)
         };
@@ -497,7 +519,9 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                 .map_err(storage)
         } else {
             self.db().write_with(apply).map_err(storage)
-        }
+        }?;
+        self.service.wake_dispatch();
+        Ok(())
     }
     fn page(&self, session: &str, cursor: &str) -> Result<a::Page, Error> {
         let after = if cursor.is_empty() {

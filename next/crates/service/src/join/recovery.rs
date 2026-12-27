@@ -4,7 +4,7 @@ use ledger::Status;
 use rusqlite::OptionalExtension;
 
 impl Joined {
-    fn failure(&self, session: &str) -> Result<Option<ledger::Entry>> {
+    pub(super) fn failure(&self, session: &str) -> Result<Option<ledger::Entry>> {
         let mut cursor = 0;
         let mut first = None;
         loop {

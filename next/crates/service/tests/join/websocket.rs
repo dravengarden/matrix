@@ -166,6 +166,9 @@ async fn dispatch_across_kill() -> Result<()> {
     let mut fake = Machine::new(&store, None);
     let create = json!({"tag":"create","session":"n-a","operation":"one","provider":"fixture","first":"first text"});
     api(&host, &create).await?;
+    // Recover the unclaimed start without another create.
+    host.child.kill().await?;
+    let mut host = Process::start(&cfg).await?;
     let mut ws = online(&host, &key, &encryption).await?;
     let start = command(&mut ws, &store, &mut fake, "ensure_session").await?;
     let mut worker = json!({"session_id":"n-a","worker_epoch":"w","generation":"build","launch":start["session"],"state":"running","last_runtime_seq":1,
@@ -232,5 +235,23 @@ async fn dispatch_across_kill() -> Result<()> {
     );
     assert_eq!(fake.commands().len(), 4);
     assert_eq!(api(&host, &history).await?["items"][1]["text"], "queued");
+    host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "requires the staged session Pack"]
+async fn no_account_stays_held() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = prepare(root.path())?;
+    let mut config: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    config.as_object_mut().unwrap().remove("account");
+    fs::write(&path, config.to_string())?;
+    let host = Process::start(&path).await?;
+    let answer=api(&host,&json!({"tag":"create","session":"n-a","operation":"one","provider":"fixture","first":"first text"})).await?;
+    assert_eq!(answer["start"]["tag"], "held", "{answer}");
+    assert_eq!(
+        api(&host, &json!({"tag":"history","session":"n-a"})).await?["items"][0]["text"],
+        "first text"
+    );
     host.stop().await
 }

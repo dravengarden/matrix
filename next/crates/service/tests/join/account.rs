@@ -1,6 +1,6 @@
 //! Fixture policy and clock adapted from machine-fake at 9362e1cecc.
 //! Exercise account authority on the very same ledger as the session.
-use account_authority::{Authority, Carried, Clock, Login, Now, Policy, Signal, Step};
+use account_authority::{Authority, Carried, Clock, Login, Now, Policy, Step};
 use ledger::Journal;
 use machine_fake::{Guard, Store};
 use machine_link::{Admission, Error, Ledger, Request};
@@ -107,21 +107,8 @@ impl service::join::MachineRoute for Route {
     fn admission(&self, r: &Request) -> Result<Admission, Error> {
         self.transport.admission(r)
     }
-    fn refusal(&self, frame: &machine_wire::MachineFrame) -> Result<Option<Signal>, Error> {
-        if let machine_wire::MachineFrame::Runtime {
-            frame:
-                machine_wire::Frame::WorkerEvent {
-                    event: machine_wire::RuntimeEvent::Update { update, .. },
-                    ..
-                },
-        } = frame
-            && let Some(signal) = update.get("signal")
-        {
-            let name = signal.as_str().unwrap_or("unknown");
-            return Ok(service::join::account_signal(name));
-        }
-        self.transport
-            .refusal("node", frame)
-            .map(|s| s.map(|(_, signal)| signal))
+    fn stop_workers(&self, account: &str) {
+        assert_eq!(account, ACCOUNT);
+        self.transport.pause();
     }
 }

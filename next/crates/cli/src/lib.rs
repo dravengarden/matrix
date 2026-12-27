@@ -30,6 +30,12 @@ enum Action {
         #[arg(allow_hyphen_values = true)]
         text: Body,
     },
+    /// Leave the exact held input in history without evaluating it. Person only.
+    Dismiss {
+        operation: Id,
+        session: Id,
+        input_id: Detail,
+    },
     /// Evaluate the exact held input again after a fix. Only a person may do this.
     Reevaluate {
         operation: Id,
@@ -56,9 +62,16 @@ enum Action {
     /// Check a start or write by its original attempt ID without repeating it.
     Lookup { session: Id, operation: Id },
     /// Show sessions and their start status.
-    List,
+    List {
+        #[arg(long)]
+        after: Option<Count>,
+    },
     /// Show every accepted prompt and its current state.
-    History { session: Id },
+    History {
+        session: Id,
+        #[arg(long)]
+        after: Option<Count>,
+    },
     /// Read the full answer using its history reference and the next character offset.
     Reply {
         session: Id,
@@ -74,7 +87,11 @@ enum Action {
         seconds: u64,
     },
     /// Show outstanding or kept items and their reasons.
-    Reasons { session: Id },
+    Reasons {
+        session: Id,
+        #[arg(long)]
+        after: Option<Count>,
+    },
 }
 
 impl From<Action> for Request {
@@ -148,6 +165,16 @@ impl From<Action> for Request {
                 reference,
                 offset,
             }),
+            Action::Dismiss {
+                operation,
+                session,
+                input_id,
+            } => Self::Dismiss(Dismiss {
+                tag: DismissTag::Dismiss,
+                operation,
+                session,
+                input_id,
+            }),
             Action::Reevaluate {
                 operation,
                 session,
@@ -158,12 +185,22 @@ impl From<Action> for Request {
                 session,
                 input_id,
             }),
-            Action::List => Self::ListSessions(ListSessions { tag: ListTag::List }),
-            Action::History { session } | Action::Wait { session, .. } => Self::History(History {
+            Action::List { after } => Self::ListSessions(ListSessions {
+                after: after.map(|position| PageCursor { position }),
+                tag: ListTag::List,
+            }),
+            Action::History { session, after } => Self::History(History {
+                tag: HistoryTag::History,
+                session,
+                after: after.map(|position| PageCursor { position }),
+            }),
+            Action::Wait { session, .. } => Self::History(History {
+                after: None,
                 tag: HistoryTag::History,
                 session,
             }),
-            Action::Reasons { session } => Self::Reasons(Reasons {
+            Action::Reasons { session, after } => Self::Reasons(Reasons {
+                after: after.map(|position| PageCursor { position }),
                 tag: ReasonsTag::Reasons,
                 session,
             }),
@@ -186,10 +223,12 @@ impl Cli {
             ));
         };
         let deadline = tokio::time::Instant::now() + Duration::from_secs(seconds);
+        let mut after = None;
         loop {
             let read = Self {
                 endpoint: self.endpoint,
                 action: Action::History {
+                    after,
                     session: session.clone(),
                 },
             };
@@ -204,11 +243,15 @@ impl Cli {
             let Response::RecordPage(page) = reply else {
                 return Ok((1, serde_json::json!(reply)));
             };
-            let item = page
-                .items
-                .iter()
-                .find(|item| item.prompt == prompt)
-                .ok_or("prompt absent from history")?;
+            let Some(item) = page.items.iter().find(|item| item.prompt == prompt) else {
+                after = Some(
+                    page.next
+                        .map(|cursor| cursor.position)
+                        .filter(|n| *n > after.unwrap_or(0))
+                        .ok_or("prompt absent from history")?,
+                );
+                continue;
+            };
             match &item.state {
                 Visible::Delivered(_) => return Ok((0, serde_json::json!(item))),
                 Visible::Held(_) | Visible::Unknown(_) => return Ok((3, serde_json::json!(item))),

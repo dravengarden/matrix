@@ -132,6 +132,18 @@ impl Fake {
 impl Backend for Fake {
     async fn execute(&self, caller: Caller, request: Request) -> Result<Response, Problem> {
         request.validate()?;
+        let command = request.key().is_some();
+        self.execute_inner(caller, request).map_err(|mut e| {
+            // The in-memory fixture returns domain errors before inserting its receipt.
+            if command && e.field != "state" && !e.rule.starts_with("not accepted: ") {
+                e.rule = format!("not accepted: {}", e.rule);
+            }
+            e
+        })
+    }
+}
+impl Fake {
+    fn execute_inner(&self, caller: Caller, request: Request) -> Result<Response, Problem> {
         let mut memory = self
             .state
             .lock()
@@ -225,6 +237,7 @@ fn approval(request: &str, sequence: u64) -> Approval {
         request: request.into(),
         epoch: 1,
         sequence,
+        reference: None,
         question: "Deliver this fixture prompt?".into(),
         options: vec!["allow".into(), "deny".into()],
     }
@@ -321,6 +334,7 @@ impl Session {
             });
         }
         RecordPage {
+            next: None,
             tag: RecordTag::Record,
             summary,
             items,
@@ -350,6 +364,7 @@ impl Memory {
         let session = match request {
             Request::ListSessions(_) => {
                 return Ok(Response::Listing(Listing {
+                    next: None,
                     tag: ListingTag::Listing,
                     sessions: self
                         .sessions
@@ -480,7 +495,7 @@ impl Memory {
                     stage: Stage::Pending,
                 });
             }
-            Request::Reevaluate(_) | Request::Resume(_) => {
+            Request::Dismiss(_) | Request::Reevaluate(_) | Request::Resume(_) => {
                 return Err(problem(
                     "session",
                     "no stopped queue in the basic fixture",

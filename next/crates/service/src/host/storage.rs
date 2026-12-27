@@ -2,10 +2,10 @@
 use super::{Config, machine::Machines, now};
 use crate::join::{self, Joined, MachineJournal, MachineRoute, StartGate};
 use account_authority::{self as ac, Clock};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use ledger::Journal;
 use machine_link::{Action, Admission, Error, Gate, Ledger, Request, Session};
-use machine_wire::{MachineFrame, StartSession, WorkerSnapshot};
+use machine_wire::{StartSession, WorkerSnapshot};
 use std::{
     sync::{
         Arc,
@@ -133,7 +133,7 @@ impl Route {
         MachineJournal::new(self.service.clone(), self.clone(), self.authority.clone())
     }
     pub fn wake(&self) {
-        self.service.wake();
+        self.service.wake_dispatch();
     }
     // A snapshot selects an epoch for replay. Only the committed Ready event
     // proves a start. A foreign launch cannot provide that proof.
@@ -200,24 +200,8 @@ impl MachineRoute for Route {
             write_ms: a.policy.write_ms,
         })
     }
-    fn refusal(&self, f: &MachineFrame) -> Result<Option<ac::Signal>, Error> {
-        let Some(a) = &self.account else {
-            return Ok(None);
-        };
-        let Some(refusal) = join::account_refusal(
-            &self.journal(),
-            &self.scope,
-            &a.place.machine,
-            &self.machine,
-            f,
-        )?
-        else {
-            return Ok(None);
-        };
-        if refusal.stop_workers {
-            self.guard.paused.store(true, Ordering::Release);
-        }
-        Ok(Some(refusal.signal))
+    fn stop_workers(&self, _: &str) {
+        self.guard.paused.store(true, Ordering::Release);
     }
 }
 
@@ -257,6 +241,7 @@ pub(super) fn connect(
     let configured = account.clone();
     let service = Joined::new(db.clone(), catalog, scope.clone())
         .with_clock(now)
+        .hosted()
         .with_admission(move |_| {
             let Some(a) = &configured else {
                 return StartGate::Held;
@@ -293,36 +278,24 @@ pub(super) fn connect(
         let peers = machines.clone();
         let joined = service.clone();
         tokio::spawn(async move {
+            let link = peers.link(&a.place.machine);
+            let bind = |request: &Request| {
+                if !guard.valid()
+                    || joined.provider_id(&request.attempt.session).as_ref().ok()
+                        != Some(&a.provider)
+                {
+                    return false;
+                }
+                request.action != Action::Start || link.bind(a.binding(&scope, request)).is_ok()
+            };
             let mut stop = stop;
-            let mut tick = tokio::time::interval(Duration::from_millis(500));
-            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            loop {
-                tokio::select! {biased;
-                    _=stop.changed()=>break,
-                    _=tick.tick()=>{},
-                    _=joined.wait_pending()=>{},
-                }
-                if db.needs_review() {
-                    continue;
-                }
-                if joined.recover(now()).await.is_err() {
-                    eprintln!("session recovery pending");
-                    continue;
-                }
-                joined.recovered();
-                let Ok(sessions) = joined.pending_sessions() else {
-                    continue;
-                };
-                if let Some(link) = peers.online(&a.place.machine) {
-                    for id in sessions {
-                        if !guard.valid() {
-                            break;
-                        }
-                        if dispatch(&joined, &id, &a, &scope, link).await.is_err() {
-                            eprintln!("Machine dispatch pending")
-                        }
-                    }
-                }
+            while joined
+                .dispatch_bound(link, stop.clone(), bind)
+                .await
+                .is_err()
+            {
+                eprintln!("Machine recovery pending");
+                tokio::select! {_=stop.changed()=>break,_=tokio::time::sleep(Duration::from_secs(1))=>{}}
             }
             if authority.close().is_err() {
                 eprintln!("account close incomplete")
@@ -330,29 +303,4 @@ pub(super) fn connect(
         });
     }
     Ok((service, machines))
-}
-async fn dispatch(
-    service: &Joined,
-    id: &str,
-    a: &Account,
-    scope: &str,
-    link: &machine_link::Link<Adapter>,
-) -> Result<()> {
-    let Some(ticket) = service.reserve(id)? else {
-        return Ok(());
-    };
-    if service.provider_id(id)? != a.provider {
-        return Ok(());
-    }
-    if ticket.request().action == Action::Start {
-        link.bind(a.binding(scope, ticket.request()))
-            .ok()
-            .context("binding refused")?;
-    }
-    let outcome = ticket.send(link).await?;
-    if !matches!(outcome, actor_contract::Outcome::NotWritten(ref n) if n.proof.starts_with("waiting-"))
-    {
-        service.wake();
-    }
-    Ok(())
 }

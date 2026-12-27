@@ -100,6 +100,8 @@ pub struct Approval {
     pub sequence: Count,
     pub request: Id,
     pub question: Body,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reference: Option<Detail>,
     pub options: Options,
 }
 impl<'de> serde::Deserialize<'de> for Approval {
@@ -112,6 +114,8 @@ impl<'de> serde::Deserialize<'de> for Approval {
             sequence: Count,
             request: Id,
             question: Body,
+            #[serde(default, deserialize_with = "present")]
+            reference: Option<Detail>,
             options: Options,
         }
         let wire: Wire = object(d)?;
@@ -147,6 +151,14 @@ impl<'de> serde::Deserialize<'de> for Approval {
                 wire.question.chars().count()
             )));
         }
+        for value in wire.reference.as_slice() {
+            if value.chars().count() > 512 {
+                return Err(serde::de::Error::custom(format!(
+                    "Approval.reference: expected length <= 512, got {:?}",
+                    value.chars().count()
+                )));
+            }
+        }
         if wire.options.len() > 16 {
             return Err(serde::de::Error::custom(format!(
                 "Approval.options: expected length <= 16, got {:?}",
@@ -174,6 +186,7 @@ impl<'de> serde::Deserialize<'de> for Approval {
             sequence: wire.sequence,
             request: wire.request,
             question: wire.question,
+            reference: wire.reference,
             options: wire.options,
         })
     }
@@ -494,6 +507,82 @@ impl TryFrom<String> for DeliveredTag {
 pub type Detail = String;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Dismiss {
+    pub tag: DismissTag,
+    pub operation: Id,
+    pub session: Id,
+    pub input_id: Detail,
+}
+impl<'de> serde::Deserialize<'de> for Dismiss {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            tag: DismissTag,
+            operation: Id,
+            session: Id,
+            input_id: Detail,
+        }
+        let wire: Wire = object(d)?;
+
+        if wire.operation.len() > 128
+            || !wire.operation.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.operation.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "Dismiss.operation: expected Id token up to 128, got {:?}",
+                wire.operation
+            )));
+        }
+        if wire.session.len() > 128
+            || !wire.session.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.session.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "Dismiss.session: expected Id token up to 128, got {:?}",
+                wire.session
+            )));
+        }
+        if wire.input_id.chars().count() > 512 {
+            return Err(serde::de::Error::custom(format!(
+                "Dismiss.input_id: expected length <= 512, got {:?}",
+                wire.input_id.chars().count()
+            )));
+        }
+        Ok(Self {
+            tag: wire.tag,
+            operation: wire.operation,
+            session: wire.session,
+            input_id: wire.input_id,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub enum DismissTag {
+    #[serde(rename = "dismiss")]
+    Dismiss,
+}
+impl TryFrom<String> for DismissTag {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, String> {
+        match value.as_str() {
+            "dismiss" => Ok(Self::Dismiss),
+            _ => Err(format!("expected DismissTag, got {:?}", value)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Ended {
     pub tag: EndedTag,
     pub reason: Detail,
@@ -654,6 +743,8 @@ impl TryFrom<String> for HeldTag {
 pub struct History {
     pub tag: HistoryTag,
     pub session: Id,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after: Option<PageCursor>,
 }
 impl<'de> serde::Deserialize<'de> for History {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -662,6 +753,8 @@ impl<'de> serde::Deserialize<'de> for History {
         struct Wire {
             tag: HistoryTag,
             session: Id,
+            #[serde(default, deserialize_with = "present")]
+            after: Option<PageCursor>,
         }
         let wire: Wire = object(d)?;
 
@@ -681,6 +774,7 @@ impl<'de> serde::Deserialize<'de> for History {
         Ok(Self {
             tag: wire.tag,
             session: wire.session,
+            after: wire.after,
         })
     }
 }
@@ -812,6 +906,8 @@ impl TryFrom<String> for KeptTag {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct ListSessions {
     pub tag: ListTag,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after: Option<PageCursor>,
 }
 impl<'de> serde::Deserialize<'de> for ListSessions {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -819,9 +915,15 @@ impl<'de> serde::Deserialize<'de> for ListSessions {
         #[serde(deny_unknown_fields)]
         struct Wire {
             tag: ListTag,
+            #[serde(default, deserialize_with = "present")]
+            after: Option<PageCursor>,
         }
         let wire: Wire = object(d)?;
-        Ok(Self { tag: wire.tag })
+
+        Ok(Self {
+            tag: wire.tag,
+            after: wire.after,
+        })
     }
 }
 
@@ -845,6 +947,8 @@ impl TryFrom<String> for ListTag {
 pub struct Listing {
     pub tag: ListingTag,
     pub sessions: Sessions,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next: Option<PageCursor>,
 }
 impl<'de> serde::Deserialize<'de> for Listing {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -853,6 +957,8 @@ impl<'de> serde::Deserialize<'de> for Listing {
         struct Wire {
             tag: ListingTag,
             sessions: Sessions,
+            #[serde(default, deserialize_with = "present")]
+            next: Option<PageCursor>,
         }
         let wire: Wire = object(d)?;
 
@@ -865,6 +971,7 @@ impl<'de> serde::Deserialize<'de> for Listing {
         Ok(Self {
             tag: wire.tag,
             sessions: wire.sessions,
+            next: wire.next,
         })
     }
 }
@@ -1007,6 +1114,30 @@ impl TryFrom<String> for LookupTag {
 }
 
 pub type Options = Vec<Id>;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct PageCursor {
+    pub position: Count,
+}
+impl<'de> serde::Deserialize<'de> for PageCursor {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            position: Count,
+        }
+        let wire: Wire = object(d)?;
+        if !(0..=9007199254740991).contains(&wire.position) {
+            return Err(serde::de::Error::custom(format!(
+                "PageCursor.position: expected 0..=9007199254740991, got {:?}",
+                wire.position
+            )));
+        }
+        Ok(Self {
+            position: wire.position,
+        })
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Pending {
@@ -1295,6 +1426,8 @@ impl TryFrom<String> for ReadyTag {
 pub struct Reasons {
     pub tag: ReasonsTag,
     pub session: Id,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after: Option<PageCursor>,
 }
 impl<'de> serde::Deserialize<'de> for Reasons {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -1303,6 +1436,8 @@ impl<'de> serde::Deserialize<'de> for Reasons {
         struct Wire {
             tag: ReasonsTag,
             session: Id,
+            #[serde(default, deserialize_with = "present")]
+            after: Option<PageCursor>,
         }
         let wire: Wire = object(d)?;
 
@@ -1322,6 +1457,7 @@ impl<'de> serde::Deserialize<'de> for Reasons {
         Ok(Self {
             tag: wire.tag,
             session: wire.session,
+            after: wire.after,
         })
     }
 }
@@ -1347,6 +1483,8 @@ pub struct RecordPage {
     pub tag: RecordTag,
     pub summary: Summary,
     pub items: Entries,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next: Option<PageCursor>,
 }
 impl<'de> serde::Deserialize<'de> for RecordPage {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -1356,6 +1494,8 @@ impl<'de> serde::Deserialize<'de> for RecordPage {
             tag: RecordTag,
             summary: Summary,
             items: Entries,
+            #[serde(default, deserialize_with = "present")]
+            next: Option<PageCursor>,
         }
         let wire: Wire = object(d)?;
 
@@ -1369,6 +1509,7 @@ impl<'de> serde::Deserialize<'de> for RecordPage {
             tag: wire.tag,
             summary: wire.summary,
             items: wire.items,
+            next: wire.next,
         })
     }
 }
@@ -1599,6 +1740,7 @@ impl TryFrom<String> for ReplyTag {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(untagged)]
 pub enum Request {
+    Dismiss(Dismiss),
     Reevaluate(Reevaluate),
     ReadReply(ReadReply),
     Resume(Resume),

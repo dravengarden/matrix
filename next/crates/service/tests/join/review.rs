@@ -17,7 +17,7 @@ async fn setup() -> Result<(tempfile::TempDir, Journal, Joined)> {
     let dir = tempfile::tempdir()?;
     let db = Journal::create(&dir.path().join("db"), &dir.path().join("witness"))?;
     Joined::install_events(&db)?;
-    let service = Joined::new(db.clone(), catalog().await?, "fixture".into());
+    let service = fixture_service(db.clone(), catalog().await?, "fixture".into());
     Ok((dir, db, service))
 }
 fn receive(db: &Journal, pos: u64, raw: &str) -> Result<()> {
@@ -446,5 +446,56 @@ async fn one_invalid_state_does_not_hide_other_text() -> Result<()> {
     assert_eq!(body["items"][0]["state"]["reference"], "original");
     assert_eq!(body["items"][1]["state"]["tag"], "held");
     assert_eq!(body["items"][2]["text"], "last");
+    Ok(())
+}
+
+#[path = "continuity.rs"]
+mod continuity;
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn repeated_long_questions_leave_state_only_after_write() -> Result<()> {
+    let (_dir, db, s) = setup().await?;
+    running(&db, &s, person()).await?;
+    for n in 1..=34 {
+        let request = format!("question-{n}");
+        let title = "🦀".repeat(9000);
+        receive(
+            &db,
+            n + 1,
+            &event(
+                n,
+                json!({"event":"permission_request","request_id":request,"tool_call":{"title":title},"options":[{"option_id":"yes"}]}),
+            ),
+        )?;
+        s.follow("n-a", "w", 4).await?;
+        assert_eq!(
+            history(&s).await?["items"][0]["state"]["approval"]["request"],
+            request
+        );
+        call(&s,json!({"tag":"approve","session":"n-a","operation":format!("answer-{n}"),"request":request,"epoch":1,"sequence":n,"option":"yes"})).await?;
+        let state = db.read("session:n-a", None)?.unwrap().proposal.state;
+        assert!(!state.contains('🦀'));
+        assert_eq!(
+            serde_json::from_str::<Value>(&state)?["decisions"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        let claim = fixture_claim(&db, &s, "n-a")?;
+        s.record_result(
+            &claim.request().attempt,
+            &Outcome::Written(a::Written {
+                tag: a::WrittenTag::Written,
+            }),
+        )?;
+        s.step("n-a", 5).await?;
+        let state = db.read("session:n-a", None)?.unwrap().proposal.state;
+        assert_eq!(
+            serde_json::from_str::<Value>(&state)?["decisions"],
+            json!([])
+        );
+    }
     Ok(())
 }
