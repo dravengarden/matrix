@@ -1,8 +1,7 @@
 import { askQueue, waitingTexts } from "./after-stop.ts";
 import { el, line, button } from "./dom.ts";
-import { loginPanel } from "./login-panel.ts";
+import { command, refreshAccount, showSessions, signedOut } from "./access.ts";
 import type { History as T_RecordPage, WorkerView } from "./worker.ts";
-import { accountPanel } from "./account.ts";
 import {
   type Write,
   sameAction,
@@ -25,7 +24,6 @@ import {
   promptLabels,
   startLabels,
   approval,
-  command,
   Refused,
   InProgress,
 } from "./api.ts";
@@ -35,7 +33,11 @@ function show(id: string, message: string) {
   node.textContent = message;
 }
 const name = el<HTMLInputElement>("name"),
-  source = el<HTMLInputElement>("source");
+  source = el<HTMLSelectElement>("source");
+function newSessionId() {
+  return "n-" + crypto.randomUUID();
+}
+name.value = newSessionId();
 const first = el<HTMLTextAreaElement>("first"),
   text = el<HTMLTextAreaElement>("text");
 const scroll = el("scroll"),
@@ -480,7 +482,8 @@ function render() {
   const locked = busy() || !fresh || page?.summary.start.tag !== "ready";
   el<HTMLButtonElement>("send").disabled = locked || text.value.trim() === "";
   el<HTMLButtonElement>("createButton").disabled = busy() || disconnected;
-  for (const field of [first, name, source]) field.readOnly = active.has("");
+  source.disabled = active.has("");
+  for (const field of [first, name]) field.readOnly = active.has("");
 
   for (const b of document.querySelectorAll(
     "article button, .reason button, #uncertain button, .end",
@@ -504,20 +507,20 @@ function render() {
           : "Ctrl / ⌘ + Enter to send";
 }
 
-const refreshAccount = accountPanel(el("account"), loginPanel(el));
 async function refresh() {
   clearTimeout(timer);
   const token = ++revision;
   const id = selected;
   if (busy() || document.hidden) return;
-  run(refreshAccount());
+  if (signedOut()) return;
   try {
     const [ls, result] = await Promise.allSettled([
       command({ tag: "list" }),
       id === "" ? undefined : command({ tag: "history", session: id }),
     ]);
-    if (token !== revision) return;
+    if (token !== revision || signedOut()) return;
     if (ls.status === "fulfilled" && ls.value.tag === "listing") {
+      showSessions();
       if (!listedOnce) {
         listedOnce = true;
         loadPending();
@@ -528,6 +531,7 @@ async function refresh() {
       if (ls.status === "rejected") throw ls.reason;
       throw new Error("List unavailable");
     }
+    run(refreshAccount());
     if (result.status === "rejected") throw result.reason;
     const record = result.value;
     if (record?.tag === "record") {
@@ -552,7 +556,12 @@ async function refresh() {
     }
     render();
   } catch (e) {
-    if (token !== revision) return;
+    if (token !== revision || signedOut()) return;
+    if (!listedOnce) {
+      show("accessMessage", "Can't reach your sessions. Trying again…");
+      disconnected = true;
+      return;
+    }
     disconnected = !(e instanceof Refused);
     el("live").textContent = !disconnected
       ? "Read refused"
@@ -560,14 +569,11 @@ async function refresh() {
         ? "Reconnecting"
         : "Offline";
     el("live").className = "";
-    if (!initialized) {
-      el("welcome").hidden = false;
-    }
     fresh = false;
     if (e instanceof Refused) show("notice", e.message);
     render();
   } finally {
-    if (token === revision)
+    if (token === revision && !signedOut())
       timer = window.setTimeout(
         () => run(refresh()),
         disconnected || (!fresh && selected !== "") ? 3500 : 1500,
@@ -695,7 +701,7 @@ async function submit(q: Write, retry: boolean) {
     active.delete(session);
     if (submitted && creating) {
       first.value = "";
-      name.value = "";
+      name.value = newSessionId();
     }
     if (submitted && !retry && q.tag === "prompt") {
       const original = q.text;

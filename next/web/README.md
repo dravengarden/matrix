@@ -50,7 +50,7 @@ This preview uses the generated service contract. Use only synthetic data.
 From the new workspace in its Nix shell, start the in-memory fixture.
 
 ```sh
-cargo run --locked -p service -- --fake-person fixture
+cargo run --locked -p service --features test-fixture -- --fake-person codex
 ```
 
 In a second shell, pass its printed port to the page server.
@@ -103,3 +103,18 @@ uses synthetic approvals and replies. It cannot fetch a full transcript.
 
 The fixture limits prompts to 8,192 characters and history to 32 entries.
 Drafts stay in this tab only.
+
+## Page sign-in check
+
+The host serves the browser sign-in route at `/auth/sign-in`. Keep it and
+the callback on the same origin. The command API has no provider discovery
+request yet. This page offers only the configured Codex provider. The
+session ID starts with the required `n-` prefix and can be edited.
+
+From the new workspace in the pinned shell, run the static browser fixture.
+All requests are intercepted, including the simulated return from sign-in.
+
+```sh
+bun web/build.ts
+NODE_PATH="$MATRIX_VISUAL_PLAYWRIGHT" node web/signin.browser.cjs
+```
