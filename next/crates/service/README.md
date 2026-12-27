@@ -267,7 +267,10 @@ An accepted receipt acknowledges intake only.
 History contains one entry per accepted prompt with its full text. The
 fixture asks one question at a time. Read the request ID, options, epoch and
 sequence from the waiting entry. Approve takes those values in that order,
-with one selected option. Stop names a prompt. A stopped or denied item stays
+with one selected option. A form also takes `answer`, one JSON object of at
+most 8,192 characters, together with the option `accept`. The ledger keeps it
+like a prompt, the worker receives `accept:` and the object. A form with a
+field the agent marked as secret is refused. Stop names a prompt. A stopped or denied item stays
 in history with its reason. Reasons omits delivered items. Stop holds the remaining queue, including later prompts, until a person resumes it.
 Resume never sends the stopped item again. A held item needs attention. Running
 and ended items have already been sent. A bad row stays visible as held while

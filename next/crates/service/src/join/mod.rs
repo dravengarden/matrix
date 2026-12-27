@@ -16,6 +16,7 @@ mod machine;
 pub use machine::{MachineJournal, MachineRoute};
 mod end;
 mod events;
+pub(crate) mod form;
 mod idle;
 mod obsolete;
 mod provider;
@@ -150,6 +151,7 @@ fn command(id: &str) -> String {
 #[derive(Clone)]
 struct Intake {
     more: Option<uploads::More>,
+    answer: Option<String>,
     call: Option<calls::Record>,
     notice: Option<calls_notice::Notice>,
     initial: serde_json::Map<String, Value>,
@@ -335,6 +337,10 @@ impl Joined {
         ensure!(
             (!command.create || self.registration(session)?.scope == command.registration.scope)
                 && previous.input == command.input
+                && self
+                    .db
+                    .read_with(|tx| form::stored(tx, session, &command.id))?
+                    == command.answer
                 && self.command_sender(session, &command.id, None)? == command.caller,
             "operation conflict"
         );
@@ -513,6 +519,10 @@ impl Joined {
         }
         let intake = Intake {
             more,
+            answer: match request {
+                Request::Approve(c) => c.answer.clone(),
+                _ => None,
+            },
             call,
             notice,
             initial,

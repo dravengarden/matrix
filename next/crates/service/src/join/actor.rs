@@ -297,6 +297,9 @@ impl Ledger for Host {
                     (session, &i.id, serde_json::to_vec(&i.caller)?),
                 )?;
 if let Some(m)=&i.more {m.save(tx,session,&i.id)?;}
+                if let Some(answer) = &i.answer {
+                    form::save(tx, session, &i.id, answer)?;
+                }
                 if let Some(edit)=&i.edit {
                     queue::save(tx,session,&i.id,edit)?;
                 }

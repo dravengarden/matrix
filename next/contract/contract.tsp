@@ -34,7 +34,9 @@ model Attempt { attempt_id: Id; session: Id; epoch: Number; number: AttemptNumbe
 model AttemptRef { attempt_id: Id; session: Id; epoch: Number; }
 alias AnswerPermissionTag = "answer_permission";
 model AnswerIntent { tag: AnswerPermissionTag; attempt: AttemptRef; answer_id: Id; request_id: Id; option_id: Id; }
-model AnswerPermission { tag: AnswerPermissionTag; attempt: Attempt; answer_id: Id; request_id: Id; option_id: Id; }
+// Only native code adds the content a person typed into a form. A Pack never sees it.
+alias AnswerText = Text<8192>;
+model AnswerPermission { tag: AnswerPermissionTag; attempt: Attempt; answer_id: Id; request_id: Id; option_id: Id; answer?: AnswerText; }
 
 enum EffectClass { repeatable, lookup, never_repeat }
 model Effect { effect_id: Id; kind: Id; class: EffectClass; payload: Payload; }

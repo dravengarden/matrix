@@ -339,6 +339,7 @@ fn permission(store: &Store) -> AnswerPermission {
         answer_id: "answer".into(),
         request_id: "request".into(),
         option_id: "yes".into(),
+        answer: None,
     }
 }
 

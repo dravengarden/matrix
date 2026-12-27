@@ -184,6 +184,8 @@ pub struct AnswerPermission {
     pub answer_id: Id,
     pub request_id: Id,
     pub option_id: Id,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answer: Option<AnswerText>,
 }
 impl<'de> serde::Deserialize<'de> for AnswerPermission {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -195,6 +197,8 @@ impl<'de> serde::Deserialize<'de> for AnswerPermission {
             answer_id: Id,
             request_id: Id,
             option_id: Id,
+            #[serde(default, deserialize_with = "present")]
+            answer: Option<AnswerText>,
         }
         let wire: Wire = object(d)?;
 
@@ -237,12 +241,21 @@ impl<'de> serde::Deserialize<'de> for AnswerPermission {
                 wire.option_id
             )));
         }
+        for value in wire.answer.as_slice() {
+            if value.chars().count() > 8192 {
+                return Err(serde::de::Error::custom(format!(
+                    "AnswerPermission.answer: expected length <= 8192, got {:?}",
+                    value.chars().count()
+                )));
+            }
+        }
         Ok(Self {
             tag: wire.tag,
             attempt: wire.attempt,
             answer_id: wire.answer_id,
             request_id: wire.request_id,
             option_id: wire.option_id,
+            answer: wire.answer,
         })
     }
 }
@@ -262,6 +275,8 @@ impl TryFrom<String> for AnswerPermissionTag {
         }
     }
 }
+
+pub type AnswerText = String;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Attempt {

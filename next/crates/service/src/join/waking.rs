@@ -90,6 +90,7 @@ impl Joined {
         // and epoch check make a stale wake harmless after an edit or restart.
         let i = Intake {
             more: None,
+            answer: None,
             call: None,
             notice: None,
             initial: Default::default(),

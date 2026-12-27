@@ -240,6 +240,19 @@ export function decodeActivity(raw: unknown): T_Activity | Refusal {
   return raw === "idle" || raw === "busy" || raw === "starting" || raw === "stopping" ? raw : new Refusal("", "idle | busy | starting | stopping", raw);
 }
 
+export type T_AnswerInput = string & { readonly [brand]: "Service.AnswerInput" };
+
+export function isAnswerInput(raw: unknown): raw is T_AnswerInput {
+  return typeof raw === "string" && raw.isWellFormed() && Array.from(raw).length <= 65536;
+}
+export function makeAnswerInput(raw: unknown): T_AnswerInput | Refusal {
+  return isAnswerInput(raw) ? raw : new Refusal("", "AnswerInput", raw);
+}
+
+export function decodeAnswerInput(raw: unknown): T_AnswerInput | Refusal {
+  return makeAnswerInput(raw);
+}
+
 export type T_ApprovalTag = "approval";
 
 export function decodeApprovalTag(raw: unknown): T_ApprovalTag | Refusal {
@@ -321,11 +334,11 @@ export function decodeApproveTag(raw: unknown): T_ApproveTag | Refusal {
   return raw === "approve" ? raw : refusal;
 }
 
-export type T_Approve = { readonly tag: T_ApproveTag; readonly operation: T_Id; readonly session: T_Id; readonly epoch: T_Count; readonly sequence: T_Count; readonly request: T_Id; readonly option: T_Id };
+export type T_Approve = { readonly tag: T_ApproveTag; readonly operation: T_Id; readonly session: T_Id; readonly epoch: T_Count; readonly sequence: T_Count; readonly request: T_Id; readonly option: T_Id; readonly answer?: T_AnswerInput };
 
 export function decodeApprove(raw: unknown): T_Approve | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "operation", "session", "epoch", "sequence", "request", "option"];
+  const keys: readonly string[] = ["tag", "operation", "session", "epoch", "sequence", "request", "option", "answer"];
   for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
   const v_tag = decodeApproveTag(raw["tag"]);
@@ -348,7 +361,9 @@ export function decodeApprove(raw: unknown): T_Approve | Refusal {
   if (!Object.hasOwn(raw, "option")) return new Refusal("option", "required");
   const v_option = decodeId(raw["option"]);
   if (v_option instanceof Refusal) return v_option.at("option");
-  return { tag: v_tag, operation: v_operation, session: v_session, epoch: v_epoch, sequence: v_sequence, request: v_request, option: v_option };
+  const v_answer = Object.hasOwn(raw, "answer") ? decodeAnswerInput(raw["answer"]) : undefined;
+  if (v_answer instanceof Refusal) return v_answer.at("answer");
+  return { tag: v_tag, operation: v_operation, session: v_session, epoch: v_epoch, sequence: v_sequence, request: v_request, option: v_option, ...(v_answer === undefined ? {} : { answer: v_answer }) };
 }
 
 export type T_UploadKind = "image" | "file";

@@ -303,7 +303,10 @@ impl<L: Ledger> WorkerLink for Link<L> {
             Action::Permission {
                 answer: answer.answer_id.clone(),
                 request: answer.request_id.clone(),
-                option: answer.option_id.clone(),
+                option: answer.answer.as_ref().map_or_else(
+                    || answer.option_id.clone(),
+                    |content| format!("{}:{content}", answer.option_id),
+                ),
             },
         )
     }

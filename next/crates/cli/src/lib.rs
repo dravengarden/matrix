@@ -71,6 +71,9 @@ enum Action {
         option: Id,
         epoch: Count,
         sequence: Count,
+        /// JSON object with the answers of a form. Only together with accept.
+        #[arg(long)]
+        answer: Option<String>,
     },
     /// Check a start or write by its original attempt ID without repeating it.
     Lookup { session: Id, operation: Id },
@@ -170,6 +173,7 @@ impl From<Action> for Request {
                 option,
                 epoch,
                 sequence,
+                answer,
             } => Self::Approve(Approve {
                 tag: ApproveTag::Approve,
                 operation,
@@ -178,6 +182,7 @@ impl From<Action> for Request {
                 option,
                 epoch,
                 sequence,
+                answer,
             }),
             Action::Lookup { session, operation } => Self::Lookup(Lookup {
                 tag: LookupTag::Lookup,
