@@ -23,7 +23,21 @@ fn result_is_atomic_and_unique() {
 #[test]
 fn restored_directory_requires_recorded_release() {
     let (dir, path, mut db) = fixture();
-    db.save("s", 0, &snapshot(1)).unwrap();
+    let before = State {
+        rev: 1,
+        run: 2,
+        owner: account_authority::Owner::New,
+        looping: false,
+        strangers: false,
+        crashes: vec![account_authority::Stamp {
+            run: 2,
+            boot: None,
+            up_ms: 17,
+        }],
+        ..State::default()
+    };
+    db.save("s", 0, &serde_json::to_vec(&before).unwrap())
+        .unwrap();
     prepared(&mut db);
     drop(db);
     let saved = dir.path().join("copy");
@@ -50,7 +64,10 @@ fn restored_directory_requires_recorded_release() {
     assert!(db.claim("s", "a", None, &reference("e")).is_err());
     assert!(db.unclaimed(0, 1).unwrap().is_empty());
     let state = State::read(&db.load("s").unwrap().unwrap()).unwrap();
-    assert!(state.looping && state.used.spent);
+    assert_eq!(state.rev, before.rev + 1);
+    assert_eq!(state.crashes, before.crashes);
+    assert_eq!(state.owner, account_authority::Owner::Unknown);
+    assert!(state.looping && state.strangers && state.used.spent);
     assert_eq!(
         db.read_with(
             |tx| Ok(tx.query_row("SELECT reviewer FROM reviews", [], |r| r
