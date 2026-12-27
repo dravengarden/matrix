@@ -52,7 +52,12 @@ fn target(
             && r.request.attempt.session == session
             && !r.reviewed
             && (repeat
-                || (v.unreachable
+                || (active && v.turn.as_deref() == Some(id))
+                || (!v.exited
+                    && !v.worker_fault
+                    && v.binding.worker.is_some()
+                    && (v.unreachable || v.ready.is_some())
+                    && v.turn.as_deref().is_none_or(|t| t == id)
                     && super::anyway::latest(tx, session, &v)?.as_deref() == Some(id))
                 || ((active || v.exited)
                     && (dismissed || stopping || matches!(r.outcome, a::Outcome::Unknown(_)))))
@@ -121,6 +126,33 @@ impl Joined {
         })
     }
 
+    /// Candidate for a person's End command. Recheck on command commit.
+    pub fn end_target(&self, s: &str) -> Result<Option<String>> {
+        if self.db.needs_review() {
+            return Ok(None);
+        }
+        let reg = self.registration(s)?;
+        self.db.read_with(|tx| {
+            let Some(v) = machine::view(tx, s)? else {
+                return Ok(None);
+            };
+            if v.exited
+                || v.worker_fault
+                || v.binding.worker.is_none()
+                || self.check_end_provider(&reg, &v).is_err()
+            {
+                return Ok(None);
+            }
+            let Some(id) = super::anyway::latest(tx, s, &v)? else {
+                return Ok(None);
+            };
+            if target(tx, &self.scope, s, &id, false).is_err() {
+                return Ok(None);
+            }
+            Ok(Some(id))
+        })
+    }
+
     pub(super) fn end_worker(&self, owner: &Principal, q: &EndWorker) -> Result<Response> {
         ensure!(matches!(owner, Principal::Person(_)), "person required");
         let s = &q.session;
@@ -144,15 +176,46 @@ impl Joined {
         let current = self.db.read(&key(s), None)?.context("unknown session")?;
         let state: Value = serde_json::from_str(&current.proposal.state)?;
         let active = state["cursor"]["attempt_id"] == q.attempt_id;
+        let v = self
+            .db
+            .read_with(|tx| target(tx, &self.scope, s, &q.attempt_id, active))?;
+        self.enqueue_end(q, &v, command(&q.operation), |tx| {
+            let v = target(tx, &self.scope, s, &q.attempt_id, active)?;
+            if v.unreachable {
+                self.check_end_provider(&reg, &v)?;
+            }
+            ensure!(
+                !tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM service_ops WHERE session=? AND id=?)",
+                    (s, command(&q.operation)),
+                    |r| r.get::<_, bool>(0)
+                )?,
+                "operation conflict"
+            );
+            tx.execute(
+                "INSERT INTO service_reviews VALUES(?,?,?,?)",
+                (s, &q.operation, &q.attempt_id, principal),
+            )?;
+            Ok(())
+        })?;
+        Ok(receipt)
+    }
+
+    fn enqueue_end(
+        &self,
+        q: &EndWorker,
+        v: &View,
+        input_id: String,
+        check: impl FnOnce(&Transaction<'_>) -> Result<()>,
+    ) -> Result<()> {
+        let s = &q.session;
+        let worker = v.binding.worker.as_ref().context("no worker")?;
+        let cancel = !v.unreachable && v.turn.as_ref() == Some(&q.attempt_id);
         let actor = format!("end:{s}");
         let rev = self
             .db
             .read(&actor, None)?
             .map_or(0, |t| t.expected_rev + 1);
-        let cancel = self.db.read_with(|tx| {
-            let v = target(tx, &self.scope, s, &q.attempt_id, active)?;
-            Ok(!v.unreachable && v.turn.as_ref() == Some(&q.attempt_id))
-        })?;
         let id = format!("end:{s}:{}", rev + 1);
         let (id, kind) = if cancel {
             (format!("cancel:{id}"), "end_cancel")
@@ -162,7 +225,7 @@ impl Joined {
         let input = serde_json::to_string(q)?;
         let turn = serde_json::from_value(
             json!({"actor":actor,"expected_rev":rev,"source_pos":rev+1,
-            "input_id":command(&q.operation),"proposal":{"state":"{}","log":[],"messages":[],"timers":[],
+            "input_id":input_id,"proposal":{"state":"{}","log":[],"messages":[],"timers":[],
             "answer":{"tag":"accepted"},"effects":[{"effect_id":id,"kind":kind,"class":"never_repeat","payload":input}]}}),
         )?;
         let result = self.db.clone().command_with(
@@ -172,27 +235,8 @@ impl Joined {
                 payload: input,
             }),
             |tx| {
-                let v = target(tx, &self.scope, s, &q.attempt_id, active)?;
-                ensure!(
-                    cancel == (!v.unreachable && v.turn.as_ref() == Some(&q.attempt_id)),
-                    "worker changed"
-                );
-                if v.unreachable {
-                    self.check_end_provider(&reg, &v)?;
-                }
-                let worker = v.binding.worker.as_ref().context("no matching worker")?;
-                ensure!(
-                    !tx.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM service_ops WHERE session=? AND id=?)",
-                        (s, command(&q.operation)),
-                        |r| r.get::<_, bool>(0)
-                    )?,
-                    "operation conflict"
-                );
-                tx.execute(
-                    "INSERT INTO service_reviews VALUES(?,?,?,?)",
-                    (s, &q.operation, &q.attempt_id, principal),
-                )?;
+                ensure!(machine::view(tx, s)?.as_ref() == Some(v), "worker changed");
+                check(tx)?;
                 // Repoint only after the prior control has a durable attempt.
                 // Its receipt remains available under the original operation.
                 ensure!(tx.execute(
@@ -202,12 +246,61 @@ impl Joined {
                      AND EXISTS(SELECT 1 FROM attempts WHERE attempt_id=service_ends.effect)",
                     (s, v.binding.epoch, worker, &q.attempt_id, &id, v.exited),
                 )?==1, "worker not resolved");
-                exited(tx, &v)
+                exited(tx, v)
             },
         )?;
         ensure!(result == a::Commit::Committed, "concurrent change");
         self.wake_dispatch();
-        Ok(receipt)
+        Ok(())
+    }
+
+    pub(super) fn end_account_workers(&self, pending: &mut Vec<String>) -> Result<()> {
+        let workers=self.db.read_with(|tx|{
+            if !suspended(tx,&self.scope)? {return Ok(Vec::new())}
+            let mut stmt=tx.prepare("SELECT session,body FROM link_views JOIN service_runs r USING(session)
+              WHERE r.exited=0 AND NOT EXISTS(SELECT 1 FROM service_ends e WHERE e.session=r.session AND e.epoch=r.epoch)")?;
+            Ok(stmt.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,Vec<u8>>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?)
+        })?;
+        for (s, bytes) in workers {
+            if self.end_suspended(&s, &bytes).is_err() {
+                self.dispatch_status(&s, true)?;
+                pending.push(s);
+            }
+        }
+        Ok(())
+    }
+
+    fn end_suspended(&self, s: &str, bytes: &[u8]) -> Result<()> {
+        let v: View = serde_json::from_slice(bytes)?;
+        if v.binding.account != self.scope || v.binding.worker.is_none() || v.exited {
+            return Ok(());
+        }
+        let target = match &v.turn {
+            Some(turn) => turn.clone(),
+            None => self
+                .db
+                .read_with(|tx| super::anyway::latest(tx, s, &v))?
+                .context("missing worker target")?,
+        };
+        let operation = format!("account:{}", v.binding.epoch);
+        let q = EndWorker {
+            tag: EndWorkerTag::EndWorker,
+            operation: operation.clone(),
+            session: s.into(),
+            attempt_id: target,
+        };
+        self.enqueue_end(&q, &v, operation, |tx| {
+            ensure!(
+                suspended(tx, &self.scope)?
+                    && !tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM service_ends WHERE session=? AND epoch=?)",
+                        (s, v.binding.epoch),
+                        |r| r.get::<_, bool>(0)
+                    )?,
+                "suspension changed"
+            );
+            Ok(())
+        })
     }
 
     // Retire native control results without passing them to the session Pack.
@@ -331,79 +424,18 @@ impl Joined {
     }
 }
 
-impl Joined {
-    // Use the same target check as End. A prompt ID from the page alone
-    // cannot identify a worker. The command checks again inside its commit.
-    pub(super) fn worker_view(&self, s: &str, reg: &Registration) -> Result<Option<WorkerView>> {
-        if self.db.needs_review() {
-            return Ok(None);
-        }
-        let Some(turn) = self.db.read(&key(s), None)? else {
-            return Ok(None);
-        };
-        let state: Value = serde_json::from_str(&turn.proposal.state)?;
-        self.db.read_with(|tx| {
-            let Some(v) = machine::view(tx, s)? else {
-                return Ok(None);
-            };
-            let Some(w) = &v.binding.worker else {
-                return Ok(None);
-            };
-            if v.binding.account != self.scope || v.worker_fault {
-                return Ok(None);
-            }
-            let end: Option<String> = tx
-                .query_row(
-                    "SELECT target FROM service_ends WHERE session=? AND epoch=? AND worker=?",
-                    (s, v.binding.epoch, w),
-                    |row| row.get(0),
-                )
-                .optional()?;
-            if v.exited {
-                let confirmed = tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM service_hibernated WHERE session=? AND worker=?)",
-                    (s, w),
-                    |r| r.get::<_, bool>(0),
-                )?;
-                if !confirmed && anyway::closed(tx, s, w)? {
-                    return Ok(None);
-                }
-                return Ok(end.map(|attempt_id| WorkerView {
-                    attempt_id,
-                    state: WorkerState::Ended,
-                    reason: None,
-                }));
-            }
-            let id = if let Some(id) = &end {
-                id.clone()
-            } else if v.unreachable {
-                let Some(id) = anyway::latest(tx, s, &v)? else {
-                    return Ok(None);
-                };
-                id
-            } else {
-                let Some(id) = state["cursor"]["attempt_id"].as_str() else {
-                    return Ok(None);
-                };
-                id.to_owned()
-            };
-            if target(tx, &self.scope, s, &id, state["cursor"]["attempt_id"] == id).is_err()
-                || (v.unreachable && self.check_end_provider(reg, &v).is_err())
-            {
-                return Ok(None);
-            }
-            let state = if v.unreachable {
-                WorkerState::Unknown
-            } else if end.is_some() {
-                WorkerState::Ending
-            } else {
-                WorkerState::Available
-            };
-            Ok(Some(WorkerView {
-                attempt_id: id,
-                state,
-                reason: None,
-            }))
+// This is the durable hold set by the host's suspension and policy rules.
+// A normal quota hold must never end workers.
+fn suspended(tx: &Transaction<'_>, scope: &str) -> Result<bool> {
+    let bytes: Option<Vec<u8>> = tx
+        .query_row("SELECT state FROM snapshots WHERE scope=?", [scope], |r| {
+            r.get(0)
         })
-    }
+        .optional()?;
+    let Some(bytes) = bytes else { return Ok(false) };
+    let state = account_authority::State::read(&bytes).map_err(anyhow::Error::msg)?;
+    Ok(state
+        .holds
+        .iter()
+        .any(|h| h.reason == "end_account_workers"))
 }

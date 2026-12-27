@@ -54,8 +54,13 @@ async fn lost_control(running: bool, ending: bool, late: bool) -> Result<()> {
     unknown(s.reserve(SESSION)?.unwrap().send(&link).await?);
     link.bind(session(SESSION, Some("w"))).unwrap();
     peer.deliver(&link, c, &snap("w", 0, "running"), 3).unwrap();
-    peer.deliver(&link, c, &event(0, json!({"event":"ready"})), 4)
-        .unwrap();
+    peer.deliver(
+        &link,
+        c,
+        &event(0, json!({"event":"status","state":"running"})),
+        4,
+    )
+    .unwrap();
     s.recover(5).await?;
     let p = s.reserve(SESSION)?.unwrap();
     let id = p.request().attempt.attempt_id.clone();

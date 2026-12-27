@@ -198,8 +198,13 @@ fn setup(ready: bool) -> (Lab, Line) {
         assert_eq!(peer.commands().len(), 1);
         link.bind(session(SESSION, Some("w"))).unwrap();
         peer.deliver(&link, c, &snap("w", 1, "running"), 3).unwrap();
-        peer.deliver(&link, c, &event(0, json!({"event":"ready"})), 4)
-            .unwrap();
+        peer.deliver(
+            &link,
+            c,
+            &event(0, json!({"event":"status","state":"running"})),
+            4,
+        )
+        .unwrap();
         link.disconnect(c).unwrap();
     }
     (lab, link)
@@ -595,8 +600,13 @@ async fn continuous_dispatch_after_reconnect() -> Result<()> {
         until(|| !peer.commands().is_empty()).await;
         link.bind(session(SESSION, Some("w"))).unwrap();
         peer.deliver(&link, c, &snap("w", 0, "running"), 3).unwrap();
-        peer.deliver(&link, c, &event(0, json!({"event":"ready"})), 4)
-            .unwrap();
+        peer.deliver(
+            &link,
+            c,
+            &event(0, json!({"event":"status","state":"running"})),
+            4,
+        )
+        .unwrap();
         until(|| peer.commands().len() >= 2).await;
         assert_eq!(peer.commands().len(), 2);
         let id: String = db.read_with(|tx| {
@@ -858,8 +868,13 @@ async fn bb_person_ends_one_unknown_worker() -> Result<()> {
         link.bind(session(SESSION, Some("w"))).unwrap();
         peer.deliver(&link, c, &snap("w", 0, "running"), 3).unwrap();
         if prompt {
-            peer.deliver(&link, c, &event(0, json!({"event":"ready"})), 4)
-                .unwrap();
+            peer.deliver(
+                &link,
+                c,
+                &event(0, json!({"event":"status","state":"running"})),
+                4,
+            )
+            .unwrap();
             s.recover(5).await?;
             let p = s.reserve(SESSION)?.unwrap();
             id = p.request().attempt.attempt_id.clone();

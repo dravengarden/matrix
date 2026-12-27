@@ -23,8 +23,13 @@ async fn prompt() -> Result<(Lab, Line, Machine, Connection, String)> {
     unknown(lab.service.reserve(SESSION)?.unwrap().send(&link).await?);
     link.bind(session(SESSION, Some("w"))).unwrap();
     peer.deliver(&link, c, &snap("w", 1, "running"), 3).unwrap();
-    peer.deliver(&link, c, &event(0, json!({"event":"ready"})), 4)
-        .unwrap();
+    peer.deliver(
+        &link,
+        c,
+        &event(0, json!({"event":"status","state":"running"})),
+        4,
+    )
+    .unwrap();
     assert!(lab.service.recover(1).await?.is_empty());
     let next = lab.service.reserve(SESSION)?.unwrap();
     let id = next.request().attempt.attempt_id.clone();
@@ -124,10 +129,16 @@ async fn killed(turn: &str) -> Result<()> {
     .await?;
     let stop = lab.service.reserve(SESSION)?.unwrap();
     let end = stop.request().attempt.attempt_id.clone();
+    let _ = peer.replies();
     unknown(stop.send(&link).await?);
     assert_eq!(
         peer.commands().last().unwrap()["command"],
         "hibernate_session"
+    );
+    assert!(
+        peer.replies()
+            .iter()
+            .all(|r| r.contains("session is busy") || r.contains("session has no live worker"))
     );
     peer.deliver(&link, c, &ack(&end, true), 9).unwrap();
     refuse(json!({"tag":"end_anyway","session":SESSION,"operation":"too-early","end_id":end}))
@@ -140,7 +151,11 @@ async fn killed(turn: &str) -> Result<()> {
     if turn == "unknown" {
         peer.deliver(&link, c, &snap("w", 1, "running"), 10)
             .unwrap();
-        assert!(history(&lab.service).await?["summary"]["issue"].is_null());
+        assert!(
+            history(&lab.service).await?["summary"]["issue"]["reason"]
+                .as_str()
+                .is_some_and(|s| s.contains("not ended"))
+        );
         assert!(link.bind(next_epoch()).is_err());
         assert!(matches!(lab.receipt(&id), Some(Outcome::Unknown(_))));
     } else {
@@ -344,3 +359,188 @@ async fn foreign_command_cannot_hide_the_current_turn_end() -> Result<()> {
 
 #[path = "launch.rs"]
 mod launch;
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn bm_suspension_cancels_then_hibernates_once() -> Result<()> {
+    use anyhow::Context as _;
+    let (lab, link, peer, c, id) = prompt().await?;
+    peer.deliver(&link, c, &started(1, &id), 5).unwrap();
+    let adapter = account::adapter(lab.db.clone(), lab.service.clone(), lab.store.clone());
+    adapter
+        .authority()
+        .signal(
+            "fixture",
+            account_authority::Signal {
+                name: "suspended".into(),
+                group: None,
+                login: None,
+                for_ms: None,
+            },
+        )
+        .unwrap();
+    drop(link);
+    let link = Link::new("node".into(), adapter, lab.store.clone());
+    let c = open(&link, &peer, "held", vec![worker(1)]);
+    let s = &lab.service;
+    s.recover(6).await?;
+    let cancel = s.reserve(SESSION)?.context("missing suspension cancel")?;
+    unknown(cancel.send(&link).await?);
+    assert_eq!(peer.commands().last().unwrap()["command"], "cancel_turn");
+    s.recover(7).await?;
+    assert!(s.reserve(SESSION)?.is_none());
+    assert!(history(s).await?["summary"]["issue"].is_object());
+    peer.deliver(&link, c, &ended(2, &id), 8).unwrap();
+    s.recover(9).await?;
+    unknown(
+        s.reserve(SESSION)?
+            .context("missing suspension hibernate")?
+            .send(&link)
+            .await?,
+    );
+    for reply in peer.replies() {
+        peer.deliver(&link, c, &reply, 10).unwrap();
+    }
+    s.recover(11).await?;
+    assert!(s.reserve(SESSION)?.is_none());
+    assert_eq!(peer.commands().len(), 4);
+    assert_eq!(peer.commands()[3]["command"], "hibernate_session");
+    assert!(lab.state().sessions[SESSION].start.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn bm_person_end_pins_the_latest_target_running_and_idle() -> Result<()> {
+    for running in [true, false] {
+        let (lab, link, peer, c, id) = prompt().await?;
+        let mut queued = worker(0);
+        queued["pending_prompt_count"] = json!(1);
+        peer.deliver(
+            &link,
+            c,
+            &frame(json!({"type":"snapshot","worker":queued})),
+            4,
+        )
+        .unwrap();
+        peer.deliver(&link, c, &started(1, &id), 5).unwrap();
+        if !running {
+            peer.deliver(&link, c, &ended(2, &id), 6).unwrap();
+        }
+        let s = &lab.service;
+        s.recover(7).await?;
+        assert_eq!(s.end_target(SESSION)?.as_ref(), Some(&id));
+        call(
+            s,
+            json!({"tag":"end_worker","session":SESSION,"operation":"direct","attempt_id":id}),
+        )
+        .await?;
+        unknown(s.reserve(SESSION)?.unwrap().send(&link).await?);
+        assert_eq!(
+            peer.commands().last().unwrap()["command"],
+            if running {
+                "cancel_turn"
+            } else {
+                "hibernate_session"
+            }
+        );
+        if !running {
+            for r in peer.replies() {
+                peer.deliver(&link, c, &r, 9).unwrap();
+            }
+            s.recover(10).await?;
+            assert!(s.end_target(SESSION)?.is_none());
+        }
+    }
+    Ok(())
+}
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn bm_resume_after_reopen_sends_materialized_thread() -> Result<()> {
+    let (lab, link, peer, c, id) = prompt().await?;
+    peer.deliver(&link, c, &started(1, &id), 5).unwrap();
+    peer.deliver(
+        &link,
+        c,
+        &event(
+            2,
+            json!({"event":"agent_session_id","agent_session_id":"thread","materialized":true}),
+        ),
+        6,
+    )
+    .unwrap();
+    peer.deliver(&link, c, &ended(3, &id), 7).unwrap();
+    peer.deliver(
+        &link,
+        c,
+        &event(4, json!({"event":"status","state":"exited"})),
+        8,
+    )
+    .unwrap();
+    lab.service.recover(9).await?;
+    drop(link);
+    let lab = lab.reopen();
+    let link = lab.line();
+    open(&link, &peer, "new", vec![]);
+    call(
+        &lab.service,
+        json!({"tag":"resume","operation":"again","session":SESSION}),
+    )
+    .await?;
+    link.bind(next_epoch()).unwrap();
+    unknown(lab.service.reserve(SESSION)?.unwrap().send(&link).await?);
+    assert_eq!(
+        peer.commands().last().unwrap()["session"]["agent_session_id"],
+        "thread"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn bm_cannot_resume_an_unmaterialized_replacement_thread() -> Result<()> {
+    use service::http::Backend;
+    let (lab, link, peer, c, id) = prompt().await?;
+    peer.deliver(&link, c, &started(1, &id), 5).unwrap();
+    peer.deliver(&link, c, &ended(2, &id), 6).unwrap();
+    peer.deliver(
+        &link,
+        c,
+        &event(
+            3,
+            json!({"event":"agent_session_id","agent_session_id":"empty","materialized":false}),
+        ),
+        7,
+    )
+    .unwrap();
+    peer.deliver(
+        &link,
+        c,
+        &event(4, json!({"event":"status","state":"exited"})),
+        8,
+    )
+    .unwrap();
+    lab.service.recover(9).await?;
+    let h = history(&lab.service).await?;
+    assert!(
+        h["summary"]["issue"]["reason"]
+            .as_str()
+            .is_some_and(|s| s.contains("conversation")),
+        "{h}"
+    );
+    let req = json!({"tag":"resume","operation":"again","session":SESSION});
+    assert!(
+        lab.service
+            .execute(
+                Caller::Person {
+                    subject: "reader".into()
+                },
+                serde_json::from_value(req)?
+            )
+            .await
+            .is_err()
+    );
+    assert!(lab.service.reserve(SESSION)?.is_none());
+    assert_eq!(peer.commands().len(), 2);
+    Ok(())
+}
