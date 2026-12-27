@@ -488,7 +488,6 @@ impl Joined {
     }
 }
 
-
 impl Joined {
     // Use the same target check as End. A prompt ID from the page alone
     // cannot identify a worker. The command checks again inside its commit.
@@ -497,7 +496,7 @@ impl Joined {
             return Ok(None);
         }
         use rusqlite::OptionalExtension;
-        let target=self.end_target(s)?;
+        let target = self.end_target(s)?;
         self.db.read_with(|tx| {
             let Some(v) = machine::view(tx, s)? else {
                 return Ok(None);
@@ -530,7 +529,9 @@ impl Joined {
                     reason: None,
                 }));
             }
-            let Some(id)=end.clone().or(target) else{return Ok(None)};
+            let Some(id) = end.clone().or(target) else {
+                return Ok(None);
+            };
             let state = if v.unreachable {
                 WorkerState::Unknown
             } else if end.is_some() {
