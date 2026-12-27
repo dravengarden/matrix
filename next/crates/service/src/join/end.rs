@@ -52,6 +52,11 @@ fn target(
             && r.request.attempt.session == session
             && !r.reviewed
             && (repeat
+                || (!v.exited
+                    && !v.worker_fault
+                    && v.binding.worker.is_none()
+                    && r.request.action == Action::Start
+                    && matches!(r.outcome, a::Outcome::Unknown(_)))
                 || (active && v.turn.as_deref() == Some(id))
                 || (!v.exited
                     && !v.worker_fault
@@ -136,11 +141,7 @@ impl Joined {
             let Some(v) = machine::view(tx, s)? else {
                 return Ok(None);
             };
-            if v.exited
-                || v.worker_fault
-                || v.binding.worker.is_none()
-                || self.check_end_provider(&reg, &v).is_err()
-            {
+            if v.exited || v.worker_fault || self.check_end_provider(&reg, &v).is_err() {
                 return Ok(None);
             }
             let Some(id) = super::anyway::latest(tx, s, &v)? else {
@@ -181,7 +182,7 @@ impl Joined {
             .read_with(|tx| target(tx, &self.scope, s, &q.attempt_id, active))?;
         self.enqueue_end(q, &v, command(&q.operation), |tx| {
             let v = target(tx, &self.scope, s, &q.attempt_id, active)?;
-            if v.unreachable {
+            if v.unreachable || v.binding.worker.is_none() {
                 self.check_end_provider(&reg, &v)?;
             }
             ensure!(
@@ -209,7 +210,7 @@ impl Joined {
         check: impl FnOnce(&Transaction<'_>) -> Result<()>,
     ) -> Result<()> {
         let s = &q.session;
-        let worker = v.binding.worker.as_ref().context("no worker")?;
+        let worker = v.end_epoch();
         let cancel = !v.unreachable && v.turn.as_ref() == Some(&q.attempt_id);
         let actor = format!("end:{s}");
         let rev = self
@@ -241,8 +242,8 @@ impl Joined {
                 // Its receipt remains available under the original operation.
                 ensure!(tx.execute(
                     "INSERT INTO service_ends(session,epoch,worker,target,effect) VALUES(?,?,?,?,?)
-                     ON CONFLICT(session,epoch) DO UPDATE SET effect=excluded.effect
-                     WHERE worker=excluded.worker AND target=excluded.target AND NOT ?
+                     ON CONFLICT(session,epoch) DO UPDATE SET effect=excluded.effect,worker=excluded.worker,target=excluded.target
+                     WHERE ((worker=excluded.worker AND target=excluded.target) OR worker='unbound-start-'||excluded.epoch) AND NOT ?
                      AND EXISTS(SELECT 1 FROM attempts WHERE attempt_id=service_ends.effect)",
                     (s, v.binding.epoch, worker, &q.attempt_id, &id, v.exited),
                 )?==1, "worker not resolved");
@@ -417,7 +418,7 @@ impl Joined {
                 "SELECT epoch,effect,CASE WHEN effect GLOB 'cancel:*' THEN target ELSE worker END
                  FROM service_ends WHERE session=? AND epoch=? AND worker=?
                  AND NOT EXISTS(SELECT 1 FROM attempts WHERE attempt_id=effect)",
-                (session,v.binding.epoch,v.binding.worker),
+                (session,v.binding.epoch,v.end_epoch()),
                 |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))
             ).optional()?)
         })

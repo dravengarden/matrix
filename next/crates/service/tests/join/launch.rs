@@ -227,3 +227,71 @@ fn journal_refuses_altered_provider_before_claim() {
         assert!(lab.db.attempt("start").unwrap().is_none());
     }
 }
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn startup_exit_waits_for_ensure_reply_and_person() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let db = Journal::create(&root.path().join("db"), &root.path().join("stamp"))?;
+    Joined::install_events(&db)?;
+    let s = fixture_service(db.clone(), catalog().await?, "fixture".into());
+    let store = Store::default();
+    let link = Link::new(
+        "node".into(),
+        account::adapter(db.clone(), s.clone(), store.clone()),
+        store.clone(),
+    );
+    link.enroll(enrollment()).unwrap();
+    link.bind(session(SESSION, None)).unwrap();
+    let peer = Machine::new(&store, None);
+    let c = open(&link, &peer, "start", vec![]);
+    call(&s,json!({"tag":"create","provider":"fixture","session":SESSION,"operation":"one","first":"first"})).await?;
+    let start = s.reserve(SESSION)?.unwrap();
+    let id = start.request().attempt.attempt_id.clone();
+    unknown(start.send(&link).await?);
+    peer.deliver(&link, c, &snap("w", 1, "starting"), 3)
+        .unwrap();
+    peer.deliver(
+        &link,
+        c,
+        &event(0, json!({"event":"status","state":"crashed"})),
+        4,
+    )
+    .unwrap();
+    s.recover(5).await?;
+    let resume = json!({"tag":"resume","session":SESSION,"operation":"res"});
+    use service::http::Backend;
+    assert!(
+        s.execute(
+            Caller::Person {
+                subject: "reader".into()
+            },
+            serde_json::from_value(resume.clone())?
+        )
+        .await
+        .is_err()
+    );
+    let reason = "worker exited before readiness";
+    peer.deliver(
+        &link,
+        c,
+        &ack("ensure:n-a", false).replace("provider package missing", reason),
+        6,
+    )
+    .unwrap();
+    assert!(
+        history(&s).await?["summary"]["issue"]["reason"]
+            .as_str()
+            .unwrap_or_default()
+            .contains(reason)
+    );
+    assert_eq!(peer.commands().len(), 1);
+    call(&s, resume).await?;
+    link.bind(next_epoch()).unwrap();
+    assert_eq!(s.reserve(SESSION)?.unwrap().request().attempt.epoch, 2);
+    assert!(matches!(
+        db.attempt(&id)?.unwrap().2,
+        Some(Outcome::Unknown(_))
+    ));
+    Ok(())
+}

@@ -110,6 +110,15 @@ impl View {
             ready: None,
         })
     }
+    /// For a start without a known worker, never send an unqualified
+    /// Hibernate. The broker checks absence before comparing epochs. This
+    /// local marker cannot match a real worker or authorize its termination.
+    pub fn end_epoch(&self) -> String {
+        self.binding
+            .worker
+            .clone()
+            .unwrap_or_else(|| format!("unbound-start-{}", self.binding.epoch))
+    }
     pub fn missing_conversation(&self) -> bool {
         self.conversation
             && (!self.materialized || self.native.as_ref().is_none_or(|id| id.trim().is_empty()))
