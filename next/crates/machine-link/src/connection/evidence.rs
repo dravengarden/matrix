@@ -147,7 +147,9 @@ impl<L: Ledger> Inner<L> {
                 .exit(&mut next)?
                 .map(|(a, what)| Self::report(v, &a, what));
             self.ledger.bind(&next, Some(v), report)?;
-            if let Some(router) = self.ledger.execution() {
+            if next.binding.launch.execution_binding.is_some()
+                && let Some(router) = self.ledger.execution()
+            {
                 router.worker(&self.line(), &next)?;
             }
         }
@@ -443,6 +445,7 @@ impl<L: Ledger> Inner<L> {
         }
         if next.exited
             && !v.exited
+            && next.binding.launch.execution_binding.is_some()
             && let Some(router) = self.ledger.execution()
         {
             router.worker(&self.line(), &next)?;

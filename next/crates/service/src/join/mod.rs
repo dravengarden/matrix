@@ -162,11 +162,29 @@ impl Joined {
     /// Select a fixed route before creating any Machine journals.
     pub fn with_execution(mut self, target: crate::execution::Target) -> Result<Self> {
         ensure!(self.execution.is_none(), "execution already configured");
-        self.execution = Some(Arc::new(crate::execution::Network::new(
-            self.db.clone(),
-            target,
-            self.dispatch.clone(),
-        )?));
+        let network =
+            crate::execution::Network::new(self.db.clone(), target, self.original.clone())?;
+        network.register(&self.scope, self.dispatch.clone())?;
+        self.execution = Some(Arc::new(network));
+        Ok(self)
+    }
+    pub(crate) fn attach_execution(
+        mut self,
+        target: &crate::execution::Target,
+        machine: &str,
+        provider: &str,
+        shared: &mut Option<Arc<crate::execution::Network>>,
+    ) -> Result<Self> {
+        if !target.routes(machine, provider) {
+            return Ok(self);
+        }
+        if let Some(network) = shared {
+            network.register(&self.scope, self.dispatch.clone())?;
+            self.execution = Some(network.clone());
+        } else {
+            self = self.with_execution(target.clone())?;
+            *shared = self.execution.clone();
+        }
         Ok(self)
     }
     pub(crate) fn hosted(mut self, original: &str) -> Self {
@@ -552,4 +570,88 @@ impl Joined {
             problem("operation", &rule.chars().take(256).collect::<String>(), "")
         })
     }
+}
+
+#[tokio::test]
+async fn relay_response_wakes_the_registered_account() -> Result<()> {
+    use machine_link::{Execution, Line};
+    use machine_wire::execution::{Control, Event, Frame, Response, RuntimeLocation};
+    let dir = tempfile::tempdir()?;
+    let db = Journal::create(&dir.path().join("db"), &dir.path().join("witness"))?;
+    Joined::install_events(&db)?;
+    db.write_with(|tx|{
+        let reg=json!({"scope":"second","owner":{"Agent":"creator"},"provider":"codex","digest":"codex","creation":"setup"});
+        tx.execute("INSERT INTO service_sessions VALUES('n-test',?)",[serde_json::to_vec(&reg)?])?;
+        Ok(())
+    })?;
+    let target = crate::execution::Target {
+        service: "service".into(),
+        worker: "node".into(),
+        code: "code".into(),
+        workspace: "project".into(),
+        source_path: "/project".into(),
+        executor_digest: format!("sha256:{}", "a".repeat(64)),
+    };
+    let mut shared = None;
+    let mut account = |scope: &str| {
+        Joined::new(db.clone(), Arc::default(), scope.into())
+            .hosted("first")
+            .attach_execution(&target, "node", "codex", &mut shared)
+    };
+    let first = account("first")?;
+    let second = account("second")?;
+    let router = shared.unwrap();
+    let line = |m: &str| Line {
+        machine: m.into(),
+        generation: 1,
+    };
+    let (tx, _rx) = std::sync::mpsc::sync_channel(1);
+    router.online(line("node"), tx.clone()).unwrap();
+    router.online(line("code"), tx).unwrap();
+    let mut launch = machine_wire::StartSession {
+        session_id: "n-test".into(),
+        provider: "codex".into(),
+        ..Default::default()
+    };
+    assert!(router.place("node", &mut launch).is_err());
+    let mut id = None;
+    router
+        .flush(&line("node"), &mut |text| {
+            let Frame::Command {
+                command: Control::Execution { request_id, .. },
+            } = serde_json::from_str(text).unwrap()
+            else {
+                panic!()
+            };
+            id = Some(request_id);
+            Ok(())
+        })
+        .unwrap();
+    let wake = |service: &Joined| {
+        tokio::time::timeout(
+            std::time::Duration::from_millis(10),
+            service.dispatch.clone().notified_owned(),
+        )
+    };
+    let _ = wake(&first).await;
+    let _ = wake(&second).await;
+    router
+        .accept(
+            &line("node"),
+            Frame::Event {
+                event: Event::ExecutionResponse {
+                    request_id: id.unwrap(),
+                    response: Box::new(Response::RuntimePrepared {
+                        runtime: RuntimeLocation {
+                            machine_id: "node".into(),
+                            cwd: "/runtime".into(),
+                        },
+                    }),
+                },
+            },
+        )
+        .unwrap();
+    assert!(wake(&second).await.is_ok(), "no wake for session owner");
+    assert!(wake(&first).await.is_err(), "unrelated account was woken");
+    Ok(())
 }

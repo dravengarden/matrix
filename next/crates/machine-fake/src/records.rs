@@ -118,6 +118,12 @@ impl Ledger for Store {
     fn execution(&self) -> Option<std::sync::Arc<dyn machine_link::Execution>> {
         None
     }
+    fn session_execution(
+        &self,
+        _: &Session,
+    ) -> Result<Option<std::sync::Arc<dyn machine_link::Execution>>, Error> {
+        Ok(None)
+    }
     fn place(&self, _: &str, launch: &mut machine_wire::StartSession) -> Result<(), Error> {
         if launch.execution_binding.is_some() {
             return Err(Error::Untrusted);

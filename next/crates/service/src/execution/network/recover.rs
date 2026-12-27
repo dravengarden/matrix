@@ -131,7 +131,7 @@ impl Network {
             Kind::Recover(Box::new(intent)),
         )?;
         t.sessions.insert(s.into(), Entry::Active(Box::new(relay)));
-        self.notify.notify_one();
+        self.wake(&t, s);
         Ok(())
     }
 }

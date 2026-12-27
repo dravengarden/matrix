@@ -13,6 +13,7 @@ use std::{
 const RETRY: Duration = Duration::from_millis(1);
 
 struct Write<L: Ledger> {
+    execution: Option<std::sync::Arc<dyn crate::Execution>>,
     floor: Option<crate::Vendor>,
     guard: L::Guard,
     authority: std::sync::Arc<Authority<L::Accounts, L::Time>>,
@@ -27,6 +28,7 @@ struct Writer<'a, L: Ledger> {
     link: &'a Link<L>,
     conn: Connection,
     finished: bool,
+    execution: Option<std::sync::Arc<dyn crate::Execution>>,
     floor: Option<crate::Vendor>,
     started: bool,
     start: Option<&'a Attempt>,
@@ -66,7 +68,7 @@ impl<L: Ledger> Stream for Writer<'_, L> {
             return Poll::Ready(Err(io::ErrorKind::NotConnected.into()));
         }
         let result = if !self.started
-            && let Some(router) = i.ledger.execution()
+            && let Some(router) = &self.execution
         {
             let session = i
                 .pending
@@ -142,6 +144,7 @@ impl<L: Ledger> Link<L> {
         };
         let pending = self.with(|i| i.prepare(&req));
         let Write {
+            execution,
             floor,
             guard,
             authority,
@@ -156,6 +159,7 @@ impl<L: Ledger> Link<L> {
             Err(_) => return unknown(),
         };
         let mut writer = Writer {
+            execution,
             link: self,
             conn,
             finished: false,
@@ -282,14 +286,6 @@ impl<L: Ledger> Inner<L> {
         }
     }
 
-    fn execution_allowed(&self, session: &str, start: bool, view: &crate::View) -> bool {
-        match self.ledger.execution() {
-            Some(router) => {
-                view.binding.launch.execution_binding.is_some() && router.allowed(session, start)
-            }
-            None => view.binding.launch.execution_binding.is_none(),
-        }
-    }
     fn prepare(&mut self, req: &Request) -> Result<Result<Box<Write<L>>, Outcome>, Error> {
         let id = &req.attempt.attempt_id;
         if let Some(r) = self.ledger.receipt(id)? {
@@ -312,11 +308,19 @@ impl<L: Ledger> Inner<L> {
         if stream.unreachable && req.action != Action::Hibernate {
             return Ok(Err(not_written("waiting-worker")));
         }
-        if !matches!(req.action, Action::Cancel | Action::Hibernate)
-            && !self.execution_allowed(session, req.action == Action::Start, &stream)
-        {
-            return Ok(Err(not_written("waiting-execution")));
-        }
+        let execution = if matches!(req.action, Action::Cancel | Action::Hibernate) {
+            None
+        } else {
+            let route = self.ledger.session_execution(&stream.binding)?;
+            if route.is_some() != stream.binding.launch.execution_binding.is_some()
+                || route
+                    .as_ref()
+                    .is_some_and(|r| !r.allowed(session, req.action == Action::Start))
+            {
+                return Ok(Err(not_written("waiting-execution")));
+            }
+            route
+        };
         let account = stream.binding.account.clone();
         let kind = match req.action {
             Action::Start => Some(Kind::Start),
@@ -431,6 +435,7 @@ impl<L: Ledger> Inner<L> {
         self.pending = Some(session.clone());
         self.changed = false;
         Ok(Ok(Box::new(Write {
+            execution,
             floor,
             guard,
             authority: self.ledger.authority(),

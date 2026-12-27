@@ -504,6 +504,21 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
             .clone()
             .map(|r| r as Arc<dyn machine_link::Execution>)
     }
+    fn session_execution(
+        &self,
+        session: &machine_link::Session,
+    ) -> Result<Option<Arc<dyn machine_link::Execution>>, Error> {
+        if session.account != self.service.scope {
+            return Err(Error::Untrusted);
+        }
+        let route = self.execution();
+        if route.is_none()
+            && crate::execution::reserved(self.db(), &session.launch.session_id).map_err(storage)?
+        {
+            return Err(Error::Untrusted);
+        }
+        Ok(route)
+    }
     fn place(&self, machine: &str, launch: &mut machine_wire::StartSession) -> Result<(), Error> {
         if launch.execution_binding.is_some() {
             return Err(Error::Untrusted);

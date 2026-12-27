@@ -97,6 +97,12 @@ impl Ledger for Placed {
             .clone()
             .map(|n| n as Arc<dyn machine_link::Execution>)
     }
+    fn session_execution(
+        &self,
+        session: &Session,
+    ) -> Result<Option<Arc<dyn machine_link::Execution>>, Error> {
+        self.target(session)?.session_execution(session)
+    }
     fn place(&self, machine: &str, launch: &mut StartSession) -> Result<(), Error> {
         if machine != self.machine {
             return Err(Error::Untrusted);

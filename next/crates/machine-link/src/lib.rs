@@ -83,7 +83,11 @@ pub type CheckGone =
 /// mutation must compare the supplied binding and position in its transaction.
 /// A recorded outcome and its actor inbox entry always commit together.
 pub trait Ledger: Send {
+    /// Transport for the authenticated Machine, shared across its accounts.
     fn execution(&self) -> Option<Arc<dyn Execution>>;
+    /// Required placement for the committed account, independent of whether
+    /// the supplied launch happens to contain a binding.
+    fn session_execution(&self, session: &Session) -> Result<Option<Arc<dyn Execution>>, Error>;
     fn place(&self, machine: &str, launch: &mut machine_wire::StartSession) -> Result<(), Error>;
     type Guard: Gate;
     type Accounts: Store;

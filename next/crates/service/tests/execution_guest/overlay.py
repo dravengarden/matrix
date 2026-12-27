@@ -77,3 +77,22 @@ if sys.argv[2:] == ["--recover"]:
             for key in ("incarnation", "id"):
                 assert old["environment"][key] != new["environment"][key]
             print("PASS person recovered the lost keeper on the original worktree", flush=True)''')
+
+if sys.argv[2:] in (["--reboot"], ["--reboot-break"]):
+    for name in ("reboot.nix", "reboot.py"):
+        shutil.copy(Path(__file__).parent / name, host / name)
+    edit("vm.nix", "import ./packages.nix {", "import ./reboot.nix {")
+    if sys.argv[2:] == ["--reboot-break"]:
+        edit("reboot.py", "mutate = False", "mutate = True")
+    path = host / "split.py"
+    path.write_text(path.read_text().split("os.umask(0o077)")[0])
+    edit("guest.py", "                            self.before_snapshot(host, packet)",
+         """                            if self.before_snapshot(host, packet):
+                                continue""")
+    edit("conversation.py", '            self.call("stop",', '''            self.original = self.binding
+            self.call("stop",''')
+    edit("conversation.py", '            self.call("resume", "resume")',
+         '            self.reboot_and_recover()')
+    edit("conversation.py", '            assert self.snapshot["agent_session_id"] == "guest-thread-codex"',
+         '''            assert self.snapshot["agent_session_id"] == "guest-thread-codex"
+            self.verify_recovery()''')
