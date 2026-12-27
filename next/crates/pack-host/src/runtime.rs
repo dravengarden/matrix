@@ -1,10 +1,10 @@
-//! Worker config and inherited listener adapted from bluegreen_pool/live.rs
+//! Isolate config and inherited listener adapted from bluegreen_pool/live.rs
 //! at 68e580ad7ad79c634f211474a3e522253b27a265. Only the host writes config.
 use crate::{Limits, Pack, Sample, check_input, contract, wire};
 use actor_contract::{EffectClass, Proposal};
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::{
     fs,
     os::{
@@ -17,19 +17,19 @@ use std::{
 };
 use tempfile::TempDir;
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::AsyncWriteExt,
     net::UnixStream,
     process::{Child, Command},
     time::timeout,
 };
 
-const MAX_BUNDLE: usize = 16 << 20;
+pub(crate) const MAX_BUNDLE: usize = 16 << 20;
 const MAX_REPLAY: usize = 32;
 const PREPARE: Duration = Duration::from_secs(15);
 
 pub struct Runtime {
     workerd: PathBuf,
-    esbuild: PathBuf,
+    targets: BTreeSet<String>,
     rights: BTreeMap<String, EffectClass>,
 }
 
@@ -53,28 +53,26 @@ fn command(path: &Path) -> Command {
 }
 
 impl Runtime {
-    /// Use only the repository shell's tools. Check both versions before use.
+    /// Check the pinned runtime before loading any Pack.
     pub async fn pinned() -> Result<Self> {
         let workerd = tool("workerd")?;
-        let esbuild = tool("esbuild")?;
-        for (path, version) in [(&workerd, "workerd 2026-12-17"), (&esbuild, "0.27.2")] {
-            let result = timeout(
-                Duration::from_secs(3),
-                command(path)
-                    .arg("--version")
-                    .stdout(Stdio::piped())
-                    .output(),
-            )
-            .await??;
-            ensure!(
-                result.status.success()
-                    && std::str::from_utf8(&result.stdout)?.lines().next() == Some(version),
-                "expected {version}"
-            );
-        }
+        let version = "workerd 2026-12-17";
+        let result = timeout(
+            Duration::from_secs(3),
+            command(&workerd)
+                .arg("--version")
+                .stdout(Stdio::piped())
+                .output(),
+        )
+        .await??;
+        ensure!(
+            result.status.success()
+                && std::str::from_utf8(&result.stdout)?.lines().next() == Some(version),
+            "expected {version}"
+        );
         Ok(Self {
             workerd,
-            esbuild,
+            targets: BTreeSet::new(),
             rights: BTreeMap::new(),
         })
     }
@@ -86,8 +84,42 @@ impl Runtime {
         self
     }
 
+    /// Native message destinations, separate from effect kinds.
+    #[must_use]
+    pub fn with_targets(mut self, targets: BTreeSet<String>) -> Self {
+        self.targets = targets;
+        self
+    }
+
+    pub(crate) fn restrict(&mut self, requested: &[String]) -> Result<()> {
+        let mut effects = BTreeMap::new();
+        let mut targets = BTreeSet::new();
+        for right in requested {
+            if let Some(actor) = right.strip_prefix("message:") {
+                ensure!(self.targets.contains(actor), "ungranted right {right}");
+                targets.insert(actor.to_owned());
+            } else {
+                let class = self
+                    .rights
+                    .remove(right)
+                    .with_context(|| format!("ungranted right {right}"))?;
+                effects.insert(right.clone(), class);
+            }
+        }
+        self.rights = effects;
+        self.targets = targets;
+        Ok(())
+    }
+
     fn decode(&self, bytes: &[u8]) -> Result<Proposal> {
         let answer = contract::proposal(bytes)?;
+        for (i, message) in answer.messages.iter().enumerate() {
+            ensure!(
+                self.targets.contains(&message.actor),
+                "Proposal.messages[{i}].actor: no grant for {}",
+                message.actor
+            );
+        }
         for (i, effect) in answer.effects.iter().enumerate() {
             ensure!(
                 self.rights.get(&effect.kind) == Some(&effect.class),
@@ -114,19 +146,19 @@ impl Runtime {
         pack: &Pack,
         samples: &[Sample],
         limits: Limits,
-    ) -> Result<Worker> {
+    ) -> Result<Isolate> {
         ensure!(
             (1..=MAX_REPLAY).contains(&samples.len()),
             "expected 1..={MAX_REPLAY} replay cases"
         );
         timeout(PREPARE, async {
-            let mut worker = self.spawn(pack, limits.memory_mb).await?;
-            let health = timeout(limits.deadline, worker.exchange("/healthz", b"", 2))
+            let mut isolate = self.spawn(pack, limits.memory_mb).await?;
+            let health = timeout(limits.deadline, isolate.exchange("/healthz", b"", 2))
                 .await
                 .context("health timeout")??;
             ensure!(health == b"ok", "unhealthy Pack");
             for sample in samples {
-                check_input(&sample.input, limits)?;
+                check_input(&sample.input)?;
                 ensure!(
                     sample.answer.len() <= limits.bytes,
                     "oversized recorded answer"
@@ -134,7 +166,7 @@ impl Runtime {
                 self.decode(&sample.answer)?;
                 let actual = timeout(
                     limits.deadline,
-                    worker.exchange("/transition", &sample.input, limits.bytes),
+                    isolate.exchange("/transition", &sample.input, limits.bytes),
                 )
                 .await
                 .context("replay timeout")??;
@@ -142,48 +174,28 @@ impl Runtime {
                 self.answer(actual)?;
                 ensure!(matches, "replay mismatch");
             }
-            Ok(worker)
+            Ok(isolate)
         })
         .await
         .context("Pack preparation timeout")?
     }
 
-    async fn spawn(&self, pack: &Pack, memory: u32) -> Result<Worker> {
+    async fn spawn(&self, pack: &Pack, memory: u32) -> Result<Isolate> {
         let dir = tempfile::Builder::new()
             .permissions(fs::Permissions::from_mode(0o700))
             .tempdir()?;
         let path = dir.path();
         let (entry, config) = files(pack, path, memory)?;
         fs::write(path.join("main.js"), entry)?;
-        fs::write(path.join("worker.capnp"), config)?;
-        // Transform stdin only. No bundling, filesystem import resolution or plugins.
-        let mut build = command(&self.esbuild)
-            .current_dir(path)
-            .args(["--loader=ts", "--format=esm", "--log-level=error"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()?;
-        let mut input = build.stdin.take().context("esbuild stdin")?;
-        let mut output = build
-            .stdout
-            .take()
-            .context("esbuild stdout")?
-            .take(MAX_BUNDLE as u64 + 1);
-        let mut js = Vec::new();
-        tokio::try_join!(
-            async move { input.write_all(pack.source.as_bytes()).await },
-            output.read_to_end(&mut js)
-        )?;
-        ensure!(js.len() <= MAX_BUNDLE, "oversized compiled Pack");
-        ensure!(build.wait().await?.success(), "TypeScript transform failed");
-        fs::write(path.join("pack.js"), js)?;
-        let listener = UnixListener::bind(path.join("worker.sock"))?;
+        fs::write(path.join("isolate.capnp"), config)?;
+        fs::write(path.join("pack.js"), &pack.source)?;
+        let listener = UnixListener::bind(path.join("isolate.sock"))?;
         let child = command(&self.workerd)
             .current_dir(path)
-            .args(["serve", "--socket-fd=http=0", "worker.capnp"])
+            .args(["serve", "--socket-fd=http=0", "isolate.capnp"])
             .stdin(Stdio::from(OwnedFd::from(listener)))
             .spawn()?;
-        Ok(Worker { child, dir })
+        Ok(Isolate { child, dir })
     }
 }
 
@@ -243,15 +255,15 @@ const config :Workerd.Config = (
     Ok((entry, config))
 }
 
-pub(crate) struct Worker {
+pub(crate) struct Isolate {
     child: Child,
     dir: TempDir,
 }
 
-impl Worker {
+impl Isolate {
     pub async fn exchange(&mut self, path: &str, body: &[u8], limit: usize) -> Result<Vec<u8>> {
         ensure!(self.child.try_wait()?.is_none(), "Pack exited");
-        let mut stream = UnixStream::connect(self.dir.path().join("worker.sock")).await?;
+        let mut stream = UnixStream::connect(self.dir.path().join("isolate.sock")).await?;
         let verb = if body.is_empty() { "GET" } else { "POST" };
         let header = format!(
             "{verb} {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",

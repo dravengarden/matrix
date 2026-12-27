@@ -3,6 +3,10 @@
 Run commands in this directory inside the repository's pinned development
 shell. On a shared builder, submit the command through its build queue.
 From the repository root the command is `nix develop -c just --justfile next/justfile gate`.
+The gate also replays session stories against Wasm. If the shell lacks
+`wasm32-unknown-unknown`, set `WASM_TOOLCHAIN` to a Rust toolchain directory
+with that target and Clippy.
+
 
 - `just gate` checks isolation before compiling, verifies generated files,
   runs strict TypeScript and Rust lint, builds the workspace and runs the tests.
@@ -27,6 +31,14 @@ TypeScript imports the `T_*` types and `decode*` functions from
 `strictJson(text, 1048576, 32)`. Retain rejected input for inspection.
 Treat rejection details as private input.
 
+The 1 MiB wire limit includes JSON escaping. In compact UTF-8 JSON the
+106,496 state scalars and 65,536 payload scalars cost at most 1,032,192
+bytes together, even if every scalar needs a six-byte escape. This leaves
+16 KiB for the fixed envelope and bounded IDs. A session text of at most
+8,192 scalars fits inside the payload even after the inner JSON encoding.
+Only the native side may supply an event or effect result. An outgoing
+message carries a plain message.
+
 The envelope carries opaque state and payload strings. Each actor owns their
 schema and validates them before use. A proposal becomes actionable only
 after its entire turn commits. A requested effect class grants no rights.
@@ -41,7 +53,7 @@ against a witness outside the database. A mismatch must mark every unsettled
 attempt unknown and stop dispatch until a person reviews it.
 
 After a lost start or write response, use lookup with the original attempt
-ID. Never issue another create for that attempt. While the bridge may hold
+ID. Never issue another create for that attempt. While the Machine may hold
 the text, show the unknown status and a link to the original, with no local
 resend action. These are implementation requirements for the ledger,
 service and link crates. The skeleton defines their boundaries only.

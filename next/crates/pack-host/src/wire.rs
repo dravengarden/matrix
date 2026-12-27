@@ -1,5 +1,5 @@
 //! Adapted from actor_runtime/workerd_executor.rs at
-//! 68e580ad7ad79c634f211474a3e522253b27a265. Fixed-length worker replies only.
+//! 68e580ad7ad79c634f211474a3e522253b27a265. Fixed-length isolate replies only.
 use anyhow::{Context, Result, ensure};
 use tokio::io::{AsyncRead, AsyncReadExt, BufReader};
 
@@ -7,14 +7,14 @@ pub async fn response(stream: impl AsyncRead + Unpin, limit: usize) -> Result<Ve
     let mut reader = BufReader::new(stream);
     let mut head = Vec::new();
     while !head.ends_with(b"\r\n\r\n") {
-        ensure!(head.len() < 16384, "oversized worker headers");
+        ensure!(head.len() < 16384, "oversized isolate headers");
         head.push(reader.read_u8().await?);
     }
     let mut lines = std::str::from_utf8(&head[..head.len() - 4])?.split("\r\n");
     let status = lines.next().context("missing status")?;
     ensure!(
         status == "HTTP/1.1 200 OK",
-        "unexpected worker status {status}"
+        "unexpected isolate status {status}"
     );
     let mut length = None;
     for line in lines {
@@ -36,7 +36,7 @@ pub async fn response(stream: impl AsyncRead + Unpin, limit: usize) -> Result<Ve
                 "invalid length"
             );
             let n = digits.parse::<usize>()?;
-            ensure!(n <= limit, "oversized worker response");
+            ensure!(n <= limit, "oversized isolate response");
             length = Some(n);
         }
     }

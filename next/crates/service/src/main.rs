@@ -1,6 +1,6 @@
 use service::{
     fake::{Fake, Fixture},
-    http::router,
+    http::{Caller, router},
 };
 use std::net::Ipv4Addr;
 
@@ -16,6 +16,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let socket = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     eprintln!("In-memory fixture only. All data expires on exit.");
     println!("{}", socket.local_addr()?);
-    axum::serve(socket, router(Fake::new(provider.clone(), Fixture::Normal))).await?;
+    // Explicitly synthetic agent for this isolated fixture. Never grant person status.
+    let app = router(Fake::new(provider.clone(), Fixture::Normal)).layer(axum::Extension(
+        Caller::AgentSession {
+            session: "fixture-client".into(),
+        },
+    ));
+    axum::serve(socket, app).await?;
     Ok(())
 }

@@ -59,7 +59,7 @@ impl Request {
             Self::Prompt(x) => Some((&x.operation, &x.session)),
             Self::Stop(x) => Some((&x.operation, &x.session)),
             Self::Approve(x) => Some((&x.operation, &x.session)),
-            Self::ListSessions(_) | Self::History(_) | Self::Reasons(_) => None,
+            Self::Lookup(_) | Self::ListSessions(_) | Self::History(_) | Self::Reasons(_) => None,
         }
     }
 
@@ -91,6 +91,10 @@ impl Request {
                 id("request", &x.request)?;
                 id("option", &x.option)
             }
+            Self::Lookup(x) => {
+                id("session", &x.session)?;
+                id("operation", &x.operation)
+            }
             Self::History(x) => id("session", &x.session),
             Self::Reasons(x) => id("session", &x.session),
             Self::ListSessions(_) => Ok(()),
@@ -120,6 +124,7 @@ fn valid_item(item: &Entry) -> bool {
             Visible::Kept(x) => valid_detail(&x.reason),
             Visible::Waiting(x) => match &x.reason {
                 Wait::Queued(_) => true,
+                Wait::Unavailable(u) => valid_detail(&u.reason),
                 Wait::Unknown(y) => valid_detail(&y.link),
                 Wait::Approval(y) => {
                     id("request", &y.request).is_ok()
@@ -142,7 +147,9 @@ impl Response {
                 request.key() == Some((&x.operation, &x.session))
                     && match (&x.start, request) {
                         (Some(Start::Ready(_)), Request::Create(_)) => true,
-                        (Some(Start::Unknown(u)), Request::Create(_)) => valid_detail(&u.link),
+                        (Some(Start::Unknown(u)), Request::Create(q)) => {
+                            u.attempt_id == q.operation && valid_detail(&u.link)
+                        }
                         (None, Request::Create(_)) | (Some(_), _) => false,
                         (None, _) => true,
                     }
@@ -150,6 +157,8 @@ impl Response {
             Self::Problem(x) => {
                 valid_detail(&x.field) && valid_detail(&x.rule) && x.value.chars().count() <= 512
             }
+            Self::LookupResult(x) => matches!(request, Request::Lookup(q)
+                if x.operation == q.operation && valid_page(&x.record,&q.session)),
             Self::Listing(x) => {
                 matches!(request, Request::ListSessions(_))
                     && x.sessions.len() <= 64
@@ -163,13 +172,17 @@ impl Response {
                     Request::Reasons(r) => &r.session,
                     _ => return false,
                 };
-                session == &x.summary.session
-                    && valid_summary(&x.summary)
-                    && x.items.len() <= 32
-                    && x.items
-                        .iter()
-                        .all(|item| valid_item(item) && seen.insert(&item.prompt))
+                valid_page(x, session)
             }
         }
     }
+}
+fn valid_page(x: &RecordPage, session: &str) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    session == x.summary.session
+        && valid_summary(&x.summary)
+        && x.items.len() <= 32
+        && x.items
+            .iter()
+            .all(|item| valid_item(item) && seen.insert(&item.prompt))
 }

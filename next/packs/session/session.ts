@@ -1,5 +1,5 @@
 import {
-  decodeAnswerPermission,
+  decodeAnswerIntent,
   Refusal as Invalid,
   type T_EffectClass,
 } from "../../contract/contract.generated.ts";
@@ -86,12 +86,11 @@ function apply(s: S.T_State, r: S.T_CoreReply): Result {
           ? {
               ...p,
               attempt_id: c.attempt_id,
-              reason: "Waiting for delivery confirmation.",
             }
           : p,
       );
       return change({ ...base, prompts }, "Prompt submitted.", [
-        effect(r.action, payload.attempt_id, payload),
+        effect(r.action, payload.attempt_id, payload, "lookup"),
       ]);
     }
     case "stop": {
@@ -139,8 +138,6 @@ function submit(ctx: Context, s: S.T_State, prompt: S.T_Submission): Result {
       ...s.prompts,
       {
         submission: prompt,
-        location: "waiting",
-        reason: s.cursor.stopped ? reasons.stopped : "Waiting for a turn.",
       },
     ],
   });
@@ -191,7 +188,7 @@ function answer(s: S.T_State, c: S.T_Approve): Result {
   if (c.by !== "person") return change(s, "Only a person can answer.");
   if (
     d === undefined ||
-    d.progress !== "pending" ||
+    d.closed ||
     d.answer_id !== undefined ||
     d.question.source.attempt_id !== s.cursor.attempt_id ||
     s.cursor.epoch !== c.epoch ||
@@ -209,7 +206,7 @@ function answer(s: S.T_State, c: S.T_Approve): Result {
     c.sequence,
     c.request,
   );
-  const payload = decodeAnswerPermission({
+  const payload = decodeAnswerIntent({
     tag: "answer_permission",
     attempt: {
       session: s.session,
@@ -227,7 +224,6 @@ function answer(s: S.T_State, c: S.T_Approve): Result {
           ...x,
           answer_id: id,
           option: c.option,
-          reason: "Answer recorded. Waiting for confirmation.",
         }
       : x,
   );
@@ -238,28 +234,7 @@ function answer(s: S.T_State, c: S.T_Approve): Result {
 function freeze(s: S.T_State): Result {
   const reason =
     "Restored copy. Check unresolved items with a person before continuing.";
-  const unknown = { progress: "uncertain", reason };
-  return change(
-    {
-      ...s,
-      restored: true,
-      reason,
-      prompts: s.prompts.map((p) =>
-        p.attempt_id !== undefined && p.location === "waiting"
-          ? { ...p, location: "kept", reason }
-          : p,
-      ),
-      decisions: s.decisions.map((d) =>
-        d.progress === "pending" && d.answer_id !== undefined
-          ? { ...d, ...unknown }
-          : d,
-      ),
-      notices: s.notices.map((n) =>
-        n.progress === "pending" ? { ...n, ...unknown } : n,
-      ),
-    },
-    reason,
-  );
+  return change({ ...s, restored: true, reason }, reason);
 }
 export function command(ctx: Context, s: S.T_State, c: S.T_Command): Result {
   switch (c.tag) {
@@ -267,8 +242,23 @@ export function command(ctx: Context, s: S.T_State, c: S.T_Command): Result {
       return change(s, "Session already exists.");
     case "submit":
       return submit(ctx, s, c.prompt);
-    case "start":
-      return advance(ctx, s, { operation: "start" }, c.admission);
+    case "start": {
+      // The service resolves the provider in its catalog for every new worker.
+      // Only a newly admitted start can take over from the previous digest.
+      const provider = c.provider;
+      if (
+        provider.id !== s.provider.id ||
+        !provider.enabled ||
+        provider.digest.length !== 64
+      )
+        return change(s, "The session provider is unavailable.");
+      const reply = decide(ctx, s, { operation: "start" }, c.admission);
+      if (reply instanceof S.Refusal) return reply;
+      if (reply.action === undefined) return apply(s, reply);
+      if (reply.action !== "start_worker" || s.cursor.phase !== "cold")
+        return new S.Refusal("provider", "Cannot replace a running worker.");
+      return apply({ ...s, provider }, reply);
+    }
     case "resume":
       return c.by === "person"
         ? advance(ctx, s, { operation: "resume" })
@@ -313,10 +303,7 @@ export function worker(ctx: Context, s: S.T_State, w: S.T_Worker): Result {
       {
         ...s,
         cursor: r.state,
-        decisions: [
-          ...s.decisions,
-          { question: w, progress: "pending", reason: "Waiting for a person." },
-        ],
+        decisions: [...s.decisions, { question: w, closed: false }],
       },
       "Approval requested.",
     );
@@ -327,34 +314,24 @@ export function worker(ctx: Context, s: S.T_State, w: S.T_Worker): Result {
   const decisions = ended
     ? s.decisions.map((d) =>
         d.question.source.attempt_id === a.attempt_id &&
-        d.progress === "pending" &&
+        !d.closed &&
         d.answer_id === undefined
-          ? { ...d, progress: "closed", reason: "Turn ended." }
+          ? { ...d, closed: true }
           : d,
       )
     : s.decisions;
-  const update =
-    w.tag === "exit"
-      ? {
-          location: p.location === "waiting" ? "kept" : p.location,
-          reason: "Worker exited. Check the session.",
-        }
-      : {
-          location: "delivered",
-          reason: ended ? "Finished." : "Received by worker.",
-          ...(w.tag === "finished" ? { reply: w.text } : {}),
-        };
   const next = apply(s, r);
   if (next instanceof S.Refusal) return next;
-  const merged = next.state.prompts.map((x) =>
-    x.attempt_id === a.attempt_id
-      ? { ...x, check_original: false, ...update }
-      : x,
-  );
-  const base = { ...next.state, decisions, prompts: merged };
+  const prompts =
+    w.tag === "finished"
+      ? next.state.prompts.map((x) =>
+          x.attempt_id === a.attempt_id ? { ...x, reply: w.text } : x,
+        )
+      : next.state.prompts;
+  const base = { ...next.state, decisions, prompts };
   const target = p.submission.notify;
   if (w.tag !== "finished" || target === undefined)
-    return change(base, update.reason, next.effects);
+    return change(base, "Worker event recorded.", next.effects);
   const id = identity("notify", s.session, p.submission.id);
   const payload = S.decodeNotifyPayload({
     session: s.session,
@@ -368,8 +345,6 @@ export function worker(ctx: Context, s: S.T_State, w: S.T_Worker): Result {
     target,
     prompt: p.submission.id,
     text: w.text,
-    progress: "pending",
-    reason: "Waiting for notice confirmation.",
   };
   return change(
     { ...base, notices: [...s.notices, notice] },
@@ -385,78 +360,16 @@ export function settle(
   outcome: "written" | "not_written" | "unknown" | "timeout",
   proof?: string,
 ): Result {
-  const progress =
-    outcome === "written"
-      ? "confirmed"
-      : outcome === "not_written"
-        ? "refused"
-        : "uncertain";
-  const reason =
-    progress === "confirmed"
-      ? "Confirmed."
-      : progress === "refused"
-        ? "Delivery refused."
-        : reasons.uncertain;
-  const pending = (v: S.T_Progress) =>
-    v === "pending" || (v === "uncertain" && progress !== "uncertain");
-  if (s.notices.some((n) => n.id === id && pending(n.progress)))
-    return change(
-      {
-        ...s,
-        notices: s.notices.map((n) =>
-          n.id === id ? { ...n, progress, reason } : n,
-        ),
-      },
-      reason,
-    );
-  if (s.decisions.some((d) => d.answer_id === id && pending(d.progress)))
-    return change(
-      {
-        ...s,
-        decisions: s.decisions.map((d) =>
-          d.answer_id === id ? { ...d, progress, reason } : d,
-        ),
-      },
-      reason,
-    );
+  // Native receipts remain authoritative even if this turn fails. The cursor
+  // needs outcomes only while a start, prompt or stop can affect scheduling.
+  if (
+    s.notices.some((n) => n.id === id) ||
+    s.decisions.some((d) => d.answer_id === id)
+  )
+    return change(s, "Consult the native attempt record.");
   if (id !== s.cursor.attempt_id && id !== s.cursor.stop_id)
     return change(s, reasons.stale);
-  const operation = outcome === "unknown" ? "uncertain" : outcome;
-  const r = decide(ctx, s, { operation, attempt_id: id });
-  if (r instanceof S.Refusal) return r;
-  if (r.code === "stale" || r.code === "duplicate")
-    return change(s, reasons[r.code]);
-  const next = apply(s, r);
-  if (next instanceof S.Refusal || r.code === "gap") return next;
-  if (id === s.cursor.stop_id)
-    return change(
-      { ...next.state, reason: "Stop: " + reason },
-      "Stop: " + reason,
-    );
-  const item = s.prompts.find((p) => p.attempt_id === id);
-  if (item === undefined) {
-    if (progress !== "uncertain") return next;
-    return change(
-      {
-        ...next.state,
-        reason: "Start unknown. Check the worker before continuing.",
-      },
-      "Start unknown.",
-    );
-  }
-  const elsewhere = proof === "held_as_draft" || progress === "uncertain";
-  const status = elsewhere
-    ? "Delivery unknown. Check the original session."
-    : reason;
-  const prompts = next.state.prompts.map((p) =>
-    p.attempt_id === id
-      ? {
-          ...p,
-          check_original: elsewhere,
-          location: progress === "confirmed" ? "delivered" : "kept",
-          reason: status,
-        }
-      : p,
-  );
-  return change({ ...next.state, prompts }, status, next.effects);
+  const operation =
+    outcome === "unknown" || proof === "held_as_draft" ? "uncertain" : outcome;
+  return advance(ctx, s, { operation, attempt_id: id });
 }

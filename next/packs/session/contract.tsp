@@ -1,7 +1,7 @@
 namespace Session;
 
 alias Key = Token<"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:/-", 256>;
-alias Body = Text<65536>;
+alias Body = Text<8192>;
 alias Count = Int<0, 9007199254740991>;
 alias Flag = Bool;
 alias Keys = List<Key, 128>;
@@ -18,7 +18,7 @@ model Create { tag: CreateTag; session: Key; provider: Provider; admission: Admi
 alias SubmitTag = "submit";
 model Submit { tag: SubmitTag; prompt: Submission; }
 alias StartTag = "start";
-model Start { tag: StartTag; admission: Admission; }
+model Start { tag: StartTag; admission: Admission; provider: Provider; }
 alias StopTag = "stop";
 model Stop { tag: StopTag; prompt: Key; }
 alias ResumeTag = "resume";
@@ -40,11 +40,18 @@ alias ExitTag = "exit";
 model Exit { tag: ExitTag; source: Source; }
 union Worker { Echo, Finished, Question, Exit }
 
-enum Location { waiting, delivered, kept }
-model Prompt { submission: Submission; location: Location; check_original?: Flag; attempt_id?: Key; reason: Body; reply?: Body; }
-enum Progress { closed, pending, confirmed, uncertain, refused }
-model Decision { question: Question; answer_id?: Key; option?: Key; progress: Progress; reason: Body; }
-model Notice { id: Key; target: Key; prompt: Key; text: Body; progress: Progress; reason: Body; }
+model Prompt { submission: Submission; attempt_id?: Key; reply?: Body; }
+model Decision { question: Question; answer_id?: Key; option?: Key; closed: Flag; }
+model Notice { id: Key; target: Key; prompt: Key; text: Body; }
+
+// Read only. Supplied by the native service, never serialized into actor state.
+enum Status { pending, written, not_written, `unknown`, held_as_draft }
+model Receipt { attempt_id: Key; status: Status; }
+model Accepted { id: Key; text: Body; attempt_id?: Key; }
+alias Receipts = List<Receipt, 512>;
+alias Items = List<Accepted, 128>;
+model History { session: Key; original_session: Key; start_id?: Key; items: Items; attempts: Receipts; }
+
 alias Prompts = List<Prompt, 128>;
 alias Decisions = List<Decision, 128>;
 alias Notices = List<Notice, 128>;

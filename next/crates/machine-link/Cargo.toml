@@ -1,0 +1,16 @@
+[package]
+name = "machine-link"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+actor-contract.workspace = true
+serde_json.workspace = true
+serde.workspace = true
+machine-wire = { path = "../machine-wire" }
+account-authority = { path = "../account-authority" }
+tokio = { version = "1", features = ["time"] }

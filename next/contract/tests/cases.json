@@ -1,4 +1,9 @@
 [
+  ["Attempt", false, {"attempt_id":"a","session":"s","epoch":1}],
+  ["Attempt", false, {"attempt_id":"a","session":"s","epoch":1,"number":0}],
+  ["Attempt", false, {"attempt_id":"a","session":"s","epoch":1,"number":9007199254740992}],
+  ["Attempt", true, {"attempt_id":"a","session":"s","epoch":1,"number":1}],
+  ["Attempt", true, {"attempt_id":"b","session":"other","epoch":1,"number":9007199254740991}],
   ["ActorInput", false, [1,"m","",{"tag":"message","payload":""}]],
   ["ActorInput", true, {"now_ms":0,"input_id":"m-1","state":"🌱","input":{"tag":"message","payload":"run"}}],
   ["ActorInput", true, {"now_ms":9007199254740991,"input_id":"m-2","state":"","input":{"tag":"worker_event","payload":""}}],
