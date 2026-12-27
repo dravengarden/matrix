@@ -257,8 +257,9 @@ async fn story() -> Result<()> {
         plugins,
         "fixture".into(),
     );
-    restored.follow("n-a", "w", 7).await?;
-    restored.follow("n-a", "w", 8).await?;
+    // No worker identity is supplied by the caller after reopening.
+    assert!(restored.recover(7).await?.is_empty());
+    assert!(restored.recover(8).await?.is_empty());
     call(&restored, create).await?;
     call(&restored, second).await?;
     let page = history(&restored).await?;
@@ -324,8 +325,7 @@ async fn recovery() -> Result<()> {
 
 #[tokio::test]
 #[ignore = "staged Pack via test-join.sh"]
-async fn refused_and_held() -> Result<()> {
-    use service::http::Backend;
+async fn held_needs_a_reason_and_person_review() -> Result<()> {
     let root = tempfile::tempdir()?;
     let db = Journal::create(&root.path().join("db"), &root.path().join("witness"))?;
     Joined::install_events(&db)?;
@@ -354,7 +354,39 @@ async fn refused_and_held() -> Result<()> {
     );
     assert_eq!(held["items"][0]["text"], "first text");
     assert!(service.reserve("n-a")?.is_none());
-    assert!(serde_json::from_value::<Visible>(json!({"tag":"held","reason":" "})).is_err());
+    assert!(matches!(
+        serde_json::from_value::<a::PromptState>(held["items"][0]["state"].clone())?,
+        a::PromptState::Held(_)
+    ));
+    for invalid in [json!({"tag":"held"}), json!({"tag":"held","reason":"   "})] {
+        assert!(serde_json::from_value::<Visible>(invalid.clone()).is_err());
+        assert!(serde_json::from_value::<a::PromptState>(invalid).is_err());
+    }
+    drop(service);
+    drop(db);
+    let db = Journal::open(&root.path().join("db"), &root.path().join("witness"))?;
+    let reopened = Joined::new(db, plugins, "fixture".into());
+    reopened.recover(1).await?;
+    assert_eq!(history(&reopened).await?, held);
+    assert!(reopened.pending_sessions()?.is_empty());
+    assert!(reopened.reserve("n-a")?.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack via test-join.sh"]
+async fn missing_answer_refuses_the_whole_turn() -> Result<()> {
+    use service::http::Backend;
+    let root = tempfile::tempdir()?;
+    let db = Journal::create(&root.path().join("db"), &root.path().join("witness"))?;
+    Joined::install_events(&db)?;
+    let plugins = catalog().await?;
+    let service = Joined::new(db.clone(), plugins.clone(), "fixture".into());
+    let create = json!({"tag":"create","provider":"fixture","session":"n-a","operation":"one","first":"accepted"});
+    call(&service, create.clone()).await?;
+    let prior_turn = db.read("session:n-a", None)?;
+    let prior_history = history(&service).await?;
+    let prior_effects = service.pending_sessions()?;
 
     // This plugin returns a structurally valid proposal but no command answer.
     let tmp = tempfile::tempdir()?;
@@ -385,6 +417,22 @@ async fn refused_and_held() -> Result<()> {
             }],
         )
         .await?;
+    let bad_prompt =
+        json!({"tag":"prompt","session":"n-a","operation":"two","text":"must stay outside"});
+    let person = Caller::Person {
+        subject: "reader".into(),
+    };
+    let refusal = service
+        .execute(person, serde_json::from_value(bad_prompt)?)
+        .await
+        .unwrap_err();
+    assert!(
+        refusal.rule.contains("missing command answer"),
+        "{refusal:?}"
+    );
+    assert!(db.item("session:n-a", "command:two")?.is_none());
+    assert_eq!(db.read("session:n-a", None)?, prior_turn);
+    assert_eq!(history(&service).await?, prior_history);
     let mut bad = create;
     bad["session"] = json!("n-b");
     let failure = service
@@ -400,6 +448,8 @@ async fn refused_and_held() -> Result<()> {
         failure.rule.contains("missing command answer"),
         "{failure:?}"
     );
+    assert_eq!(service.pending_sessions()?, prior_effects);
+    assert!(db.items("session:n-b", 0, 1)?.is_empty());
     assert!(db.read("session:n-b", None)?.is_none());
     assert!(db.item("session:n-b", "command:one")?.is_none());
     assert_eq!(
