@@ -132,7 +132,7 @@ mod tests {
                 .route(
                     "/socket",
                     get(
-                        |Extension(access): Extension<Access>, ws: WebSocketUpgrade| {
+                        |Extension(access): Extension<Access>, ws: WebSocketUpgrade| async move {
                             ws.on_upgrade(move |mut socket| async move {
                                 tokio::select! {
                                     _=access.revoked()=>{},
