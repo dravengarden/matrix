@@ -4,7 +4,7 @@ CREATE TABLE IF NOT EXISTS transcript_heads (
     applied INTEGER NOT NULL DEFAULT 0,
     received INTEGER NOT NULL,
     observed INTEGER NOT NULL,
-    bytes INTEGER NOT NULL,
+    bytes INTEGER NOT NULL CHECK(bytes >= 0),
     PRIMARY KEY(session, epoch),
     CHECK(0 <= applied AND applied <= received AND received <= observed)
 ) STRICT, WITHOUT ROWID;

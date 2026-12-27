@@ -4,7 +4,7 @@
 use machine_wire::{Frame, FromPeer, MachineFrame};
 use rusqlite::{OptionalExtension, Transaction, params};
 
-const MAX_ROWS: u64 = 8192;
+const MAX_PENDING: u64 = 8192;
 const MAX_BYTES: u64 = 64 << 20;
 const PAGE_BYTES: usize = 1 << 20;
 
@@ -104,7 +104,7 @@ impl<'a> Stream<'a> {
         if session_id != self.session || worker_epoch != self.epoch {
             return Err(Error::Foreign);
         }
-        if runtime_seq > MAX_ROWS {
+        if i64::try_from(runtime_seq).is_err() {
             return Err(Error::Limit);
         }
         Ok(Event {
@@ -123,7 +123,10 @@ impl<'a> Stream<'a> {
                 observed: row.get(2)?,
             }),
         ).optional()?.unwrap_or_default();
-        if pos.through > pos.received || pos.received > pos.observed || pos.observed > MAX_ROWS {
+        if pos.through > pos.received
+            || pos.received > pos.observed
+            || pos.received - pos.through > MAX_PENDING
+        {
             return Err(Error::Damaged);
         }
         Ok(pos)
@@ -132,7 +135,7 @@ impl<'a> Stream<'a> {
     /// Remember a snapshot or replay request even if no frame came with it.
     /// Older snapshots cannot close a hole.
     pub fn observe(self, tx: &Transaction<'_>, sequence: u64) -> Result<()> {
-        if sequence > MAX_ROWS {
+        if i64::try_from(sequence).is_err() {
             return Err(Error::Limit);
         }
         tx.execute(
@@ -168,6 +171,15 @@ impl<'a> Stream<'a> {
         if seq <= pos.received {
             return Err(Error::Damaged);
         }
+        if seq - pos.through > MAX_PENDING {
+            return Err(Error::Limit);
+        }
+        // Reserve room to fill the first hole even under out-of-order load.
+        let budget = if seq == pos.through + 1 {
+            MAX_BYTES
+        } else {
+            MAX_BYTES - machine_wire::MAX_FRAME_BYTES as u64
+        };
         pos.observed = pos.observed.max(seq);
         if seq == pos.received + 1 {
             pos.received = seq;
@@ -195,7 +207,7 @@ impl<'a> Stream<'a> {
                 pos.received,
                 pos.observed,
                 event.raw.len(),
-                MAX_BYTES
+                budget
             ],
         )? != 1
         {
@@ -230,12 +242,18 @@ impl<'a> Stream<'a> {
     /// Call inside the turn commit. A stale proposal must abort that commit.
     pub fn advance(self, tx: &Transaction<'_>, event: &Event) -> Result<()> {
         if tx.execute(
-            "UPDATE transcript_heads SET applied=?3 WHERE session=?1 AND epoch=?2
+            "UPDATE transcript_heads SET applied=?3,bytes=bytes-?5 WHERE session=?1 AND epoch=?2
              AND applied=?3-1 AND received>=?3 AND EXISTS (
                 SELECT 1 FROM transcript_events
                 WHERE session=?1 AND epoch=?2 AND seq=?3 AND frame=?4
              )",
-            params![self.session, self.epoch, event.sequence, event.raw],
+            params![
+                self.session,
+                self.epoch,
+                event.sequence,
+                event.raw,
+                event.raw.len()
+            ],
         )? != 1
         {
             return Err(Error::OutOfOrder);

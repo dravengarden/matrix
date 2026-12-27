@@ -325,3 +325,48 @@ fn failed_turn_rolls_back_input_and_position_together() {
     apply(&tx);
     tx.commit().unwrap();
 }
+
+#[test]
+fn committed_history_does_not_consume_pending_capacity() {
+    let mut db = Connection::open_in_memory().unwrap();
+    setup(&mut db);
+    let tx = db.transaction().unwrap();
+    let s = stream();
+    for seq in 1..=8193 {
+        let e = s.decode(event(seq)).unwrap();
+        s.receive(&tx, e.raw().to_owned()).unwrap();
+        s.advance(&tx, &e).unwrap();
+    }
+    assert_eq!(s.page(&tx, 8192, 1).unwrap().events[0].sequence(), 8193);
+    assert_eq!(s.page(&tx, 0, 1).unwrap().events[0].sequence(), 1);
+    assert_eq!(
+        tx.query_row("SELECT bytes FROM transcript_heads", [], |r| r
+            .get::<_, u64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn pending_limit_leaves_room_for_the_next_missing_frame() {
+    let mut db = Connection::open_in_memory().unwrap();
+    setup(&mut db);
+    let tx = db.transaction().unwrap();
+    let s = stream();
+    s.observe(&tx, 8193).unwrap();
+    tx.execute("UPDATE transcript_heads SET bytes = ?", [32 << 20])
+        .unwrap();
+    assert_eq!(s.receive(&tx, event(2)), Err(Error::Limit));
+    s.receive(&tx, event(1)).unwrap();
+    apply(&tx);
+    assert_eq!(
+        s.position(&tx).unwrap(),
+        Position {
+            through: 1,
+            received: 1,
+            observed: 8193
+        }
+    );
+    s.receive(&tx, event(2)).unwrap();
+    apply(&tx);
+}

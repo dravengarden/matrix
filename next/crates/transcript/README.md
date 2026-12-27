@@ -8,8 +8,9 @@ inspection. Do not log their contents.
 
 ## Transaction order
 
-1. Call `install(tx)` in a ledger schema transaction. Use the ledger's
-   guarded writer for every change. The crate opens no connection.
+1. Call `install(tx)` in a ledger schema transaction. Use
+   `Journal::write_with` for setup and buffering, `Journal::read_with` for
+   snapshots and `Journal::commit_with` for a turn. The crate opens no connection.
 2. On a snapshot or replay request, persist `Stream::observe(tx, last)`.
    On arrival call `receive(tx, raw)`, including on replay. A repeated
    sequence must have identical bytes. Keep the original on conflict.
@@ -41,6 +42,9 @@ follow later commits. Pages contain up to 128 frames and normally up to
 a native storage API. A transport with a smaller limit must provide its own
 bounded representation without discarding the original.
 
-The initial per-stream bounds mirror the link's 8192 events and 64 MiB.
-On exhaustion report the limit and stop accepting new frames. No eviction,
-automatic gap skip or authority to send is implied by any read.
+Bound the pending window to 8192 events and 64 MiB per stream. Reserve one
+maximum frame for the next event. On exhaustion report the limit, keep the
+observed high watermark with `observe`, and request replay as capacity
+returns. Committing an event releases its pending capacity and retains its
+full text. Nothing here evicts history, skips missing events or permits
+a send.
