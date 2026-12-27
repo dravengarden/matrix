@@ -12,7 +12,6 @@ use super::{
     SEGMENTS, SETTINGS, TABLES, Table,
 };
 use crate::session_binding::Binding;
-use crate::store::policy_profiles::snapshot::{Scope, Snapshot};
 
 mod metadata;
 #[cfg(test)]
@@ -36,7 +35,33 @@ struct Payload {
     references: Vec<String>,
 }
 
+// The Store supplies its current policy verifier. It owns the policy types
+// and already depends on details. There is no default verifier.
+struct Scope {
+    owner: String,
+    session: String,
+    incarnation: i64,
+    placement: String,
+    agent_no: i32,
+    agent: String,
+    revision: i64,
+}
+
+enum PolicyEvidence<'a> {
+    Bound {
+        digest: &'a str,
+        snapshot: &'a str,
+    },
+    Pending {
+        inputs: &'a str,
+        bound_digest: Option<&'a str>,
+    },
+}
+
+type Verify = fn(Scope, PolicyEvidence<'_>) -> Result<()>;
+
 struct Projection<'a> {
+    verify: Verify,
     identity: &'a Identity,
     binding: &'a Binding,
     preferences: &'a Value,
@@ -71,7 +96,7 @@ fn scope(details: &Details, id: &Identity, row: &Row, agent_no: i64) -> Result<S
     })
 }
 
-fn validate_policy(details: &Details, id: &Identity, active: &Row) -> Result<()> {
+fn validate_policy(details: &Details, id: &Identity, active: &Row, verify: Verify) -> Result<()> {
     let schema = &details.columns["required_policy_schema"];
     let intent = details.rows_of(POLICY).first();
     if schema.is_null() {
@@ -90,10 +115,12 @@ fn validate_policy(details: &Details, id: &Identity, active: &Row) -> Result<()>
             continue;
         }
         let target = scope(details, id, row, number(row, "agent_no")?)?;
-        Snapshot::verify(
-            &target,
-            text(digest, "policy_digest")?,
-            text(snapshot, "policy_snapshot")?,
+        verify(
+            target,
+            PolicyEvidence::Bound {
+                digest: text(digest, "policy_digest")?,
+                snapshot: text(snapshot, "policy_snapshot")?,
+            },
         )?;
     }
     if let Some(row) = intent {
@@ -109,15 +136,13 @@ fn validate_policy(details: &Details, id: &Identity, active: &Row) -> Result<()>
                 "intent mismatch"
             );
         }
-        let (pins, inputs) =
-            serde_json::from_str(required(row, "inputs")?).context("invalid intent")?;
-        let expected = Snapshot::admit(target, pins, inputs)?;
-        if !active["policy_digest"].is_null() {
-            ensure!(
-                expected.encode()?.0 == active["policy_digest"],
-                "intent differs from policy"
-            );
-        }
+        verify(
+            target,
+            PolicyEvidence::Pending {
+                inputs: required(row, "inputs")?,
+                bound_digest: active["policy_digest"].as_str(),
+            },
+        )?;
     }
     Ok(())
 }
@@ -227,6 +252,7 @@ fn validate_agents(details: &Details, projection: &Projection<'_>) -> Result<usi
         details,
         projection.identity,
         &details.rows_of(AGENTS)[index],
+        projection.verify,
     )?;
     Ok(index)
 }

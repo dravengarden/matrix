@@ -1,7 +1,41 @@
 use super::{metadata::*, *};
 use crate::session_binding::{self, Release};
+use crate::store::policy_profiles::snapshot::{Scope as PolicyScope, Snapshot};
 use crate::store::policy_profiles::{EffectivePolicy, Floor, Input};
 use serde_json::json;
+
+impl From<Scope> for PolicyScope {
+    fn from(value: Scope) -> Self {
+        Self {
+            owner: value.owner,
+            session: value.session,
+            incarnation: value.incarnation,
+            placement: value.placement,
+            agent_no: value.agent_no,
+            agent: value.agent,
+            revision: value.revision,
+        }
+    }
+}
+
+fn verify(target: Scope, evidence: PolicyEvidence<'_>) -> Result<()> {
+    match evidence {
+        PolicyEvidence::Bound { digest, snapshot } => {
+            Snapshot::verify(&target.into(), digest, snapshot)?;
+        }
+        PolicyEvidence::Pending {
+            inputs,
+            bound_digest,
+        } => {
+            let (pins, floors) = serde_json::from_str(inputs)?;
+            let expected = Snapshot::admit(target.into(), pins, floors)?;
+            if let Some(digest) = bound_digest {
+                ensure!(expected.encode()?.0 == digest, "intent differs from policy");
+            }
+        }
+    }
+    Ok(())
+}
 
 fn identity(session: &str) -> Identity {
     Identity {
@@ -119,6 +153,7 @@ fn group(image: &mut Payload, table: Table) -> &mut Vec<Row> {
 #[test]
 fn state_payload_round_trip_and_active_copy() {
     let projection = Projection {
+        verify,
         identity: &identity("one"),
         binding: &binding(),
         preferences: &json!({"theme":"chosen"}),
@@ -233,6 +268,7 @@ fn incomplete_binding_and_lost_references_are_visible() {
     let mut missing = binding();
     missing.release.digest = None;
     let projection = Projection {
+        verify,
         identity: &identity("one"),
         binding: &missing,
         preferences: &json!({}),
@@ -250,6 +286,7 @@ fn pending_and_bound_policy_keep_their_scope() {
     let mut b = binding();
     b.agent_no = 1;
     let projection = Projection {
+        verify,
         identity: &identity("one"),
         binding: &b,
         preferences: &json!({}),
@@ -276,7 +313,7 @@ fn pending_and_bound_policy_keep_their_scope() {
     assert!(projection.import(wrong).is_err());
     let (pins, inputs) = serde_json::from_str(row["inputs"].as_str().unwrap()).unwrap();
     let target = scope(&pending.details, projection.identity, &row, 1).unwrap();
-    let (digest, raw) = Snapshot::admit(target, pins, inputs)
+    let (digest, raw) = Snapshot::admit(target.into(), pins, inputs)
         .unwrap()
         .encode()
         .unwrap();
@@ -296,6 +333,7 @@ fn pending_and_bound_policy_keep_their_scope() {
 fn state_settings_distinguish_absent_null_and_revision() {
     let mut payload = image();
     let projection = Projection {
+        verify,
         identity: &identity("one"),
         binding: &binding(),
         preferences: &json!({}),
