@@ -6,7 +6,7 @@ pkgs.testers.runNixOSTest {
     virtualisation.memorySize = 3072;
     virtualisation.cores = 2;
     systemd.packages = [ installation ];
-    environment.systemPackages = [ pkgs.curl pkgs.caddy pkgs.jq pkgs.age pkgs.openssl ];
+    environment.systemPackages = [ pkgs.curl pkgs.caddy pkgs.jq pkgs.age pkgs.openssl pkgs.openssh ];
   };
   testScript = ''
     from datetime import timedelta
@@ -38,6 +38,11 @@ pkgs.testers.runNixOSTest {
     guest.wait_for_open_port(8080)
     get = "curl -fsS -H 'Host: service.invalid' http://127.0.0.1:8080"
     guest.succeed(f"{get}/ | cmp - {share}/page/index.html")
+    enroll = get + "/api/machine/enroll --data-binary @/run/enroll.json"
+    expected = guest.succeed("jq -r .service_id /etc/matrix-next/service.json").strip()
+    assert expected.startswith("svc-") and len(expected) == 36
+    assert guest.succeed(enroll + " | jq -r .service_id").strip() == expected
+    guest.fail(enroll)
     health = get + "/healthz"
     guest.wait_until_succeeds(health + " | jq -e '.blocked == false and .last_backup_ms != null'")
     print("Service peak before pressure test:", guest.succeed("systemctl show matrix-next -p MemoryPeak"))

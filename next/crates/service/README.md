@@ -11,7 +11,8 @@ FILE is a private JSON object with these required fields.
 | Field | Value |
 | --- | --- |
 | listen | Loopback address and port for the private HTTP listener |
-| public_name | Public HTTP authority without a scheme, also the enrollment service ID |
+| public_name | Public HTTP authority without a scheme |
+| service_id | Required Machine enrollment identity, `svc-` followed by 32 lowercase hexadecimal digits |
 | backup | Absolute path to an existing, separate, private directory for ledger copies |
 | ledger | Absolute directory for the ledger, absent on first initialization |
 | witness | Absolute filename in a separate existing private directory |

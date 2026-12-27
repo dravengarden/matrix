@@ -20,7 +20,10 @@ Investigate repeated restarts and check health after recovery.
    `lib/sysusers.d` and `lib/systemd/system` through the system manager,
    run systemd-sysusers and reload systemd. Use the dedicated service user.
 2. Start from `share/matrix-next/service.example.json`. Fill all placeholders
-   privately. Replace the three zero counters with the registration values.
+   privately. Set `service_id` to the stable Machine enrollment ID
+   (`svc-` followed by 32 lowercase hexadecimal digits). Keep it unchanged
+   across restarts and DNS changes. Set `public_name` separately to the
+   DNS name. Replace the three zero counters with the registration values.
    Check the digests in `share/matrix-next/digests` against the approved
    artifacts and compare the provider with the program installed on the
    Machine. The template deliberately omits account admission. It can serve

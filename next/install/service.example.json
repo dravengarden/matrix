@@ -1,5 +1,6 @@
 {
   "listen": "127.0.0.1:8081",
+  "service_id": "<service-id>",
   "public_name": "<public-name>",
   "scope": "<scope>",
   "ledger": "/var/lib/matrix-next/store/ledger",

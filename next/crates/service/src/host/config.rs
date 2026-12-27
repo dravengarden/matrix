@@ -18,6 +18,7 @@ pub struct Config {
     pub backup: PathBuf,
     pub witness: PathBuf,
     pub public_name: String,
+    pub(super) service_id: String,
     pub page: PathBuf,
     pub signin: signin::Config,
     pub scope: String,
@@ -60,6 +61,15 @@ impl Config {
     pub fn read(path: &Path) -> Result<Self> {
         let cfg: Self = serde_json::from_slice(&fs::read(path)?)
             .map_err(|_| anyhow::anyhow!("missing or invalid configuration field"))?;
+        ensure!(
+            cfg.service_id
+                .strip_prefix("svc-")
+                .is_some_and(|id| id.len() == 32
+                    && id
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))),
+            "invalid service id"
+        );
         ensure!(
             cfg.signin.public_origin == format!("https://{}", cfg.public_name)
                 && cfg.signin.state_dir.is_absolute()
