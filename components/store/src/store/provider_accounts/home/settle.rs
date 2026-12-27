@@ -397,10 +397,9 @@ impl Settle for Tables {
     }
 
     fn join(mut kept: Rows, other: Option<&Rows>, (): &()) -> Result<Rows> {
-        if other.is_none() {
-            let empty = TABLES.iter().map(|t| (t.name.into(), Vec::new())).collect();
-            reconcile_owners(&mut kept, &empty)?;
-        }
+        // None means there is no Home registry domain. In particular, a
+        // retry after Keep Main cleared Home already has the joined rows.
+        // A moved domain with zero owners is Some(empty) and closes them.
         if let Some(other) = other {
             reconcile_owners(&mut kept, other)?;
             for table in TABLES {
@@ -433,13 +432,6 @@ impl Settle for Tables {
                         lost.push(json!({"side":side, "table":name, "row":index}));
                     }
                 }
-            }
-        }
-        if let [main] = sides
-            && let Ok(only) = owners(main)
-        {
-            for owner in only.keys() {
-                lost.push(json!({"owner":owner,"reason":ONE_SIDE}));
             }
         }
         if let [main, home] = sides {

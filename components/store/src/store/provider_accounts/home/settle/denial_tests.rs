@@ -110,19 +110,15 @@ fn registry_older_disabled_default_cannot_fall_back() -> Result<()> {
 }
 
 #[test]
-fn registry_missing_home_is_explained_and_an_empty_owner_stays_held() -> Result<()> {
-    let registry = named_registry();
-    let present = snapshot(&registry)?;
-    let joined = Tables::join(present.clone(), None, &())?;
+fn registry_cleared_home_preserves_the_prior_choice_but_empty_home_closes() -> Result<()> {
+    let present = snapshot(&named_registry())?;
+    let mut empty = present.clone();
+    empty.get_mut(REGISTRIES).unwrap().clear();
+    let joined = Tables::join(present.clone(), Some(&empty), &())?;
     let closed: Registry = serde_json::from_value(parse(&joined[REGISTRIES][0])?)?;
     assert_eq!(closed.resolve("codex", None), Err("account_unavailable"));
-    assert!(
-        Tables::loses(&joined, &[&present])
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|v| v["owner"] == "owner" && v["reason"].is_string())
-    );
-    assert!(Tables::join(snapshot(&Registry::default())?, None, &()).is_err());
+    assert_eq!(Tables::join(joined.clone(), None, &())?, joined);
+    assert_eq!(Tables::join(present.clone(), None, &())?, present);
+    assert!(Tables::join(snapshot(&Registry::default())?, Some(&empty), &()).is_err());
     Ok(())
 }
