@@ -141,7 +141,14 @@ impl View {
             && s.session_id == self.binding.launch.session_id
             && s.agent_no == self.binding.launch.agent_no
             && s.generation == self.binding.launch.generation
-            && s.launch.as_ref() == Some(&self.binding.launch)
+            && s.launch.as_ref().is_some_and(|l| {
+                // The worker declares the behavior of its installed generation.
+                // The digest already pins it. A start never sets this field.
+                let mut l = l.clone();
+                l.provider_behavior
+                    .clone_from(&self.binding.launch.provider_behavior);
+                l == self.binding.launch
+            })
     }
     pub fn turn(&self) -> Option<&str> {
         self.turn.as_deref()

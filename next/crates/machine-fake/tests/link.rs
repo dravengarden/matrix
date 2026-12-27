@@ -479,7 +479,7 @@ fn start_cut_before_or_after_delivery_never_causes_another_create() {
 }
 
 #[test]
-fn missing_worker_epoch_is_rejected_without_settling_the_command() {
+fn a_missing_epoch_does_not_advance_the_cursor() {
     let (store, link) = setup(Some("w"));
     let peer = Machine::new(&store, None);
     let c = open(&link, &peer, "a", vec![worker(0)]).unwrap();
@@ -491,9 +491,12 @@ fn missing_worker_epoch_is_rejected_without_settling_the_command() {
         "event":{"event":"future","command_id":"p"}}),
     );
     assert_eq!(peer.deliver(&link, c, &text, 3), Err(Error::UnknownFrame));
-    assert_eq!(store.kept(), [text]);
+    assert_eq!(store.kept(), ["invalid frame"]);
     unknown(run(link.lookup("p")));
-    assert!(run(link.follow("n-a", "1")).unwrap().events.is_empty());
+    assert!(store.accepted("n-a").is_empty());
+    let page = run(link.follow("n-a", "1")).unwrap();
+    assert!(page.events.is_empty());
+    assert_eq!(page.cursor, "1"); // A malformed frame consumes no position.
 }
 
 #[test]
@@ -913,6 +916,28 @@ fn stream_error_closes_a_possibly_written_turn() {
 }
 
 #[test]
+fn unknown_event_preserves_the_frame_and_position_without_settling_the_command() {
+    let (store, link) = setup(Some("w"));
+    let peer = Machine::new(&store, None);
+    let c = open(&link, &peer, "a", vec![worker(0)]).unwrap();
+    let a = commit(&store, "p", Action::Prompt("test".into()));
+    unknown(run(link.write(&a, "test")));
+    let text = event(1, json!({"event":"future","command_id":"p"}));
+    peer.deliver(&link, c, &text, 3).unwrap();
+    let page = run(link.follow("n-a", "1")).unwrap();
+    assert_eq!(page.cursor, "2");
+    assert!(page.events.is_empty());
+    assert_eq!(store.kept(), [text]);
+    let sent = peer.sent();
+    let ack = &sent.last().unwrap()["frame"];
+    assert_eq!(ack["type"], "ack");
+    assert_eq!(ack["runtime_seq"], 2);
+    unknown(run(link.lookup("p")));
+    peer.deliver(&link, c, &started(2, "p"), 4).unwrap();
+    written(run(link.lookup("p")));
+}
+
+#[test]
 fn source_numbers_stay_in_the_link_across_two_turns() {
     let (store, link) = setup(Some("w"));
     let peer = Machine::new(&store, None);
@@ -1063,7 +1088,6 @@ fn opaque_events_still_require_an_intact_frame_and_the_right_worker() {
     let future = event(1, json!({"event":"future","opaque":{"key":1}}));
     for bad in [
         future.replace("\"key\":1", "\"key\":1,\"key\":2"),
-        future.replace("worker_event", "future_frame"),
         future.replace("\"runtime_seq\":2", "\"runtime_seq\":0"),
         event(1, json!({"event":"turn_started","command_id":"p"})),
         json!({"type":"event","event":{"event":"host_resources"}}).to_string(),
@@ -1075,7 +1099,7 @@ fn opaque_events_still_require_an_intact_frame_and_the_right_worker() {
         assert!(peer.deliver(&link, c, &bad, 4).is_err());
         assert_eq!(peer.sent().len(), sent);
         assert_eq!(link.receive(c, &future, 5), Err(Error::Closed));
-        assert_eq!(store.kept(), [bad]);
+        assert_eq!(store.kept(), ["invalid frame"]);
     }
 }
 
@@ -1942,6 +1966,49 @@ fn a_placeholder_is_not_proof_but_allows_personal_confirmation() {
 }
 #[path = "link/workers.rs"]
 mod workers;
+
+#[test]
+fn optional_frames_and_private_replies_do_not_break_a_proven_line() {
+    let (store, link) = setup(None);
+    let peer = Machine::new(&store, None);
+    let c = open(&link, &peer, "a", vec![]).unwrap();
+    let secret=json!({"type":"event","event":{"event":"login_challenge","request_id":"first","provider":"codex",
+         "verification_url":"https://example.invalid","user_code":"synthetic","input_required":false,"secret_input":false,"expires_at_ms":1}}).to_string();
+    peer.deliver(&link, c, &secret, 2).unwrap();
+    assert!(store.kept().is_empty());
+    for text in [
+        "matrix.egress_facts.v1:{}",
+        r#"{"type":"future"}"#,
+        r#"{"type":"runtime","frame":{"type":"future_frame"}}"#,
+    ] {
+        peer.deliver(&link, c, text, 3).unwrap();
+    }
+    assert_eq!(store.kept(), ["unknown frame"; 3]);
+    let request = || machine_wire::MachineCommand::CancelLoginRequest {
+        request_id: "cancel".into(),
+        login_request_id: "first".into(),
+    };
+    link.login(c, request()).unwrap();
+    assert_eq!(
+        peer.sent().last().unwrap()["command"]["command"],
+        "cancel_login_request"
+    );
+    assert!(
+        link.login(
+            c,
+            machine_wire::MachineCommand::SubmitLoginCode {
+                request_id: "first".into(),
+                code: "private".into()
+            }
+        )
+        .is_err()
+    );
+    assert!(
+        peer.deliver(&link, c, r#"{"type":"future","machine_id":"different"}"#, 4)
+            .is_err()
+    );
+    assert!(link.login(c, request()).is_err());
+}
 
 #[test]
 fn pre_spawn_refusal_requires_the_exact_launch_and_line() {

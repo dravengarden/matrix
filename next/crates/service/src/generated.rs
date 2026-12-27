@@ -2292,6 +2292,8 @@ pub struct Summary {
     pub start: Start,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub issue: Option<InputIssue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worker: Option<WorkerView>,
 }
 impl<'de> serde::Deserialize<'de> for Summary {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -2303,6 +2305,8 @@ impl<'de> serde::Deserialize<'de> for Summary {
             start: Start,
             #[serde(default, deserialize_with = "present")]
             issue: Option<InputIssue>,
+            #[serde(default, deserialize_with = "present")]
+            worker: Option<WorkerView>,
         }
         let wire: Wire = object(d)?;
         if wire.session.len() > 128
@@ -2337,6 +2341,7 @@ impl<'de> serde::Deserialize<'de> for Summary {
             provider: wire.provider,
             start: wire.start,
             issue: wire.issue,
+            worker: wire.worker,
         })
     }
 }
@@ -2502,5 +2507,78 @@ impl TryFrom<String> for WaitingTag {
             "waiting" => Ok(Self::Waiting),
             _ => Err(format!("expected WaitingTag, got {:?}", value)),
         }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub enum WorkerState {
+    #[serde(rename = "available")]
+    Available,
+    #[serde(rename = "ending")]
+    Ending,
+    #[serde(rename = "ended")]
+    Ended,
+    #[serde(rename = "unknown")]
+    Unknown,
+}
+impl TryFrom<String> for WorkerState {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, String> {
+        match value.as_str() {
+            "available" => Ok(Self::Available),
+            "ending" => Ok(Self::Ending),
+            "ended" => Ok(Self::Ended),
+            "unknown" => Ok(Self::Unknown),
+            _ => Err(format!("expected WorkerState, got {:?}", value)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct WorkerView {
+    pub attempt_id: Id,
+    pub state: WorkerState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<Detail>,
+}
+impl<'de> serde::Deserialize<'de> for WorkerView {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            attempt_id: Id,
+            state: WorkerState,
+            #[serde(default, deserialize_with = "present")]
+            reason: Option<Detail>,
+        }
+        let wire: Wire = object(d)?;
+        if wire.attempt_id.len() > 128
+            || !wire.attempt_id.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.attempt_id.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "WorkerView.attempt_id: expected Id token up to 128, got {:?}",
+                wire.attempt_id
+            )));
+        }
+
+        for value in wire.reason.as_slice() {
+            if value.chars().count() > 512 {
+                return Err(serde::de::Error::custom(format!(
+                    "WorkerView.reason: expected length <= 512, got {:?}",
+                    value.chars().count()
+                )));
+            }
+        }
+        Ok(Self {
+            attempt_id: wire.attempt_id,
+            state: wire.state,
+            reason: wire.reason,
+        })
     }
 }

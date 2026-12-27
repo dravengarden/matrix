@@ -39,6 +39,8 @@ use std::{collections::BTreeMap, sync::Arc};
 pub enum StartGate {
     Open,
     Held,
+    /// Keep a first start pending until the authority opens.
+    AccountHold,
     Spacing,
     Brake,
 }
@@ -50,10 +52,13 @@ pub struct Joined {
     scope: String,
     provider_kinds: Arc<BTreeMap<String, ProviderKind>>,
     idle_plugins: std::collections::BTreeSet<String>,
+    login_generation: Arc<dyn Fn() -> Option<u64> + Send + Sync>,
     gate: Arc<dyn Fn(&str) -> StartGate + Send + Sync>,
     now: Arc<dyn Fn() -> u64 + Send + Sync>,
+    recovered: Option<Arc<tokio::sync::Notify>>,
     absence: Arc<std::sync::Mutex<Option<machine_link::CheckGone>>>,
     dispatch: Arc<tokio::sync::Notify>,
+    active: Arc<Active>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
@@ -120,15 +125,49 @@ impl Joined {
             }),
             absence: Default::default(),
             dispatch: Arc::default(),
+            recovered: None,
+            active: Arc::default(),
             db,
             catalog,
             scope,
             provider_kinds: Arc::default(),
             idle_plugins: Default::default(),
+            login_generation: Arc::new(|| None),
             gate: Arc::new(|_| StartGate::Held),
         };
         service.check_pending();
         service
+    }
+    pub(crate) fn hosted(mut self) -> Self {
+        self.recovered = Some(Arc::default());
+        self
+    }
+    pub(crate) fn provider_id(&self, session: &str) -> Result<String> {
+        Ok(self.registration(session)?.provider)
+    }
+    pub(crate) fn recovered(&self) {
+        if let Some(done) = &self.recovered {
+            done.notify_waiters();
+        }
+    }
+    // A command can arrive while the actor still owes the preceding result.
+    // Wait before intake, never resubmit the command or skip the head.
+    async fn wait_for_input(&self, actor: &str) -> Result<()> {
+        let Some(done) = &self.recovered else {
+            return Ok(());
+        };
+        self.wake_dispatch();
+        let drain = async {
+            loop {
+                let next = done.notified();
+                if self.db.next(actor, (self.now)())?.is_none() {
+                    return Ok::<_, anyhow::Error>(());
+                }
+                next.await;
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(1), drain).await??;
+        Ok(())
     }
     /// One service clock for command deadlines and the dispatcher.
     pub fn with_clock(mut self, now: impl Fn() -> u64 + Send + Sync + 'static) -> Self {
@@ -172,6 +211,25 @@ impl Joined {
             "unavailable provider"
         );
         Ok(pin)
+    }
+
+    fn repeated(&self, session: &str, command: &Intake) -> Result<bool> {
+        let Some(previous) = self.db.item(&key(session), &command.id)? else {
+            return Ok(false);
+        };
+        let recorded: Vec<u8> = self.db.read_with(|tx| {
+            Ok(tx.query_row(
+                "SELECT principal FROM service_ops WHERE session=? AND id=?",
+                (session, &command.id),
+                |row| row.get(0),
+            )?)
+        })?;
+        ensure!(
+            previous.input == command.input
+                && serde_json::from_slice::<Principal>(&recorded)? == command.caller,
+            "operation conflict"
+        );
+        Ok(true)
     }
 
     async fn accept(&self, caller: Principal, request: &Request) -> Result<Response> {
@@ -229,7 +287,7 @@ impl Joined {
                     let original = self.message(session, &command(op))?;
                     (original["provider"].clone(), original["admission"].clone())
                 } else {
-                    (idle::provider_data(reg), self.admission(session))
+                    (idle::provider_data(reg), self.admission(session, true))
                 };
                 let mut body = json!({"tag":"create","session":session,"provider":provider,"admission":admission});
                 if let Some(text) = &c.first {
@@ -242,6 +300,7 @@ impl Joined {
                 let start = if self.db.item(&key(session), &command(op))?.is_some() {
                     self.message(session, &command(op))?.get("start").cloned()
                 } else {
+                    self.check_login(session, reg)?;
                     self.restart_gate(session, reg)?
                 };
                 if let Some(start) = start {
@@ -261,6 +320,7 @@ impl Joined {
                         body["start"] = start.clone();
                     }
                 } else {
+                    self.check_login(session, reg)?;
                     restart = self.resume_start(session, reg)?;
                     if let Some(r) = &restart {
                         body["start"] = r.gate().clone();
@@ -271,50 +331,40 @@ impl Joined {
             Request::Stop(c) => json!({"tag":"stop","prompt":c.prompt}),
             _ => bail!("not a command"),
         };
-        let input = a::Message {
-            tag: a::MessageTag::Message,
-            payload: message.to_string(),
+        let intake = Intake {
+            restart,
+            input: a::Input::Message(a::Message {
+                tag: a::MessageTag::Message,
+                payload: message.to_string(),
+            }),
+            registration: reg.clone(),
+            caller,
+            id: command(op),
+            create,
+            stop: match request {
+                Request::Stop(q) => Some(q.prompt.clone()),
+                _ => None,
+            },
         };
-        let actor = key(session);
-        let id = command(op);
-        if let Some(previous) = self.db.item(&actor, &id)? {
-            let recorded: Vec<u8> = self.db.read_with(|tx| {
-                Ok(tx.query_row(
-                    "SELECT principal FROM service_ops WHERE session=? AND id=?",
-                    (session, &id),
-                    |row| row.get(0),
-                )?)
-            })?;
-            ensure!(
-                previous.input == a::Input::Message(input)
-                    && serde_json::from_slice::<Principal>(&recorded)? == caller,
-                "operation conflict"
-            );
-        } else {
+        if !self.repeated(session, &intake)? {
             ensure!(!self.review_exists(session, op)?, "operation conflict");
             if !create {
                 ensure!(
                     matches!(request, Request::Stop(_)) || !self.blocked(session)?,
                     "session held"
                 );
+                if !self.blocked(session)? {
+                    self.wait_for_input(&key(session)).await?;
+                }
                 self.check_action(session, request)?;
             }
-            let intake = Intake {
-                restart,
-                input: a::Input::Message(input),
-                registration: reg.clone(),
-                caller,
-                id,
-                create,
-                stop: match request {
-                    Request::Stop(q) => Some(q.prompt.clone()),
-                    _ => None,
-                },
-            };
             let result = self
                 .run_input(session, (self.now)(), None, Some(intake))
                 .await?;
-            ensure!(result == a::Commit::Committed, "concurrent change");
+            ensure!(
+                result != a::Commit::Stale,
+                "not accepted: session changed, retry with the same operation ID"
+            );
         }
         Ok(Response::Accepted(Accepted {
             tag: AcceptedTag::Accepted,
@@ -333,6 +383,56 @@ impl Joined {
     }
 }
 
+// Cover preparation as well as the actor lane. Only the ledger answers
+// completed operations, including after restart.
+type Active = std::sync::Mutex<BTreeMap<(String, String), Principal>>;
+
+struct Submission<'a> {
+    active: &'a Active,
+    key: (String, String),
+}
+
+impl Drop for Submission<'_> {
+    fn drop(&mut self) {
+        self.active
+            .lock()
+            .expect("active operations")
+            .remove(&self.key);
+    }
+}
+
+impl Joined {
+    fn entering(
+        &self,
+        owner: &Principal,
+        request: &Request,
+    ) -> Result<Option<Submission<'_>>, Problem> {
+        let (op, session) = match request {
+            Request::Lookup(q) => (&*q.operation, &*q.session),
+            _ => match request.key() {
+                Some(pair) => pair,
+                None => return Ok(None),
+            },
+        };
+        let key = (session.to_owned(), op.to_owned());
+        let mut active = self.active.lock().expect("active operations");
+        if let Some(first) = active.get(&key) {
+            if first == owner || matches!(owner, Principal::Person(_)) {
+                return Err(problem("operation", crate::http::IN_PROGRESS, ""));
+            }
+            return Err(problem("operation", "unknown session", ""));
+        }
+        if matches!(request, Request::Lookup(_)) {
+            return Ok(None);
+        }
+        active.insert(key.clone(), owner.clone());
+        Ok(Some(Submission {
+            active: &self.active,
+            key,
+        }))
+    }
+}
+
 impl Backend for Joined {
     async fn execute(&self, caller: Caller, request: Request) -> Result<Response, Problem> {
         request.validate()?;
@@ -340,6 +440,7 @@ impl Backend for Joined {
             Caller::Person { subject } => Principal::Person(subject),
             Caller::AgentSession { session } => Principal::Agent(session),
         };
+        let _submission = self.entering(&owner, &request)?;
         let result = if let Request::EndAnyway(q) = &request {
             self.end_anyway(&owner, q).await
         } else if let Request::EndWorker(q) = &request {
@@ -367,6 +468,7 @@ impl Backend for Joined {
                     | "operation conflict"
                     | "stale approval"
                     | "not running"
+                    | "never accepted"
                     | "unknown attempt"
                     | "session already exists"
                     | "invalid session"

@@ -1,22 +1,63 @@
-use service::{
-    fake::{Fake, Fixture},
-    http::{Caller, router},
-};
-use std::net::Ipv4Addr;
+use anyhow::{Result, bail};
+use service::host::{Config, credential, serve};
+use std::path::Path;
 
-#[tokio::main(flavor = "current_thread")]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() -> Result<()> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let result = runtime.block_on(run());
+    // A blocking task cannot extend the HTTP drain indefinitely.
+    runtime.shutdown_timeout(std::time::Duration::from_secs(2));
+    result
+}
+
+async fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let [mode, provider] = &args[..] else {
-        return Err("usage: service (--fake | --fake-person) PROVIDER".into());
-    };
-    if mode != "--fake" && mode != "--fake-person" {
-        return Err("only --fake is available".into());
+    if let [cmd, file, rest @ ..] = args.as_slice()
+        && cmd == "account"
+    {
+        let cfg = Config::read(Path::new(file))?;
+        return service::account(&cfg.signin.state_dir.join("account.sock"), rest)
+            .map_err(anyhow::Error::from_boxed);
     }
-    let socket = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    if let [cmd, file, action, kind, name] = args.as_slice()
+        && cmd == "credentials"
+    {
+        let issue = match action.as_str() {
+            "issue" => true,
+            "revoke" => false,
+            _ => bail!("expected issue or revoke"),
+        };
+        return credential(Config::read(Path::new(file))?.signin, issue, kind, name).await;
+    }
+    let [mode, file] = &args[..] else {
+        bail!(
+            "usage: service --config FILE or --init FILE or credentials FILE issue|revoke host|session NAME or account FILE ACTION"
+        )
+    };
+    match mode.as_str() {
+        "--config" => serve(Config::read(Path::new(file))?).await,
+        "--init" => {
+            let cfg = Config::read(Path::new(file))?;
+            service::host::initialize(&cfg).await
+        }
+        #[cfg(feature = "test-fixture")]
+        "--fake" | "--fake-person" => fixture(file, mode == "--fake-person").await,
+        _ => bail!("expected --config or --init"),
+    }
+}
+
+#[cfg(feature = "test-fixture")]
+async fn fixture(provider: &str, person: bool) -> Result<()> {
+    use service::{
+        fake::{Fake, Fixture},
+        http::{Caller, router},
+    };
+    let socket = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
     eprintln!("In-memory fixture only. All data expires on exit.");
     println!("{}", socket.local_addr()?);
-    let caller = if mode == "--fake-person" {
+    let caller = if person {
         Caller::Person {
             subject: "fixture-person".into(),
         }
@@ -25,7 +66,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             session: "fixture-client".into(),
         }
     };
-    let app = router(Fake::new(provider.clone(), Fixture::Normal)).layer(axum::Extension(caller));
+    let app =
+        router(Fake::new(provider.to_owned(), Fixture::Normal)).layer(axum::Extension(caller));
     axum::serve(socket, app).await?;
     Ok(())
 }

@@ -1,0 +1,418 @@
+//! Only a verified profile can open the start gate. A missing answer to any
+//! write is recoverable by observation, never by another automatic begin.
+#[path = "login/records.rs"]
+mod records;
+use super::{Account, Authority, Route, ac, now};
+use crate::account_client::generated::{AccountCommand as Command, LoginView};
+use anyhow::{Context, Result, ensure};
+use ledger::Journal;
+use machine_wire::{
+    AuthState, MachineCommand as Out, MachineEvent as Event, MachineFrame, PluginInventory,
+};
+use provider_plugins::{Package, Policy, ProfileCheck};
+use records::{Binding, Records, Row};
+use sha2::{Digest, Sha256};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicU64, Ordering},
+};
+
+#[derive(Default)]
+struct Live {
+    installed: bool,
+    challenge: Option<(String, String, String, u64)>,
+    query: Option<(String, ProfileCheck)>,
+    cancel: Option<(String, String)>,
+    reason: Option<(String, String)>,
+}
+pub(in crate::host) struct Login {
+    records: Records,
+    binding: Binding,
+    package: Package,
+    generation: AtomicU64,
+    live: Mutex<Live>,
+}
+fn nonce() -> Result<String> {
+    let mut id = [0; 16];
+    getrandom::fill(&mut id).map_err(|_| anyhow::anyhow!("randomness unavailable"))?;
+    Ok(format!("control-{:032x}", u128::from_be_bytes(id)))
+}
+type SendFrame<'a> = dyn Fn(Out) -> bool + 'a;
+fn command(value: serde_json::Value) -> Result<Out> {
+    let MachineFrame::Command { command } = serde_json::from_value(value)? else {
+        anyhow::bail!("invalid command")
+    };
+    Ok(command)
+}
+impl Login {
+    pub fn open(a: &Account, db: Journal, scope: &str) -> Result<Self> {
+        let package = Policy::load(&a.provider_policy)
+            .and_then(|p| p.check(&a.provider_directory))
+            .map_err(anyhow::Error::msg)?;
+        let b = Binding::new(a);
+        let r = &package.desired().release;
+        ensure!(
+            r.plugin_id == "codex"
+                && r.plugin_id == b.provider
+                && r.plugin_version == b.provider_version
+                && r.artifact_digest == b.generation_digest
+                && package.allows("start_worker")
+                && package.allows("login"),
+            "provider mismatch"
+        );
+        // Check the configured method before any operation can reserve a
+        // generation. Constructing the descriptor performs no transport.
+        let native = package
+            .login("validation".into(), b.account_id.clone(), 1)
+            .map_err(anyhow::Error::msg)?;
+        let (frame, _) = native
+            .begin(b.machine.clone(), b.fingerprint.clone())
+            .map_err(anyhow::Error::msg)?;
+        ensure!(
+            matches!(command(frame)?, Out::BeginNativeLogin{spec,..} if spec.method==b.method),
+            "wrong login method"
+        );
+        let records = Records::install(db, scope, &b.machine)?;
+        let generation = AtomicU64::new(records.current(&b)?);
+        Ok(Self {
+            records,
+            package,
+            binding: b,
+            generation,
+            live: Mutex::default(),
+        })
+    }
+    pub fn store(&self) -> Journal {
+        self.records.store()
+    }
+    pub fn current(&self) -> Option<u64> {
+        let n = self.generation.load(Ordering::Acquire);
+        (n != 0).then_some(n)
+    }
+    pub fn inventory(&self, plugins: &[PluginInventory]) {
+        let r = &self.package.desired().release;
+        let mut live = self.live.lock().unwrap();
+        live.installed = plugins.iter().any(|p| {
+            p.state == machine_wire::PluginInstallationState::Active
+                && p.plugin_kind == r.plugin_kind
+                && p.plugin_id == r.plugin_id
+                && p.plugin_version == r.plugin_version
+                && p.generation_digest == r.artifact_digest
+                && p.contract_fingerprint == r.contract_fingerprint
+        });
+    }
+    pub fn disconnected(&self) {
+        *self.live.lock().unwrap() = Live::default()
+    }
+    fn native(&self, row: &Row) -> Result<provider_plugins::Native> {
+        ensure!(self.binding == row.binding, "provider changed during login");
+        self.package
+            .login(
+                row.id.clone(),
+                row.binding.account_id.clone(),
+                row.generation,
+            )
+            .map_err(anyhow::Error::msg)
+    }
+    fn observe(&self, row: &Row, live: &mut Live, send: &SendFrame) -> Result<()> {
+        let mut check = self
+            .native(row)?
+            .track(row.binding.machine.clone(), row.binding.fingerprint.clone())
+            .map_err(anyhow::Error::msg)?;
+        let id = nonce()?;
+        let query = command(check.query(id.clone()).map_err(anyhow::Error::msg)?)?;
+        if send(query) {
+            live.query = Some((id, check))
+        }
+        Ok(())
+    }
+    pub fn reconnect(&self, send: &SendFrame) -> Result<()> {
+        if let Some(row) = self.records.read(None)?.filter(Row::open) {
+            self.observe(&row, &mut self.live.lock().unwrap(), send)?;
+        }
+        Ok(())
+    }
+    fn begin(
+        &self,
+        id: &str,
+        who: &str,
+        route: &Route,
+        live: &mut Live,
+        send: &SendFrame,
+    ) -> Result<()> {
+        ensure!(
+            live.installed
+                && !id.starts_with("control-")
+                && id
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c)),
+            "unavailable login"
+        );
+        let state = route
+            .authority
+            .state(&route.scope)
+            .map_err(|_| anyhow::anyhow!("account unavailable"))?;
+        ensure!(state.owner == ac::Owner::New, "account not open");
+        let floor = state.lost.max(
+            state
+                .logins
+                .get(&self.binding.machine)
+                .map_or(0, |l| l.generation),
+        );
+        let row = self.records.reserve(id, who, &self.binding, floor)?;
+        *live = Live {
+            installed: true,
+            ..Default::default()
+        };
+        let (frame, _) = self
+            .native(&row)?
+            .begin(
+                self.binding.machine.clone(),
+                self.binding.fingerprint.clone(),
+            )
+            .map_err(anyhow::Error::msg)?;
+        let begin = command(frame)?;
+        if send(begin) {
+            self.records.mark(&row, "sent")?
+        }
+        Ok(())
+    }
+    pub fn operate(
+        &self,
+        route: &Route,
+        cmd: Command,
+        who: &str,
+        online: bool,
+        send: &SendFrame,
+    ) -> Result<Option<LoginView>> {
+        let mut live = self.live.lock().unwrap();
+        let id = match &cmd {
+            Command::BeginLogin(q) => {
+                if self.records.read(Some(&q.operation))?.is_none() {
+                    ensure!(online, "Machine offline");
+                    self.begin(&q.operation, who, route, &mut live, send)?;
+                }
+                Some(q.operation.as_str())
+            }
+            Command::LoginStatus(q) => q.request_id.as_deref(),
+            Command::CancelLogin(q) => Some(q.request_id.as_str()),
+            _ => anyhow::bail!("unsupported login command"),
+        };
+        let Some(row) = self.records.read(id)? else {
+            ensure!(id.is_none(), "unknown login");
+            return Ok(None);
+        };
+        ensure!(row.who == who, "different requester");
+        if row.open() && online {
+            match cmd {
+                Command::LoginStatus(_) => {
+                    let _ = self.observe(&row, &mut live, send);
+                }
+                Command::CancelLogin(_) => {
+                    let key = nonce()?;
+                    if send(Out::CancelLoginRequest {
+                        request_id: key.clone(),
+                        login_request_id: row.id.clone(),
+                    }) {
+                        live.cancel = Some((key, row.id.clone()));
+                        live.challenge = None;
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(Some(view(&row, &mut live, now())))
+    }
+    pub fn event(&self, route: &Route, event: &Event, raw: &str) -> Result<()> {
+        if let Event::PluginInventory { plugins, .. } = event {
+            self.inventory(plugins);
+            return Ok(());
+        }
+        if !event.private_reply() {
+            return Ok(());
+        }
+        let mut live = self.live.lock().unwrap();
+        let Some(row) = self.records.read(None)?.filter(Row::open) else {
+            return Ok(());
+        };
+        match event {
+            Event::LoginChallenge {
+                request_id,
+                provider,
+                verification_url,
+                user_code: Some(code),
+                input_required: false,
+                secret_input: false,
+                expires_at_ms,
+                ..
+            } if request_id == &row.id
+                && provider == &row.binding.provider
+                && live.cancel.is_none()
+                && matches!(
+                    verification_url.as_str(),
+                    "https://auth.openai.com/codex/device" | "https://auth.openai.com/device"
+                )
+                && (1..=64).contains(&code.len())
+                && code.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') =>
+            {
+                live.challenge = Some((
+                    row.id,
+                    verification_url.clone(),
+                    code.clone(),
+                    (*expires_at_ms).max(0) as u64,
+                ));
+                return Ok(());
+            }
+            Event::CommandResult {
+                request_id,
+                accepted,
+                ..
+            } if live.cancel.as_ref() == Some(&(request_id.clone(), row.id.clone())) => {
+                live.cancel = None;
+                if !accepted {
+                    live.reason = Some((row.id, "Cancellation unconfirmed".into()));
+                    return Ok(());
+                }
+                self.records.mark(&row, "cancelled")?;
+            }
+            Event::CommandResult {
+                request_id,
+                accepted: false,
+                detail,
+                ..
+            } if request_id == &row.id => {
+                self.fail(&row, &mut live, detail.as_deref())?;
+            }
+            Event::LoginState {
+                request_id,
+                provider,
+                state: AuthState::Pending,
+                ..
+            } if request_id == &row.id && provider == &row.binding.provider => {
+                live.reason = Some((row.id, "Login pending".into()));
+                return Ok(());
+            }
+            Event::NativeProfileObserved {
+                request_id,
+                profile: None,
+            } if live.query.as_ref().is_some_and(|(id, _)| id == request_id) => {
+                live.query = None;
+                live.reason = Some((row.id, "Login unconfirmed".into()));
+                return Ok(());
+            }
+            Event::LoginState {
+                request_id,
+                provider,
+                state: AuthState::Error | AuthState::Expired,
+                detail,
+                ..
+            } if request_id == &row.id && provider == &row.binding.provider => {
+                self.fail(&row, &mut live, detail.as_deref())?;
+            }
+            Event::NativeProfileCompleted { .. }
+            | Event::NativeProfileObserved {
+                profile: Some(_), ..
+            } => {
+                let direct;
+                let check = match event {
+                    Event::NativeProfileObserved { request_id, .. } => {
+                        &live
+                            .query
+                            .as_ref()
+                            .filter(|(id, _)| id == request_id)
+                            .context("stale observation")?
+                            .1
+                    }
+                    _ => {
+                        direct = self
+                            .native(&row)?
+                            .track(row.binding.machine.clone(), row.binding.fingerprint.clone())
+                            .map_err(anyhow::Error::msg)?;
+                        &direct
+                    }
+                };
+                let identity = check
+                    .evidence(&route.machine, raw.as_bytes())
+                    .map_err(anyhow::Error::msg)?;
+                let hash = format!("{:x}", Sha256::digest(serde_json::to_vec(&identity)?));
+                self.records.complete(&route.authority, &row, hash)?;
+                #[cfg(test)]
+                tests::cut("recorded");
+                // logged_in clears the previous admission. Startup reapplies the
+                // same explicit host policy after a cut between these commits.
+                let admitted = route.account.as_ref().context("no placement")?.admitted;
+                route
+                    .authority
+                    .admission(&route.scope, Some(admitted))
+                    .map_err(|_| anyhow::anyhow!("admission unavailable"))?;
+                self.generation.store(row.generation, Ordering::Release);
+            }
+            _ => return Ok(()),
+        }
+        live.challenge = None;
+        live.query = None;
+        live.cancel = None;
+        Ok(())
+    }
+    fn fail(&self, row: &Row, live: &mut Live, detail: Option<&str>) -> Result<()> {
+        self.records.mark(row, "failed")?;
+        // Only known static Machine reasons may be reflected in a response.
+        let message = detail
+            .filter(|s| {
+                matches!(
+                    *s,
+                    "native account required"
+                        | "native profile generation already reserved"
+                        | "native login process launch refused"
+                        | "login request is inactive or cleanup remains unconfirmed"
+                )
+            })
+            .unwrap_or("Machine login failed");
+        live.reason = Some((row.id.clone(), message.into()));
+        Ok(())
+    }
+}
+fn view(row: &Row, live: &mut Live, time: u64) -> LoginView {
+    let mut v = LoginView {
+        request_id: row.id.clone(),
+        state: row.state.clone(),
+        generation: row.generation,
+        detail: None,
+        verification_url: None,
+        user_code: None,
+        input_required: None,
+        expires_at_ms: 0,
+    };
+    if let Some((id, reason)) = &live.reason
+        && id == &row.id
+    {
+        v.detail = Some(reason.clone())
+    }
+    if row.open() {
+        let limit = row.created.saturating_add(900_000);
+        if let Some((id, url, code, end)) = &live.challenge
+            && id == &row.id
+            && time >= row.created
+            && time < limit.min(*end)
+        {
+            v.verification_url = Some(url.clone());
+            v.user_code = Some(code.clone());
+            v.input_required = Some(false);
+            v.expires_at_ms = limit.min(*end);
+        } else {
+            live.challenge = None;
+            v.detail.get_or_insert_with(|| {
+                if time >= limit {
+                    "Login expired, completion unconfirmed".into()
+                } else {
+                    "Login unconfirmed".into()
+                }
+            });
+        }
+    }
+    v
+}
+
+#[cfg(test)]
+#[path = "login/tests.rs"]
+mod tests;

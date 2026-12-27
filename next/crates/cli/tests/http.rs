@@ -762,3 +762,35 @@ async fn wait_follows_only_its_prompt_and_never_sends() {
     assert_eq!(row["text"], "two");
     assert_eq!(s.page("history").await.len(), 2);
 }
+
+#[tokio::test]
+async fn prompt_retries_only_explicit_contention_and_stops_after_three_posts() {
+    for (status, reason, succeed, expected) in [
+        (409, "session busy", true, 3),
+        (409, "session changed", false, 3),
+        (409, "something else", false, 1),
+        (500, "session busy", false, 1),
+    ] {
+        let seen = Arc::new(AtomicUsize::new(0));
+        let count = seen.clone();
+        let server = Server::serve(Router::new().route(PATH, post(move |body: String| {
+            let n = count.fetch_add(1, Ordering::SeqCst);
+            async move {
+                assert_eq!(serde_json::from_str::<Value>(&body).unwrap(),
+                    json!({"tag":"prompt","operation":"p","session":"s","text":FIRST[3]}));
+                if succeed && n == 2 {
+                    return (axum::http::StatusCode::OK, json!({"tag":"accepted","session":"s","operation":"p"}).to_string());
+                }
+                (axum::http::StatusCode::from_u16(status).unwrap(),
+                    json!({"tag":"error","field":"operation","value":"","rule":format!("not accepted: {reason}, retry with the same operation ID")}).to_string())
+            }
+        }))).await;
+        let result = server.cli(FIRST).execute().await;
+        assert_eq!(seen.load(Ordering::SeqCst), expected);
+        match (status, succeed) {
+            (500, _) => assert!(result.is_err()),
+            (_, true) => assert!(matches!(result, Ok(Response::Accepted(_)))),
+            _ => assert!(matches!(result, Ok(Response::Problem(_)))),
+        }
+    }
+}

@@ -7,8 +7,10 @@ use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
+type Hook = dyn Fn(&rusqlite::Transaction, &str, &State) -> Result<()> + Send + Sync;
 #[derive(Clone, Default)]
 pub(crate) struct Owners {
+    hook: Option<Arc<Hook>>,
     active: Arc<Mutex<BTreeMap<String, (u64, bool)>>>,
 }
 
@@ -45,6 +47,16 @@ fn pending(db: &Connection, account: &str) -> Result<Option<u64>> {
 }
 
 impl Journal {
+    /// Attach private rows to each snapshot saved through this handle.
+    /// As for write_with, no I/O, reentry or changes to journal-owned rows.
+    pub fn with_snapshot(
+        mut self,
+        hook: impl Fn(&rusqlite::Transaction, &str, &State) -> Result<()> + Send + Sync + 'static,
+    ) -> Self {
+        self.1.hook = Some(Arc::new(hook));
+        self
+    }
+
     /// Pass this to Authority::open for the same account. A failed open
     /// leaves the review pending, even across another process restart.
     pub fn older(&self, account: &str) -> Result<Option<u64>> {
@@ -91,6 +103,7 @@ impl Journal {
             .get(account)
             .copied();
         ensure!(current.is_some_and(|(n, _)| n == owner), "owner changed");
+        let access = db.access.clone();
         db.write(|tx| {
             if let Some(floor) = pending(tx, account)? {
                 // A hold from a previous restore may have the very same
@@ -129,6 +142,9 @@ impl Journal {
                  ON CONFLICT(scope) DO UPDATE SET reviewed=excluded.reviewed,state=excluded.state",
                 params![account, bytes],
             )?;
+            if let Some(hook) = &self.1.hook {
+                access.extension(|| hook(tx, account, &state))?;
+            }
             Ok(())
         })?;
         self.1.set(account, Some((owner, true)))

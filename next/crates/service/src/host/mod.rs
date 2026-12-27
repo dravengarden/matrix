@@ -1,0 +1,213 @@
+//! Process boundary. The join owns all session decisions.
+mod access;
+mod config;
+pub use access::credential;
+pub use config::Config;
+mod machine;
+mod proof;
+mod storage;
+mod trust;
+
+use crate::{http, join::Joined};
+use anyhow::{Result, ensure};
+use axum::{
+    Json, Router,
+    extract::Request,
+    http::{StatusCode, header},
+    middleware::{self, Next},
+    response::IntoResponse,
+    routing::get,
+};
+use ledger::Journal;
+use std::{
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use tokio::sync::watch;
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+pub async fn initialize(cfg: &Config) -> Result<()> {
+    signin::SignIn::open(cfg.signin.clone())?;
+    cfg.catalog().await?;
+    let _journal = Journal::create(&cfg.ledger, &cfg.witness)?;
+    trust::Keys::initialize(cfg)
+}
+
+async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> Result<Router> {
+    let auth = signin::SignIn::open(cfg.signin.clone())?;
+    let catalog = Arc::new(cfg.catalog().await?);
+    if !db.needs_review() {
+        Joined::install_events(&db)?;
+    }
+    let (service, peers, account) = storage::connect(cfg, db.clone(), catalog, stop)?;
+    let name = cfg.public_name.clone();
+    let routes = peers.clone().routes();
+    let health = move || async move {
+        let blocked = db.needs_review();
+        let backup = db.last_backup_ms();
+        let status = if blocked || backup.is_err() {
+            StatusCode::SERVICE_UNAVAILABLE
+        } else {
+            StatusCode::OK
+        };
+        let body = serde_json::json!({
+            "blocked": blocked,
+            "machine_away_since_ms": peers.away(),
+            "last_backup_ms": backup.ok().flatten()
+        });
+        (status, Json(body))
+    };
+    // Put the fallback behind the same guard as commands, including unknown paths.
+    let api = http::router(service)
+        .merge(account)
+        .fallback(|| async { StatusCode::NOT_FOUND });
+    let mut router = access::protect(auth, api)
+        .merge(routes)
+        .route("/healthz", get(health));
+    for (route, file, mime) in [
+        ("/", "index.html", "text/html; charset=utf-8"),
+        ("/app.js", "app.js", "text/javascript"),
+        ("/app.css", "app.css", "text/css"),
+    ] {
+        let bytes = axum::body::Bytes::from(std::fs::read(cfg.page.join(file))?);
+        router = router.route(
+            route,
+            get(move || async move { ([(header::CONTENT_TYPE, mime)], bytes) }),
+        );
+    }
+    Ok(
+        router.layer(middleware::from_fn(move |req: Request, next: Next| {
+            let valid = req
+                .headers()
+                .get(header::HOST)
+                .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(name.as_bytes()));
+            async move {
+                if !valid {
+                    return StatusCode::MISDIRECTED_REQUEST.into_response();
+                }
+                let (parts, body) = req.into_parts();
+                let bytes =
+                    match tokio::time::timeout(BODY, axum::body::to_bytes(body, 64 * 1024)).await {
+                        Err(_) => return StatusCode::REQUEST_TIMEOUT.into_response(),
+                        Ok(Err(_)) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+                        Ok(Ok(data)) => data,
+                    };
+                next.run(Request::from_parts(parts, bytes.into())).await
+            }
+        })),
+    )
+}
+
+const BODY: Duration = Duration::from_secs(30);
+const HEADERS: Duration = Duration::from_secs(75);
+
+pub async fn serve(cfg: Config) -> Result<()> {
+    ensure!(cfg.witness.is_file(), "missing witness");
+    let db = Journal::open(&cfg.ledger, &cfg.witness)?;
+    let (shutdown, stop) = watch::channel(false);
+    let app = application(&cfg, db.clone(), stop.clone()).await?;
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let mut listener = tokio::net::TcpListener::bind(cfg.listen).await?;
+    let mut request =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::user_defined1())?;
+    let mut stopping = stop;
+    tokio::spawn(async move {
+        let directory = cfg.backup;
+        let mut hourly = backup_schedule();
+        loop {
+            tokio::select! {
+                biased;
+                _ = stopping.changed() => return,
+                _ = request.recv() => {},
+                _ = hourly.tick() => {},
+            }
+            if !db.needs_review() {
+                let journal = db.clone();
+                let path = directory.clone();
+                if !matches!(
+                    tokio::task::spawn_blocking(move || journal.backup(&path)).await,
+                    Ok(Ok(_))
+                ) {
+                    eprintln!("local ledger backup failed");
+                }
+            }
+        }
+    });
+    println!("{}", listener.local_addr()?);
+    loop {
+        let (tcp, _) = tokio::select! {
+            biased;
+            _=term.recv()=>break,
+            accepted=axum::serve::Listener::accept(&mut listener)=>accepted,
+        };
+        let mut closing = shutdown.subscribe();
+        let router = hyper_util::service::TowerToHyperService::new(app.clone());
+        tokio::spawn(async move {
+            let connection = hyper::server::conn::http1::Builder::new()
+                .timer(hyper_util::rt::TokioTimer::new())
+                .header_read_timeout(HEADERS)
+                .serve_connection(hyper_util::rt::TokioIo::new(tcp), router)
+                .with_upgrades();
+            tokio::pin!(connection);
+            tokio::select! {
+                _=&mut connection=>{},
+                _=closing.changed()=>{
+                    connection.as_mut().graceful_shutdown();
+                    let _=connection.await;
+                }
+            }
+        });
+    }
+    drop(listener);
+    drop(app);
+    drain(shutdown).await;
+    Ok(())
+}
+
+async fn drain(shutdown: watch::Sender<bool>) {
+    shutdown.send_replace(true);
+    if tokio::time::timeout(Duration::from_secs(10), shutdown.closed())
+        .await
+        .is_err()
+    {
+        eprintln!("service drain timed out");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stuck_receiver_cannot_extend_the_drain() {
+    let (signal, receiver) = watch::channel(false);
+    let start = tokio::time::Instant::now();
+    tokio::time::timeout(Duration::from_secs(12), drain(signal))
+        .await
+        .unwrap();
+    assert!(*receiver.borrow());
+    assert_eq!(start.elapsed(), Duration::from_secs(10));
+}
+
+fn backup_schedule() -> tokio::time::Interval {
+    let mut hourly = tokio::time::interval(std::time::Duration::from_secs(3600));
+    hourly.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    hourly
+}
+
+#[tokio::test(start_paused = true)]
+async fn hourly_backup_skips_missed_copies() {
+    use std::time::Duration;
+    use tokio::time::{Instant, advance};
+    let start = Instant::now();
+    let hour = Duration::from_secs(60 * 60);
+    let mut schedule = backup_schedule();
+    assert_eq!(schedule.tick().await, start);
+    assert_eq!(schedule.tick().await, start + hour);
+    // A slow copy spans two more deadlines. Only one copy is due now.
+    advance(hour * 2 + Duration::from_secs(1)).await;
+    schedule.tick().await;
+    assert_eq!(schedule.tick().await, start + hour * 4);
+}

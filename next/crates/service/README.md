@@ -1,3 +1,152 @@
+# Installed service
+
+Build the service with the default features. Its wrapper supplies workerd,
+Bash, setpriv and ssh-keygen. Keep the service behind the TLS endpoint,
+preserve the original Host header and forward WebSocket upgrades. Use
+`service --init FILE` once for a new installation. Start or restart with
+`service --config FILE`. Neither command accepts defaults for missing paths.
+
+FILE is a private JSON object with these required fields.
+
+| Field | Value |
+| --- | --- |
+| listen | Loopback address and port for the private HTTP listener |
+| public_name | Public HTTP authority without a scheme, also the enrollment service ID |
+| backup | Absolute path to an existing, separate, private directory for ledger copies |
+| ledger | Absolute directory for the ledger, absent on first initialization |
+| witness | Absolute filename in a separate existing private directory |
+| page | Absolute directory containing index.html, app.js and app.css |
+| signin | Sign-in settings described below |
+| scope | Native account scope for the join |
+| machines | Object mapping Machine IDs to distinct lowercase SHA-256 hex digests of random single-use tokens |
+| plugins | Array of approved directories, including the session actor and a Machine program manifest |
+
+The operator also classifies each approved provider version in the
+top-level `provider_kinds` object. This example shows the relevant fields
+of `service.json` with illustrative digests.
+
+```json
+{
+  "plugins": [
+    {
+      "directory": "/opt/service/session",
+      "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "replay": "/opt/service/session.jsonl",
+      "effects": {
+        "start_worker": "lookup",
+        "write_prompt": "lookup",
+        "stop": "never_repeat",
+        "answer_permission": "never_repeat",
+        "notify": "never_repeat"
+      }
+    },
+    {
+      "directory": "/opt/service/provider",
+      "digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+  ],
+  "provider_kinds": {
+    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb": "codex",
+    "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc": "antigravity"
+  }
+}
+```
+
+Use the exact lowercase directory digest. Keep entries for versions pinned
+by existing sessions, such as the retained Antigravity version above.
+Only `codex` and `antigravity` are valid. Any other value, including
+`claude`, prevents startup. An absent map grants no provider access.
+An unlisted digest blocks create, start, prompt, Resume and approval.
+History stays readable.
+
+The service requests a local ledger copy at startup, hourly and on
+SIGUSR1. It skips blocked ledgers. Health reports local completion only.
+Arrange retention separately.
+
+Each plugin entry requires `directory` (absolute) and `digest` (approved
+Pack directory digest). For actors supply `replay`, the absolute path
+to alternating compact input and answer JSON lines. Stage the session
+bundle and each provider's manifest as separate Pack directories. Machine
+program files stay with the Machine installer. Supply `effects` as a map
+of granted kinds to contract classes and `targets` as an array of allowed
+actors. Both grants default to empty.
+
+Deliver the token separately to the intended Machine. Its one-time
+`POST /api/machine/enroll` pins its SSH and encryption public keys.
+Keep both the adjacent `.machines` registry and the permanent `.spent`
+directory with the witness across restarts and restores. Removing an
+identity never releases its token. If enrollment stops after reserving
+the token but before saving the identity, supply a fresh token. Missing
+enrollment state requires operator recovery. Every connection
+to `/api/machine/connect` must prove its own fresh challenge. The same
+Machine may replace its connection without waiting for a dead socket.
+
+`GET /healthz` reports the ledger review block, last completed local
+backup in Unix milliseconds (null before the first) and the time each
+Machine was first observed away since startup (null while online).
+A blocked ledger returns 503. Request bodies have 30 seconds to arrive.
+Set the proxy's idle timeout below the 75-second header deadline.
+A Machine has ten seconds to prove its identity in one text frame of
+at most 65,535 bytes. Its clock may be ten seconds ahead. Larger frames
+receive WebSocket close code 1009. SIGTERM stops admission,
+closes links and allows ten seconds for draining, then up to two seconds
+for remaining blocking work.
+
+The `signin` object requires `issuer` in the form `https://name/oauth2/v4`,
+`client_id`, `account_epoch`, `key_generation`, `capability_generation`,
+`client_secret_file`, `public_origin`, `owner`, `session_seconds` and
+`state_dir`. Use the three counters from the registration. Update them
+when the registration changes. Use an absolute private state directory.
+Point `client_secret_file` at the absolute path of the private key export.
+Its issuer and principal ID must match `issuer` and `client_id` exactly.
+The public origin is `https://` followed by `public_name`. The owner is
+the permitted issuer subject. The static page opens `/auth/sign-in`,
+the issuer returns to `/auth/callback` and the browser signs out with
+`POST /auth/sign-out` from the same origin.
+
+Health is public. Commands require a signed-in browser or a bearer
+credential. Only a person may resume or approve. Run these local commands as
+the service user. Capture issue output directly into a private file.
+Issuing again replaces the previous credential.
+
+```
+service credentials FILE issue host NAME
+service credentials FILE revoke host NAME
+service credentials FILE issue session NAME
+service credentials FILE revoke session NAME
+```
+
+Host identities have the reserved prefix `host:`. Session names cannot
+start with it. Both map to agent callers. Data streams check access
+before each chunk and every second while idle. User WebSocket handlers
+must keep the request's Access extension through the upgrade and close
+on revocation. Machine connections independently recheck their enrolled
+identity every second.
+
+An installation without `account` can enroll a Machine but cannot start
+work. This version supports one placement per service scope. Set these
+fields in the private `account` object.
+
+| Field | Value |
+| --- | --- |
+| policy | Complete account-authority Policy, including explicit `places` and `own_login_allowed` |
+| plugin | Provider's additional policy restrictions (Extra) |
+| place | One effective place with `machine`, `exit` and `network`. Its Machine must be the sole configured peer. |
+| admitted | Explicit host admission decision, reapplied after a verified login |
+| provider_directory | Absolute directory of the native package wrapper (manifest.json, program.json, release.json) |
+| provider_policy | Absolute path to the independent provider-plugins grant for that wrapper |
+| auth_contract_fingerprint | Expected native authentication contract from the installed release |
+| provider, provider_account_id, provider_version | codex, named lowercase account UUID and installed manifest version |
+| provider_generation_digest, generation, cwd | Machine provider digest, worker build and absolute working directory on that Machine |
+
+Configuration never performs a handover or sign-in. The authority must
+already own the account and recognize the login. The host uses its own
+clock for deadlines and recovery. It binds the launch before the start
+and accepts the first worker epoch only from a matching launch snapshot.
+A Ready event proves the start. A socket write alone leaves it unknown.
+The WebSocket story in `test-join.sh` kills the process after a prompt
+write and replays the worker's evidence through a new connection.
+
 # Session HTTP fixture
 
 Run these commands from the isolated workspace. The first prints a loopback
@@ -5,7 +154,7 @@ address with an ephemeral port. Use that address as `$endpoint` in another
 terminal. All identifiers and choices in this example are fixture data.
 
 ```sh
-cargo run -p service -- --fake-person fixture
+cargo run -p service --features test-fixture -- --fake-person fixture
 ```
 
 ```sh
@@ -26,8 +175,10 @@ Every command uses `POST /v1/commands` with a JSON body. See
 both languages with `bun contract/build.ts crates/service` and verify with
 `bun contract/build.ts crates/service --check`. The CLI prints one JSON reply
 and exits unsuccessfully on refusal. A transport failure during a change
-leaves its outcome unknown. Inspect the session before acting. The CLI never
-retries a change or follows a redirect.
+leaves its outcome unknown. Inspect the session before acting. The CLI refuses
+redirects. The CLI and page repeat a prompt only when HTTP 409 explicitly
+confirms that a busy or changed session prevented acceptance. They use the
+same operation ID and text for at most two retries, after 50 and 150 ms.
 
 Choose a fresh operation ID for each change. Exact repeats reuse the original
 operation. A repeated create reports the current start state. Reusing an accepted ID with different input fails. Create can take
@@ -158,9 +309,60 @@ current turn. The binding supplies the provider. The [shared classifier](../prov
 lists local errors, including bad requests, tool and sandbox failures,
 and Codex context exhaustion. Display text and arbitrary update fields
 cannot set account policy. An unknown error ending reaches the authority
-as `unknown_refusal`. A suspension or policy violation also requires the
-host to stop the account's workers. The scripted adapter can only pause
-its fake transport.
+as `unknown_refusal`. A suspension or policy violation holds new work across
+restarts. Stop, denial and eligible worker End requests remain available.
+A hold alone does not prove that any worker has exited.
+
+## Operating the account
+
+A signed-in person can POST JSON to `/v1/account` using the generated
+`account/contract.tsp` types. Send `{"tag":"status"}` alongside session history
+to see current holds, even if the session started successfully. To release
+a releasable hold send `{"tag":"release","id":"1","reason":"..."}` with the
+exact ID and reason shown. Refresh status after a conflict or lost response.
+A login hold requires a newer confirmed login.
+
+The local operator can use the same live authority through its private
+socket under the sign-in state directory. As the service user, run
+`service account FILE` or `cli account SOCKET` followed by one of
+
+```
+status
+open NUMBER APPROVAL
+login OPERATION
+login-status [REQUEST_ID]
+login-cancel REQUEST_ID
+login-code REQUEST_ID
+release ID REASON
+handover NUMBER STEP_JSON
+brake-seen
+```
+
+Use `open` only for an approved first independent login. Both the catalog and
+the package grant must allow `start_worker` and `login`. The Machine must
+report the exact active release. Use the native `chatgpt-subscription` method.
+
+**Before signing in again**, old Codex conversations remain readable but
+cannot resume with a changed login. Start a new session after changing it.
+
+Send `{"tag":"begin_login","operation":"ID"}` once with a fresh opaque ID
+(alphanumeric first character, letters, digits, dash and underscore, at most
+128 characters, excluding the reserved `control-` prefix). The ID is also
+the request ID. Reusing it reads the same receipt. Use
+`{"tag":"login_status"}` for the latest request or supply `request_id`.
+The same requester can see the temporary device challenge. Keep this
+output private. After a lost line the service queries the Machine for
+the receipt. An absent profile remains unconfirmed. To cancel, send
+`{"tag":"cancel_login","request_id":"ID"}` and check the resulting state.
+Only a confirmed cancellation or failure permits retry of an unfinished
+login with a fresh ID. Codex never takes a code back. The reserved
+`login-code` command reads stdin and is refused for Codex.
+
+For a transfer,
+supply the authority step as one JSON string and keep the same number
+through all steps. Bearer credentials have no account access. Releasing a
+hold does not request a restart. A session created during the hold keeps
+its initial start pending until admission opens.
 
 ## Reading joined sessions
 
@@ -174,13 +376,13 @@ After a stop, the person uses `resume OPERATION SESSION` to release the
 queue once the stop is settled. A completed turn leaves the worker ready.
 An exit closes that worker. Neither event makes a sent prompt unsent.
 
-For an unknown prompt or start with a bound worker, a person can use
-`end-worker OPERATION SESSION ATTEMPT_ID` (HTTP tag `end_worker`). Use
-the original attempt ID from history or lookup. Repeating the operation
-returns the same receipt. Acceptance records a request for that worker
-only. Wait for its exit and the rest of its transcript before using
-`resume` with a fresh operation ID. An acknowledgement alone cannot
-release the session. The unknown text stays in history.
+The signed-in `POST /v1/commands` route requires a person for Resume and
+End. History includes optional `summary.worker` with an attempt ID and
+state. Only offer End for a target supplied by the service. Send
+`end_worker` with that exact `attempt_id`. Acceptance means the request
+was recorded. Wait for confirmed exit before treating the worker as ended.
+An unknown prompt stays in history. See the [Machine update runbook](../../machine-update.md)
+before changing the worker generation.
 
 On a cold session, including a held creation or a proven unwritten start,
 Resume asks the Pack to start under current admission and the current

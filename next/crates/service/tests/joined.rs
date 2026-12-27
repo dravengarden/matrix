@@ -74,9 +74,8 @@ async fn catalog_for(provider_id: &str) -> Result<Arc<Catalog>> {
     Ok(catalog)
 }
 
-async fn call(service: &Joined, body: Value) -> Result<Value> {
+async fn post(service: &Joined, body: Value) -> Result<(axum::http::StatusCode, Response)> {
     use tower::ServiceExt;
-    let request: Request = serde_json::from_value(body.clone())?;
     let app = router(service.clone()).layer(axum::Extension(Caller::Person {
         subject: "reader".into(),
     }));
@@ -87,6 +86,11 @@ async fn call(service: &Joined, body: Value) -> Result<Value> {
     let status = response.status();
     let bytes = axum::body::to_bytes(response.into_body(), service::MAX_RESPONSE).await?;
     let result: Response = serde_json::from_slice(&bytes)?;
+    Ok((status, result))
+}
+async fn call(service: &Joined, body: Value) -> Result<Value> {
+    let request: Request = serde_json::from_value(body.clone())?;
+    let (status, result) = post(service, body).await?;
     assert!(status.is_success(), "{result:?}");
     assert!(result.matches_request(&request), "{result:?}");
     Ok(serde_json::to_value(result)?)

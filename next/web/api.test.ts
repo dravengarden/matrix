@@ -6,6 +6,7 @@ import {
   startLabels,
   command,
   Refused,
+  InProgress,
   approval,
 } from "./api.ts";
 import {
@@ -21,7 +22,7 @@ function answer(data: unknown, status = 200) {
   return async () => Response.json(data, { status });
 }
 
-test("changes use one POST without redirects or automatic retry", async () => {
+test("transport errors never trigger redirects or automatic retry", async () => {
   let calls = 0;
   await expect(
     command(prompt, async (url, init) => {
@@ -251,4 +252,92 @@ test("history keeps held, running, ended and referenced answers distinct", async
     "answered",
   ]);
   expect<unknown>(page).toEqual(history);
+});
+
+test("prompt retries only explicit contention and stops after three posts", async () => {
+  for (const [status, reason, succeed, expected] of [
+    [409, "session busy", true, 3],
+    [409, "session changed", false, 3],
+    [409, "something else", false, 1],
+    [500, "session busy", false, 1],
+  ] as const) {
+    let calls = 0;
+    const result = command(prompt, async (_, init) => {
+      calls++;
+      expect(init.body).toBe(JSON.stringify(prompt));
+      if (succeed && calls === 3) return Response.json(receipt);
+      return Response.json(
+        {
+          tag: "error",
+          field: "operation",
+          value: "",
+          rule: `not accepted: ${reason}, retry with the same operation ID`,
+        },
+        { status },
+      );
+    });
+    if (succeed) expect<unknown>(await result).toEqual(receipt);
+    else if (status === 409) await expect(result).rejects.toBeInstanceOf(Refused);
+    else await expect(result).rejects.toThrow("No confirmed response");
+    expect(calls).toBe(expected);
+  }
+});
+
+test("End uses the selected worker attempt and accepts only a matching receipt", async () => {
+  const end = {
+    tag: "end_worker",
+    session: prompt.session,
+    operation: prompt.operation,
+    attempt_id: "worker-attempt",
+  };
+  expect<unknown>(
+    await command(end, async (_, init) => {
+      if (typeof init.body !== "string") throw new Error("Expected JSON");
+      expect<unknown>(strictJson(init.body, 1024, 4)).toEqual(end);
+      return Response.json(receipt);
+    }),
+  ).toEqual(receipt);
+  await expect(
+    command(end, answer({ ...receipt, session: "other" })),
+  ).rejects.toThrow();
+});
+
+test("only a valid explicit worker target enables End and state is independent of prompt progress", async () => {
+  for (const state of ["available", "ending", "ended", "unknown"]) {
+    const worker = { state, attempt_id: "attempt", reason: "check worker" };
+    const history = {
+      tag: "record",
+      summary: { ...summary, worker },
+      items: [
+        { prompt: "different", text: "hello", state: { tag: "running" } },
+      ],
+    };
+    const read = { tag: "history", session: "s" };
+    const result = await command(read, answer(history));
+    if (result.tag !== "record") throw new Error("missing session");
+    expect<unknown>(result.worker).toEqual(worker);
+    const broken = await command(
+      read,
+      answer({ ...history, summary: { ...summary, worker: { state } } }),
+    );
+    if (broken.tag !== "record") throw new Error("missing history");
+    expect(broken.worker).toBeUndefined();
+    expect<unknown>(broken.items).toEqual(history.items);
+  }
+});
+
+test("in-progress writes and lookups stay unconfirmed without a retry", async () => {
+  let calls = 0;
+  for (const request of [prompt, { tag: "lookup", session: "s", operation: "op" }]) {
+    await expect(
+      command(request, async () => {
+        calls++;
+        return Response.json(
+          { tag: "error", field: "operation", rule: "still in progress", value: "" },
+          { status: 409 },
+        );
+      }),
+    ).rejects.toBeInstanceOf(InProgress);
+  }
+  expect(calls).toBe(2);
 });

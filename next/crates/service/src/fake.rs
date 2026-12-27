@@ -280,6 +280,7 @@ impl Session {
 
     fn summary(&self, attempts: &Attempts) -> Summary {
         Summary {
+            worker: None,
             issue: None,
             session: self.id.clone(),
             provider: self.provider.clone(),

@@ -25,6 +25,7 @@ with that target and Clippy.
   typed lint rules come from the same revision's actor checks.
 - `default.nix` exposes the independent Rust build for a supplied
   `rustPlatform` and `lib`. Nothing here installs or starts the service.
+  Follow the [Machine update runbook](machine-update.md) before changing the Machine program.
 
 ## Contract
 
