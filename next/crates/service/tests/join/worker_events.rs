@@ -544,3 +544,6 @@ async fn bm_cannot_resume_an_unmaterialized_replacement_thread() -> Result<()> {
     assert_eq!(peer.commands().len(), 2);
     Ok(())
 }
+
+#[path = "suspension.rs"]
+mod suspension;
