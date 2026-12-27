@@ -2605,8 +2605,10 @@
     "main:update:provider_account_grants:Store::resolve_provider_grant:d48d16688af42f82": 1,
     "main:insert into:provider_grant_routes:Store::resolve_provider_grant:9456498bae5c5e90": 1
   },
+  "components/store/src/store/provider_accounts/home/settle/private_copy.rs": {
+    "call:write_copy": 1
+  },
   "components/store/src/store/provider_accounts/home/transfer.rs": {
-    "call:write_copy": 1,
     "main:delete from:{}:replace:b403f546250bce6e": 1
   },
   "components/store/src/store/provider_accounts/identities/rows.rs": {
