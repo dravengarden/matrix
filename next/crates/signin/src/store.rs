@@ -1,7 +1,7 @@
 //! One small file per credential, holding a digest only. A file exists or it
 //! does not, so a revocation is durable and holds for every process at once.
 use crate::{Error, Refusal};
-use openidconnect::CsrfToken;
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -17,9 +17,8 @@ use subtle::ConstantTimeEq;
 pub struct Secret(String);
 
 impl Secret {
-    /// 256 random bits as URL-safe text.
-    pub(crate) fn random() -> Self {
-        Self(CsrfToken::new_random_len(32).into_secret())
+    pub(crate) fn random() -> io::Result<Self> {
+        random().map(Self)
     }
 
     pub fn expose(&self) -> &str {
@@ -31,6 +30,13 @@ impl fmt::Debug for Secret {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Secret(..)")
     }
+}
+
+/// 256 bits from the operating system as URL-safe text.
+pub(crate) fn random() -> io::Result<String> {
+    let mut bytes = [0; 32];
+    getrandom::fill(&mut bytes).map_err(io::Error::other)?;
+    Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
 
 /// Plain SHA-256 is enough: every token has 256 random bits.
@@ -62,11 +68,13 @@ impl Credentials {
                 "1..128 ASCII letters, digits or _ . : - starting with a letter or digit",
             ));
         }
-        let secret = Secret(format!("{session}.{}", Secret::random().expose()));
-        self.0
-            .write(session, &digest(secret.expose()))
-            .map_err(|e| Error::new("credential", e))?;
-        Ok(secret)
+        random()
+            .map(|random| Secret(format!("{session}.{random}")))
+            .and_then(|secret| {
+                self.0.write(session, &digest(secret.expose()))?;
+                Ok(secret)
+            })
+            .map_err(|e| Error::new("credential", e))
     }
 
     /// Whether there was one. After an error, call it again: only `Ok` says
@@ -124,7 +132,7 @@ impl Persons {
     }
 
     pub fn create(&self, person: &Person) -> io::Result<Secret> {
-        let secret = Secret::random();
+        let secret = Secret::random()?;
         self.0
             .write(&digest(secret.expose()), &serde_json::to_string(person)?)?;
         Ok(secret)
@@ -191,7 +199,7 @@ impl Dir {
     /// Whole or not at all, also after a crash.
     fn write(&self, name: &str, text: &str) -> io::Result<()> {
         // A leading dot is never a credential's name.
-        let temporary = self.0.join(format!(".{}", Secret::random().expose()));
+        let temporary = self.0.join(format!(".{}", random()?));
         let written = (|| {
             let mut file = OpenOptions::new()
                 .write(true)
