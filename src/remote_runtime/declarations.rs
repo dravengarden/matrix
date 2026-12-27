@@ -1,5 +1,6 @@
 //! The adopt-only declarations the Controller caches from worker reports and
-//! re-sends on every Machine (re)connect.
+//! re-sends on every Machine (re)connect, and what settles or replaces a start.
+use super::pending_commands::PendingCommands;
 use super::{CoreCommand, Shared, StartSession, WorkerSnapshot, WorkerState, snapshot};
 
 /// Cache the worker's launch as its adopt-only declaration. Returns that
@@ -68,6 +69,43 @@ pub(super) fn resend_declaration(shared: &Shared, session: StartSession, epoch: 
     drop(pending);
     drop(resetting);
     let _ = shared.notify.send(());
+}
+
+/// A start that succeeds gets no answer: the worker's report settles it.
+pub(super) fn acknowledge_pending_ensure_from_snapshot(shared: &Shared, worker: &WorkerSnapshot) {
+    let key = format!("ensure:{}", worker.session_id);
+    let mut pending = shared.pending.lock();
+    if let Some(CoreCommand::EnsureSession { session }) = pending.get(&key)
+        && snapshot_satisfies_ensure(worker, session)
+    {
+        // Its marks end with it, before another start can take the same key:
+        // that one is judged and counted on its own.
+        pending.remove(&key);
+        shared.sent.lock().remove(&key);
+        forget_attempt(shared, &key);
+    }
+}
+
+/// `pending` is locked by the caller.
+fn forget_attempt(shared: &Shared, key: &str) {
+    shared.attempted_sends.lock().remove(key);
+    shared.retransmitted_sends.lock().remove(key);
+}
+
+/// Queue a start in place of whatever has its key. An unsettled start keeps its
+/// mark, because this may be the same one again. A declaration starts nothing,
+/// so its mark says nothing about the start that takes its place.
+pub(super) fn insert_start(
+    shared: &Shared,
+    pending: &mut PendingCommands,
+    key: String,
+    command: CoreCommand,
+) -> u64 {
+    let declares = |command: &CoreCommand| matches!(command, CoreCommand::EnsureSession { session } if session.adopt_only);
+    if pending.get(&key).is_some_and(declares) && !declares(&command) {
+        forget_attempt(shared, &key);
+    }
+    pending.insert(key, command)
 }
 
 // Broker snapshots and outbound controller commands travel independently. A

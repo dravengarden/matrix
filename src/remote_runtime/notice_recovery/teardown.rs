@@ -523,7 +523,8 @@ pub(in crate::remote_runtime) fn revive_and_try_prompt(
         if !shared.resetting.lock().contains(&session_id) {
             let ensure_key = format!("ensure:{session_id}");
             sent.remove(&ensure_key);
-            pending.insert(ensure_key, CoreCommand::EnsureSession { session });
+            let start = CoreCommand::EnsureSession { session };
+            super::super::insert_start(shared, &mut pending, ensure_key, start);
         }
         sent.remove(&command_id);
         pending.insert(

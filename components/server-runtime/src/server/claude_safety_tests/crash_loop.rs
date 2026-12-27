@@ -212,13 +212,17 @@ pub(super) fn signed_in(caller: RequestCaller, browser: bool) -> AuthenticatedPr
 
 /// `auth` makes this session. The API begins with its ID; the Machine here cannot
 /// prepare a workspace for the rest.
-async fn create(controller: &HubController, auth: &AuthenticatedProductRequest, session: &str) {
+pub(super) async fn create(
+    controller: &HubController,
+    auth: &AuthenticatedProductRequest,
+    session: &str,
+) {
     let id = new_session_id(controller.state(), auth, Some(session.into()), None);
     controller.add_session(&id).await;
 }
 
 /// `auth` sends a prompt with the API.
-async fn send(
+pub(super) async fn send(
     controller: &HubController,
     auth: &AuthenticatedProductRequest,
     session: &str,

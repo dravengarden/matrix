@@ -1492,6 +1492,7 @@ fn validate_delivery(
 #[cfg(test)]
 mod tests {
     use super::*;
+    mod start_again;
     mod survivor;
 
     fn deepseek_packages() -> Vec<cowboy_provider_sdk::ProviderPackage> {

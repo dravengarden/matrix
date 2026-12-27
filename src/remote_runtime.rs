@@ -13,7 +13,10 @@ mod custody;
 pub mod handoff;
 mod inventory;
 mod snapshot;
-use declarations::{resend_declaration, snapshot_satisfies_ensure, update_declaration};
+#[cfg(test)]
+use declarations::snapshot_satisfies_ensure;
+use declarations::{acknowledge_pending_ensure_from_snapshot, insert_start};
+use declarations::{resend_declaration, update_declaration};
 use inventory::{merge_worker_snapshots_with_protocol, update_worker_snapshots};
 pub use reset_lifecycle::ReloadFenceGuard;
 use reset_lifecycle::{begin_reset, reset_after_workspace_replacement};
@@ -1843,7 +1846,7 @@ fn insert_pending(shared: &Shared, key: String, command: CoreCommand) -> u64 {
     snapshot::capture_departing_cleanup_for_command(shared, &command);
     let mut pending = shared.pending.lock();
     shared.sent.lock().remove(&key);
-    pending.insert(key, command)
+    insert_start(shared, &mut pending, key, command)
 }
 
 fn seed_counter() -> u64 {
@@ -2481,23 +2484,6 @@ async fn send_declarations<W: tokio::io::AsyncWrite + Unpin + Send>(
         }
     }
     Ok(())
-}
-
-fn acknowledge_pending_ensure_from_snapshot(shared: &Shared, worker: &WorkerSnapshot) {
-    let key = format!("ensure:{}", worker.session_id);
-    let removed = {
-        let mut pending = shared.pending.lock();
-        let Some(CoreCommand::EnsureSession { session }) = pending.get(&key) else {
-            return;
-        };
-        if !snapshot_satisfies_ensure(worker, session) {
-            return;
-        }
-        pending.remove(&key).is_some()
-    };
-    if removed {
-        shared.sent.lock().remove(&key);
-    }
 }
 
 /// A known session placed on a different runtime Machine than this connection,

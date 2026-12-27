@@ -994,7 +994,6 @@ fn report_unreported(state: &mut State) {
         state.send(Frame::Snapshot {
             worker: Box::new(state.snapshot(&id)),
         });
-        acknowledge(state, id.clone(), format!("ensure:{id}"));
     }
 }
 
@@ -1002,7 +1001,8 @@ fn command_received(state: &mut State, command: CoreCommand) {
     match command {
         CoreCommand::EnsureSession { session } => {
             let id = session.session_id.clone();
-            if !session.adopt_only {
+            let declared = session.adopt_only;
+            if !declared {
                 if !state.workers.contains_key(&id) {
                     state
                         .asked_to_start
@@ -1039,13 +1039,16 @@ fn command_received(state: &mut State, command: CoreCommand) {
             } else {
                 state.staged.insert(id.clone(), session);
             }
-            // The broker reports the worker it has before it accepts.
+            // The broker reports the worker it has before it accepts a declaration.
+            // A start that succeeds has no other answer than that report.
             if state.workers.contains_key(&id) {
                 state.send(Frame::Snapshot {
                     worker: Box::new(state.snapshot(&id)),
                 });
             }
-            acknowledge(state, id.clone(), format!("ensure:{id}"));
+            if declared {
+                acknowledge(state, id.clone(), format!("ensure:{id}"));
+            }
         }
         CoreCommand::StopSession {
             session_id,
