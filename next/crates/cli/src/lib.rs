@@ -4,9 +4,7 @@ use service::{MAX_RESPONSE, PATH, generated::*};
 use std::{net::SocketAddr, time::Duration};
 
 #[derive(Parser)]
-#[command(
-    about = "Use an in-memory service fixture. Choose a unique operation ID for each change."
-)]
+#[command(about = "Use the session service. Choose a unique operation ID for each change.")]
 pub struct Cli {
     /// Loopback address printed by the fixture, including port.
     #[arg(long)]
@@ -53,6 +51,13 @@ enum Action {
     List,
     /// Show every accepted prompt and its current state.
     History { session: Id },
+    /// Follow one accepted prompt until it ends. A timeout never sends a command.
+    Wait {
+        session: Id,
+        prompt: Id,
+        #[arg(long, default_value_t=300, value_parser=clap::value_parser!(u64).range(1..=86400))]
+        seconds: u64,
+    },
     /// Show outstanding or kept items and their reasons.
     Reasons { session: Id },
 }
@@ -114,7 +119,7 @@ impl From<Action> for Request {
                 operation,
             }),
             Action::List => Self::ListSessions(ListSessions { tag: ListTag::List }),
-            Action::History { session } => Self::History(History {
+            Action::History { session } | Action::Wait { session, .. } => Self::History(History {
                 tag: HistoryTag::History,
                 session,
             }),
@@ -127,6 +132,64 @@ impl From<Action> for Request {
 }
 
 impl Cli {
+    pub async fn output(self) -> Result<(u8, serde_json::Value), String> {
+        let Action::Wait {
+            session,
+            prompt,
+            seconds,
+        } = self.action
+        else {
+            let reply = self.execute().await?;
+            return Ok((
+                u8::from(matches!(reply, Response::Problem(_))),
+                serde_json::json!(reply),
+            ));
+        };
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(seconds);
+        loop {
+            let read = Self {
+                endpoint: self.endpoint,
+                action: Action::History {
+                    session: session.clone(),
+                },
+            };
+            let reply = tokio::time::timeout_at(deadline, read.execute()).await;
+            let Ok(reply) = reply else {
+                return Ok((
+                    3,
+                    serde_json::json!({"tag":"timeout","session":session,"prompt":prompt}),
+                ));
+            };
+            let reply = reply?;
+            let Response::RecordPage(page) = reply else {
+                return Ok((1, serde_json::json!(reply)));
+            };
+            let item = page
+                .items
+                .iter()
+                .find(|item| item.prompt == prompt)
+                .ok_or("prompt absent from history")?;
+            match &item.state {
+                Visible::Delivered(_) => return Ok((0, serde_json::json!(item))),
+                Visible::Kept(_) => return Ok((2, serde_json::json!(item))),
+                Visible::Waiting(w)
+                    if matches!(w.reason, Wait::Unknown(_) | Wait::Unavailable(_)) =>
+                {
+                    return Ok((3, serde_json::json!(item)));
+                }
+                Visible::Waiting(_) => {
+                    tokio::time::sleep_until(
+                        deadline.min(tokio::time::Instant::now() + Duration::from_secs(1)),
+                    )
+                    .await
+                }
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Ok((3, serde_json::json!(item)));
+            }
+        }
+    }
+
     pub async fn execute(self) -> Result<Response, String> {
         let request = Request::from(self.action);
         if !self.endpoint.ip().is_loopback() {

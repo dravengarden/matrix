@@ -594,3 +594,34 @@ async fn empty_identity_and_forged_request_fields_are_refused() {
     .await;
     person.refuse(&["history", "s"], "session").await;
 }
+
+#[tokio::test]
+async fn wait_follows_only_its_prompt_and_never_sends() {
+    let s = Server::fixture(Fixture::Normal).await;
+    s.accept(CREATE).await;
+    s.accept(FIRST).await;
+    s.accept(SECOND).await;
+    let wait = s.cli(&["wait", "s", "p", "--seconds", "4"]).output();
+    let change = async {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        s.accept(APPROVE).await;
+    };
+    let (result, ()) = tokio::join!(wait, change);
+    let (code, row) = result.unwrap();
+    assert_eq!(code, 0);
+    assert_eq!(row["prompt"], "p");
+    assert_eq!(row["state"]["tag"], "delivered");
+    assert_eq!(
+        s.cli(&["wait", "s", "q", "--seconds", "1"])
+            .output()
+            .await
+            .unwrap()
+            .0,
+        3
+    );
+    s.accept(&["stop", "end", "s", "q"]).await;
+    let (code, row) = s.cli(&["wait", "s", "q"]).output().await.unwrap();
+    assert_eq!(code, 2);
+    assert_eq!(row["text"], "two");
+    assert_eq!(s.page("history").await.len(), 2);
+}
