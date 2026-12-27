@@ -88,7 +88,7 @@ fn unknown_shapes_stay_intact_and_private() {
         r#"{"type":"heartbeat"}"#,
         r#"{"type":"heartbeat","sent_at_ms":0} {}"#,
         r#"{"type":"runtime","frame":{"type":"worker_event","session_id":"s","worker_epoch":"e","runtime_seq":1,"event":{"event":"error","message":"private","extra":0}}}"#,
-        r#"{"type":"runtime","frame":{"type":"worker_event","session_id":"s","worker_epoch":"e","runtime_seq":1,"event":{"event":"future","message":"private"}}}"#,
+        r#"{"type":"runtime","frame":{"type":"worker_event","session_id":"s","worker_epoch":"e","runtime_seq":1,"event":{"event":" ","message":"private"}}}"#,
     ] {
         reject(text, Rule::Shape);
     }

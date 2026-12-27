@@ -372,3 +372,26 @@ pub struct BrowserResources {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub occupied_slots: Option<u32>,
 }
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativeProfileReceipt {
+    pub account_id: ProviderAccountId,
+    pub provider_id: String,
+    pub request_id: String,
+    pub generation: u64,
+    pub method: String,
+    pub provider_version: String,
+    pub generation_digest: String,
+    pub auth_contract_fingerprint: String,
+    pub identity: NativeIdentity,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativeLoginSpec {
+    pub generation: u64,
+    pub method: String,
+    pub provider_version: String,
+    pub generation_digest: String,
+}
