@@ -1,5 +1,5 @@
 # Independent of the service closure and the separately pinned resident.
-{ runCommand, writeShellScript, python3 }:
+{ runCommand, writeShellScript, python3, package }:
 let
   exportRoots = writeShellScript "matrix-next-workspaces" ''
     exec ${python3}/bin/python3 -I ${./workspaces.py} "$@"
@@ -11,4 +11,6 @@ in runCommand "matrix-next-machine-units" {
   mkdir -p "$out/lib/systemd/user" "$out/bin"
   substituteAll ${./matrix-next-machine.service} "$out/lib/systemd/user/matrix-next-machine.service"
   ln -s ${exportRoots} "$out/bin/matrix-next-workspaces"
+  # A copy, so that the second Machine does not receive the service.
+  cp ${package}/bin/matrix-next-files "$out/bin/matrix-next-files"
 ''

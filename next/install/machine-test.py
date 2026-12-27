@@ -61,6 +61,8 @@ with tempfile.TemporaryDirectory() as tmp:
     settings = dict(NEXT_SERVICE_ID="service", NEXT_MACHINE_ID="one", NEXT_URL="fixture",
                     NEXT_GENERATION="test", NEXT_WORKER=str(resident), UNRELATED="excluded")
 
+    launched = []
+
     def launch(**overrides):
         with patch.dict(os.environ, {**settings, **overrides}, clear=True), \
                 patch.object(sys, "argv", [str(launcher), tmp, "fixture", tmp]), \
@@ -68,6 +70,7 @@ with tempfile.TemporaryDirectory() as tmp:
             runpy.run_path(str(launcher))
             _, args, env = execute.call_args.args
             assert "UNRELATED" not in env and "NEXT_WORKER" not in env
+            launched.append(args)
             return args[args.index("--max-sessions") + 1], env
 
     assert launch()[0] == "2"
@@ -75,8 +78,17 @@ with tempfile.TemporaryDirectory() as tmp:
                          NEXT_CARGO_BUILD_JOBS="3")
     assert places == "4" and env["TMPDIR"] == env["XDG_CACHE_HOME"] == tmp
     assert env["CARGO_BUILD_JOBS"] == "3"
+    # Without the file search program the resident starts as before.
+    assert not any("code-adapter" in arg for args in launched for arg in args)
+    link = Path("state/bootstrap/cowboy-code-adapter")
+    assert not link.parent.exists()
+    for _ in range(2):
+        launch(NEXT_FILES=str(resident))
+        assert f"--code-adapter-socket={tmp}/matrix-next-01/files.sock" in launched[-1]
+        assert link.readlink() == resident
     for invalid in (dict(NEXT_MAX_SESSIONS="7"), dict(NEXT_TMPDIR="relative"),
-                    dict(NEXT_CARGO_BUILD_JOBS="0")):
+                    dict(NEXT_CARGO_BUILD_JOBS="0"), dict(NEXT_FILES="relative"),
+                    dict(NEXT_FILES=tmp + "/missing")):
         try:
             launch(**invalid)
         except SystemExit as error:

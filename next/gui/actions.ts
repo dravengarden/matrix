@@ -30,9 +30,14 @@ export class Actions {
         ? { next_options: true }
         : {}),
       ...this.#mode(row),
+      ...(row.files === true ? { next_files: true } : {}),
       ...(this.uploads ? { next_uploads: true } : {}),
       ...(row.steer === undefined ? {} : { next_steer_prompt: row.steer.prompt }),
     };
+  }
+  /** Whether the service searches files for this session. An older one never does. */
+  files(session: string): boolean {
+    return this.#rows.get(session)?.files === true;
   }
   // The service names the mode of the next turn, the worker the one it has now.
   #mode({ mode, options }: T_Summary): Json {

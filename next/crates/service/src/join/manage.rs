@@ -4,10 +4,17 @@ use super::*;
 use rusqlite::{OptionalExtension, Transaction};
 
 /// What the service offers a person for every session.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Offers {
     pub rename: bool,
     pub trash: bool,
+    /// Machines which can search file names.
+    pub files: std::collections::BTreeSet<String>,
+}
+
+pub(crate) struct Place {
+    pub machine: String,
+    pub root: String,
 }
 
 pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
@@ -91,6 +98,31 @@ impl Joined {
             "person required"
         );
         Ok(())
+    }
+
+    /// The Machine and checkout whose file names this person may search.
+    pub(crate) fn files_place(&self, who: Caller, session: &str) -> Result<Option<Place>> {
+        let Caller::Person { subject } = who else {
+            anyhow::bail!("person required")
+        };
+        self.check_person(&Principal::Person(subject), session)?;
+        self.db.read_with(|tx| self.files_in(tx, session))
+    }
+
+    pub(super) fn files_in(&self, tx: &Transaction<'_>, session: &str) -> Result<Option<Place>> {
+        if self.offers.files.is_empty() {
+            return Ok(None);
+        }
+        let project::Checkout::Ready(root) = Self::checkout_in(tx, session)? else {
+            return Ok(None);
+        };
+        let machine: String = tx.query_row(
+            "SELECT machine FROM service_projects WHERE session=?",
+            [session],
+            |r| r.get(0),
+        )?;
+        let offered = self.offers.files.contains(&machine);
+        Ok(offered.then_some(Place { machine, root }))
     }
 
     pub(super) fn rename(&self, caller: &Principal, q: &Rename) -> Result<Response> {

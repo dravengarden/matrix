@@ -1,5 +1,6 @@
 // Present GUI HTTP families at b509b09c71. Every descendant inherits its
-// family's policy. Only the two exact conversation reads have a translation.
+// family's policy. Only two exact conversation reads and the file names have a
+// translation.
 import { array, record } from "../crates/service/contract.generated.ts";
 import { strictJson } from "../contract/strict-json.ts";
 
@@ -46,10 +47,11 @@ const legacy = new Set([
   "web-push",
   "workspaces",
 ]);
-type Kind = "old" | "session" | "read" | "create" | "unknown";
+type Kind = "old" | "session" | "read" | "files" | "create" | "unknown";
 export function classify(path: string): Kind {
   if (path === "/api/sessions" || path === "/api/execution-sessions") return "create";
   if (/^\/api\/(history\/[^/]+|sessions\/[^/]+\/bootstrap)$/.test(path)) return "read";
+  if (/^\/api\/sessions\/[^/]+\/files$/.test(path)) return "files";
   if (/^\/api\/(code\/)?(sessions|history)\//.test(path)) return "session";
   return legacy.has(path.split("/")[2] ?? "") ? "old" : "unknown";
 }
@@ -114,6 +116,14 @@ export async function inspect(req: Request): Promise<Destination> {
     const path = parts.join("/");
     const kind = classify(path);
     const query = [...url.searchParams.entries()];
+    if (kind === "files" && parts[3]?.startsWith("n-") === true)
+      return req.method === "GET" &&
+        query
+          .map(([k]) => k)
+          .sort()
+          .join() === "limit,q"
+        ? "new"
+        : "refused";
     if (kind === "read" && parts[3]?.startsWith("n-") === true) {
       const allowed = parts[2] === "history" ? "before_seq" : "since_seq";
       if (

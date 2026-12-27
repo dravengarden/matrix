@@ -279,6 +279,14 @@ Use positive integers for CARGO_BUILD_JOBS, RAYON_NUM_THREADS,
 CMAKE_BUILD_PARALLEL_LEVEL, GOMAXPROCS and NIX_BUILD_CORES. Check the
 effective environment in a disposable worker before increasing capacity.
 
+`NEXT_FILES` names the file search program, an absolute path to
+`matrix-next-files` in the pinned Machine unit closure. The resident starts it
+with a private socket at its next start. It finds file names in a session's
+checkout and never returns contents. Name this Machine in the `file_search`
+list of the service only after that. Pin a Machine built with the file socket
+first: an older one refuses to start with it. Without the variable the resident
+runs as before and the page shows the function disabled.
+
 For first enrollment only, provision `config/enroll.once` (0600). The launcher
 moves it to `config/enroll.pending` before passing its path once. The resident
 writes `state/machine-id` and removes the file. Subsequent starts require the

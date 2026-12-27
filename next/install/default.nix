@@ -3,7 +3,7 @@
 { callPackage, runCommand, python3, writeShellScript, findutils, systemd, package, page, session }:
 let
   uploadUnits = callPackage ./upload.nix {};
-  machineUnits = callPackage ./machine.nix {};
+  machineUnits = callPackage ./machine.nix { inherit package; };
   rollback = writeShellScript "matrix-next-rollback" ''
     set -eu
     state=$(${systemd}/bin/systemctl show -p ActiveState --value matrix-next.service)

@@ -69,4 +69,14 @@ args = [str(resident), "--no-browser", "--spawn-mode", "systemd-user", "--max-se
         f"--state-dir={root}/state", f"--worktree-root={root}/worktrees",
         f"--workspace-config={workspaces}", f"--socket={runtime}/matrix-next-01/broker.sock",
         f"--provider-usage-socket={runtime}/matrix-next-01/usage.sock"]
+files = os.environ.get("NEXT_FILES")
+if files:
+    if not Path(files).is_absolute() or not os.access(files, os.X_OK):
+        refuse("missing file search program")
+    # The resident starts and restarts the program it finds under this name.
+    link = root / "state/bootstrap/cowboy-code-adapter"
+    link.parent.mkdir(exist_ok=True)
+    link.unlink(missing_ok=True)
+    link.symlink_to(files)
+    args.append(f"--code-adapter-socket={runtime}/matrix-next-01/files.sock")
 os.execve(resident, args + enrollment(machine), env)

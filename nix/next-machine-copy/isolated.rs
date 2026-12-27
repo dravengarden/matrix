@@ -31,8 +31,8 @@ fn unused(path: &Path) -> Result<()> {
 pub(super) fn bind(args: &Args) -> Result<(UnixListener, UnixListener)> {
     ensure!(args.no_browser, "this copy requires --no-browser");
     ensure!(
-        args.code_adapter_socket.is_none() && args.zed_adapter_socket.is_none(),
-        "adapter sockets unavailable"
+        args.zed_adapter_socket.is_none(),
+        "editor adapter socket unavailable"
     );
     ensure!(
         std::env::var_os("LISTEN_FDS").is_none(),
@@ -45,6 +45,14 @@ pub(super) fn bind(args: &Args) -> Result<(UnixListener, UnixListener)> {
     ensure!(args.socket != args.provider_usage_socket, "socket paths coincide");
     unused(&args.socket)?;
     unused(&args.provider_usage_socket)?;
+    if let Some(files) = &args.code_adapter_socket {
+        ensure!(
+            files != &args.socket && files != &args.provider_usage_socket,
+            "socket paths coincide"
+        );
+        // The supervised program binds it, and binds it again after a restart.
+        unused(files)?;
+    }
     // bind itself enforces exclusion if another process wins after preflight.
     let runtime = UnixListener::bind(&args.socket).context("binding runtime socket")?;
     let usage = UnixListener::bind(&args.provider_usage_socket).context("binding usage socket")?;

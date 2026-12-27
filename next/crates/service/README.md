@@ -222,6 +222,25 @@ a stop, the next prompt of a person goes behind the waiting ones and starts the
 worker on the same conversation. An earlier release ignores the mark.
 `--check-call-rollback` names each session that it would continue.
 
+## File names
+
+The optional top-level `file_search` list names the Machines which run the file
+search program (see `install/README.md`). The summary then has `files` for each
+session with a prepared checkout on such a Machine. `POST /v1/files` takes the
+session and up to 256 characters, and answers with at most 20 paths relative to
+that checkout. Only the person of the session may ask. The checkout comes from
+the ledger and never from the request.
+
+A page refuses a row with a field it does not know. So `files` is given only to
+a caller which names it in the `matrix-reads` header (comma separated names). A
+page which is still open from before an update keeps working.
+
+Ignored and hidden files stay out and links are not followed. A Machine holds
+at most four searches, two of one session and ten in a second. An absent,
+silent or refusing Machine gives a reason after at most four seconds, and a
+search never waits before a prompt. Nothing is stored, so an earlier release
+only needs a configuration without the list.
+
 ## Account placement
 
 The required top-level `service_id` fixes the enrollment identity independently

@@ -1,0 +1,16 @@
+/** What the new Matrix says about one session, beside the fields of every row. */
+export interface ServiceRow {
+  next_options?: boolean;
+  /** The title alone, where the shown one also names the state of a call. */
+  next_title?: string;
+  /** The access mode can be chosen. */
+  next_mode?: boolean;
+  /** The mode the worker still reports when it differs from the chosen one. */
+  next_mode_now?: string;
+  next_uploads?: boolean;
+  /** File names of its checkout can be searched. */
+  next_files?: boolean;
+  next_steer_prompt?: string;
+  /** The whole editable order, and the rows whose text must stay as it is. */
+  next_queue?: { readonly prompts: readonly string[]; readonly fixed: readonly string[] };
+}

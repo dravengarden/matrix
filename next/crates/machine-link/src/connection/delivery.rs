@@ -584,11 +584,13 @@ impl<L: Ledger> Link<L> {
                 command: machine_wire::MachineCommand::AdapterRequest {
                     request_id,
                     adapter: machine_wire::WorkspaceAdapter::Workspace,
-                    payload: machine_wire::WorkspaceRequest {
-                        root: root.into(),
-                        session_id: session.into(),
-                        base_session_id: None,
-                    },
+                    payload: machine_wire::AdapterPayload::Workspace(
+                        machine_wire::WorkspaceRequest {
+                            root: root.into(),
+                            session_id: session.into(),
+                            base_session_id: None,
+                        },
+                    ),
                 },
             })
         })
@@ -596,6 +598,30 @@ impl<L: Ledger> Link<L> {
 }
 
 impl<L: Ledger> Link<L> {
+    /// Reads names only. A write in progress goes first, the caller asks again.
+    pub fn search_files(
+        &self,
+        conn: Connection,
+        request_id: String,
+        search: machine_wire::FileSearch,
+    ) -> Result<(), Error> {
+        self.with(|i| {
+            if i.connection != conn {
+                return Err(Error::Stale);
+            }
+            if i.phase != Phase::Online || i.pending.is_some() {
+                return Err(Error::Busy);
+            }
+            i.send(machine_wire::MachineFrame::Command {
+                command: machine_wire::MachineCommand::AdapterRequest {
+                    request_id,
+                    adapter: machine_wire::WorkspaceAdapter::Code,
+                    payload: machine_wire::AdapterPayload::Files(search),
+                },
+            })
+        })
+    }
+
     pub fn attest_workspace(
         &self,
         conn: Connection,

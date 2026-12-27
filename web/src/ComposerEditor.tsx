@@ -40,6 +40,7 @@ import { type Attachment, clipboardFiles } from "./attachments";
 import { useInlineAttachmentSeed } from "./composer/useInlineAttachmentSeed";
 import { dataTransferCarriesFiles } from "./composer/composerFileDrop";
 import {
+  completionClass,
   fileCompletionSource,
   slashCompletionSource,
 } from "./composerCompletions";
@@ -598,6 +599,7 @@ export const ComposerEditor = memo(forwardRef<
         activateOnTyping: true,
         icons: false,
         aboveCursor,
+        optionClass: completionClass,
       }),
       // Modified-Enter chords. Handled as raw DOM events (not a CM keymap) so we
       // get keyUP + the OS auto-repeat flag — needed to tell a send TAP from a

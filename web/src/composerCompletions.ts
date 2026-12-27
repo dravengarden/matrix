@@ -1,11 +1,17 @@
-import { apiFetch, apiFetchJson } from "./api/httpClient";
-import type {
-  Completion,
-  CompletionContext,
-  CompletionResult,
+import {
+  closeCompletion,
+  type Completion,
+  type CompletionContext,
+  type CompletionResult,
 } from "@codemirror/autocomplete";
 import type { EditorView } from "@codemirror/view";
+import { searchFiles } from "./composer/fileSearch";
 import type { AvailableCommand } from "./protocol";
+
+/** A row that only says why something is missing. Taking it closes the list. */
+const HELD = "held";
+export const completionClass = (option: Completion): string =>
+  option.type === HELD ? "cm-completion-held" : "";
 
 // `@path` file references. Async fuzzy search against the daemon — the same
 // gitignore-aware `/api/sessions/{id}/files` endpoint the old Popper picker
@@ -23,21 +29,19 @@ export function fileCompletionSource(
     if (atOffset < 0) return null;
     const from = match.from + atOffset;
     const query = match.text.slice(atOffset + 1);
-    const url = `/api/sessions/${encodeURIComponent(sessionId)}/files?q=${
-      encodeURIComponent(query)
-    }&limit=20`;
-    let files: string[] = [];
-    try {
-      const r = await apiFetch(url);
-      if (!r.ok) return null;
-      const d = (await apiFetchJson(r)) as { files?: string[] };
-      files = Array.isArray(d.files) ? d.files : [];
-    } catch {
-      return null; // transient — drop silently
-    }
+    const { files, notice } = await searchFiles(sessionId, query);
     // CM discards results for a superseded query, but bail early if the doc
     // already moved on.
-    if (context.aborted || files.length === 0) return null;
+    if (context.aborted) return null;
+    if (notice) {
+      return {
+        from,
+        to: match.to,
+        filter: false,
+        options: [{ label: notice, type: HELD, apply: closeCompletion }],
+      };
+    }
+    if (files.length === 0) return null;
     return {
       from,
       to: match.to,

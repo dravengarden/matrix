@@ -163,7 +163,14 @@ fn initialize_account(
     Ok(path)
 }
 async fn api(host: &Process, command: &Value) -> Result<Value> {
-    let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+    api_reading(host, command, "files").await
+}
+/// The page says which newer fields of a row it can read.
+async fn api_reading(host: &Process, command: &Value, fields: &str) -> Result<Value> {
+    let headers = format!(
+        "Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n{}: {fields}\r\n",
+        service::http::READS
+    );
     let (status, reply) = host
         .request(service::PATH, Some(&command.to_string()), &headers)
         .await?;
@@ -886,6 +893,9 @@ async fn floor_kind_holds_unclaimed_start_and_explains_why() -> Result<()> {
 
 #[path = "projects.rs"]
 mod projects;
+
+#[path = "files.rs"]
+mod files;
 
 #[path = "trusted.rs"]
 mod trusted;

@@ -1,5 +1,5 @@
-import { apiFetch, apiFetchJson } from "../api/httpClient";
 import type { AvailableCommand } from "../protocol";
+import { searchFiles } from "./fileSearch";
 
 export interface PickerOption {
   /** Text to splice in (replaces the trigger token); includes a trailing space. */
@@ -7,6 +7,8 @@ export interface PickerOption {
   primary: string;
   secondary?: string;
   slashCommand?: string;
+  /** Shown only, with its reason. It cannot be chosen. */
+  held?: true;
 }
 
 // The active `@`/`/` trigger token at the caret, if any.
@@ -87,22 +89,16 @@ export function nativeTextareaCaretTop(
 }
 
 export async function fetchFileOptions(sessionId: string, query: string): Promise<PickerOption[]> {
-  const url = `/api/sessions/${encodeURIComponent(sessionId)}/files?q=${encodeURIComponent(query)}&limit=20`;
-  try {
-    const r = await apiFetch(url);
-    if (!r.ok) return [];
-    const d = (await apiFetchJson(r)) as { files?: string[] };
-    return (d.files ?? []).map((path) => {
-      const slash = path.lastIndexOf("/");
-      return {
-        apply: `@${path} `,
-        primary: slash >= 0 ? path.slice(slash + 1) : path,
-        ...(slash >= 0 ? { secondary: path.slice(0, slash) } : {}),
-      };
-    });
-  } catch {
-    return [];
-  }
+  const { files, notice } = await searchFiles(sessionId, query);
+  if (notice) return [{ apply: "", primary: notice, held: true }];
+  return files.map((path) => {
+    const slash = path.lastIndexOf("/");
+    return {
+      apply: `@${path} `,
+      primary: slash >= 0 ? path.slice(slash + 1) : path,
+      ...(slash >= 0 ? { secondary: path.slice(0, slash) } : {}),
+    };
+  });
 }
 
 export function slashOptions(commands: AvailableCommand[], query: string): PickerOption[] {

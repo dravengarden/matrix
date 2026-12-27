@@ -45,6 +45,9 @@ const titles = new Map<string, string>();
 const trashed = new Map<string, number>();
 /** The session with a running turn, which only a stop ends. */
 let running: string | undefined;
+/** Every file search, and what the Machine does with it. */
+let searches: Json[] = [];
+let machine: "here" | "away" | "silent" = "here";
 const pages = new Set<ServerResponse>();
 const at = Date.now() - 60_000;
 const history = (id: string): string => "History of " + id;
@@ -59,6 +62,7 @@ function summary(id: string): Json {
     created_ms: at + [...sessions.keys()].indexOf(id),
     changed_ms: at + 5000,
     last: 1 + 3 * prompts.length,
+    ...(offers.has("files") ? { files: true } : {}),
     activity: id === running ? "busy" : "idle",
     ...(trashed.has(id) ? { trashed_ms: trashed.get(id) } : {}),
     approvals: 0,
@@ -209,6 +213,14 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
   const asked: unknown = body === "" ? {} : JSON.parse(body);
   assert(record(asked));
   if (path === "/v1/transcript") return json(transcript(String(asked["session"]), Number(asked["after"] ?? 0)));
+  if (path === "/v1/files") {
+    searches.push(asked);
+    if (machine === "away") return json({ reason: "The Machine is away" }, 503);
+    if (machine === "silent") await pause(4000);
+    return machine === "silent"
+      ? json({ reason: "The Machine did not answer" }, 504)
+      : json({ files: ["src/main.rs", "README.md"] });
+  }
   if (path.endsWith("/v1/commands")) {
     commands.push(asked);
     const [status, answer] = await command(asked);
@@ -416,6 +428,31 @@ const cases: Readonly<
     await page.getByRole("menuitem", { name: /^Rename/ }).click();
     await renamed(page, "From a key", "From its tab");
   },
+  // A file of the session by name. Whatever the Machine does, a prompt goes out.
+  async mention(context, url, phone) {
+    let page = await opened(context, url, phone);
+    if (!phone) assert.equal(await page.getByRole("button", { name: "Reference a file" }).getAttribute("aria-disabled"), "true");
+    await type(page, phone, "@ma");
+    await pause(600);
+    assert.deepEqual(searches, [], "asked an older service");
+    page = await opened(context, url, phone, ["files"]);
+    if (!phone) assert.equal(await page.getByRole("button", { name: "Reference a file" }).getAttribute("aria-disabled"), null);
+    const id = await open(page);
+    commands = [];
+    await fresh(page, phone, "see @ma");
+    await row(page, "main.rs").click();
+    await said(page, phone, "see @src/main.rs");
+    assert.deepEqual(searches.at(-1), { session: id, query: "ma" });
+    machine = "away";
+    await fresh(page, phone, "@away");
+    await row(page, "The Machine is away").waitFor();
+    await said(page, phone, "@away");
+    machine = "silent";
+    const count = searches.length;
+    await fresh(page, phone, "@silent");
+    await until("silent search", () => searches.length > count);
+    await said(page, phone, "@silent", 3000);
+  },
   // To Trash and back. Deleting for good stays disabled, also in Trash.
   async trash(context, url, phone) {
     let page = await opened(context, url, phone);
@@ -561,6 +598,31 @@ async function renamed(page: Page, before: string, after: string): Promise<void>
   await page.getByText(after).filter({ visible: true }).first().waitFor();
   assert.equal(commands.filter((row) => row["title"] === after).length, 1);
 }
+/** The conversation that is open now. */
+async function open(page: Page): Promise<string> {
+  const shown = page.getByText(/^History of /).filter({ visible: true }).first();
+  return String(await shown.textContent()).slice(history("").length);
+}
+/** One row under the text that is being written. */
+const row = (page: Page, text: string) =>
+  page.locator("[role=option]").filter({ hasText: text }).filter({ visible: true }).first();
+async function fresh(page: Page, phone: boolean, text: string): Promise<void> {
+  await editorOf(page, phone).click();
+  if (!phone) await page.keyboard.press("i");
+  await page.keyboard.press("Control+A");
+  await page.keyboard.press("Backspace");
+  await page.keyboard.insertText(text);
+}
+async function said(page: Page, phone: boolean, text: string, within = 12_000): Promise<void> {
+  const count = prompts().length;
+  const start = Date.now();
+  await send(page, phone, 5000);
+  await until("prompt " + text, () => prompts().length > count);
+  await until("empty editor", async () => (await read(page, phone))?.trimEnd() !== text);
+  await pause(300);
+  assert(Date.now() - start < within, "waited to send");
+  assert.equal(String(prompts().at(-1)?.["text"]).trimEnd(), text);
+}
 async function creation(page: Page, phone: boolean) {
   if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).click();
   await page.getByRole("button", { name: /new session|create/i }).first().click();
@@ -578,6 +640,8 @@ async function opened(
   chosenModes.clear();
   titles.clear();
   trashed.clear();
+  searches = [];
+  machine = "here";
   running = undefined;
   held = 0;
   slow = undefined;

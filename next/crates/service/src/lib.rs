@@ -312,6 +312,7 @@ impl Response {
                             options: None,
                             mode: None,
                             trashed_ms: None,
+                            files: None,
                             title: String::new(),
                             created_ms: 0,
                             changed_ms: 0,

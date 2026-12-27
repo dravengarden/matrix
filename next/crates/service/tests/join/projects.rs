@@ -1,5 +1,5 @@
 use super::*;
-fn config(root: &Path) -> Result<PathBuf> {
+pub(super) fn config(root: &Path) -> Result<PathBuf> {
     let path = prepare(root)?;
     let mut cfg: Value = serde_json::from_slice(&fs::read(&path)?)?;
     cfg["projects"] = json!([{"name":"demo","machine":"fixture","source_path":"/source"}]);
@@ -7,10 +7,10 @@ fn config(root: &Path) -> Result<PathBuf> {
     Config::read(&path)?;
     Ok(path)
 }
-fn create(s: &str) -> Value {
+pub(super) fn create(s: &str) -> Value {
     json!({"tag":"create","provider":"codex","session":s,"operation":"one","project":"demo","first":"keep"})
 }
-async fn request(ws: &mut Socket, s: &str) -> Result<Value> {
+pub(super) async fn request(ws: &mut Socket, s: &str) -> Result<Value> {
     let frame = read(ws).await?;
     let cmd = &frame["command"];
     assert_eq!(cmd["command"], "adapter_request", "{frame}");
@@ -21,7 +21,7 @@ async fn request(ws: &mut Socket, s: &str) -> Result<Value> {
     );
     Ok(cmd["request_id"].clone())
 }
-async fn reply(ws: &mut Socket, id: Value, path: &str, isolated: bool) -> Result<()> {
+pub(super) async fn reply(ws: &mut Socket, id: Value, path: &str, isolated: bool) -> Result<()> {
     prepared(ws, id, path, isolated, true).await
 }
 async fn prepared(

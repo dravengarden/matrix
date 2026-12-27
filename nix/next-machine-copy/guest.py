@@ -168,8 +168,10 @@ def rejections():
     dangling = root / "dangling"
     dangling.symlink_to("absent")
 
-    def reject(a, b, expected, flag=True):
+    def reject(a, b, expected, flag=True, files=None):
         args = machine_args(candidate, root, 3, a, b)
+        if files:
+            args += ["--code-adapter-socket", str(files)]
         if flag:
             args.append("--no-browser")
         proc = subprocess.run(args, text=True, capture_output=True, timeout=8)
@@ -189,6 +191,9 @@ def rejections():
                  "/run/user/1000/cowboy/cowboy-machine.sock"):
         reject(path, usage, "reserved")
         reject(broker, path, "reserved")
+    reject(broker, usage, "coincide", files=broker)
+    reject(broker, usage, "canonical", files=alias / "new")
+    reject(broker, usage, "occupied", files=regular)
     compare("refusals")
 
 

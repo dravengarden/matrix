@@ -1729,6 +1729,88 @@ impl<'de> serde::Deserialize<'de> for Event {
 
 pub type Events = Vec<Event>;
 
+pub type FileName = String;
+
+pub type FileNames = Vec<FileName>;
+
+pub type FileQuery = String;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Files {
+    pub files: FileNames,
+}
+impl<'de> serde::Deserialize<'de> for Files {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            files: FileNames,
+        }
+        let wire: Wire = object(d)?;
+        if wire.files.len() > 20 {
+            return Err(serde::de::Error::custom(format!(
+                "Files.files: expected length <= 20, got {:?}",
+                wire.files.len()
+            )));
+        }
+        for item in &wire.files {
+            if item.chars().count() > 1024 {
+                return Err(serde::de::Error::custom(format!(
+                    "Files.files[]: expected length <= 1024, got {:?}",
+                    item.chars().count()
+                )));
+            }
+            if item.trim().is_empty() {
+                return Err(serde::de::Error::custom(format!(
+                    "Files.files[]: expected nonblank text, got {:?}",
+                    item.chars().count()
+                )));
+            }
+        }
+        Ok(Self { files: wire.files })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct FilesAsk {
+    pub session: Id,
+    pub query: FileQuery,
+}
+impl<'de> serde::Deserialize<'de> for FilesAsk {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            session: Id,
+            query: FileQuery,
+        }
+        let wire: Wire = object(d)?;
+        if wire.session.len() > 128
+            || !wire.session.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.session.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "FilesAsk.session: expected Id token up to 128, got {:?}",
+                wire.session
+            )));
+        }
+        if wire.query.chars().count() > 256 {
+            return Err(serde::de::Error::custom(format!(
+                "FilesAsk.query: expected length <= 256, got {:?}",
+                wire.query.chars().count()
+            )));
+        }
+        Ok(Self {
+            session: wire.session,
+            query: wire.query,
+        })
+    }
+}
+
 pub type FrameText = String;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -4082,6 +4164,8 @@ pub struct Summary {
     pub mode: Option<Id>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trashed_ms: Option<Count>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub files: Option<CallFlag>,
     pub title: Detail,
     pub created_ms: Count,
     pub changed_ms: Count,
@@ -4121,6 +4205,8 @@ impl<'de> serde::Deserialize<'de> for Summary {
             mode: Option<Id>,
             #[serde(default, deserialize_with = "present")]
             trashed_ms: Option<Count>,
+            #[serde(default, deserialize_with = "present")]
+            files: Option<CallFlag>,
             title: Detail,
             created_ms: Count,
             changed_ms: Count,
@@ -4200,6 +4286,7 @@ impl<'de> serde::Deserialize<'de> for Summary {
                 )));
             }
         }
+
         if wire.title.chars().count() > 512 {
             return Err(serde::de::Error::custom(format!(
                 "Summary.title: expected length <= 512, got {:?}",
@@ -4294,6 +4381,7 @@ impl<'de> serde::Deserialize<'de> for Summary {
             options: wire.options,
             mode: wire.mode,
             trashed_ms: wire.trashed_ms,
+            files: wire.files,
             title: wire.title,
             created_ms: wire.created_ms,
             changed_ms: wire.changed_ms,

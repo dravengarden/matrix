@@ -7,12 +7,15 @@ use crate::{
 use axum::{
     Extension, Json, Router,
     extract::{DefaultBodyLimit, State, rejection::JsonRejection},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     routing::post,
 };
 use std::sync::Arc;
 
 pub(crate) const COMMAND_LIMIT: usize = 2 * 1024 * 1024;
+/// The newer fields of a session row which the caller can read. A page that is
+/// still open from before an update refuses a row with a field it does not know.
+pub const READS: &str = "matrix-reads";
 pub(crate) const IN_PROGRESS: &str = "still in progress";
 
 /// Installed per request by trusted sign-in middleware only. No wire decoder.
@@ -50,6 +53,7 @@ pub fn router<B: Backend>(backend: B) -> Router {
 async fn command<B: Backend>(
     State(backend): State<Arc<B>>,
     identity: Option<Extension<Caller>>,
+    headers: HeaderMap,
     body: Result<Json<Request>, JsonRejection>,
 ) -> (StatusCode, Json<Response>) {
     let Some(Extension(caller)) = identity.filter(|c| c.valid()) else {
@@ -101,7 +105,11 @@ async fn command<B: Backend>(
     } else {
         backend.execute(caller, input).await
     };
-    match outcome.map(crate::presentation::bounded) {
+    let outcome = outcome.map(|mut response| {
+        readable(&mut response, &headers);
+        crate::presentation::bounded(response)
+    });
+    match outcome {
         Ok(response)
             if response.matches_request(&request) && !matches!(response, Response::Problem(_)) =>
         {
@@ -127,5 +135,21 @@ async fn command<B: Backend>(
                 "unmatched reply",
             ))),
         ),
+    }
+}
+
+fn readable(response: &mut Response, headers: &HeaderMap) {
+    let named = headers.get(READS).and_then(|v| v.to_str().ok());
+    let reads = |field| named.is_some_and(|v| v.split(',').any(|name| name == field));
+    let rows = match response {
+        Response::Listing(list) => list.sessions.as_mut_slice(),
+        Response::RecordPage(page) => std::slice::from_mut(&mut page.summary),
+        Response::LookupResult(found) => std::slice::from_mut(&mut found.record.summary),
+        _ => return,
+    };
+    for row in rows {
+        if !reads("files") {
+            row.files = None;
+        }
     }
 }

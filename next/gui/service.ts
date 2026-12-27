@@ -5,8 +5,11 @@ import {
   decodeTranscriptAsk,
   decodeNotice,
   decodeTranscript,
+  decodeFiles,
+  decodeFilesAsk,
   decodeRequest,
   decodeResponse,
+  record,
   Refusal,
   type T_Response,
   type T_Summary,
@@ -21,10 +24,17 @@ export type Answer =
   /** No evidence either way. The caller keeps the text and shows it as unconfirmed. */
   | { readonly tag: "unknown"; readonly canStopChecking?: boolean };
 
-const post = (body: unknown): RequestInit => ({
+export interface Found {
+  readonly files: readonly string[];
+  readonly notice?: string;
+}
+
+/** The newer fields of a row this page can read. The service leaves out the others. */
+const READS = "files";
+const post = (body: unknown, patience = 15000): RequestInit => ({
   method: "POST",
-  signal: AbortSignal.timeout(15000),
-  headers: { "content-type": "application/json" },
+  signal: AbortSignal.timeout(patience),
+  headers: { "content-type": "application/json", "matrix-reads": READS },
   credentials: "same-origin",
   cache: "no-store",
   redirect: "error",
@@ -86,6 +96,23 @@ export class Service {
     } catch {
       return { tag: "unknown" };
     }
+  }
+
+  /** Names for an `@`, or why there are none. Asked once, the person types again. */
+  async files(session: string, query: string): Promise<Found> {
+    const ask = decodeFilesAsk({ session, query });
+    if (ask instanceof Refusal) return { files: [], notice: "This text is too long to search" };
+    try {
+      const reply = await this.#call("/v1/files", post(ask, 8000));
+      const raw = strictJson(await reply.text(), 65_536, 4);
+      const found = reply.ok ? decodeFiles(raw) : undefined;
+      if (found !== undefined && !(found instanceof Refusal)) return found;
+      if (record(raw) && typeof raw["reason"] === "string")
+        return { files: [], notice: raw["reason"] };
+    } catch {
+      /* The answer was lost or is none. */
+    }
+    return { files: [], notice: "File search did not answer" };
   }
 
   /** Newest frames without a range, older ones before a position, new ones after it. */

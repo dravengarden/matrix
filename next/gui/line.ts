@@ -13,7 +13,7 @@ import type {
   T_PageCursor,
   T_Summary,
 } from "../crates/service/contract.generated.ts";
-import { CallChildren, newSession, Service } from "./service.ts";
+import { CallChildren, newSession, Service, type Found } from "./service.ts";
 import {
   type Json,
   type Frame,
@@ -122,6 +122,8 @@ type Receipts = Pick<Storage, "getItem" | "setItem"> & Partial<Pick<Storage, "re
 export class Matrix {
   readonly #receipts: Receipts | undefined;
   readonly #service: Service;
+  #searching: Promise<Found> | undefined;
+  #wanted: object | undefined;
   readonly #actions: Actions;
   readonly #sessions = new Map<string, Known>();
   readonly #children = new CallChildren();
@@ -446,6 +448,18 @@ export class Matrix {
         ],
       };
     });
+  }
+
+  /** One search at a time. While it runs only the newest text is kept. */
+  async files(session: string, query: string): Promise<Found> {
+    if (!this.#actions.files(session)) return { files: [] };
+    const wanted = {};
+    this.#wanted = wanted;
+    await this.#searching;
+    if (this.#wanted !== wanted) return { files: [] };
+    const found = this.#service.files(session, query);
+    this.#searching = found;
+    return found;
   }
 
   async older(session: string, before: number): Promise<Json> {

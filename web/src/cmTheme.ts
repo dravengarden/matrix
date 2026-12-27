@@ -214,6 +214,10 @@ export function cmTheme(theme: Theme, mono = false): Extension {
         backgroundColor: colors.element.hover,
         color: colors.text.primary,
       },
+      ".cm-tooltip-autocomplete ul li.cm-completion-held": {
+        color: colors.text.disabled,
+        cursor: "default",
+      },
       ".cm-completionLabel": { fontFamily: fontStack },
       ".cm-completionDetail": {
         color: colors.text.secondary,

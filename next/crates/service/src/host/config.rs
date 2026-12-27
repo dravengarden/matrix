@@ -38,6 +38,9 @@ pub struct Config {
     pub(super) trash: bool,
     #[serde(default)]
     pub(super) steer: bool,
+    /// Machines which have the file search program.
+    #[serde(default)]
+    pub(super) file_search: BTreeSet<String>,
     pub(super) idle_hibernate_ms: Option<u64>,
     #[serde(default)]
     pub(super) projects: Vec<crate::join::project::Project>,
@@ -95,6 +98,7 @@ impl Config {
         crate::join::manage::Offers {
             rename: self.rename,
             trash: self.trash,
+            files: self.file_search.clone(),
         }
     }
 
@@ -176,6 +180,12 @@ impl Config {
                 "invalid Machine or repeated token digest"
             );
         }
+        ensure!(
+            cfg.file_search
+                .iter()
+                .all(|id| cfg.machines.contains_key(id)),
+            "unknown Machine for file search"
+        );
         super::page::validate(&cfg.page)?;
         let mut projects = BTreeSet::new();
         for p in &cfg.projects {

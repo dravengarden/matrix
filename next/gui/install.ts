@@ -310,6 +310,8 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
       if (matrix === undefined) return json(away("new"));
       const parts = decodeURIComponent(url.pathname).split("/");
       const session = parts[3] ?? "";
+      if (parts[2] === "sessions" && parts[4] === "files")
+        return Response.json(await matrix.files(session, url.searchParams.get("q") ?? ""));
       try {
         const body =
           parts[2] === "history"

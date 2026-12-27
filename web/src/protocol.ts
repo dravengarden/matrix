@@ -1,3 +1,4 @@
+import type { ServiceRow } from "./service/serviceRow";
 import type { AgentBinding } from "./api/agents";
 // Wire protocol — mirrors src/core.rs (Outbound/Envelope/Event) and the
 // inbound commands parsed in components/server/src/server.rs. The ACP pass-through `update`
@@ -229,18 +230,7 @@ export type BtwEventPayload =
   | { kind: "cancelled" }
   | { kind: "error"; message: string };
 
-export interface SessionMeta extends AgentBinding {
-  next_options?: boolean;
-  /** The title alone, where the shown one also names the state of a call. */
-  next_title?: string;
-  /** The access mode can be chosen. */
-  next_mode?: boolean;
-  /** The mode the worker still reports when it differs from the chosen one. */
-  next_mode_now?: string;
-  next_uploads?: boolean;
-  next_steer_prompt?: string;
-  /** The whole editable order, and the rows whose text must stay as it is. */
-  next_queue?: { readonly prompts: readonly string[]; readonly fixed: readonly string[] };
+export interface SessionMeta extends AgentBinding, ServiceRow {
   /** Absent without negotiation. False support marks remote execution as unavailable. */
   btw?: BtwCapabilities;
   created_at_ms?: number;

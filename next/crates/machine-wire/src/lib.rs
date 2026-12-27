@@ -67,7 +67,7 @@ pub enum MachineCommand {
     AdapterRequest {
         request_id: String,
         adapter: WorkspaceAdapter,
-        payload: WorkspaceRequest,
+        payload: AdapterPayload,
     },
     AttestExistingColocated {
         request_id: String,
@@ -290,11 +290,36 @@ impl std::fmt::Debug for MachineFrame {
     }
 }
 
-// Protocol 81 AdapterRequest subset for session-owned Git worktrees only.
+// Protocol 81 AdapterRequest subset for session-owned Git worktrees and for
+// file names inside one of them.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkspaceAdapter {
     Workspace,
+    Code,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum AdapterPayload {
+    Workspace(WorkspaceRequest),
+    Files(FileSearch),
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FileSearch {
+    pub root: String,
+    #[serde(rename = "type")]
+    pub operation: SearchOperation,
+    pub query: String,
+    pub limit: u32,
+}
+
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchOperation {
+    Search,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]

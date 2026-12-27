@@ -79,6 +79,7 @@ impl Joined {
         self.db.read_with(|tx| {
             calls::describe(tx, row)?;
             row.trashed_ms = manage::trashed(tx, &row.session)?;
+            row.files = self.files_in(tx, &row.session)?.map(|_| true);
             self.describe_mode(tx, row, reg)
         })?;
         let session = &row.session;

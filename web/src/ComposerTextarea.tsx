@@ -644,7 +644,7 @@ export const ComposerTextarea = forwardRef<
               !hasDraftMod(e) && !hasSendMod(e)
             ) {
               const option = options[selectedOption] ?? options[0];
-              if (option) {
+              if (option && !option.held) {
                 e.preventDefault();
                 applyOption(option);
                 return;
