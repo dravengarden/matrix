@@ -145,6 +145,9 @@ impl<L: Ledger> Inner<L> {
         if let Some(kind) = kind {
             let info = self.ledger.admission(req)?;
             if info.place.machine != self.machine
+                || info.account != account
+                || info.provider != stream.binding.launch.provider
+                || info.provider_account_id != stream.binding.launch.provider_account_id
                 || info.write_ms == 0
                 || stream
                     .binding

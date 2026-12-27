@@ -102,6 +102,9 @@ impl Ledger for Store {
     }
     fn admission(&self, _: &Request) -> Result<Admission, Error> {
         Ok(Admission {
+            account: account::ACCOUNT.into(),
+            provider: "fixture".into(),
+            provider_account_id: Default::default(),
             place: account::place(),
             login: 1,
             by: account_authority::By::Person,

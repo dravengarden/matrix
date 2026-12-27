@@ -824,3 +824,38 @@ fn dropped_write_releases_the_guard_and_closes_the_connection() {
     assert_eq!(link.receive(c, "{}", 4), Err(Error::Closed));
     unknown(run(link.lookup("a")));
 }
+
+#[test]
+fn committed_admission_must_name_the_launch_account() {
+    let store = Store::default();
+    let link = store.link();
+    link.enroll(enrollment()).unwrap();
+    let mut launch = session("n-a", None);
+    launch.launch.provider_account_id = "00000000-0000-0000-0000-000000000001"
+        .to_string()
+        .try_into()
+        .unwrap();
+    link.bind(launch).unwrap();
+    let peer = Machine::new(&store, None);
+    open(&link, &peer, "c", vec![]).unwrap();
+    let a = commit(&store, "start", Action::Start);
+    unknown(run(link.start(&a)));
+    assert!(peer.commands().is_empty());
+    assert!(!account(&store).sessions.contains_key("n-a"));
+}
+
+#[test]
+fn stream_error_closes_a_possibly_written_turn() {
+    let (store, link) = setup(Some("w"));
+    let peer = Machine::new(&store, Some((7, Edge::After)));
+    let c = open(&link, &peer, "live", vec![worker(0)]).unwrap();
+    let a = commit(&store, "a", Action::Prompt("hi".into()));
+    unknown(run(link.write(&a, "hi")));
+    assert_eq!(peer.commands().len(), 1);
+    assert_eq!(link.receive(c, &started(1, "a"), 4), Err(Error::Closed));
+    assert_eq!(
+        account(&store).sessions["n-a"].turn.as_ref().unwrap().stage,
+        account_authority::Stage::Unknown
+    );
+    unknown(run(link.lookup("a")));
+}
