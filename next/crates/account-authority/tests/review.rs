@@ -816,3 +816,127 @@ fn an_opening_with_a_tighter_brake_waits_for_a_person() {
     let program = by(By::Program, start("s", 1));
     assert_eq!(world.ask(&program).unwrap_err().why, Reason::CrashLoop);
 }
+
+/// A program uses both points of session "s" within a second, and the process
+/// ends before the second one is settled. "t" has a worker as well.
+fn reboots_with_a_point_open(boots: [Option<&str>; 3]) -> World {
+    let boot = |world: &World, at: usize, up_ms: u64| {
+        let boot = boots[at].map(String::from);
+        world.time.set(|now| (now.boot, now.up_ms) = (boot, up_ms));
+    };
+    let mut few = policy();
+    few.alone.session.full = 2;
+    let mut world = World::with(few);
+    boot(&world, 0, HOUR);
+    world.accounts.close().unwrap();
+    world.crash();
+    world.accounts.brake_seen(ACCOUNT, By::Person).unwrap();
+    world.time.pass(MINUTE);
+    world.worker("s", 1);
+    world.worker("t", 2);
+    world.time.pass(2 * MINUTE);
+    whole(&world, &by(By::Program, turn("s", 3, 1)));
+    world.accounts.close().unwrap();
+    boot(&world, 1, 10 * HOUR);
+    world.crash();
+    world.accounts.brake_seen(ACCOUNT, By::Person).unwrap();
+    world.time.pass(MINUTE);
+    let second = by(By::Program, turn("s", 4, 1));
+    assert_eq!(world.send(&second), Ok(Sent::Written));
+    boot(&world, 2, 10 * SECOND);
+    world.crash();
+    world.time.pass(MINUTE);
+    world
+}
+
+#[test]
+fn a_reboot_gives_no_point_back() {
+    for boots in [[Some("1"), Some("2"), Some("3")], [None; 3]] {
+        let world = reboots_with_a_point_open(boots);
+        assert!(world.state().sessions["s"].used.spent, "{boots:?}");
+    }
+}
+
+#[test]
+fn without_the_name_of_the_boot_a_person_has_to_look_first() {
+    let world = reboots_with_a_point_open([Some("1"), Some("1"), None]);
+    let program_turn = by(By::Program, turn("t", 5, 2));
+    let program_start = by(By::Program, start("u", 5));
+    for program in [&program_turn, &program_start] {
+        assert_eq!(world.ask(program).unwrap_err().why, Reason::CrashLoop);
+    }
+    world.ask(&turn("t", 5, 2)).unwrap();
+    world.accounts.brake_seen(ACCOUNT, By::Person).unwrap();
+    world.ask(&by(By::Program, turn("t", 6, 2))).unwrap();
+}
+
+#[test]
+fn a_tighter_brake_is_stored_before_it_is_confirmed() {
+    let mut world = World::new();
+    world
+        .accounts
+        .configure(ACCOUNT, &[longer_window()])
+        .unwrap();
+    // Neither the old policy nor a new process forgets it.
+    world.accounts.configure(ACCOUNT, &[]).unwrap();
+    let program = by(By::Program, start("s", 1));
+    assert_eq!(world.ask(&program).unwrap_err().why, Reason::CrashLoop);
+    world.crash();
+    world.time.pass(MINUTE);
+    assert_eq!(world.ask(&program).unwrap_err().why, Reason::CrashLoop);
+}
+
+#[test]
+fn a_tighter_brake_that_cannot_be_stored_closes_the_account() {
+    let world = World::new();
+    let lease = world.accounts.admit(ACCOUNT, &start("s", 1)).unwrap();
+    world.kept.disk.lock().unwrap().fault = Fault::Before;
+    let told = world.accounts.configure(ACCOUNT, &[longer_window()]);
+    assert!(matches!(told, Err(Failed::NotStored(_))), "{told:?}");
+    let mut wire = Wire::default();
+    let sent = finish(lease.send(&mut wire, b"frame", || Some(())));
+    assert!(matches!(sent, Sent::NotWritten(_)), "{sent:?}");
+    assert_eq!(
+        world.ask(&start("s", 2)).unwrap_err().why,
+        Reason::NotStored
+    );
+    world.kept.disk.lock().unwrap().fault = Fault::default();
+    let program = by(By::Program, start("s", 3));
+    assert_eq!(world.ask(&program).unwrap_err().why, Reason::CrashLoop);
+    world.ask(&start("s", 3)).unwrap();
+}
+
+#[test]
+fn a_looser_policy_gives_no_point_back_that_was_used_before() {
+    let world = World::new();
+    world.worker("s", 1);
+    world.time.pass(2 * MINUTE);
+    let mut alone = policy().alone;
+    alone.session.full = 1;
+    let extra = Extra {
+        alone: Some(alone),
+        ..Extra::default()
+    };
+    world.accounts.configure(ACCOUNT, &[extra]).unwrap();
+    let last = by(By::Program, turn("s", 2, 1));
+    assert_eq!(world.send(&last), Ok(Sent::Written));
+    world.accounts.configure(ACCOUNT, &[]).unwrap();
+    world.tell(&last, Reported::Began);
+    world.tell(&last, Reported::Ended);
+    let next = by(By::Program, turn("s", 3, 1));
+    assert_eq!(world.ask(&next).unwrap_err().why, Reason::Spent);
+}
+
+#[test]
+fn points_are_given_back_when_nothing_is_leaving() {
+    let world = World::new();
+    world.worker("s", 1);
+    world.time.pass(2 * MINUTE);
+    let program = by(By::Program, turn("s", 2, 1));
+    let lease = world.accounts.admit(ACCOUNT, &program).unwrap();
+    let refill = || world.accounts.refill(ACCOUNT, Some("s"), By::Person);
+    let told = refill();
+    assert!(matches!(told, Err(Failed::Refused(it)) if it.why == Reason::Leaving));
+    drop(lease);
+    assert_eq!(refill(), Ok(Answer::Done));
+}
