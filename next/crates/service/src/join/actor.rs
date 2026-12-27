@@ -78,6 +78,19 @@ impl TurnHost for Host {
         if let Some(prompt) = self.intake.as_ref().and_then(|i| i.stop.as_deref()) {
             let current: Value = serde_json::from_str(&state)?;
             ensure!(current["cursor"]["current"] == prompt, "not running");
+            if let Some(prior) = current["cursor"]["stop_id"].as_str() {
+                ensure!(
+                    matches!(
+                        self.intake.as_ref().map(|i| &i.caller),
+                        Some(Principal::Person(_))
+                    ),
+                    "person required"
+                );
+                ensure!(
+                    db.attempt(prior)?.is_some(),
+                    "not accepted: stop already queued"
+                );
+            }
         }
         if let Some(r) = self.intake.as_ref().and_then(|i| i.restart.as_ref()) {
             r.prepare(self.revision, &mut state, &mut input)?;

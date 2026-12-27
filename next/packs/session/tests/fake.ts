@@ -58,7 +58,7 @@ export function fake({
       if (stop_id !== undefined) return no("busy");
       return dispatch({ ...s, stopped: false }, next);
     case "stop":
-      if (stop_id !== undefined) return no("duplicate");
+      if (stop_id !== undefined && s.phase !== "running") return no("duplicate");
       if (current === undefined || s.missing_until !== 0)
         return yes({ ...s, stopped: true });
       return yes({ ...s, stopped: true, stop_id: next }, "stop");

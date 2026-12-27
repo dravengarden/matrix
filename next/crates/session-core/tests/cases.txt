@@ -114,9 +114,13 @@ stop targets running
 {"state":{"phase":"running","queue":["b"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","starts":1},"step":{"operation":"stop","attempt_id":"z"},"next":"z"}
 {"state":{"phase":"running","queue":["b"],"stopped":true,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","stop_id":"z","starts":1},"code":"accepted","action":"stop"}
 
-duplicate stop
+fresh stop for the same running turn
 {"state":{"phase":"running","queue":["b"],"stopped":true,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","stop_id":"z","starts":1},"step":{"operation":"stop","attempt_id":"n"},"next":"n"}
-{"state":{"phase":"running","queue":["b"],"stopped":true,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","stop_id":"z","starts":1},"code":"duplicate"}
+{"state":{"phase":"running","queue":["b"],"stopped":true,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","stop_id":"n","starts":1},"code":"accepted","action":"stop"}
+
+same stop id cannot repeat
+{"state":{"phase":"running","queue":["b"],"stopped":true,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","stop_id":"z","starts":1},"step":{"operation":"stop","attempt_id":"n"},"next":"z"}
+{"state":{"phase":"running","queue":["b"],"stopped":true,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","stop_id":"z","starts":1},"code":"stale"}
 
 stop uncertainty
 {"state":{"phase":"running","queue":["b"],"stopped":true,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","stop_id":"z","starts":1},"step":{"operation":"timeout","attempt_id":"z"},"next":"n"}

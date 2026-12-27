@@ -143,7 +143,7 @@ impl CoreCall {
             }
             Stop => {
                 // A queue hold can outlive a refused or deferred stop.
-                if s.stop_id.is_some() {
+                if s.stop_id.is_some() && s.phase != Phase::Running {
                     return s.reply(Code::Duplicate);
                 }
                 s.stopped = true;
