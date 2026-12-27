@@ -1,0 +1,264 @@
+//! Private, line-local gateways. No request or reply enters the journal.
+use super::*;
+use machine_wire::{Grant, MachineCommand, MachineEvent, WorkerState, execution as ex};
+use serde_json::{Value, json};
+use std::time::Duration;
+use tokio::task::AbortHandle;
+
+struct Job {
+    line: Connection,
+    id: String,
+    grant: Grant,
+    action: Value,
+}
+struct Installed {
+    grant: Grant,
+    epoch: u64,
+    confirmed: Option<bool>,
+}
+#[derive(Default)]
+pub(super) struct Calls {
+    service: String,
+    spawn: Option<Box<dyn Fn(Job) -> AbortHandle + Send>>,
+    grants: BTreeMap<String, Installed>,
+    running: BTreeMap<String, (String, AbortHandle)>,
+}
+impl Calls {
+    pub(super) fn reset(&mut self) {
+        self.grants.clear();
+        for (_, (_, task)) in std::mem::take(&mut self.running) {
+            task.abort();
+        }
+    }
+    pub(super) fn remove(&mut self, id: &str) {
+        self.grants.remove(id);
+    }
+}
+fn refused(code: &str) -> Value {
+    json!({"schema":1,"state":"error","error":{"code":code,"admission":"not_submitted"}})
+}
+impl<L: Ledger + 'static> Link<L> {
+    /// Register before the first connection. The handler must check service policy
+    /// again at admission. Losing the line never initiates another invocation.
+    pub fn enable_calls<F, Fut>(&self, service: String, invoke: F) -> Result<(), Error>
+    where
+        F: Fn(crate::Session, Value) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Value> + Send + 'static,
+    {
+        let runtime = tokio::runtime::Handle::try_current().map_err(|_| Error::Closed)?;
+        let weak = Arc::downgrade(&self.0);
+        let invoke = Arc::new(invoke);
+        self.with(|i| {
+            if i.phase != Phase::Closed || i.calls.spawn.is_some() || service.is_empty() {
+                return Err(Error::Protocol);
+            }
+            i.calls.service = service;
+            i.calls.spawn = Some(Box::new(move |job| {
+                runtime
+                    .spawn(answer(weak.clone(), invoke.clone(), job))
+                    .abort_handle()
+            }));
+            Ok(())
+        })
+    }
+}
+
+async fn answer<L: Ledger, F, Fut>(weak: std::sync::Weak<Shared<L>>, invoke: Arc<F>, job: Job)
+where
+    F: Fn(crate::Session, Value) -> Fut,
+    Fut: Future<Output = Value>,
+{
+    let Some(shared) = weak.upgrade() else { return };
+    let Ok(session) = shared.with(|i| Ok(i.caller(job.line, &job.grant))) else {
+        return;
+    };
+    drop(shared);
+    let reply = if let Some(s) = session {
+        let wait = if job.action["kind"] == "wait" { 60 } else { 8 };
+        tokio::time::timeout(Duration::from_secs(wait),invoke(s,job.action)).await.unwrap_or_else(|_|{
+            json!({"schema":1,"state":"error","error":{"code":"outcome_unknown","admission":"unknown"}})
+        })
+    } else {
+        refused("gateway_unavailable")
+    };
+    if let Some(shared) = weak.upgrade() {
+        let _ = shared.with(|i| {
+            if i.connection != job.line || i.calls.running.remove(&job.id).is_none() {
+                return Ok(());
+            }
+            i.call_reply(job.id, reply)
+        });
+    }
+}
+
+impl<L: Ledger> Inner<L> {
+    fn eligible(&self, v: &crate::View) -> bool {
+        let b = &v.binding;
+        let id = &b.launch.session_id;
+        self.phase == Phase::Online
+            && id.starts_with("n-")
+            && id.len() > 2
+            && id.len() <= 128
+            && id
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+            && b.launch.execution_binding.is_none()
+            && !v.exited
+            && !v.held
+            && !v.crashed
+            && !v.worker_fault
+            && !v.unreachable
+            && matches!(
+                self.required(&b.launch),
+                Ok(None | Some(crate::Vendor::Google))
+            )
+            && self.ledger.calls_allowed(b)
+    }
+    pub(super) fn install_calls(&mut self, v: &crate::View) -> Result<(), Error> {
+        if self.calls.spawn.is_none() || !self.eligible(v) {
+            return Ok(());
+        }
+        let id = &v.binding.launch.session_id;
+        if self
+            .calls
+            .grants
+            .get(id)
+            .is_some_and(|g| g.epoch == v.binding.epoch)
+        {
+            return Ok(());
+        }
+        self.calls.remove(id);
+        if self.calls.grants.len() >= MAX_WORKERS {
+            self.calls
+                .grants
+                .retain(|key, _| self.workers.contains_key(key) || self.starting.contains(key));
+        }
+        if self.calls.grants.len() >= MAX_WORKERS {
+            return Ok(());
+        }
+        let mut random = [0; 16];
+        if getrandom::fill(&mut random).is_err() {
+            return Ok(());
+        }
+        let grant = Grant {
+            grant_id: format!("g-{:032x}", u128::from_be_bytes(random)),
+            parent_session_id: id.clone(),
+            agent_api: true,
+            agent_actions: true,
+            mcp: false,
+        };
+        let packet = ex::Frame::Command {
+            command: ex::Control::Execution {
+                request_id: grant.grant_id.clone(),
+                request: Box::new(ex::Request {
+                    service_id: self.calls.service.clone(),
+                    machine_id: self.machine.clone(),
+                    action: ex::Action::InstallCallGateway {
+                        grant: grant.clone(),
+                    },
+                }),
+            },
+        };
+        self.write(&packet.encode().map_err(|_| Error::Protocol)?)?;
+        self.calls.grants.insert(
+            id.clone(),
+            Installed {
+                grant,
+                epoch: v.binding.epoch,
+                confirmed: None,
+            },
+        );
+        Ok(())
+    }
+    pub(super) fn gateway_ack(&mut self, packet: &ex::Frame) -> bool {
+        let ex::Frame::Event {
+            event:
+                ex::Event::ExecutionResponse {
+                    request_id,
+                    response,
+                },
+        } = packet
+        else {
+            return false;
+        };
+        if !request_id.starts_with("g-") {
+            return false;
+        }
+        if let Some(entry) = self
+            .calls
+            .grants
+            .values_mut()
+            .find(|g| g.grant.grant_id == *request_id)
+        {
+            entry
+                .confirmed
+                .get_or_insert(matches!(**response, ex::Response::CallGateway));
+        }
+        true
+    }
+    fn caller(&self, line: Connection, g: &Grant) -> Option<crate::Session> {
+        let id = &g.parent_session_id;
+        let entry = self.calls.grants.get(id)?;
+        if self.connection != line || entry.confirmed != Some(true) || entry.grant != *g {
+            return None;
+        }
+        let w = self.workers.get(id)?;
+        let v = self.ledger.view(id).ok()??;
+        (v.binding.epoch == entry.epoch
+            && v.accepts(w)
+            && matches!(w.state, WorkerState::Running | WorkerState::Busy)
+            && !w.drain_requested
+            && self.eligible(&v))
+        .then_some(v.binding)
+    }
+    fn call_reply(&mut self, request_id: String, response: Value) -> Result<(), Error> {
+        if self.pending.is_some() && self.controls.len() >= 64 {
+            return Err(Error::Limit);
+        }
+        self.send(MachineFrame::Command {
+            command: MachineCommand::ManagedCallReply {
+                request_id,
+                response,
+            },
+        })
+    }
+    pub(super) fn call(&mut self, event: MachineEvent) -> Result<(), Error> {
+        let MachineEvent::ManagedCall {
+            request_id: id,
+            grant,
+            action,
+        } = event
+        else {
+            unreachable!()
+        };
+        if id.len() > 256 || id.is_empty() || self.caller(self.connection, &grant).is_none() {
+            return self.call_reply(id, refused("gateway_unavailable"));
+        }
+        let parent = grant.parent_session_id.clone();
+        if self.calls.running.contains_key(&id) {
+            return Ok(());
+        }
+        if self.calls.running.len() >= 8
+            || self
+                .calls
+                .running
+                .values()
+                .filter(|(p, _)| *p == parent)
+                .count()
+                >= 2
+        {
+            return self.call_reply(id, refused("busy"));
+        }
+        let Some(spawn) = &self.calls.spawn else {
+            return self.call_reply(id, refused("gateway_unavailable"));
+        };
+        let task = spawn(Job {
+            line: self.connection,
+            id: id.clone(),
+            grant,
+            action,
+        });
+        self.calls.running.insert(id, (parent, task));
+        Ok(())
+    }
+}
