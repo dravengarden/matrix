@@ -59,6 +59,9 @@ pkgs.testers.runNixOSTest {
     guest.succeed(f"test $(ls {copies} | wc -l) = 2")
     guest.succeed("systemctl restart matrix-next.service")
     guest.wait_until_succeeds(health + " | jq -e '.blocked == false'")
+    rollback = f"{share}/rollback /run/saved.json"
+    guest.succeed("cp /etc/matrix-next/service.json /run/saved.json && echo >> /run/saved.json")
+    guest.fail(rollback)
     guest.succeed("systemctl stop matrix-next-backup.timer matrix-next.service")
     guest.succeed("test $(systemctl show -p Result --value matrix-next.service) = success")
     # Only change the command in this guest. Keep the packaged limits and
@@ -78,6 +81,22 @@ pkgs.testers.runNixOSTest {
     guest.succeed("test -s /var/lib/matrix-next/store/pressure-test")
     guest.succeed("journalctl -b -u matrix-next.service | grep -F 'oom-kill'")
     guest.succeed("systemctl stop matrix-next.service")
+    # Seed only the stopped disposable guest, after the last service start.
+    store = f"${pkgs.sqlite}/bin/sqlite3 {state}/store/ledger/ledger.sqlite"
+    guest.succeed(f"""{store} "
+      INSERT INTO service_ops VALUES('n-edit','one',X'00','attempt');
+      INSERT INTO service_replacements VALUES('n-edit','one','replacement');
+      INSERT INTO service_sessions VALUES('n-project',X'00');
+      INSERT INTO service_projects VALUES('n-project','test','/source',NULL,NULL);
+      INSERT INTO service_runs(session,revision,epoch,worker) VALUES('n-project',1,1,'worker');" """)
+    guest.fail(rollback + " >/run/refusal 2>&1")
+    guest.succeed("grep n-edit /run/refusal && grep n-project /run/refusal")
+    guest.fail("cmp /run/saved.json /etc/matrix-next/service.json")
+    guest.succeed(f"""{store} "INSERT INTO service_dropped VALUES('n-edit','one','withdraw');" """)
+    guest.fail(rollback)
+    guest.succeed(f"""{store} "UPDATE service_runs SET exited=1 WHERE session='n-project';" """)
+    guest.succeed(rollback)
+    guest.succeed("cmp /run/saved.json /etc/matrix-next/service.json")
     guest.succeed("systemd-analyze verify matrix-next-upload.service matrix-next-upload.timer")
     print(guest.succeed(f"${pkgs.python3}/bin/python3 -u ${./upload-test.py} {share}/upload"))
   '';

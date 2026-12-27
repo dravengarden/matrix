@@ -95,8 +95,26 @@ each worker's exit and keep starts closed. If exit is uncertain, postpone
 the rollback. The previous service cannot end a running project worker
 and may refuse its history while it is active.
 
-Stop the newer service and **restore the old service.json first**. The old
-binary refuses additional_origins. Use the previous binary, Pack and page with the current ledger and witness. Never initialize
+Stop the newer service and **restore the old service.json first** using
+the newer installation's guarded command. Keep a private copy of the newer
+configuration for recovery. The old binary refuses `additional_origins`.
+Keep the unit stopped throughout the change.
+
+```sh
+systemctl stop matrix-next.service &&
+  "$installation/share/matrix-next/rollback" "$saved_service_json"
+```
+
+Continue only on success. The command checks the stopped unit, locks the
+ledger directory and reads a single snapshot. It names sessions with pending
+prompt replacements or unconfirmed project workers. On refusal it leaves
+the current configuration in place. Restart the newer version, send or
+withdraw the replacements and resolve the named workers before trying again.
+If the newer version cannot start, keep the return blocked. An older version
+could otherwise send the original text after a person replaced it.
+
+On success the saved configuration is in place. Switch to the previous
+unit, binary, Pack and page with the current ledger and witness. Never initialize
 the ledger again. Check health and history. Legacy sessions remain usable.
 Project sessions and sessions on other accounts remain readable and held.
 Their prompts must stay in history until the newer version is available.
