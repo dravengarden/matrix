@@ -114,7 +114,11 @@ def checked(probe):
             self.pump(1)
             assert self.drain["acknowledged_uncertain_sequence"] == self.sequence
             assert len(self.writes) == 2 and self.state["items"][0]["text"] == "one"
-            assert calls(self.root) == ["initialize","initialize","session/new","first"]
+            self.diagnostic("uncertain")
+            actual = calls(self.root)
+            expected = ["initialize","initialize","session/new","first"]
+            # A confirmed drain can cancel an already returned ACP request.
+            assert actual in (expected, expected + ["cancel-after-finish"]), actual
 
         def recovery(self, prior):
             self.same_line(prior)

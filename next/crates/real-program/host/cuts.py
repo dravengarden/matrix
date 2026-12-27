@@ -32,6 +32,15 @@ def exercise(installed, base, source, suite):
                     assert cmd["command_id"] != self.writes[2].split()[1]
                 else:
                     self.first_choice = identity
+                    if suite == "codex-reask":
+                        # The service wrote, but this permission never reached
+                        # the Machine. A subsequent write needs a person.
+                        assert not self.restarted and len(self.writes) == 2
+                        assert cmd["session_id"] == "n-test" and cmd["option_id"] == "yes"
+                        self.writes.append("approve " + cmd["command_id"])
+                        print("dropped first answer", identity, file=sys.stderr)
+                        self.kill()
+                        return
             super().send(raw)
 
         def approve(self):
@@ -40,8 +49,10 @@ def exercise(installed, base, source, suite):
                 return
             # Replaying the original HTTP operation must never send it again.
             self.pump(1)
-            assert len(self.writes) == 3
             if "approve" in calls(self.root):
+                # Drain can dispatch its queued second prompt during this
+                # window. The original approval must still be unique.
+                assert [w.split()[0] for w in self.writes].count("approve") == 1
                 return
             self.until(lambda: self.state["items"][0]["state"].get("approval"))
             q = self.state["items"][0]["state"]["approval"]
@@ -68,6 +79,26 @@ def exercise(installed, base, source, suite):
                     self.verify_calls()
                     self.unknown_second()
                     print("held unknown second after write", file=sys.stderr)
+                    return
+            if self.restarted and self.cut == "start":
+                # The Machine can drop an Ensure after the line loses its
+                # lease. Allow the whole startup interval before inspecting.
+                deadline = time.monotonic() + 10
+                while not self.snapshot and not calls(self.root) and time.monotonic() < deadline:
+                    self.pump(.1)
+                if not self.snapshot and not calls(self.root):
+                    self.call("create", "one", first="one", provider=self.provider)
+                    self.pump(1)
+                    self.check()
+                    assert self.writes == ["start"] and not self.snapshot and not calls(self.root)
+                    assert not (self.root/"worker-pids").exists() and not self.events()
+                    only, = self.state["items"]
+                    assert only["prompt"] == only["text"] == "one"
+                    assert only["state"]["tag"] == "waiting"
+                    attempt, = self.state["attempts"]
+                    start = self.state["sessions"][0]["start"]
+                    assert start["tag"] == "unknown" and start["attempt_id"] == attempt[0]
+                    print("visible unknown start after socket write", self.state, file=sys.stderr)
                     return
             super().story()
 
@@ -125,7 +156,7 @@ def exercise(installed, base, source, suite):
 
     def run(cut):
         root = base/"codex"
-        trial = trial_class(root, cut, suite == "codex-stop")
+        trial = trial_class(root, cut, suite in ("codex-stop", "codex-reask"))
         trial.provider = "codex"
         trial.content = source
         trial.account = "11111111-1111-4111-8111-111111111111"
@@ -157,6 +188,11 @@ def exercise(installed, base, source, suite):
         return
     if suite == "codex-resend":
         run("second")
+        return
+    if suite == "codex-reask":
+        trial = run("approve")
+        assert trial.reanswered
+        print("lost answer recovered", trial.writes, file=sys.stderr)
         return
     normal = run(None)
     cuts = normal.order + list(range(1,normal.finished_commits+1))

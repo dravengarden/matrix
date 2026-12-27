@@ -240,7 +240,7 @@ if __name__ == "__main__":
         from background import exercise
         exercise(Installed, BASE, Path(sys.argv[4]))
         sys.exit(0)
-    if sys.argv[3] in ("codex-stop", "codex-drain", "codex-hold", "codex-resend"):
+    if sys.argv[3] in ("codex-reask", "codex-stop", "codex-drain", "codex-hold", "codex-resend"):
         from cuts import exercise
         exercise(Installed, BASE, Path(sys.argv[4]), sys.argv[3])
         sys.exit(0)

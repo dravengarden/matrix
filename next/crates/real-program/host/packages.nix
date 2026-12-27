@@ -1,5 +1,5 @@
 { repetition ? 1, search ? false, pkgs, host, python, acpWorker, candidate, packages, suite, setup }:
-assert builtins.elem suite [ "codex-local-gap" "codex-uncertain" "codex-end" "codex-recovery" "codex-resend" "codex-seventy" "codex-crash" "codex-frames" "codex" "startup" "antigravity" "normal" "refusals" "codex-refusals" "codex-login" "codex-thread" "codex-number" "codex-control" "codex-stop" "codex-drain" "codex-hold" "codex-background" ];
+assert builtins.elem suite [ "codex-reask" "codex-local-gap" "codex-uncertain" "codex-end" "codex-recovery" "codex-resend" "codex-seventy" "codex-crash" "codex-frames" "codex" "startup" "antigravity" "normal" "refusals" "codex-refusals" "codex-login" "codex-thread" "codex-number" "codex-control" "codex-stop" "codex-drain" "codex-hold" "codex-background" ];
 assert acpWorker != null;
 let
   worker = pkgs.writeShellScript "guest-acp-worker" ''
