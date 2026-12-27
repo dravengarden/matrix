@@ -112,6 +112,7 @@ struct Intake {
     id: String,
     create: bool,
     stop: Option<String>,
+    choice: Option<QueueChoice>,
 }
 
 impl Joined {
@@ -312,6 +313,10 @@ impl Joined {
             }
             Request::Prompt(c) => {
                 let mut body = json!({"tag":"submit","prompt":submit(&c.text)});
+                if let Some(choice) = &c.after_stop {
+                    ensure!(by == "person", "person required");
+                    body["after_stop"] = json!(choice);
+                }
                 let start = if self.db.item(&key(session), &command(op))?.is_some() {
                     self.message(session, &command(op))?.get("start").cloned()
                 } else {
@@ -356,6 +361,10 @@ impl Joined {
             caller,
             id: command(op),
             create,
+            choice: match request {
+                Request::Prompt(c) => c.after_stop.clone(),
+                _ => None,
+            },
             stop: match request {
                 Request::Stop(q) => Some(q.prompt.clone()),
                 _ => None,

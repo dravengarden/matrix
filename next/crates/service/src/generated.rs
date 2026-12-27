@@ -1427,6 +1427,8 @@ pub struct Prompt {
     pub operation: Id,
     pub session: Id,
     pub text: Body,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after_stop: Option<QueueChoice>,
 }
 impl<'de> serde::Deserialize<'de> for Prompt {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -1437,6 +1439,8 @@ impl<'de> serde::Deserialize<'de> for Prompt {
             operation: Id,
             session: Id,
             text: Body,
+            #[serde(default, deserialize_with = "present")]
+            after_stop: Option<QueueChoice>,
         }
         let wire: Wire = object(d)?;
 
@@ -1477,6 +1481,7 @@ impl<'de> serde::Deserialize<'de> for Prompt {
             operation: wire.operation,
             session: wire.session,
             text: wire.text,
+            after_stop: wire.after_stop,
         })
     }
 }
@@ -1494,6 +1499,107 @@ impl TryFrom<String> for PromptTag {
             "prompt" => Ok(Self::Prompt),
             _ => Err(format!("expected PromptTag, got {:?}", value)),
         }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub enum QueueAction {
+    #[serde(rename = "send_all")]
+    SendAll,
+    #[serde(rename = "drop")]
+    Drop,
+}
+impl TryFrom<String> for QueueAction {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, String> {
+        match value.as_str() {
+            "send_all" => Ok(Self::SendAll),
+            "drop" => Ok(Self::Drop),
+            _ => Err(format!("expected QueueAction, got {:?}", value)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct QueueChoice {
+    pub action: QueueAction,
+    pub prompts: StoppedQueue,
+}
+impl<'de> serde::Deserialize<'de> for QueueChoice {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            action: QueueAction,
+            prompts: StoppedQueue,
+        }
+        let wire: Wire = object(d)?;
+
+        if wire.prompts.len() > 128 {
+            return Err(serde::de::Error::custom(format!(
+                "QueueChoice.prompts: expected length <= 128, got {:?}",
+                wire.prompts.len()
+            )));
+        }
+        for item in &wire.prompts {
+            if item.len() > 128
+                || !item.starts_with(|c: char| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                })
+                || !item.chars().skip(1).all(|c| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+                })
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "QueueChoice.prompts[]: expected Id token up to 128, got {:?}",
+                    item
+                )));
+            }
+        }
+        Ok(Self {
+            action: wire.action,
+            prompts: wire.prompts,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct QueueView {
+    pub prompts: StoppedQueue,
+}
+impl<'de> serde::Deserialize<'de> for QueueView {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            prompts: StoppedQueue,
+        }
+        let wire: Wire = object(d)?;
+        if wire.prompts.len() > 128 {
+            return Err(serde::de::Error::custom(format!(
+                "QueueView.prompts: expected length <= 128, got {:?}",
+                wire.prompts.len()
+            )));
+        }
+        for item in &wire.prompts {
+            if item.len() > 128
+                || !item.starts_with(|c: char| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                })
+                || !item.chars().skip(1).all(|c| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+                })
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "QueueView.prompts[]: expected Id token up to 128, got {:?}",
+                    item
+                )));
+            }
+        }
+        Ok(Self {
+            prompts: wire.prompts,
+        })
     }
 }
 
@@ -1677,6 +1783,8 @@ pub struct RecordPage {
     pub items: Entries,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next: Option<PageCursor>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stopped_queue: Option<QueueView>,
 }
 impl<'de> serde::Deserialize<'de> for RecordPage {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -1688,6 +1796,8 @@ impl<'de> serde::Deserialize<'de> for RecordPage {
             items: Entries,
             #[serde(default, deserialize_with = "present")]
             next: Option<PageCursor>,
+            #[serde(default, deserialize_with = "present")]
+            stopped_queue: Option<QueueView>,
         }
         let wire: Wire = object(d)?;
 
@@ -1697,11 +1807,13 @@ impl<'de> serde::Deserialize<'de> for RecordPage {
                 wire.items.len()
             )));
         }
+
         Ok(Self {
             tag: wire.tag,
             summary: wire.summary,
             items: wire.items,
             next: wire.next,
+            stopped_queue: wire.stopped_queue,
         })
     }
 }
@@ -2284,6 +2396,8 @@ impl TryFrom<String> for StopTag {
         }
     }
 }
+
+pub type StoppedQueue = Vec<Id>;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Summary {

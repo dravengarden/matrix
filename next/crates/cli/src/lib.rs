@@ -126,6 +126,7 @@ impl From<Action> for Request {
                 text,
             } => Self::Prompt(Prompt {
                 tag: PromptTag::Prompt,
+                after_stop: None,
                 operation,
                 session,
                 text,

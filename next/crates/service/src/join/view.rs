@@ -240,8 +240,8 @@ impl Joined {
 
     fn page(&self, session: &str, reg: &Registration, after: u64) -> Result<RecordPage> {
         let mut operations=self.db.read_with(|tx|{
-            let mut stmt=tx.prepare("SELECT rowid,id FROM service_ops WHERE session=? AND rowid>? ORDER BY rowid LIMIT 33")?;
-            Ok(stmt.query_map((session,after),|row|Ok((row.get::<_,u64>(0)?,row.get::<_,String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?)
+            let mut stmt=tx.prepare("SELECT o.rowid,o.id,d.id IS NOT NULL FROM service_ops o LEFT JOIN service_dropped d USING(session,id) WHERE o.session=? AND o.rowid>? ORDER BY o.rowid LIMIT 33")?;
+            Ok(stmt.query_map((session,after),|row|Ok((row.get::<_,u64>(0)?,row.get::<_,String>(1)?,row.get::<_,bool>(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?)
         })?;
         let next = (operations.len() > 32).then(|| PageCursor {
             position: operations[31].0,
@@ -259,7 +259,7 @@ impl Joined {
             .filter(|i| i.state == IssueState::Held)
             .map(|i| i.reason.clone());
         let mut items = Vec::new();
-        for (_, id) in operations {
+        for (_, id, dropped) in operations {
             let op = id.strip_prefix("command:").context("invalid operation")?;
             let data = self.message(session, &id)?;
             let Some(text) = data["first"]["text"]
@@ -268,6 +268,17 @@ impl Joined {
             else {
                 continue;
             };
+            if dropped {
+                items.push(Entry {
+                    prompt: op.into(),
+                    text: text.into(),
+                    state: Visible::Kept(Kept {
+                        tag: KeptTag::Kept,
+                        reason: "Dropped from the stopped queue by a person.".into(),
+                    }),
+                });
+                continue;
+            }
             let mut status = self.prompt_status(session, &id)?;
             if let Some(reason) = &held
                 && matches!(status, Status::Waiting)
@@ -316,7 +327,16 @@ impl Joined {
                 state: visible,
             });
         }
+        let stopped_queue = if state["paused_by_stop"] == true && state["cursor"]["stopped"] == true
+        {
+            Some(QueueView {
+                prompts: serde_json::from_value(state["cursor"]["queue"].clone())?,
+            })
+        } else {
+            None
+        };
         Ok(RecordPage {
+            stopped_queue,
             next,
             tag: RecordTag::Record,
             summary,

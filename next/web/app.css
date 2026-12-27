@@ -517,3 +517,27 @@ article:last-child {
   background: var(--paper);
   border: 1px solid var(--line);
 }
+
+.queue-choice {
+  background: var(--paper);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 20px;
+  width: min(92vw, 32rem);
+  max-height: 90dvh;
+}
+.queue-choice h2 {
+  font-size: 1.15rem;
+  margin: 0;
+}
+.queue-choice ol {
+  padding-left: 1.6rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 40dvh;
+  overflow: auto;
+}
+.queue-choice::backdrop {
+  background: color-mix(in srgb, var(--ink) 40%, transparent);
+}
