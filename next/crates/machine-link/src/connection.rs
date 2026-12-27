@@ -1,6 +1,8 @@
 mod absence;
 mod delivery;
 mod evidence;
+mod floor;
+pub use floor::google;
 mod silence;
 mod snapshot;
 use super::{Channel, Error, Ledger, wire};
@@ -215,6 +217,17 @@ impl<L: Ledger> Link<L> {
                 return Err(Error::Closed);
             }
             i.last_frame = (i.clock)();
+            if text.len() <= MAX_FRAME_BYTES && text.starts_with(crate::FLOOR_PREFIX) {
+                if !i
+                    .socket
+                    .as_mut()
+                    .ok_or(Error::Closed)?
+                    .floor_reply(text, now)
+                {
+                    i.ledger.keep("unknown frame")?;
+                }
+                return Ok(());
+            }
             let result = i.receive(text);
             if result.is_err() {
                 i.close()?;

@@ -24,6 +24,7 @@ impl Joined {
         let first = self
             .db
             .read(&key(session), Some(self.run_revision(session)?))?;
+        let floor = self.floor_reason(reg);
         let start = match first {
             None => Start::Pending(Pending {
                 tag: PendingTag::Waiting,
@@ -74,6 +75,10 @@ impl Joined {
                     Some((_, _, Some(Outcome::Unknown(_)))) => {
                         Start::Unknown(unknown(session, &e.effect_id))
                     }
+                    None if floor.is_some() => Start::Held(Held {
+                        tag: HeldTag::Held,
+                        reason: floor.clone().unwrap_or_default(),
+                    }),
                     None if matches!((self.gate)(session), StartGate::AccountHold) => {
                         Start::Held(Held {
                             tag: HeldTag::Held,
@@ -90,7 +95,13 @@ impl Joined {
         };
         Ok(Summary {
             worker: None,
-            issue: self.issue(session, reg)?,
+            issue: self.issue(session, reg)?.or_else(|| {
+                floor.map(|reason| InputIssue {
+                    input_id: "floor".into(),
+                    state: IssueState::Held,
+                    reason,
+                })
+            }),
             session: session.into(),
             provider: reg.provider.clone(),
             start,
@@ -287,6 +298,10 @@ impl Joined {
                         (session,v.binding.epoch,&v.binding.worker,&v.turn),|r|r.get::<_,bool>(0))?)
                     })?;
             if let Some(reason) = &held
+                && !summary
+                    .issue
+                    .as_ref()
+                    .is_some_and(|i| i.input_id == "floor")
                 && !question_during_cancel
                 && matches!(visible, Visible::Running(_))
             {

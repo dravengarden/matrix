@@ -1749,6 +1749,7 @@ dependencies = [
  "hyper-util",
  "ledger",
  "machine-fake",
+ "machine-floor",
  "machine-link",
  "machine-wire",
  "pack-host",

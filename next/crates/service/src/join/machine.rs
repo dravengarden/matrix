@@ -356,6 +356,15 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
     type Guard = R::Guard;
     type Time = R::Time;
     type Accounts = Journal;
+    fn google_provider(&self, session: &str) -> Result<bool, Error> {
+        // A binding can precede creation. Every write checks the registered
+        // digest again before claim, which itself requires registration.
+        Ok(self
+            .service
+            .find_registration(session)
+            .map_err(storage)?
+            .is_some_and(|reg| self.service.google(&reg)))
+    }
     fn register_check(&self, check: machine_link::CheckGone) {
         if let Ok(mut slot) = self.service.absence.lock() {
             *slot = Some(check);

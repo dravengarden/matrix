@@ -471,3 +471,20 @@ current provider versions must opt in. The service checks fresh admission
 and requires the old stream to be drained before recording the new epoch.
 The writer must still obtain account authority before sending. In this
 fixture the tests supply the shutdown evidence and admission snapshot.
+
+### Machine floor at admission
+
+The optional private `floors` map is keyed by Machine ID. Each entry has
+`path` (an absolute path to an immutable root-owned store file on the
+service) and `digest` (the independently pinned lowercase SHA-256 of the
+exact Machine policy bytes). A missing entry, failed verification or stale
+observation holds protected work and gives the person a reason in history.
+The host still accepts only Codex account placements and logins.
+
+Each authenticated socket has its own verifier bound to its enrolled key
+and hello challenge. A WebSocket Ping requests evidence at connect and
+every 30 seconds. A withdrawal after proof schedules a check within 250 ms
+when the socket is free. Replacement discards all evidence. The link checks
+the current grant at declaration, before claiming a start or prompt and at
+the first byte. A positive view never authorizes a write. The Machine
+continues to apply its own policy.
