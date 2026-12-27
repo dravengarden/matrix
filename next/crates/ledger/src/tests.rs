@@ -275,7 +275,10 @@ fn missing_witness_blocks_unclaimed_work() {
     fs::remove_file(witness(&path)).unwrap();
     let db = Journal::open(&path, &witness(&path)).unwrap();
     assert!(db.needs_review());
-    assert_eq!(db.item("a", "i").unwrap().unwrap().status, Status::Held);
+    assert_eq!(
+        db.item("a", "i").unwrap().unwrap().status,
+        Status::Held("review required".into())
+    );
     assert!(db.claim("s", "a", Some("i"), &reference("e")).is_err());
 }
 

@@ -157,15 +157,21 @@ impl Journal {
         while !reason.is_char_boundary(end) {
             end -= 1;
         }
+        let reason = reason[..end].trim();
+        let reason = if reason.is_empty() {
+            "evaluation unavailable"
+        } else {
+            reason
+        };
         self.lock()?.write(|tx|{
             let (payload,tries):(Vec<u8>,u32)=tx.query_row(
                 "SELECT payload,tries FROM deliveries WHERE recipient=?1 AND input_id=?2 AND consumed IS NULL AND parked=0
                  AND ?3=(SELECT coalesce(max(revision),0) FROM log WHERE actor=?1)",
                 params![actor,input_id,expected_rev],|r|Ok((r.get(0)?,r.get(1)?)))?;
             let critical=!matches!(decode::<Input>(&payload)?,Input::Message(_)|Input::Timer(_));
-            let park=cause!=Cause::NotEvaluated || tries>=2;
+            let park = cause != Cause::NotEvaluated || tries >= 2;
             tx.execute("UPDATE deliveries SET tries=tries+1,parked=?,critical=?,reason=?,raw=? WHERE recipient=? AND input_id=?",
-                params![park,critical,&reason[..end],answer,actor,input_id])?;
+                params![park,critical,reason,answer,actor,input_id])?;
             Ok(())
         })
     }
