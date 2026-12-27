@@ -1,20 +1,22 @@
 //! One authenticated text channel per machine. The socket owner feeds frames
-//! in order and drops the channel on error. No command queue or automatic retry.
+//! in order and drops the channel on error. Only controls wait behind an active write.
 //! The ledger adapter owns durability and account admission. Successful socket
 //! submission alone says nothing about the outcome of a turn.
 mod connection;
-mod history;
+mod view;
 mod wire;
 
 use actor_contract::{AnswerPermission, Attempt, Outcome, Page, Unknown, UnknownTag, WorkerLink};
 pub use connection::{Challenge, Connection, Link, Trust};
-pub use history::{Action, History, Request, Session};
+pub use view::{Action, Receipt, Request, Session, View};
 
 use account_authority::{Authority, Clock, Signal, Store};
 use std::sync::Arc;
 
 /// One non-buffering text stream. A short write continues the same frame.
 /// Only protocol and stop/permission controls use the immediate path.
+/// Dropping the channel must close its transport and release a blocked reader.
+/// The link drops it on silence, replacement or explicit disconnection.
 pub trait Channel: account_authority::Stream + Send {
     fn control(&mut self, text: &str) -> Result<(), Error>;
 }
@@ -48,12 +50,13 @@ pub struct Source<'a> {
     pub event: Option<&'a machine_wire::RuntimeEvent>,
 }
 
-/// Atomic adapter for the service ledger. Load only the current, witnessed
-/// machine revision. A commit replaces revision n with n+1 or refuses it.
-/// For a request, check the committed attempt, exact payload, unique global
-/// ID and current admission, recording possible delivery BEFORE returning.
-/// A failed or ambiguous commit closes the channel. Hold the returned guard
-/// through the final byte. On restart an open record is already Unknown.
+/// Stored by the ledger with the evidence, in commit order for this Machine.
+/// Remove only after the authority has accepted this exact report.
+pub type PendingReport = (String, account_authority::Report);
+
+/// Native adapter over the one attempts table and the transcript. Each
+/// mutation must compare the supplied binding and position in its transaction.
+/// A recorded outcome and its actor inbox entry always commit together.
 pub trait Ledger: Send {
     type Guard: Gate;
     type Accounts: Store;
@@ -61,6 +64,19 @@ pub trait Ledger: Send {
     fn authority(&self) -> Arc<Authority<Self::Accounts, Self::Time>>;
     /// All accounts placed here, including ones with no current worker.
     fn accounts(&self, machine: &str) -> Result<Vec<String>, Error>;
+    /// Check the current policy without spending a number. The lease still
+    /// decides immediately before the write.
+    fn preflight(
+        &self,
+        _account: &str,
+        _attempt: &account_authority::Attempt,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+    /// Persist the highest advertised position, including gaps across restart.
+    fn observe(&mut self, _view: &View, _position: u64) -> Result<(), Error> {
+        Ok(())
+    }
     fn admission(&self, request: &Request) -> Result<Admission, Error>;
     /// Classify against the pinned program rules. Check the source and
     /// placement, never interpret an arbitrary error string as authority.
@@ -69,18 +85,45 @@ pub trait Ledger: Send {
         machine: &str,
         frame: &machine_wire::MachineFrame,
     ) -> Result<Option<(String, Signal)>, Error>;
-    fn load(&self) -> Result<History, Error>;
+    fn pending_report(&self) -> Result<Option<PendingReport>, Error>;
+    fn reported(&mut self, report: &PendingReport) -> Result<(), Error>;
+    fn bind(
+        &mut self,
+        next: &View,
+        prior: Option<&View>,
+        report: Option<PendingReport>,
+    ) -> Result<(), Error>;
+    fn view(&self, session: &str) -> Result<Option<View>, Error>;
+    fn receipt(&self, id: &str) -> Result<Option<Receipt>, Error>;
+    /// The unique latest claimed start in this binding, including a ready worker.
+    fn start_for(&self, binding: &Session) -> Result<Option<Receipt>, Error>;
+    /// Validate the committed payload, epoch, open attempts and permission
+    /// uniqueness. Only a fresh exclusive claim can return a write guard.
+    fn claim(&mut self, req: &Request, view: &View) -> Result<Self::Guard, Error>;
+    fn settle(
+        &mut self,
+        attempt: &Attempt,
+        outcome: &Outcome,
+        proof: &str,
+        report: Option<PendingReport>,
+    ) -> Result<(), Error>;
+    /// The service must authenticate and record an explicit person's decision
+    /// for this exact unknown prompt or start. Preserve its outcome and prevent resend.
+    fn confirm_review(&mut self, attempt: &Attempt, report: PendingReport) -> Result<(), Error>;
     /// Private evidence log. Never print the raw frame.
     fn keep(&mut self, raw: &str) -> Result<(), Error>;
-    /// Commit the source and any transcript effects with this revision before
-    /// ACK. Standalone links retain the original frame in History alone.
-    fn commit_event(&mut self, next: &History, source: Source<'_>) -> Result<(), Error> {
-        if source.event.is_none() {
-            self.keep(source.raw)?;
-        }
-        self.commit(next, None).map(drop)
-    }
-    fn commit(&mut self, next: &History, request: Option<&Request>) -> Result<Self::Guard, Error>;
+    fn duplicate(&self, source: &Source<'_>) -> Result<bool, Error>;
+    /// Append one event to the transcript, advancing its position and any
+    /// matching attempt and inbox in the same transaction before ACK.
+    fn commit_with(
+        &mut self,
+        source: Source<'_>,
+        prior: &View,
+        next: &View,
+        written: Option<&Attempt>,
+        report: Option<PendingReport>,
+    ) -> Result<(), Error>;
+    fn page(&self, session: &str, cursor: &str) -> Result<Page, Error>;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,6 +133,12 @@ pub enum Error {
     Untrusted,
     Stale,
     Conflict,
+    Busy,
+    /// The adapter proved the claim did not commit.
+    Unclaimed,
+    /// This call exclusively acquired the claim but returned no send guard.
+    /// Never use this for an ambiguous commit or a previously claimed ID.
+    ClaimedUnsent,
     Limit,
     Storage,
     Account,
@@ -111,13 +160,16 @@ impl<L: Ledger> Link<L> {
     /// Provision a session from the service's checked placement. The numeric
     /// attempt epoch and the worker's opaque epoch are distinct.
     pub fn bind(&self, session: Session) -> Result<(), Error> {
-        self.with(|inner| {
-            let mut state = inner.ledger.load()?;
-            let id = session.launch.session_id.clone();
-            state.bind(session)?;
-            state.save(&mut inner.ledger, None)?;
-            inner.replay_bound(&id, state.stream(&id)?)
-        })
+        self.with(|inner| inner.bind(session))
+    }
+    /// A person verified that this exact worker is gone after an empty inventory.
+    /// Absence alone never ends a binding.
+    pub fn confirm_gone(&self, binding: &Session) -> Result<(), Error> {
+        self.with(|inner| inner.confirm_gone(binding))
+    }
+    /// Called only by the native owner after explicit review of the named prompt or start.
+    pub fn confirm_review(&self, attempt: &Attempt) -> Result<(), Error> {
+        self.with(|inner| inner.confirm_review(attempt))
     }
     fn perform(&self, attempt: &Attempt, action: Action) -> Outcome {
         if !valid(attempt) {
@@ -167,6 +219,6 @@ impl<L: Ledger> WorkerLink for Link<L> {
             .unwrap_or_else(|_| unknown())
     }
     async fn follow(&self, session: &str, cursor: &str) -> Result<Page, Error> {
-        self.with(|inner| inner.ledger.load()?.page(session, cursor))
+        self.with(|inner| inner.ledger.page(session, cursor))
     }
 }

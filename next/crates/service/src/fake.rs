@@ -266,6 +266,7 @@ impl Session {
 
     fn summary(&self, attempts: &Attempts) -> Summary {
         Summary {
+            issue: None,
             session: self.id.clone(),
             provider: self.provider.clone(),
             start: self.start(attempts),
@@ -479,7 +480,7 @@ impl Memory {
                     stage: Stage::Pending,
                 });
             }
-            Request::Resume(_) => {
+            Request::Reevaluate(_) | Request::Resume(_) => {
                 return Err(problem(
                     "session",
                     "no stopped queue in the basic fixture",

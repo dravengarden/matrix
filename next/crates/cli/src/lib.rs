@@ -30,6 +30,12 @@ enum Action {
         #[arg(allow_hyphen_values = true)]
         text: Body,
     },
+    /// Evaluate the exact held input again after a fix. Only a person may do this.
+    Reevaluate {
+        operation: Id,
+        session: Id,
+        input_id: Detail,
+    },
     /// Resume a stopped queue as a person.
     Resume { operation: Id, session: Id },
     /// Stop the specified pending prompt and keep its text.
@@ -141,6 +147,16 @@ impl From<Action> for Request {
                 session,
                 reference,
                 offset,
+            }),
+            Action::Reevaluate {
+                operation,
+                session,
+                input_id,
+            } => Self::Reevaluate(Reevaluate {
+                tag: ReevaluateTag::Reevaluate,
+                operation,
+                session,
+                input_id,
             }),
             Action::List => Self::ListSessions(ListSessions { tag: ListTag::List }),
             Action::History { session } | Action::Wait { session, .. } => Self::History(History {

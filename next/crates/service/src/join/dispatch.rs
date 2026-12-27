@@ -2,10 +2,13 @@ use super::*;
 use a::{AttemptRef, EffectClass, Outcome, WorkerLink};
 use machine_link::Action;
 
-/// A unique native reservation. Losing this value allows lookup only.
+/// A checked candidate. Only the link can claim it, after checking line,
+/// worker and account. A concurrent claim can invalidate the preview number.
 pub struct Reservation {
     request: machine_link::Request,
     by: account_authority::By,
+    pub(super) item: String,
+    pub(super) target: Option<String>,
     scope: String,
     db: Journal,
 }
@@ -40,9 +43,24 @@ impl Reservation {
             }
             _ => bail!("unsupported action"),
         };
-        self.db.settle(&self.scope, &attempt, &result)?;
+        if !waiting(&result)
+            && let Some((scope, stored, prior)) = self.db.attempt(&attempt.attempt_id)?
+        {
+            ensure!(
+                scope == self.scope && stored == attempt,
+                "different attempt"
+            );
+            if let Some(outcome) = prior {
+                return Ok(outcome);
+            }
+            self.db.settle(&self.scope, &attempt, &result)?;
+        }
         Ok(result)
     }
+}
+
+fn waiting(outcome: &Outcome) -> bool {
+    matches!(outcome, Outcome::NotWritten(n) if n.proof.starts_with("waiting-"))
 }
 
 fn string<'a>(value: &'a Value, field: &str) -> Result<&'a str> {
@@ -196,6 +214,9 @@ impl Joined {
 
     /// Each sweep includes effects from earlier turns, even after a restart.
     pub fn reserve(&self, session: &str) -> Result<Option<Reservation>> {
+        if self.blocked(session)? {
+            return Ok(None);
+        }
         let actor = key(session);
         let mut cursor = 0;
         let pending = loop {
@@ -218,16 +239,31 @@ impl Joined {
             "wrong stored effect"
         );
         let reg = self.registration(session)?;
-        let _pin = self.provider(&reg)?;
+        let _pin = (effect.kind == "start_worker")
+            .then(|| self.provider(&reg))
+            .transpose()?;
         let checked = self.check(session, &turn, &reg, None)?;
-        let (attempt, stored) =
-            self.db
-                .claim(&self.scope, &actor, Some(&pending.item), &checked.reference)?;
-        ensure!(stored == *effect, "changed effect");
+        // Journal::claim_with allocates the authoritative number and rolls
+        // back if the preview is stale.
+        let number=self.db.read_with(|tx| Ok(tx.query_row(
+            "SELECT max(coalesce(max(number),0),(SELECT coalesce(max(floor),0) FROM reviews))+1 FROM attempts WHERE scope=?",
+            [&self.scope],|r|r.get(0))?))?;
+        let attempt = a::Attempt {
+            session: checked.reference.session,
+            epoch: checked.reference.epoch,
+            attempt_id: checked.reference.attempt_id,
+            number,
+        };
         Ok(Some(Reservation {
             request: machine_link::Request {
                 attempt,
                 action: checked.action,
+            },
+            item: pending.item,
+            target: if effect.kind == "stop" {
+                Some(string(&serde_json::from_str(&effect.payload)?, "running")?.into())
+            } else {
+                None
             },
             by: reg.owner.by(),
             scope: self.scope.clone(),
@@ -237,6 +273,59 @@ impl Joined {
 
     /// The ledger settles and enqueues the actor input atomically.
     pub fn record_result(&self, attempt: &a::Attempt, outcome: &Outcome) -> Result<()> {
+        if waiting(outcome) {
+            return Ok(());
+        }
         self.db.settle(&self.scope, attempt, outcome)
+    }
+}
+
+impl Joined {
+    /// Re-read the ledger on every wake. Never queue an attempt or a payload here.
+    /// The oldest unclaimed effect sets each session's place in this sweep.
+    pub fn pending_sessions(&self) -> Result<Vec<String>> {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut sessions = Vec::new();
+        let mut cursor = 0;
+        loop {
+            let page = self.db.unclaimed(cursor, 64)?;
+            if page.is_empty() {
+                return Ok(sessions);
+            }
+            for row in page {
+                cursor = row.cursor;
+                if let Some(session) = row.actor.strip_prefix("session:")
+                    && seen.insert(session.to_owned())
+                    && !self.blocked(session)?
+                {
+                    sessions.push(session.to_owned());
+                }
+            }
+        }
+    }
+
+    /// One coalescing wake for the dispatcher. A read failure also wakes it
+    /// so it can surface the error without misreporting an empty queue.
+    pub(super) fn check_pending(&self) {
+        if !matches!(self.db.unclaimed(0,1),Ok(page) if page.is_empty()) {
+            self.dispatch.notify_one();
+        }
+    }
+
+    /// The connection owner also rechecks pending_sessions on reconnect.
+    pub async fn wait_pending(&self) -> Result<Vec<String>> {
+        self.dispatch.notified().await;
+        self.pending_sessions()
+    }
+
+    /// For the trusted host after review of all copies. The floor is a
+    /// verified upper bound supplied by the host, never taken from a request.
+    pub fn release_after_review(&self, caller: &Caller, floor: u64) -> Result<()> {
+        let Caller::Person { subject } = caller else {
+            bail!("person required")
+        };
+        self.db.release(subject, floor)?;
+        self.check_pending();
+        Ok(())
     }
 }

@@ -38,7 +38,7 @@ async fn running(db: &Journal, s: &Joined, by: Caller) -> Result<String> {
         .unwrap();
     let mut id = String::new();
     for n in 1..=2 {
-        let claim = s.reserve("n-a")?.unwrap();
+        let claim = fixture_claim(db, s, "n-a")?;
         let a = &claim.request().attempt;
         id = a.attempt_id.clone();
         s.record_result(
@@ -67,7 +67,7 @@ async fn person_resumes_after_stop() -> Result<()> {
         json!({"tag":"stop","session":"n-a","operation":"stop","prompt":"one"}),
     )
     .await?;
-    let c = s.reserve("n-a")?.unwrap();
+    let c = fixture_claim(&db, &s, "n-a")?;
     s.record_result(
         &c.request().attempt,
         &Outcome::Written(a::Written {
@@ -192,10 +192,10 @@ async fn long_answer() -> Result<()> {
 #[tokio::test]
 #[ignore = "staged Pack"]
 async fn start_identity() -> Result<()> {
-    let (_dir, _db, s) = setup().await?;
+    let (_dir, db, s) = setup().await?;
     let created = call(&s, create()).await?;
     assert_eq!(created["start"]["tag"], "starting");
-    let claim = s.reserve("n-a")?.unwrap();
+    let claim = fixture_claim(&db, &s, "n-a")?;
     let a = &claim.request().attempt;
     assert_ne!(a.attempt_id, "one");
     assert_eq!(history(&s).await?["summary"]["start"]["tag"], "starting");
@@ -238,9 +238,9 @@ async fn refused_without_item() -> Result<()> {
 #[tokio::test]
 #[ignore = "staged Pack"]
 async fn unknown_start_is_session_bound() -> Result<()> {
-    let (_dir, _db, s) = setup().await?;
+    let (_dir, db, s) = setup().await?;
     call(&s, create()).await?;
-    let claim = s.reserve("n-a")?.unwrap();
+    let claim = fixture_claim(&db, &s, "n-a")?;
     let a = &claim.request().attempt;
     s.record_result(
         a,
@@ -379,10 +379,10 @@ async fn worker_exit_keeps_sent_evidence() -> Result<()> {
 #[ignore = "staged Pack"]
 async fn negative_proof_leaves_text() -> Result<()> {
     for start in [true, false] {
-        let (_dir, _db, s) = setup().await?;
+        let (_dir, db, s) = setup().await?;
         call(&s, create()).await?;
         if !start {
-            let c = s.reserve("n-a")?.unwrap();
+            let c = fixture_claim(&db, &s, "n-a")?;
             s.record_result(
                 &c.request().attempt,
                 &Outcome::Written(a::Written {
@@ -391,7 +391,7 @@ async fn negative_proof_leaves_text() -> Result<()> {
             )?;
             s.step("n-a", 1).await?;
         }
-        let c = s.reserve("n-a")?.unwrap();
+        let c = fixture_claim(&db, &s, "n-a")?;
         s.record_result(
             &c.request().attempt,
             &Outcome::NotWritten(a::NotWritten {

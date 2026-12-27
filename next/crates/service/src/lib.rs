@@ -61,6 +61,7 @@ impl Request {
         match self {
             Self::Create(x) => Some((&x.operation, &x.session)),
             Self::Prompt(x) => Some((&x.operation, &x.session)),
+            Self::Reevaluate(x) => Some((&x.operation, &x.session)),
             Self::Resume(x) => Some((&x.operation, &x.session)),
             Self::Stop(x) => Some((&x.operation, &x.session)),
             Self::Approve(x) => Some((&x.operation, &x.session)),
@@ -86,6 +87,13 @@ impl Request {
                 Ok(())
             }
             Self::Prompt(x) => text("text", &x.text),
+            Self::Reevaluate(x) => {
+                if valid_detail(&x.input_id) {
+                    Ok(())
+                } else {
+                    Err(problem("input_id", "expected held input", ""))
+                }
+            }
             Self::Resume(_) => Ok(()),
             Self::Stop(x) => id("prompt", &x.prompt),
             Self::Approve(x) => {
@@ -185,6 +193,7 @@ impl Response {
                 request.key() == Some((&x.operation, &x.session))
                     && match (&x.start, request) {
                         (Some(start), Request::Create(q)) => valid_summary(&Summary {
+                            issue: None,
                             session: q.session.clone(),
                             provider: q.provider.clone(),
                             start: start.clone(),

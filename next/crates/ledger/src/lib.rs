@@ -17,7 +17,7 @@ pub use attempts::{Item, Status};
 use database::Database;
 
 #[derive(Clone)]
-pub struct Journal(Arc<Mutex<Database>>);
+pub struct Journal(Arc<Mutex<Database>>, snapshots::Owners, u32);
 
 const MAX: u64 = 9_007_199_254_740_991;
 

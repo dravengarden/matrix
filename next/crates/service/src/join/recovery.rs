@@ -1,0 +1,276 @@
+//! Native inbox recovery. No Machine link or dispatch operation is available here.
+use super::*;
+use ledger::Status;
+use rusqlite::OptionalExtension;
+
+impl Joined {
+    fn failure(&self, session: &str) -> Result<Option<ledger::Entry>> {
+        let mut cursor = 0;
+        let mut first = None;
+        loop {
+            let page = self.db.items(&key(session), cursor, 16)?;
+            if page.is_empty() {
+                return Ok(first);
+            }
+            for row in page {
+                cursor = row.cursor;
+                if row.blocks {
+                    return Ok(Some(row));
+                }
+                if row.reason.is_some()
+                    && matches!(row.item.status, Status::Waiting | Status::Held(_))
+                    && (first.is_none()
+                        || matches!(
+                            row.item.input,
+                            a::Input::WorkerEvent(_) | a::Input::EffectResult(_)
+                        ))
+                {
+                    first = Some(row)
+                }
+            }
+        }
+    }
+
+    pub(super) fn issue(&self, session: &str) -> Result<Option<InputIssue>> {
+        Ok(self.failure(session)?.map(|row| InputIssue {
+            input_id: row.input_id,
+            state: if matches!(row.item.status, Status::Held(_)) {
+                IssueState::Held
+            } else {
+                IssueState::Waiting
+            },
+            reason: row
+                .reason
+                .unwrap_or_else(|| "Review required".into())
+                .chars()
+                .take(512)
+                .collect(),
+        }))
+    }
+
+    pub(super) fn private_issue(owner: &Principal, summary: &mut Summary) {
+        if let Principal::Agent(_) = owner
+            && let Some(issue) = &mut summary.issue
+        {
+            issue.reason = match issue.state {
+                IssueState::Held => "Person review required.",
+                IssueState::Waiting => "Waiting for evaluation.",
+            }
+            .into();
+        }
+    }
+
+    pub(super) fn held(&self, session: &str) -> Result<bool> {
+        Ok(self.failure(session)?.is_some_and(|r| r.blocks))
+    }
+    pub(super) fn blocked(&self, session: &str) -> Result<bool> {
+        // During a person's re-evaluation, resume has reopened the same row.
+        // No later command or reservation may pass it before its commit.
+        Ok(self.failure(session)?.is_some_and(|r| {
+            matches!(
+                r.item.input,
+                a::Input::WorkerEvent(_) | a::Input::EffectResult(_)
+            )
+        }))
+    }
+
+    pub(super) fn review_exists(&self, session: &str, op: &str) -> Result<bool> {
+        self.db.read_with(|tx| {
+            Ok(tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM service_reviews WHERE session=? AND operation=?)",
+                (session, op),
+                |r| r.get(0),
+            )?)
+        })
+    }
+
+    pub(super) async fn reevaluate(&self, owner: &Principal, q: &Reevaluate) -> Result<Response> {
+        ensure!(matches!(owner, Principal::Person(_)), "person required");
+        let session = &q.session;
+        let actor = key(session);
+        self.registration(session)?;
+        let principal = serde_json::to_vec(owner)?;
+        let receipt = Response::Accepted(Accepted {
+            tag: AcceptedTag::Accepted,
+            operation: q.operation.clone(),
+            session: session.clone(),
+            start: None,
+        });
+        let prior = self.db.read_with(|tx| {
+            let found=tx.query_row(
+                "SELECT input_id,principal FROM service_reviews WHERE session=? AND operation=?",
+                (session,&q.operation),
+                |r|Ok((r.get::<_,String>(0)?,r.get::<_,Vec<u8>>(1)?))
+            ).optional()?;
+            Ok(found)
+        })?;
+        if let Some((id, by)) = prior {
+            ensure!(id == q.input_id && by == principal, "operation conflict");
+            ensure!(
+                self.db.item(&actor, &id)?.is_some_and(|i| matches!(
+                    i.status,
+                    Status::Evaluated(_) | Status::Recorded(..) | Status::Possible(_)
+                )),
+                "review not completed"
+            );
+            return Ok(receipt);
+        }
+        ensure!(!self.db.needs_review(), "review required");
+        let row = self.failure(session)?.context("wrong held input")?;
+        ensure!(
+            row.input_id == q.input_id && matches!(row.item.status, Status::Held(_)),
+            "wrong held input"
+        );
+        let worker = if matches!(row.item.input, a::Input::WorkerEvent(_)) {
+            Some(self.db.read_with(|tx| {
+                let worker = tx.query_row(
+                    "SELECT b.worker FROM service_cursor c JOIN service_begin b
+                     ON b.session=c.session AND b.attempt=c.active WHERE c.session=?",
+                    [session],
+                    |r| r.get::<_, String>(0),
+                )?;
+                Ok(worker)
+            })?)
+        } else {
+            None
+        };
+        // A parked timer was already due. Reuse the committed due time, never
+        // a client-supplied clock or the time of another waiting input.
+        let now = if let a::Input::Timer(timer) = &row.item.input {
+            let latest = self.db.read(&actor, None)?.context("missing timer owner")?;
+            let mut rev = latest.expected_rev + 1;
+            loop {
+                let turn = self
+                    .db
+                    .read(&actor, Some(rev))?
+                    .context("missing timer owner")?;
+                if let Some(wake) = turn.proposal.timers.iter().find(|w| &w.timer == timer) {
+                    break wake.due_ms;
+                }
+                ensure!(rev > 1, "missing timer");
+                rev -= 1;
+            }
+        } else {
+            0
+        };
+        // A receipt authorizes one review only. Replaying it must never reopen
+        // an input that the replacement Pack has itself refused.
+        self.db.write_with(|tx| {
+            ensure!(
+                !tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM service_ops WHERE session=? AND id=?)",
+                    (session, command(&q.operation)),
+                    |r| r.get::<_, bool>(0)
+                )?,
+                "operation conflict"
+            );
+            tx.execute(
+                "INSERT INTO service_reviews VALUES(?,?,?,?)",
+                (session, &q.operation, &row.input_id, principal),
+            )?;
+            Ok(())
+        })?;
+        self.db.resume(&actor, &row.input_id)?;
+        ensure!(
+            self.db
+                .next(&actor, now)?
+                .is_some_and(|(id, _)| id == row.input_id),
+            "pending input changed"
+        );
+        if let Some(worker) = worker {
+            self.follow_limit(session, &worker, now, 1).await?;
+        } else {
+            self.durable(session, now, None, Some(&row.input_id))
+                .await?;
+        }
+        Ok(receipt)
+    }
+
+    /// Sweep once on reopen. Return sessions needing another pass or review.
+    pub async fn recover(&self, now: u64) -> Result<Vec<String>> {
+        let mut work = BTreeMap::<String, Vec<String>>::new();
+        let mut after = String::new();
+        loop {
+            let actors = self.db.due(now, &after, 32)?;
+            if actors.is_empty() {
+                break;
+            }
+            for actor in actors {
+                if let Some(session) = actor.strip_prefix("session:") {
+                    work.entry(session.into()).or_default();
+                }
+                after = actor;
+            }
+        }
+        let mut cursor = 0;
+        loop {
+            let page = self.db.read_with(|tx| {
+                Ok(transcript::streams(
+                    tx,
+                    transcript::Streams::Pending,
+                    cursor,
+                    32,
+                )?)
+            })?;
+            if page.is_empty() {
+                break;
+            }
+            for entry in page {
+                cursor = entry.ordinal;
+                work.entry(entry.session).or_default().push(entry.epoch);
+            }
+        }
+        let mut jobs = tokio::task::JoinSet::new();
+        for (session, workers) in work {
+            let s = self.clone();
+            jobs.spawn(async move {
+                let result = s.drain(&session, workers, now).await;
+                result.err().map(|_| session)
+            });
+        }
+        let mut pending = Vec::new();
+        while let Some(job) = jobs.join_next().await {
+            if let Some(session) = job? {
+                pending.push(session)
+            }
+        }
+        pending.sort();
+        Ok(pending)
+    }
+
+    async fn drain(&self, session: &str, workers: Vec<String>, now: u64) -> Result<()> {
+        let actor = key(session);
+        ensure!(!self.held(session)?, "session held");
+        for worker in workers {
+            let stream = transcript::Stream::new(session, &worker)?;
+            let target = self.db.read_with(|tx| Ok(stream.position(tx)?.received))?;
+            loop {
+                let through = self.db.read_with(|tx| Ok(stream.position(tx)?.through))?;
+                if through >= target {
+                    break;
+                }
+                if self
+                    .db
+                    .next(&actor, now)?
+                    .is_some_and(|(_, input)| !matches!(input, a::Input::WorkerEvent(_)))
+                {
+                    self.step(session, now).await?;
+                } else {
+                    self.follow_limit(session, &worker, now, 1).await?;
+                    ensure!(
+                        self.db.read_with(|tx| Ok(stream.position(tx)?.through))? > through,
+                        "no progress"
+                    );
+                }
+            }
+        }
+        while let Some((_, input)) = self.db.next(&actor, now)? {
+            ensure!(
+                !matches!(input, a::Input::WorkerEvent(_)),
+                "missing transcript"
+            );
+            self.step(session, now).await?;
+        }
+        Ok(())
+    }
+}

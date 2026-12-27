@@ -1,10 +1,10 @@
 //! Scripted text transport. Receipt storage outlives both endpoints. No sockets,
 //! clocks, external accounts or credentials are used.
 mod account;
+mod records;
 use account_authority::{Authority, Signal, Stream};
 use machine_link::{
-    Admission, Challenge, Channel, Connection, Error, Gate, History, Ledger, Link, Request, Source,
-    Trust,
+    Admission, Challenge, Channel, Connection, Error, Gate, Ledger, Link, Request, Source, Trust,
 };
 use machine_wire::{MachineEnrollRequest, MachineEnrollResponse, MachineHello};
 use machine_wire::{RuntimeEvent, WorkerState};
@@ -20,9 +20,11 @@ use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
 struct Durable {
-    history: History,
+    records: records::Records,
+    commit_barrier: Option<Arc<std::sync::Barrier>>,
+    page_barrier: Option<Arc<std::sync::Barrier>>,
     transcript: BTreeMap<String, Vec<(u64, Accepted)>>,
-    committed: Vec<Request>,
+
     lost: Vec<String>,
     fail: Option<Edge>,
     leased: bool,
@@ -51,18 +53,17 @@ impl Default for Store {
 impl Store {
     /// The caller role in tests. The link cannot mint a committed attempt.
     pub fn approve(&self, mut request: Request) -> actor_contract::Attempt {
-        let mut stored = self.0.lock().unwrap();
-        if let Some(prior) = stored.committed.iter().find(|r| {
-            r.attempt.attempt_id == request.attempt.attempt_id
-                && r.action == request.action
-                && r.attempt.session == request.attempt.session
-        }) {
-            return prior.attempt.clone();
+        let mut d = self.0.lock().unwrap();
+        if let Some(row) = d.records.attempts.get(&request.attempt.attempt_id) {
+            return row.request.attempt.clone();
         }
-        request.attempt.number = stored.committed.len() as u64 + 1;
-        let attempt = request.attempt.clone();
-        stored.committed.push(request);
-        attempt
+        request.attempt.number = d.records.attempts.len() as u64 + 1;
+        let a = request.attempt.clone();
+        d.records.approve(request);
+        a
+    }
+    pub fn replace_owner(&self) {
+        account_authority::Store::take(&self.2, account::ACCOUNT).unwrap();
     }
     pub fn fail_account_save(&self) {
         self.2
@@ -101,6 +102,15 @@ impl Store {
     pub fn kept(&self) -> Vec<String> {
         self.0.lock().unwrap().lost.clone()
     }
+    /// Mark the lifetime of a real Journal guard in the scripted transport.
+    pub fn guard(&self) -> Result<Guard, Error> {
+        let mut d = self.0.lock().unwrap();
+        if d.leased || d.paused {
+            return Err(Error::Busy);
+        }
+        d.leased = true;
+        Ok(Guard(self.clone()))
+    }
     pub fn leased(&self) -> bool {
         self.0.lock().unwrap().leased
     }
@@ -118,114 +128,6 @@ impl Gate for Guard {
 impl Drop for Guard {
     fn drop(&mut self) {
         self.0.0.lock().unwrap().leased = false;
-    }
-}
-
-impl Ledger for Store {
-    type Guard = Guard;
-    type Accounts = account::ArcDisk;
-    type Time = account::Time;
-    fn authority(&self) -> Arc<Authority<Self::Accounts, Self::Time>> {
-        self.1.clone()
-    }
-    fn accounts(&self, _: &str) -> Result<Vec<String>, Error> {
-        Ok(vec![account::ACCOUNT.into()])
-    }
-    fn admission(&self, _: &Request) -> Result<Admission, Error> {
-        Ok(Admission {
-            account: account::ACCOUNT.into(),
-            provider: "fixture".into(),
-            provider_account_id: Default::default(),
-            place: account::place(),
-            login: 1,
-            by: account_authority::By::Person,
-            groups: None,
-            write_ms: account::WRITE_MS,
-        })
-    }
-    fn refusal(
-        &self,
-        _: &str,
-        frame: &machine_wire::MachineFrame,
-    ) -> Result<Option<(String, Signal)>, Error> {
-        let refused = matches!(frame,machine_wire::MachineFrame::Runtime{frame:machine_wire::Frame::WorkerEvent{event:machine_wire::RuntimeEvent::Update{update,..},..}} if update["signal"]=="hold");
-        Ok(refused.then(|| {
-            (
-                account::ACCOUNT.into(),
-                Signal {
-                    name: "hold".into(),
-                    group: None,
-                    login: None,
-                    for_ms: None,
-                },
-            )
-        }))
-    }
-    fn load(&self) -> Result<History, Error> {
-        Ok(self.0.lock().unwrap().history.clone())
-    }
-    fn keep(&mut self, raw: &str) -> Result<(), Error> {
-        self.0.lock().unwrap().lost.push(raw.into());
-        Ok(())
-    }
-    fn commit_event(&mut self, next: &History, source: Source<'_>) -> Result<(), Error> {
-        self.save(next, None, Some(source)).map(drop)
-    }
-    fn commit(&mut self, next: &History, request: Option<&Request>) -> Result<Guard, Error> {
-        self.save(next, request, None)
-    }
-}
-impl Store {
-    fn save(
-        &self,
-        next: &History,
-        request: Option<&Request>,
-        source: Option<Source<'_>>,
-    ) -> Result<Guard, Error> {
-        let mut d = self.0.lock().unwrap();
-        let fail = d.fail.take();
-        if fail == Some(Edge::Before) || d.leased || d.history.revision() + 1 != next.revision() {
-            return Err(Error::Storage);
-        }
-        if let Some(req) = request
-            && !d.committed.contains(req)
-        {
-            return Err(Error::Untrusted);
-        }
-        let bytes = serde_json::to_vec(next).map_err(|_| Error::Storage)?;
-        d.history = serde_json::from_slice(&bytes).map_err(|_| Error::Storage)?;
-        if let Some(source) = source {
-            // Stand in for the native transcript's selection and numbering.
-            if let Some(event) = source.event {
-                if matches!(
-                    event,
-                    RuntimeEvent::TurnStarted { .. }
-                        | RuntimeEvent::TurnEnded { .. }
-                        | RuntimeEvent::PermissionRequest { .. }
-                        | RuntimeEvent::Status {
-                            state: WorkerState::Exited | WorkerState::Crashed,
-                            ..
-                        }
-                ) {
-                    let rows = d.transcript.entry(source.session.into()).or_default();
-                    let number = rows.len() as u64 + 1;
-                    rows.push((
-                        source.position,
-                        Accepted {
-                            number,
-                            event: event.clone(),
-                        },
-                    ));
-                }
-            } else {
-                d.lost.push(source.raw.into());
-            }
-        }
-        if fail == Some(Edge::After) {
-            return Err(Error::Storage);
-        }
-        d.leased = request.is_some();
-        Ok(Guard(self.clone()))
     }
 }
 
@@ -292,6 +194,7 @@ impl Trace {
 #[derive(Clone)]
 pub struct Machine {
     trace: Arc<Mutex<Trace>>,
+    partial: Vec<u8>,
     store: Store,
 }
 
@@ -299,11 +202,18 @@ impl Machine {
     pub fn new(store: &Store, cut: Option<(usize, Edge)>) -> Self {
         Self {
             store: store.clone(),
+            partial: Vec::new(),
             trace: Arc::new(Mutex::new(Trace {
                 cut,
                 ..Trace::default()
             })),
         }
+    }
+    pub fn attached(&self) -> bool {
+        Arc::strong_count(&self.trace) > 1
+    }
+    pub fn resume(&self) {
+        self.trace.lock().unwrap().stall = None;
     }
     pub fn stall_after(&self, bytes: usize) {
         self.trace.lock().unwrap().stall = Some(bytes);
@@ -328,9 +238,9 @@ impl Machine {
             .map(|v| v["frame"]["command"].clone())
             .collect()
     }
-    pub fn deliver(
+    pub fn deliver<L: Ledger>(
         &self,
-        link: &Link<Store>,
+        link: &Link<L>,
         conn: Connection,
         text: &str,
         now: i64,
@@ -382,21 +292,25 @@ impl Stream for Machine {
     ) -> std::task::Poll<std::io::Result<usize>> {
         use std::task::Poll;
         assert!(self.store.leased());
-        {
+        let taken = {
             let mut trace = self.trace.lock().unwrap();
-            if let Some(limit) = trace.stall {
-                if trace.bytes >= limit {
-                    return Poll::Pending;
-                }
-                let taken = bytes.len().min(limit - trace.bytes);
-                trace.bytes += taken;
-                return Poll::Ready(Ok(taken));
+            let taken = trace.stall.map_or(bytes.len(), |limit| {
+                limit.saturating_sub(trace.bytes).min(bytes.len())
+            });
+            if taken == 0 {
+                return Poll::Pending;
             }
-            trace.bytes += bytes.len();
+            trace.bytes += taken;
+            taken
+        };
+        self.partial.extend_from_slice(&bytes[..taken]);
+        if taken < bytes.len() {
+            return Poll::Ready(Ok(taken));
         }
+        let frame = std::mem::take(&mut self.partial);
         Poll::Ready(
-            self.send(std::str::from_utf8(bytes).unwrap())
-                .map(|_| bytes.len())
+            self.send(std::str::from_utf8(&frame).unwrap())
+                .map(|_| taken)
                 .map_err(|_| std::io::ErrorKind::BrokenPipe.into()),
         )
     }

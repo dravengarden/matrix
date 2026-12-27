@@ -2,7 +2,10 @@
 //! Only the fixture transport is enabled until the Machine can prove a start.
 mod actor;
 mod dispatch;
+mod machine;
+pub use machine::{MachineJournal, MachineRoute};
 mod events;
+mod recovery;
 mod reply;
 pub use dispatch::Reservation;
 mod view;
@@ -36,6 +39,7 @@ pub struct Joined {
     catalog: Arc<Catalog>,
     scope: String,
     gate: Arc<dyn Fn(&str) -> StartGate + Send + Sync>,
+    dispatch: Arc<tokio::sync::Notify>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
@@ -86,12 +90,15 @@ struct Intake {
 impl Joined {
     /// The fixture routes one host-approved account per journal.
     pub fn new(db: Journal, catalog: Arc<Catalog>, scope: String) -> Self {
-        Self {
+        let service = Self {
+            dispatch: Arc::default(),
             db,
             catalog,
             scope,
             gate: Arc::new(|_| StartGate::Open),
-        }
+        };
+        service.check_pending();
+        service
     }
     pub fn with_admission(
         mut self,
@@ -211,7 +218,9 @@ impl Joined {
                 "operation conflict"
             );
         } else {
+            ensure!(!self.review_exists(session, op)?, "operation conflict");
             if !create {
+                ensure!(!self.blocked(session)?, "session held");
                 self.check_action(session, reg, request)?;
             }
             let intake = Intake {
@@ -244,7 +253,9 @@ impl Backend for Joined {
             Caller::Person { subject } => Principal::Person(subject),
             Caller::AgentSession { session } => Principal::Agent(session),
         };
-        let result = if request.key().is_some() {
+        let result = if let Request::Reevaluate(q) = &request {
+            self.reevaluate(&owner, q).await
+        } else if request.key().is_some() {
             self.accept(owner, &request).await
         } else {
             self.read(&owner, &request)
@@ -255,6 +266,8 @@ impl Backend for Joined {
                 .strip_prefix("not accepted: ")
                 .unwrap_or(match reason.as_str() {
                     "person required"
+                    | "session held"
+                    | "wrong held input"
                     | "unknown session"
                     | "operation conflict"
                     | "history full"

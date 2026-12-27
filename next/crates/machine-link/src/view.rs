@@ -1,0 +1,102 @@
+//! Read models supplied by the owners. The link has no persistent state.
+use super::Error;
+use actor_contract::{Attempt, Outcome};
+use machine_wire::{StartSession, WorkerSnapshot};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum Action {
+    Start,
+    Prompt(String),
+    Cancel,
+    Hibernate,
+    StopSession,
+    Permission {
+        answer: String,
+        request: String,
+        option: String,
+    },
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Request {
+    pub attempt: Attempt,
+    pub action: Action,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Session {
+    pub account: String,
+    pub epoch: u64,
+    pub worker: Option<String>,
+    pub launch: StartSession,
+}
+
+#[derive(Clone)]
+pub struct Receipt {
+    pub request: Request,
+    pub worker: Option<String>,
+    pub outcome: Outcome,
+    pub reviewed: bool,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct View {
+    pub binding: Session,
+    pub position: u64,
+    pub turn: Option<String>,
+    pub permissions: BTreeSet<String>,
+    pub exited: bool,
+    pub held: bool,
+    pub ready: Option<u64>,
+}
+
+impl View {
+    pub fn new(session: Session) -> Result<Self, Error> {
+        let id = &session.launch.session_id;
+        if session.account.is_empty()
+            || !id.starts_with("n-")
+            || id.len() <= 2
+            || session.worker.as_ref().is_some_and(String::is_empty)
+            || session.launch.provider.is_empty()
+            || session.launch.provider_version.is_empty()
+            || session.launch.provider_generation_digest.is_empty()
+            || session.launch.generation.is_empty()
+        {
+            return Err(Error::Protocol);
+        }
+
+        Ok(Self {
+            binding: session,
+            position: 0,
+            turn: None,
+            permissions: BTreeSet::new(),
+            exited: false,
+            held: false,
+            ready: None,
+        })
+    }
+    pub fn cursor(&self) -> u64 {
+        self.position
+    }
+    pub fn accepts(&self, s: &WorkerSnapshot) -> bool {
+        self.binding.worker.as_ref() == Some(&s.worker_epoch)
+            && s.session_id == self.binding.launch.session_id
+            && s.agent_no == self.binding.launch.agent_no
+            && s.generation == self.binding.launch.generation
+            && s.launch
+                .as_ref()
+                .is_none_or(|launch| launch == &self.binding.launch)
+    }
+    pub fn turn(&self) -> Option<&str> {
+        self.turn.as_deref()
+    }
+    pub fn requested(&self, id: &str) -> bool {
+        self.permissions.contains(id)
+    }
+}

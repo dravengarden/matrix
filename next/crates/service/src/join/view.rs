@@ -80,6 +80,7 @@ impl Joined {
             },
         };
         Ok(Summary {
+            issue: self.issue(session)?,
             session: session.into(),
             provider: reg.provider.clone(),
             start,
@@ -205,22 +206,12 @@ impl Joined {
             Some(t) => serde_json::from_str(&t.proposal.state).unwrap_or(Value::Null),
             None => json!({}),
         };
-        let mut cursor = 0;
-        let held = loop {
-            let page = self.db.items(&actor, cursor, 128)?;
-            let Some(last) = page.last() else { break None };
-            cursor = last.cursor;
-            if let Some(block) = page.iter().find(|i| i.blocks) {
-                break Some(
-                    block
-                        .reason
-                        .clone()
-                        .filter(|s| !s.trim().is_empty())
-                        .unwrap_or_else(|| "review required".into()),
-                );
-            }
-        };
         let summary = self.summary(session, reg)?;
+        let held = summary
+            .issue
+            .as_ref()
+            .filter(|i| i.state == IssueState::Held)
+            .map(|i| i.reason.clone());
         let mut items = Vec::new();
         for id in operations {
             let op = id.strip_prefix("command:").context("invalid operation")?;
@@ -237,13 +228,21 @@ impl Joined {
             {
                 status = Status::Held(reason.clone());
             }
-            let visible = match (&summary.start, &status) {
+            let mut visible = match (&summary.start, &status) {
                 (Start::Refused(r), Status::Waiting) => Visible::Kept(Kept {
                     tag: KeptTag::Kept,
                     reason: r.reason.clone(),
                 }),
                 _ => self.visible(session, status, &state)?,
             };
+            if let Some(reason) = &held
+                && matches!(visible, Visible::Running(_))
+            {
+                visible = Visible::Held(Held {
+                    tag: HeldTag::Held,
+                    reason: reason.clone(),
+                });
+            }
             items.push(Entry {
                 prompt: op.into(),
                 text: text.into(),
@@ -286,7 +285,12 @@ impl Joined {
                     sessions: directory
                         .iter()
                         .filter(|(_, reg)| can_read(owner, reg))
-                        .map(|(s, reg)| self.summary(s, reg))
+                        .map(|(s, reg)| {
+                            self.summary(s, reg).map(|mut summary| {
+                                Self::private_issue(owner, &mut summary);
+                                summary
+                            })
+                        })
                         .collect::<Result<_>>()?,
                 }));
             }
@@ -312,6 +316,14 @@ impl Joined {
                 .context("missing reply");
         }
         let mut page = self.page(session, reg)?;
+        Self::private_issue(owner, &mut page.summary);
+        if matches!(owner, Principal::Agent(_)) {
+            for entry in &mut page.items {
+                if let Visible::Held(h) = &mut entry.state {
+                    h.reason = "Person review required.".into();
+                }
+            }
+        }
         if let Request::Lookup(x) = r {
             ensure!(
                 x.operation == reg.creation

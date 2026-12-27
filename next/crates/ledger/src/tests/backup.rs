@@ -132,3 +132,69 @@ fn a_commit_between_pages_is_copied_whole() {
         .unwrap();
     assert_eq!(rows, (1, 1, 3145728));
 }
+
+#[test]
+fn a_restore_on_a_new_host_opens_for_review() {
+    let (old, _, mut db) = fixture();
+    prepared(&mut db);
+    let output = old.path().join("copies");
+    fs::create_dir(&output).unwrap();
+    let backup = db.backup(&output).unwrap();
+    drop(db);
+
+    let new = tempdir().unwrap();
+    let path = new.path().join("data");
+    fs::create_dir(&path).unwrap();
+    fs::copy(backup, path.join("ledger.sqlite")).unwrap();
+    let stamp = witness(&path);
+    let counter = stamp.with_extension("lock");
+    assert!(Journal::open(&path, &stamp).is_err());
+    assert!(!counter.exists());
+    let db = Journal::restore(&path, &stamp).unwrap();
+    assert!(db.needs_review());
+    assert!(!stamp.exists());
+    assert_eq!(counter.metadata().unwrap().len(), 0);
+    assert_eq!(
+        counter.metadata().unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert!(db.take("s").is_err());
+    assert!(db.claim("s", "a", None, &reference("e")).is_err());
+    drop(db);
+
+    assert!(Journal::restore(&path, &stamp).is_err());
+    let db = Journal::open(&path, &stamp).unwrap();
+    assert!(db.needs_review());
+    db.release("reviewer", 9).unwrap();
+    drop(db);
+    let db = Journal::open(&path, &stamp).unwrap();
+    assert!(!db.needs_review());
+    assert_eq!(db.older("s").unwrap(), Some(9));
+    assert_eq!(db.take("s").unwrap().owner, 1);
+    assert!(db.claim("s", "a", None, &reference("e")).is_err());
+}
+
+#[test]
+fn restore_never_repairs_a_live_copy_or_replaces_external_files() {
+    let (dir, path, db) = fixture();
+    let output = dir.path().join("copies");
+    fs::create_dir(&output).unwrap();
+    let backup = db.backup(&output).unwrap();
+    drop(db);
+    let stamp = witness(&path);
+    let counter = stamp.with_extension("lock");
+    fs::remove_file(&stamp).unwrap();
+    fs::remove_file(&counter).unwrap();
+    assert!(Journal::restore(&path, &stamp).is_err());
+    assert!(!counter.exists());
+    fs::copy(backup, path.join("ledger.sqlite")).unwrap();
+    fs::write(&stamp, [7; 32]).unwrap();
+    assert!(Journal::restore(&path, &stamp).is_err());
+    assert!(!counter.exists());
+    assert_eq!(fs::read(&stamp).unwrap(), [7; 32]);
+    fs::write(&counter, b"kept").unwrap();
+    assert!(Journal::restore(&path, &stamp).is_err());
+    fs::remove_file(&stamp).unwrap();
+    assert!(Journal::restore(&path, &stamp).is_err());
+    assert_eq!(fs::read(&counter).unwrap(), b"kept");
+}

@@ -236,3 +236,43 @@ characters of an answer. Use `reply SESSION REFERENCE 0` with its exact
 reference, then pass each returned `next` character offset until zero.
 The service reads original text chunks from the transcript with the
 same access checks as history.
+
+## Inputs awaiting review
+
+The join persists the input before looking up the Pack. A failure before
+evaluation leaves the input waiting for another sweep. The third failure
+holds it. A failed evaluation or refused answer goes directly on hold.
+A worker event or effect result on hold blocks subsequent work for that
+session. The original transcript, prompt and attempt remain intact.
+
+The list and history show `summary.issue`. Only a verified person sees
+its bounded diagnostic. The raw Pack answer stays in the journal. After
+a fix, use `reevaluate OPERATION SESSION INPUT_ID` with the exact input ID
+shown there. This evaluates the stored input without calling the Machine.
+Replaying the same review operation cannot reopen the input a second time.
+If review fails, inspect the hold before choosing a new operation.
+
+Call `Joined::recover(now)` on reopen to process unconsumed results and
+pending transcript streams independently of Machine connections. The
+crash harness also kills the process immediately before and after the
+transaction that places an input on hold.
+
+## Dispatch and recovery
+
+The join checks the journal for unclaimed effects on opening and after each
+actor commit. A single dispatcher can await `wait_pending()` and recheck
+`pending_sessions()` on reconnect. A wake carries no permission to write.
+The oldest unclaimed effect determines each session's position, including
+effects from earlier revisions. Reading this list never claims an attempt.
+The scripted fixture still drives individual reservations explicitly.
+
+Supply the journal directory and the independent generation witness path
+from trusted host configuration. Keep the witness outside all directory
+restores. A mismatch closes dispatch. The host may call
+`release_after_review` for a verified person only after establishing an
+upper bound on issued attempt numbers across all copies. Old effects remain
+ineligible after release.
+
+A transcript wake drains the prefix present at the start of the sweep.
+Batches yield to other work. Unknown frames are retained in transcript
+history and never become actor input or reply text.

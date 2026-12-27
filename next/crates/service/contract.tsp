@@ -25,7 +25,9 @@ model Resume { tag: ResumeTag; operation: Id; session: Id; }
 alias ReplyTag = "reply";
 model ReadReply { tag: ReplyTag; session: Id; reference: Detail; offset: Count; }
 model ReplyPage { tag: ReplyTag; session: Id; reference: Detail; offset: Count; text: Body; next: Count; }
-union Request { ReadReply, Resume, Create, Prompt, Stop, Approve, Lookup, ListSessions, History, Reasons }
+alias ReevaluateTag = "reevaluate";
+model Reevaluate { tag: ReevaluateTag; operation: Id; session: Id; input_id: Detail; }
+union Request { Reevaluate, ReadReply, Resume, Create, Prompt, Stop, Approve, Lookup, ListSessions, History, Reasons }
 
 alias ReadyTag = "ready";
 alias UnknownTag = "unknown";
@@ -41,7 +43,9 @@ model Pending { tag: PendingTag; reason: Detail; }
 model Starting { tag: StartingTag; attempt_id: Id; }
 model Refused { tag: RefusedTag; reason: Detail; }
 union Start { Ready, Unknown, Held, Pending, Starting, Refused }
-model Summary { session: Id; provider: Id; start: Start; }
+enum IssueState { waiting, held }
+model InputIssue { input_id: Detail; state: IssueState; reason: HeldReason; }
+model Summary { session: Id; provider: Id; start: Start; issue?: InputIssue; }
 alias Sessions = List<Summary, 64>;
 
 alias ApprovalTag = "approval";

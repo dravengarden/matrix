@@ -14,6 +14,7 @@ pub(crate) struct Database {
     pub(crate) copying: Arc<Mutex<()>>,
     _dir: Held,
     witness: Witness,
+    owners: crate::snapshots::Owners,
     pub(crate) blocked: bool,
 }
 
@@ -24,7 +25,7 @@ struct Witness {
 }
 
 impl Witness {
-    fn outside(root: &Path, path: &Path) -> Result<Self> {
+    fn outside(root: &Path, path: &Path, create: bool) -> Result<Self> {
         let dir = path
             .parent()
             .ok_or_else(|| anyhow::anyhow!("missing parent"))?;
@@ -40,21 +41,34 @@ impl Witness {
             .ok_or_else(|| anyhow::anyhow!("missing file name"))?;
         let path = dir.join(name);
         if path.try_exists()? {
+            ensure!(!create, "witness exists");
             ensure!(path.symlink_metadata()?.is_file(), "invalid witness");
         }
         ensure!(!path.is_symlink(), "invalid witness");
         let mut lock_name = name.to_os_string();
         lock_name.push(".lock");
+        let counter = dir.join(lock_name);
+        if !create {
+            ensure!(
+                counter.symlink_metadata()?.is_file(),
+                "invalid owner counter"
+            );
+        }
         let lock = File::options()
             .write(true)
-            .create(true)
+            .create_new(create)
             .truncate(false)
             .mode(0o600)
-            .open(dir.join(lock_name))?;
+            .open(counter)?;
         let lock = Held::take(lock)?;
+        let parent = File::open(dir)?;
+        if create {
+            lock.0.sync_all()?;
+            parent.sync_all()?;
+        }
         Ok(Self {
             path,
-            parent: File::open(dir)?,
+            parent,
             _lock: lock,
         })
     }
@@ -87,25 +101,48 @@ impl Witness {
     }
 }
 
+enum Opening {
+    Create,
+    Open,
+    Restore,
+}
+
 impl Journal {
     pub fn create(path: &Path, witness: &Path) -> Result<Self> {
         fs::DirBuilder::new().mode(0o700).create(path)?;
         let path = path.canonicalize()?;
         File::open(path.parent().unwrap())?.sync_all()?;
-        Self::connect(&path, witness, true)
+        Self::connect(&path, witness, Opening::Create)
     }
 
     pub fn open(path: &Path, witness: &Path) -> Result<Self> {
-        Self::connect(&path.canonicalize()?, witness, false)
+        Self::connect(&path.canonicalize()?, witness, Opening::Open)
     }
 
-    fn connect(path: &Path, witness: &Path, create: bool) -> Result<Self> {
+    /// First opening of a blocked backup in a fresh directory. Only the
+    /// counter is initialized. Reopen with open() until a person releases it.
+    pub fn restore(path: &Path, witness: &Path) -> Result<Self> {
+        Self::connect(&path.canonicalize()?, witness, Opening::Restore)
+    }
+
+    fn connect(path: &Path, witness: &Path, mode: Opening) -> Result<Self> {
         let dir = File::open(path)?;
         let dir = Held::take(dir)?;
-        let witness = Witness::outside(path, witness)?;
+        let create = matches!(mode, Opening::Create);
+        let restore = matches!(mode, Opening::Restore);
+        if restore {
+            // Check the on-disk marker before a missing witness can cause
+            // normal startup to set it. Hold the directory lock throughout.
+            let source = Connection::open_with_flags(
+                path.join("ledger.sqlite"),
+                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+            )?;
+            ensure!(is_blocked(&source)?, "restore requires a blocked copy");
+            generation(&source)?;
+        }
+        let witness = Witness::outside(path, witness, create || restore)?;
         let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
         if create {
-            ensure!(!witness.path.try_exists()?, "witness exists");
             flags |= OpenFlags::SQLITE_OPEN_CREATE;
         }
         let mut db = Connection::open_with_flags(path.join("ledger.sqlite"), flags)?;
@@ -118,13 +155,12 @@ impl Journal {
             tx.commit()?;
             witness.publish(&generation(&db)?)?;
         }
-        let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        ensure!(version == 2, "unrecognized format");
-        let held: bool = db.query_row("SELECT blocked FROM home WHERE singleton=1", [], |r| {
-            r.get(0)
-        })?;
+        let held = is_blocked(&db)?;
+        ensure!(!restore || held, "restore requires a blocked copy");
         let blocked = held || !witness.reconcile(&generation(&db)?)?;
+        let owners = crate::snapshots::Owners::default();
         let mut inner = Database {
+            owners: owners.clone(),
             access: crate::attached::Access::install(&mut db)?,
             db,
             copying: Arc::default(),
@@ -146,7 +182,11 @@ impl Journal {
         } else {
             inner.write(crate::attempts::recover)?;
         }
-        Ok(Self(Arc::new(Mutex::new(inner))))
+        Ok(Self(
+            Arc::new(Mutex::new(inner)),
+            owners,
+            std::process::id(),
+        ))
     }
 
     pub fn needs_review(&self) -> bool {
@@ -189,10 +229,21 @@ impl Journal {
     }
 
     pub(crate) fn lock(&self) -> Result<MutexGuard<'_, Database>> {
+        ensure!(self.2 == std::process::id(), "process changed");
         self.0
             .lock()
             .map_err(|_| anyhow::anyhow!("journal unavailable"))
     }
+}
+
+fn is_blocked(db: &Connection) -> Result<bool> {
+    let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    ensure!(version == 3, "unrecognized format");
+    let marker: i64 = db.query_row("SELECT blocked FROM home WHERE singleton=1", [], |r| {
+        r.get(0)
+    })?;
+    ensure!(matches!(marker, 0 | 1), "invalid review marker");
+    Ok(marker == 1)
 }
 
 fn generation(db: &Connection) -> Result<Vec<u8>> {
@@ -205,6 +256,21 @@ fn generation(db: &Connection) -> Result<Vec<u8>> {
 }
 
 impl Database {
+    // One byte of length per takeover in the external, exclusively locked
+    // file. Sync before issuing a number, including after a directory restore.
+    pub(crate) fn next_owner(&self) -> Result<u64> {
+        let file = &self.witness._lock.0;
+        let owner = file
+            .metadata()?
+            .len()
+            .checked_add(1)
+            .ok_or_else(|| anyhow::anyhow!("owner exhausted"))?;
+        file.set_len(owner)?;
+        file.sync_all()?;
+        self.witness.parent.sync_all()?;
+        Ok(owner)
+    }
+
     pub(crate) fn write<T>(
         &mut self,
         change: impl FnOnce(&Transaction<'_>) -> Result<T>,
@@ -218,12 +284,24 @@ impl Database {
         change: impl FnOnce(&Transaction<'_>) -> Result<T>,
     ) -> Result<T> {
         ensure!(!self.blocked, "review required");
+        let result = self.apply_change(force, change);
+        if self.blocked {
+            self.owners.clear();
+        }
+        result
+    }
+
+    fn apply_change<T>(
+        &mut self,
+        force: bool,
+        change: impl FnOnce(&Transaction<'_>) -> Result<T>,
+    ) -> Result<T> {
         let before = self.db.total_changes();
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let old = generation(&tx)?;
-        if !self.witness.reconcile(&old)? {
+        if !self.witness.reconcile(&old).unwrap_or(false) {
             self.blocked = true;
             anyhow::bail!("generation changed");
         }
@@ -250,18 +328,20 @@ impl Database {
 }
 
 // A descriptor inherited between fork and exec can outlive its owner.
-struct Held(File);
+struct Held(File, u32);
 
 impl Held {
     fn take(file: File) -> Result<Self> {
         file.try_lock()?;
-        Ok(Self(file))
+        Ok(Self(file, std::process::id()))
     }
 }
 
 impl Drop for Held {
     fn drop(&mut self) {
-        let _ = self.0.unlock();
+        if self.1 == std::process::id() {
+            let _ = self.0.unlock();
+        }
     }
 }
 

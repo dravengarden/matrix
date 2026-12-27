@@ -1,5 +1,6 @@
 use super::*;
 use pack_host::{Priority, Snapshot, TurnHost};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 struct Host {
     service: Joined,
@@ -8,11 +9,16 @@ struct Host {
     revision: u64,
     input: String,
     pin: Pinned,
+    prepared: Arc<AtomicBool>,
     event: Option<events::Position>,
     intake: Option<Intake>,
 }
 
 impl TurnHost for Host {
+    fn after_commit(&mut self) {
+        self.service.check_pending();
+    }
+
     fn set_aside(
         &mut self,
         snapshot: &Snapshot,
@@ -46,28 +52,13 @@ impl TurnHost for Host {
         let db = &self.service.db;
         ensure!(!db.needs_review(), "review required");
         let (id, input) = if let Some(command) = &self.intake {
+            ensure!(!self.service.blocked(&self.session)?, "session held");
             ensure!(db.next(actor, self.now)?.is_none(), "pending actor input");
             (command.id.clone(), command.input.clone())
-        } else if let Some(pos) = &self.event {
-            let id = format!("event:{}", pos.sequence);
-            let input = a::Input::WorkerEvent(a::WorkerEvent {
-                tag: a::WorkerEventTag::WorkerEvent,
-                payload: pos.payload.to_string(),
-            });
-            db.accept(actor, &id, &input)?;
-            ensure!(
-                db.next(actor, self.now)? == Some((id.clone(), input.clone())),
-                "pending input"
-            );
-            (id, input)
-        } else if let Some(next) = db.next(actor, self.now)? {
-            ensure!(
-                !matches!(next.1, a::Input::WorkerEvent(_)),
-                "resume via transcript"
-            );
-            next
         } else {
-            return Ok(None);
+            let next = db.next(actor, self.now)?.context("no longer pending")?;
+            ensure!(self.input == next.0, "pending input changed");
+            next
         };
         self.input = id.clone();
         let state = match db.read(actor, None)? {
@@ -83,23 +74,18 @@ impl TurnHost for Host {
             input,
             now_ms: self.now,
         };
+        let input = serde_json::to_vec(&body)?;
+        self.prepared.store(true, Ordering::Release);
         Ok(Some(Snapshot {
-            input: serde_json::to_vec(&body)?,
+            input,
             source_pos: self.revision + 1,
             expected_rev: self.revision,
         }))
     }
 }
 
-impl Ledger for Host {
-    type Error = anyhow::Error;
-    fn commit(&mut self, turn: a::Turn) -> Result<a::Commit> {
-        ensure!(
-            turn.actor == key(&self.session)
-                && turn.expected_rev == self.revision
-                && turn.input_id == self.input,
-            "stale turn"
-        );
+impl Host {
+    fn validate(&self, turn: &a::Turn, reg: &Registration) -> Result<Option<String>> {
         let p = &turn.proposal;
         ensure!(
             self.intake.is_none() || p.answer.is_some(),
@@ -118,20 +104,50 @@ impl Ledger for Host {
                 "invalid timer"
             );
         }
+        if let Some(a::CommandAnswer::NotAccepted(n)) = &p.answer {
+            bail!("not accepted: {}", n.reason)
+        }
+        if p.effects.is_empty() {
+            return Ok(None);
+        }
+        self.service
+            .validate_effect(&self.session, turn, reg, self.intake.as_ref())
+    }
+}
+
+impl Ledger for Host {
+    type Error = anyhow::Error;
+    fn commit(&mut self, turn: a::Turn) -> Result<a::Commit> {
+        ensure!(
+            turn.actor == key(&self.session)
+                && turn.expected_rev == self.revision
+                && turn.input_id == self.input,
+            "stale turn"
+        );
         let session = &self.session;
         let reg = self
             .intake
             .as_ref()
             .map(|i| i.registration.clone())
             .map_or_else(|| self.service.registration(session), Ok)?;
-        if let Some(a::CommandAnswer::NotAccepted(n)) = &p.answer {
-            bail!("not accepted: {}", n.reason)
-        }
-        let binding = if p.effects.is_empty() {
-            None
-        } else {
-            self.service
-                .validate_effect(session, &turn, &reg, self.intake.as_ref())?
+        let p = &turn.proposal;
+        let binding = match self.validate(&turn, &reg) {
+            Ok(binding) => binding,
+            Err(error) => {
+                if self.intake.is_none() {
+                    // The host provides original bytes for decoder refusals.
+                    // For a decoded but inadmissible proposal retain all fields.
+                    self.service.db.set_aside(
+                        &turn.actor,
+                        &self.input,
+                        self.revision,
+                        ledger::Cause::AnswerRefused,
+                        &error.to_string(),
+                        Some(&serde_json::to_vec(p)?),
+                    )?;
+                }
+                return Err(error);
+            }
         };
         let link = binding
             .as_ref()
@@ -144,6 +160,11 @@ impl Ledger for Host {
         };
         if let Some(i) = &self.intake {
             return self.service.db.command_with(turn, &i.input, |tx| {
+                ensure!(!tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM service_reviews WHERE session=? AND operation=?)",
+                    (session,i.id.strip_prefix("command:").context("invalid command")?),
+                    |r|r.get::<_,bool>(0)
+                )?,"operation conflict");
                 if i.create {
                     ensure!(
                         tx.query_row("SELECT count(*) FROM service_sessions", [], |r| r
@@ -196,6 +217,90 @@ impl Joined {
         event: Option<events::Position>,
         intake: Option<Intake>,
     ) -> Result<a::Commit> {
+        if let Some(i) = intake {
+            return self
+                .evaluate(session, now, event, Some(i), String::new(), Arc::default())
+                .await;
+        }
+        // Durably select an input even when plugin lookup or preparation fails.
+        // The task also owns the fallback if its caller disappears.
+        let service = self.clone();
+        let session = session.to_owned();
+        tokio::spawn(async move { service.durable(&session, now, event, None).await }).await?
+    }
+
+    pub(super) async fn durable(
+        &self,
+        session: &str,
+        now: u64,
+        event: Option<events::Position>,
+        expected: Option<&str>,
+    ) -> Result<a::Commit> {
+        let actor = key(session);
+        ensure!(!self.db.needs_review(), "review required");
+        if let Some(pos) = &event {
+            let id = format!("event:{}", pos.sequence);
+            let input = a::Input::WorkerEvent(a::WorkerEvent {
+                tag: a::WorkerEventTag::WorkerEvent,
+                payload: pos.payload.to_string(),
+            });
+            ensure!(
+                self.db.next(&actor, now)?.is_none_or(|(key, _)| key == id),
+                "pending input"
+            );
+            ensure!(!self.held(session)?, "session held");
+            self.db.accept(&actor, &id, &input)?;
+        }
+        let Some((id, input)) = self.db.next(&actor, now)? else {
+            ensure!(event.is_none() && expected.is_none(), "session held");
+            return Ok(a::Commit::AlreadyApplied);
+        };
+        ensure!(
+            expected.is_none_or(|target| target == id),
+            "pending input changed"
+        );
+        ensure!(
+            matches!(input, a::Input::WorkerEvent(_)) == event.is_some(),
+            "resume via transcript"
+        );
+        if let Some(pos) = &event {
+            ensure!(
+                id == format!("event:{}", pos.sequence),
+                "pending input changed"
+            );
+        }
+        let revision = self
+            .db
+            .read(&actor, None)?
+            .map_or(0, |t| t.expected_rev + 1);
+        let prepared = Arc::new(AtomicBool::new(false));
+        let result = self
+            .evaluate(session, now, event, None, id.clone(), prepared.clone())
+            .await;
+        if let Err(error) = &result
+            && !prepared.load(Ordering::Acquire)
+        {
+            self.db.set_aside(
+                &actor,
+                &id,
+                revision,
+                ledger::Cause::NotEvaluated,
+                &error.to_string(),
+                None,
+            )?;
+        }
+        result
+    }
+
+    async fn evaluate(
+        &self,
+        session: &str,
+        now: u64,
+        event: Option<events::Position>,
+        intake: Option<Intake>,
+        input: String,
+        prepared: Arc<AtomicBool>,
+    ) -> Result<a::Commit> {
         let registration = intake
             .as_ref()
             .map(|i| i.registration.clone())
@@ -206,7 +311,8 @@ impl Joined {
             session: session.into(),
             now,
             revision: 0,
-            input: String::new(),
+            input,
+            prepared,
             pin: self.catalog.pin("session")?,
             event,
             intake,

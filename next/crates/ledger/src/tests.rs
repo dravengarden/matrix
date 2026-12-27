@@ -56,9 +56,9 @@ fn unknown() -> Outcome {
         tag: UnknownTag::Unknown,
     })
 }
-fn snapshot(rev: u64) -> Vec<u8> {
+fn snapshot(run: u64) -> Vec<u8> {
     serde_json::to_vec(&State {
-        rev,
+        run,
         looping: true,
         ..State::default()
     })
@@ -220,30 +220,33 @@ fn numbers_span_destinations_and_survive_restart() {
 }
 
 #[test]
-fn snapshot_replace_requires_the_last_revision() {
+fn snapshot_take_replaces_the_previous_owner() {
     let (_dir, path, db) = fixture();
-    assert_eq!(db.load("s").unwrap(), None);
-    assert!(db.save("s", 1, &snapshot(2)).is_err());
-    db.save("s", 0, &snapshot(1)).unwrap();
-    db.save("s", 1, &snapshot(2)).unwrap();
+    let first = db.take("s").unwrap();
+    assert!(first.state.is_none());
     assert!(db.save("s", 0, &snapshot(1)).is_err());
-    assert!(db.save("s", 2, &snapshot(4)).is_err());
-    assert!(db.save("s", 2, b"{}").is_err());
+    db.save("s", first.owner, &snapshot(1)).unwrap();
+    db.save("s", first.owner, &snapshot(2)).unwrap();
+    let second = db.clone().take("s").unwrap();
+    assert!(second.owner > first.owner);
+    assert_eq!(second.state.unwrap(), snapshot(2));
+    assert!(db.save("s", first.owner, &snapshot(3)).is_err());
+    assert!(!db.while_owned("s", first.owner, &mut || panic!("replaced")));
+    assert!(db.save("s", second.owner, b"{}").is_err());
     drop(db);
-    assert_eq!(
-        Journal::open(&path, &witness(&path))
-            .unwrap()
-            .load("s")
-            .unwrap()
-            .unwrap(),
-        snapshot(2)
-    );
+    let db = Journal::open(&path, &witness(&path)).unwrap();
+    let third = db.take("s").unwrap();
+    assert!(third.owner > second.owner);
+    assert_eq!(third.state.unwrap(), snapshot(2));
+    assert!(!db.while_owned("s", second.owner, &mut || panic!("stale")));
+    assert!(db.while_owned("s", third.owner, &mut || {}));
 }
 
 #[test]
 fn old_copy_stays_closed_and_keeps_text() {
     let (dir, path, mut db) = fixture();
-    db.save("s", 0, &snapshot(1)).unwrap();
+    let owner = db.take("s").unwrap().owner;
+    db.save("s", owner, &snapshot(1)).unwrap();
     prepared(&mut db);
     let a = claim(&db);
     let file = path.join("ledger.sqlite");
@@ -262,8 +265,8 @@ fn old_copy_stays_closed_and_keeps_text() {
                 status: Status::Recorded(a.clone(), unknown())
             })
         );
-        assert!(db.load("s").is_err());
-        assert!(db.save("s", 1, &snapshot(2)).is_err());
+        assert!(db.take("s").is_err());
+        assert!(db.save("s", owner, &snapshot(2)).is_err());
         assert!(db.accept("c", "u", &input()).is_err());
     }
 }
@@ -294,6 +297,12 @@ fn child() {
     let Ok(dir) = std::env::var("TEST_JOURNAL") else {
         return;
     };
+    if std::env::var("TEST_OP").as_deref() == Ok("exclude") {
+        let path = Path::new(&dir);
+        assert!(Journal::open(path, &witness(path)).is_err());
+        assert!(Journal::open(path, &path.parent().unwrap().join("other")).is_err());
+        return;
+    }
     let mut db = Journal::open(Path::new(&dir), &witness(Path::new(&dir))).unwrap();
     match std::env::var("TEST_OP").unwrap().as_str() {
         "accept" => {
@@ -310,7 +319,8 @@ fn child() {
                 .unwrap();
         }
         "save" => {
-            db.save("s", 0, &snapshot(1)).unwrap();
+            let owner = db.take("s").unwrap().owner;
+            db.save("s", owner, &snapshot(1)).unwrap();
         }
         _ => unreachable!(),
     }
@@ -381,7 +391,7 @@ fn stop_at_each_boundary() {
                     Some(if applied { written() } else { unknown() })
                 ),
                 "save" if !db.needs_review() => {
-                    assert_eq!(db.load("s").unwrap().is_some(), applied)
+                    assert_eq!(db.take("s").unwrap().state.is_some(), applied)
                 }
                 _ => {}
             }
@@ -393,7 +403,8 @@ fn stop_at_each_boundary() {
 fn independent_read_and_corrupt_records() {
     let (_dir, _, mut db) = fixture();
     prepared(&mut db);
-    db.save("s", 0, &snapshot(1)).unwrap();
+    let owner = db.take("s").unwrap().owner;
+    db.save("s", owner, &snapshot(1)).unwrap();
     let a = claim(&db);
     db.settle("s", &a, &written()).unwrap();
     db.lock()
@@ -402,8 +413,8 @@ fn independent_read_and_corrupt_records() {
         .execute_batch("UPDATE log SET body=x'7b'; UPDATE snapshots SET state=x'7b';")
         .unwrap();
     assert!(db.read("a", None).is_err());
-    assert!(db.load("s").is_err());
-    assert!(db.save("s", 1, &snapshot(2)).is_err());
+    assert!(db.take("s").is_err());
+    assert!(db.save("s", owner, &snapshot(2)).is_err());
     assert_eq!(
         db.item("a", "i").unwrap(),
         Some(Item {

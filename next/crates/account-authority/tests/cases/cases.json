@@ -24,7 +24,7 @@
       "brake_crashes": 2,
       "brake_lets_person": true,
       "brake_window_ms": 600000,
-      "confirm_needed": true,
+      "confirm_needed": false,
       "cut_ms": 60,
       "first_start_ms": 15000,
       "lease_ms": 10000,
@@ -45,27 +45,33 @@
       ],
       "recovered_ms": 60000,
       "signals": {
-        "limit": {
-          "by_group": true,
-          "least_ms": 0,
-          "lift": "time",
-          "reason": "usage_limit",
-          "untold_ms": 3600000
-        },
-        "sign_in": {
-          "by_group": false,
-          "least_ms": 0,
-          "lift": "login",
-          "reason": "sign_in_rejected",
-          "untold_ms": 3600000
-        },
-        "verify": {
-          "by_group": false,
-          "least_ms": 0,
-          "lift": "person",
-          "reason": "verification",
-          "untold_ms": 3600000
-        }
+        "limit": [
+          {
+            "by_group": true,
+            "least_ms": 0,
+            "lift": "time",
+            "reason": "usage_limit",
+            "untold_ms": 3600000
+          }
+        ],
+        "sign_in": [
+          {
+            "by_group": false,
+            "least_ms": 0,
+            "lift": "login",
+            "reason": "sign_in_rejected",
+            "untold_ms": 3600000
+          }
+        ],
+        "verify": [
+          {
+            "by_group": false,
+            "least_ms": 0,
+            "lift": "person",
+            "reason": "verification",
+            "untold_ms": 3600000
+          }
+        ]
       },
       "start_gap_ms": 15000,
       "unlisted_signal_holds": false,
@@ -80,7 +86,7 @@
           "up_ms": 3600000
         },
         "op": {
-          "older": false,
+          "older": null,
           "op": "open"
         }
       },
@@ -91,6 +97,7 @@
           "up_ms": 3601000
         },
         "op": {
+          "number": 1,
           "op": "handover",
           "step": {
             "proof": "seen",
@@ -105,6 +112,7 @@
           "up_ms": 3602000
         },
         "op": {
+          "number": 1,
           "op": "handover",
           "step": {
             "proof": "seen",
@@ -119,6 +127,7 @@
           "up_ms": 3603000
         },
         "op": {
+          "number": 1,
           "op": "handover",
           "step": {
             "items": [],
@@ -133,6 +142,7 @@
           "up_ms": 3604000
         },
         "op": {
+          "number": 1,
           "op": "handover",
           "step": {
             "carried": {
@@ -164,6 +174,7 @@
           "up_ms": 3605000
         },
         "op": {
+          "number": 1,
           "op": "handover",
           "step": {
             "step": "enabled"
@@ -179,7 +190,6 @@
         "op": {
           "attempt": {
             "by": "person",
-            "confirms": true,
             "groups": null,
             "id": "attempt-1",
             "kind": "start",
@@ -205,7 +215,6 @@
         "op": {
           "attempt": {
             "by": "person",
-            "confirms": true,
             "groups": null,
             "id": "attempt-1",
             "kind": "start",
@@ -231,7 +240,6 @@
         "op": {
           "attempt": {
             "by": "person",
-            "confirms": true,
             "groups": null,
             "id": "attempt-1",
             "kind": "start",
@@ -246,6 +254,17 @@
             "worker": null
           },
           "op": "admit"
+        }
+      },
+      {
+        "now": {
+          "boot": "boot-1",
+          "day_ms": 3600021000,
+          "up_ms": 3621000
+        },
+        "op": {
+          "end": "written",
+          "op": "left"
         }
       },
       {
@@ -273,7 +292,6 @@
         "op": {
           "attempt": {
             "by": "person",
-            "confirms": true,
             "groups": null,
             "id": "attempt-2",
             "kind": "turn",
@@ -315,7 +333,6 @@
         "op": {
           "attempt": {
             "by": "person",
-            "confirms": true,
             "groups": null,
             "id": "attempt-3",
             "kind": "start",
@@ -339,7 +356,7 @@
           "up_ms": 3626000
         },
         "op": {
-          "older": false,
+          "older": null,
           "op": "open"
         }
       },
@@ -350,7 +367,7 @@
           "up_ms": 3627000
         },
         "op": {
-          "older": true,
+          "older": 1000,
           "op": "open"
         }
       }
@@ -381,7 +398,7 @@
       "brake_crashes": 2,
       "brake_lets_person": true,
       "brake_window_ms": 600000,
-      "confirm_needed": true,
+      "confirm_needed": false,
       "cut_ms": 60,
       "first_start_ms": 15000,
       "lease_ms": 10000,
@@ -402,27 +419,33 @@
       ],
       "recovered_ms": 60000,
       "signals": {
-        "limit": {
-          "by_group": true,
-          "least_ms": 0,
-          "lift": "time",
-          "reason": "usage_limit",
-          "untold_ms": 3600000
-        },
-        "sign_in": {
-          "by_group": false,
-          "least_ms": 0,
-          "lift": "login",
-          "reason": "sign_in_rejected",
-          "untold_ms": 3600000
-        },
-        "verify": {
-          "by_group": false,
-          "least_ms": 0,
-          "lift": "person",
-          "reason": "verification",
-          "untold_ms": 3600000
-        }
+        "limit": [
+          {
+            "by_group": true,
+            "least_ms": 0,
+            "lift": "time",
+            "reason": "usage_limit",
+            "untold_ms": 3600000
+          }
+        ],
+        "sign_in": [
+          {
+            "by_group": false,
+            "least_ms": 0,
+            "lift": "login",
+            "reason": "sign_in_rejected",
+            "untold_ms": 3600000
+          }
+        ],
+        "verify": [
+          {
+            "by_group": false,
+            "least_ms": 0,
+            "lift": "person",
+            "reason": "verification",
+            "untold_ms": 3600000
+          }
+        ]
       },
       "start_gap_ms": 15000,
       "unlisted_signal_holds": false,
@@ -430,12 +453,19 @@
     },
     "state": {
       "admitted": true,
+      "all_anew": false,
       "aside_failed": null,
       "aside_unclear": false,
       "asides": [],
+      "brake": {
+        "crashes": 2,
+        "window_ms": 600000
+      },
+      "brake_unseen": false,
       "closed": false,
       "crashes": [],
       "floor": 0,
+      "handover": 1,
       "holds": [],
       "last_start": {
         "boot": "boot-1",
@@ -443,6 +473,8 @@
         "up_ms": 3600000
       },
       "last_unasked": null,
+      "lasted_ms": 0,
+      "leaving": null,
       "logins": {
         "machine": {
           "generation": 1,
@@ -450,6 +482,7 @@
         }
       },
       "looping": false,
+      "lost": 0,
       "next_hold": 1,
       "opened": {
         "boot": "boot-1",
@@ -457,7 +490,6 @@
         "up_ms": 3600000
       },
       "owner": "new",
-      "rev": 6,
       "round": {
         "had": [],
         "wanted": {

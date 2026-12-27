@@ -3,7 +3,7 @@
 use account_authority::{Authority, Carried, Clock, Login, Now, Place, Policy, Signal, Step};
 use ledger::Journal;
 use machine_fake::{Guard, Store};
-use machine_link::{Admission, Error, History, Ledger, Request};
+use machine_link::{Admission, Error, Ledger, Request};
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
@@ -11,7 +11,8 @@ use std::sync::{
 
 const ACCOUNT: &str = "fixture";
 const WRITE_MS: u64 = 40;
-pub struct Time(AtomicU64);
+#[derive(Clone)]
+pub struct Time(Arc<AtomicU64>);
 impl Clock for Time {
     fn now(&self) -> Now {
         let ms = self.0.fetch_add(1, Ordering::SeqCst);
@@ -29,9 +30,8 @@ pub fn place() -> Place {
         network: "network".into(),
     }
 }
-fn open(disk: Journal) -> Authority<Journal, Time> {
-    let authority = Authority::new(disk, Time(AtomicU64::new(1_000)));
-    let policy = Policy {
+fn policy() -> Policy {
+    Policy {
         start_gap_ms: 1,
         first_start_ms: 1,
         recovered_ms: 1000,
@@ -73,80 +73,90 @@ fn open(disk: Journal) -> Authority<Journal, Time> {
         lease_ms: 1000,
         write_ms: WRITE_MS,
         cut_ms: 5,
-    };
-    authority.open(ACCOUNT, policy, &[], false).unwrap();
-    let carried = Carried {
-        holds: Some(vec![]),
-        usage_limits: Some(vec![]),
-        verification_open: Some(false),
-        admitted: Some(true),
-        stops_open: Some(false),
-        logins: vec![Login {
-            machine: "node".into(),
-            generation: 1,
-        }],
-        starts_last_hour: Some(0),
-        points_used: Some(0),
-        asides_last_hour: Some(0),
-        aside_unclear: Some(false),
-        sessions: Some(Default::default()),
-    };
-    for step in [
-        Step::Disabled {
-            proof: "fixture".into(),
-        },
-        Step::TurnsEnded {
-            proof: "fixture".into(),
-        },
-        Step::Uncertain { items: vec![] },
-        Step::Recorded { carried },
-        Step::Enabled,
-    ] {
-        authority.handover(ACCOUNT, step).unwrap();
     }
+}
+pub fn adapter(db: Journal, service: service::join::Joined, transport: Store) -> Adapter {
+    // Each reopen advances the fixture clock on the same simulated boot.
+    static START: AtomicU64 = AtomicU64::new(1000);
+    let time = Time(Arc::new(AtomicU64::new(
+        START.fetch_add(1000, Ordering::SeqCst),
+    )));
+    let authority = Authority::new(db.clone(), time.clone());
     authority
-}
-
-pub struct Adapter {
-    db: Journal,
-    transport: Store,
-    authority: Arc<Authority<Journal, Time>>,
-}
-impl Adapter {
-    pub fn new(db: Journal, transport: Store) -> Self {
-        Self {
-            authority: Arc::new(open(db.clone())),
-            db,
-            transport,
+        .open(ACCOUNT, policy(), &[], db.older(ACCOUNT).unwrap())
+        .unwrap();
+    if authority.state(ACCOUNT).unwrap().steps.is_empty() {
+        let carried = Carried {
+            holds: Some(vec![]),
+            usage_limits: Some(vec![]),
+            verification_open: Some(false),
+            admitted: Some(true),
+            stops_open: Some(false),
+            logins: vec![Login {
+                machine: "node".into(),
+                generation: 1,
+            }],
+            starts_last_hour: Some(0),
+            points_used: Some(0),
+            asides_last_hour: Some(0),
+            aside_unclear: Some(false),
+            sessions: Some(Default::default()),
+        };
+        for step in [
+            Step::Disabled {
+                proof: "fixture".into(),
+            },
+            Step::TurnsEnded {
+                proof: "fixture".into(),
+            },
+            Step::Uncertain { items: vec![] },
+            Step::Recorded { carried },
+            Step::Enabled,
+        ] {
+            authority.handover(ACCOUNT, 1, step).unwrap();
         }
     }
+    // A fresh process must re-establish admission even when its handover survived.
+    authority.admission(ACCOUNT, Some(true)).unwrap();
+    service::join::MachineJournal::new(service, Route { transport, time }, Arc::new(authority))
 }
 
+pub type Adapter = service::join::MachineJournal<Route>;
+pub struct Route {
+    transport: Store,
+    time: Time,
+}
+pub fn stored(db: &Journal) -> anyhow::Result<Option<Vec<u8>>> {
+    use rusqlite::OptionalExtension;
+    db.read_with(|tx| {
+        Ok(tx
+            .query_row(
+                "SELECT state FROM snapshots WHERE scope=?",
+                [ACCOUNT],
+                |r| r.get(0),
+            )
+            .optional()?)
+    })
+}
 pub fn state(db: &Journal) -> anyhow::Result<account_authority::State> {
-    let bytes = account_authority::Store::load(db, ACCOUNT)
-        .map_err(anyhow::Error::msg)?
-        .unwrap();
-    Ok(account_authority::State::read(&bytes).unwrap())
+    Ok(account_authority::State::read(&stored(db)?.unwrap()).unwrap())
 }
-
-impl Ledger for Adapter {
-    type Guard = Guard;
-    type Accounts = Journal;
+impl service::join::MachineRoute for Route {
     type Time = Time;
-    fn authority(&self) -> Arc<Authority<Journal, Time>> {
-        self.authority.clone()
+    type Guard = Guard;
+    fn policy(&self) -> (Policy, Now) {
+        (policy(), self.time.now())
     }
-    fn accounts(&self, machine: &str) -> Result<Vec<String>, Error> {
-        self.transport.accounts(machine)
+    fn machine(&self) -> &str {
+        "node"
     }
-    fn admission(&self, request: &Request) -> Result<Admission, Error> {
-        self.transport.admission(request)
+    fn guard(&self, _: &Request) -> Result<Guard, Error> {
+        self.transport.guard()
     }
-    fn refusal(
-        &self,
-        machine: &str,
-        frame: &machine_wire::MachineFrame,
-    ) -> Result<Option<(String, Signal)>, Error> {
+    fn admission(&self, r: &Request) -> Result<Admission, Error> {
+        self.transport.admission(r)
+    }
+    fn refusal(&self, frame: &machine_wire::MachineFrame) -> Result<Option<Signal>, Error> {
         if let machine_wire::MachineFrame::Runtime {
             frame:
                 machine_wire::Frame::WorkerEvent {
@@ -157,35 +167,10 @@ impl Ledger for Adapter {
             && let Some(signal) = update.get("signal")
         {
             let name = signal.as_str().unwrap_or("unknown");
-            return Ok(service::join::account_signal(name).map(|signal| (ACCOUNT.into(), signal)));
+            return Ok(service::join::account_signal(name));
         }
-        self.transport.refusal(machine, frame)
-    }
-    fn load(&self) -> Result<History, Error> {
-        self.transport.load()
-    }
-    fn keep(&mut self, raw: &str) -> Result<(), Error> {
-        self.transport.keep(raw)
-    }
-    fn commit_event(
-        &mut self,
-        next: &History,
-        source: machine_link::Source<'_>,
-    ) -> Result<(), Error> {
-        service::join::Joined::receive(&self.db, &source).map_err(|_| Error::Storage)?;
-        self.transport.commit_event(next, source)
-    }
-    fn commit(&mut self, next: &History, request: Option<&Request>) -> Result<Guard, Error> {
-        if let Some(req) = request {
-            let (scope, attempt, outcome) = self
-                .db
-                .attempt(&req.attempt.attempt_id)
-                .map_err(|_| Error::Storage)?
-                .ok_or(Error::Untrusted)?;
-            if scope != ACCOUNT || attempt != req.attempt || outcome.is_some() {
-                return Err(Error::Untrusted);
-            }
-        }
-        self.transport.commit(next, request)
+        self.transport
+            .refusal("node", frame)
+            .map(|s| s.map(|(_, signal)| signal))
     }
 }
