@@ -2,6 +2,8 @@ import { array, record, decodeId, Refusal } from "../crates/service/contract.gen
 import type { Json } from "./wire.ts";
 
 export interface Choice {
+  readonly model?: string;
+  readonly effort?: string;
   readonly project: string;
   readonly account: string;
   readonly machine: string;
@@ -40,10 +42,40 @@ export function choices(raw: unknown, provider: string): Choice[] {
 
 // The present dialog can already supply an exact selection. Otherwise let
 // the person select from actual placements, never translate a source path.
+export function preferences(form: HTMLElement) {
+  const box = document.createElement("fieldset");
+  box.hidden = true;
+  const field = (name: string) => {
+    const input = document.createElement("input");
+    input.placeholder = name + " (optional)";
+    input.setAttribute("aria-label", name);
+    input.style.cssText =
+      "display:block;box-sizing:border-box;width:100%;min-height:44px;font-size:16px";
+    input.maxLength = 256;
+    box.append(input);
+    return input;
+  };
+  const model = field("Model"),
+    effort = field("Effort");
+  form.append(box);
+  return {
+    show: (enabled: boolean): void => {
+      box.hidden = !enabled;
+    },
+    read: () =>
+      box.hidden === true
+        ? {}
+        : {
+            ...(model.value.trim() !== "" ? { model: model.value.trim() } : {}),
+            ...(effort.value.trim() !== "" ? { effort: effort.value.trim() } : {}),
+          },
+  };
+}
 export async function choose(
   options: readonly Choice[],
   body: Json,
   signal: AbortSignal,
+  enabled = false,
 ): Promise<Choice | undefined> {
   if (body["project"] !== undefined)
     return options.find(
@@ -86,6 +118,8 @@ export async function choose(
   const create = document.createElement("button");
   create.value = "create";
   create.textContent = "Create in this project";
+  const settings = preferences(form);
+  settings.show(enabled);
   form.append(machine, cancel, create);
   dialog.append(form);
   document.body.append(dialog);
@@ -95,9 +129,11 @@ export async function choose(
     await new Promise<void>((resolve) =>
       dialog.addEventListener("close", () => resolve(), { once: true }),
     );
-    return dialog.returnValue === "create" && !signal.aborted
-      ? options.find((o) => o.project === projects.value && o.account === accounts.value)
-      : undefined;
+    const choice =
+      dialog.returnValue === "create" && !signal.aborted
+        ? options.find((o) => o.project === projects.value && o.account === accounts.value)
+        : undefined;
+    return choice === undefined ? undefined : { ...choice, ...settings.read() };
   } finally {
     signal.removeEventListener("abort", close);
     dialog.remove();

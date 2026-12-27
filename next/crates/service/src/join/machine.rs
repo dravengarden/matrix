@@ -11,6 +11,8 @@ use machine_wire::RuntimeEvent;
 use rusqlite::{OptionalExtension, Transaction, params};
 use std::sync::Arc;
 use transcript::Stream;
+#[path = "upgrade.rs"]
+mod upgrade;
 
 pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch(
@@ -23,6 +25,7 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
         CREATE TABLE IF NOT EXISTS service_end_returns(
             session TEXT PRIMARY KEY, effect TEXT NOT NULL
         ) STRICT;
+        CREATE TABLE IF NOT EXISTS service_idle_queue(session TEXT PRIMARY KEY,epoch INTEGER NOT NULL) STRICT;
         CREATE TABLE IF NOT EXISTS service_ends(session TEXT, epoch INTEGER, worker TEXT NOT NULL,
             target TEXT NOT NULL, effect TEXT UNIQUE NOT NULL, reported INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(session,epoch)) STRICT;
         CREATE TABLE IF NOT EXISTS service_reported_crashes(
@@ -188,6 +191,7 @@ pub(super) fn save(tx: &Transaction<'_>, prior: Option<&View>, next: &View) -> R
         super::anyway::reattached(tx, next)?;
     }
     super::end::exited(tx, next)?;
+    super::steer::observe(tx, next)?;
     ensure!(view(tx, id)?.as_ref() == prior, "binding changed");
     tx.execute(
         "INSERT INTO link_views VALUES(?,?) ON CONFLICT(session) DO UPDATE SET body=excluded.body",
@@ -571,6 +575,67 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
     fn late(&self, session: &str, worker: &str, raw: &str) -> Result<bool, Error> {
         self.service.late(session, worker, raw).map_err(storage)
     }
+    fn idle_returned(&self, v: &View, refused: Option<&str>) -> Result<(), Error> {
+        let s = &v.binding.launch.session_id;
+        if v.binding.account != self.service.scope || v.exited || v.worker_fault || v.crashed {
+            return Ok(());
+        }
+        // Inventory can arrive after a kill between the decision and its
+        // claim. Retire that unused effect under the same fence as Dismiss.
+        if refused.is_none()
+            && let Some((epoch, id, worker)) = self.service.pending_end(s).map_err(storage)?
+            && id.starts_with("end:idle:")
+            && epoch == v.binding.epoch
+            && v.binding.worker.as_deref() == Some(worker.as_str())
+            && !self
+                .db()
+                .read_with(|tx| super::end::suspended(tx, &self.service.scope))
+                .map_err(storage)?
+        {
+            self.service
+                .withdraw_end(s, &id, |tx| {
+                    ensure!(view(tx, s)?.as_ref() == Some(v), "worker changed");
+                    Ok(())
+                })
+                .map_err(storage)?;
+            self.service.idle_withdrawn(s);
+            return Ok(());
+        }
+        let changed = self
+            .db()
+            .write_with(|tx| {
+                if view(tx, s)?.as_ref() != Some(v) {
+                    return Ok(false);
+                }
+                let Some(id) = super::waking::unconfirmed(tx, s)? else {
+                    return Ok(false);
+                };
+                if refused.is_some_and(|r| r != id) {
+                    return Ok(false);
+                }
+                let Some(r) = receipt(tx, &self.service.scope, &id)? else {
+                    return Ok(false);
+                };
+                if r.request.action != Action::Hibernate
+                    || r.request.attempt.epoch != v.binding.epoch
+                    || r.worker != v.binding.worker
+                    || r.request.attempt.session != *s
+                    || (refused.is_some() && !matches!(r.outcome, a::Outcome::Unknown(_)))
+                {
+                    return Ok(false);
+                }
+                Ok(tx.execute(
+                    "DELETE FROM service_ends WHERE session=? AND epoch=? AND worker=? AND effect=?
+               AND NOT EXISTS(SELECT 1 FROM service_hibernated WHERE effect=service_ends.effect)",
+                    (s, v.binding.epoch, &v.binding.worker, &id),
+                )? == 1)
+            })
+            .map_err(storage)?;
+        if changed {
+            self.service.idle_withdrawn(s);
+        }
+        Ok(())
+    }
     fn hibernated(&self, v: &View, last: u64) -> Result<(), Error> {
         let s = &v.binding.launch.session_id;
         self.db().write_with(|tx|{
@@ -583,6 +648,9 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         }).map_err(storage)?;
         self.service.wake_dispatch();
         Ok(())
+    }
+    fn line_closed(&self) -> Result<(), Error> {
+        self.service.steer_offline().map_err(storage)
     }
     fn inventory(&self, workers: &[machine_wire::WorkerSnapshot]) -> Result<(), Error> {
         if self
@@ -607,6 +675,23 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
             .into_iter()
             .collect())
     }
+    fn initial_options(
+        &self,
+        s: &str,
+    ) -> Result<Option<serde_json::Map<String, serde_json::Value>>, Error> {
+        self.service.initial_options(s).map_err(storage)
+    }
+    fn before_prompt(
+        &self,
+        r: &Request,
+        v: &View,
+    ) -> Result<Option<(Self::Guard, machine_wire::CoreCommand)>, Error> {
+        if !self.service.session_options {
+            return Ok(None);
+        }
+        let guard = self.route.guard(r)?;
+        Ok(self.service.prepare_option(v)?.map(|c| (guard, c)))
+    }
     fn admission(&self, request: &Request) -> Result<Admission, Error> {
         let candidate = self.candidate(request)?;
         let info = self.route.admission(request)?;
@@ -618,15 +703,31 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
     fn preflight(&self, account: &str, attempt: &ac::Attempt) -> Result<(), Error> {
         let mut state = self.authority.state(account).map_err(|_| Error::Account)?;
         let (policy, now) = self.route.policy().ok_or(Error::Account)?;
-        ac::apply(
+        let answer = ac::apply(
             &mut state,
             &policy,
             &now,
             &ac::Op::Admit {
                 attempt: attempt.clone(),
             },
-        )
-        .map_err(|_| Error::Account)?;
+        );
+        if attempt.kind == ac::Kind::Start {
+            self.service
+                .runtime
+                .lock()
+                .unwrap()
+                .waiting
+                .remove(&attempt.session);
+            if let Err(r) = &answer {
+                let reopening = state.run > 1
+                    && state
+                        .opened
+                        .as_ref()
+                        .is_some_and(|t| now.up_ms.saturating_sub(t.up_ms) < policy.first_start_ms);
+                self.service.wait_for(attempt, &state, reopening, r);
+            }
+        }
+        answer.map_err(|_| Error::Account)?;
         Ok(())
     }
     fn refusals(
@@ -725,6 +826,14 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         prior: Option<&View>,
         report: Option<PendingReport>,
     ) -> Result<(), Error> {
+        if next.ready.is_some() || next.start_failure.is_some() || next.exited {
+            self.service
+                .runtime
+                .lock()
+                .unwrap()
+                .sent
+                .remove(&next.binding.launch.session_id);
+        }
         if next.binding.account != self.service.scope {
             return Err(Error::Untrusted);
         }
@@ -761,6 +870,9 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                 queue(tx, report)
             })
             .map_err(storage)?;
+        if prior.is_some_and(|old| old.unreachable != next.unreachable) {
+            self.service.changed(&next.binding.launch.session_id);
+        }
         self.service.wake_dispatch();
         Ok(())
     }
@@ -819,7 +931,18 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                         refused = Some(Error::Untrusted);
                         anyhow::bail!("launch provider not admitted");
                     }
+                    super::steer::claim(tx, request, v)?;
                     if matches!(request.action, Action::Start | Action::Prompt(_)) {
+                        tx.execute(
+                            "INSERT INTO agent_call_wait SELECT ?,? WHERE EXISTS(
+                            SELECT 1 FROM agent_calls WHERE child=? AND state='open')",
+                            (&a.attempt_id, (self.service.now)(), &a.session),
+                        )?;
+                    }
+                    if matches!(
+                        request.action,
+                        Action::Start | Action::Prompt(_) | Action::Steer { .. }
+                    ) {
                         match Joined::checkout_in(tx, &a.session)? {
                             super::project::Checkout::Legacy => {}
                             super::project::Checkout::Ready(path)
@@ -830,6 +953,12 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                                 anyhow::bail!("project binding not admitted");
                             }
                         }
+                    }
+                    if matches!(request.action, Action::Prompt(_))
+                        && super::options::pending(tx, v)?.is_some()
+                    {
+                        refused = Some(Error::Busy);
+                        anyhow::bail!("unconfirmed worker options");
                     }
                     if !available(tx, request, v, &candidate.item)? {
                         refused = Some(Error::Busy);
@@ -848,6 +977,12 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                 },
             )
             .map_err(|_| refused.unwrap_or(Error::Storage))?;
+        if request.action == Action::Start && self.service.recovered.is_some() {
+            self.service.runtime.lock().unwrap().sent.insert(
+                a.session.clone(),
+                (a.attempt_id.clone(), std::time::Instant::now()),
+            );
+        }
         Ok(guard)
     }
     fn settle(
@@ -859,6 +994,10 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
     ) -> Result<(), Error> {
         self.db()
             .settle_with(&self.service.scope, a, outcome, |tx, _| {
+                super::calls_notice::outcome(tx, a, outcome, (self.service.now)())?;
+                if matches!(outcome, a::Outcome::NotWritten(_)) {
+                    super::steer::refused(tx, &a.attempt_id)?;
+                }
                 // A proven unhanded launch has no worker to wait for.
                 if matches!(outcome, a::Outcome::NotWritten(_))
                     && let Some(r) = receipt(tx, &self.service.scope, &a.attempt_id)?
@@ -977,6 +1116,7 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                 unchanged.position = s.position;
                 return save(tx, Some(prior), &unchanged);
             }
+            super::steer::event(tx, &s, prior, (self.service.now)())?;
             save(tx, Some(prior), next)?;
             if next.unreachable {
                 super::anyway::finish_hibernation(tx, next)?;
@@ -1002,20 +1142,32 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
             }
             queue(tx, report)
         };
-        if let Evidence::Returned(a) = &evidence {
+        if let Some((attempt, outcome)) =
+            super::steer::proof(self.db(), &self.service.scope, &s, prior).map_err(storage)?
+        {
+            self.db()
+                .settle_with(&self.service.scope, &attempt, &outcome, |tx, _| apply(tx))
+                .map_err(storage)
+        } else if let Evidence::Returned(a) = &evidence {
             let outcome = a::Outcome::NotWritten(a::NotWritten {
                 tag: a::NotWrittenTag::NotWritten,
                 proof: UNDELIVERED.into(),
             });
             self.db()
-                .settle_with(&self.service.scope, a, &outcome, |tx, _| apply(tx))
+                .settle_with(&self.service.scope, a, &outcome, |tx, _| {
+                    super::calls_notice::outcome(tx, a, &outcome, (self.service.now)())?;
+                    apply(tx)
+                })
                 .map_err(storage)
         } else if let Some(a) = written.filter(|_| !matches!(evidence, Evidence::Unbound)) {
             let outcome = a::Outcome::Written(a::Written {
                 tag: a::WrittenTag::Written,
             });
             self.db()
-                .settle_with(&self.service.scope, a, &outcome, |tx, _| apply(tx))
+                .settle_with(&self.service.scope, a, &outcome, |tx, _| {
+                    super::calls_notice::outcome(tx, a, &outcome, (self.service.now)())?;
+                    apply(tx)
+                })
                 .map_err(storage)
         } else {
             self.db().write_with(apply).map_err(storage)

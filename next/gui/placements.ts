@@ -1,7 +1,7 @@
 // The old-off shell retains the GUI's Create entry points and dialog.
 // Its old installation and workspace selectors have no source after retirement.
 import { record } from "../crates/service/contract.generated.ts";
-import { choices, type Choice } from "./chooser.ts";
+import { preferences, choices, type Choice } from "./chooser.ts";
 import type { Call } from "./service.ts";
 import type { Saved } from "./shelf.ts";
 
@@ -49,6 +49,7 @@ function controls(close: HTMLButtonElement) {
   const provider = select("Provider"),
     account = select("Account"),
     project = select("Project");
+  const settings = preferences(form);
   const actions = document.createElement("div");
   actions.style.cssText = "display:flex;justify-content:flex-end;gap:10px";
   const cancel = document.createElement("button"),
@@ -61,10 +62,10 @@ function controls(close: HTMLButtonElement) {
       "font:inherit;min-height:44px;padding:6px 14px;border-radius:8px;cursor:pointer";
   actions.append(cancel, submit);
   form.append(status, actions);
-  return { form, status, provider, account, project, submit };
+  return { form, status, provider, account, project, submit, settings };
 }
 function mount(dialog: HTMLElement, close: HTMLButtonElement, ports: Ports): void {
-  const { form, status, provider, account, project, submit } = controls(close);
+  const { form, status, provider, account, project, submit, settings } = controls(close);
   let options: Placement[] = [];
   let busy = false;
   const matching = () =>
@@ -114,7 +115,9 @@ function mount(dialog: HTMLElement, close: HTMLButtonElement, ports: Ports): voi
       ready("Cannot load choices. Check your sign-in and connection.");
       return;
     }
-    options = placements(await response.json());
+    const offer: unknown = await response.json();
+    settings.show(record(offer) && offer["session_options"] === true);
+    options = placements(offer);
     fill(
       provider,
       options.map((o) => o.provider),
@@ -137,6 +140,7 @@ function mount(dialog: HTMLElement, close: HTMLButtonElement, ports: Ports): voi
       prior !== "" || choice === undefined
         ? ""
         : JSON.stringify({
+            ...settings.read(),
             provider: choice.provider,
             provider_account_id: choice.account,
             project: choice.project,

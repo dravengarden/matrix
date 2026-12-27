@@ -23,14 +23,9 @@ Do not forward unmatched paths to the retired service.
    or sends any request to the retired service. A previously joined browser
    reuses the dataset bound to that same person. A fresh browser gets its own
    stable local dataset. Confirm the same drafts and pending text on reload.
-4. Compare a known conversation with the archive, including an older page.
-   Open a picture, an earlier fork segment and a helper with several pages.
-   Verify both direct image loads and page fetches use the signed-in archive.
-   Remove one of each in the fixture. Check the missing-part notices and
-   the reason beside any excluded session retained on the device.
-   Disable the archive in a fixture and check the **Device copy** label.
-   Only previously saved portions can be available in that case. Neither
-   source accepts writes. A partial archive must keep device-only rows.
+4. Check the **Device copy** label and confirm that only locally saved
+   portions are available. Requests for missing pictures and earlier history
+   must stop locally. Check that the saved rows and drafts survive reload.
 5. Start with an empty browser profile and open New session. Check that
    only compatible provider, account and project combinations from
    `GET /v1/projects` appear. Change the list before submission and check
@@ -42,3 +37,12 @@ Do not forward unmatched paths to the retired service.
    Restore the joined worker without the guard under a newer generation.
    Verify controller replacement and reload. Check both lists, the dataset,
    drafts and pending operations. Never clear site data to change builds.
+
+## Optional notifications
+
+Prepend `gui/push-worker.js` to the root worker in both builds, before its
+existing push listener. Keep the existing notification click handler. Use a
+new generation. With push enabled, check the new-session notification actions
+in Account, then enable and remove the subscription with a test sender. A
+browser registered with another sender keeps its original subscription.
+Without the service offer the controls must be absent.

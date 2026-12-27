@@ -118,6 +118,8 @@ impl From<Action> for Request {
                 first,
             } => Self::Create(Create {
                 tag: CreateTag::Create,
+                model: None,
+                effort: None,
                 operation,
                 session,
                 provider,
@@ -129,6 +131,7 @@ impl From<Action> for Request {
                 session,
                 text,
             } => Self::Prompt(Prompt {
+                content: None,
                 tag: PromptTag::Prompt,
                 after_stop: None,
                 operation,

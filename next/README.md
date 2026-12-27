@@ -93,3 +93,12 @@ At that point review any drift since this initial snapshot before enabling it.
   initial warmup is outside both budgets. Run for each affected crate.
   `python3 -B tools/stability_probe.py` exercises both generators on a
   disposable fixture after setup.
+
+### Returning to a service without calls
+
+Stop the service and keep it stopped. Run the current binary with
+`service --check-call-rollback LEDGER_DIRECTORY` before replacing it.
+Any error blocks the switch. If the check names parents, run the current
+version until their notices drain, then stop and check again. An older
+reader cannot dispatch these prompts. Notices still owed outside the parent
+queue remain on disk until the current version returns.

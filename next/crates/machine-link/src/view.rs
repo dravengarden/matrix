@@ -9,7 +9,12 @@ use std::collections::BTreeSet;
 #[serde(deny_unknown_fields)]
 pub enum Action {
     Start,
-    Prompt(String),
+    Prompt(Prompt),
+    Steer {
+        worker: String,
+        turn: String,
+        text: String,
+    },
     Cancel,
     Hibernate,
     StopSession,
@@ -84,6 +89,9 @@ pub struct View {
     pub drain_ack: Option<(String, u64)>,
     pub position: u64,
     pub turn: Option<String>,
+    // Only fresh controls on the authenticated line establish this capability.
+    #[serde(skip)]
+    pub steer_turn: Option<String>,
     pub permissions: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub crashed: bool,
@@ -125,6 +133,7 @@ impl View {
             uncertain_effect: false,
             position: 0,
             turn: None,
+            steer_turn: None,
             permissions: BTreeSet::new(),
             crashed: false,
             uncertain_sequence: None,
@@ -158,6 +167,15 @@ impl View {
     }
 
     pub(crate) fn observe_controls(&mut self, s: &WorkerSnapshot) {
+        self.steer_turn = s.current_turn_id.clone().filter(|_| {
+            s.supports_current_turn
+                && !s.drain_requested
+                && !s.native_cycle_active
+                && matches!(
+                    s.state,
+                    machine_wire::WorkerState::Busy | machine_wire::WorkerState::Running
+                )
+        });
         self.crashed = s.state == machine_wire::WorkerState::Crashed;
         self.uncertain_sequence = s.uncertain_effect.as_ref().map(|x| x.sequence.max(1));
         if self.drain_ack.as_ref().map(|(_, n)| *n) != self.uncertain_sequence {
@@ -234,8 +252,120 @@ pub fn question_key(raw: &str) -> String {
     }
 }
 
+// Keep the original serialized string for every text-only receipt.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Prompt {
+    Text(String),
+    Attached {
+        text: String,
+        blocks: Vec<serde_json::Value>,
+    },
+}
+impl From<&str> for Prompt {
+    fn from(text: &str) -> Self {
+        Self::Text(text.into())
+    }
+}
+impl From<String> for Prompt {
+    fn from(text: String) -> Self {
+        Self::Text(text)
+    }
+}
+impl std::ops::Deref for Prompt {
+    type Target = str;
+    fn deref(&self) -> &str {
+        match self {
+            Self::Text(t) | Self::Attached { text: t, .. } => t,
+        }
+    }
+}
+impl PartialEq<str> for Prompt {
+    fn eq(&self, s: &str) -> bool {
+        matches!(self,Self::Text(t) if t==s)
+    }
+}
+impl Prompt {
+    pub fn new(text: String, blocks: Vec<serde_json::Value>) -> Self {
+        if blocks.is_empty() {
+            Self::Text(text)
+        } else {
+            Self::Attached { text, blocks }
+        }
+    }
+    // Match the composer: inline images appear between their text
+    // segments. Other attachments precede unmarked text.
+    pub fn content(&self) -> Vec<serde_json::Value> {
+        let Self::Attached { text, blocks } = self else {
+            return vec![serde_json::json!({"type":"text","text":&**self})];
+        };
+        let mut result = Vec::new();
+        let mut rest = text.as_str();
+        let mut search = rest;
+        let mut parts = blocks.iter();
+        while let Some((_, label)) = search.split_once("![") {
+            let Some((_, suffix)) = label.split_once(']') else {
+                break;
+            };
+            search = suffix;
+            let Some(id) = suffix
+                .strip_prefix("(matrix-att:")
+                .or_else(|| suffix.strip_prefix("(cowboy-att:"))
+            else {
+                continue;
+            };
+            let Some((key, tail)) = id.split_once(')') else {
+                break;
+            };
+            if key.is_empty() {
+                continue;
+            }
+            let Some(part) = parts.next() else { break };
+            let before = &rest[..rest.len() - label.len() - 2];
+            if !before.trim().is_empty() {
+                result.push(serde_json::json!({"type":"text","text":before}));
+            }
+            result.push(part.clone());
+            rest = tail;
+            search = tail;
+        }
+        if result.is_empty() {
+            result.extend(blocks.iter().cloned());
+            if !rest.is_empty() {
+                result.push(serde_json::json!({"type":"text","text":rest}));
+            }
+        } else {
+            if !rest.trim().is_empty() {
+                result.push(serde_json::json!({"type":"text","text":rest}));
+            }
+            result.extend(parts.cloned());
+        }
+        result
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::Prompt;
+    #[test]
+    fn inline_order() {
+        use serde_json::json;
+        let image = json!({"type":"image"});
+        let file = json!({"type":"resource"});
+        let p = Prompt::new(
+            "before![photo](matrix-att:one)after".into(),
+            vec![image.clone(), file.clone()],
+        );
+        assert_eq!(
+            p.content(),
+            vec![
+                json!({"type":"text","text":"before"}),
+                image,
+                json!({"type":"text","text":"after"}),
+                file
+            ]
+        );
+    }
     #[test]
     fn quoted_and_literal_requests_cannot_alias() {
         use super::question_key;

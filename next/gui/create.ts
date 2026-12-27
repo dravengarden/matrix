@@ -168,9 +168,13 @@ export class Creation {
       .catch(() => undefined);
     if (projects?.ok !== true)
       return refuse("Cannot load projects. Check your sign-in and connection.");
-    const list = choices(await projects.json(), provider);
+    const offer: unknown = await projects.json();
+    const enabled = record(offer) && offer["session_options"] === true;
+    if (!enabled && (body["model"] !== undefined || body["effort"] !== undefined))
+      return refuse("Model and effort choices are unavailable.");
+    const list = choices(offer, provider);
     if (list.length === 0) return refuse("No project and account are available for this provider.");
-    const placement = await choose(list, body, req.signal);
+    const placement = await choose(list, body, req.signal, enabled);
     if (placement === undefined) return refuse("Creation cancelled or placement unavailable.");
     const session = "n-" + crypto.randomUUID();
     const request = decodeRequest({
@@ -179,6 +183,12 @@ export class Creation {
       operation,
       provider,
       project: placement.project,
+      ...(placement.model === undefined && body["model"] === undefined
+        ? {}
+        : { model: placement.model ?? body["model"] }),
+      ...(placement.effort === undefined && body["effort"] === undefined
+        ? {}
+        : { effort: placement.effort ?? body["effort"] }),
       ...(body["initial_prompt"] === undefined ? {} : { first: body["initial_prompt"] }),
     });
     if (request instanceof Refusal || req.signal.aborted)

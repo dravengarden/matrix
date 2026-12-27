@@ -193,6 +193,9 @@ impl Route {
             self.service.advertise(&a.cwd, roots);
         }
     }
+    pub(super) fn clear_line(&self) {
+        self.service.disconnected();
+    }
     pub fn wake(&self) {
         self.service.wake_dispatch();
     }
@@ -274,7 +277,13 @@ fn choices(cfg: &Config, routes: &std::collections::BTreeMap<String, Route>) -> 
             Some(json!({"scope":r.scope,"provider":a.provider,"machine":r.machine}))
         })
         .collect();
-    let list = json!({"projects":projects,"accounts":accounts});
+    let mut list = json!({"projects":projects,"accounts":accounts});
+    if cfg.uploads {
+        list["uploads"] = json!(true);
+    }
+    if cfg.session_options {
+        list["session_options"] = json!(true);
+    }
     axum::Router::new().route(
         "/v1/projects",
         get(
@@ -289,6 +298,7 @@ fn choices(cfg: &Config, routes: &std::collections::BTreeMap<String, Route>) -> 
 }
 
 pub(super) fn connect(
+    push: Option<session_push::Push>,
     cfg: &Config,
     db: Journal,
     catalog: Arc<pack_host::Catalog>,
@@ -318,6 +328,7 @@ pub(super) fn connect(
     );
     let authority = Arc::new(Authority::new(store, time.clone()));
     let mut routes = std::collections::BTreeMap::new();
+    let notices = tokio::sync::broadcast::channel(256).0;
     let mut members = std::collections::BTreeMap::new();
     // Worker and code connections must share one router, including on a
     // Machine with no local account routes.
@@ -343,12 +354,45 @@ pub(super) fn connect(
         let key = scope.clone();
         let configured = account.clone();
         let logins = account.clone();
+        let notices_account = account.clone();
+        let notices_auth = authority.clone();
+        let notices_key = scope.clone();
+        let notices_time = time.clone();
+        let clock = time.clone();
         let service = Joined::new(db.clone(), catalog, scope.clone())
+            .with_steer(cfg.steer)
+            .with_push(push.clone())
             .with_projects(&cfg.projects, &machine)
+            .with_idle_plugins(cfg.provider_kinds().map(|(digest, _)| digest))
+            .with_idle_delay(cfg.idle_hibernate_ms)
+            .with_options(cfg.session_options)
             .with_login_generation(move || logins.as_ref()?.generation())
             .with_provider_kinds(cfg.provider_kinds())
             .with_clock(now)
             .hosted(&cfg.scope)
+            .with_notice_gate(move |session| {
+                let Some(a) = &notices_account else {
+                    return false;
+                };
+                let Ok(state) = notices_auth.state(&notices_key) else {
+                    return false;
+                };
+                state.notice_fits(
+                    &a.policy,
+                    &notices_time.now(),
+                    &ac::Attempt {
+                        id: "preview".into(),
+                        number: 0,
+                        worker: None,
+                        session: session.into(),
+                        place: a.place.clone(),
+                        login: 0,
+                        groups: None,
+                        by: ac::By::Unasked,
+                        kind: ac::Kind::Turn,
+                    },
+                )
+            })
             .with_admission(move |_| {
                 let Some(a) = &configured else {
                     return StartGate::Held;
@@ -373,13 +417,36 @@ pub(super) fn connect(
                 if !state.holds.is_empty() {
                     return StartGate::AccountHold;
                 }
-                if state.looping || state.brake_unseen {
+                if state.brake_unseen {
                     return StartGate::Brake;
+                }
+                // The persisted flag only clears on the next authority operation.
+                // Apply the same monotonic window as admission before that operation.
+                if state.looping {
+                    let Some(opened) = state.opened else {
+                        return StartGate::Brake;
+                    };
+                    let at = clock.now();
+                    let left = a
+                        .policy
+                        .brake_window_ms
+                        .saturating_sub(at.up_ms.saturating_sub(opened.up_ms));
+                    if left > 0 {
+                        return StartGate::CrashUntil(at.day_ms.saturating_add(left));
+                    }
                 }
                 StartGate::Open
             });
 
-        let mut service = service;
+        let mut service = if cfg.agent_calls.is_some() {
+            service.with_person_prompts()
+        } else {
+            service
+        };
+        if cfg.uploads {
+            service = service.with_uploads();
+        }
+        service.notices = notices.clone();
         if let Some(target) = &cfg.execution
             && !db.needs_review()
         {
@@ -399,10 +466,31 @@ pub(super) fn connect(
             },
         );
     }
-    let service = Joined::new(db.clone(), catalog, cfg.scope.clone())
+    let mut service = Joined::new(db.clone(), catalog, cfg.scope.clone())
         .with_provider_kinds(cfg.provider_kinds())
         .with_clock(now)
+        .with_options(cfg.session_options)
         .directory(members);
+    if !db.needs_review()
+        && !db.read_with(|tx| {
+            Ok(tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='service_workspace_upgrade')",
+                [],
+                |r| r.get::<_, bool>(0),
+            )?)
+        })?
+    {
+        for route in routes.values().filter(|r| r.account.is_some()) {
+            route.journal().upgrade_workspace()?;
+        }
+        db.write_with(|tx| {
+            Ok(tx.execute_batch("CREATE TABLE service_workspace_upgrade(done INTEGER) STRICT")?)
+        })?;
+    }
+    if cfg.uploads {
+        service = service.with_uploads();
+    }
+    service.notices = notices;
     let machines = Machines::new(cfg, db.clone(), stop.clone(), |id| Adapter {
         original: cfg.scope.clone(),
         execution: execution.clone().filter(|network| network.participates(id)),
@@ -415,6 +503,9 @@ pub(super) fn connect(
             .map(|(k, r)| (k.clone(), r.clone()))
             .collect(),
     })?;
+    if let Some(policy) = cfg.agent_calls {
+        super::calls::install(cfg, policy, &machines, &service)?;
+    }
     let mut controls = choices(cfg, &routes);
     let mut tasks = Vec::new();
     for (scope, route) in routes {

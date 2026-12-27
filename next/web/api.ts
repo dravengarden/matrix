@@ -110,8 +110,11 @@ function matches(q: T_Request, r: T_Response): boolean {
         q.operation === r.operation &&
         same(r.record, q.session)
       );
+    case "stored":
+      return q.tag === "set_option" && q.session === r.session && q.operation === r.operation;
     case "accepted":
       if (
+        q.tag === "set_option" ||
         q.tag === "list" ||
         q.tag === "lookup" ||
         q.tag === "history" ||
@@ -136,10 +139,13 @@ export async function command(
   send: (url: string, options: RequestInit) => Promise<Response> = fetch,
 ): Promise<Reply> {
   const request = decodeRequest(raw);
-  if (request instanceof Refusal)
+  // This fixture page has no upload capability or extended outbox.
+  if (request instanceof Refusal ||
+      (request.tag === "prompt" && (request.content !== undefined || Array.from(request.text).length > 8192)) ||
+      (request.tag === "create" && Array.from(request.first ?? "").length > 8192))
     throw new Refused(
       "Check " +
-        (request.field !== "" ? request.field : "the fields") +
+        (request instanceof Refusal && request.field !== "" ? request.field : "the fields") +
         ". Use a valid ID and up to 8,192 characters per prompt.",
     );
   const body = JSON.stringify(request);

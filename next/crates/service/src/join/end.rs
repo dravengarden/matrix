@@ -245,7 +245,7 @@ impl Joined {
         Ok(receipt)
     }
 
-    fn enqueue_end(
+    pub(super) fn enqueue_end(
         &self,
         q: &EndWorker,
         v: &View,
@@ -261,7 +261,16 @@ impl Joined {
             .db
             .read(&actor, None)?
             .map_or(0, |t| t.expected_rev + 1);
-        let id = format!("end:{s}:{}", rev + 1);
+        // An automatic End can be withdrawn without changing worker epoch.
+        // Bind both its receipt and write to this new End decision.
+        let (input_id, id) = if input_id.starts_with("idle:") {
+            (
+                format!("{input_id}:{}", rev + 1),
+                format!("end:idle:{s}:{}", rev + 1),
+            )
+        } else {
+            (input_id, format!("end:{s}:{}", rev + 1))
+        };
         let (id, kind) = if cancel {
             (format!("cancel:{id}"), "end_cancel")
         } else {
@@ -477,14 +486,14 @@ impl Joined {
     // holding an old reservation cannot send after this transaction.
     pub(super) fn withdraw_end(
         &self,
-        q: &Dismiss,
+        s: &str,
+        input_id: &str,
         record: impl FnOnce(&Transaction<'_>) -> Result<()>,
     ) -> Result<()> {
-        let s = &q.session;
         let (epoch, id, _) = self.pending_end(s)?.context("no unsent End")?;
-        ensure!(id == q.input_id, "different End");
+        ensure!(id == input_id, "different End");
         let reference = a::AttemptRef {
-            session: s.clone(),
+            session: s.to_owned(),
             epoch,
             attempt_id: id.clone(),
         };

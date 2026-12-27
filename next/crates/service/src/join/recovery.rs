@@ -3,6 +3,10 @@ use super::*;
 use ledger::Status;
 use rusqlite::OptionalExtension;
 
+fn tree_choice(id: &str) -> Option<(&str, &str)> {
+    id.split_once(':')
+        .filter(|(a, t)| matches!(*a, "use" | "fresh" | "retry") && t.starts_with("worktree-"))
+}
 impl Joined {
     pub(super) fn failure(&self, session: &str) -> Result<Option<ledger::Entry>> {
         let mut cursor = 0;
@@ -318,7 +322,7 @@ impl Joined {
         })?;
         if let Some((id, by)) = prior {
             ensure!(id == q.input_id && by == principal, "operation conflict");
-            if id.starts_with("recover:") {
+            if id.starts_with("recover:") || tree_choice(&id).is_some() {
                 return Ok(receipt);
             }
             ensure!(
@@ -346,6 +350,15 @@ impl Joined {
             )?;
             Ok(())
         };
+        if let Some((choice, ticket)) = tree_choice(&q.input_id) {
+            ensure!(owner.signed_in(), "signed-in person required");
+            self.db.write_with(|tx| {
+                Self::choose_tree(tx, session, choice, ticket)?;
+                record(tx)
+            })?;
+            self.wake_dispatch();
+            return Ok(receipt);
+        }
         if let Some(id) = q.input_id.strip_prefix("recover:") {
             let router = self.execution.as_ref().context("execution unavailable")?;
             if let Some(v) = self.db.read_with(|tx| machine::view(tx, session))? {
@@ -423,6 +436,7 @@ impl Joined {
     pub async fn recover(&self, now: u64) -> Result<Vec<String>> {
         let mut pending = Vec::new();
         if !self.db.needs_review() {
+            self.defer_notices()?;
             self.finish_retirements(&mut pending)?;
         }
         let mut work = BTreeMap::<String, Vec<String>>::new();
@@ -438,7 +452,9 @@ impl Joined {
                 {
                     work.entry(session.into()).or_default();
                 }
-                if let Some(session) = actor.strip_prefix("end:")
+                if let Some(session) = actor
+                    .strip_prefix("end:")
+                    .or_else(|| actor.strip_prefix("steer:"))
                     && self.owns(session)?
                     && self.drain_control(&actor, now).is_err()
                 {
@@ -486,6 +502,8 @@ impl Joined {
             self.retire_closed(now, &mut pending).await?;
             self.end_account_workers(&mut pending)?;
             self.continue_ends(&mut pending)?;
+            self.recover_steers(now)?;
+            self.call_notices(now).await?;
         }
         pending.sort();
         pending.dedup();

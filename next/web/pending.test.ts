@@ -112,7 +112,7 @@ test("only matching history resolves a prompt and history alone never resolves R
   ]) {
     const page = decodeRecordPage({
       tag: "record",
-      summary: { session, provider: "fixture", start: { tag: "ready" } },
+      summary: { session, provider: "fixture", title: "s", created_ms: 0, changed_ms: 0, last: 0, activity: "idle", approvals: 0, questions: 0, queued: 0, start: { tag: "ready" } },
       items: [{ prompt: id, text, state: { tag: "running" } }],
     });
     if (page instanceof Refusal) throw new Error("Invalid test record");
@@ -147,4 +147,19 @@ test("End anyway names the risk and keeps the exact stop reference", () => {
   expect(restore(store)).toEqual([q]);
   expect(description(q)).toContain("may still be running");
   expect(description(q)).toContain("will not be resent");
+});
+
+test("steering never enters the retry queue", () => {
+  const store = new BrowserStore();
+  store.setItem(
+    "matrix.pending.v1.edit",
+    JSON.stringify({
+      tag: "steer",
+      operation: "edit",
+      session: "n-a",
+      prompt: "first",
+      text: "additional",
+    }),
+  );
+  expect(restore(store)).toEqual([]);
 });

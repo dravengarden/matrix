@@ -29,7 +29,13 @@ impl Reservation {
         let attempt = self.request.attempt;
         let result = match self.request.action {
             Action::Start => link.start(&attempt).await,
-            Action::Prompt(text) => link.write(&attempt, &text).await,
+            Action::Prompt(text) => link.write_prompt(&attempt, text).await,
+            Action::Steer { worker, turn, text } => {
+                link.steer(&attempt, &worker, &turn, &text).await
+            }
+            Action::Hibernate if attempt.attempt_id.starts_with("end:idle:") => {
+                link.hibernate_idle(&attempt)
+            }
             Action::Hibernate => link.hibernate(&attempt),
             Action::Cancel => link.stop(&attempt).await,
             Action::Permission {
@@ -73,6 +79,7 @@ fn string<'a>(value: &'a Value, field: &str) -> Result<&'a str> {
 }
 
 struct Checked {
+    by: account_authority::By,
     reference: AttemptRef,
     action: Action,
     item: Option<String>,
@@ -85,6 +92,48 @@ impl Joined {
             bail!("expected command")
         };
         Ok(serde_json::from_str(&m.payload)?)
+    }
+
+    // Only the exact command in flight lacks a receipt. A later event
+    // advancing the queue must use the principal of the original operation.
+    pub(super) fn command_sender(
+        &self,
+        session: &str,
+        id: &str,
+        intake: Option<&Intake>,
+    ) -> Result<Principal> {
+        if let Some(i) = intake.filter(|i| i.id == id) {
+            return Ok(i.caller.clone());
+        }
+        self.db.read_with(|tx| {
+            let bytes: Vec<u8> = tx.query_row(
+                "SELECT principal FROM service_ops WHERE session=? AND id=?",
+                (session, id),
+                |row| row.get(0),
+            )?;
+            Ok(serde_json::from_slice(&bytes)?)
+        })
+    }
+
+    fn prompt_by(
+        &self,
+        session: &str,
+        reg: &Registration,
+        id: &str,
+        source: &Value,
+        intake: Option<&Intake>,
+    ) -> Result<account_authority::By> {
+        let sender = self.command_sender(session, id, intake)?;
+        if self.is_notice(session, id, &sender, source, intake)? {
+            return Ok(account_authority::By::Unasked);
+        }
+        ensure!(
+            source["by"] == sender.sender()
+                && (sender == reg.owner
+                    || (sender.signed_in() && matches!(reg.owner, Principal::Agent(_)))),
+            "unbound prompt"
+        );
+        Ok(sender.by())
     }
 
     fn check(
@@ -106,6 +155,7 @@ impl Joined {
         let effect = turn.proposal.effects.first().context("no effect")?;
         let data: Value = serde_json::from_str(&effect.payload)?;
         let mut item = None;
+        let by;
         let id = &effect.effect_id;
         let kind = effect.kind.as_str();
         let expected = if matches!(kind, "start_worker" | "write_prompt") {
@@ -115,6 +165,8 @@ impl Joined {
         };
         ensure!(effect.class == expected, "wrong effect class");
         let (epoch, action) = if kind == "answer_permission" {
+            by = self.command_sender(session, &turn.input_id, intake)?.by();
+            ensure!(by == account_authority::By::Person, "person required");
             let answer: a::AnswerIntent = a::decode(effect.payload.as_bytes())?;
             let input = message(&turn.input_id)?;
             ensure!(
@@ -158,7 +210,9 @@ impl Joined {
                         } else {
                             ensure!(
                                 (idle::permits_idle(&reg.provider)
-                                    && input["tag"] == "submit"
+                                    && (input["tag"] == "submit"
+                                        || (input["tag"] == "idle_wake"
+                                            && turn.input_id.starts_with("command:idle-wake/")))
                                     && reg.idle_restart)
                                     || (input["tag"] == "resume" && input["by"] == "person"),
                                 "unauthorized restart"
@@ -171,6 +225,36 @@ impl Joined {
                             && gate["provider"] == idle::provider_data(reg),
                         "wrong start"
                     );
+                    by = if input["tag"] == "submit" {
+                        let original = if turn.input_id.starts_with("command:notice-retry/") {
+                            command(string(&input["prompt"], "id")?)
+                        } else {
+                            turn.input_id.clone()
+                        };
+                        self.prompt_by(session, reg, &original, &input["prompt"], intake)?
+                    } else if input["tag"] == "idle_wake" {
+                        // The internal wake has no sender of its own. Charge the
+                        // queued prompt, including a person writing to a child.
+                        let head = string(&input, "head")?;
+                        let original = command(head);
+                        let queued = message(&original)?;
+                        ensure!(
+                            queued["tag"] == "submit" && queued["prompt"]["id"] == head,
+                            "unbound idle prompt"
+                        );
+                        self.prompt_by(session, reg, &original, &queued["prompt"], intake)?
+                    } else {
+                        let sender = self.command_sender(session, &turn.input_id, intake)?;
+                        ensure!(
+                            if input["tag"] == "create" {
+                                sender == reg.owner
+                            } else {
+                                sender.signed_in()
+                            },
+                            "unbound start"
+                        );
+                        sender.by()
+                    };
                     Action::Start
                 }
                 "write_prompt" => {
@@ -187,12 +271,12 @@ impl Joined {
                     } else {
                         &input["prompt"]
                     };
-                    ensure!(
-                        source["id"] == name && source["by"] == reg.owner.sender(),
-                        "unbound prompt"
-                    );
+                    ensure!(source["id"] == name, "unbound prompt");
+                    by = self.prompt_by(session, reg, &original, source, intake)?;
+                    let action =
+                        self.prompt_action(session, &original, string(source, "text")?, intake)?;
                     item = Some(original);
-                    Action::Prompt(string(source, "text")?.into())
+                    action
                 }
                 "stop" => {
                     let input = message(&turn.input_id)?;
@@ -207,6 +291,9 @@ impl Joined {
                         data["running"] == a.attempt_id && a.epoch == epoch,
                         "wrong stop target"
                     );
+                    let sender = self.command_sender(session, &turn.input_id, intake)?;
+                    ensure!(sender == reg.owner || sender.signed_in(), "unbound stop");
+                    by = sender.by();
                     Action::Cancel
                 }
                 _ => bail!("unsupported effect"),
@@ -228,6 +315,7 @@ impl Joined {
             ensure!(person, "person required");
         }
         Ok(Checked {
+            by,
             reference: AttemptRef {
                 attempt_id: id.clone(),
                 session: session.into(),
@@ -309,6 +397,15 @@ impl Joined {
             }
             for p in batch {
                 cursor = p.cursor;
+                if ending.is_none()
+                    && !blocked
+                    && oldest.is_none()
+                    && p.actor.strip_prefix("steer:") == Some(session)
+                    && self.pending_steer(&p.effect.effect_id)?.is_some()
+                {
+                    oldest = Some(p);
+                    continue;
+                }
                 if p.actor != actor {
                     continue;
                 }
@@ -326,6 +423,7 @@ impl Joined {
         let Some(pending) = pending else {
             return Ok(None);
         };
+        let actor = pending.actor;
         let turn = self
             .db
             .read(&actor, Some(pending.revision))?
@@ -356,8 +454,27 @@ impl Joined {
         {
             return Ok(None);
         }
-        if effect.kind == "start_worker" && !matches!((self.gate)(session), StartGate::Open) {
-            return Ok(None);
+        if effect.kind == "start_worker" {
+            let gate = (self.gate)(session);
+            let open = matches!(gate, StartGate::Open);
+            // A timed wait can end while the Machine is away. No delivery
+            // event will tell the viewer to refresh in that case.
+            let mut rt = self.runtime.lock().unwrap();
+            let changed = if open {
+                rt.gates.remove(session).is_some()
+            } else {
+                let kind = std::mem::discriminant(&gate);
+                rt.gates
+                    .insert(session.into(), kind)
+                    .is_some_and(|old| old != kind)
+            };
+            drop(rt);
+            if changed {
+                self.changed(session);
+            }
+            if !open {
+                return Ok(None);
+            }
         }
         // An unavailable provider holds only its own launch. Keep sweeping
         // other sessions and let an already-running worker finish.
@@ -378,13 +495,31 @@ impl Joined {
         } else {
             None
         };
-        let checked = if let Some((epoch, id, _)) = &ending {
+        let checked = if effect.kind == "steer" {
+            ensure!(
+                effect.class == EffectClass::NeverRepeat && actor == format!("steer:{session}"),
+                "invalid steer effect"
+            );
+            let Some((reference, action)) = self.pending_steer(&effect.effect_id)? else {
+                return Ok(None);
+            };
+            if reference.session != session || !self.steer_allowed(session, &reg)? {
+                return Ok(None);
+            }
+            Checked {
+                reference,
+                action,
+                by: account_authority::By::Person,
+                item: None,
+            }
+        } else if let Some((epoch, id, _)) = &ending {
             ensure!(
                 matches!(effect.kind.as_str(), "end_worker" | "end_cancel")
                     && effect.class == EffectClass::NeverRepeat,
                 "wrong control"
             );
             Checked {
+                by: account_authority::By::Person,
                 reference: AttemptRef {
                     session: session.into(),
                     epoch: *epoch,
@@ -425,14 +560,7 @@ impl Joined {
             } else {
                 None
             },
-            by: if ending.is_some()
-                || effect.kind == "start_worker"
-                    && self.message(session, &turn.input_id)?["tag"] == "resume"
-            {
-                account_authority::By::Person
-            } else {
-                reg.owner.by()
-            },
+            by: checked.by,
             scope: self.scope.clone(),
             db: self.db.clone(),
         }))
@@ -443,7 +571,9 @@ impl Joined {
         if waiting(outcome) {
             return Ok(());
         }
-        self.db.settle(&self.scope, attempt, outcome)
+        self.db.settle_with(&self.scope, attempt, outcome, |tx, _| {
+            calls_notice::outcome(tx, attempt, outcome, (self.now)())
+        })
     }
 }
 
@@ -468,6 +598,12 @@ impl Joined {
                 }
                 let (session, eligible) = if let Some(id) = row.actor.strip_prefix("end:") {
                     (id, self.pending_end(id).map(|v| v.is_some()))
+                } else if let Some(id) = row.actor.strip_prefix("steer:") {
+                    (
+                        id,
+                        self.pending_steer(&row.effect.effect_id)
+                            .map(|p| p.is_some()),
+                    )
                 } else if let Some(id) = row.actor.strip_prefix("session:") {
                     (
                         id,
@@ -568,17 +704,27 @@ impl Joined {
             if !self.db.needs_review() {
                 let pending = self.recover((self.now)()).await?;
                 self.recovered();
-                for session in self.pending_sessions()? {
+                // A timeout can finish More without another incoming frame.
+                link.flush_reports()
+                    .map_err(|_| anyhow::anyhow!("account reports pending"))?;
+                self.wake_queues().await?;
+                let sessions = self.pending_sessions()?;
+                let mut waiting = Vec::new();
+                for session in sessions {
                     if *stop.borrow() || stop.has_changed().is_err() {
                         return Ok(());
                     }
                     let held = pending.binary_search(&session).is_ok();
                     match self.dispatch_one(link, &session, held, &bind).await {
-                        Ok(()) if !held => self.dispatch_status(&session, false)?,
+                        Ok(()) if !held => {
+                            self.dispatch_status(&session, false)?;
+                            waiting.push(session);
+                        }
                         Ok(()) => {}
                         Err(_) => self.dispatch_status(&session, true)?,
                     }
                 }
+                self.sleep_workers(link, &waiting);
             }
             tokio::select! {
                 _ = stop.changed() => {},

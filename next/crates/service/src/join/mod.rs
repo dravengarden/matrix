@@ -1,6 +1,8 @@
 //! Native intake, followed by Pack decisions and separate, numbered dispatch.
 //! Only the fixture transport is enabled until the Machine can prove a start.
 mod account;
+pub mod calls;
+mod calls_notice;
 mod placement;
 pub(crate) mod project;
 pub use account::{AccountRefusal, PrivatePlacement, account_policy, account_refusal};
@@ -17,11 +19,22 @@ mod events;
 mod idle;
 mod obsolete;
 mod provider;
+mod sleep;
+mod wait;
+mod waking;
 pub use provider::ProviderKind;
+mod queue;
 mod recovery;
 mod reply;
 mod resume;
 pub use dispatch::Reservation;
+#[cfg(test)]
+mod gui_read;
+mod options;
+mod reads;
+mod steer;
+mod summary;
+pub(crate) mod uploads;
 mod view;
 
 use crate::{
@@ -49,10 +62,13 @@ pub enum StartGate {
     LoginPending,
     Spacing,
     Brake,
+    /// UTC deadline for a timed crash brake.
+    CrashUntil(u64),
 }
 
 #[derive(Clone)]
 pub struct Joined {
+    push: Option<session_push::Push>,
     db: Journal,
     catalog: Arc<Catalog>,
     scope: String,
@@ -63,13 +79,21 @@ pub struct Joined {
     roots: Arc<std::sync::RwLock<Option<project::Roots>>>,
     projects: Option<Arc<BTreeMap<String, project::Project>>>,
     provider_kinds: Arc<BTreeMap<String, ProviderKind>>,
+    person_prompts: bool,
+    session_options: bool,
+    steering: bool,
+    uploads: bool,
+    idle_delay: Option<std::time::Duration>,
+    runtime: Arc<std::sync::Mutex<wait::Runtime>>,
     idle_plugins: std::collections::BTreeSet<String>,
     login_generation: Arc<dyn Fn() -> Option<u64> + Send + Sync>,
+    notice_gate: Arc<dyn Fn(&str) -> bool + Send + Sync>,
     gate: Arc<dyn Fn(&str) -> StartGate + Send + Sync>,
     now: Arc<dyn Fn() -> u64 + Send + Sync>,
     recovered: Option<Arc<tokio::sync::Notify>>,
     pub(crate) floor: Arc<std::sync::OnceLock<machine_link::FloorCheck>>,
     absence: Arc<std::sync::Mutex<Option<machine_link::CheckGone>>>,
+    pub(crate) notices: tokio::sync::broadcast::Sender<String>,
     dispatch: Arc<tokio::sync::Notify>,
     active: Arc<Active>,
     pub(crate) execution: Option<Arc<crate::execution::Network>>,
@@ -125,6 +149,11 @@ fn command(id: &str) -> String {
 
 #[derive(Clone)]
 struct Intake {
+    more: Option<uploads::More>,
+    call: Option<calls::Record>,
+    notice: Option<calls_notice::Notice>,
+    initial: serde_json::Map<String, Value>,
+    edit: Option<Request>,
     restart: Option<resume::Restart>,
     input: a::Input,
     registration: Registration,
@@ -139,6 +168,7 @@ impl Joined {
     /// The fixture routes one host-approved account per journal.
     pub fn new(db: Journal, catalog: Arc<Catalog>, scope: String) -> Self {
         let service = Self {
+            push: None,
             now: Arc::new(|| {
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -149,6 +179,7 @@ impl Joined {
             }),
             floor: Default::default(),
             absence: Default::default(),
+            notices: tokio::sync::broadcast::channel(256).0,
             dispatch: Arc::default(),
             recovered: None,
             active: Arc::default(),
@@ -163,8 +194,15 @@ impl Joined {
             roots: Default::default(),
             projects: None,
             provider_kinds: Arc::default(),
+            person_prompts: false,
+            session_options: false,
+            steering: false,
+            uploads: false,
+            idle_delay: None,
+            runtime: Default::default(),
             idle_plugins: Default::default(),
             login_generation: Arc::new(|| None),
+            notice_gate: Arc::new(|_| true),
             gate: Arc::new(|_| StartGate::Held),
         };
         service.check_pending();
@@ -230,6 +268,22 @@ impl Joined {
         tokio::time::timeout(std::time::Duration::from_secs(1), drain).await??;
         Ok(())
     }
+    /// Opt in on a member before assembling the directory. Closing intake
+    /// does not revoke an already accepted command.
+    pub fn with_push(mut self, push: Option<session_push::Push>) -> Self {
+        self.push = push;
+        self
+    }
+
+    pub fn with_person_prompts(mut self) -> Self {
+        self.person_prompts = true;
+        self
+    }
+
+    pub fn with_notice_gate(mut self, gate: impl Fn(&str) -> bool + Send + Sync + 'static) -> Self {
+        self.notice_gate = Arc::new(gate);
+        self
+    }
     /// One service clock for command deadlines and the dispatcher.
     pub fn with_clock(mut self, now: impl Fn() -> u64 + Send + Sync + 'static) -> Self {
         self.now = Arc::new(now);
@@ -278,23 +332,25 @@ impl Joined {
         let Some(previous) = self.db.item(&key(session), &command.id)? else {
             return Ok(false);
         };
-        let recorded: Vec<u8> = self.db.read_with(|tx| {
-            Ok(tx.query_row(
-                "SELECT principal FROM service_ops WHERE session=? AND id=?",
-                (session, &command.id),
-                |row| row.get(0),
-            )?)
-        })?;
         ensure!(
             (!command.create || self.registration(session)?.scope == command.registration.scope)
                 && previous.input == command.input
-                && serde_json::from_slice::<Principal>(&recorded)? == command.caller,
+                && self.command_sender(session, &command.id, None)? == command.caller,
             "operation conflict"
         );
         Ok(true)
     }
 
     async fn accept(&self, caller: Principal, request: &Request) -> Result<Response> {
+        self.accept_with(caller, request, None, None).await
+    }
+    async fn accept_with(
+        &self,
+        caller: Principal,
+        request: &Request,
+        call: Option<calls::Record>,
+        notice: Option<calls_notice::Notice>,
+    ) -> Result<Response> {
         let (op, session) = request.key().context("expected command")?;
         let mut registration = self.find_registration(session)?;
         let create = matches!(request, Request::Create(_));
@@ -321,10 +377,23 @@ impl Joined {
                     && self.idle_plugins.contains(provider.digest()),
             });
         }
+        let editing = matches!(
+            request,
+            Request::Withdraw(_) | Request::Replace(_) | Request::Reorder(_)
+        );
+        ensure!(!editing || caller.signed_in(), "person required");
         let reg = registration
             .as_mut()
             .filter(|r| {
-                r.owner == caller
+                editing
+                    || r.owner == caller
+                    || (notice.is_some()
+                        && r.owner.signed_in()
+                        && matches!(request, Request::Prompt(_)))
+                    || (self.person_prompts
+                        && caller.signed_in()
+                        && matches!(r.owner, Principal::Agent(_))
+                        && matches!(request, Request::Prompt(_)))
                     || (matches!(caller, Principal::Person(_))
                         && matches!(
                             request,
@@ -343,7 +412,10 @@ impl Joined {
             self.check_provider(reg)?;
         }
         let by = caller.sender();
-        let submit = |text: &str| json!({"id":op,"text":text,"by":by});
+        let more = self.prepare_more(&caller, request)?;
+        let reference = more.as_ref().map(uploads::More::reference).transpose()?;
+        let submit =
+            |text: &str| json!({"id":op,"text":reference.as_deref().unwrap_or(text),"by":by});
         let mut restart = None;
         let message = match request {
             Request::Create(c) => {
@@ -374,12 +446,22 @@ impl Joined {
                     ensure!(by == "person", "person required");
                     body["after_stop"] = json!(choice);
                 }
-                let start = if self.db.item(&key(session), &command(op))?.is_some() {
-                    self.message(session, &command(op))?.get("start").cloned()
-                } else {
-                    self.check_login(session, reg)?;
-                    self.restart_gate(session, reg)?
-                };
+                let start =
+                    if notice.is_none() && self.db.item(&key(session), &command(op))?.is_some() {
+                        let old = self.message(session, &command(op))?;
+                        if let Some(epoch) = old.get("defer") {
+                            body["defer"] = epoch.clone();
+                        }
+                        old.get("start").cloned()
+                    } else {
+                        self.check_login(session, reg)?;
+                        if let Some(epoch) = self.db.read_with(|tx| waking::pending(tx, session))? {
+                            body["defer"] = json!(epoch);
+                            None
+                        } else {
+                            self.restart_gate(session, reg)?
+                        }
+                    };
                 if let Some(start) = start {
                     body["start"] = start;
                 }
@@ -405,10 +487,36 @@ impl Joined {
                 }
                 body
             }
+            Request::Withdraw(c) => json!({"tag":"withdraw","by":by,"prompt":c.prompt}),
+            Request::Replace(c) => json!({"tag":"replace","by":by,"prompt":c.prompt,"text":c.text}),
+            Request::Reorder(c) => {
+                json!({"tag":"reorder","by":by,"expected":c.expected,"prompts":c.prompts})
+            }
             Request::Stop(c) => json!({"tag":"stop","prompt":c.prompt}),
             _ => bail!("not a command"),
         };
+        let initial = if let Request::Create(c) = request {
+            self.creation_options(&caller, reg, c)?
+        } else {
+            Default::default()
+        };
+        // A deferred write has a durable NotWritten proof. Re-submit the
+        // same prompt under a fresh internal input, retaining one receipt.
+        let mut input_id = command(op);
+        if notice.is_some() {
+            let retired=self.db.read_with(|tx| Ok(tx.query_row(
+                "SELECT max(rowid) FROM service_retired WHERE session=? AND item=? AND reason='notice-deferred'",
+                (session,&input_id), |r|r.get::<_,Option<u64>>(0))?))?;
+            if let Some(row) = retired {
+                input_id = format!("command:notice-retry/{row}");
+            }
+        }
         let intake = Intake {
+            more,
+            call,
+            notice,
+            initial,
+            edit: editing.then(|| request.clone()),
             restart,
             input: a::Input::Message(a::Message {
                 tag: a::MessageTag::Message,
@@ -416,7 +524,7 @@ impl Joined {
             }),
             registration: reg.clone(),
             caller,
-            id: command(op),
+            id: input_id,
             create,
             choice: match request {
                 Request::Prompt(c) => c.after_stop.clone(),
@@ -537,7 +645,19 @@ impl Backend for Joined {
 impl Joined {
     async fn execute_here(&self, owner: Principal, request: Request) -> Result<Response, Problem> {
         let _submission = self.entering(&owner, &request)?;
-        let result = if let Request::EndAnyway(q) = &request {
+        let result = if let Request::Withdraw(q) = &request
+            && let Some(id) = q.prompt.strip_prefix("notice:")
+        {
+            match self.withdraw_owed(&owner, q, id) {
+                Ok(Some(receipt)) => Ok(receipt),
+                Ok(None) => self.accept(owner, &request).await,
+                Err(e) => Err(e),
+            }
+        } else if let Request::SetOption(q) = &request {
+            self.store_option(&owner, q)
+        } else if let Request::Steer(q) = &request {
+            self.steer(&owner, q)
+        } else if let Request::EndAnyway(q) = &request {
             self.end_anyway(&owner, q).await
         } else if let Request::EndWorker(q) = &request {
             self.end_worker(&owner, q)

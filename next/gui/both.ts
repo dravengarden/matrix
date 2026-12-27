@@ -74,9 +74,9 @@ export class Both {
     this.#rows = { old: shelf.read("old") ?? [], new: shelf.read("new") ?? [] };
   }
 
-  #archive: readonly Json[] | undefined;
-  archive(rows: readonly Json[]): void {
-    this.#archive = rows;
+  #deviceRows: readonly Json[] | undefined;
+  deviceOnly(rows: readonly Json[]): void {
+    this.#deviceRows = rows;
     this.missing("old");
   }
 
@@ -179,8 +179,8 @@ export class Both {
 
   #list(): void {
     const sessions = sides.flatMap((side) =>
-      side === "old" && this.#archive !== undefined
-        ? this.#archive
+      side === "old" && this.#deviceRows !== undefined
+        ? this.#deviceRows
         : this.#up.has(side)
           ? this.#rows[side]
           : this.#rows[side].map((row) => ({

@@ -1,0 +1,170 @@
+//! Only an idle, resumable worker can yield a place to another session.
+use super::*;
+use std::time::{Duration, Instant};
+
+impl Joined {
+    pub(super) fn idle_withdrawn(&self, session: &str) {
+        let mut rt = self.runtime.lock().unwrap();
+        rt.idle.remove(session);
+        // Even under place pressure, give the Machine time to report work
+        // that caused the refusal before considering a fresh decision.
+        rt.retry_idle
+            .insert(session.into(), Instant::now() + Duration::from_secs(2));
+        drop(rt);
+        self.changed(session);
+        self.wake_dispatch();
+    }
+
+    pub(super) fn host_idle(&self, reg: &Registration) -> bool {
+        self.recovered.is_some()
+            && idle::permits_idle(&reg.provider)
+            && !self.person_only(&reg.provider, Some(&reg.digest))
+            && self.idle_plugins.contains(&reg.digest)
+    }
+
+    pub(crate) fn with_idle_delay(mut self, ms: Option<u64>) -> Self {
+        self.idle_delay = ms.filter(|v| *v > 0).map(Duration::from_millis);
+        self
+    }
+
+    pub(super) fn sleep_workers<L: machine_link::Ledger>(
+        &self,
+        link: &machine_link::Link<L>,
+        pending: &[String],
+    ) {
+        let owners = {
+            let mut runtime = self.runtime.lock().unwrap();
+            runtime
+                .sent
+                .retain(|_, (_, t)| t.elapsed() < super::wait::START_TIMEOUT);
+            runtime.gates.retain(|s, _| pending.contains(s));
+            runtime
+                .retry_idle
+                .retain(|_, until| *until > Instant::now());
+            runtime.waiting.retain(|s, _| pending.contains(s));
+            runtime
+                .waiting
+                .values()
+                .find(|(_, _, holders)| !holders.is_empty())
+                .map(|(_, _, holders)| holders.clone())
+                .unwrap_or_default()
+        };
+        if self.idle_delay.is_none() && owners.is_empty() {
+            return;
+        }
+        let candidates = link.idle_workers();
+        self.runtime
+            .lock()
+            .unwrap()
+            .idle
+            .retain(|s, (w, _, _)| candidates.iter().any(|(id, worker)| id == s && w == worker));
+        // Wait for an End already in progress before asking for another place.
+        let mut pressure = !owners.is_empty() && !owners.iter().any(|s|{
+            self.db.read_with(|tx|Ok(tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM service_ends JOIN service_runs USING(session,epoch) WHERE session=?)",
+                [s],|r|r.get::<_,bool>(0))?)).unwrap_or(true)
+        });
+        for (s, w) in candidates {
+            if self.idle_delay.is_none() && (!pressure || !owners.contains(&s)) {
+                continue;
+            }
+            match self.sleep_one(&s, &w, pressure && owners.contains(&s)) {
+                Ok(true) => pressure = false,
+                Ok(false) => {}
+                Err(_) => {
+                    self.runtime.lock().unwrap().idle.remove(&s);
+                }
+            }
+        }
+    }
+
+    fn sleep_one(&self, s: &str, w: &str, pressure: bool) -> Result<bool> {
+        let v = self
+            .db
+            .read_with(|tx| machine::view(tx, s))?
+            .context("worker absent")?;
+        let b = &v.binding;
+        ensure!(
+            b.account == self.scope
+                && b.worker.as_deref() == Some(w)
+                && v.turn.is_none()
+                && v.permissions.is_empty()
+                && !v.exited
+                && !v.crashed
+                && !v.worker_fault
+                && !v.unreachable
+                && !v.held
+                && !v.uncertain_effect
+                && v.ready.is_some()
+                && v.end_refusal.is_none()
+                && !v.missing_conversation(),
+            "worker busy"
+        );
+        let reg = self.registration(s)?;
+        ensure!(
+            self.host_idle(&reg) && self.issue(s, &reg)?.is_none(),
+            "automatic restart unavailable"
+        );
+        let actor = key(s);
+        let turn = self.db.read(&actor, None)?.context("missing session")?;
+        let state: Value = serde_json::from_str(&turn.proposal.state)?;
+        let c = &state["cursor"];
+        ensure!(
+            c["phase"] == "ready"
+                && c["current"].is_null()
+                && c["queue"] == json!([])
+                && c["stopped"] != true
+                && state["decisions"] == json!([]),
+            "session busy"
+        );
+        let age = {
+            let mut runtime = self.runtime.lock().unwrap();
+            if runtime.retry_idle.contains_key(s) {
+                return Ok(false);
+            }
+            let entry = runtime
+                .idle
+                .entry(s.into())
+                .or_insert_with(|| (w.into(), v.position, Instant::now()));
+            if entry.0 != w || entry.1 != v.position {
+                *entry = (w.into(), v.position, Instant::now());
+            }
+            entry.2.elapsed()
+        };
+        if !pressure && !self.idle_delay.is_some_and(|d| age >= d) {
+            return Ok(false);
+        }
+        let target = self
+            .db
+            .read_with(|tx| anyway::latest(tx, s, &v))?
+            .context("missing worker target")?;
+        let operation = format!("idle:{}", b.epoch);
+        let q = EndWorker {
+            tag: EndWorkerTag::EndWorker,
+            operation: operation.clone(),
+            session: s.into(),
+            attempt_id: target,
+        };
+        self.enqueue_end(&q, &v, operation, |tx| {
+            // A future lookup timer is not queued work. Any due input,
+            // concurrent command or unprocessed frame invalidates this choice.
+            let p = transcript::Stream::new(s, w)?.position(tx)?;
+            ensure!(
+                p.through == v.position
+                    && p.observed == v.position
+                    && tx.query_row(
+                        "SELECT (SELECT max(revision) FROM log WHERE actor=?1)=?2
+ AND NOT EXISTS(SELECT 1 FROM deliveries WHERE recipient=?1 AND consumed IS NULL AND due_at_ms<=?6)
+ AND NOT EXISTS(SELECT 1 FROM service_ends WHERE session=?3 AND epoch=?4)
+ AND EXISTS(SELECT 1 FROM service_runs WHERE session=?3 AND epoch=?4 AND worker=?5 AND exited=0)
+ AND NOT EXISTS(SELECT 1 FROM service_cursor WHERE session=?3 AND active IS NOT NULL)",
+                        (&actor, turn.expected_rev + 1, s, b.epoch, w, (self.now)()),
+                        |r| r.get::<_, bool>(0)
+                    )?,
+                "worker changed"
+            );
+            Ok(())
+        })?;
+        Ok(true)
+    }
+}

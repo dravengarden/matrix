@@ -76,6 +76,9 @@ impl Lab {
     }
     // Feed the same native checks as a Pack proposal, with deterministic IDs.
     fn effect(&self, id: &str, action: Action) -> Attempt {
+        self.effect_as(id, action, false)
+    }
+    fn effect_as(&self, id: &str, action: Action, agent: bool) -> Attempt {
         let epoch = self
             .db
             .read_with(|tx| {
@@ -106,7 +109,7 @@ impl Lab {
                 (
                     "write_prompt",
                     "lookup",
-                    json!({"tag":"submit","prompt":{"id":id,"by":"person","text":text}}),
+                    json!({"tag":"submit","prompt":{"id":id,"by":if agent {"agent"} else {"person"},"text":text}}),
                 )
             }
             Action::Cancel => {
@@ -137,7 +140,11 @@ impl Lab {
             }),
         )
         .unwrap();
-        let owner = json!({"Person":"reader"});
+        let owner = if agent {
+            json!({"Agent":"n-parent"})
+        } else {
+            json!({"Person":"reader"})
+        };
         assert_eq!(
             db.commit_with(turn, |tx| {
                 if action == Action::Start {
@@ -152,12 +159,17 @@ impl Lab {
                         (SESSION, serde_json::to_vec(&reg)?),
                     )?;
                 }
-                if matches!(action, Action::Prompt(_)) {
-                    tx.execute(
-                        "INSERT INTO service_ops VALUES(?,?,?,?)",
-                        (SESSION, input_id, serde_json::to_vec(&owner)?, id),
-                    )?;
-                }
+                // As in actor intake, every command has a stored sender.
+                // Only a prompt links to its delivery attempt here.
+                tx.execute(
+                    "INSERT INTO service_ops(session,id,principal,attempt) VALUES(?,?,?,?)",
+                    (
+                        SESSION,
+                        input_id,
+                        serde_json::to_vec(&owner)?,
+                        matches!(action, Action::Prompt(_)).then_some(id),
+                    ),
+                )?;
                 Ok(())
             })
             .unwrap(),
@@ -175,6 +187,9 @@ fn open(link: &Line, peer: &Machine, id: &str, workers: Vec<Value>) -> Connectio
     c
 }
 fn setup(ready: bool) -> (Lab, Line) {
+    setup_as(ready, false)
+}
+fn setup_as(ready: bool, agent: bool) -> (Lab, Line) {
     let root = tempfile::tempdir().unwrap();
     let db = Journal::create(&root.path().join("db"), &root.path().join("stamp")).unwrap();
     Joined::install_events(&db).unwrap();
@@ -187,13 +202,26 @@ fn setup(ready: bool) -> (Lab, Line) {
         cat,
         store: Store::default(),
     };
-    let link = lab.line();
+    let link = if agent {
+        Link::new(
+            "node".into(),
+            account::adapter_by(
+                lab.db.clone(),
+                lab.service.clone(),
+                lab.store.clone(),
+                account_authority::By::Program,
+            ),
+            lab.store.clone(),
+        )
+    } else {
+        lab.line()
+    };
     link.enroll(enrollment()).unwrap();
     link.bind(session(SESSION, None)).unwrap();
     if ready {
         let peer = lab.peer();
         let c = open(&link, &peer, "setup", vec![]);
-        let start = lab.effect("initial", Action::Start);
+        let start = lab.effect_as("initial", Action::Start, agent);
         unknown(run(link.start(&start)));
         assert_eq!(peer.commands().len(), 1);
         link.bind(session(SESSION, Some("w"))).unwrap();
@@ -547,18 +575,25 @@ fn explicit_disconnect_before_first_byte_is_not_a_possible_write() {
 #[test]
 #[ignore = "staged Pack"]
 fn lost_ack_still_blocks_a_second_stop_of_the_same_turn() {
-    let (lab, link) = setup(true);
+    // Only an explicit person command can repeat a Stop. Exercise the
+    // non-person path with a real agent principal on every command.
+    let (lab, link) = setup_as(true, true);
     let peer = lab.peer();
     let c = open(&link, &peer, "first", vec![worker(0)]);
-    let a = lab.effect("a", Action::Prompt("t".into()));
+    let a = lab.effect_as("a", Action::Prompt("t".into()), true);
     unknown(run(link.write(&a, "t")));
     peer.deliver(&link, c, &started(1, "a"), 3).unwrap();
-    let stop = lab.effect("stop-a", Action::Cancel);
+    let stop = lab.effect_as("stop-a", Action::Cancel, true);
     unknown(run(link.stop(&stop)));
     link.disconnect(c).unwrap();
     open(&link, &peer, "again", vec![worker(1)]);
-    let second = lab.effect("stop-a-again", Action::Cancel);
-    assert!(matches!(run(link.stop(&second)),Outcome::NotWritten(n) if n.proof=="waiting-attempt"));
+    let second = lab.effect_as("stop-a-again", Action::Cancel, true);
+    let outcome = run(link.stop(&second));
+    assert!(
+        matches!(&outcome,Outcome::NotWritten(n) if n.proof=="waiting-attempt"),
+        "{outcome:?} commands {:?}",
+        peer.commands()
+    );
     assert!(lab.db.attempt(&second.attempt_id).unwrap().is_none());
     assert_eq!(peer.commands().len(), 2);
 }

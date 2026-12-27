@@ -18,6 +18,8 @@ impl Joined {
             transcript::install(tx)?;
             machine::install(tx)?;
             project::install(tx)?;
+            calls::install(tx)?;
+            steer::install(tx)?;
             obsolete::install(tx)?;
             tx.execute_batch("CREATE TABLE IF NOT EXISTS service_sessions(session TEXT PRIMARY KEY,registration BLOB NOT NULL) STRICT;
             CREATE TABLE IF NOT EXISTS service_runs (
@@ -27,6 +29,7 @@ impl Joined {
             CREATE TABLE IF NOT EXISTS service_reviews(session TEXT NOT NULL,operation TEXT NOT NULL,input_id TEXT NOT NULL,principal BLOB NOT NULL,PRIMARY KEY(session,operation)) STRICT;
             CREATE TABLE IF NOT EXISTS service_skips(session TEXT NOT NULL,sequence INTEGER NOT NULL,skipped INTEGER NOT NULL,PRIMARY KEY(session,sequence)) STRICT;
             CREATE TABLE IF NOT EXISTS service_ops(session TEXT NOT NULL,id TEXT NOT NULL,principal BLOB NOT NULL,attempt TEXT UNIQUE,PRIMARY KEY(session,id)) STRICT;
+            CREATE TABLE IF NOT EXISTS service_replacements(session TEXT NOT NULL,id TEXT NOT NULL,decision TEXT NOT NULL,PRIMARY KEY(session,id)) STRICT;
             CREATE TABLE IF NOT EXISTS service_dropped(session TEXT NOT NULL,id TEXT NOT NULL,decision TEXT NOT NULL,PRIMARY KEY(session,id)) STRICT;
             CREATE TABLE IF NOT EXISTS service_cursor (
                 session TEXT PRIMARY KEY, seq INTEGER NOT NULL, active TEXT
@@ -35,6 +38,8 @@ impl Joined {
             CREATE TABLE IF NOT EXISTS service_end (
                 attempt TEXT PRIMARY KEY, session TEXT NOT NULL, worker TEXT NOT NULL, position INTEGER NOT NULL
             ) STRICT;")?;
+tx.execute_batch("CREATE TABLE IF NOT EXISTS service_uploads(digest TEXT PRIMARY KEY,media TEXT NOT NULL,data BLOB NOT NULL) STRICT; CREATE TABLE IF NOT EXISTS service_prompt_more(session TEXT NOT NULL,id TEXT NOT NULL,body BLOB NOT NULL,PRIMARY KEY(session,id)) STRICT;")?;
+            options::install(tx)?; reads::install(tx)?;
             Ok(())
         })
     }
@@ -76,19 +81,22 @@ impl Joined {
         limit: usize,
     ) -> Result<()> {
         let stream = Stream::new(session, worker)?;
+        let mut notice = None;
         for _ in 0..limit {
             let Some(event) = self.db.read_with(|tx| Ok(stream.next(tx)?))? else {
                 break;
             };
+            notice.get_or_insert_with(|| reads::Changed(self, session));
             // Preserve unknown frames as history only, including after an upgrade.
             if event.is_opaque() {
-                self.db.write_with(|tx| Ok(stream.advance(tx, &event)?))?;
+                self.db
+                    .write_with(|tx| reads::advance(tx, session, worker, &event, now))?;
                 continue;
             }
             let Ok(body) = Body::decode(event.raw()) else {
                 self.db.write_with(|tx| {
                     machine::flag_invalid(tx, session, worker, event.sequence())?;
-                    Ok(stream.advance(tx, &event)?)
+                    reads::advance(tx, session, worker, &event, now)
                 })?;
                 continue;
             };
@@ -124,7 +132,7 @@ impl Joined {
             {
                 self.db.write_with(|tx| {
                     machine::flag(tx, session, worker, event.sequence())?;
-                    Ok(stream.advance(tx, &event)?)
+                    reads::advance(tx,session,worker,&event,now)
                 })?;
                 continue;
             }
@@ -162,7 +170,7 @@ impl Joined {
                     }
                     ensure!(tx.execute("UPDATE service_runs SET worker=?1 WHERE session=?2 AND epoch=?3 AND (worker IS NULL OR worker=?1) AND exited=0",
                         (worker,session,attempt.epoch))?==1,"wrong worker epoch");
-                    stream.advance(tx,&event)?;
+                    reads::advance(tx,session,worker,&event,now)?;
                     tx.execute("INSERT INTO service_begin VALUES(?,?,?,?)",(id,session,worker,event.sequence()))?;
                     tx.execute("INSERT INTO service_cursor VALUES(?1,?2,?3) ON CONFLICT(session) DO UPDATE SET active=?3",(session,seq,id))?;
                     Ok(())
@@ -172,7 +180,7 @@ impl Joined {
             if matches!(body, Body::Ready) {
                 self.db.write_with(|tx|{
                     ensure!(tx.execute("UPDATE service_runs SET worker=?1 WHERE session=?2 AND (worker IS NULL OR worker=?1) AND exited=0",(worker,session))?==1,"unexpected ready worker");
-                    Ok(stream.advance(tx,&event)?)
+                    reads::advance(tx,session,worker,&event,now)
                 })?;
                 continue;
             }
@@ -189,7 +197,7 @@ impl Joined {
                           ON CONFLICT(session,turn,request) DO UPDATE SET through=max(through,excluded.through)",
                           (request,seq,session,worker,turn))?;
                     }
-                    Ok(stream.advance(tx,&event)?)
+                    reads::advance(tx,session,worker,&event,now)
                 })?;
                 continue;
             }
@@ -197,7 +205,7 @@ impl Joined {
                 // No known turn owns this frame. Keep it for a person.
                 self.db.write_with(|tx| {
                     machine::flag(tx, session, worker, event.sequence())?;
-                    Ok(stream.advance(tx, &event)?)
+                    reads::advance(tx, session, worker, &event, now)
                 })?;
                 continue;
             };
@@ -271,4 +279,42 @@ pub(super) fn decision_event(
         }
         _ => anyhow::bail!("unexpected frame"),
     })
+}
+
+impl Position {
+    pub(super) fn record_push(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        session: &str,
+        push: &session_push::Push,
+    ) -> Result<()> {
+        use session_push::Kind;
+        let Some(attempt) = self.payload["source"]["attempt_id"].as_str() else {
+            return Ok(());
+        };
+        let (request, kind) = match self.payload["tag"].as_str() {
+            // Today's only question is a worker permission request.
+            Some("question") => (
+                Some(
+                    self.payload["request"]
+                        .as_str()
+                        .context("missing request")?,
+                ),
+                Kind::Approval,
+            ),
+            Some("exit") => (None, Kind::Failed),
+            Some("finished") => {
+                let frame: Value = serde_json::from_str(self.event.raw())?;
+                let reason = frame["frame"]["event"]["stop_reason"]
+                    .as_str()
+                    .unwrap_or_default();
+                let failed = reason.starts_with("error")
+                    || reason.eq_ignore_ascii_case("refusal")
+                    || reason == "failed";
+                (None, if failed { Kind::Failed } else { Kind::Finished })
+            }
+            _ => return Ok(()),
+        };
+        push.record(tx, session, attempt, request, kind)
+    }
 }

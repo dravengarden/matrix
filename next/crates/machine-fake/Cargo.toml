@@ -14,3 +14,6 @@ machine-link = { path = "../machine-link" }
 machine-wire = { path = "../machine-wire" }
 account-authority = { path = "../account-authority" }
 tokio = { version = "1", features = ["rt", "time"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }

@@ -1,6 +1,8 @@
+import { Actions, type Outcome } from "./actions.ts";
 // The GUI keeps its connection code. This object stands where its server line was
 // and answers from the new service instead.
 import { array } from "../crates/service/contract.generated.ts";
+import { prepare } from "./uploads.ts";
 import type {
   T_Approval,
   T_Entry,
@@ -8,8 +10,16 @@ import type {
   T_PageCursor,
   T_Summary,
 } from "../crates/service/contract.generated.ts";
-import { newSession, Service } from "./service.ts";
-import { type Json, type Page, Projection, shown, edgeKey, priorEdges } from "./wire.ts";
+import { CallChildren, newSession, Service } from "./service.ts";
+import {
+  type Json,
+  type Frame,
+  type Page,
+  Projection,
+  shown,
+  edgeKey,
+  priorEdges,
+} from "./wire.ts";
 
 type Send = (message: Json) => void;
 interface Known {
@@ -17,6 +27,7 @@ interface Known {
   position: number;
   projection: Projection;
   pending: Promise<void>;
+  notices: Map<string, T_Entry>;
   record: T_RecordPage | undefined;
   context: Json;
   options: unknown;
@@ -38,18 +49,22 @@ const queued = (item: T_Entry): boolean =>
     item.state.reason.tag !== "approval" &&
     item.state.reason.tag !== "unknown");
 // Text the service kept without sending. Shown as a draft, so it can be read and sent again.
-const kept = (item: T_Entry): boolean => item.state.tag === "kept";
-const row = (item: T_Entry): Json => ({
+const kept = (item: T_Entry): boolean => item.state.tag === "kept" && item.origin === undefined;
+const row = async (item: T_Entry, service: Service): Promise<Json> => ({
   id: item.prompt,
   text: item.text,
-  content: [],
-  cmid: item.prompt,
+  content: await Promise.all((item.content ?? []).map((part) => service.attachment(part))),
   ...(item.state.tag === "kept" ? { kept_reason: item.state.reason } : {}),
+  ...(item.origin === undefined
+    ? { cmid: item.prompt }
+    : { origin: { kind: "cowboy", source: "call" } }),
 });
 
 // A doubtful send is neither a draft nor a queued prompt. Keep its text
 // beside the warning without making it available to the queue dispatcher.
-function waitingReason({ state, text }: T_Entry): string[] {
+function waitingReason({ state, text, origin }: T_Entry): string[] {
+  if (origin !== undefined && state.tag === "kept")
+    return ["Call notice retained. " + state.reason + " " + text];
   const evidence = state.tag === "waiting" ? state.reason : state;
   switch (evidence.tag) {
     case "unknown":
@@ -89,8 +104,11 @@ type Receipts = Pick<Storage, "getItem" | "setItem"> & Partial<Pick<Storage, "re
 export class Matrix {
   readonly #receipts: Receipts | undefined;
   readonly #service: Service;
+  readonly #actions: Actions;
   readonly #sessions = new Map<string, Known>();
+  readonly #children = new CallChildren();
   readonly #opened = new Set<string>();
+  readonly #pending = new Map<string, string>();
   readonly #posted = new Set<string>();
   #generation = 0;
   #version = Date.now();
@@ -99,6 +117,7 @@ export class Matrix {
   constructor(service: Service, receipts?: Receipts) {
     this.#receipts = receipts;
     this.#service = service;
+    this.#actions = new Actions(service);
   }
 
   #known(session: string): Known {
@@ -108,6 +127,7 @@ export class Matrix {
       position: 0,
       projection: new Projection(),
       pending: Promise.resolve(),
+      notices: new Map(),
       record: undefined,
       context: {},
       options: undefined,
@@ -147,7 +167,10 @@ export class Matrix {
       items.push(...page.items);
       if (page.next === undefined) {
         const complete = { ...page, items };
-        this.#known(session).record = complete;
+        const known = this.#known(session);
+        known.record = complete;
+        for (const item of items)
+          if (item.origin !== undefined) known.notices.set(item.prompt, item);
         return complete;
       }
       if (page.next.position <= (after?.position ?? 0)) throw new Error("Invalid history cursor.");
@@ -157,23 +180,55 @@ export class Matrix {
 
   #meta(summary: T_Summary): Json {
     const { approvals, questions, context, start } = summary;
+    const call = this.#children.observe(summary) ? summary.call : undefined;
+    const needsPerson = call?.state === "unclear" || call?.state === "needs_person";
+    let title: string = summary.title.length > 0 ? summary.title : summary.session;
     const reasons = new Set(
       this.#sessions.get(summary.session)?.record?.items.flatMap(waitingReason),
     );
+    if (call !== undefined) {
+      const state = call.state === "needs_person" ? "needs a person" : call.state;
+      title = (call.purpose === "review" ? "Review" : "Task") + " " + state + " · " + title;
+      if (needsPerson)
+        reasons.add(
+          call.state === "unclear"
+            ? "Call outcome unclear. A person must look."
+            : "Call needs a person.",
+        );
+      if (call.notice === "owed") reasons.add("Call notice pending.");
+      if (call.notice === "dropped") reasons.add("Call notice was not sent.");
+    }
+    for (const item of this.#sessions.get(summary.session)?.record?.items ?? [])
+      for (const steer of item.steers ?? [])
+        reasons.add(
+          "Steer · " +
+            steer.state.replaceAll("_", " ") +
+            (steer.reason !== undefined ? " · " + steer.reason : "") +
+            " · " +
+            steer.text,
+        );
     if (summary.issue !== undefined) reasons.add(summary.issue.reason);
     if (start.tag !== "ready") reasons.add(start.reason ?? "Start unconfirmed.");
     if (summary.worker?.reason !== undefined) reasons.add(summary.worker.reason);
     return {
+      ...this.#actions.show(summary),
       id: summary.session,
       provider: summary.provider,
       machine_id: "local",
       cwd: summary.project ?? "",
       workspace_name: summary.project ?? summary.provider,
-      title: summary.title.length > 0 ? summary.title : summary.session,
+      title,
+      ...(call === undefined
+        ? {}
+        : { parent_session_id: summary.parent, parent_relation: "spawned" }),
       created_at_ms: summary.created_ms,
       status: status(summary),
       origin: "web",
-      ...(approvals + questions === 0 ? {} : { attention: { approvals, questions } }),
+      ...(needsPerson
+        ? { attention: { approvals, questions, other: 1 } }
+        : approvals + questions === 0
+          ? {}
+          : { attention: { approvals, questions } }),
       ...(reasons.size === 0 ? {} : { resource_wait: [...reasons].join("\n") }),
       ...this.#sessions.get(summary.session)?.context,
       ...(context === undefined ? {} : { context_used: context.used, context_size: context.size }),
@@ -203,21 +258,26 @@ export class Matrix {
     }
   }
 
-  #queue(record: T_RecordPage, confirmed: readonly string[]): Json {
+  async #queue(record: T_RecordPage, confirmed: readonly string[]): Promise<Json> {
     this.#version += 1;
     return {
       type: "sync_patch",
       state: `queue:${record.summary.session}`,
       version: this.#version,
       value: {
-        queue: record.items.filter(queued).map(row),
-        drafts: record.items.filter(kept).map(row),
+        queue: await Promise.all(
+          record.items.filter(queued).map((item) => row(item, this.#service)),
+        ),
+        drafts: await Promise.all(
+          record.items.filter(kept).map((item) => row(item, this.#service)),
+        ),
       },
       confirmed,
     };
   }
 
-  async connect(send: Send): Promise<void> {
+  async connect(send: Send, offers?: unknown): Promise<void> {
+    this.#actions.reset(offers);
     const generation = ++this.#generation;
     const rows = await this.#listing();
     if (generation !== this.#generation) return;
@@ -273,7 +333,8 @@ export class Matrix {
         const result = shown(session, frame);
         if (result.tag !== "envelope") continue;
         const key = edgeKey(result.envelope);
-        if (key !== undefined && missing.delete(key)) projection.keep(result.envelope);
+        if (key !== undefined && missing.delete(key))
+          projection.keep(result.envelope, result.notice);
       }
       before = page.events[0]?.position ?? page.first;
       if (before <= page.first) break;
@@ -290,7 +351,7 @@ export class Matrix {
       const from = page.events[0]?.position ?? page.first;
       const reached = from <= page.first;
       const rows = page.events.flatMap((event) => {
-        const result = shown(session, event);
+        const result = this.#shown(session, event);
         return result.tag === "envelope" ? [result.envelope] : [];
       });
       if (reached) return { pages, from, reached, projection: new Projection() };
@@ -303,10 +364,42 @@ export class Matrix {
     }
   }
 
+  // Only a service receipt establishes origin. A prefix is a hint that
+  // history may have advanced while the transcript request was in flight.
+  async #noticeHistory(session: string, pages: readonly Page[]): Promise<void> {
+    const known = this.#known(session);
+    if (
+      !pages.some((page) =>
+        page.events.some(
+          (e) =>
+            e.prompt?.startsWith("notice:") === true &&
+            known.record?.items.some((item) => item.prompt === e.prompt) !== true,
+        ),
+      )
+    )
+      return;
+    await this.#history(session);
+  }
+
+  #shown(session: string, event: Frame) {
+    const entry =
+      event.prompt === undefined
+        ? undefined
+        : this.#sessions.get(session)?.notices.get(event.prompt);
+    return shown(
+      session,
+      event,
+      entry?.origin === undefined
+        ? undefined
+        : { entry, href: this.#children.link(session, entry.origin.child) },
+    );
+  }
+
   async bootstrap(session: string): Promise<Json | undefined> {
     return this.#serial(session, async () => {
       const history = await this.#history(session);
       const { pages, reached, projection } = await this.#window(session);
+      await this.#noticeHistory(session, pages);
       this.#known(session).projection = projection;
       const events = pages.flatMap((page) => this.#take(session, page, false));
       this.#opened.add(session);
@@ -320,7 +413,7 @@ export class Matrix {
           ...(options === undefined
             ? []
             : [{ type: "config_options", session_id: session, options }]),
-          this.#queue(history, []),
+          await this.#queue(history, []),
           { type: "session_updated", session: this.#meta(history.summary) },
         ],
       };
@@ -329,11 +422,12 @@ export class Matrix {
 
   async older(session: string, before: number): Promise<Json> {
     const { pages, from, reached, projection } = await this.#window(session, before);
+    await this.#noticeHistory(session, pages);
     return {
       events: pages.flatMap((page) =>
         page.events.flatMap((event) => {
-          const result = shown(session, event);
-          return result.tag === "envelope" && projection.keep(result.envelope)
+          const result = this.#shown(session, event);
+          return result.tag === "envelope" && projection.keep(result.envelope, result.notice)
             ? [result.envelope]
             : [];
         }),
@@ -347,10 +441,10 @@ export class Matrix {
     const known = this.#known(session);
     const events: Json[] = [];
     for (const event of page.events) {
-      const result = shown(session, event);
+      const result = this.#shown(session, event);
       switch (result.tag) {
         case "envelope":
-          if (!known.projection.keep(result.envelope)) break;
+          if (!known.projection.keep(result.envelope, result.notice)) break;
           if (live) this.#send?.({ type: "event", envelope: result.envelope });
           else events.push(result.envelope);
           break;
@@ -391,6 +485,8 @@ export class Matrix {
         for (;;) {
           const page = await this.#service.transcript(session, { after: known.position });
           if (this.#generation !== generation) return;
+          await this.#noticeHistory(session, [page]);
+          if (this.#generation !== generation) return;
           until ??= page.last;
           this.#take(session, page, true);
           if (known.position >= until) break;
@@ -409,7 +505,7 @@ export class Matrix {
         this.#send?.({ type: "config_options", session_id: session, options: known.options });
       }
       this.#send?.({ type: "session_updated", session: this.#meta(summary) });
-      this.#send?.(this.#queue(history, []));
+      this.#send?.(await this.#queue(history, []));
     });
   }
 
@@ -431,6 +527,11 @@ export class Matrix {
     switch (message["type"]) {
       case "submit":
         return this.#submit(session, message);
+      case "set_config_option": {
+        const reason = await this.#actions.set(session, message);
+        if (reason !== undefined) this.#error(session, reason);
+        return;
+      }
       case "permission": {
         const matches = this.#known(session).record?.items.filter(
           (entry) => waitingApproval(entry)?.request === message["request_id"],
@@ -473,6 +574,19 @@ export class Matrix {
     }
   }
 
+  async steer(session: string, prompt: string, text: string, operation: string): Promise<Outcome> {
+    try {
+      return await this.#actions.steer(
+        session,
+        prompt,
+        text,
+        operation,
+        this.#receipts ?? window.localStorage,
+      );
+    } catch {
+      return { state: "unclear", reason: "Could not confirm Steer. Keep the text." };
+    }
+  }
   async #submit(session: string, message: Json): Promise<void> {
     const operation = message["cmid"];
     if (typeof operation !== "string") return this.#error(session, "Missing message ID.");
@@ -485,27 +599,71 @@ export class Matrix {
         message: reason,
       });
     const content = message["content"];
-    if (
-      (content !== undefined && (!array(content) || content.length !== 0)) ||
-      message["force"] === true ||
-      message["front"] === true ||
-      message["wrap_up"] === true
-    )
-      return reject("Only plain text for the next turn is supported.");
+    if (message["force"] === true || message["front"] === true || message["wrap_up"] === true)
+      return reject("Only submission for the next turn is supported.");
     // The GUI can replay its outbox even after a page restart. Mark before
     // calling fetch. A cut, including one before the write, permits lookup only.
     const key = "matrix.submit." + JSON.stringify([session, operation]);
     const storage =
       this.#receipts ?? (typeof window === "undefined" ? undefined : window.localStorage);
-    const already = this.#posted.has(key) || storage?.getItem(key) === "1";
+    const sent = (): boolean => this.#posted.has(key) || storage?.getItem(key) === "1";
+    // Mark an attachment synchronously, before hashing yields to another
+    // outbox replay. A replay missing any block must not post just the text.
+    const pending = (): string | undefined =>
+      storage?.getItem(key) === "" ? undefined : (storage?.getItem(key) ?? this.#pending.get(key));
+    const markPending = (mark: string): void => {
+      storage?.setItem(key, mark);
+      this.#pending.set(key, mark);
+    };
+    const hasParts = array(content) && content.length > 0;
+    if (
+      !sent() &&
+      !this.#actions.uploads &&
+      (hasParts ||
+        (typeof message["text"] === "string" &&
+          new TextEncoder().encode(message["text"]).length > 8192))
+    )
+      return reject("Attachments and long prompts are unavailable. Nothing sent.");
+    if (!sent() && pending() === undefined && hasParts) markPending("upload");
+    if (!sent() && pending() !== undefined && !hasParts)
+      return reject("Missing attachments. Nothing sent.");
+    const parts = await prepare(content ?? [], message["text"]).catch(() => undefined);
+    if (parts === undefined)
+      return reject("Check attachments and the 256 KiB text limit. Nothing sent.");
+    const refs = parts.map((p) => p.part);
+    if (!sent()) {
+      const previous = pending();
+      const mark = JSON.stringify(refs);
+      if (
+        previous !== undefined &&
+        (refs.length === 0 || (previous.startsWith("[") && previous !== mark))
+      )
+        return reject("Attachments changed. Nothing sent.");
+      if (parts.length > 0) markPending(mark);
+      for (const part of parts)
+        if (!(await this.#service.upload(part))) {
+          if (sent()) break;
+          return reject(
+            "Attachment upload not confirmed. Nothing sent. Keep the attachments and try again.",
+          );
+        }
+    }
+    const already = sent();
     if (!already) {
       storage?.setItem(key, "1");
       this.#posted.add(key);
+      this.#pending.delete(key);
     }
     const answer = await this.#service.command(
       already
         ? { tag: "lookup", operation, session }
-        : { tag: "prompt", operation, session, text: message["text"] },
+        : {
+            tag: "prompt",
+            operation,
+            session,
+            text: message["text"],
+            ...(refs.length > 0 ? { content: refs } : {}),
+          },
     );
     if (!already && answer.tag === "signed_out") {
       this.#posted.delete(key);
@@ -520,7 +678,10 @@ export class Matrix {
         response.operation === operation &&
         response.record.summary.session === session &&
         response.record.items.some(
-          (item) => item.prompt === operation && item.text === message["text"],
+          (item) =>
+            item.prompt === operation &&
+            item.text === message["text"] &&
+            JSON.stringify(item.content ?? []) === JSON.stringify(refs),
         )
       : response?.tag === "accepted" &&
         response.operation === operation &&
@@ -529,7 +690,7 @@ export class Matrix {
       return this.#error(session, "Delivery unconfirmed. Check the conversation first.");
     await this.#serial(session, async () => {
       const history = await this.#history(session);
-      this.#send?.(this.#queue(history, [operation]));
+      this.#send?.(await this.#queue(history, [operation]));
     });
   }
 

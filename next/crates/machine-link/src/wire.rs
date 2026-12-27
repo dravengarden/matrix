@@ -3,8 +3,6 @@
 use crate::{Action, Error, Request, View};
 use machine_wire::{CoreCommand, DeliveryTarget, Frame, MachineFrame, WorkerSnapshot, WorkerState};
 
-use serde_json::json;
-
 pub use machine_wire::RUNTIME_PROTOCOL_VERSION as RUNTIME;
 pub fn hello() -> MachineFrame {
     runtime(Frame::Hello {
@@ -110,18 +108,24 @@ pub fn command(
                 }
             }
             _ if s.state == WorkerState::Crashed => return Err(Error::Stale),
-            Action::Prompt(text) if idle && !text.is_empty() => CoreCommand::Prompt {
-                session_id,
-                turn_id: command_id.clone(),
-                cmid: Some(command_id.clone()),
-                command_id,
-                content: vec![json!({"type":"text","text":text})],
-                expected_worker_epoch: Some(worker_epoch),
-                trace: None,
-                echo_artifacts: false,
-                observe_subagents: false,
-                acknowledged_uncertain_sequence: None,
-            },
+            Action::Prompt(text)
+                if idle
+                    && (!text.is_empty()
+                        || matches!(text,crate::Prompt::Attached{blocks,..} if !blocks.is_empty())) =>
+            {
+                CoreCommand::Prompt {
+                    session_id,
+                    turn_id: command_id.clone(),
+                    cmid: Some(command_id.clone()),
+                    command_id,
+                    content: text.content(),
+                    expected_worker_epoch: Some(worker_epoch),
+                    trace: None,
+                    echo_artifacts: false,
+                    observe_subagents: false,
+                    acknowledged_uncertain_sequence: None,
+                }
+            }
             Action::Hibernate
                 if idle
                     && stream.permissions.is_empty()
@@ -137,6 +141,25 @@ pub fn command(
                     session_id,
                     command_id,
                     expected_worker_epoch: Some(worker_epoch),
+                }
+            }
+            Action::Steer { worker, turn, text }
+                if worker == &worker_epoch
+                    && stream.turn() == Some(turn)
+                    && s.current_turn_id.as_ref() == Some(turn)
+                    && s.supports_current_turn
+                    && !s.native_cycle_active
+                    && !text.trim().is_empty()
+                    && !text.trim_start().starts_with('/') =>
+            {
+                CoreCommand::Steer {
+                    session_id,
+                    worker_epoch,
+                    turn_id: turn.clone(),
+                    content: vec![serde_json::json!({"type":"text","text":text})],
+                    cmid: command_id.clone(),
+                    command_id,
+                    next_checkpoint: false,
                 }
             }
             Action::Cancel => {

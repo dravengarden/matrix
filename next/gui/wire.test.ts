@@ -593,3 +593,137 @@ test("kept text carries the service reason in its draft and session", async () =
   expect(value).toContain('"kept_reason":"Start refused"');
   expect(value).toContain("full text");
 });
+test("lost 5 MiB PUT reply repeats only the upload, a lost prompt reply permits lookup only", async () => {
+  const data = new Uint8Array(5 * 1024 * 1024);
+  const digest = Buffer.from(await crypto.subtle.digest("SHA-256", data)).toString("hex");
+  const content = [
+    { type: "image", data: Buffer.from(data).toString("base64"), mimeType: "image/png" },
+  ];
+  const calls: string[] = [];
+  const commands: Json[] = [];
+  const saved = new Map<string, string>();
+  const page = async () => {
+    const line = new Matrix(
+      new Service(async (path, init) => {
+        if (init.method === "PUT") {
+          calls.push(path);
+          if (calls.length === 1) throw new Error("lost receipt");
+          return Response.json({ digest, bytes: data.length, media: "image/png" });
+        }
+        const body = parse(init.body);
+        if (body["tag"] === "list") return Response.json(listing);
+        commands.push(body);
+        throw new Error("lost answer");
+      }),
+      {
+        getItem: (key) => saved.get(key) ?? null,
+        setItem: (key, value) => {
+          saved.set(key, value);
+        },
+      },
+    );
+    await line.connect(() => {}, { uploads: true });
+    return line;
+  };
+  const msg = { type: "submit", session_id: session, cmid: "image", text: "look", content };
+  await (await page()).receive(msg);
+  await (await page()).receive(msg);
+  expect(calls).toEqual(["/v1/uploads/" + digest, "/v1/uploads/" + digest]);
+  expect(commands).toEqual([
+    {
+      tag: "prompt",
+      operation: "image",
+      session,
+      text: "look",
+      content: [{ type: "image", name: "image", digest }],
+    },
+    { tag: "lookup", operation: "image", session },
+  ]);
+});
+test("a missing or mismatched upload receipt sends no prompt", async () => {
+  let writes = 0;
+  const line = new Matrix(
+    new Service(async (path, init) => {
+      if (init.method === "PUT")
+        return Response.json({ digest: "wrong", bytes: 1, media: "image/png" });
+      if (parse(init.body)["tag"] === "list") return Response.json(listing);
+      writes++;
+      throw new Error(path);
+    }),
+  );
+  await line.connect(() => {}, { uploads: true });
+  await line.receive({
+    type: "submit",
+    session_id: session,
+    cmid: "mixed",
+    text: "keep",
+    content: [{ type: "image", data: "YQ==", mimeType: "image/png" }],
+  });
+  expect(writes).toBe(0);
+});
+
+test("an outbox replay missing its image cannot overtake hashing or a lost PUT", async () => {
+  const calls: unknown[] = [];
+  const line = new Matrix(
+    new Service(async (_path, init) => {
+      if (init.method === "PUT") throw new Error("cut");
+      const body = parse(init.body);
+      if (body["tag"] === "list") return Response.json(listing);
+      calls.push(body["tag"]);
+      throw new Error("unexpected command");
+    }),
+  );
+  await line.connect(() => {}, { uploads: true });
+  const msg = { type: "submit", session_id: session, cmid: "same", text: "inspect" };
+  const full = line.receive({
+    ...msg,
+    content: [{ type: "image", data: "YQ==", mimeType: "image/png" }],
+  });
+  await line.receive(msg);
+  await full;
+  await line.receive(msg);
+  expect(calls).toEqual([]);
+});
+
+test("composer text blocks accompany inline images and files but never replace missing bytes", async () => {
+  const commands: Json[] = [];
+  const line = new Matrix(
+    new Service(async (path, init) => {
+      if (init.method === "PUT")
+        return Response.json({
+          digest: path.split("/").at(-1),
+          bytes: 1,
+          media: new Headers(init.headers).get("content-type"),
+        });
+      const body = parse(init.body);
+      if (body["tag"] === "list") return Response.json(listing);
+      commands.push(body);
+      throw new Error("cut");
+    }),
+  );
+  await line.connect(() => {}, { uploads: true });
+  const text = "before![photo](matrix-att:one)after";
+  const msg = { type: "submit", session_id: session, cmid: "mixed", text };
+  await line.receive({
+    ...msg,
+    content: [
+      { type: "text", text: "before" },
+      { type: "image", mimeType: "image/png", data: "YQ==" },
+      { type: "text", text: "after" },
+      {
+        type: "resource",
+        resource: { uri: "attachment:///two%20words.txt", mimeType: "text/plain", text: "b" },
+      },
+    ],
+  });
+  await line.receive({ ...msg, cmid: "stripped", content: [] });
+  expect(commands).toHaveLength(1);
+  expect(commands[0]).toMatchObject({
+    operation: "mixed",
+    text,
+    content: [
+      { type: "image", name: "image" },
+      { type: "file", name: "two words.txt" },
+    ],
+  });
+});

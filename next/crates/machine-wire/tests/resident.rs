@@ -220,7 +220,7 @@ fn all_release_event_tags_have_a_path() {
     for event in observations()
         .into_iter()
         .chain(profiles())
-        .chain([workspace])
+        .chain([workspace, json!({"event":"managed_call","request_id":"r","grant":{"grant_id":"g","parent_session_id":"n-p","agent_api":true,"agent_actions":true},"action":{"kind":"agent_status"}})])
     {
         machine_tags.insert(event["event"].as_str().unwrap().to_owned());
         round_trip(FromPeer::Machine, &machine(event));

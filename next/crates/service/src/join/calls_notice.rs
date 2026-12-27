@@ -1,0 +1,462 @@
+//! First rest owes one fixed notice. The parent command consumes that debt
+//! in its own intake transaction, including when the response is lost.
+use super::*;
+use rusqlite::{OptionalExtension, Transaction};
+
+fn rest(tx: &Transaction<'_>, id: &str, state: &str, now: u64) -> Result<()> {
+    let result = match state {
+        "unclear" => "unclear, a person must look",
+        "needs_person" => "a person must look",
+        other => other,
+    };
+    let text = format!("Call {id} ended: {result}. Read it with calls.result.");
+    let changed = tx.execute(
+        "UPDATE agent_calls SET state=?,ended_ms=?,notice_text=?,notice='owed'
+        WHERE call=? AND state='open'",
+        (state, now, text, id),
+    )?;
+    if changed == 0 && matches!(state, "finished" | "failed" | "stopped") {
+        tx.execute(
+            "UPDATE agent_calls SET state=? WHERE call=? AND state IN ('unclear','needs_person')",
+            (state, id),
+        )?;
+    }
+    Ok(())
+}
+
+pub(super) fn ended(
+    tx: &Transaction<'_>,
+    session: &str,
+    attempt: &str,
+    event: &events::Position,
+    now: u64,
+) -> Result<()> {
+    let id: Option<String> = tx
+        .query_row(
+            "SELECT call FROM service_ops o JOIN agent_calls c
+        ON c.child=o.session AND o.id='command:'||c.prompt WHERE o.session=? AND o.attempt=?",
+            (session, attempt),
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(id) = id else { return Ok(()) };
+    let raw: Value = serde_json::from_str(event.event.raw())?;
+    let state = if event.payload["tag"] == "exit" {
+        "failed"
+    } else {
+        match raw["frame"]["event"]["stop_reason"].as_str() {
+            Some("cancelled" | "canceled" | "stopped") => "stopped",
+            Some("end_turn" | "completed" | "stop") => "finished",
+            Some(reason)
+                if reason.starts_with("error") || reason.eq_ignore_ascii_case("refusal") =>
+            {
+                "failed"
+            }
+            _ => "unclear",
+        }
+    };
+    rest(tx, &id, state, now)
+}
+
+pub(super) fn outcome(
+    tx: &Transaction<'_>,
+    attempt: &a::Attempt,
+    outcome: &a::Outcome,
+    now: u64,
+) -> Result<()> {
+    let state = match outcome {
+        a::Outcome::Unknown(_) => return Ok(()),
+        a::Outcome::NotWritten(_) => "failed",
+        a::Outcome::Written(_) => return Ok(()),
+    };
+    let id:Option<String>=tx.query_row("SELECT c.call FROM agent_calls c JOIN service_ops o
+        ON o.session=c.child AND o.id='command:'||c.prompt
+        WHERE c.child=?1 AND (o.attempt=?2 OR (o.attempt IS NULL AND c.state='open' AND EXISTS(
+            SELECT 1 FROM effects e JOIN log l ON e.receipt=l.receipt JOIN service_runs r ON r.revision=l.revision
+            WHERE e.effect_id=?2 AND l.actor='session:'||?1 AND r.session=?1)))",
+        (&attempt.session,&attempt.attempt_id),|r|r.get(0)).optional()?;
+    if let Some(id) = id {
+        rest(tx, &id, state, now)?;
+    }
+    Ok(())
+}
+
+#[derive(Clone)]
+pub(super) struct Notice {
+    id: String,
+    child: String,
+    text: String,
+    fence: calls::Fence,
+}
+impl Notice {
+    pub(super) fn save(&self, tx: &Transaction<'_>, scope: &str, parent: &str) -> Result<()> {
+        ensure!(
+            self.fence == calls::Fence::read(tx, scope)? && available(tx, parent)?,
+            "notice held"
+        );
+        ensure!(tx.execute("UPDATE agent_calls SET notice='queued' WHERE call=? AND caller=? AND child=? AND notice_text=? AND notice='owed'",
+            (&self.id,parent,&self.child,&self.text))?==1,"notice changed");
+        Ok(())
+    }
+}
+
+fn available(tx: &Transaction<'_>, parent: &str) -> Result<bool> {
+    if machine::pending_review(tx, parent)?.is_some() {
+        return Ok(false);
+    }
+    if tx.query_row("SELECT EXISTS(SELECT 1 FROM service_runs r WHERE r.session=? AND
+        (r.exited=1 OR EXISTS(SELECT 1 FROM service_ends e WHERE e.session=r.session AND e.epoch=r.epoch)))",[parent],|r|r.get::<_,bool>(0))?{
+        return Joined::confirmed_idle(tx,parent)
+    }
+    Ok(machine::view(tx, parent)?.is_none_or(|v| {
+        !v.held
+            && !v.unreachable
+            && !v.uncertain_effect
+            && !v.worker_fault
+            && !v.crashed
+            && !v.exited
+    }))
+}
+
+pub(super) fn origin(tx: &Transaction<'_>, parent: &str, op: &str) -> Result<Option<CallOrigin>> {
+    let Some(id) = op.strip_prefix("notice:") else {
+        return Ok(None);
+    };
+    Ok(tx
+        .query_row(
+            "SELECT call,child FROM agent_calls WHERE caller=? AND call=? AND notice='queued'",
+            (parent, id),
+            |r| {
+                Ok(CallOrigin {
+                    call: r.get(0)?,
+                    child: r.get(1)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
+impl Joined {
+    pub(super) fn is_notice(
+        &self,
+        parent: &str,
+        id: &str,
+        sender: &Principal,
+        source: &Value,
+        intake: Option<&Intake>,
+    ) -> Result<bool> {
+        let Some(call) = id.strip_prefix("command:notice:") else {
+            return Ok(false);
+        };
+        let Principal::Agent(child) = sender else {
+            return Ok(false);
+        };
+        let status = if intake.is_some_and(|i| i.notice.as_ref().is_some_and(|n| n.id == call)) {
+            "owed"
+        } else {
+            "queued"
+        };
+        Ok(source["by"]=="agent" && self.db.read_with(|tx|Ok(tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM agent_calls WHERE caller=? AND call=? AND child=? AND notice=? AND notice_text=?)",
+            (parent,call,child,status,source["text"].as_str().unwrap_or_default()),|r|r.get(0))?))?)
+    }
+
+    async fn queue_notice(&self, parent: &str, n: Notice) -> Result<()> {
+        let reg = self.registration(parent)?;
+        self.check_provider(&reg)?;
+        ensure!(
+            reg.owner.signed_in()
+                && self.execution.is_none()
+                && matches!((self.gate)(parent), StartGate::Open)
+                && (self.notice_gate)(parent)
+                && !self.blocked(parent)?
+                && self.db.read_with(|tx| available(tx, parent))?,
+            "caller held"
+        );
+        let req = Request::Prompt(Prompt {
+            content: None,
+            tag: PromptTag::Prompt,
+            operation: format!("notice:{}", n.id),
+            session: parent.into(),
+            text: n.text.clone(),
+            after_stop: None,
+        });
+        let by = Principal::Agent(n.child.clone());
+        let _submission = self
+            .entering(&by, &req)
+            .map_err(|_| anyhow::anyhow!("busy"))?;
+        self.accept_with(by, &req, None, Some(n)).await?;
+        Ok(())
+    }
+
+    fn await_answer(&self, call: &str, attempt: &a::Attempt, now: u64) -> Result<()> {
+        let id = &attempt.attempt_id;
+        let inspect = |tx: &Transaction<'_>| -> Result<(Option<u64>, bool)> {
+            let since = tx
+                .query_row(
+                    "SELECT since_ms FROM agent_call_wait WHERE attempt=?",
+                    [id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let gone = tx.query_row(
+                "SELECT EXISTS(
+                SELECT 1 FROM service_runs WHERE session=?1 AND epoch=?2 AND exited=1
+                UNION ALL SELECT 1 FROM service_exits WHERE session=?1 AND epoch=?2)",
+                (&attempt.session, attempt.epoch),
+                |r| r.get(0),
+            )?;
+            Ok((since, gone))
+        };
+        let (since, gone) = self.db.read_with(inspect)?;
+        if !gone && since.is_some_and(|t| now.saturating_sub(t) < 60_000) {
+            return Ok(());
+        }
+        // Older claims have no timestamp. Give them a full window on first sight.
+        let changed = self.db.write_with(|tx| {
+            tx.execute(
+                "INSERT OR IGNORE INTO agent_call_wait VALUES(?,?)",
+                (id, now),
+            )?;
+            let (since, gone) = inspect(tx)?;
+            if !gone && now.saturating_sub(since.context("missing attempt time")?) < 60_000 {
+                return Ok(false);
+            }
+            let bytes: Option<Vec<u8>> = tx
+                .query_row(
+                    "SELECT outcome FROM attempts WHERE attempt_id=?1 AND
+                NOT EXISTS(SELECT 1 FROM service_begin WHERE attempt=?1)",
+                    [id],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .flatten();
+            if let Some(bytes) = bytes
+                && matches!(a::decode::<a::Outcome>(&bytes)?, a::Outcome::Unknown(_))
+            {
+                rest(tx, call, "unclear", now)?;
+                return Ok(true);
+            }
+            Ok(false)
+        })?;
+        if changed {
+            self.changed(&attempt.session);
+        }
+        Ok(())
+    }
+
+    fn resting(
+        &self,
+        call: &str,
+        child: &str,
+        prompt: &str,
+        now: u64,
+    ) -> Result<Option<&'static str>> {
+        let status = self.prompt_status(child, &command(prompt))?;
+        if let ledger::Status::Recorded(ref attempt, a::Outcome::Unknown(_)) = status {
+            self.await_answer(call, attempt, now)?;
+            return Ok(None);
+        }
+        if matches!(status, ledger::Status::Possible(_)) {
+            return Ok(None);
+        }
+        let reg = self.registration(child)?;
+        let summary = self.summary(child, &reg)?;
+        if let Start::Unknown(ref u) = summary.start {
+            if let Some((_, attempt, _)) = self.db.attempt(&u.attempt_id)? {
+                self.await_answer(call, &attempt, now)?;
+            }
+            return Ok(None);
+        }
+        if let Start::Starting(ref u) = summary.start {
+            if let Some((_, attempt, Some(a::Outcome::Unknown(_)))) =
+                self.db.attempt(&u.attempt_id)?
+            {
+                self.await_answer(call, &attempt, now)?;
+            }
+            return Ok(None);
+        }
+        if matches!(
+            status,
+            ledger::Status::Recorded(_, a::Outcome::NotWritten(_))
+        ) || matches!(summary.start, Start::Refused(_))
+        {
+            return Ok(Some("failed"));
+        }
+        if self.db.read_with(|tx| {
+            Ok(tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM service_dropped WHERE session=? AND id=?)",
+                (child, command(prompt)),
+                |r| r.get(0),
+            )?)
+        })? {
+            return Ok(Some("stopped"));
+        }
+        if matches!((self.gate)(child), StartGate::AccountHold) {
+            let manual = self.db.read_with(|tx| {
+                let bytes: Option<Vec<u8>> = tx
+                    .query_row(
+                        "SELECT state FROM snapshots WHERE scope=?",
+                        [&self.scope],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                let Some(bytes) = bytes else { return Ok(true) };
+                let state = account_authority::State::read(&bytes).map_err(anyhow::Error::msg)?;
+                Ok(state
+                    .holds
+                    .iter()
+                    .any(|h| h.lift != account_authority::Lift::Time))
+            })?;
+            if manual {
+                return Ok(Some("needs_person"));
+            }
+        }
+        Ok((self.blocked(child)?
+            || summary.issue.is_some_and(|i| {
+                i.state == IssueState::Held
+                    && !i.input_id.starts_with("worker:")
+                    && i.input_id != "floor"
+            }))
+        .then_some("needs_person"))
+    }
+
+    pub(super) async fn call_notices(&self, now: u64) -> Result<()> {
+        // One account sweep handles its own children, then its own parents.
+        let mut after = 0u64;
+        loop {
+            let rows=self.db.read_with(|tx|{
+                let mut stmt=tx.prepare("SELECT rowid,call,child,prompt FROM agent_calls WHERE account=? AND state='open' AND rowid>? ORDER BY rowid LIMIT 32")?;
+                Ok(stmt.query_map((&self.scope,after),|r|Ok((r.get::<_,u64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?)))?.collect::<rusqlite::Result<Vec<_>>>()?)
+            })?;
+            if rows.is_empty() {
+                break;
+            }
+            for (pos, id, child, prompt) in rows {
+                after = pos;
+                if let Ok(Some(state)) = self.resting(&id, &child, &prompt, now) {
+                    self.db.write_with(|tx| rest(tx, &id, state, now))?;
+                    self.changed(&child);
+                }
+            }
+        }
+        let mut after = 0u64;
+        loop {
+            let rows=self.db.read_with(|tx|{
+                let mut stmt=tx.prepare("SELECT rowid,call,caller,child,notice_text FROM agent_calls WHERE notice='owed' AND rowid>? ORDER BY rowid LIMIT 32")?;
+                Ok(stmt.query_map([after],|r|Ok((r.get::<_,u64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?)))?.collect::<rusqlite::Result<Vec<_>>>()?)
+            })?;
+            if rows.is_empty() {
+                break;
+            }
+            for (pos, id, parent, child, text) in rows {
+                after = pos;
+                if !self.owns(&parent)? {
+                    continue;
+                }
+                let fence = self
+                    .db
+                    .read_with(|tx| calls::Fence::read(tx, &self.scope))?;
+                // A refusal or uncertain reply leaves the ledger authoritative.
+                if self
+                    .queue_notice(
+                        &parent,
+                        Notice {
+                            id,
+                            child: child.clone(),
+                            text,
+                            fence,
+                        },
+                    )
+                    .await
+                    .is_ok()
+                {
+                    self.changed(&child);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Joined {
+    // A preview is not a reservation. Another turn can spend the last
+    // point between queueing and dispatch. Compete for the very same
+    // claim as the writer, never touch a claimed or uncertain attempt.
+    pub(super) fn defer_notices(&self) -> Result<()> {
+        let waiting=self.db.read_with(|tx|{
+            let mut q=tx.prepare("SELECT c.caller,c.call,o.attempt FROM agent_calls c JOIN service_ops o
+                ON o.session=c.caller AND o.id='command:notice:'||c.call
+                WHERE c.notice='queued' AND o.attempt IS NOT NULL AND NOT EXISTS(SELECT 1 FROM attempts WHERE attempt_id=o.attempt)")?;
+            Ok(q.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?)
+        })?;
+        for (parent, call, id) in waiting {
+            if !self.owns(&parent)? || (self.notice_gate)(&parent) {
+                continue;
+            }
+            let Some(ticket) = self.reserve(&parent)? else {
+                continue;
+            };
+            let a = &ticket.request().attempt;
+            if ticket.by() != account_authority::By::Unasked || a.attempt_id != id {
+                continue;
+            }
+            let reference = a::AttemptRef {
+                session: parent.clone(),
+                epoch: a.epoch,
+                attempt_id: id.clone(),
+            };
+            let result=self.db.claim_with(&self.scope,&ticket.actor,Some(&ticket.item),&reference,|tx,_|{
+                ensure!(tx.execute("UPDATE agent_calls SET notice='owed' WHERE call=? AND caller=? AND notice='queued'",(&call,&parent))?==1,CHANGED);
+                let op=format!("command:notice:{call}");
+                ensure!(tx.execute("UPDATE service_ops SET attempt=NULL WHERE session=? AND id=? AND attempt=?",(&parent,&op,&id))?==1,CHANGED);
+                tx.execute("INSERT INTO service_retired VALUES(?,?,?,'notice-deferred',1)",(&id,&parent,&op))?;
+                Ok(())
+            });
+            if result.is_ok() {
+                self.changed(&parent)
+            } else if self.db.attempt(&id)?.is_none() {
+                result?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn withdraw_owed(
+        &self,
+        owner: &Principal,
+        q: &Withdraw,
+        call: &str,
+    ) -> Result<Option<Response>> {
+        ensure!(owner.signed_in(), "person required");
+        if !self.db.read_with(|tx|Ok(tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM agent_calls WHERE caller=? AND call=? AND notice IN ('owed','dropped'))",
+            (&q.session,call),|r|r.get::<_,bool>(0))?))? {return Ok(None)}
+        ensure!(!self.db.needs_review(), "review required");
+        let s = &q.session;
+        let principal = serde_json::to_vec(&("withdraw_notice", owner))?;
+        let child=self.db.write_with(|tx|{
+            if let Some((id,by))=tx.query_row("SELECT input_id,principal FROM service_reviews WHERE session=? AND operation=?",
+                (s,&q.operation),|r|Ok((r.get::<_,String>(0)?,r.get::<_,Vec<u8>>(1)?))).optional()? {
+                ensure!(id==q.prompt && by==principal,"operation conflict");
+                return Ok(None)
+            }
+            ensure!(!tx.query_row("SELECT EXISTS(SELECT 1 FROM service_ops WHERE session=? AND id=?)",
+                (s,command(&q.operation)),|r|r.get::<_,bool>(0))?,"operation conflict");
+            let child=tx.query_row("UPDATE agent_calls SET notice='dropped' WHERE caller=? AND call=? AND notice='owed' RETURNING child",
+                (s,call),|r|r.get::<_,String>(0)).optional()?.context("not accepted: notice no longer owed")?;
+            tx.execute("INSERT INTO service_reviews VALUES(?,?,?,?)",(s,&q.operation,&q.prompt,principal))?;
+            Ok(Some(child))
+        })?;
+        if let Some(child) = child {
+            self.changed(&child);
+        }
+        Ok(Some(Response::Accepted(Accepted {
+            tag: AcceptedTag::Accepted,
+            session: s.clone(),
+            operation: q.operation.clone(),
+            start: None,
+        })))
+    }
+}

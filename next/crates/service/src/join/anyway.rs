@@ -49,27 +49,35 @@ impl Joined {
             .iter()
             .map(|w| w.session_id.as_str())
             .collect::<std::collections::BTreeSet<_>>();
-        self.db.write_with(|tx| {
-            for w in workers {
-                super::answers::inventory(tx, &self.scope, w)?;
-            }
-            let mut stmt = tx.prepare("SELECT session FROM service_runs WHERE exited=0")?;
-            for s in stmt.query_map([], |r| r.get::<_, String>(0))? {
-                let s = s?;
-                if !seen.contains(s.as_str())
-                    && let Some(v) = machine::view(tx, &s)?
-                    && v.binding.account == self.scope
-                    && v.binding.worker.is_some()
-                    && !v.exited
-                    && !v.unreachable
-                {
-                    let mut next = v.clone();
-                    next.unreachable = true;
-                    machine::save(tx, Some(&v), &next)?;
+        self.db
+            .write_with(|tx| {
+                let mut changed = Vec::new();
+                for w in workers {
+                    super::answers::inventory(tx, &self.scope, w)?;
                 }
-            }
-            Ok(())
-        })
+                let mut stmt = tx.prepare("SELECT session FROM service_runs WHERE exited=0")?;
+                for s in stmt.query_map([], |r| r.get::<_, String>(0))? {
+                    let s = s?;
+                    if !seen.contains(s.as_str())
+                        && let Some(v) = machine::view(tx, &s)?
+                        && v.binding.account == self.scope
+                        && v.binding.worker.is_some()
+                        && !v.exited
+                        && !v.unreachable
+                    {
+                        let mut next = v.clone();
+                        next.unreachable = true;
+                        machine::save(tx, Some(&v), &next)?;
+                        changed.push(s);
+                    }
+                }
+                Ok(changed)
+            })
+            .map(|sessions| {
+                for s in sessions {
+                    self.changed(&s);
+                }
+            })
     }
 
     pub(super) fn late(&self, s: &str, w: &str, raw: &str) -> Result<bool> {
@@ -90,6 +98,9 @@ impl Joined {
             let held = |input_id, reason: &str| Some(InputIssue {
                 input_id, state: IssueState::Held, reason: reason.into(),
             });
+            if let Some(id)=super::waking::unconfirmed(tx,s)? {
+                return Ok(held(id,"Worker hibernation is unconfirmed. Prompts are queued until the Machine reports this worker."));
+            }
             if let Some(v)=machine::view(tx,s)?.filter(|v|!v.exited)
                 && let Some(id)=tx.query_row("SELECT effect FROM service_ends WHERE session=? AND epoch=? AND worker=?
                   AND NOT EXISTS(SELECT 1 FROM attempts WHERE attempt_id=effect)",(s,v.binding.epoch,v.end_epoch()),|r|r.get::<_,String>(0)).optional()? {

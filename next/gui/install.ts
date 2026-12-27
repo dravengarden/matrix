@@ -12,28 +12,16 @@ import type { Json } from "./wire.ts";
 import { installPlacements, supported } from "./placements.ts";
 import { accountAction } from "./address.ts";
 import { signedTransport } from "./proof.ts";
-import { Archive, deviceDataset, validDataset, localTransport, locked, openMain } from "./off.ts";
+import {
+  deviceRows,
+  deviceDataset,
+  validDataset,
+  localTransport,
+  locked,
+  openMain,
+} from "./off.ts";
 const migrating = document.currentScript?.dataset["old"] !== "off";
 const main = document.currentScript?.dataset["main"];
-function archiveNotice(message: string): void {
-  let notice = document.querySelector("[data-archive-notice]");
-  if (notice === null) {
-    const box = document.createElement("aside");
-    box.dataset["archiveNotice"] = "";
-    box.setAttribute("role", "status");
-    box.style.cssText =
-      "pointer-events:none;position:fixed;top:env(safe-area-inset-top,0px);left:50%;transform:translateX(-50%);width:min(90%,32rem);padding:10px;background:Canvas;color:CanvasText;z-index:2147483646;border:1px solid;border-radius:6px";
-    const close = document.createElement("button");
-    close.style.pointerEvents = "auto";
-    close.textContent = "Dismiss";
-    close.onclick = () => box.remove();
-    box.append(document.createElement("div"), close);
-    document.body.append(box);
-    notice = box;
-  }
-  if (notice.firstElementChild !== null) notice.firstElementChild.textContent = message;
-}
-const archive = new Archive(archiveNotice);
 let descriptor: Json | undefined;
 if (!migrating) localTransport();
 else signedTransport(() => principal() !== undefined && saved().read("old") !== undefined);
@@ -42,6 +30,14 @@ const Native = globalThis.WebSocket;
 
 const json = (error: string, status = 503): Response => Response.json({ error }, { status });
 let active: Line | undefined;
+Object.assign(globalThis, {
+  matrixSteer: async (session: string, prompt: string, text: string, operation: string) => {
+    const matrix = active?.connected();
+    return matrix === undefined
+      ? { state: "not_delivered", reason: away("new") }
+      : matrix.steer(session, prompt, text, operation);
+  },
+});
 function activate(line: Line): void {
   active = line;
 }
@@ -155,7 +151,7 @@ async function old(req: Request): Promise<Response> {
           });
       }
     }
-    return archive.read(req, call);
+    return json("Only the copy on this device is available.", 410);
   }
   const keep = req.method === "GET" && boot.has(path);
   const response = await network(req).catch(() => undefined);
@@ -285,14 +281,6 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
   if (url.origin !== location.origin || !url.pathname.startsWith("/api/"))
     return network(input, init);
   const req = new Request(input instanceof Request ? input : url, init);
-  // Helper IDs are opaque and may contain encoded slashes. Only R11
-  // understands them. Archive.read verifies the parent and rebuilds the query.
-  if (
-    !migrating &&
-    req.method === "GET" &&
-    /^\/api\/sessions\/[^/]+\/subagents\/[^/]+\/transcript$/.test(url.pathname)
-  )
-    return old(req);
   switch (await inspect(req.clone())) {
     case "old":
       return old(req);
@@ -417,20 +405,30 @@ class Line extends EventTarget {
     try {
       if (!(await check(this.#end.signal))) return this.#lost("new");
       if (!migrating) {
-        await archive.load(call);
         if (this.#end.signal.aborted || state !== "ready") return this.#lost("new");
-        this.#both.archive(archive.rows(saved().read("old") ?? []));
+        this.#both.deviceOnly(deviceRows(saved().read("old") ?? []));
       }
+      const offers = network("/v1/projects", {
+        cache: "no-store",
+        redirect: "error",
+        signal: AbortSignal.any([this.#end.signal, AbortSignal.timeout(2500)]),
+      })
+        .then(async (r): Promise<unknown> => (r.ok ? await r.json() : undefined))
+        .catch(() => undefined);
       const notices = this.#matrix.watch(this.#end.signal);
       // The first line proves the connection. Notices start before the list is read.
       if ((await notices.next()).done === true) throw new Error("watch");
-      await this.#matrix.connect((message) => {
-        // While the old server exists, titles, order, folders and Machines come from there.
-        const shared =
-          message["type"] === "machines" ||
-          (message["type"] === "sync_patch" && !String(message["state"]).startsWith("queue:"));
-        if (!this.#end.signal.aborted && !(migrating && shared)) this.#both.receive("new", message);
-      });
+      await this.#matrix.connect(
+        (message) => {
+          // While the old server exists, titles, order, folders and Machines come from there.
+          const shared =
+            message["type"] === "machines" ||
+            (message["type"] === "sync_patch" && !String(message["state"]).startsWith("queue:"));
+          if (!this.#end.signal.aborted && !(migrating && shared))
+            this.#both.receive("new", message);
+        },
+        await offers,
+      );
       for await (const session of notices) {
         if (session === null) this.#both.receive("new", { type: "ping" });
         else if (session.startsWith("n-")) await this.#matrix.changed(session);
@@ -513,19 +511,6 @@ if (!migrating) {
           return;
         }
         localStorage.removeItem("cowboy:auth-status-cache");
-        window.addEventListener(
-          "error",
-          (event) => {
-            if (event.target instanceof HTMLImageElement) {
-              const url = new URL(event.target.src, location.href);
-              if (url.origin === location.origin && url.pathname.startsWith("/api/artifacts/")) {
-                event.target.alt = "Attachment unavailable in the archive.";
-                archiveNotice(event.target.alt);
-              }
-            }
-          },
-          true,
-        );
         installPlacements({ saved: saved(), call, create });
         openMain(main);
       })

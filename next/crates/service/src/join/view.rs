@@ -80,6 +80,11 @@ impl Joined {
                         tag: RefusedTag::Refused,
                         reason: n.proof,
                     }),
+                    Some((_, _, Some(Outcome::Unknown(_))))
+                        if self.live_start(session, &e.effect_id) =>
+                    {
+                        starting(&e.effect_id)
+                    }
                     Some((_, _, Some(Outcome::Unknown(_)))) => {
                         Start::Unknown(unknown(session, &e.effect_id))
                     }
@@ -88,6 +93,18 @@ impl Joined {
                         reason: floor.clone().unwrap_or_default(),
                     }),
                     None => match (self.gate)(session) {
+                        StartGate::CrashUntil(ms) => Start::Pending(Pending {
+                            tag: PendingTag::Waiting,
+                            reason: format!(
+                                "waiting after crashes until {:02}:{:02} UTC",
+                                ms / 3_600_000 % 24,
+                                ms / 60_000 % 60
+                            ),
+                        }),
+                        StartGate::Brake => Start::Held(Held {
+                            tag: HeldTag::Held,
+                            reason: "Crash brake needs a person to review it.".into(),
+                        }),
                         StartGate::LoginPending => Start::Held(Held {
                             tag: HeldTag::Held,
                             reason: "Waiting for login confirmation before starting.".into(),
@@ -96,7 +113,9 @@ impl Joined {
                             tag: HeldTag::Held,
                             reason: "Account is on hold.".into(),
                         }),
-                        _ => starting(&e.effect_id),
+                        _ => self
+                            .waiting_start(session, &e.effect_id)
+                            .unwrap_or_else(|| starting(&e.effect_id)),
                     },
                     Some((_, _, None)) => starting(&e.effect_id),
                 },
@@ -134,6 +153,9 @@ impl Joined {
                 _ => {}
             }
         }
+        if issue.is_none() && reg.project().is_some() {
+            issue = self.project_issue(session)?;
+        }
         if issue.is_none() {
             issue = workspace.map(|reason| InputIssue {
                 input_id: "workspace".into(),
@@ -141,7 +163,21 @@ impl Joined {
                 reason,
             });
         }
-        Ok(Summary {
+        let mut summary = Summary {
+            parent: None,
+            call: None,
+            calls_open: None,
+            steer: None,
+            options: None,
+            title: String::new(),
+            created_ms: 0,
+            changed_ms: 0,
+            last: 0,
+            activity: Activity::Idle,
+            approvals: 0,
+            questions: 0,
+            queued: 0,
+            context: None,
             project: reg.project().map(str::to_owned),
             worker: None,
             issue: issue.or_else(|| {
@@ -154,7 +190,23 @@ impl Joined {
             session: session.into(),
             provider: reg.provider.clone(),
             start,
-        })
+        };
+        self.describe(&mut summary, reg)?;
+        self.option_issue(&mut summary)?;
+        Ok(summary)
+    }
+
+    pub(super) fn open_question(&self, session: &str, id: &str, d: &Value) -> Result<bool> {
+        let q = &d["question"];
+        Ok((d["closed"].is_null() || d["closed"] == false)
+            && (d["answer_id"].is_null() || self.reopen_answer(session, d)?)
+            && q["source"]["attempt_id"] == id
+            && !self.closed(
+                session,
+                id,
+                q["request"].as_str().unwrap_or_default(),
+                q["source"]["sequence"].as_u64().unwrap_or(u64::MAX),
+            )?)
     }
 
     fn visible(&self, session: &str, status: Status, state: &Value) -> Result<Visible> {
@@ -225,17 +277,7 @@ impl Joined {
                 // A question the worker closed itself must not hide a later one.
                 let mut open = None;
                 for d in state["decisions"].as_array().into_iter().flatten() {
-                    let q = &d["question"];
-                    if (d["closed"].is_null() || d["closed"] == false)
-                        && (d["answer_id"].is_null() || self.reopen_answer(session, d)?)
-                        && q["source"]["attempt_id"] == id
-                        && !self.closed(
-                            session,
-                            &id,
-                            q["request"].as_str().unwrap_or_default(),
-                            q["source"]["sequence"].as_u64().unwrap_or(u64::MAX),
-                        )?
-                    {
+                    if self.open_question(session, &id, d)? {
                         open = Some(d);
                         break;
                     }
@@ -294,10 +336,12 @@ impl Joined {
 
     fn page(&self, session: &str, reg: &Registration, after: u64) -> Result<RecordPage> {
         let mut operations=self.db.read_with(|tx|{
-            let mut stmt=tx.prepare("SELECT o.rowid,o.id,d.id IS NOT NULL FROM service_ops o LEFT JOIN service_dropped d USING(session,id) WHERE o.session=? AND o.rowid>? ORDER BY o.rowid LIMIT 33")?;
+            let mut stmt=tx.prepare("SELECT o.rowid,o.id,d.id IS NOT NULL FROM service_ops o LEFT JOIN service_dropped d USING(session,id) WHERE o.session=? AND o.rowid>? AND o.id NOT GLOB 'command:notice-retry/*'
+             AND NOT EXISTS(SELECT 1 FROM agent_calls c WHERE c.caller=o.session AND c.call=substr(o.id,16) AND o.id GLOB 'command:notice:*' AND c.notice IN ('owed','dropped') AND EXISTS(SELECT 1 FROM service_retired WHERE session=o.session AND item=o.id AND reason='notice-deferred'))
+             ORDER BY o.rowid LIMIT 33")?;
             Ok(stmt.query_map((session,after),|row|Ok((row.get::<_,u64>(0)?,row.get::<_,String>(1)?,row.get::<_,bool>(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?)
         })?;
-        let next = (operations.len() > 32).then(|| PageCursor {
+        let mut next = (operations.len() > 32).then(|| PageCursor {
             position: operations[31].0,
         });
         operations.truncate(32);
@@ -313,7 +357,10 @@ impl Joined {
             .filter(|i| i.state == IssueState::Held)
             .map(|i| i.reason.clone());
         let mut items = Vec::new();
-        for (_, id, dropped) in operations {
+        // Leave space for replies and approval details even on pages with
+        // long, heavily escaped prompts. Resume before the first omitted row.
+        let mut budget = crate::MAX_RESPONSE / 2;
+        for (position, id, dropped) in operations {
             let op = id.strip_prefix("command:").context("invalid operation")?;
             let data = self.message(session, &id)?;
             let Some(text) = data["first"]["text"]
@@ -322,13 +369,35 @@ impl Joined {
             else {
                 continue;
             };
+            let more = self.more(session, &id, text)?;
+            let text =
+                self.effective_text(session, &id, more.as_ref().map_or(text, |m| &m.text))?;
+            let content = more.and_then(|m| m.content);
+            let steers = self.steers(session, op)?;
+            let size = serde_json::to_vec(&(&text, &content, &steers))?.len();
+            if size > budget && !items.is_empty() {
+                next = Some(PageCursor {
+                    position: position - 1,
+                });
+                break;
+            }
+            budget = budget.saturating_sub(size);
+            let origin = if op.starts_with("notice:") {
+                self.db
+                    .read_with(|tx| calls_notice::origin(tx, session, op))?
+            } else {
+                None
+            };
             if dropped {
                 items.push(Entry {
+                    content,
+                    origin,
+                    steers: None,
                     prompt: op.into(),
-                    text: text.into(),
+                    text,
                     state: Visible::Kept(Kept {
                         tag: KeptTag::Kept,
-                        reason: "Dropped from the stopped queue by a person.".into(),
+                        reason: "Removed from the queue by a person.".into(),
                     }),
                 });
                 continue;
@@ -376,8 +445,11 @@ impl Joined {
                 });
             }
             items.push(Entry {
+                content,
+                origin,
+                steers,
                 prompt: op.into(),
-                text: text.into(),
+                text,
                 state: visible,
             });
         }
@@ -390,6 +462,9 @@ impl Joined {
             None
         };
         Ok(RecordPage {
+            queue: serde_json::from_value(state["cursor"]["queue"].clone())
+                .ok()
+                .map(|prompts| QueueView { prompts }),
             stopped_queue,
             next,
             tag: RecordTag::Record,
@@ -424,8 +499,18 @@ impl Joined {
                 })?;
                 if let Some(id) = id {
                     let body = self.message(session, &id)?;
+                    let original = body["first"]["text"]
+                        .as_str()
+                        .or_else(|| body["prompt"]["text"].as_str())
+                        .context("missing prompt")?;
                     ensure!(
-                        body["first"]["text"] != text && body["prompt"]["text"] != text,
+                        self.effective_text(
+                            session,
+                            &id,
+                            self.more(session, &id, original)?
+                                .as_ref()
+                                .map_or(original, |m| &m.text)
+                        )? != text,
                         "unknown attempt"
                     );
                 }
@@ -435,6 +520,8 @@ impl Joined {
 
     pub(super) fn check_action(&self, session: &str, r: &Request) -> Result<()> {
         match r {
+            Request::Withdraw(_) | Request::Reorder(_) => return Ok(()),
+            Request::Replace(x) => return self.check_prompt(session, &x.text),
             Request::Prompt(x) => return self.check_prompt(session, &x.text),
             Request::Resume(_) => {
                 ensure!(
@@ -484,15 +571,15 @@ impl Joined {
                 let reg=serde_json::from_slice(&row.get::<_,Vec<u8>>(2)?)?;
                 if can_read(owner,&reg) && (self.selected.is_none() || self.member(&reg).is_some()){
                     out.push((row.get::<_,u64>(0)?,row.get::<_,String>(1)?,reg));
-                    if out.len()==65 {break;}
+                    if out.len()==201 {break;}
                 }
             }
             Ok(out)
         })?;
-        let next = (directory.len() > 64).then(|| PageCursor {
-            position: directory[63].0,
+        let next = (directory.len() > 200).then(|| PageCursor {
+            position: directory[199].0,
         });
-        directory.truncate(64);
+        directory.truncate(200);
         let sessions = directory
             .into_iter()
             .map(|(_, session, reg)| {
@@ -550,12 +637,14 @@ impl Joined {
             Request::Lookup(q) => {
                 // Check receipt existence before reading the page. A restored
                 // journal awaiting review cannot prove non-acceptance.
+                let mut target = command(&q.operation);
+                let receipt = self.db.item(&key(session), &target)?;
+                if let Some(prompt) = self.steer_prompt(session, &q.operation)? {
+                    target = command(&prompt);
+                }
                 let known = q.operation == reg.creation
                     || self.review_exists(session, &q.operation)?
-                    || self
-                        .db
-                        .item(&key(session), &command(&q.operation))?
-                        .is_some()
+                    || receipt.is_some()
                     || self
                         .db
                         .attempt(&q.operation)?
@@ -564,11 +653,21 @@ impl Joined {
                     ensure!(!self.db.needs_review(), "review required");
                     bail!("never accepted");
                 }
+                // An edit does not add a second prompt to history. Anchor
+                // lookup at the edited submission, even after later edits.
+                if let Some(item) = receipt
+                    && let a::Input::Message(m) = item.input
+                {
+                    let body: Value = serde_json::from_str(&m.payload)?;
+                    if matches!(body["tag"].as_str(), Some("replace" | "withdraw")) {
+                        target = command(body["prompt"].as_str().context("missing prompt")?);
+                    }
+                }
                 self.db.read_with(|tx| {
                     Ok(tx.query_row(
                         "SELECT coalesce(min(rowid)-1,0) FROM service_ops
                          WHERE session=? AND (attempt=? OR id=?)",
-                        (session, &q.operation, command(&q.operation)),
+                        (session, &q.operation, target),
                         |row| row.get(0),
                     )?)
                 })?
@@ -578,6 +677,9 @@ impl Joined {
         let mut page = self.page(session, &reg, after)?;
         if matches!(owner, Principal::Person(_)) && matches!(r, Request::History(_)) {
             page.summary.worker = self.worker_view(session)?;
+            if page.summary.activity == Activity::Busy {
+                page.summary.steer = self.steer_target(session, &reg)?;
+            }
             if let Some(worker) = &mut page.summary.worker
                 && worker.state == WorkerState::Ended
                 && self.finishing_end(session)?

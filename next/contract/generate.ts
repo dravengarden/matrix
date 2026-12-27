@@ -17,6 +17,8 @@ function typeOf(d: Descriptor, name: string, t: Shape): string {
         quote(d.namespace + "." + name) +
         " }"
       );
+    case "json":
+      return `null | boolean | number | string | readonly ${typeName(name)}[] | { readonly [key: string]: ${typeName(name)} }`;
     case "bool":
       return "boolean";
     case "int64":
@@ -56,6 +58,7 @@ function guard(t: Shape): string | undefined {
       return `typeof raw === "string" && raw.isWellFormed() && ${t.nonblank === true ? "/[^\\p{White_Space}]/u.test(raw) && " : ""}Array.from(raw).length <= ${t.max}`;
     case "token":
       return `typeof raw === "string" && raw.length > 0 && raw.length <= ${t.max} && ${quote(t.first)}.includes(raw.charAt(0)) && Array.from(raw.slice(1)).every(c => ${quote(t.rest)}.includes(c))`;
+    case "json":
     case "bool":
     case "int64":
     case "const":
@@ -101,6 +104,28 @@ function body(d: Descriptor, t: Shape, name: string): string {
     case "finite":
     case "int":
       return "return make" + name + "(raw);";
+    case "json":
+      return `let remaining = ${t.max};
+  function valid(value: unknown, depth: number): value is ${typeName(name)} {
+    if (depth > 32 || --remaining < 0) return false;
+    if (value === null || typeof value === "boolean") return true;
+    if (typeof value === "number") return Math.abs(value) <= Number.MAX_SAFE_INTEGER;
+    if (typeof value === "string") {
+      remaining -= value.length;
+      return remaining >= 0 && value.isWellFormed();
+    }
+    if (array(value)) {
+      for (const v of value) if (!valid(v, depth + 1)) return false;
+      return true;
+    }
+    if (!record(value)) return false;
+    for (const key of Object.keys(value)) {
+      remaining -= key.length;
+      if (!key.isWellFormed() || !valid(value[key], depth + 1)) return false;
+    }
+    return true;
+  }
+  return valid(raw, 0) && new TextEncoder().encode(JSON.stringify(raw)).length <= ${t.max} ? raw : refusal;`;
     case "bool":
       return 'return typeof raw === "boolean" ? raw : refusal;';
     case "int64":
@@ -176,7 +201,7 @@ function record(raw: unknown): raw is Readonly<Record<string, unknown>> {
 }`,
   ];
   const entries = Object.entries(d.types);
-  if (entries.some(([, t]) => t.kind === "list"))
+  if (entries.some(([, t]) => t.kind === "list" || t.kind === "json"))
     out.push(
       "function array(raw: unknown): raw is readonly unknown[] { return Array.isArray(raw); }",
     );
@@ -264,7 +289,8 @@ export function modules(d: Descriptor): ReadonlyMap<string, string> {
       imports.add("Refusal");
       if (guard(t) !== undefined) imports.add("brand");
       if (t.kind === "object" || t.kind === "map" || t.kind === "union") imports.add("record");
-      if (t.kind === "list") imports.add("array");
+      if (t.kind === "list" || t.kind === "json") imports.add("array");
+      if (t.kind === "json") imports.add("record");
       if (block.includes(" refusal")) imports.add("refusal");
       const deps =
         "item" in t

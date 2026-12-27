@@ -54,7 +54,13 @@ test("old line stays usable after sign-out, no automatic create or draft replay 
       removeItem: (key: string) => store.delete(key),
     },
   };
-  for (const k of [...Object.keys(globals), "matrixNewAccess", "navigator", "CowboyDeviceProof"])
+  for (const k of [
+    ...Object.keys(globals),
+    "matrixNewAccess",
+    "matrixSteer",
+    "navigator",
+    "CowboyDeviceProof",
+  ])
     originals.set(k, Object.getOwnPropertyDescriptor(globalThis, k));
   try {
     Object.assign(globalThis, globals);

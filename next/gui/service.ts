@@ -9,6 +9,7 @@ import {
   decodeResponse,
   Refusal,
   type T_Response,
+  type T_Summary,
 } from "../crates/service/contract.generated.ts";
 import type { Page } from "./wire.ts";
 
@@ -30,7 +31,14 @@ const post = (body: unknown): RequestInit => ({
   body: JSON.stringify(body),
 });
 
+import { put, restore } from "./uploads.ts";
 export class Service {
+  upload(item: Parameters<typeof put>[1]): ReturnType<typeof put> {
+    return put(this.#call, item);
+  }
+  attachment(item: Parameters<typeof restore>[1]): ReturnType<typeof restore> {
+    return restore(this.#call, item);
+  }
   readonly #call: Call;
   constructor(call: Call) {
     this.#call = call;
@@ -152,4 +160,31 @@ export class Service {
 
 export function newSession(id: string): boolean {
   return id.startsWith("n-") && id.length > 2;
+}
+
+// A continued child can have a different current call. Use the stable
+// parent-scoped receipt even on a cold page, without a prior list entry.
+export class CallChildren {
+  observe({ parent, call, session }: T_Summary): boolean {
+    return (
+      parent !== undefined &&
+      call !== undefined &&
+      newSession(parent) &&
+      newSession(session) &&
+      parent !== session
+    );
+  }
+  link(parent: string, child: string): string | undefined {
+    if (
+      !newSession(parent) ||
+      parent === child ||
+      !/^n-[a-zA-Z0-9_-]{1,126}$/.test(child) ||
+      typeof location === "undefined" ||
+      location.protocol !== "https:"
+    )
+      return undefined;
+    const url = new URL("/", location.origin);
+    url.searchParams.set("session", child);
+    return url.href;
+  }
 }

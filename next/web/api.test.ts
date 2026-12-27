@@ -17,7 +17,7 @@ import {
 
 const prompt = { tag: "prompt", operation: "op", session: "s", text: "hello" };
 const receipt = { tag: "accepted", session: "s", operation: "op" };
-const summary = { session: "s", provider: "fixture", start: { tag: "ready" } };
+const summary = { session: "s", provider: "fixture", title: "s", created_ms: 0, changed_ms: 0, last: 0, activity: "idle", approvals: 0, questions: 0, queued: 0, start: { tag: "ready" } };
 function answer(data: unknown, status = 200) {
   return async () => Response.json(data, { status });
 }
@@ -342,4 +342,14 @@ test("in-progress writes and lookups stay unconfirmed without a retry", async ()
     ).rejects.toBeInstanceOf(InProgress);
   }
   expect(calls).toBe(2);
+});
+
+test("stored confirms only the requested session option", async () => {
+  const edit = { tag: "set_option", session: "s", operation: "op", option: "model", value: "small" };
+  const stored = { ...receipt, tag: "stored" };
+  expect<unknown>(await command(edit, answer(stored))).toEqual(stored);
+  for (const wrong of [receipt, { ...stored, session: "other" }, { ...stored, operation: "other" }]) {
+    await expect(command(edit, answer(wrong))).rejects.toThrow();
+  }
+  await expect(command(prompt, answer(stored))).rejects.toThrow();
 });

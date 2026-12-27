@@ -25,6 +25,7 @@ impl Joined {
             };
             let stream = transcript::Stream::new(session, &worker)?;
             let mut after = begin;
+            let mut last = None;
             let mut reply = String::new();
             let mut skip = offset;
             let mut left = 8193;
@@ -39,8 +40,16 @@ impl Joined {
                     if event.is_opaque() {
                         continue;
                     }
-                    if let body::Body::Text(text) = body::Body::decode(event.raw())? {
-                        for c in text.chars() {
+                    if let body::Body::Text(text, message) = body::Body::decode(event.raw())? {
+                        let separator = if last.is_some() && message.is_some() && last != message {
+                            "\n\n"
+                        } else {
+                            ""
+                        };
+                        if message.is_some() {
+                            last = message;
+                        }
+                        for c in separator.chars().chain(text.chars()) {
                             if skip > 0 {
                                 skip -= 1;
                                 continue;

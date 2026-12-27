@@ -259,3 +259,40 @@ test("a missing create releases the dialog only on a definitive lookup, never by
   expect(sent).toEqual(["create", "lookup", "lookup", "lookup", "lookup"]);
   expect(JSON.stringify([...store.values()])).toContain("first");
 });
+test("only an explicit service offer admits first model and effort preferences", async () => {
+  for (const enabled of [false, true]) {
+    const sent: unknown[] = [];
+    const creation = new Creation({
+      read: () => null,
+      write: () => {},
+      side: () => "new",
+      old: async () => {
+        throw new Error("wrong side");
+      },
+      call: async (path, init) => {
+        if (path === "/v1/projects")
+          return Response.json({
+            session_options: enabled,
+            projects: [{ name: "demo", machine: "m" }],
+            accounts: [{ scope: "a", provider: "codex", machine: "m" }],
+          });
+        sent.push(JSON.parse(typeof init.body === "string" ? init.body : ""));
+        throw new Error("lost");
+      },
+    });
+    await creation.handle(
+      post(
+        JSON.stringify({
+          provider: "codex",
+          project: "demo",
+          provider_account_id: "a",
+          machine_id: "m",
+          model: "small",
+          effort: "low",
+        }),
+      ),
+    );
+    if (enabled) expect(sent).toMatchObject([{ model: "small", effort: "low" }]);
+    else expect(sent).toHaveLength(0);
+  }
+});

@@ -59,21 +59,33 @@ impl Joined {
         })
     }
 
+    // A terminal event can precede the broker snapshot. A planned exit
+    // alone cannot authorize a new process. Check the exact control again
+    // when committing the proposed start.
+    pub(super) fn confirmed_idle(tx: &Transaction<'_>, s: &str) -> Result<bool> {
+        Ok(tx.query_row(
+          "SELECT EXISTS(SELECT 1 FROM service_runs r WHERE r.session=? AND restart=1 AND exited=1
+           AND (idle_position IS NOT NULL OR EXISTS(
+             SELECT 1 FROM service_ends e JOIN service_hibernated h USING(session,worker,effect)
+             WHERE e.session=r.session AND e.epoch=r.epoch AND e.worker=r.worker
+             AND e.effect GLOB 'end:idle:*')))",[s],|r|r.get(0))?)
+    }
+
     pub(super) fn restart_gate(
         &self,
         session: &str,
         reg: &mut Registration,
     ) -> Result<Option<Value>> {
-        if !reg.idle_restart || !permits_idle(&reg.provider) {
+        if !permits_idle(&reg.provider)
+            || !self.db.read_with(|tx| Self::confirmed_idle(tx, session))?
+        {
             return Ok(None);
         }
-        let eligible = self.db.read_with(|tx| {
-            Ok(tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM service_runs WHERE session=? AND restart=1 AND exited=1)",
-            [session],|r|r.get::<_,bool>(0))?)
-        })?;
-        if !eligible {
-            return Ok(None);
+        if !reg.idle_restart {
+            if !self.host_idle(reg) {
+                return Ok(None);
+            }
+            reg.idle_restart = true;
         }
         let Ok(pin) = self.catalog.pin(&reg.provider) else {
             return Ok(None);
@@ -125,7 +137,9 @@ impl Joined {
                     )
                     .optional()?;
                 match old {
-                    Some((prior, Some(worker), true, auto)) if explicit || auto => {
+                    Some((prior, Some(worker), true, auto))
+                        if explicit || (auto && Self::confirmed_idle(tx, session)?) =>
+                    {
                         ensure!(
                             !machine::view(tx, session)?.is_some_and(|v| v.missing_conversation()),
                             "not accepted: the previous provider conversation cannot be resumed"
@@ -189,6 +203,13 @@ impl Joined {
             tx.execute("INSERT INTO service_runs(session,revision,epoch) VALUES(?,?,?) ON CONFLICT(session) DO UPDATE SET revision=excluded.revision,epoch=excluded.epoch,worker=NULL,exited=0,idle_position=NULL,restart=0",(session,revision,epoch))?;
         } else if let a::Input::Message(m) = &i.input {
             let body: Value = serde_json::from_str(&m.payload)?;
+            if body["tag"] == "submit" {
+                if let Some(epoch) = body["defer"].as_u64() {
+                    ensure!(tx.execute("INSERT OR REPLACE INTO service_idle_queue SELECT session,epoch FROM service_runs WHERE session=? AND epoch=?", (session,epoch))?==1,CHANGED);
+                    return Ok(());
+                }
+                ensure!(waking::pending(tx, session)?.is_none(), BUSY);
+            }
             if body["tag"] == "submit" || body["tag"] == "resume" {
                 tx.execute(
                     "UPDATE service_runs SET restart=0 WHERE session=?",
@@ -214,7 +235,9 @@ impl Joined {
             (session,worker),|r|Ok((r.get::<_,u64>(0)?,r.get::<_,u64>(1)?,r.get::<_,Option<u64>>(2)?))
         ).optional()?))?;
         let Some((epoch, revision, planned)) = binding else {
-            return self.db.write_with(|tx| Ok(stream.advance(tx, &event)?));
+            return self
+                .db
+                .write_with(|tx| reads::advance(tx, session, worker, &event, now));
         };
         let start = self
             .db
@@ -234,7 +257,13 @@ impl Joined {
                     && a.session == session
                     && matches!(result, Some(a::Outcome::Written(_)))
             });
-        let normal = proven && planned == Some(event.sequence());
+        let normal = proven && (planned==Some(event.sequence()) ||
+            (matches!(body::Body::decode(event.raw())?,body::Body::Exit(machine_wire::WorkerState::Exited))
+            && self.db.read_with(|tx| Ok(tx.query_row(
+              "SELECT EXISTS(SELECT 1 FROM service_ends e JOIN link_targets t ON t.id=e.effect
+               WHERE e.session=? AND e.worker=? AND e.epoch=? AND e.effect GLOB 'end:idle:*'
+               AND t.worker=e.worker AND t.action=?)",
+              (session,worker,epoch,serde_json::to_vec(&machine_link::Action::Hibernate)?),|r|r.get::<_,bool>(0))?))?));
         let sequence = self.db.read_with(|tx| Ok(stream.candidate(tx)?))?;
         let payload = json!({"tag":"exit","source":{"session":session,"epoch":epoch,"sequence":sequence},"normal_idle":normal});
         let pos = events::Position {

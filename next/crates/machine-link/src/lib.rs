@@ -13,7 +13,7 @@ pub use machine_floor::Vendor;
 pub type FloorCheck = Arc<dyn Fn(Vendor) -> Result<(), String> + Send + Sync>;
 pub use connection::execution::{Execution, Line};
 pub use connection::{Challenge, Connection, Link, Trust};
-pub use view::{Action, Receipt, Request, Session, View, question_key};
+pub use view::{Action, Prompt, Receipt, Request, Session, View, question_key};
 
 use account_authority::{Authority, Clock, Signal, Store};
 use std::sync::Arc;
@@ -83,6 +83,9 @@ pub type CheckGone =
 /// mutation must compare the supplied binding and position in its transaction.
 /// A recorded outcome and its actor inbox entry always commit together.
 pub trait Ledger: Send {
+    fn calls_allowed(&self, _session: &Session) -> bool {
+        false
+    }
     /// Transport for the authenticated Machine, shared across its accounts.
     fn execution(&self) -> Option<Arc<dyn Execution>>;
     /// Required placement for the committed account, independent of whether
@@ -96,6 +99,10 @@ pub trait Ledger: Send {
     fn register_check(&self, _check: CheckGone) {}
     fn late(&self, _session: &str, _epoch: &str, _text: &str) -> Result<bool, Error> {
         Ok(false)
+    }
+    /// A fresh live snapshot on reconnect or a pre-stop refusal of an idle End.
+    fn idle_returned(&self, _view: &View, _refused: Option<&str>) -> Result<(), Error> {
+        Ok(())
     }
     fn hibernated(&self, _view: &View, _last: u64) -> Result<(), Error> {
         Ok(())
@@ -119,6 +126,19 @@ pub trait Ledger: Send {
     fn observe(&mut self, _view: &View, _position: u64) -> Result<(), Error> {
         Ok(())
     }
+    fn initial_options(
+        &self,
+        _session: &str,
+    ) -> Result<Option<serde_json::Map<String, serde_json::Value>>, Error> {
+        Ok(None)
+    }
+    fn before_prompt(
+        &self,
+        _request: &Request,
+        _view: &View,
+    ) -> Result<Option<(Self::Guard, machine_wire::CoreCommand)>, Error> {
+        Ok(None)
+    }
     fn admission(&self, request: &Request) -> Result<Admission, Error>;
     /// Classify against the pinned program rules. Check the source and
     /// placement, never interpret an arbitrary error string as authority.
@@ -127,6 +147,9 @@ pub trait Ledger: Send {
         machine: &str,
         frame: &machine_wire::MachineFrame,
     ) -> Result<Vec<(String, Signal)>, Error>;
+    fn line_closed(&self) -> Result<(), Error> {
+        Ok(())
+    }
     fn pending_report(&self) -> Result<Option<PendingReport>, Error>;
     fn reported(&mut self, report: &PendingReport) -> Result<(), Error>;
     fn bind(
@@ -199,6 +222,9 @@ fn unknown() -> Outcome {
 }
 
 impl<L: Ledger> Link<L> {
+    pub async fn write_prompt(&self, attempt: &Attempt, prompt: Prompt) -> Outcome {
+        self.deliver(attempt, Action::Prompt(prompt)).await
+    }
     /// Provision a session from the service's checked placement. The numeric
     /// attempt epoch and the worker's opaque epoch are distinct.
     pub fn bind(&self, session: Session) -> Result<(), Error> {
@@ -236,6 +262,17 @@ impl<L: Ledger> Link<L> {
     }
     pub fn hibernate(&self, attempt: &Attempt) -> Outcome {
         self.perform(attempt, Action::Hibernate)
+    }
+    pub async fn steer(&self, a: &Attempt, worker: &str, turn: &str, text: &str) -> Outcome {
+        self.deliver(
+            a,
+            Action::Steer {
+                worker: worker.into(),
+                turn: turn.into(),
+                text: text.into(),
+            },
+        )
+        .await
     }
     pub fn stop_session(&self, attempt: &Attempt) -> Outcome {
         self.perform(attempt, Action::StopSession)

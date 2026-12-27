@@ -25,6 +25,8 @@ pub(super) struct Question {
 #[serde(tag = "sessionUpdate", rename_all = "snake_case")]
 enum Update {
     AgentMessageChunk {
+        #[serde(default, rename = "messageId")]
+        message_id: Option<serde_json::Value>,
         content: Content,
     },
     #[serde(other)]
@@ -49,7 +51,7 @@ pub(super) enum Body {
     Exit(WorkerState),
     Ask(Question),
     Resolved(String),
-    Text(String),
+    Text(String, Option<serde_json::Value>),
     Observation,
 }
 
@@ -119,7 +121,8 @@ impl Body {
             Wire::Update { update, .. } => match serde_json::from_value(update.clone())? {
                 Update::AgentMessageChunk {
                     content: Content::Text { text },
-                } => Self::Text(text),
+                    message_id,
+                } => Self::Text(text, message_id),
                 _ => Self::Observation,
             },
             Wire::Malformed | Wire::Unrecognized => bail!("invalid worker event"),
@@ -161,7 +164,7 @@ mod tests {
                     questions.push(q.request_id);
                 }
                 Body::Resolved(r) => resolved.push(r),
-                Body::Text(t) => saw_text |= t == "answer first",
+                Body::Text(t, _) => saw_text |= t == "answer first",
                 _ => {}
             }
         }

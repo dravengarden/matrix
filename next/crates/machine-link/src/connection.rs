@@ -1,4 +1,5 @@
 mod absence;
+mod calls;
 mod delivery;
 mod evidence;
 mod floor;
@@ -70,6 +71,7 @@ pub(super) struct Inner<L> {
     alarm: Option<std::sync::mpsc::SyncSender<()>>,
     evidence: absence::Evidence,
     phase: Phase,
+    calls: calls::Calls,
     tested_build: bool,
     starts: BTreeMap<String, SentStart>,
     starting: BTreeSet<String>,
@@ -128,6 +130,7 @@ impl<L: Ledger> Link<L> {
                 alarm: None,
                 evidence: Default::default(),
                 phase: Phase::Closed,
+                calls: Default::default(),
                 tested_build: false,
                 starts: BTreeMap::new(),
                 starting: BTreeSet::new(),
@@ -199,6 +202,9 @@ impl<L: Ledger> Link<L> {
             Ok(id)
         })
     }
+    pub fn flush_reports(&self) -> Result<(), Error> {
+        self.with(|i| i.retry_reports())
+    }
     pub fn disconnect(&self, conn: Connection) -> Result<(), Error> {
         self.with(|i| {
             if i.candidate.as_ref().is_some_and(|c| c.id == conn) {
@@ -261,6 +267,7 @@ impl<L: Ledger> Inner<L> {
         let authenticated = matches!(self.phase, Phase::Online | Phase::Inventory);
         self.pending = None;
         self.controls.clear();
+        self.calls.reset();
         if self.phase == Phase::Online
             && let Some(router) = self.ledger.execution()
         {
@@ -272,7 +279,9 @@ impl<L: Ledger> Inner<L> {
         self.starting.clear();
         self.workers.clear();
         if authenticated {
+            let closed = self.ledger.line_closed();
             self.recover()?;
+            closed?;
         }
         Ok(())
     }
@@ -386,6 +395,7 @@ impl<L: Ledger> Inner<L> {
     fn isolate(&mut self, id: &str) -> Result<(), Error> {
         self.invalidate(id);
         self.workers.remove(id);
+        self.calls.remove(id);
         if let Some(old) = self.ledger.view(id)?
             && !old.worker_fault
         {
@@ -399,6 +409,7 @@ impl<L: Ledger> Inner<L> {
     fn retire(&mut self, id: &str) {
         self.starting.remove(id);
         self.workers.remove(id);
+        self.calls.remove(id);
         self.evidence.ended(id);
     }
 
@@ -503,12 +514,22 @@ impl<L: Ledger> Inner<L> {
         bound.retired_through = (!wire::live(&worker)).then_some(worker.last_runtime_seq);
         bound.worker_fault = false;
         bound.unreachable = !bound.exited && !wire::live(&worker);
-        if bound != old {
+        if bound != old || bound.turn.is_some() {
             self.ledger.bind(&bound, Some(&old), None)?;
         }
-        if !initial
+        // A routine snapshot on the original line could have been sent
+        // before the command. Use reconnect inventory or a returning worker.
+        if (initial || old.unreachable)
+            && worker.state == machine_wire::WorkerState::Running
+            && worker.last_runtime_seq >= bound.position
             && !bound.exited
-            && worker.state == machine_wire::WorkerState::Exited
+            && !bound.crashed
+        {
+            self.ledger.idle_returned(&bound, None)?;
+        }
+        // The worker can publish Exited before the broker confirms hibernation.
+        // The matching terminal snapshot is proof even in a new inventory.
+        if worker.state == machine_wire::WorkerState::Exited
             && worker.exit_detail.as_deref() == Some("hibernated")
         {
             self.ledger.hibernated(&bound, worker.last_runtime_seq)?;
@@ -526,6 +547,7 @@ impl<L: Ledger> Inner<L> {
         }
         self.starting.remove(&id);
         self.workers.insert(id.clone(), worker);
+        self.install_calls(&bound)?;
         self.replay_bound(&id, &bound)
     }
 
@@ -536,6 +558,12 @@ impl<L: Ledger> Inner<L> {
         let frame = machine_wire::decode_report(text);
         // Optional protocol messages must not tear down an authenticated line.
         // Retain only a fixed marker. Unknown data may contain private fields.
+        if let Ok(MachineFrame::Event {
+            event: event @ machine_wire::MachineEvent::ManagedCall { .. },
+        }) = frame
+        {
+            return self.call(event);
+        }
         match &frame {
             _ if self.phase == Phase::Online && execution::routes(&frame, text) => {
                 return self.execution_frame(text);
@@ -707,6 +735,25 @@ impl<L: Ledger> Inner<L> {
                     return self.control_reply(&session_id, &command_id, false, text);
                 }
                 self.ledger.keep(text)?;
+                // Only the broker's pre-stop refusals establish that this
+                // hibernation did not proceed. Missing and ambiguous stay open.
+                if command_id.starts_with("end:idle:")
+                    && matches!(
+                        reason.as_deref(),
+                        Some(
+                            "session is busy"
+                                | "session has queued prompts"
+                                | "session is starting"
+                                | "session is waiting for a permission decision"
+                                | "session has background work in progress"
+                                | "session has a queued prompt"
+                        )
+                    )
+                    && let Some(v) = self.ledger.view(&session_id)?
+                {
+                    self.ledger.idle_returned(&v, Some(&command_id))?;
+                    return Ok(());
+                }
                 if let Some(old) = self.ledger.view(&session_id)?
                     && (reason.as_deref() == Some("no live worker attached for session")
                         || (old.unreachable
@@ -853,5 +900,53 @@ impl<L: Ledger> Drop for Link<L> {
         if let Ok(mut inner) = self.0.inner.lock() {
             let _ = inner.close();
         }
+    }
+}
+
+fn idle(w: &WorkerSnapshot) -> bool {
+    w.state == machine_wire::WorkerState::Running
+        && w.current_turn_id.is_none()
+        && w.pending_permissions.is_empty()
+        && w.pending_prompt_count == 0
+        && !w.drain_requested
+        && !w.native_cycle_active
+        && w.native_cycle_id.is_none()
+        && w.background_tasks == Some(0)
+        && (!w.reports_worker_pins || w.worker_pinned_background_tasks == Some(0))
+        && w.uncertain_effect.is_none()
+        && !w.crashed_drain_active
+}
+
+impl<L: Ledger> Link<L> {
+    /// Candidates only. The native session must also have no queued work.
+    pub fn idle_workers(&self) -> Vec<(String, String)> {
+        self.with(|i| {
+            if i.phase != Phase::Online {
+                return Ok(Vec::new());
+            }
+            Ok(i.workers
+                .iter()
+                .filter(|(_, w)| idle(w))
+                .map(|(s, w)| (s.clone(), w.worker_epoch.clone()))
+                .collect())
+        })
+        .unwrap_or_default()
+    }
+    /// Never queue automatic hibernation behind a write. Recheck all background
+    /// work (even unpinned tasks) under the same lock as the normal control.
+    pub fn hibernate_idle(&self, a: &actor_contract::Attempt) -> Outcome {
+        if !super::valid(a) {
+            return super::unknown();
+        }
+        self.with(|i| {
+            if i.pending.is_some() || !i.workers.get(&a.session).is_some_and(idle) {
+                return Ok(delivery::not_written("waiting-worker"));
+            }
+            i.control(&super::Request {
+                attempt: a.clone(),
+                action: super::Action::Hibernate,
+            })
+        })
+        .unwrap_or_else(|_| super::unknown())
     }
 }

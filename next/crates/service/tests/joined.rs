@@ -685,3 +685,12 @@ fn fixture_claim(db: &Journal, s: &Joined, session: &str) -> Result<service::joi
 
 #[path = "join/line.rs"]
 mod line;
+
+#[path = "join/calls.rs"]
+mod calls;
+
+#[path = "join/steer.rs"]
+mod steer;
+
+#[path = "join/uploads.rs"]
+mod uploads;

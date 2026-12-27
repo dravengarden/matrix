@@ -5,6 +5,7 @@ import { check, identifier, validate, type Descriptor, type Shape } from "./ir.t
 const reserved = new Set([
   "NonBlankText",
   "Text",
+  "Json",
   "Finite",
   "Int",
   "Token",
@@ -70,6 +71,9 @@ function alias(n: Node): Shape {
         rest: literal(args[1]),
         max: number(args[2]),
       };
+    case "Json":
+      arity(1);
+      return { kind: "json", max: number(args[0]) };
     case "Finite":
       arity(0);
       return { kind: "finite" };

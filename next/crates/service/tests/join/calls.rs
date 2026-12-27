@@ -1,0 +1,757 @@
+use super::*;
+
+#[test]
+fn calls_record_round_trip() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("db");
+    let witness = tmp.path().join("witness");
+    let db = Journal::create(&path, &witness)?;
+    Joined::install_events(&db)?;
+    db.read_with(|tx| {
+        tx.prepare("SELECT call,caller,operation,input_digest,purpose,account,child,prompt,state,ended_ms,notice_text,notice FROM agent_calls")?;
+        Ok(())
+    })?;
+    drop(db);
+    let db = Journal::open(&path, &witness)?;
+    Joined::install_events(&db)?;
+    assert!(!db.needs_review());
+    Ok(())
+}
+
+#[test]
+#[ignore = "previous reader on the test ledger"]
+fn calls_previous_reader() -> Result<()> {
+    if std::env::var_os("CALL_TEST_PATH").is_none() {
+        return Ok(());
+    }
+    let root = std::path::PathBuf::from(std::env::var("CALL_TEST_PATH")?);
+    let db = Journal::open(&root.join("db"), &root.join("witness"))?;
+    Joined::install_events(&db)?;
+    assert!(!db.needs_review());
+    assert!(db.item("session:n-a", "command:parent")?.is_some());
+    Ok(())
+}
+
+use service::join::calls::{Limits, invoke};
+
+fn task(text: &str) -> Value {
+    json!({"purpose":"task","title":"Check","text":text,"provider":"fixture"})
+}
+async fn ask(
+    s: &Joined,
+    parent: &str,
+    action: &str,
+    args: Value,
+    op: &str,
+    limits: Limits,
+) -> Result<Value> {
+    invoke(
+        s,
+        Caller::AgentSession {
+            session: parent.into(),
+        },
+        action,
+        args,
+        Some(op.into()),
+        limits,
+    )
+    .await
+}
+async fn parent(s: &Joined, name: &str) -> Result<()> {
+    call(
+        s,
+        json!({"tag":"create","provider":"fixture","session":name,"operation":"parent"}),
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged session"]
+async fn calls_admission() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let db = Journal::create(&root.path().join("db"), &root.path().join("witness"))?;
+    Joined::install_events(&db)?;
+    let s = fixture_service(db.clone(), catalog().await?, "fixture".into());
+    parent(&s, "n-a").await?;
+    parent(&s, "n-b").await?;
+    let all = Limits::default();
+    let start = |op, text, l| ask(&s, "n-a", "calls.start", task(text), op, l);
+    let first = start("one", "a", all).await?;
+    assert_eq!(first, start("one", "a", all).await?);
+    assert!(start("one", "b", all).await.is_err());
+    assert!(start("two", "a", all).await.is_err());
+    let child = first["child"].as_str().unwrap();
+    assert!(
+        ask(&s, child, "calls.start", task("nested"), "one", all)
+            .await
+            .is_err()
+    );
+    for args in [
+        json!({"provider":"claude","purpose":"task","text":"x","title":"Check"}),
+        json!({"provider":"fixture","purpose":"task","text":"x","title":"Check","account":"foreign"}),
+    ] {
+        assert!(
+            ask(&s, "n-a", "calls.start", args, "two", all)
+                .await
+                .is_err()
+        );
+    }
+    for gate in [
+        service::join::StartGate::AccountHold,
+        service::join::StartGate::LoginPending,
+    ] {
+        let held = s.clone().with_admission(move |_| gate);
+        assert!(
+            ask(&held, "n-a", "calls.start", task("b"), "two", all)
+                .await
+                .is_err()
+        );
+    }
+    let get = json!({"call":first["call"]});
+    for action in [
+        "calls.get",
+        "calls.cancel",
+        "calls.result",
+        "calls.continue",
+    ] {
+        assert!(
+            ask(&s, "n-b", action, get.clone(), "two", all)
+                .await
+                .is_err()
+        );
+    }
+    let next = json!({"call":first["call"],"text":"b"});
+    assert!(
+        ask(&s, "n-a", "calls.continue", next.clone(), "two", all)
+            .await
+            .is_err()
+    );
+    for limit in [
+        Limits { open: 1, ..all },
+        Limits { children: 1, ..all },
+        Limits { hourly: 1, ..all },
+        Limits {
+            total_hourly: 1,
+            ..all
+        },
+    ] {
+        assert!(start("two", "b", limit).await.is_err());
+    }
+    assert!(
+        ask(
+            &s,
+            "n-b",
+            "calls.start",
+            task("c"),
+            "one",
+            Limits {
+                total_hourly: 1,
+                ..all
+            }
+        )
+        .await
+        .is_err()
+    );
+    db.write_with(|tx|{
+        assert_eq!(tx.query_row("SELECT count(*) FROM service_sessions",[],|r|r.get::<_,u32>(0))?,3);
+        assert_eq!(tx.execute("UPDATE agent_calls SET state='finished',ended_ms=1,notice='queued',notice_text='done'",[])?,1);
+        Ok(())
+    })?;
+    let another = ask(
+        &s,
+        "n-a",
+        "calls.continue",
+        next,
+        "two",
+        Limits { children: 1, ..all },
+    )
+    .await?;
+    assert_eq!(another["child"], child);
+    assert_ne!(another["call"], first["call"]);
+    let page = ask(&s, "n-a", "calls.list", json!({}), "list", all).await?;
+    assert_eq!(page["calls"].as_array().unwrap().len(), 2);
+    let later = s.clone().with_clock(|| 3_600_000);
+    ask(
+        &later,
+        "n-a",
+        "calls.start",
+        task("d"),
+        "three",
+        Limits {
+            hourly: 1,
+            total_hourly: 1,
+            ..all
+        },
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged session"]
+async fn calls_lost_answer() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("db");
+    let witness = root.path().join("witness");
+    let cat = catalog().await?;
+    {
+        let db = Journal::create(&path, &witness)?;
+        Joined::install_events(&db)?;
+        let s = fixture_service(db, cat.clone(), "fixture".into());
+        parent(&s, "n-a").await?;
+    }
+    for (cut, exists) in [("before", false), ("after", true)] {
+        use std::os::unix::process::ExitStatusExt;
+        let status = std::process::Command::new(std::env::current_exe()?)
+            .args(["--ignored", "calls_cut_process"])
+            .env("CALL_TEST_PATH", root.path())
+            .env("CALL_CUT", cut)
+            .status()?;
+        assert_eq!(status.signal(), Some(9));
+        let db = Journal::open(&path, &witness)?;
+        let s = fixture_service(db.clone(), cat.clone(), "fixture".into());
+        let receipt = ask(
+            &s,
+            "n-a",
+            "receipts.get",
+            json!({"domain":"calls","operation":"a"}),
+            "get",
+            Limits::default(),
+        )
+        .await?;
+        assert_eq!(!receipt.is_null(), exists);
+        if exists {
+            let again = ask(
+                &s,
+                "n-a",
+                "calls.start",
+                task("only"),
+                "a",
+                Limits::default(),
+            )
+            .await?;
+            assert_eq!(receipt, again);
+            let child = again["child"].as_str().unwrap();
+            db.read_with(|tx|{
+                assert_eq!(tx.query_row("SELECT count(*) FROM agent_calls a JOIN service_ops o ON a.child=o.session AND o.id='command:'||a.prompt WHERE child=?",[child],|r|r.get::<_,usize>(0))?,1);
+                Ok(())
+            })?;
+        }
+    }
+    if let Ok(binary) = std::env::var("CALL_OLD") {
+        assert!(
+            std::process::Command::new(binary)
+                .args(["--ignored", "calls_previous_reader"])
+                .env("CALL_TEST_PATH", root.path())
+                .status()?
+                .success()
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "subprocess"]
+async fn calls_cut_process() -> Result<()> {
+    let Ok(cut) = std::env::var("CALL_CUT") else {
+        return Ok(());
+    };
+    let path = std::path::PathBuf::from(std::env::var("CALL_TEST_PATH")?);
+    let db = Journal::open(&path.join("db"), &path.join("witness"))?;
+    let s = fixture_service(db.clone(), catalog().await?, "fixture".into());
+    if cut == "write" {
+        let claim = fixture_claim(&db, &s, &std::env::var("CALL_CHILD")?)?;
+        fs::write(path.join("attempt"), &claim.request().attempt.attempt_id)?;
+    }
+    if cut == "after" {
+        ask(
+            &s,
+            "n-a",
+            "calls.start",
+            task("only"),
+            "a",
+            Limits::default(),
+        )
+        .await?;
+    }
+    std::process::Command::new("kill")
+        .args(["-KILL", &std::process::id().to_string()])
+        .status()?;
+    unreachable!()
+}
+
+fn delivered(db: &Journal, s: &Joined, name: &str) -> Result<String> {
+    let r = fixture_claim(db, s, name)?;
+    let a = &r.request().attempt;
+    s.record_result(
+        a,
+        &Outcome::Written(a::Written {
+            tag: a::WrittenTag::Written,
+        }),
+    )?;
+    Ok(a.attempt_id.clone())
+}
+fn receive(db: &Journal, child: &str, pos: u64, frame: String) -> Result<()> {
+    Joined::receive(
+        db,
+        &machine_link::Source {
+            session: child,
+            epoch: "w",
+            position: pos,
+            raw: &frame.replace("n-a", child),
+            event: None,
+        },
+    )
+}
+fn state(db: &Journal) -> Result<(String, String)> {
+    db.read_with(|tx| {
+        Ok(
+            tx.query_row("SELECT state,notice FROM agent_calls", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?,
+        )
+    })
+}
+
+async fn pending(root: &Path, cat: Arc<Catalog>) -> Result<(Journal, Joined, String, String)> {
+    let db = Journal::create(&root.join("db"), &root.join("witness"))?;
+    Joined::install_events(&db)?;
+    let s = fixture_service(db.clone(), cat, "fixture".into());
+    parent(&s, "n-a").await?;
+    delivered(&db, &s, "n-a")?;
+    s.step("n-a", 1).await?;
+    let row = ask(
+        &s,
+        "n-a",
+        "calls.start",
+        task("private request"),
+        "call",
+        Limits::default(),
+    )
+    .await?;
+    let child = row["child"].as_str().unwrap();
+    delivered(&db, &s, child)?;
+    s.step(child, 2).await?;
+    Ok((
+        db,
+        s,
+        child.to_owned(),
+        row["call"].as_str().unwrap().to_owned(),
+    ))
+}
+async fn end_event(db: &Journal, s: &Joined, child: &str) -> Result<()> {
+    let id = delivered(db, s, child)?;
+    s.step(child, 3).await?;
+    receive(db, child, 1, started(0, &id))?;
+    s.follow(child, "w", 4).await?;
+    receive(
+        db,
+        child,
+        2,
+        event(
+            1,
+            json!({"event":"turn_ended","turn_id":id,"stop_reason":"end_turn"}),
+        ),
+    )
+}
+#[tokio::test]
+#[ignore = "staged session"]
+async fn calls_notice_replay() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let cat = catalog().await?;
+    let (db, s, child, id) = pending(root.path(), cat.clone()).await?;
+    end_event(&db, &s, &child).await?;
+    s.follow(&child, "w", 5).await?;
+    assert_eq!(state(&db)?, ("finished".into(), "owed".into()));
+    drop(s);
+    drop(db);
+    let db = Journal::open(&root.path().join("db"), &root.path().join("witness"))?;
+    let s = fixture_service(db.clone(), cat, "fixture".into());
+    let held = s
+        .clone()
+        .with_admission(|_| service::join::StartGate::AccountHold);
+    held.recover(6).await?;
+    drop(held);
+    assert_eq!(state(&db)?.1, "owed");
+    for n in 7..10 {
+        s.recover(n).await?;
+    }
+    assert_eq!(state(&db)?.1, "queued");
+    let page = history(&s).await?;
+    assert_eq!(page["items"].as_array().unwrap().len(), 1);
+    let item = &page["items"][0];
+    assert_eq!(item["origin"]["call"], id);
+    assert_eq!(item["origin"]["child"], child);
+    assert_eq!(item["prompt"], format!("notice:{id}"));
+    assert!(!item["text"].as_str().unwrap().contains("private request"));
+    assert_eq!(
+        s.reserve("n-a")?.unwrap().by(),
+        account_authority::By::Unasked
+    );
+    drop(fixture_claim(&db, &s, "n-a")?);
+    drop(s);
+    drop(db);
+    let db = Journal::open(&root.path().join("db"), &root.path().join("witness"))?;
+    let s = fixture_service(db.clone(), catalog().await?, "fixture".into());
+    s.recover(10).await?;
+    assert!(s.reserve("n-a")?.is_none());
+    assert_eq!(history(&s).await?["items"][0]["state"]["tag"], "unknown");
+    Ok(())
+}
+#[tokio::test]
+#[ignore = "staged session"]
+async fn calls_interrupted_write() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let cat = catalog().await?;
+    let (db, s, child, call_id) = pending(root.path(), cat.clone()).await?;
+    drop(s);
+    drop(db);
+    use std::os::unix::process::ExitStatusExt;
+    let status = std::process::Command::new(std::env::current_exe()?)
+        .args(["--ignored", "calls_cut_process"])
+        .env("CALL_TEST_PATH", root.path())
+        .env("CALL_CHILD", &child)
+        .env("CALL_CUT", "write")
+        .status()?;
+    assert_eq!(status.signal(), Some(9));
+    let id = fs::read_to_string(root.path().join("attempt"))?;
+    let db = Journal::open(&root.path().join("db"), &root.path().join("witness"))?;
+    let s = fixture_service(db.clone(), cat, "fixture".into());
+    s.recover(10).await?;
+    s.recover(11).await?;
+    assert_eq!(state(&db)?, ("open".into(), "none".into()));
+    s.recover(60009).await?;
+    assert_eq!(state(&db)?.1, "none");
+    s.recover(60010).await?;
+    assert_eq!(state(&db)?, ("unclear".into(), "queued".into()));
+    assert!(s.reserve(&child)?.is_none());
+    receive(&db, &child, 1, started(0, &id))?;
+    s.follow(&child, "w", 60011).await?;
+    receive(
+        &db,
+        &child,
+        2,
+        event(
+            1,
+            json!({"event":"turn_ended","turn_id":id,"stop_reason":"end_turn"}),
+        ),
+    )?;
+    s.recover(60012).await?;
+    let row = ask(
+        &s,
+        "n-a",
+        "calls.get",
+        json!({"call":call_id}),
+        "read",
+        Limits::default(),
+    )
+    .await?;
+    assert_eq!(row["state"], "finished");
+    let gui = call(&s, json!({"tag":"history","session":child})).await?;
+    assert_eq!(gui["summary"]["call"]["state"], "finished");
+    assert_eq!(state(&db)?, ("finished".into(), "queued".into()));
+    assert_eq!(history(&s).await?["items"].as_array().unwrap().len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "run via test-call-kills.py with the staged session"]
+async fn calls_kill_fixture() -> Result<()> {
+    let Ok(mode) = std::env::var("CALL_KILL_MODE") else {
+        return Ok(());
+    };
+    let root = std::path::PathBuf::from(std::env::var("CALL_KILL_ROOT")?);
+    let cat = catalog().await?;
+    if mode == "prepare" {
+        let (db, s, child, _) = pending(&root, cat).await?;
+        end_event(&db, &s, &child).await?;
+        return Ok(());
+    }
+    let db = Journal::open(&root.join("db"), &root.join("witness"))?;
+    assert!(!db.needs_review());
+    let s = fixture_service(db.clone(), cat, "fixture".into());
+    if mode == "cut" {
+        fs::write(root.join("ready"), "")?;
+        s.recover(9).await?;
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        anyhow::bail!("missed kill")
+    }
+    let (before, notice) = state(&db)?;
+    let count = history(&s).await?["items"].as_array().unwrap().len();
+    assert!(matches!(
+        (before.as_str(), notice.as_str(), count),
+        ("open", "none", 0) | ("finished", "owed", 0) | ("finished", "queued", 1)
+    ));
+    println!("observed {notice}");
+    s.recover(10).await?;
+    s.recover(11).await?;
+    assert_eq!(state(&db)?, ("finished".into(), "queued".into()));
+    assert_eq!(history(&s).await?["items"].as_array().unwrap().len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged session"]
+async fn calls_idle_and_ended_parent() -> Result<()> {
+    let cat = catalog_for("codex").await?;
+    for idle in [false, true] {
+        let root = tempfile::tempdir()?;
+        let db = Journal::create(&root.path().join("db"), &root.path().join("witness"))?;
+        Joined::install_events(&db)?;
+        let s = fixture_service(db.clone(), cat.clone(), "fixture".into())
+            .with_idle_plugins([cat.pin("codex")?.digest().to_owned()]);
+        call(
+            &s,
+            json!({"tag":"create","provider":"codex","session":"n-a","operation":"parent"}),
+        )
+        .await?;
+        delivered(&db, &s, "n-a")?;
+        s.step("n-a", 1).await?;
+        receive(
+            &db,
+            "n-a",
+            1,
+            event(0, json!({"event":"status","state":"running"})),
+        )?;
+        s.follow("n-a", "w", 2).await?;
+        let mut args = task("private");
+        args["provider"] = json!("codex");
+        let row = ask(&s, "n-a", "calls.start", args, "a", Limits::default()).await?;
+        let raw = event(
+            1,
+            json!({"event":"status","state":"exited","detail":"idle"}),
+        );
+        let source = machine_link::Source {
+            session: "n-a",
+            epoch: "w",
+            position: 2,
+            raw: &raw,
+            event: None,
+        };
+        if idle {
+            Joined::receive_idle_exit(&db, &source, 1)?;
+        } else {
+            Joined::receive(&db, &source)?;
+        }
+        s.recover(3).await?;
+        let child = row["child"].as_str().unwrap();
+        delivered(&db, &s, child)?;
+        s.step(child, 4).await?;
+        end_event(&db, &s, child).await?;
+        s.recover(5).await?;
+        if idle {
+            assert_eq!(state(&db)?.1, "queued");
+            assert_eq!(
+                s.reserve("n-a")?.unwrap().by(),
+                account_authority::By::Unasked
+            );
+        } else {
+            assert_eq!(state(&db)?.1, "owed");
+            assert!(s.reserve("n-a")?.is_none());
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged session"]
+async fn calls_stopped_parent_waits_for_person() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (db, s, child, _) = pending(root.path(), catalog().await?).await?;
+    call(
+        &s,
+        json!({"tag":"prompt","session":"n-a","operation":"work","text":"task"}),
+    )
+    .await?;
+    let id = delivered(&db, &s, "n-a")?;
+    s.step("n-a", 3).await?;
+    receive(&db, "n-a", 1, started(0, &id))?;
+    s.follow("n-a", "w", 4).await?;
+    call(
+        &s,
+        json!({"tag":"stop","session":"n-a","operation":"cancel","prompt":"work"}),
+    )
+    .await?;
+    delivered(&db, &s, "n-a")?;
+    s.step("n-a", 5).await?;
+    receive(
+        &db,
+        "n-a",
+        2,
+        event(
+            1,
+            json!({"event":"turn_ended","turn_id":id,"stop_reason":"cancelled"}),
+        ),
+    )?;
+    s.follow("n-a", "w", 6).await?;
+    end_event(&db, &s, &child).await?;
+    s.recover(7).await?;
+    assert_eq!(state(&db)?.1, "owed");
+    assert!(s.reserve("n-a")?.is_none());
+    call(
+        &s,
+        json!({"tag":"resume","session":"n-a","operation":"resume"}),
+    )
+    .await?;
+    s.recover(8).await?;
+    assert_eq!(state(&db)?.1, "queued");
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged session"]
+async fn calls_manual_hold_owes_only_once() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (db, s, child, _) = pending(root.path(), catalog().await?).await?;
+    let held = s
+        .clone()
+        .with_admission(|_| service::join::StartGate::AccountHold);
+    held.recover(4).await?;
+    assert_eq!(state(&db)?, ("needs_person".into(), "owed".into()));
+    end_event(&db, &s, &child).await?;
+    s.recover(6).await?;
+    assert_eq!(state(&db)?, ("finished".into(), "queued".into()));
+    assert_eq!(history(&s).await?["items"].as_array().unwrap().len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged session"]
+async fn calls_notice_loop_stops_at_budget() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (db, s, child, _) = pending(root.path(), catalog().await?).await?;
+    end_event(&db, &s, &child).await?;
+    s.recover(6).await?;
+    assert_eq!(
+        s.reserve("n-a")?.unwrap().by(),
+        account_authority::By::Unasked
+    );
+    end_event(&db, &s, "n-a").await?;
+    s.recover(7).await?;
+    let limits = Limits {
+        hourly: 1,
+        ..Limits::default()
+    };
+    assert!(
+        ask(&s, "n-a", "calls.start", task("another"), "loop", limits)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        db.read_with(
+            |tx| Ok(tx.query_row("SELECT count(*) FROM agent_calls", [], |r| r
+                .get::<_, i64>(0))?)
+        )?,
+        1
+    );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged session"]
+async fn calls_exit_proof_and_return_guard() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (db, s, child, _) = pending(root.path(), catalog().await?).await?;
+    let claim = fixture_claim(&db, &s, &child)?;
+    let epoch = claim.request().attempt.epoch;
+    drop(claim);
+    drop(s);
+    drop(db);
+    let path = root.path().join("db");
+    let db = Journal::open(&path, &root.path().join("witness"))?;
+    let s = fixture_service(db.clone(), catalog().await?, "fixture".into());
+    db.write_with(|tx| {
+        tx.execute("INSERT INTO service_exits VALUES(?,?)", (&child, epoch + 1))?;
+        Ok(())
+    })?;
+    s.recover(11).await?;
+    assert_eq!(state(&db)?.1, "none");
+    db.write_with(|tx| {
+        tx.execute("INSERT INTO service_exits VALUES(?,?)", (&child, epoch))?;
+        Ok(())
+    })?;
+    s.recover(12).await?;
+    assert_eq!(state(&db)?, ("unclear".into(), "queued".into()));
+    drop(s);
+    drop(db);
+    let check = || {
+        std::process::Command::new(env!("CARGO_BIN_EXE_service"))
+            .arg("--check-call-rollback")
+            .arg(&path)
+            .output()
+    };
+    let refusal = check()?;
+    assert!(!refusal.status.success() && String::from_utf8_lossy(&refusal.stderr).contains("n-a"));
+    let db = Journal::open(&path, &root.path().join("witness"))?;
+    let s = fixture_service(db.clone(), catalog().await?, "fixture".into());
+    delivered(&db, &s, "n-a")?;
+    s.step("n-a", 13).await?;
+    drop(s);
+    drop(db);
+    assert!(check()?.status.success());
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged session"]
+async fn calls_limit_changes_after_intake() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (db, s, child, id) = pending(root.path(), catalog().await?).await?;
+    end_event(&db, &s, &child).await?;
+    s.recover(6).await?;
+    assert_eq!(state(&db)?.1, "queued");
+    let stale = s.reserve("n-a")?.unwrap();
+    call(
+        &s,
+        json!({"tag":"prompt","session":"n-a","operation":"person","text":"person"}),
+    )
+    .await?;
+    let limited = s.clone().with_notice_gate(|_| false);
+    limited.recover(7).await?;
+    limited.recover(8).await?;
+    assert_eq!(state(&db)?.1, "owed");
+    assert!(matches!(
+        db.attempt(&stale.request().attempt.attempt_id)?.unwrap().2,
+        Some(Outcome::NotWritten(_))
+    ));
+    assert_eq!(
+        limited.reserve("n-a")?.unwrap().by(),
+        account_authority::By::Person
+    );
+    end_event(&db, &limited, "n-a").await?;
+    limited.recover(9).await?;
+    assert_eq!(state(&db)?.1, "owed");
+    s.recover(10).await?;
+    assert_eq!(
+        s.reserve("n-a")?.unwrap().by(),
+        account_authority::By::Unasked
+    );
+    let page = history(&s).await?;
+    assert_eq!(
+        page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|i| i["origin"]["call"] == id)
+            .count(),
+        1
+    );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged session"]
+async fn calls_withdraw_owed() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (db, s, child, id) = pending(root.path(), catalog().await?).await?;
+    end_event(&db, &s, &child).await?;
+    s.follow(&child, "w", 6).await?;
+    let withdraw = json!({"tag":"withdraw","session":"n-a","operation":"drop","prompt":format!("notice:{id}")});
+    call(&s, withdraw.clone()).await?;
+    call(&s, withdraw).await?;
+    s.recover(8).await?;
+    assert_eq!(state(&db)?.1, "dropped");
+    assert!(s.reserve("n-a")?.is_none());
+    Ok(())
+}
