@@ -52,6 +52,18 @@ pub fn account_refusal(
     machine: &str,
     frame: &MachineFrame,
 ) -> Result<Option<AccountRefusal>, Error> {
+    classify(account, placed_machine, machine, frame, |s, _| {
+        ledger.view(s)
+    })
+}
+
+pub(super) fn classify(
+    account: &str,
+    placed_machine: &str,
+    machine: &str,
+    frame: &MachineFrame,
+    lookup: impl FnOnce(&str, &str) -> Result<Option<machine_link::View>, Error>,
+) -> Result<Option<AccountRefusal>, Error> {
     if machine != placed_machine {
         return Err(Error::Untrusted);
     }
@@ -69,7 +81,7 @@ pub fn account_refusal(
     else {
         return Ok(None);
     };
-    let Some(view) = ledger.view(session_id)? else {
+    let Some(view) = lookup(session_id, worker_epoch)? else {
         return Ok(None);
     };
     let binding = &view.binding;
@@ -77,7 +89,6 @@ pub fn account_refusal(
         || binding.launch.session_id != *session_id
         || binding.launch.agent_no != *agent_no
         || binding.worker.as_ref() != Some(worker_epoch)
-        || view.exited
         || *runtime_seq <= view.cursor()
     {
         return Ok(None);

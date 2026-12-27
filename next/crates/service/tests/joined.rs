@@ -607,7 +607,7 @@ fn fixture_service(db: Journal, catalog: Arc<Catalog>, scope: String) -> Joined 
 }
 
 #[test]
-fn refusal_requires_current_worker_even_when_turn_is_unknown() -> Result<()> {
+fn refusal_requires_bound_epoch_even_after_exit() -> Result<()> {
     use machine_link::{Ledger, View};
     use service::join::account_refusal;
     let mut store = Store::default();
@@ -656,7 +656,7 @@ fn refusal_requires_current_worker_even_when_turn_is_unknown() -> Result<()> {
             account_refusal(&store, "fixture", "node", "node", &suspension)
                 .unwrap()
                 .is_some()
-                == (change == 0)
+                == matches!(change, 0 | 3)
         );
         store.bind(&view, Some(&stale), None).unwrap();
     }

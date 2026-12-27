@@ -556,6 +556,9 @@ async fn bm_cannot_resume_an_unmaterialized_replacement_thread() -> Result<()> {
 #[path = "suspension.rs"]
 mod suspension;
 
+#[path = "worker_review.rs"]
+mod worker_review;
+
 #[tokio::test]
 #[ignore = "staged Pack"]
 async fn invalid_worker_bodies_are_durable_session_issues() -> Result<()> {

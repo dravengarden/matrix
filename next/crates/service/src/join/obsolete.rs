@@ -204,7 +204,7 @@ impl Joined {
         }
     }
 
-    fn finish_one(&self, session: &str, id: &str, proof: String) -> Result<()> {
+    pub(super) fn finish_one(&self, session: &str, id: &str, proof: String) -> Result<()> {
         let (scope, attempt, _) = self.db.attempt(id)?.context("missing retirement")?;
         ensure!(attempt.session == session, "wrong session");
         ensure!(scope == self.scope, "wrong account");
