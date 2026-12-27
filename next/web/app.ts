@@ -73,6 +73,7 @@ function busy() {
 }
 let revision = 0;
 let timer = 0;
+let disconnected = !navigator.onLine;
 let rendered = "",
   listed = "";
 let latest = true;
@@ -382,14 +383,15 @@ function render() {
     uncertain !== undefined ||
     page?.summary.start.tag !== "ready";
   el<HTMLButtonElement>("send").disabled = locked || text.value.trim() === "";
-  el<HTMLButtonElement>("createButton").disabled = busy();
+  el<HTMLButtonElement>("createButton").disabled = busy() || disconnected;
   for (const field of [first, name, source]) field.readOnly = active.has("");
 
   for (const b of document.querySelectorAll(
     "article button, .reason button, #uncertain button",
   )) {
     if (b instanceof HTMLButtonElement)
-      b.disabled = busy() || (!b.classList.contains("lookup") && locked);
+      b.disabled =
+        disconnected || busy() || (!b.classList.contains("lookup") && locked);
   }
   el("hint").textContent = busy()
     ? "Waiting for the service…"
@@ -416,7 +418,10 @@ async function refresh() {
     if (ls.status === "fulfilled" && ls.value.tag === "listing") {
       sessions = ls.value.sessions;
       list();
-    } else if (id === "") throw new Error("List unavailable");
+    } else if (id === "") {
+      if (ls.status === "rejected") throw ls.reason;
+      throw new Error("List unavailable");
+    }
     if (result.status === "rejected") throw result.reason;
     const record = result.value;
     if (record?.tag === "record") {
@@ -426,6 +431,7 @@ async function refresh() {
       if (p !== undefined && observed(page, p.action, p.operation))
         pending.delete(id);
     }
+    disconnected = false;
     el("live").textContent = "Live";
     el("live").className = "online";
     if (!initialized) {
@@ -435,7 +441,12 @@ async function refresh() {
     render();
   } catch (e) {
     if (token !== revision) return;
-    el("live").textContent = "Reconnecting";
+    disconnected = !(e instanceof Refused);
+    el("live").textContent = !disconnected
+      ? "Read refused"
+      : navigator.onLine
+        ? "Reconnecting"
+        : "Offline";
     el("live").className = "";
     if (!initialized) {
       initialized = true;
@@ -448,10 +459,26 @@ async function refresh() {
     if (token === revision)
       timer = window.setTimeout(
         () => run(refresh()),
-        fresh || selected === "" ? 1500 : 3500,
+        disconnected || (!fresh && selected !== "") ? 3500 : 1500,
       );
   }
 }
+// Only reads run on reconnect. An in-flight change retains its operation and
+// text until the original response or history gives an answer.
+window.addEventListener("offline", () => {
+  revision++;
+  disconnected = true;
+  fresh = false;
+  el("live").textContent = "Offline";
+  el("live").className = "";
+  clearTimeout(timer);
+  timer = window.setTimeout(() => run(refresh()), 3500);
+  render();
+});
+window.addEventListener("online", () => run(refresh()));
+window.addEventListener("pageshow", (event) => {
+  if (event.persisted) run(refresh());
+});
 document.addEventListener("visibilitychange", () => run(refresh()));
 
 async function inspect(id: string, operation: string) {
@@ -540,7 +567,7 @@ async function change(action: Change) {
   if (busy()) return;
   const creating = action.tag === "create";
   const session = creating ? action.session : selected;
-  if (pending.has(session) || (!creating && !fresh)) return;
+  if (disconnected || pending.has(session) || (!creating && !fresh)) return;
   const operation = crypto.randomUUID();
   const original =
     action.tag === "prompt"

@@ -1,5 +1,26 @@
 # Session page
 
+## Static deployment
+
+From the new workspace in the pinned shell, run `bun web/build.ts`. Publish
+only `target/web/index.html`, `target/web/app.css` and `target/web/app.js` at
+the root of the configured HTTPS origin. The build contains no deployment
+address, user identity or credential. Set the HTML and assets to revalidate
+on load. Do not expose the workspace, preview server or source files.
+
+Serve the files through the TLS proxy. Forward `POST /v1/commands` on that
+same origin to the authenticated service, preserving Origin and cookies.
+Disable proxy retries and caching for commands. Use the configured sign-in
+routes for authentication. The page does not supply an agent credential.
+The static assets require only same-origin scripts, styles and connections.
+
+An interrupted change keeps its operation and text in the open tab. Once
+connectivity returns the page reads the list and selected history. It never
+replays the change. Check an unknown outcome before sending new work.
+Closing or reloading the tab discards local drafts and unresolved notices.
+
+## Local fixture
+
 This preview uses the generated service contract. Use only synthetic data.
 From the new workspace in its Nix shell, start the in-memory fixture.
 
@@ -38,7 +59,7 @@ Run from the new workspace with its pinned dependencies present.
 ```sh
 node_modules/.bin/tsc -p web/tsconfig.json
 node_modules/.bin/oxlint --type-aware --tsconfig web/tsconfig.json -c oxlint.json web/*.ts
-bun build web/app.ts --target browser --outfile target/page/app.js
+bun web/build.ts
 bun test ./web
 ```
 

@@ -34,7 +34,7 @@
       <button id="new"><span aria-hidden="true">＋</span> New session</button>
       <h2>Sessions <span id="total"></span></h2>
       <nav id="list"></nav>
-      <footer>Local fixture · Temporary data</footer>
+      <footer>Matrix · Sessions</footer>
     </aside>
     <button id="shade" aria-label="Dismiss session list" tabindex="-1"></button>
     <main>
@@ -74,7 +74,7 @@
           <label
             >Provider<input
               id="source"
-              value="fixture"
+              placeholder="Provider ID"
               maxlength="128"
               required
               autocomplete="off"
@@ -89,7 +89,7 @@
             ></textarea>
           </label>
           <p>
-            Use sample text only. This fixture forgets sessions when it exits.
+            Choose a unique session ID and an available provider.
           </p>
           <button class="primary" id="createButton">Create session</button>
         </form>

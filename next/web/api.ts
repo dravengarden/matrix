@@ -136,6 +136,8 @@ export async function command(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(request),
     redirect: "error",
+    mode: "same-origin",
+    credentials: "same-origin",
     cache: "no-store",
     signal: AbortSignal.timeout(8000),
   });

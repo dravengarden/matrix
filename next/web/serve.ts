@@ -1,4 +1,5 @@
 // Loopback preview only. Serve the static build and one fixed fixture endpoint.
+import { assets } from "./assets.ts";
 const port = Number(Bun.argv[2]);
 if (
   !Number.isInteger(port) ||
@@ -7,20 +8,22 @@ if (
   Bun.argv.length !== 3
 )
   throw new Error("Pass the loopback fixture port");
-const root = import.meta.dir;
-const build = await Bun.build({
-  entrypoints: [root + "/app.ts"],
-  target: "browser",
-  minify: true,
-});
-const script = build.outputs[0];
-if (!build.success || script === undefined)
-  throw new Error(build.logs.map((log) => log.message).join("\n"));
-const files = new Map<string, Blob>([
-  ["/", Bun.file(root + "/index.html")],
-  ["/app.js", script],
-  ["/app.css", Bun.file(root + "/app.css")],
-]);
+const files = new Map<string, Blob>();
+for (const [name, file] of await assets()) {
+  if (name === "index.html") {
+    const preview = (await file.text())
+      .replace(
+        "Matrix · Sessions</footer>",
+        "Local fixture · Temporary data</footer>",
+      )
+      .replace('placeholder="Provider ID"', 'value="fixture"')
+      .replace(
+        "Choose a unique session ID and an available provider.",
+        "Use sample text only. This fixture forgets sessions when it exits.",
+      );
+    files.set("/", new Blob([preview], { type: "text/html; charset=utf-8" }));
+  } else files.set("/" + name, file);
+}
 const server = Bun.serve({
   hostname: "127.0.0.1",
   port: 0,
