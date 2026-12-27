@@ -9,6 +9,13 @@ fn unknown(session: &str, id: &str) -> Unknown {
         link: format!("/sessions/{session}"),
     }
 }
+fn starting(id: &str) -> Start {
+    Start::Starting(Starting {
+        tag: StartingTag::Starting,
+        reason: "Waiting for worker readiness.".into(),
+        attempt_id: id.into(),
+    })
+}
 fn waiting(reason: Wait) -> Visible {
     Visible::Waiting(Waiting {
         tag: WaitingTag::Waiting,
@@ -79,17 +86,18 @@ impl Joined {
                         tag: HeldTag::Held,
                         reason: floor.clone().unwrap_or_default(),
                     }),
-                    None if matches!((self.gate)(session), StartGate::AccountHold) => {
-                        Start::Held(Held {
+                    None => match (self.gate)(session) {
+                        StartGate::LoginPending => Start::Held(Held {
+                            tag: HeldTag::Held,
+                            reason: "Waiting for login confirmation before starting.".into(),
+                        }),
+                        StartGate::AccountHold => Start::Held(Held {
                             tag: HeldTag::Held,
                             reason: "Account is on hold.".into(),
-                        })
-                    }
-                    None | Some((_, _, None)) => Start::Starting(Starting {
-                        tag: StartingTag::Starting,
-                        reason: "Waiting for worker readiness.".into(),
-                        attempt_id: e.effect_id.clone(),
-                    }),
+                        }),
+                        _ => starting(&e.effect_id),
+                    },
+                    Some((_, _, None)) => starting(&e.effect_id),
                 },
             },
         };

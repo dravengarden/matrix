@@ -47,15 +47,25 @@ async fn other(host: &Process, cmd: Value) -> Result<Value> {
 async fn scoped(host: &Process, uuid: &str, command: &Value) -> Result<Value> {
     let scope = if uuid == SECOND { "other" } else { "fixture" };
     let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
-    let (status, body) = host
-        .request(
-            &format!("/accounts/{scope}/v1/commands"),
-            Some(&command.to_string()),
-            &headers,
-        )
-        .await?;
-    ensure!(status == 200, "{status} {body}");
-    Ok(serde_json::from_str(&body)?)
+    let path = format!("/accounts/{scope}/v1/commands");
+    let payload = command.to_string();
+    let mut delays = [50, 150].into_iter();
+    loop {
+        let (status, body) = host.request(&path, Some(&payload), &headers).await?;
+        if status == 409
+            && command["tag"] == "prompt"
+            && let Ok(problem) = serde_json::from_str::<service::generated::Problem>(&body)
+            && problem.field == "operation"
+            && problem.value.is_empty()
+            && problem.rule == "not accepted: session busy, retry with the same operation ID"
+            && let Some(delay) = delays.next()
+        {
+            tokio::time::sleep(Duration::from_millis(delay)).await;
+            continue;
+        }
+        ensure!(status == 200, "{status} {body}");
+        return Ok(serde_json::from_str(&body)?);
+    }
 }
 async fn start(
     host: &Process,
@@ -610,4 +620,46 @@ fn relay_config(root: &Path) -> Result<PathBuf> {
     fs::write(&path, cfg.to_string())?;
     Config::read(&path)?;
     Ok(path)
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn first_start_waits_for_login_and_continues_without_resume() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let cfg = pair(root.path(), false)?;
+    let host = Process::start(&cfg).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut ws = online(&host, &key, &enc).await?;
+    other(&host, json!({"tag":"open","number":1,"approval":"allowed"})).await?;
+    let create = json!({"tag":"create","session":"n-other","provider":"codex","operation":"create","first":"kept"});
+    let result = scoped(&host, SECOND, &create).await?;
+    assert_eq!(result["start"]["tag"], "held");
+    assert!(
+        result["start"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("login"),
+        "{result}"
+    );
+    // A receipt for the other account cannot release this start.
+    adopt(&host, &mut ws, true).await?;
+    adopt(&host, &mut ws, false).await?;
+    let start = timeout(
+        Duration::from_secs(4),
+        workers::next(&mut ws, "ensure_session"),
+    )
+    .await??;
+    assert_eq!(start["session"]["session_id"], "n-other");
+    assert_eq!(start["session"]["provider_account_id"], SECOND);
+    assert_eq!(start["session"]["provider_auth_generation"], 7);
+    send(
+        &mut ws,
+        json!({"type":"snapshot","worker":snapshot(&start)}),
+    )
+    .await?;
+    send(&mut ws,json!({"type":"worker_event","session_id":"n-other","worker_epoch":"w","runtime_seq":1,"event":{"event":"status","state":"running"}})).await?;
+    let prompt = workers::next(&mut ws, "prompt").await?;
+    assert_eq!(prompt["session_id"], "n-other");
+    assert_eq!(prompt["content"][0]["text"], "kept", "{prompt}");
+    host.stop().await
 }

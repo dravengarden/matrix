@@ -44,6 +44,8 @@ pub enum StartGate {
     Held,
     /// Keep a first start pending until the authority opens.
     AccountHold,
+    /// A configured account still needs a matching Machine login receipt.
+    LoginPending,
     Spacing,
     Brake,
 }

@@ -325,12 +325,15 @@ pub(super) fn connect(
                     || !a.admitted
                     || state.admitted != Some(true)
                     || state.owner != ac::Owner::New
-                    || !state
-                        .logins
-                        .get(&a.place.machine)
-                        .is_some_and(|l| l.usable && Some(l.generation) == a.generation())
                 {
                     return StartGate::Held;
+                }
+                if !state
+                    .logins
+                    .get(&a.place.machine)
+                    .is_some_and(|l| l.usable && Some(l.generation) == a.generation())
+                {
+                    return StartGate::LoginPending;
                 }
                 if !state.holds.is_empty() {
                     return StartGate::AccountHold;
