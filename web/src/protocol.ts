@@ -230,6 +230,9 @@ export type BtwEventPayload =
   | { kind: "error"; message: string };
 
 export interface SessionMeta extends AgentBinding {
+  next_options?: boolean;
+  next_uploads?: boolean;
+  next_steer_prompt?: string;
   /** Absent without negotiation. False support marks remote execution as unavailable. */
   btw?: BtwCapabilities;
   created_at_ms?: number;

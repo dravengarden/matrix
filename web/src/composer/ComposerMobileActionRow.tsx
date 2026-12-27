@@ -1,3 +1,4 @@
+import { JoinedControls } from "../JoinedControls";
 import { joinedSession } from "../joinedSession";
 import { useComposerSessionStoreSlice } from "./useComposerStoreController";
 import { MobileBtwButton } from "../btw/MobileBtwSheet";
@@ -52,6 +53,7 @@ function JoinedActionRow(props: ComposerMobileCardProps) {
       <Box sx={{ typography: "caption", flex: 1, minWidth: 0, overflowWrap: "anywhere" }}>
         {reading}
       </Box>
+      <JoinedControls key={sessionId} id={sessionId} disabled={props.dead} onAttach={() => props.fileInputRef.current?.click()} />
       {compactContext.size > 0 && !compactContext.stale && (
         <CompactIcon used={compactContext.used} size={compactContext.size} active={false} />
       )}

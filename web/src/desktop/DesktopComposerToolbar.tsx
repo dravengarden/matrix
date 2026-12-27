@@ -1,3 +1,4 @@
+import { JoinedControls } from "../JoinedControls";
 import { joinedSession } from "../joinedSession";
 import { flushSync } from "react-dom";
 import {
@@ -98,6 +99,7 @@ export function DesktopComposerToolbar(props: DesktopComposerToolbarProps): Reac
         ? { stop, dialogs: <PromptSessionConfirm key={confirmation.sessionId} data={confirmation} /> }
         : { stop, dialogs: <></> }}
       limited={joinedSession(props.sessionId)}
+      joinedControls={joinedSession(props.sessionId) && <JoinedControls key={props.sessionId} id={props.sessionId} disabled={!props.canInsert} onAttach={props.onAttach} />}
       cacheCue={!joinedSession(props.sessionId) && <DesktopCacheGlanceButton sessionId={props.sessionId} />}
     />
   ), [props, stop, confirmation]);
@@ -106,6 +108,7 @@ export function DesktopComposerToolbar(props: DesktopComposerToolbarProps): Reac
 type ToolbarViewProps = Omit<DesktopComposerToolbarProps, "sessionId" | "status"> & {
   session: DesktopSessionActions;
   limited?: boolean;
+  joinedControls?: ReactNode;
   cacheCue?: ReactNode;
 };
 
@@ -241,6 +244,7 @@ function PromptDeliveryRow({
           ref={start}
           sx={{ display: "flex", alignItems: "center", gap: uiSize(3), flexShrink: 0 }}
         >
+          {props.joinedControls}
           {!props.limited && <PromptChip
             spec={{
               id: props.onSave ? "save-edit" : "save-draft",

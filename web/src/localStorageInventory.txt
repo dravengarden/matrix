@@ -711,3 +711,8 @@ device-cache web/src/workspacePickerBrowserConformance.tsx | removeItem "matrix.
 durable-local web/src/workspacePickerBrowserConformance.tsx | useThemeMode
 durable-local web/src/workspacePickerBrowserConformance.tsx | useThemeMode
 durable-local web/src/workspacePickerBrowserConformance.tsx | useThemeMode
+device-cache web/src/JoinedControls.tsx | removeItem guidanceKey(id)
+device-cache web/src/joinedOffers.ts | getItem guidanceKey(session)
+device-cache web/src/joinedOffers.ts | key "matrix:guidance:"
+device-cache web/src/joinedOffers.ts | setItem key = guidanceKey(session)
+device-cache web/src/joinedOffers.ts | setItem key = guidanceKey(session)
