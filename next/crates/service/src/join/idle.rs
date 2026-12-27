@@ -143,6 +143,22 @@ impl Joined {
                                 && pos.received == pos.observed,
                             "old worker not drained"
                         );
+                        // A startup crash can precede the broker's refusal.
+                        // Until the reply the broker may ignore another Ensure.
+                        // Only the person's Resume may retire the old guard.
+                        if let Some(start)=tx.query_row(
+                            "SELECT id FROM link_targets JOIN attempts ON attempt_id=id
+                            WHERE destination=?1 AND epoch=?2 AND reviewed=0 AND action=?3
+                            AND (outcome IS NULL OR outcome=?4)
+                            AND NOT EXISTS(SELECT 1 FROM service_ends WHERE session=?1 AND epoch=?2 AND target=id)",
+                            (session,prior,serde_json::to_vec(&machine_link::Action::Start)?,serde_json::to_vec(&a::Outcome::Unknown(a::Unknown{tag:a::UnknownTag::Unknown}))?),
+                            |r|r.get::<_,String>(0)).optional()? {
+                            let v=machine::view(tx,session)?.context("missing start")?;
+                            ensure!(explicit && v.exited && v.binding.epoch==prior &&
+                                v.start_failure.is_some_and(|(id,_)|id==start),
+                                "not accepted: waiting for the Machine start reply");
+                            tx.execute("UPDATE link_targets SET reviewed=1 WHERE id=?",[start])?;
+                        }
                         // Review can release a write guard only after processing
                         // every old frame, including any late proof of delivery.
                         tx.execute("UPDATE link_targets SET reviewed=1 WHERE id IN

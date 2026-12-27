@@ -442,7 +442,7 @@ impl Backend for Joined {
         };
         let _submission = self.entering(&owner, &request)?;
         let result = if let Request::EndAnyway(q) = &request {
-            self.end_anyway(&owner, q)
+            self.end_anyway(&owner, q).await
         } else if let Request::EndWorker(q) = &request {
             self.end_worker(&owner, q)
         } else if let Request::Dismiss(q) = &request {

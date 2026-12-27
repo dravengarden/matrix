@@ -541,7 +541,8 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         let candidate = self.candidate(request)?;
         let a = &request.attempt;
         if (request.action == Action::Cancel && candidate.target != v.turn)
-            || (request.action == Action::Hibernate && candidate.target != v.binding.worker)
+            || (request.action == Action::Hibernate
+                && candidate.target.as_deref() != Some(&v.end_epoch()))
         {
             return Err(Error::Stale);
         }

@@ -422,8 +422,9 @@ impl<L: Ledger> Inner<L> {
             }
             bound.binding.worker = Some(worker.worker_epoch.clone());
         }
-        self.starts.remove(&id);
-        bound.start_failure = None;
+        if old.binding.worker.is_none() {
+            bound.start_failure = None;
+        }
         if !bound.accepts(&worker) {
             return self.isolate(&id);
         }

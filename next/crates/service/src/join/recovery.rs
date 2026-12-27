@@ -53,6 +53,9 @@ impl Joined {
                     reason:"The previous provider conversation cannot be resumed. No new worker was started.".into()}));
             }
             if let Some((input_id, detail)) = v.start_failure {
+                if let Some(issue) = self.end_issue(session)? {
+                    return Ok(Some(issue));
+                }
                 return Ok(Some(InputIssue {
                     input_id,
                     state: IssueState::Held,

@@ -258,11 +258,9 @@ impl<L: Ledger> Inner<L> {
         let Some(v) = self.ledger.view(session)? else {
             return Ok(());
         };
-        if v.binding.worker.is_some()
-            || v.worker_fault
-            || v.exited
+        if v.worker_fault
             || v.ready.is_some()
-            || self.workers.get(session).is_some_and(super::wire::live)
+            || (ack.is_none() && (v.binding.worker.is_some() || v.exited))
         {
             return Ok(());
         }
@@ -270,7 +268,11 @@ impl<L: Ledger> Inner<L> {
             return Ok(());
         };
         let a = &r.request.attempt;
-        if r.reviewed || r.worker.is_some() || !matches!(r.outcome, Outcome::Unknown(_)) {
+        if r.reviewed
+            || r.worker.is_some()
+            || !matches!(r.outcome, Outcome::Unknown(_))
+            || (ack.is_some() && sent.as_ref() != Some(&a.attempt_id))
+        {
             return Ok(());
         }
         let mut next = v.clone();
@@ -282,7 +284,9 @@ impl<L: Ledger> Inner<L> {
         // Offline guest probes with Machine copy 38ca607887, protocol 81.
         // A different generation requires new probes before enabling proof.
         if let Some(raw) = ack
-            && sent.as_ref() == Some(&a.attempt_id)
+            && v.binding.worker.is_none()
+            && !v.exited
+            && !self.workers.get(session).is_some_and(super::wire::live)
             && self.tested_build
             && launch.generation == "fixture"
             && !launch.provider_account_id.is_default()
@@ -359,6 +363,8 @@ impl<L: Ledger> Inner<L> {
                     && !start.reviewed
                     && !matches!(start.outcome, Outcome::NotWritten(_))
                 {
+                    self.starts.remove(&v.binding.launch.session_id);
+                    next.start_failure = None;
                     next.ready = Some(start.request.attempt.number);
                     report = Some((start.request.attempt, Reported::Began));
                 }

@@ -2,6 +2,9 @@
 use super::*;
 
 async fn prompt() -> Result<(Lab, Line, Machine, Connection, String)> {
+    first_prompt(false).await
+}
+async fn first_prompt(queued: bool) -> Result<(Lab, Line, Machine, Connection, String)> {
     let root = tempfile::tempdir()?;
     let db = Journal::create(&root.path().join("db"), &root.path().join("stamp"))?;
     Joined::install_events(&db)?;
@@ -34,6 +37,20 @@ async fn prompt() -> Result<(Lab, Line, Machine, Connection, String)> {
     let next = lab.service.reserve(SESSION)?.unwrap();
     let id = next.request().attempt.attempt_id.clone();
     unknown(next.send(&link).await?);
+    // Other scripts deliberately cut the line or supply their own snapshots.
+    let replies = peer.replies();
+    if queued {
+        assert_eq!(replies.len(), 2);
+        let snapshot: Value = serde_json::from_str(&replies[0])?;
+        assert_eq!(snapshot["frame"]["worker"]["pending_prompt_count"], 1);
+        let ack: Value = serde_json::from_str(&replies[1])?;
+        assert_eq!(ack["frame"]["accepted"], true);
+        assert_eq!(ack["frame"]["command_id"], id);
+        for reply in replies {
+            peer.deliver(&link, c, &reply, 5).unwrap();
+        }
+        unknown(lab.receipt(&id).unwrap());
+    }
     Ok((lab, link, peer, c, id))
 }
 
@@ -219,7 +236,7 @@ async fn undelivered_is_kept_even_after_reopen() -> Result<()> {
 }
 
 async fn with_end(body: Value) -> Result<()> {
-    let (lab, link, peer, c, id) = prompt().await?;
+    let (lab, link, peer, c, id) = first_prompt(true).await?;
     peer.deliver(&link, c, &started(1, &id), 5).unwrap();
     let mut body = body;
     if body["command_id"] == "known" {
@@ -413,16 +430,7 @@ async fn bm_suspension_cancels_then_hibernates_once() -> Result<()> {
 #[ignore = "staged Pack"]
 async fn bm_person_end_pins_the_latest_target_running_and_idle() -> Result<()> {
     for running in [true, false] {
-        let (lab, link, peer, c, id) = prompt().await?;
-        let mut queued = worker(0);
-        queued["pending_prompt_count"] = json!(1);
-        peer.deliver(
-            &link,
-            c,
-            &frame(json!({"type":"snapshot","worker":queued})),
-            4,
-        )
-        .unwrap();
+        let (lab, link, peer, c, id) = first_prompt(true).await?;
         peer.deliver(&link, c, &started(1, &id), 5).unwrap();
         if !running {
             peer.deliver(&link, c, &ended(2, &id), 6).unwrap();

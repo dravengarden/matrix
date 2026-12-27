@@ -55,7 +55,14 @@ pub struct Source<'a> {
 pub type PendingReport = (String, account_authority::Report);
 
 /// Run the Journal decision under the current Machine connection lock.
-pub type CheckGone = Arc<dyn Fn(&str, &str, &mut dyn FnMut() -> bool) -> bool + Send + Sync>;
+pub enum InventoryCheck {
+    Finished,
+    Waiting,
+}
+/// The callback checks durable prerequisites before renewal, then rechecks
+/// and commits only with a fresh, authenticated inventory under the lock.
+pub type CheckGone =
+    Arc<dyn Fn(&str, &str, bool, &mut dyn FnMut(bool) -> bool) -> InventoryCheck + Send + Sync>;
 
 /// Native adapter over the one attempts table and the transcript. Each
 /// mutation must compare the supplied binding and position in its transaction.
