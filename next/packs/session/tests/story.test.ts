@@ -150,6 +150,9 @@ for (const cut of ["during", "after"]) {
     expect<unknown>(stopped.effects.map((e) => e.kind)).toEqual(["stop"]);
     expect<unknown>(s.command(stop).effects).toHaveLength(0);
     s.result(stopped.effects[0]?.effect_id);
+    const settled = s.state;
+    s.send(stopped.timers[0]?.timer);
+    expect<unknown>(s.state).toBe(settled);
     expect<unknown>(s.event(finish, 5).effects.map((e) => e.kind)).toEqual([
       "notify",
     ]);
@@ -191,6 +194,7 @@ test("approval is bound to the open question and commits with its timer", () => 
   expect<unknown>(s.command(answer).effects).toHaveLength(0);
   expect<unknown>(s.send(a.timers[0]?.timer).effects).toHaveLength(0);
   expect<unknown>(s.data.decisions[0]?.progress).toBe("uncertain");
+  expect<unknown>(s.read().originalSession).toBe("/sessions/s");
   s.result(id);
   expect<unknown>(s.data.decisions[0]?.progress).toBe("confirmed");
   s.event(finish, 2);
@@ -461,4 +465,23 @@ test("every accepted text stays visible when a new submission is refused", () =>
     expect<unknown>(s.state).toBe(original);
   }
   expect<unknown>(s.data.provider).toEqual(provider);
+});
+
+test("unsupported entry is refused before acceptance with a fixed reason", () => {
+  const s = new Story();
+  s.boot();
+  const denied = propose(
+    frame(
+      s.state,
+      message({ tag: "steer", text: "private words" }),
+      "unsupported",
+    ),
+    fake,
+  );
+  expect<unknown>(denied).toBeInstanceOf(Refusal);
+  expect<unknown>(denied).toHaveProperty(
+    "rule",
+    "Unsupported or malformed session command.",
+  );
+  expect<unknown>(JSON.stringify(denied)).not.toContain("private words");
 });

@@ -68,7 +68,12 @@ export function fake({
     case "uncertain":
     case "written":
     case "not_written":
-      if (t.attempt_id === stop_id) return yes(s);
+      if (t.attempt_id === stop_id) {
+        if (t.operation === "uncertain" || t.operation === "timeout")
+          return yes(s);
+        const { stop_id: settled, ...remaining } = s;
+        return settled === undefined ? no("stale") : yes(remaining);
+      }
       if (t.attempt_id !== attempt_id || s.phase === "running")
         return no("stale");
       if (s.missing_until !== 0) return no("gap");
