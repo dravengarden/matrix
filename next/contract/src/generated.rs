@@ -1,4 +1,9 @@
 // Generated from contract.tsp. Do not edit.
+fn present<'de, T: serde::Deserialize<'de>, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ActorInput {
@@ -7,6 +12,8 @@ pub struct ActorInput {
     pub state: Data,
     pub input: Input,
 }
+
+pub type Actors = Vec<Id>;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -53,13 +60,22 @@ pub struct Contract {
 pub type Data = String;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(untagged)]
-pub enum Effect {
-    StartWorker(StartWorker),
-    WritePrompt(WritePrompt),
-    Stop(Stop),
-    AnswerPermission(AnswerPermission),
-    Notify(Notify),
+#[serde(deny_unknown_fields)]
+pub struct Effect {
+    pub effect_id: Id,
+    pub kind: Id,
+    pub class: EffectClass,
+    pub payload: Data,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum EffectClass {
+    #[serde(rename = "repeatable")]
+    Repeatable,
+    #[serde(rename = "lookup")]
+    Lookup,
+    #[serde(rename = "never_repeat")]
+    NeverRepeat,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -95,6 +111,23 @@ pub type Log = Vec<Data>;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct Manifest {
+    pub id: Id,
+    pub version: Id,
+    pub actors: Actors,
+    pub contract_version: Id,
+    pub requested_rights: Rights,
+    pub settings_schema: Data,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    pub machine_program: Option<Id>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Message {
     pub tag: MessageTag,
     pub payload: Data,
@@ -119,20 +152,6 @@ pub struct NotWritten {
 pub enum NotWrittenTag {
     #[serde(rename = "not_written")]
     NotWritten,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Notify {
-    pub tag: NotifyTag,
-    pub attempt: Attempt,
-    pub content: Data,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum NotifyTag {
-    #[serde(rename = "notify")]
-    Notify,
 }
 
 pub type Number = u64;
@@ -170,37 +189,13 @@ pub struct Proposal {
     pub effects: Effects,
 }
 
+pub type Rights = Vec<Id>;
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Schedule {
     pub due_ms: Number,
     pub timer: Timer,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct StartWorker {
-    pub tag: StartWorkerTag,
-    pub attempt: Attempt,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum StartWorkerTag {
-    #[serde(rename = "start_worker")]
-    StartWorker,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Stop {
-    pub tag: StopTag,
-    pub attempt: Attempt,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum StopTag {
-    #[serde(rename = "stop")]
-    Stop,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -252,20 +247,6 @@ pub struct WorkerEvent {
 pub enum WorkerEventTag {
     #[serde(rename = "worker_event")]
     WorkerEvent,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct WritePrompt {
-    pub tag: WritePromptTag,
-    pub attempt: Attempt,
-    pub content: Data,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum WritePromptTag {
-    #[serde(rename = "write_prompt")]
-    WritePrompt,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

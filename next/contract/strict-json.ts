@@ -15,12 +15,13 @@ export function strictJson(raw: string, maxBytes: number, maxDepth: number): unk
     while (pos < raw.length) {
       if (raw[pos] === "\\") pos += 2;
       else if (raw[pos++] === '"') {
-        let value: string;
+        let value: unknown;
         try {
           value = JSON.parse(raw.slice(start, pos));
         } catch {
           return fail();
         }
+        if (typeof value !== "string") return fail();
         for (let index = 0; index < value.length; index++) {
           const unit = value.charCodeAt(index);
           if (unit >= 0xd800 && unit <= 0xdbff) {
@@ -41,7 +42,7 @@ export function strictJson(raw: string, maxBytes: number, maxDepth: number): unk
     if (token === "{" || token === "[") {
       const object = token === "{";
       const end = object ? "}" : "]";
-      const result: Record<string, unknown> = Object.create(null);
+      const result: Record<string, unknown> = {};
       const items: unknown[] = [];
       pos++;
       space();
@@ -55,7 +56,7 @@ export function strictJson(raw: string, maxBytes: number, maxDepth: number): unk
           const key = string();
           space();
           if (raw[pos++] !== ":" || Object.hasOwn(result, key)) fail();
-          result[key] = value(depth + 1);
+          Object.defineProperty(result, key, { value: value(depth + 1), enumerable: true });
         } else items.push(value(depth + 1));
         space();
         if (raw[pos] === end) {
@@ -71,7 +72,7 @@ export function strictJson(raw: string, maxBytes: number, maxDepth: number): unk
       /^(?:null|true|false|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)/.exec(
         raw.slice(pos),
       );
-    if (!literal) return fail();
+    if (literal === null) return fail();
     pos += literal[0].length;
     const decoded: unknown = JSON.parse(literal[0]);
     if (

@@ -31,16 +31,26 @@ function declaration(name: string, shape: Shape): string {
     case "object":
       return derive + "\n#[serde(deny_unknown_fields)]\npub struct " + name + " {" +
         shape.fields.map((field) => {
-          check(!field.optional, "expected required field");
+          if (field.optional) return '#[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present")] pub ' +
+            field.name + ": Option<" + field.type + ">,";
           return "pub " + field.name + ": " + field.type + ",";
         }).join("\n") + "}";
-    default:
+    case "bool":
+    case "finite":
+    case "int64":
+    case "map":
+    case "nullable":
+    case "ref":
       throw new Error("unsupported Rust shape for " + name);
   }
 }
 
 export function rust(d: Descriptor): string {
-  const source = "// Generated from contract.tsp. Do not edit.\n" +
+  const source = `// Generated from contract.tsp. Do not edit.
+fn present<'de, T: serde::Deserialize<'de>, D: serde::Deserializer<'de>>(d: D) -> Result<Option<T>, D::Error> {
+  T::deserialize(d).map(Some)
+}
+` +
     Object.entries(d.types).map(([k,v]) => declaration(k,v)).join("\n\n");
   const result = Bun.spawnSync(["rustfmt", "--edition", "2024"], { stdin: Buffer.from(source) });
   check(result.success, result.stderr.toString());

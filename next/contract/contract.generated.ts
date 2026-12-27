@@ -33,6 +33,19 @@ export function decodeActorInput(raw: unknown): T_ActorInput | Refusal {
   return { now_ms: v_now_ms, input_id: v_input_id, state: v_state, input: v_input };
 }
 
+export type T_Actors = readonly T_Id[];
+
+export function decodeActors(raw: unknown): T_Actors | Refusal {
+  if (!array(raw) || raw.length > 128) return refusal;
+  const values = new Array<T_Id>();
+  for (const item of raw) {
+    const value = decodeId(item);
+    if (value instanceof Refusal) return refusal;
+    values.push(value);
+  }
+  return values;
+}
+
 export type T_AnswerPermission = { readonly tag: T_AnswerPermissionTag; readonly attempt: T_Attempt; readonly answer_id: T_Id; readonly request_id: T_Id; readonly option_id: T_Id };
 
 export function decodeAnswerPermission(raw: unknown): T_AnswerPermission | Refusal {
@@ -118,18 +131,31 @@ export function decodeData(raw: unknown): T_Data | Refusal {
   return makeData(raw);
 }
 
-export type T_Effect = T_StartWorker | T_WritePrompt | T_Stop | T_AnswerPermission | T_Notify;
+export type T_Effect = { readonly effect_id: T_Id; readonly kind: T_Id; readonly class: T_EffectClass; readonly payload: T_Data };
 
 export function decodeEffect(raw: unknown): T_Effect | Refusal {
-  if (!record(raw) || !Object.hasOwn(raw, "tag")) return refusal;
-  switch (raw["tag"]) {
-    case "start_worker": return decodeStartWorker(raw);
-    case "write_prompt": return decodeWritePrompt(raw);
-    case "stop": return decodeStop(raw);
-    case "answer_permission": return decodeAnswerPermission(raw);
-    case "notify": return decodeNotify(raw);
-    default: return refusal;
-  }
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["effect_id", "kind", "class", "payload"];
+  if (Object.keys(raw).some(k => !keys.includes(k))) return refusal;
+  if (!Object.hasOwn(raw, "effect_id")) return refusal;
+  const v_effect_id = decodeId(raw["effect_id"]);
+  if (v_effect_id instanceof Refusal) return refusal;
+  if (!Object.hasOwn(raw, "kind")) return refusal;
+  const v_kind = decodeId(raw["kind"]);
+  if (v_kind instanceof Refusal) return refusal;
+  if (!Object.hasOwn(raw, "class")) return refusal;
+  const v_class = decodeEffectClass(raw["class"]);
+  if (v_class instanceof Refusal) return refusal;
+  if (!Object.hasOwn(raw, "payload")) return refusal;
+  const v_payload = decodeData(raw["payload"]);
+  if (v_payload instanceof Refusal) return refusal;
+  return { effect_id: v_effect_id, kind: v_kind, class: v_class, payload: v_payload };
+}
+
+export type T_EffectClass = "repeatable" | "lookup" | "never_repeat";
+
+export function decodeEffectClass(raw: unknown): T_EffectClass | Refusal {
+  return raw === "repeatable" || raw === "lookup" || raw === "never_repeat" ? raw : refusal;
 }
 
 export type T_EffectResult = { readonly tag: T_EffectResultTag; readonly attempt_id: T_Id; readonly outcome: T_Outcome };
@@ -221,6 +247,35 @@ export function decodeLog(raw: unknown): T_Log | Refusal {
   return values;
 }
 
+export type T_Manifest = { readonly id: T_Id; readonly version: T_Id; readonly actors: T_Actors; readonly contract_version: T_Id; readonly requested_rights: T_Rights; readonly settings_schema: T_Data; readonly machine_program?: T_Id };
+
+export function decodeManifest(raw: unknown): T_Manifest | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["id", "version", "actors", "contract_version", "requested_rights", "settings_schema", "machine_program"];
+  if (Object.keys(raw).some(k => !keys.includes(k))) return refusal;
+  if (!Object.hasOwn(raw, "id")) return refusal;
+  const v_id = decodeId(raw["id"]);
+  if (v_id instanceof Refusal) return refusal;
+  if (!Object.hasOwn(raw, "version")) return refusal;
+  const v_version = decodeId(raw["version"]);
+  if (v_version instanceof Refusal) return refusal;
+  if (!Object.hasOwn(raw, "actors")) return refusal;
+  const v_actors = decodeActors(raw["actors"]);
+  if (v_actors instanceof Refusal) return refusal;
+  if (!Object.hasOwn(raw, "contract_version")) return refusal;
+  const v_contract_version = decodeId(raw["contract_version"]);
+  if (v_contract_version instanceof Refusal) return refusal;
+  if (!Object.hasOwn(raw, "requested_rights")) return refusal;
+  const v_requested_rights = decodeRights(raw["requested_rights"]);
+  if (v_requested_rights instanceof Refusal) return refusal;
+  if (!Object.hasOwn(raw, "settings_schema")) return refusal;
+  const v_settings_schema = decodeData(raw["settings_schema"]);
+  if (v_settings_schema instanceof Refusal) return refusal;
+  const v_machine_program = Object.hasOwn(raw, "machine_program") ? decodeId(raw["machine_program"]) : undefined;
+  if (v_machine_program instanceof Refusal) return refusal;
+  return { id: v_id, version: v_version, actors: v_actors, contract_version: v_contract_version, requested_rights: v_requested_rights, settings_schema: v_settings_schema, ...(v_machine_program === undefined ? {} : { machine_program: v_machine_program }) };
+}
+
 export type T_Message = { readonly tag: T_MessageTag; readonly payload: T_Data };
 
 export function decodeMessage(raw: unknown): T_Message | Refusal {
@@ -274,30 +329,6 @@ export type T_NotWrittenTag = "not_written";
 
 export function decodeNotWrittenTag(raw: unknown): T_NotWrittenTag | Refusal {
   return raw === "not_written" ? raw : refusal;
-}
-
-export type T_Notify = { readonly tag: T_NotifyTag; readonly attempt: T_Attempt; readonly content: T_Data };
-
-export function decodeNotify(raw: unknown): T_Notify | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "attempt", "content"];
-  if (Object.keys(raw).some(k => !keys.includes(k))) return refusal;
-  if (!Object.hasOwn(raw, "tag")) return refusal;
-  const v_tag = decodeNotifyTag(raw["tag"]);
-  if (v_tag instanceof Refusal) return refusal;
-  if (!Object.hasOwn(raw, "attempt")) return refusal;
-  const v_attempt = decodeAttempt(raw["attempt"]);
-  if (v_attempt instanceof Refusal) return refusal;
-  if (!Object.hasOwn(raw, "content")) return refusal;
-  const v_content = decodeData(raw["content"]);
-  if (v_content instanceof Refusal) return refusal;
-  return { tag: v_tag, attempt: v_attempt, content: v_content };
-}
-
-export type T_NotifyTag = "notify";
-
-export function decodeNotifyTag(raw: unknown): T_NotifyTag | Refusal {
-  return raw === "notify" ? raw : refusal;
 }
 
 export type T_Number = number & { readonly [brand]: "Actor.Number" };
@@ -382,6 +413,19 @@ export function decodeProposal(raw: unknown): T_Proposal | Refusal {
   return { state: v_state, log: v_log, messages: v_messages, timers: v_timers, effects: v_effects };
 }
 
+export type T_Rights = readonly T_Id[];
+
+export function decodeRights(raw: unknown): T_Rights | Refusal {
+  if (!array(raw) || raw.length > 128) return refusal;
+  const values = new Array<T_Id>();
+  for (const item of raw) {
+    const value = decodeId(item);
+    if (value instanceof Refusal) return refusal;
+    values.push(value);
+  }
+  return values;
+}
+
 export type T_Schedule = { readonly due_ms: T_Number; readonly timer: T_Timer };
 
 export function decodeSchedule(raw: unknown): T_Schedule | Refusal {
@@ -395,48 +439,6 @@ export function decodeSchedule(raw: unknown): T_Schedule | Refusal {
   const v_timer = decodeTimer(raw["timer"]);
   if (v_timer instanceof Refusal) return refusal;
   return { due_ms: v_due_ms, timer: v_timer };
-}
-
-export type T_StartWorker = { readonly tag: T_StartWorkerTag; readonly attempt: T_Attempt };
-
-export function decodeStartWorker(raw: unknown): T_StartWorker | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "attempt"];
-  if (Object.keys(raw).some(k => !keys.includes(k))) return refusal;
-  if (!Object.hasOwn(raw, "tag")) return refusal;
-  const v_tag = decodeStartWorkerTag(raw["tag"]);
-  if (v_tag instanceof Refusal) return refusal;
-  if (!Object.hasOwn(raw, "attempt")) return refusal;
-  const v_attempt = decodeAttempt(raw["attempt"]);
-  if (v_attempt instanceof Refusal) return refusal;
-  return { tag: v_tag, attempt: v_attempt };
-}
-
-export type T_StartWorkerTag = "start_worker";
-
-export function decodeStartWorkerTag(raw: unknown): T_StartWorkerTag | Refusal {
-  return raw === "start_worker" ? raw : refusal;
-}
-
-export type T_Stop = { readonly tag: T_StopTag; readonly attempt: T_Attempt };
-
-export function decodeStop(raw: unknown): T_Stop | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "attempt"];
-  if (Object.keys(raw).some(k => !keys.includes(k))) return refusal;
-  if (!Object.hasOwn(raw, "tag")) return refusal;
-  const v_tag = decodeStopTag(raw["tag"]);
-  if (v_tag instanceof Refusal) return refusal;
-  if (!Object.hasOwn(raw, "attempt")) return refusal;
-  const v_attempt = decodeAttempt(raw["attempt"]);
-  if (v_attempt instanceof Refusal) return refusal;
-  return { tag: v_tag, attempt: v_attempt };
-}
-
-export type T_StopTag = "stop";
-
-export function decodeStopTag(raw: unknown): T_StopTag | Refusal {
-  return raw === "stop" ? raw : refusal;
 }
 
 export type T_Timer = { readonly tag: T_TimerTag; readonly timer_id: T_Id; readonly payload: T_Data };
@@ -537,30 +539,6 @@ export type T_WorkerEventTag = "worker_event";
 
 export function decodeWorkerEventTag(raw: unknown): T_WorkerEventTag | Refusal {
   return raw === "worker_event" ? raw : refusal;
-}
-
-export type T_WritePrompt = { readonly tag: T_WritePromptTag; readonly attempt: T_Attempt; readonly content: T_Data };
-
-export function decodeWritePrompt(raw: unknown): T_WritePrompt | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "attempt", "content"];
-  if (Object.keys(raw).some(k => !keys.includes(k))) return refusal;
-  if (!Object.hasOwn(raw, "tag")) return refusal;
-  const v_tag = decodeWritePromptTag(raw["tag"]);
-  if (v_tag instanceof Refusal) return refusal;
-  if (!Object.hasOwn(raw, "attempt")) return refusal;
-  const v_attempt = decodeAttempt(raw["attempt"]);
-  if (v_attempt instanceof Refusal) return refusal;
-  if (!Object.hasOwn(raw, "content")) return refusal;
-  const v_content = decodeData(raw["content"]);
-  if (v_content instanceof Refusal) return refusal;
-  return { tag: v_tag, attempt: v_attempt, content: v_content };
-}
-
-export type T_WritePromptTag = "write_prompt";
-
-export function decodeWritePromptTag(raw: unknown): T_WritePromptTag | Refusal {
-  return raw === "write_prompt" ? raw : refusal;
 }
 
 export type T_Written = { readonly tag: T_WrittenTag };
