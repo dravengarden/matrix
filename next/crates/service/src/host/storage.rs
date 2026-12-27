@@ -564,16 +564,36 @@ fn person_release_reopens_the_same_route_without_sending() -> Result<()> {
     assert!(!allowed(&route, Action::StopSession));
     let holds = route.authority.state(scope).unwrap().holds;
     assert!(holds.iter().any(|h| h.reason == END_WORKERS));
+    let mut claude = route.clone();
+    Arc::make_mut(claude.account.as_mut().unwrap()).provider = "claude-code".into();
     for hold in holds {
+        let release = || {
+            serde_json::from_value(
+                json!({"tag":"release","id":hold.id.to_string(),"reason":hold.reason}),
+            )
+            .unwrap()
+        };
+        assert!(matches!(
+            claude.operate("local", release(), |_| unreachable!()),
+            Err(axum::http::StatusCode::FORBIDDEN)
+        ));
+        assert!(
+            route
+                .authority
+                .state(scope)
+                .unwrap()
+                .holds
+                .iter()
+                .any(|h| h.id == hold.id)
+        );
         assert!(
             route
                 .authority
                 .release(scope, hold.id, ac::By::Program)
                 .is_err()
         );
-        route
-            .authority
-            .release(scope, hold.id, ac::By::Person)
+        claude
+            .operate("person:owner", release(), |_| unreachable!())
             .unwrap();
     }
     assert!(allowed(&route, Action::Start));

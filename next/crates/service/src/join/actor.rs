@@ -383,6 +383,34 @@ impl Joined {
             .db
             .read(&actor, None)?
             .map_or(0, |t| t.expected_rev + 1);
+        // Only native intake supplies a caller. A Pack message cannot assert
+        // "by: person". Keep the service's own effect timeouts operational.
+        if matches!(input, a::Input::Message(_) | a::Input::Timer(_))
+            && let Some(reg) = self.find_registration(session)?
+            && self.person_only(&reg.provider, Some(&reg.digest))
+        {
+            let timeout = match input {
+                a::Input::Timer(_) => self.db.read_with(|tx| {
+                    Ok(tx.query_row(
+                    "SELECT origin IS NOT NULL FROM deliveries WHERE recipient=? AND input_id=?",
+                    (&actor, &id),
+                    |row| row.get::<_, bool>(0),
+                )?)
+                })?,
+                _ => false,
+            };
+            if !timeout {
+                self.db.set_aside(
+                    &actor,
+                    &id,
+                    revision,
+                    ledger::Cause::AnswerRefused,
+                    "person required",
+                    None,
+                )?;
+                bail!("person required");
+            }
+        }
         let prepared = Arc::new(AtomicBool::new(false));
         let result = self
             .evaluate(session, now, event, None, id.clone(), prepared.clone())
