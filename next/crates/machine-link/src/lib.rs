@@ -274,3 +274,6 @@ impl<L: Ledger> WorkerLink for Link<L> {
         self.with(|inner| inner.ledger.page(session, cursor))
     }
 }
+
+/// Protocol 81 rejects the exact EnsureSession cwd before calling the broker.
+pub const UNTRUSTED_WORKSPACE: &str = "session workspace is outside this Machine's trusted roots: ";

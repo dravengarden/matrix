@@ -51,6 +51,14 @@ test("a lost creation answer is only looked up even after the policy changes", a
           record: {
             tag: "record",
             summary: {
+              title: "First",
+              created_ms: 1,
+              changed_ms: 2,
+              last: 0,
+              activity: "idle",
+              approvals: 0,
+              questions: 0,
+              queued: 0,
               session: q["session"],
               provider: "codex",
               project: "demo",

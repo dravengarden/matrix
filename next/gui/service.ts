@@ -1,14 +1,16 @@
 // Calls to the new service. A change is sent once per call and never repeated here.
+import { decodeCommandAnswer, Refusal as ContractRefusal } from "../contract/contract.generated.ts";
 import { strictJson } from "../contract/strict-json.ts";
 import {
-  array,
+  decodeTranscriptAsk,
+  decodeNotice,
+  decodeTranscript,
   decodeRequest,
   decodeResponse,
-  record,
   Refusal,
   type T_Response,
 } from "../crates/service/contract.generated.ts";
-import type { Frame, Page } from "./wire.ts";
+import type { Page } from "./wire.ts";
 
 export type Call = (path: string, init: RequestInit) => Promise<Response>;
 export type Answer =
@@ -20,6 +22,7 @@ export type Answer =
 
 const post = (body: unknown): RequestInit => ({
   method: "POST",
+  signal: AbortSignal.timeout(15000),
   headers: { "content-type": "application/json" },
   credentials: "same-origin",
   cache: "no-store",
@@ -40,11 +43,22 @@ export class Service {
     try {
       const reply = await this.#call("/v1/commands", post(request));
       if (reply.status === 401) return { tag: "signed_out" };
-      const body = decodeResponse(strictJson(await reply.text(), 8_388_608, 64));
-      if (body instanceof Refusal) return { tag: "unknown" };
+      const rawReply = strictJson(await reply.text(), 8_388_608, 64);
+      const body = decodeResponse(rawReply);
+      if (body instanceof Refusal) {
+        const answer = decodeCommandAnswer(rawReply);
+        if (
+          !(answer instanceof ContractRefusal) &&
+          answer.tag === "not_accepted" &&
+          (reply.ok || reply.status === 409 || reply.status === 422)
+        )
+          return { tag: "refused", reason: answer.reason };
+        return { tag: "unknown" };
+      }
       if (body.tag !== "error")
         return reply.ok ? { tag: "ok", response: body } : { tag: "unknown" };
-      return reply.status === 409 || reply.status === 422
+      return (reply.status === 409 || reply.status === 422) &&
+        body.rule.startsWith("not accepted: ")
         ? { tag: "refused", reason: body.rule }
         : { tag: "unknown" };
     } catch {
@@ -57,41 +71,71 @@ export class Service {
     session: string,
     range: { readonly after?: number; readonly before?: number },
   ): Promise<Page> {
-    const reply = await this.#call("/v1/transcript", post({ session, limit: 128, ...range }));
+    const ask = decodeTranscriptAsk({ session, limit: 128, ...range });
+    if (
+      ask instanceof Refusal ||
+      !newSession(session) ||
+      (ask.after !== undefined && ask.before !== undefined)
+    )
+      throw new Error("Invalid transcript request.");
+    const reply = await this.#call("/v1/transcript", post(ask));
     if (!reply.ok) throw new Error(`transcript ${String(reply.status)}`);
-    return page(await reply.json());
+    const page = decodeTranscript(strictJson(await reply.text(), 2 ** 27, 8));
+    if (
+      page instanceof Refusal ||
+      page.events.length > 128 ||
+      page.first > page.last ||
+      (page.first === 0) !== (page.last === 0)
+    )
+      throw new Error("Invalid transcript bounds.");
+    let next = range.after === undefined ? page.events[0]?.position : range.after + 1;
+    for (const row of page.events) {
+      if (
+        row.position >= (range.before ?? Infinity) ||
+        row.position !== next ||
+        row.position < page.first ||
+        row.position === 0 ||
+        row.position > page.last
+      )
+        throw new Error("Invalid transcript position.");
+      next = row.position + 1;
+    }
+    const end = Math.min(page.last, (range.before ?? Infinity) - 1);
+    if (
+      range.after === undefined
+        ? end >= page.first && end > 0 && next !== end + 1
+        : range.after < page.last && page.events.length === 0
+    )
+      throw new Error("Incomplete transcript page.");
+    return page;
   }
 
-  /** Says only that something is new. A lost line costs nothing, positions are read again. */
   async *watch(signal: AbortSignal): AsyncGenerator<string | null> {
-    const reply = await this.#call("/v1/watch", { signal, cache: "no-store" });
+    const reply = await this.#call("/v1/watch", { ...post({}), signal });
     if (!reply.ok || reply.body === null) throw new Error(`watch ${String(reply.status)}`);
     const reader = reply.body.getReader();
-    const decoder = new TextDecoder();
+    const decoder = new TextDecoder("utf-8", { fatal: true });
     let rest = "";
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) return;
-      const lines = (rest + decoder.decode(value, { stream: true })).split("\n");
-      rest = lines.pop() ?? "";
-      for (const line of lines) {
-        const row: unknown = JSON.parse(line);
-        yield record(row) && typeof row["session"] === "string" ? row["session"] : null;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) return;
+        const lines = (rest + decoder.decode(value, { stream: true })).split("\n");
+        rest = lines.pop() ?? "";
+        if (rest.length > 4096) throw new Error("Watch notice too large.");
+        for (const line of lines) {
+          const row = decodeNotice(strictJson(line, 4096, 3));
+          if (row instanceof Refusal || (row.session !== undefined && !newSession(row.session)))
+            throw new Error("Invalid notice.");
+          yield row.session ?? null;
+        }
       }
+    } finally {
+      await reader.cancel();
     }
   }
 }
 
-const whole = (raw: unknown): raw is number =>
-  typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 0;
-function page(raw: unknown): Page {
-  if (!record(raw) || !array(raw["events"]) || !whole(raw["first"]) || !whole(raw["last"]))
-    throw new Error("transcript page: invalid type");
-  const events = raw["events"].map((row): Frame => {
-    if (!record(row) || !whole(row["position"]) || typeof row["frame"] !== "string")
-      throw new Error("transcript event: invalid type");
-    const { position, frame, prompt } = { prompt: undefined, ...row, position: row["position"], frame: row["frame"] };
-    return { position, frame, ...(typeof prompt === "string" ? { prompt } : {}) };
-  });
-  return { events, first: raw["first"], last: raw["last"] };
+export function newSession(id: string): boolean {
+  return id.startsWith("n-") && id.length > 2;
 }

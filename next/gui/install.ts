@@ -9,6 +9,7 @@ import { Matrix } from "./line.ts";
 import { Service } from "./service.ts";
 import type { Json } from "./wire.ts";
 
+import { accountAction } from "./address.ts";
 import { signedTransport } from "./proof.ts";
 signedTransport(() => principal() !== undefined && saved().read("old") !== undefined);
 const network = globalThis.fetch.bind(globalThis);
@@ -23,9 +24,22 @@ let state: Access | undefined;
 let expires = 0;
 let timer: ReturnType<typeof setTimeout> | undefined;
 
+let unmount: (() => void) | undefined;
+let signOutGeneration = 0;
+function signedOut(): void {
+  signOutGeneration++;
+  clearTimeout(timer);
+  expires = 0;
+  publish("signed-out");
+}
 function publish(next: Access): void {
   if (next === state) return;
   state = next;
+  unmount?.();
+  unmount =
+    next === "ready" && typeof MutationObserver !== "undefined"
+      ? accountAction(network, signedOut)
+      : undefined;
   Object.assign(globalThis, { matrixNewAccess: state });
   globalThis.dispatchEvent(new CustomEvent("matrix-new-access", { detail: { state } }));
   if (next !== "ready") active?.expired();
@@ -94,9 +108,10 @@ async function old(req: Request): Promise<Response> {
 }
 
 async function check(signal: AbortSignal): Promise<boolean> {
+  const generation = signOutGeneration;
   const reply = await network("/v1/me", { cache: "no-store", redirect: "error", signal });
   const raw: unknown = reply.ok ? await reply.json() : reply.status === 401 ? null : undefined;
-  if (signal.aborted) return false;
+  if (signal.aborted || generation !== signOutGeneration) return false;
   const next = access(saved(), raw, Date.now());
   clearTimeout(timer);
   if (next === "ready" && record(raw) && typeof raw["expires_ms"] === "number") {

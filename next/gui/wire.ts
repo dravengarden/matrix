@@ -1,28 +1,18 @@
 // The part of the present GUI's own message format that this adapter speaks.
 // It stays inside the page. No server ever sends or receives it.
-import { record } from "../crates/service/contract.generated.ts";
+import { record, type T_Event, type T_Transcript } from "../crates/service/contract.generated.ts";
 
 export type Json = Readonly<Record<string, unknown>>;
 
-export interface Frame {
-  /** One number line per session, over all of its workers. */
-  readonly position: number;
-  /** The accepted prompt behind this frame, by the operation ID of its sender. */
-  readonly prompt?: string;
-  /** Exact text the worker sent. */
-  readonly frame: string;
-}
-export interface Page {
-  readonly events: readonly Frame[];
-  readonly first: number;
-  readonly last: number;
-}
+export type Frame = T_Event;
+export type Page = T_Transcript;
 
 export type Envelope = {
   readonly session_id: string;
   readonly seq: number;
   readonly cmid?: string;
 } & (
+  | { readonly kind: "lifecycle"; readonly status: string; readonly detail: string | null }
   | { readonly kind: "update"; readonly update: Json }
   | {
       readonly kind: "permission_request";
@@ -51,6 +41,7 @@ const hidden: ReadonlySet<string> = new Set([
 
 export type Shown =
   | { readonly tag: "envelope"; readonly envelope: Envelope }
+  | { readonly tag: "error"; readonly message: string }
   | { readonly tag: "options"; readonly options: unknown }
   | {
       readonly tag: "context";
@@ -69,15 +60,74 @@ const count = (raw: unknown): number =>
 /** One stored worker frame becomes at most one message for the GUI. */
 export function shown(session: string, stored: Frame): Shown {
   const raw: unknown = JSON.parse(stored.frame);
-  if (!record(raw) || !record(raw["frame"]) || !record(raw["frame"]["event"])) return nothing;
+  if (
+    !record(raw) ||
+    raw["type"] !== "runtime" ||
+    !record(raw["frame"]) ||
+    raw["frame"]["type"] !== "worker_event" ||
+    raw["frame"]["session_id"] !== session ||
+    !record(raw["frame"]["event"])
+  )
+    throw new Error("Invalid worker frame for this session.");
   const event = raw["frame"]["event"];
   const base = { session_id: session, seq: stored.position };
   switch (event["event"]) {
+    // src/remote_runtime.rs applies Ready and Draining as Running, and
+    // TurnStarted as Busy. Status details belong to the lifecycle envelope.
+    case "ready":
+    case "turn_started":
+    case "status": {
+      const state =
+        event["event"] === "ready"
+          ? "running"
+          : event["event"] === "turn_started"
+            ? "busy"
+            : text(event["state"]);
+      const status = state === "draining" ? "running" : state;
+      if (!["starting", "running", "busy", "exited", "crashed"].includes(status)) return nothing;
+      const detail = event["detail"];
+      return {
+        tag: "envelope",
+        envelope: {
+          ...base,
+          kind: "lifecycle",
+          status,
+          detail: typeof detail === "string" ? detail : null,
+        },
+      };
+    }
+    case "error":
+    case "command_rejected":
+      return { tag: "error", message: text(event["message"]) };
     case "update": {
-      const update = event["update"];
-      if (!record(update) || hidden.has(text(update["sessionUpdate"]))) return nothing;
-      const cmid = stored.prompt === undefined ? {} : { cmid: stored.prompt };
-      return { tag: "envelope", envelope: { ...base, ...cmid, kind: "update", update } };
+      const rawUpdate = event["update"];
+      if (!record(rawUpdate) || hidden.has(text(rawUpdate["sessionUpdate"]))) return nothing;
+      const update = { ...rawUpdate };
+      // Store transcript/projection.rs strips Controller-only document
+      // cards and stamps user echoes from the dispatch, never the worker.
+      const own = update["_cowboy"];
+      if (record(own)) {
+        const cleaned = { ...own };
+        delete cleaned["doc_card"];
+        update["_cowboy"] = cleaned;
+      }
+      const origin = update["promptOrigin"];
+      if (
+        update["sessionUpdate"] !== "user_message_chunk" ||
+        (record(origin) && origin["actor"] === "agent")
+      )
+        return { tag: "envelope", envelope: { ...base, kind: "update", update } };
+      if (stored.prompt === undefined) {
+        update["promptOrigin"] = { actor: "cowboy", source: "unverified_worker" };
+        update["autoResumed"] = true;
+        return { tag: "envelope", envelope: { ...base, kind: "update", update } };
+      }
+      update["promptOrigin"] = { actor: "human", source: "composer" };
+      delete update["autoResumed"];
+      return {
+        tag: "envelope",
+        envelope: { ...base, cmid: stored.prompt, kind: "update", update },
+      };
     }
     case "permission_request":
       return {
@@ -109,7 +159,7 @@ export function shown(session: string, stored: Frame): Shown {
           ...base,
           kind: "turn_end",
           stop_reason: text(event["stop_reason"]),
-          ...(event["usage"] === undefined ? {} : { usage: event["usage"] }),
+          ...(event["usage"] == null ? {} : { usage: event["usage"] }),
         },
       };
     case "config_options":
@@ -125,4 +175,77 @@ export function shown(session: string, stored: Frame): Shown {
     default:
       return nothing;
   }
+}
+
+// Same phase and answer rules as the Store's transcript projection.
+// Suppression never changes a session position. A new request may reuse an
+// old worker's ID. Repeated terminal states can carry new exit evidence.
+export class Projection {
+  copy(): Projection {
+    const other = new Projection();
+    other.#phase = this.#phase;
+    for (const id of this.#answered) other.#answered.add(id);
+    return other;
+  }
+  #phase: Extract<Envelope, { kind: "lifecycle" }> | undefined;
+  readonly #answered = new Set<string>();
+  keep(event: Envelope): boolean {
+    switch (event.kind) {
+      case "lifecycle":
+        if (
+          event.status !== "exited" &&
+          event.status !== "crashed" &&
+          this.#phase?.status === event.status &&
+          this.#phase.detail === event.detail
+        )
+          return false;
+        this.#phase = event;
+        break;
+      case "turn_end":
+        this.#phase = undefined;
+        break;
+      case "permission_request":
+        this.#answered.delete(event.request_id);
+        break;
+      case "permission_resolved":
+        if (this.#answered.has(event.request_id)) return false;
+        this.#answered.add(event.request_id);
+        break;
+      case "update":
+        break;
+    }
+    return true;
+  }
+}
+
+// A backward page can start with a repeat of an earlier phase or answer.
+// Look up only the last relevant edge for each ambiguous ID. A request or
+// turn end inside the page already provides a boundary.
+export function edgeKey(event: Envelope): string | undefined {
+  switch (event.kind) {
+    case "permission_request":
+    case "permission_resolved":
+      return "q:" + event.request_id;
+    case "turn_end":
+    case "lifecycle":
+      return "phase";
+    case "update":
+      return undefined;
+  }
+}
+
+export function priorEdges(rows: readonly Envelope[]): Set<string> {
+  const seen = new Set<string>();
+  const missing = new Set<string>();
+  for (const row of rows) {
+    const key = edgeKey(row);
+    if (key === undefined || seen.has(key)) continue;
+    seen.add(key);
+    if (
+      row.kind === "permission_resolved" ||
+      (row.kind === "lifecycle" && row.status !== "exited" && row.status !== "crashed")
+    )
+      missing.add(key);
+  }
+  return missing;
 }

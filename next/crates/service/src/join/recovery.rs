@@ -239,17 +239,24 @@ impl Joined {
     }
 
     pub(super) fn private_issue(owner: &Principal, summary: &mut Summary) {
-        if matches!(owner, Principal::Person(_))
-            && let Start::Refused(r) = &mut summary.start
-            && let Some(issue) = &summary.issue
-            && issue.input_id == r.reason
-            && let Some(detail) = issue.reason.strip_prefix("Machine start failed. ")
-        {
-            r.reason = detail.into();
-        }
         if let Principal::Agent(_) = owner
             && let Some(issue) = &mut summary.issue
         {
+            // CLI callers may see their own Machine start diagnostic, never
+            // private Pack evaluation details or unrelated account issues.
+            if issue.input_id == "workspace"
+                && issue.reason.starts_with(machine_link::UNTRUSTED_WORKSPACE)
+                || issue
+                    .reason
+                    .strip_prefix("Machine start failed. ")
+                    .is_some_and(|detail| match &summary.start {
+                        Start::Refused(r) => r.reason == detail,
+                        Start::Unknown(u) => u.attempt_id == issue.input_id,
+                        _ => false,
+                    })
+            {
+                return;
+            }
             issue.reason = match issue.state {
                 IssueState::Held => "Person review required.",
                 IssueState::Waiting => "Waiting for evaluation.",
