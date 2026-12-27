@@ -450,6 +450,13 @@ impl<L: Ledger> Inner<L> {
         if old.previous_worker.as_ref() == Some(&worker.worker_epoch) {
             return Ok(());
         }
+        // A worker can attach after the inventory that missed it.
+        let old = if !initial && old.unreachable {
+            self.ledger.rejoined(&worker)?;
+            self.ledger.view(&id)?.ok_or(Error::Conflict)?
+        } else {
+            old
+        };
         if let Some(start) = self.starts.get_mut(&id) {
             start.saw_worker = true;
         }

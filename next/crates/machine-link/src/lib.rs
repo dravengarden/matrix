@@ -114,6 +114,8 @@ pub trait Ledger: Send {
     fn inventory(&self, _workers: &[machine_wire::WorkerSnapshot]) -> Result<(), Error> {
         Ok(())
     }
+    /// The first snapshot of a worker the inventory of this line did not name.
+    fn rejoined(&self, worker: &machine_wire::WorkerSnapshot) -> Result<(), Error>;
     fn authority(&self) -> Arc<Authority<Self::Accounts, Self::Time>>;
     /// All accounts placed here, including ones with no current worker.
     fn accounts(&self, machine: &str) -> Result<Vec<String>, Error>;
