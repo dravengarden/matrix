@@ -187,9 +187,16 @@ fn enqueue(events: &[Value]) {
     checkpoint("after", 0);
 }
 
-fn release(events: &[Value]) -> Option<String> {
+fn release(events: &[Value], stopped: bool) -> Option<String> {
     let state = serde_json::from_slice(&fs::read("queued").unwrap()).unwrap();
-    real_program::release(state, events)
+    real_program::release(
+        if stopped {
+            real_program::stop(state)
+        } else {
+            state
+        },
+        events,
+    )
 }
 
 fn inspect(disk: &Disk, link: &Link<Disk>) -> Value {
@@ -269,7 +276,10 @@ fn main() {
             "approve" => issue(&link, 3),
             "queue" => enqueue(inspect(&disk, &link)["events"].as_array().unwrap()),
             "drain" => {
-                if let Some(text) = release(inspect(&disk, &link)["events"].as_array().unwrap()) {
+                if let Some(text) = release(
+                    inspect(&disk, &link)["events"].as_array().unwrap(),
+                    disk.load().unwrap().request("stop").is_some(),
+                ) {
                     run(link.write(&request(4).attempt, &text));
                 }
             }

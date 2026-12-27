@@ -5,7 +5,6 @@ from pathlib import Path
 import socket
 import subprocess
 import time
-import sys
 
 
 def guest_only():
@@ -23,6 +22,8 @@ def worker():
     history = []
     turn = None
     calls = []
+    stop_first = Path("stop-first").exists()
+    expected = ["first", "approve", "stop"] if stop_first else ["first", "approve", "second", "stop"]
 
     def send(**frame):
         data = json.dumps(frame).encode()
@@ -62,7 +63,7 @@ def worker():
     while True:
         frame = read()
         if frame["type"] == "ack":
-            if frame["runtime_seq"] == len(history) and len(calls) == 4:
+            if frame["runtime_seq"] == len(history) and calls == expected:
                 Path("complete").touch()
             continue
         if frame["type"] == "replay":
@@ -72,10 +73,9 @@ def worker():
         assert frame["type"] == "worker_command", frame["type"]
         cmd = frame["command"]
         ident = cmd["command_id"]
-        print("provider received", ident, file=sys.stderr)
         with open("calls", "a", encoding="utf8") as log:
             log.write(ident + "\n")
-        assert ident == ["first", "approve", "second", "stop"][len(calls)]
+        assert ident == expected[len(calls)]
         calls.append(ident)
         send(type="command_ack", command_id=ident, accepted=True, session_id="n-test")
         if cmd["command"] == "prompt":
@@ -94,9 +94,11 @@ def worker():
             if cmd["command"] == "permission":
                 assert turn == "first" and cmd["request_id"] == "ask" and cmd["option_id"] == "yes"
                 event("permission_resolved", request_id="ask", option_id="yes")
+                if stop_first:
+                    continue
                 reason = "end_turn"
             else:
-                assert cmd["command"] == "cancel_turn" and turn == "second"
+                assert cmd["command"] == "cancel_turn" and turn == ("first" if stop_first else "second")
                 assert cmd["target"] == dict(worker_epoch="epoch", turn_id=turn)
                 reason = "cancelled"
             event("turn_ended", turn_id=turn, stop_reason=reason)

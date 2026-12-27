@@ -21,8 +21,16 @@ class Cut(Exception):
 
 
 class Trial:
-    def __init__(self, root, cut):
+    def __init__(self, root, cut, stop_first):
         self.root = root
+        self.stop_first = stop_first
+        # One revision for each binding, attempt or event in the expected order.
+        self.steps = ["bind", "create", "epoch", "ready", "first", "turn_started",
+                      "update", "permission_request", "approve", "permission_resolved"]
+        if not stop_first:
+            self.steps.extend(["turn_ended", "second", "turn_started", "update"])
+        self.steps.extend(["stop", "turn_ended"])
+        self.order = [step for step in self.steps if step in COMMANDS]
         self.cut = cut
         self.writes = []
         self.commits = []
@@ -48,7 +56,7 @@ class Trial:
                 if frame.get("type") == "core_command":
                     cmd = frame["command"]
                     name = cmd.get("command_id", "create")
-                    assert name == ORDER[len(self.writes)], (name, self.writes)
+                    assert name == self.order[len(self.writes)], (name, self.writes)
                     self.writes.append(name)
                     if name == "create":
                         assert cmd["command"] == "ensure_session"
@@ -101,50 +109,63 @@ class Trial:
         (self.root / "adopted").touch()
         self.until("ready")
         self.input("first")
-        assert self.writes == ORDER[:2], self.state
+        assert self.writes == self.order[:2], self.state
         self.until("turn_started")
         # Keep queued input separate from committed link attempts.
         self.input("queue")
         self.input("drain")
         assert self.state["queued"] == ["two"]
         self.until("permission_request")
-        assert self.writes == ORDER[:2]
+        assert self.writes == self.order[:2]
         self.input("approve")
         self.until("permission_resolved")
-        assert self.until("turn_ended")["event"]["turn_id"] == "first"
-        while self.until("snapshot")["worker"]["state"] != "running":
-            pass
         self.input("drain")
-        assert self.state["queued"] == []
-        self.until("turn_started")
-        self.until("update")
+        assert self.state["queued"] == ["two"]
+        if not self.stop_first:
+            assert self.until("turn_ended")["event"]["turn_id"] == "first"
+            assert self.until("snapshot")["worker"]["state"] == "running"
+            self.input("drain")
+            assert self.state["queued"] == []
+            self.until("turn_started")
+            self.until("update")
         self.input("stop")
         assert self.until("turn_ended")["event"]["stop_reason"] == "cancelled"
-        assert self.writes == ORDER
+        if self.stop_first:
+            self.input("drain")
+            assert self.state["queued"] == ["two"]
+        assert self.writes == self.order
         self.input("duplicates")
         for _ in range(100):
             if (self.root / "complete").exists():
                 break
             time.sleep(.02)
         assert (self.root / "complete").exists()
-        assert (self.root / "calls").read_text().splitlines() == ORDER[1:]
-        assert self.state["attempts"] == [[i, "written" if i in ("first", "second") else "unknown"] for i in ORDER]
-        assert [e["event"] for e in self.state["events"]] == EVENTS
-        assert [e["update"]["content"]["text"] for e in self.state["events"]
-                if e["event"] == "update"] == ["answer first", "answer second"]
+        assert (self.root / "calls").read_text().splitlines() == self.order[1:]
+        self.check(len(self.steps))
+        self.driver.kill()
+        self.driver.wait(timeout=5)
+        self.recover()
+
+    def check(self, rev):
+        assert self.state["revision"] == rev
+        prefix = self.steps[:rev]
+        assert self.state["attempts"] == [
+            [name, "written" if name in ("first", "second") and pos < rev else "unknown"]
+            for pos, name in enumerate(prefix, 1) if name in COMMANDS]
+        events = self.state["events"]
+        assert [e["event"] for e in events] == [name for name in prefix if name in EVENTS]
+        answers = ["answer first", "answer second"][:prefix.count("update")]
+        assert [e["update"]["content"]["text"] for e in events if e["event"] == "update"] == answers
+        queued = rev >= 7 or self.cut in (("after", 0), ("before", 7))
+        assert self.state["queued"] == (["two"] if queued and "second" not in prefix else [])
 
     def recover(self):
         self.start()
         self.input("inspect")
-        rev = 6 if self.cut[1] == 0 else self.cut[1] - (self.cut[0] == "before")
-        assert self.state["revision"] == rev
-        assert self.state["attempts"] == [
-            [name, "written" if (name == "first" and rev >= 6) or (name == "second" and rev >= 13) else "unknown"]
-            for name, pos in zip(ORDER, (2, 5, 9, 12, 15)) if rev >= pos]
-        assert [e["event"] for e in self.state["events"]] == [
-            e for e, pos in zip(EVENTS, (4, 6, 7, 8, 10, 11, 13, 14, 16)) if rev >= pos]
-        queued = 7 <= rev < 12 or self.cut in (("after", 0), ("before", 7))
-        assert self.state["queued"] == (["two"] if queued else [])
+        rev = len(self.steps)
+        if self.cut:
+            rev = 6 if self.cut[1] == 0 else self.cut[1] - (self.cut[0] == "before")
+        self.check(rev)
         prior = self.state
         written = self.writes.copy()
         self.input("duplicates")
@@ -152,6 +173,8 @@ class Trial:
 
     def run(self):
         self.root.mkdir(mode=0o700)
+        if self.stop_first:
+            (self.root / "stop-first").touch()
         state = self.root / "state"
         state.mkdir()
         connected = queue.Queue()
@@ -171,7 +194,7 @@ class Trial:
                 sys.argv[1], "--no-browser", "--machine-id", "node", "--service-id",
                 "svc-" + "1"*32, "--socket", str(self.root / "broker"),
                 "--provider-usage-socket", str(self.root / "usage"), "--state-dir", str(state),
-                "--workspace", "fixture=" + str(self.root.parent / "workspace"),
+                "--workspace", "fixture=" + str(self.root.parent.parent / "workspace"),
                 "--spawn-mode", "systemd-user", "--desired-generation", "fixture",
                 "--worker-command", "/run/current-system/sw/bin/false",
                 "--controller-url", endpoint, "--max-sessions", "1"],
@@ -188,18 +211,24 @@ class Trial:
             print("passed", self.cut, len(self.writes), "commands")
 
 
-ORDER = ["create", "first", "approve", "second", "stop"]
-EVENTS = ["ready", "turn_started", "update", "permission_request", "permission_resolved",
-          "turn_ended", "turn_started", "update", "turn_ended"]
+COMMANDS = {"create", "first", "approve", "second", "stop"}
+EVENTS = {"ready", "turn_started", "update", "permission_request", "permission_resolved", "turn_ended"}
+
 
 if __name__ == "__main__":
     guest_only()
     base = Path("/run/user/1000/story")
     base.mkdir(mode=0o700)
     (base / "workspace").mkdir(mode=0o700)
-    normal = Trial(base / "normal", None)
-    normal.run()
-    assert normal.commits == [(edge, i) for i in [*range(1, 7), 0, *range(7, 17)] for edge in ("before", "after")]
-    for index, cut in enumerate(normal.commits):
-        Trial(base / str(index), cut).run()
-    print("all commit cuts passed")
+    for stop_first in (True, False):
+        case = base / ("stop" if stop_first else "drain")
+        case.mkdir(mode=0o700)
+        normal = Trial(case / "normal", None, stop_first)
+        normal.run()
+        # Zero labels the distinct queue commit after the first TurnStarted.
+        commits = list(range(1, len(normal.steps) + 1))
+        commits.insert(6, 0)
+        assert normal.commits == [(edge, i) for i in commits for edge in ("before", "after")]
+        for index, cut in enumerate(normal.commits):
+            Trial(case / str(index), cut, stop_first).run()
+        print(case.name, len(normal.commits), "commit cuts passed")

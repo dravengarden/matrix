@@ -1,7 +1,12 @@
 //! Session decisions exercised by the disposable guest example.
 use serde_json::{Value, json};
 fn decide(state: Value, step: Value) -> Value {
-    let input = json!({"state":state,"step":step,"next":"second"});
+    let next = if step["operation"] == "stop" {
+        "stop"
+    } else {
+        "second"
+    };
+    let input = json!({"state":state,"step":step,"next":next});
     let bytes = session_core::decide(&serde_json::to_vec(&input).unwrap()).unwrap();
     let result: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(result["code"], "accepted");
@@ -20,6 +25,12 @@ pub fn enqueue(events: &[Value]) -> Value {
     );
     assert!(result.get("action").is_none());
     assert_eq!(result["state"]["queue"], json!(["two"]));
+    result["state"].clone()
+}
+
+pub fn stop(state: Value) -> Value {
+    let result = decide(state, json!({"operation":"stop","attempt_id":"first"}));
+    assert_eq!(result["action"], "stop");
     result["state"].clone()
 }
 
@@ -65,6 +76,7 @@ mod tests {
             assert_eq!(release(state.clone(), &events), None);
         }
         events.push(json!({"event":"turn_ended","turn_id":"first"}));
+        assert_eq!(release(stop(state.clone()), &events), None);
         assert_eq!(release(state, &events).as_deref(), Some("two"));
     }
 }
