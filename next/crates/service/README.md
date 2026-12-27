@@ -11,7 +11,7 @@ FILE is a private JSON object with these required fields.
 | Field | Value |
 | --- | --- |
 | listen | Loopback address and port for the private HTTP listener |
-| public_name | Public HTTP authority without a scheme, also the enrollment service ID |
+| public_name | Public HTTP authority without a scheme and default enrollment service ID |
 | backup | Absolute path to an existing, separate, private directory for ledger copies |
 | ledger | Absolute directory for the ledger, absent on first initialization |
 | witness | Absolute filename in a separate existing private directory |
@@ -123,21 +123,45 @@ must keep the request's Access extension through the upgrade and close
 on revocation. Machine connections independently recheck their enrolled
 identity every second.
 
-An installation without `account` can enroll a Machine but cannot start
-work. This version supports one placement per service scope. Set these
-fields in the private `account` object.
+## Account placement
+
+The optional top-level `service_id` fixes the enrollment identity independently
+of the HTTP name. Use `svc-` followed by 32 hexadecimal digits. Keep it, the
+original `scope` and all Machine IDs stable. Each Machine authenticates once
+and shares its line among the accounts assigned to it. Losing that line makes
+only that Machine unavailable.
+
+The original `account` object belongs to `scope`. Add more placements in
+`accounts`, an object keyed by distinct scope names. In this configuration
+use 1–48 letters, digits, underscores or dashes for each scope. Each account
+has a unique named UUID and one Machine. An installation without placements
+can enroll Machines and keep work on hold. The following fields apply to
+each placement.
 
 | Field | Value |
 | --- | --- |
 | policy | Complete account-authority Policy, including explicit `places` and `own_login_allowed` |
 | plugin | Provider's additional policy restrictions (Extra) |
-| place | One effective place with `machine`, `exit` and `network`. Its Machine must be the sole configured peer. |
+| place | One effective place with `machine`, `exit` and `network`. Its Machine must appear in `machines`. |
 | admitted | Explicit host admission decision, reapplied after a verified login |
 | provider_directory | Absolute directory of the native package wrapper (manifest.json, program.json, release.json) |
 | provider_policy | Absolute path to the independent provider-plugins grant for that wrapper |
 | auth_contract_fingerprint | Expected native authentication contract from the installed release |
-| provider, provider_account_id, provider_version | codex, named lowercase account UUID and installed manifest version |
+| provider, provider_account_id, provider_version | `codex` or `antigravity`, named lowercase account UUID and installed manifest version |
 | provider_generation_digest, generation, cwd | Machine provider digest, worker build and absolute working directory on that Machine |
+
+When one scope serves a provider, use `/v1/commands` as before. With
+multiple scopes serving the same provider, create via
+`/accounts/SCOPE/v1/commands`. An ambiguous create is refused even if only
+one account is usable. The create transaction records the scope. Later
+requests follow that binding. Removing the placement leaves history readable
+and prevents dispatch. Reassigning its UUID, Machine or provider closes
+that placement. Existing single-account sessions retain the original scope.
+
+The original administrative route and socket are `/v1/account` and
+`account.sock`. Additional scopes use `/v1/account/SCOPE` and
+`account-SCOPE.sock`. Select the corresponding local socket with
+`service account FILE --scope SCOPE ACTION`.
 
 Configuration never performs a handover or sign-in. The authority must
 already own the account and recognize the login. The host uses its own
@@ -329,6 +353,7 @@ socket under the sign-in state directory. As the service user, run
 ```
 status
 open NUMBER APPROVAL
+adopt UUID GENERATION REQUEST_ID
 login OPERATION
 login-status [REQUEST_ID]
 login-cancel REQUEST_ID
@@ -340,7 +365,17 @@ brake-seen
 
 Use `open` only for an approved first independent login. Both the catalog and
 the package grant must allow `start_worker` and `login`. The Machine must
-report the exact active release. Use the native `chatgpt-subscription` method.
+report the exact active release. A fresh login uses the native
+`chatgpt-subscription` method for Codex.
+
+After an approved handover, a person can adopt a named login already on
+its Machine. Send `{"tag":"adopt","account_id":"UUID","generation":7,"request_id":"ORIGINAL_ID"}`
+with the original values. This queries the native receipt only. A missing,
+unrelated or mismatched receipt leaves admission closed. The same requester
+can check again with `login-status`. Reconnect also queries the receipt.
+The service never reads a credential file or starts a login to recover an
+adoption. Antigravity uses receipt adoption with `google-subscription`.
+Its live use also requires the separate network policy and handover approvals.
 
 **Before signing in again**, old Codex conversations remain readable but
 cannot resume with a changed login. Start a new session after changing it.

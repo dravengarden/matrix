@@ -273,6 +273,9 @@ impl Joined {
 
     /// Each sweep includes effects from earlier turns, even after a restart.
     pub fn reserve(&self, session: &str) -> Result<Option<Reservation>> {
+        if !self.owns(session)? {
+            return Ok(None);
+        }
         let ending = self.pending_end(session)?;
         let blocked = self.blocked(session)?;
         let actor = if ending.is_some() {
@@ -419,6 +422,11 @@ impl Joined {
             }
             for row in page {
                 cursor = row.cursor;
+                if let Some((_, id)) = row.actor.split_once(':')
+                    && !self.owns(id)?
+                {
+                    continue;
+                }
                 let (session, eligible) = if let Some(id) = row.actor.strip_prefix("end:") {
                     (id, self.pending_end(id).map(|v| v.is_some()))
                 } else if let Some(id) = row.actor.strip_prefix("session:") {
@@ -477,9 +485,9 @@ impl Joined {
         self.dispatch.notify_one();
     }
 
-    async fn dispatch_one<R: MachineRoute>(
+    async fn dispatch_one<L: machine_link::Ledger>(
         &self,
-        link: &machine_link::Link<MachineJournal<R>>,
+        link: &machine_link::Link<L>,
         session: &str,
         held: bool,
         bind: &impl Fn(&machine_link::Request) -> bool,
@@ -511,9 +519,9 @@ impl Joined {
         self.dispatch_bound(link, stop, |_| true).await
     }
 
-    pub(crate) async fn dispatch_bound<R: MachineRoute>(
+    pub(crate) async fn dispatch_bound<L: machine_link::Ledger>(
         &self,
-        link: &machine_link::Link<MachineJournal<R>>,
+        link: &machine_link::Link<L>,
         mut stop: tokio::sync::watch::Receiver<bool>,
         bind: impl Fn(&machine_link::Request) -> bool,
     ) -> Result<()> {

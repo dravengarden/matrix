@@ -26,6 +26,7 @@ fn present<'de, T: serde::Deserialize<'de>, D: serde::Deserializer<'de>>(
 pub enum AccountCommand {
     AccountStatus(AccountStatus),
     OpenAccount(OpenAccount),
+    AdoptLogin(AdoptLogin),
     BeginLogin(BeginLogin),
     LoginStatus(LoginStatus),
     CancelLogin(CancelLogin),
@@ -158,6 +159,82 @@ impl<'de> serde::Deserialize<'de> for AccountView {
             brake_unseen: wire.brake_unseen,
             holds: wire.holds,
         })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct AdoptLogin {
+    pub tag: AdoptTag,
+    pub account_id: Id,
+    pub generation: Count,
+    pub request_id: Id,
+}
+impl<'de> serde::Deserialize<'de> for AdoptLogin {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            tag: AdoptTag,
+            account_id: Id,
+            generation: Count,
+            request_id: Id,
+        }
+        let wire: Wire = object(d)?;
+
+        if wire.account_id.len() > 128
+            || !wire.account_id.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.account_id.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "AdoptLogin.account_id: expected Id token up to 128, got {:?}",
+                wire.account_id
+            )));
+        }
+        if !(0..=9007199254740991).contains(&wire.generation) {
+            return Err(serde::de::Error::custom(format!(
+                "AdoptLogin.generation: expected 0..=9007199254740991, got {:?}",
+                wire.generation
+            )));
+        }
+        if wire.request_id.len() > 128
+            || !wire.request_id.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.request_id.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "AdoptLogin.request_id: expected Id token up to 128, got {:?}",
+                wire.request_id
+            )));
+        }
+        Ok(Self {
+            tag: wire.tag,
+            account_id: wire.account_id,
+            generation: wire.generation,
+            request_id: wire.request_id,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub enum AdoptTag {
+    #[serde(rename = "adopt")]
+    Adopt,
+}
+impl TryFrom<String> for AdoptTag {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, String> {
+        match value.as_str() {
+            "adopt" => Ok(Self::Adopt),
+            _ => Err(format!("expected AdoptTag, got {:?}", value)),
+        }
     }
 }
 

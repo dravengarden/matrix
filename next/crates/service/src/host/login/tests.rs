@@ -25,7 +25,10 @@ fn fixture(root: &Path) -> Result<(Route, Journal)> {
     };
     let login = Arc::new(Login::open(&a, db.clone(), "scope")?);
     let time = Time::new();
-    let auth = Arc::new(Authority::new(login.store(), time.clone()));
+    let auth = Arc::new(Authority::new(
+        Login::store(db.clone(), std::iter::once(login.as_ref())),
+        time.clone(),
+    ));
     auth.open("scope", policy, &[], None).unwrap();
     if auth.state("scope").unwrap().owner != ac::Owner::New {
         auth.handover(
@@ -413,5 +416,51 @@ fn process_exit_at_each_login_commit() -> Result<()> {
             assert!(!bytes.windows(text.len()).any(|b| b == text.as_bytes()));
         }
     }
+    Ok(())
+}
+
+#[test]
+fn adoption_needs_the_current_observation_even_after_restart() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let cmd = json!({"tag":"adopt","account_id":UUID,"request_id":"first","generation":1});
+    let sent = RefCell::new(Vec::new());
+    let send = |out| {
+        sent.borrow_mut().push(serde_json::to_value(out).unwrap());
+        true
+    };
+    {
+        let (route, _db) = fixture(root.path())?;
+        let mut wrong = cmd.clone();
+        wrong["account_id"] = json!("default");
+        assert!(op(&route, wrong, &send).is_err());
+        op(&route, cmd.clone(), &send)?;
+        event(
+            &route,
+            json!({"event":"native_profile_completed","profile":profile(&route)}),
+        )?;
+        assert_eq!(route.login().unwrap().current(), None);
+        assert!(op(&route, begin(), &send).is_err());
+    }
+    let (route, _db) = fixture(root.path())?;
+    let login = route.login().unwrap();
+    login.reconnect(&send)?;
+    let frames = sent.borrow();
+    assert_eq!(frames.len(), 2);
+    assert!(
+        frames
+            .iter()
+            .all(|f| f["command"] == "query_native_profile")
+    );
+    let observe = |index: usize| {
+        event(
+            &route,
+            json!({"event":"native_profile_observed","request_id":frames[index]["request_id"],"profile":profile(&route)}),
+        )
+    };
+    assert!(observe(0).is_err());
+    assert_eq!(login.current(), None);
+    observe(1)?;
+    assert_eq!(login.current(), Some(1));
+    assert_eq!(op(&route, cmd, &send)?.state, "completed");
     Ok(())
 }

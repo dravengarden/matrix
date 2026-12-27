@@ -46,10 +46,11 @@ impl Route {
                     },
                 ))?;
             }
-            Command::BeginLogin(_) | Command::LoginStatus(_) | Command::CancelLogin(_) => {
-                login = machines
-                    .login(&self.machine, cmd, who)
-                    .map_err(|_| Code::CONFLICT)?;
+            Command::AdoptLogin(_)
+            | Command::BeginLogin(_)
+            | Command::LoginStatus(_)
+            | Command::CancelLogin(_) => {
+                login = machines.login(self, cmd, who).map_err(|_| Code::CONFLICT)?;
             }
             Command::SubmitLoginCode(_) => return Err(Code::BAD_REQUEST),
             Command::ReleaseHold(q) => {
@@ -147,7 +148,11 @@ pub(super) fn routes(
     if route.account.is_some() {
         let dir = &cfg.signin.state_dir;
         let uid = dir.metadata()?.uid();
-        let path = dir.join("account.sock");
+        let path = dir.join(if cfg.scope == route.scope {
+            "account.sock".into()
+        } else {
+            format!("account-{}.sock", route.scope)
+        });
         if let Ok(meta) = path.symlink_metadata() {
             anyhow::ensure!(
                 meta.file_type().is_socket()
@@ -178,7 +183,11 @@ pub(super) fn routes(
         });
     }
     Ok(Router::new().route(
-        "/v1/account",
+        &if cfg.scope == route.scope {
+            "/v1/account".into()
+        } else {
+            format!("/v1/account/{}", route.scope)
+        },
         post(
             move |Extension(caller): Extension<Caller>, body: axum::body::Bytes| async move {
                 let (who, cmd) = person_command(caller, &body)?;
@@ -205,6 +214,7 @@ fn person_command(caller: Caller, body: &[u8]) -> Result<(String, Command), Code
 #[test]
 fn login_requires_a_person_and_has_no_manual_confirmation() {
     for body in [
+        r#"{"tag":"adopt","account_id":"fixture","generation":1,"request_id":"a"}"#,
         r#"{"tag":"begin_login","operation":"a"}"#,
         r#"{"tag":"login_status"}"#,
         r#"{"tag":"cancel_login","request_id":"a"}"#,

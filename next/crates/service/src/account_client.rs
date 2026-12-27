@@ -20,6 +20,7 @@ pub fn account(
     let body = match args.as_slice() {
         ["status"] => json!({"tag":"status"}),
         ["open", n, proof] => json!({"tag":"open","number":n.parse::<u64>()?,"approval":proof}),
+        ["adopt", account, generation, id] => json!({"tag":"adopt","account_id":account,"generation":generation.parse::<u64>()?,"request_id":id}),
         ["login", id] => json!({"tag":"begin_login","operation":id}),
         ["login-status"] => json!({"tag":"login_status"}),
         ["login-status", id] => json!({"tag":"login_status","request_id":id}),
@@ -33,7 +34,7 @@ pub fn account(
         ["release", id, reason] => json!({"tag":"release","id":id,"reason":reason}),
         ["handover", n, step] => json!({"tag":"handover","number":n.parse::<u64>()?,"step":step}),
         ["brake-seen"] => json!({"tag":"brake_seen"}),
-        _ => return Err("expected status | open NUMBER APPROVAL | login OPERATION | login-status [ID] | login-cancel ID | login-code ID | release ID REASON | handover NUMBER STEP_JSON | brake-seen".into()),
+        _ => return Err("expected status | open NUMBER APPROVAL | adopt UUID GENERATION REQUEST | login OPERATION | login-status [ID] | login-cancel ID | login-code ID | release ID REASON | handover NUMBER STEP_JSON | brake-seen".into()),
     };
     let cmd: AccountCommand =
         serde_json::from_value(body).map_err(|_| "invalid account request")?;

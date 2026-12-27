@@ -20,7 +20,7 @@ async fn create(host: &Process, ws: &mut Socket, id: &str) -> Result<Value> {
     .await?;
     next(ws, "ensure_session").await
 }
-async fn next(ws: &mut Socket, kind: &str) -> Result<Value> {
+pub(super) async fn next(ws: &mut Socket, kind: &str) -> Result<Value> {
     let store = Store::default();
     command(ws, &store, &mut Machine::new(&store, None), kind).await
 }

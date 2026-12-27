@@ -52,7 +52,7 @@ impl Login {
         let b = Binding::new(a);
         let r = &package.desired().release;
         ensure!(
-            r.plugin_id == "codex"
+            matches!(r.plugin_id.as_str(), "codex" | "antigravity")
                 && r.plugin_id == b.provider
                 && r.plugin_version == b.provider_version
                 && r.artifact_digest == b.generation_digest
@@ -82,8 +82,8 @@ impl Login {
             live: Mutex::default(),
         })
     }
-    pub fn store(&self) -> Journal {
-        self.records.store()
+    pub fn store<'a>(db: Journal, logins: impl Iterator<Item = &'a Self>) -> Journal {
+        Records::store(db, logins.map(|l| &l.records))
     }
     pub fn current(&self) -> Option<u64> {
         let n = self.generation.load(Ordering::Acquire);
@@ -105,7 +105,9 @@ impl Login {
         *self.live.lock().unwrap() = Live::default()
     }
     fn native(&self, row: &Row) -> Result<provider_plugins::Native> {
-        ensure!(self.binding == row.binding, "provider changed during login");
+        let mut expected = self.binding.clone();
+        expected.adopted = row.binding.adopted;
+        ensure!(expected == row.binding, "provider changed during login");
         self.package
             .login(
                 row.id.clone(),
@@ -134,6 +136,7 @@ impl Login {
     }
     fn begin(
         &self,
+        adopt: Option<u64>,
         id: &str,
         who: &str,
         route: &Route,
@@ -159,11 +162,14 @@ impl Login {
                 .get(&self.binding.machine)
                 .map_or(0, |l| l.generation),
         );
-        let row = self.records.reserve(id, who, &self.binding, floor)?;
+        let row = self.records.reserve(id, who, &self.binding, floor, adopt)?;
         *live = Live {
             installed: true,
             ..Default::default()
         };
+        if adopt.is_some() {
+            return self.observe(&row, live, send);
+        }
         let (frame, _) = self
             .native(&row)?
             .begin(
@@ -187,10 +193,40 @@ impl Login {
     ) -> Result<Option<LoginView>> {
         let mut live = self.live.lock().unwrap();
         let id = match &cmd {
-            Command::BeginLogin(q) => {
-                if self.records.read(Some(&q.operation))?.is_none() {
+            Command::AdoptLogin(q) => {
+                ensure!(
+                    q.account_id == self.binding.account_id.as_str() && q.generation > 0,
+                    "wrong account"
+                );
+                if let Some(row) = self.records.read(Some(&q.request_id))? {
+                    ensure!(
+                        row.binding.adopted && row.generation == q.generation && row.who == who,
+                        "different adoption"
+                    );
+                    if online && row.open() {
+                        self.observe(&row, &mut live, send)?
+                    }
+                } else {
                     ensure!(online, "Machine offline");
-                    self.begin(&q.operation, who, route, &mut live, send)?;
+                    ensure!(self.current().is_none(), "login already present");
+                    self.begin(
+                        Some(q.generation),
+                        &q.request_id,
+                        who,
+                        route,
+                        &mut live,
+                        send,
+                    )?;
+                }
+                Some(q.request_id.as_str())
+            }
+            Command::BeginLogin(q) => {
+                if let Some(previous) = self.records.read(Some(&q.operation))? {
+                    ensure!(!previous.binding.adopted, "different operation");
+                } else {
+                    ensure!(online, "Machine offline");
+                    ensure!(self.binding.provider == "codex", "adoption required");
+                    self.begin(None, &q.operation, who, route, &mut live, send)?;
                 }
                 Some(q.operation.as_str())
             }
@@ -209,6 +245,7 @@ impl Login {
                     let _ = self.observe(&row, &mut live, send);
                 }
                 Command::CancelLogin(_) => {
+                    ensure!(!row.binding.adopted, "no login process");
                     let key = nonce()?;
                     if send(Out::CancelLoginRequest {
                         request_id: key.clone(),
@@ -235,6 +272,9 @@ impl Login {
         let Some(row) = self.records.read(None)?.filter(Row::open) else {
             return Ok(());
         };
+        if row.binding.adopted && !matches!(event, Event::NativeProfileObserved { .. }) {
+            return Ok(());
+        }
         match event {
             Event::LoginChallenge {
                 request_id,

@@ -265,10 +265,13 @@ impl Joined {
                 break;
             }
             for actor in actors {
-                if let Some(session) = actor.strip_prefix("session:") {
+                if let Some(session) = actor.strip_prefix("session:")
+                    && self.owns(session)?
+                {
                     work.entry(session.into()).or_default();
                 }
                 if let Some(session) = actor.strip_prefix("end:")
+                    && self.owns(session)?
                     && self.drain_control(&actor, now).is_err()
                 {
                     self.dispatch_status(session, true)?;
@@ -292,6 +295,9 @@ impl Joined {
             }
             for entry in page {
                 cursor = entry.ordinal;
+                if !self.owns(&entry.session)? {
+                    continue;
+                }
                 work.entry(entry.session).or_default().push(entry.epoch);
             }
         }

@@ -1,6 +1,7 @@
 //! Native intake, followed by Pack decisions and separate, numbered dispatch.
 //! Only the fixture transport is enabled until the Machine can prove a start.
 mod account;
+mod placement;
 pub use account::{AccountRefusal, PrivatePlacement, account_policy, account_refusal};
 mod actor;
 mod anyway;
@@ -50,6 +51,9 @@ pub struct Joined {
     db: Journal,
     catalog: Arc<Catalog>,
     scope: String,
+    members: Arc<BTreeMap<String, (String, Joined)>>,
+    selected: Option<String>,
+    directory_root: bool,
     provider_kinds: Arc<BTreeMap<String, ProviderKind>>,
     idle_plugins: std::collections::BTreeSet<String>,
     login_generation: Arc<dyn Fn() -> Option<u64> + Send + Sync>,
@@ -64,6 +68,8 @@ pub struct Joined {
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Registration {
+    #[serde(default)]
+    scope: Option<String>,
     owner: Principal,
     provider: String,
     digest: String,
@@ -130,6 +136,9 @@ impl Joined {
             db,
             catalog,
             scope,
+            members: Default::default(),
+            selected: None,
+            directory_root: false,
             provider_kinds: Arc::default(),
             idle_plugins: Default::default(),
             login_generation: Arc::new(|| None),
@@ -246,6 +255,7 @@ impl Joined {
             Self::check_name(&c.provider)?;
             let provider = self.catalog.pin(&c.provider)?;
             registration = Some(Registration {
+                scope: Some(self.scope.clone()),
                 owner: caller.clone(),
                 provider: c.provider.clone(),
                 digest: provider.digest().into(),
@@ -440,6 +450,24 @@ impl Backend for Joined {
             Caller::Person { subject } => Principal::Person(subject),
             Caller::AgentSession { session } => Principal::Agent(session),
         };
+        if self.directory_root
+            && matches!(owner, Principal::Agent(_))
+            && matches!(request, Request::Approve(_) | Request::Resume(_))
+        {
+            return Err(problem("operation", "not accepted: person required", ""));
+        }
+        let service = self.select_account(&request).map_err(|_| {
+            problem(
+                "account",
+                "not accepted: account unavailable or ambiguous",
+                "",
+            )
+        })?;
+        service.execute_here(owner, request).await
+    }
+}
+impl Joined {
+    async fn execute_here(&self, owner: Principal, request: Request) -> Result<Response, Problem> {
         let _submission = self.entering(&owner, &request)?;
         let result = if let Request::EndAnyway(q) = &request {
             self.end_anyway(&owner, q).await

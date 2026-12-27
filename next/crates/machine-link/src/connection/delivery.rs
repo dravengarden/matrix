@@ -400,7 +400,11 @@ impl<L: Ledger> Link<L> {
                 account_id,
                 generation,
                 ..
-            } => provider == "codex" && !account_id.is_default() && *generation > 0,
+            } => {
+                matches!(provider.as_str(), "codex" | "antigravity")
+                    && !account_id.is_default()
+                    && *generation > 0
+            }
             CancelLoginRequest { .. } => true,
             _ => false,
         };
