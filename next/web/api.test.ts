@@ -281,3 +281,46 @@ test("prompt retries only explicit contention and stops after three posts", asyn
     expect(calls).toBe(expected);
   }
 });
+
+test("End uses the selected worker attempt and accepts only a matching receipt", async () => {
+  const end = {
+    tag: "end_worker",
+    session: prompt.session,
+    operation: prompt.operation,
+    attempt_id: "worker-attempt",
+  };
+  expect<unknown>(
+    await command(end, async (_, init) => {
+      if (typeof init.body !== "string") throw new Error("Expected JSON");
+      expect<unknown>(strictJson(init.body, 1024, 4)).toEqual(end);
+      return Response.json(receipt);
+    }),
+  ).toEqual(receipt);
+  await expect(
+    command(end, answer({ ...receipt, session: "other" })),
+  ).rejects.toThrow();
+});
+
+test("only a valid explicit worker target enables End and state is independent of prompt progress", async () => {
+  for (const state of ["available", "ending", "ended", "unknown"]) {
+    const worker = { state, attempt_id: "attempt", reason: "check worker" };
+    const history = {
+      tag: "record",
+      summary: { ...summary, worker },
+      items: [
+        { prompt: "different", text: "hello", state: { tag: "running" } },
+      ],
+    };
+    const read = { tag: "history", session: "s" };
+    const result = await command(read, answer(history));
+    if (result.tag !== "record") throw new Error("missing session");
+    expect<unknown>(result.worker).toEqual(worker);
+    const broken = await command(
+      read,
+      answer({ ...history, summary: { ...summary, worker: { state } } }),
+    );
+    if (broken.tag !== "record") throw new Error("missing history");
+    expect(broken.worker).toBeUndefined();
+    expect<unknown>(broken.items).toEqual(history.items);
+  }
+});

@@ -1,3 +1,4 @@
+import { responseOf, type Reply } from "./worker.ts";
 import {
   decodePromptState,
   decodeCommandAnswer,
@@ -8,7 +9,6 @@ import {
 } from "../contract/contract.generated.ts";
 import {
   decodeRequest,
-  decodeResponse,
   type T_RecordPage,
   type T_Request,
   type T_Response,
@@ -133,7 +133,7 @@ export class Refused extends Error {}
 export async function command(
   raw: unknown,
   send: (url: string, options: RequestInit) => Promise<Response> = fetch,
-): Promise<T_Response> {
+): Promise<Reply> {
   const request = decodeRequest(raw);
   if (request instanceof Refusal)
     throw new Refused(
@@ -156,7 +156,7 @@ export async function command(
     });
     const rawReply = strictJson(await response.text(), 4 * 1024 * 1024, 24);
     const refusalStatus = [400, 401, 403, 409, 422].includes(response.status);
-    const value = decodeResponse(rawReply);
+    const value = responseOf(rawReply);
     if (value instanceof Refusal) {
       const answer = decodeCommandAnswer(rawReply);
       // A refusal gives a reason. Bare acceptance cannot replace a scoped receipt.
