@@ -11,6 +11,12 @@
     <script type="module" src="/app.js"></script>
   </head>
   <body>
+    <section id="access" aria-label="Matrix">
+      <div class="kicker">Matrix / Sessions</div>
+      <h1>Welcome to Matrix</h1>
+      <p id="accessMessage" role="status">Connecting…</p>
+      <a id="signIn" href="/auth/sign-in" hidden>Sign in</a>
+    </section>
     <aside id="rail" aria-label="Sessions">
       <div class="brand">
         <svg
@@ -67,21 +73,18 @@
           <label
             >Session ID<input
               id="name"
-              placeholder="project-review"
+              placeholder="n-project-review"
+              pattern="n-[a-zA-Z0-9_.:\-]+"
+              title="Start with n- and use letters, numbers, dots, underscores, colons or hyphens."
               maxlength="128"
               required
               autocomplete="off"
               spellcheck="false"
           /></label>
           <label
-            >Provider<input
-              id="source"
-              placeholder="Provider ID"
-              maxlength="128"
-              required
-              autocomplete="off"
-              spellcheck="false"
-          /></label>
+            >Provider<select id="source" required>
+              <option value="codex">Codex</option>
+            </select></label>
           <label
             >First prompt <span>Optional</span
             ><textarea
@@ -90,7 +93,7 @@
               placeholder="What would you like to work on?"
             ></textarea>
           </label>
-          <p>Choose a unique session ID and an available provider.</p>
+          <p>You can edit the session ID. Keep the n- prefix.</p>
           <button class="primary" id="createButton">Create session</button>
         </form>
       </section>

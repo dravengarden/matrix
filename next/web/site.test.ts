@@ -1,9 +1,11 @@
 import { expect, test } from "bun:test";
 import { command } from "./api.ts";
 
-test("the public page contains no preview service or preset provider", async () => {
+test("the public page offers the configured provider without the fixture", async () => {
   const html = await Bun.file(import.meta.dir + "/index.html").text();
   expect(html).not.toContain("fixture");
+  expect(html).toContain('<select id="source"');
+  expect(html).toContain('<option value="codex">Codex</option>');
   expect(html).toContain('src="/app.js"');
   expect(html).toContain('href="/app.css"');
 });
