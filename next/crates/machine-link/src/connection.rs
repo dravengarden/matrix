@@ -813,13 +813,7 @@ impl<L: Ledger> Inner<L> {
                 session_id,
                 worker_epoch,
                 runtime_seq,
-                match &event {
-                    machine_wire::RuntimeEvent::ConfigOptions { .. }
-                    | machine_wire::RuntimeEvent::ContextUsage { .. }
-                    | machine_wire::RuntimeEvent::ScheduleWakeup { .. }
-                    | machine_wire::RuntimeEvent::Unknown { .. } => None,
-                    other => Some(other),
-                },
+                &event,
                 text,
             ),
             _ => {
@@ -834,9 +828,21 @@ impl<L: Ledger> Inner<L> {
         session_id: String,
         worker_epoch: String,
         runtime_seq: u64,
-        event: Option<&machine_wire::RuntimeEvent>,
+        event: &machine_wire::RuntimeEvent,
         text: &str,
     ) -> Result<(), Error> {
+        use machine_wire::RuntimeEvent as E;
+        let options = match event {
+            E::ConfigOptions { options } => Some(options),
+            _ => None,
+        };
+        let event = match event {
+            E::ConfigOptions { .. }
+            | E::ContextUsage { .. }
+            | E::ScheduleWakeup { .. }
+            | E::Unknown { .. } => None,
+            other => Some(other),
+        };
         if let Some(start) = self.starts.get_mut(&session_id) {
             start.saw_worker = true;
         }
@@ -887,13 +893,22 @@ impl<L: Ledger> Inner<L> {
                 return Err(Error::Conflict);
             }
         } else {
-            if let Some(worker) = worker
-                && runtime_seq >= worker.last_runtime_seq
-                && let Some(e) = event
-            {
-                snapshot::observe(worker, e);
+            // A worker reports one change of its options twice. The second
+            // report must not refuse a prompt that waited for the first.
+            let mut repeated = false;
+            if let Some(worker) = worker {
+                if let Some(e) = event
+                    && runtime_seq >= worker.last_runtime_seq
+                {
+                    snapshot::observe(worker, e);
+                }
+                if let Some(o) = options {
+                    repeated = worker.config_options.replace(o.clone()).as_ref() == Some(o);
+                }
             }
-            self.invalidate(&session_id);
+            if !repeated {
+                self.invalidate(&session_id);
+            }
             self.append(&stream, source)?;
         }
         self.send(wire::runtime(Frame::Ack {

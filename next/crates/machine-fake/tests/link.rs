@@ -1699,6 +1699,39 @@ mod recovery {
             0,
         );
     }
+    /// A worker reports one change of its options twice in a row.
+    #[test]
+    fn repeated_options_before_the_first_byte() {
+        for (value, refused) in [("narrow", false), ("wide", true)] {
+            let options = |seq, value| {
+                event(
+                    seq,
+                    json!({"event":"config_options","options":[{"id":"mode","currentValue":value}]}),
+                )
+            };
+            let (store, link) = setup(Some("w"));
+            let peer = Machine::new(&store, None);
+            let connection = open(&link, &peer, "first", vec![worker(0)]).unwrap();
+            peer.deliver(&link, connection, &options(1, "narrow"), 3)
+                .unwrap();
+            let turn = commit(&store, "turn", Action::Prompt("hello".into()));
+            let before = peer.bytes();
+            peer.stall_after(before);
+            let out = run(async {
+                let mut write = std::pin::pin!(link.write(&turn, "hello"));
+                std::future::poll_fn(|cx| {
+                    assert!(write.as_mut().poll(cx).is_pending());
+                    std::task::Poll::Ready(())
+                })
+                .await;
+                peer.deliver(&link, connection, &options(2, value), 4)
+                    .unwrap();
+                peer.resume();
+                write.await
+            });
+            assert_eq!(matches!(out, Outcome::NotWritten(_)), refused, "{out:?}");
+        }
+    }
     #[test]
     fn t2b_own_snapshot_before_the_first_byte() {
         t2(snap("w", 1, "running"), 0);
