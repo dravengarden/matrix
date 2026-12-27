@@ -86,6 +86,6 @@ model Listing { tag: ListingTag; sessions: Sessions; next?: PageCursor; }
 model RecordPage { tag: RecordTag; summary: Summary; items: Entries; next?: PageCursor; }
 model Problem { tag: ErrorTag; field: Detail; rule: Detail; value: Detail; }
 alias LookupResultTag = "lookup_result";
-model LookupResult { tag: LookupResultTag; operation: Id; record: RecordPage; }
+model LookupResult { tag: LookupResultTag; operation: Id; record: RecordPage; not_written?: Detail; }
 union Response { ReplyPage, Accepted, LookupResult, Listing, RecordPage, Problem }
 model Contract { command: Request; state: Response; }

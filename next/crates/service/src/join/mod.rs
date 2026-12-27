@@ -10,6 +10,7 @@ pub use machine::{MachineJournal, MachineRoute};
 mod end;
 mod events;
 mod idle;
+mod obsolete;
 mod recovery;
 mod reply;
 mod resume;

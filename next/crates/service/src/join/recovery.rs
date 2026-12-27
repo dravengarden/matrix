@@ -32,7 +32,10 @@ impl Joined {
     }
 
     pub(super) fn issue(&self, session: &str) -> Result<Option<InputIssue>> {
-        Ok(self.failure(session)?.map(|row| InputIssue {
+        let Some(row) = self.failure(session)? else {
+            return self.dispatch_error(session);
+        };
+        Ok(Some(InputIssue {
             input_id: row.input_id,
             state: if matches!(row.item.status, Status::Held(_)) {
                 IssueState::Held
@@ -187,6 +190,10 @@ impl Joined {
 
     /// Sweep once on reopen. Return sessions needing another pass or review.
     pub async fn recover(&self, now: u64) -> Result<Vec<String>> {
+        let mut pending = Vec::new();
+        if !self.db.needs_review() {
+            self.finish_retirements(&mut pending)?;
+        }
         let mut work = BTreeMap::<String, Vec<String>>::new();
         let mut after = String::new();
         loop {
@@ -198,8 +205,11 @@ impl Joined {
                 if let Some(session) = actor.strip_prefix("session:") {
                     work.entry(session.into()).or_default();
                 }
-                if actor.starts_with("end:") {
-                    self.drain_control(&actor, now)?;
+                if let Some(session) = actor.strip_prefix("end:")
+                    && self.drain_control(&actor, now).is_err()
+                {
+                    self.dispatch_status(session, true)?;
+                    pending.push(session.to_owned());
                 }
                 after = actor;
             }
@@ -230,17 +240,20 @@ impl Joined {
                 result.err().map(|_| session)
             });
         }
-        let mut pending = Vec::new();
         while let Some(job) = jobs.join_next().await {
             if let Some(session) = job? {
                 pending.push(session)
             }
         }
+        if !self.db.needs_review() {
+            self.retire_closed(now, &mut pending).await?;
+        }
         pending.sort();
+        pending.dedup();
         Ok(pending)
     }
 
-    async fn drain(&self, session: &str, workers: Vec<String>, now: u64) -> Result<()> {
+    pub(super) async fn drain(&self, session: &str, workers: Vec<String>, now: u64) -> Result<()> {
         let actor = key(session);
         ensure!(!self.held(session)?, "session held");
         for worker in workers {

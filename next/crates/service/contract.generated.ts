@@ -227,11 +227,11 @@ export function decodeRecordPage(raw: unknown): T_RecordPage | Refusal {
   return { tag: v_tag, summary: v_summary, items: v_items, ...(v_next === undefined ? {} : { next: v_next }) };
 }
 
-export type T_LookupResult = { readonly tag: T_LookupResultTag; readonly operation: T_Id; readonly record: T_RecordPage };
+export type T_LookupResult = { readonly tag: T_LookupResultTag; readonly operation: T_Id; readonly record: T_RecordPage; readonly not_written?: T_Detail };
 
 export function decodeLookupResult(raw: unknown): T_LookupResult | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "operation", "record"];
+  const keys: readonly string[] = ["tag", "operation", "record", "not_written"];
   for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
   const v_tag = decodeLookupResultTag(raw["tag"]);
@@ -242,7 +242,9 @@ export function decodeLookupResult(raw: unknown): T_LookupResult | Refusal {
   if (!Object.hasOwn(raw, "record")) return new Refusal("record", "required");
   const v_record = decodeRecordPage(raw["record"]);
   if (v_record instanceof Refusal) return v_record.at("record");
-  return { tag: v_tag, operation: v_operation, record: v_record };
+  const v_not_written = Object.hasOwn(raw, "not_written") ? decodeDetail(raw["not_written"]) : undefined;
+  if (v_not_written instanceof Refusal) return v_not_written.at("not_written");
+  return { tag: v_tag, operation: v_operation, record: v_record, ...(v_not_written === undefined ? {} : { not_written: v_not_written }) };
 }
 
 export type T_ListingTag = "listing";

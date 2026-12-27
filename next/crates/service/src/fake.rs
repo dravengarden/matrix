@@ -398,6 +398,7 @@ impl Memory {
                 }
                 let session = &self.sessions[&x.session];
                 return Ok(Response::LookupResult(LookupResult {
+                    not_written: None,
                     tag: LookupResultTag::LookupResult,
                     operation: x.operation.clone(),
                     record: session.page(self, false),

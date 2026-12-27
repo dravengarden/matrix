@@ -244,22 +244,30 @@ impl Joined {
             key(session)
         };
         let mut cursor = 0;
-        let pending = loop {
+        let mut oldest = None;
+        let pending = 'scan: loop {
             let batch = self.db.unclaimed(cursor, 64)?;
-            let Some(last) = batch.last() else {
-                return Ok(None);
-            };
-            cursor = last.cursor;
-            if let Some(next) = batch.into_iter().find(|p| {
-                p.actor == actor
-                    && ending
-                        .as_ref()
-                        .map_or(!blocked || p.effect.kind == "stop", |(_, id, _)| {
-                            p.effect.effect_id == *id
-                        })
-            }) {
-                break next;
+            if batch.is_empty() {
+                break oldest;
             }
+            for p in batch {
+                cursor = p.cursor;
+                if p.actor != actor {
+                    continue;
+                }
+                if let Some((_, id, _)) = &ending {
+                    if p.effect.effect_id == *id {
+                        break 'scan Some(p);
+                    }
+                } else if p.effect.kind == "stop" {
+                    break 'scan Some(p);
+                } else if !blocked && oldest.is_none() {
+                    oldest = Some(p);
+                }
+            }
+        };
+        let Some(pending) = pending else {
+            return Ok(None);
         };
         let turn = self
             .db
@@ -362,17 +370,26 @@ impl Joined {
             }
             for row in page {
                 cursor = row.cursor;
-                if let Some(session) = row.actor.strip_prefix("end:")
-                    && self.pending_end(session)?.is_some()
-                    && seen.insert(session.to_owned())
-                {
-                    sessions.push(session.to_owned());
-                }
-                if let Some(session) = row.actor.strip_prefix("session:")
-                    && (row.effect.kind == "stop" || !self.blocked(session)?)
-                    && seen.insert(session.to_owned())
-                {
-                    sessions.push(session.to_owned());
+                let (session, eligible) = if let Some(id) = row.actor.strip_prefix("end:") {
+                    (id, self.pending_end(id).map(|v| v.is_some()))
+                } else if let Some(id) = row.actor.strip_prefix("session:") {
+                    (
+                        id,
+                        if row.effect.kind == "stop" {
+                            Ok(true)
+                        } else {
+                            self.blocked(id).map(|v| !v)
+                        },
+                    )
+                } else {
+                    continue;
+                };
+                match eligible {
+                    Ok(true) if seen.insert(session.to_owned()) => {
+                        sessions.push(session.to_owned())
+                    }
+                    Err(_) => self.dispatch_status(session, true)?,
+                    _ => {}
                 }
             }
         }
@@ -411,6 +428,31 @@ impl Joined {
         self.dispatch.notify_one();
     }
 
+    async fn dispatch_one<R: MachineRoute>(
+        &self,
+        link: &machine_link::Link<MachineJournal<R>>,
+        session: &str,
+        held: bool,
+    ) -> Result<()> {
+        let Some(candidate) = self.reserve(session)? else {
+            return Ok(());
+        };
+        if held
+            && !matches!(
+                candidate.request.action,
+                Action::Cancel | Action::StopSession
+            )
+        {
+            return Ok(());
+        }
+        let id = candidate.request.attempt.attempt_id.clone();
+        let result = candidate.send(link).await?;
+        if !waiting(&result) && self.db.attempt(&id)?.is_some() {
+            self.wake_dispatch();
+        }
+        Ok(())
+    }
+
     /// Run once per joined account. The host keeps the same link across sockets.
     /// Finish the current bounded write before observing shutdown.
     pub async fn dispatch_until<R: MachineRoute>(
@@ -425,23 +467,11 @@ impl Joined {
                     if *stop.borrow() || stop.has_changed().is_err() {
                         return Ok(());
                     }
-                    let Some(candidate) = self.reserve(&session)? else {
-                        continue;
-                    };
-                    if pending.binary_search(&session).is_ok()
-                        && !matches!(
-                            candidate.request.action,
-                            Action::Cancel | Action::StopSession
-                        )
-                    {
-                        continue;
-                    }
-                    let id = candidate.request.attempt.attempt_id.clone();
-                    let result = candidate.send(link).await?;
-                    // Only a committed result needs an immediate inbox pass.
-                    // Waiting for a line or capacity must not spin or claim.
-                    if !waiting(&result) && self.db.attempt(&id)?.is_some() {
-                        self.wake_dispatch();
+                    let held = pending.binary_search(&session).is_ok();
+                    match self.dispatch_one(link, &session, held).await {
+                        Ok(()) if !held => self.dispatch_status(&session, false)?,
+                        Ok(()) => {}
+                        Err(_) => self.dispatch_status(&session, true)?,
                     }
                 }
             }
