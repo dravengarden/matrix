@@ -379,7 +379,7 @@ fn u2_u3_replay_before_rebinding_even_after_restart() {
             let lab = lab.reopen();
             let link = lab.line();
             assert!(link.bind(next_epoch()).is_err());
-            let c = open(&link, &peer, "reopen", vec![worker(2)]);
+            let c = open(&link, &peer, "reopen", vec![worker(1)]);
             (lab, link, c)
         } else {
             (lab, link, c)

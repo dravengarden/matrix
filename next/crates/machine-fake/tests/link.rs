@@ -1611,6 +1611,58 @@ mod recovery {
         assert!(account(&store).sessions["n-a"].start.is_none());
     }
     #[test]
+    fn bf_lost_stop_ack_blocks_only_its_turn() {
+        let (store, link) = setup(Some("w"));
+        let peer = Machine::new(&store, None);
+        let c = open(&link, &peer, "first", vec![worker(0)]).unwrap();
+        let a = commit(&store, "a", Action::Prompt("t".into()));
+        unknown(run(link.write(&a, "t")));
+        peer.deliver(&link, c, &started(1, "a"), 3).unwrap();
+        let stop = commit(&store, "stop-a", Action::Cancel);
+        unknown(run(link.stop(&stop)));
+        link.disconnect(c).unwrap();
+        let c = open(&link, &peer, "again", vec![worker(1)]).unwrap();
+        let duplicate = commit(&store, "stop-a-again", Action::Cancel);
+        waiting(run(link.stop(&duplicate)), "waiting-attempt");
+        peer.deliver(&link, c, &ended(2, "a"), 4).unwrap();
+        unknown(run(link.lookup("stop-a")));
+        let b = commit(&store, "b", Action::Prompt("u".into()));
+        unknown(run(link.write(&b, "u")));
+        peer.deliver(&link, c, &started(3, "b"), 5).unwrap();
+        let stop = commit(&store, "stop-b", Action::Cancel);
+        unknown(run(link.stop(&stop)));
+        assert_eq!(
+            peer.commands()
+                .iter()
+                .filter(|c| c["command"] == "cancel_turn")
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn bf_last_snapshot_survives_reconnect_until_replay() {
+        let (store, link) = setup(Some("w"));
+        let peer = Machine::new(&store, None);
+        let c = open(&link, &peer, "first", vec![worker(0)]).unwrap();
+        let a = commit(&store, "a", Action::Prompt("t".into()));
+        unknown(run(link.write(&a, "t")));
+        peer.deliver(&link, c, &snap("w", 3, "crashed"), 3).unwrap();
+        link.disconnect(c).unwrap();
+        drop(link);
+        let link = store.link();
+        let mut next = session("n-a", None);
+        next.epoch += 1;
+        assert!(link.bind(next.clone()).is_err());
+        let c = open(&link, &peer, "again", vec![worker(1)]).unwrap();
+        peer.deliver(&link, c, &started(1, "a"), 4).unwrap();
+        assert!(link.bind(next.clone()).is_err());
+        peer.deliver(&link, c, &ended(2, "a"), 5).unwrap();
+        written(run(link.lookup("a")));
+        assert!(account(&store).sessions["n-a"].turn.is_none());
+        link.bind(next).unwrap();
+    }
+    #[test]
     fn t4_stop_works_in_two_turns() {
         let (store, link) = setup(Some("w"));
         let peer = Machine::new(&store, None);

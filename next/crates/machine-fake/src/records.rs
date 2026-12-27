@@ -29,6 +29,8 @@ impl Row {
 pub(super) struct Records {
     pub attempts: BTreeMap<String, Row>,
     views: BTreeMap<String, View>,
+    // One high-water mark per current binding, retained across link replacement.
+    observed: BTreeMap<String, u64>,
     events: BTreeMap<(String, String), Vec<(String, bool)>>,
     reports: std::collections::VecDeque<PendingReport>,
     inbox: Vec<(String, Outcome)>,
@@ -164,6 +166,17 @@ impl Ledger for Store {
             Ok(())
         })
     }
+    fn observe(&mut self, view: &View, position: u64) -> Result<(), Error> {
+        let id = &view.binding.launch.session_id;
+        self.transaction(|d| {
+            if d.records.views.get(id) != Some(view) {
+                return Err(Error::Stale);
+            }
+            let last = d.records.observed.entry(id.clone()).or_default();
+            *last = (*last).max(position);
+            Ok(())
+        })
+    }
     fn bind(
         &mut self,
         next: &View,
@@ -174,6 +187,18 @@ impl Ledger for Store {
             let id = &next.binding.launch.session_id;
             if d.records.views.get(id) != prior {
                 return Err(Error::Stale);
+            }
+            if let Some(old) = prior
+                && old.binding.epoch != next.binding.epoch
+            {
+                if d.records
+                    .observed
+                    .get(id)
+                    .is_some_and(|last| *last > old.position)
+                {
+                    return Err(Error::Stale);
+                }
+                d.records.observed.remove(id);
             }
             d.records.reports.extend(report);
             d.records.views.insert(id.clone(), next.clone());
