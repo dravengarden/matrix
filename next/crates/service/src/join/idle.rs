@@ -107,16 +107,46 @@ impl Joined {
     ) -> Result<()> {
         if let Some(epoch) = epoch {
             if !i.create {
-                let (prior,worker):(u64,String)=tx.query_row(
-                    "SELECT epoch,worker FROM service_runs WHERE session=? AND exited=1 AND restart=1",
-                    [session],|r|Ok((r.get(0)?,r.get(1)?)))?;
-                let pos = Stream::new(session, &worker)?.position(tx)?;
-                ensure!(
-                    prior + 1 == epoch
-                        && pos.through == pos.received
-                        && pos.received == pos.observed,
-                    "old worker not drained"
-                );
+                let explicit = i.restart.is_some() && matches!(i.caller, Principal::Person(_));
+                let old = tx
+                    .query_row(
+                        "SELECT epoch,worker,exited,restart FROM service_runs WHERE session=?",
+                        [session],
+                        |r| {
+                            Ok((
+                                r.get::<_, u64>(0)?,
+                                r.get::<_, Option<String>>(1)?,
+                                r.get::<_, bool>(2)?,
+                                r.get::<_, bool>(3)?,
+                            ))
+                        },
+                    )
+                    .optional()?;
+                match old {
+                    Some((prior, Some(worker), true, auto)) if explicit || auto => {
+                        let pos = Stream::new(session, &worker)?.position(tx)?;
+                        ensure!(
+                            prior + 1 == epoch
+                                && pos.through == pos.received
+                                && pos.received == pos.observed,
+                            "old worker not drained"
+                        );
+                        // Review can release a write guard only after processing
+                        // every old frame, including any late proof of delivery.
+                        tx.execute("UPDATE link_targets SET reviewed=1 WHERE id IN
+                          (SELECT target FROM service_ends WHERE session=? AND epoch=? AND worker=?)",
+                          (session,prior,worker))?;
+                    }
+                    Some((prior, None, false, _)) if explicit && prior + 1 == epoch => {
+                        let result:Vec<u8>=tx.query_row("SELECT outcome FROM attempts WHERE destination=? AND epoch=? ORDER BY number LIMIT 1",(session,prior),|r|r.get(0))?;
+                        ensure!(
+                            matches!(a::decode::<a::Outcome>(&result)?, a::Outcome::NotWritten(_)),
+                            "worker not resolved"
+                        );
+                    }
+                    None if explicit && epoch == 1 => {}
+                    _ => bail!("worker not resolved"),
+                }
                 tx.execute(
                     "UPDATE service_sessions SET registration=? WHERE session=?",
                     (serde_json::to_vec(&i.registration)?, session),

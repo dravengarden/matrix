@@ -50,6 +50,7 @@ with tempfile.TemporaryDirectory() as folder:
     pages=root/"crates/ledger/src/pages.rs"
     # Cut after UPDATE, either inside the transaction or after write returns.
     marker="params![park,critical,reason,answer,actor,input_id])?;"
+    marker+="\n            if park && critical {\n                crate::hold::carry(tx, actor, input_id)?;\n            }"
     source=pages.read_text()
     assert source.count(marker)==1
     head,rest=source.split(marker)

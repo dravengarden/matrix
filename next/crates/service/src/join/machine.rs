@@ -1,6 +1,6 @@
 //! The Journal owns attempts and outcomes. The extension records the worker
 //! each claim targeted, replay cursors and reports still owed to the account.
-use super::{Joined, a, key};
+use super::{Joined, a};
 use account_authority as ac;
 use anyhow::{Context, Result, ensure};
 use ledger::Journal;
@@ -13,7 +13,9 @@ use transcript::Stream;
 
 pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch(
-        "CREATE TABLE IF NOT EXISTS link_views(
+        "CREATE TABLE IF NOT EXISTS service_ends(session TEXT, epoch INTEGER, worker TEXT NOT NULL,
+            target TEXT NOT NULL, effect TEXT UNIQUE NOT NULL, reported INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(session,epoch)) STRICT;
+        CREATE TABLE IF NOT EXISTS link_views(
             session TEXT PRIMARY KEY, body BLOB NOT NULL
         ) STRICT;
         CREATE TABLE IF NOT EXISTS link_targets(
@@ -66,7 +68,7 @@ fn storage(_: anyhow::Error) -> Error {
     Error::Storage
 }
 
-fn view(tx: &Transaction<'_>, session: &str) -> Result<Option<View>> {
+pub(super) fn view(tx: &Transaction<'_>, session: &str) -> Result<Option<View>> {
     let raw: Option<Vec<u8>> = tx
         .query_row(
             "SELECT body FROM link_views WHERE session=?",
@@ -78,6 +80,7 @@ fn view(tx: &Transaction<'_>, session: &str) -> Result<Option<View>> {
 }
 fn save(tx: &Transaction<'_>, prior: Option<&View>, next: &View) -> Result<()> {
     let id = &next.binding.launch.session_id;
+    super::end::exited(tx, next)?;
     ensure!(view(tx, id)?.as_ref() == prior, "binding changed");
     tx.execute(
         "INSERT INTO link_views VALUES(?,?) ON CONFLICT(session) DO UPDATE SET body=excluded.body",
@@ -85,7 +88,7 @@ fn save(tx: &Transaction<'_>, prior: Option<&View>, next: &View) -> Result<()> {
     )?;
     Ok(())
 }
-fn queue(tx: &Transaction<'_>, report: Option<PendingReport>) -> Result<()> {
+pub(super) fn queue(tx: &Transaction<'_>, report: Option<PendingReport>) -> Result<()> {
     if let Some((scope, body)) = report {
         tx.execute(
             "INSERT INTO link_reports VALUES(?,?)",
@@ -111,7 +114,7 @@ pub(super) fn check_source(tx: &Transaction<'_>, attempt: &a::Attempt, worker: &
     Ok(())
 }
 
-fn receipt(tx: &Transaction<'_>, scope: &str, id: &str) -> Result<Option<Receipt>> {
+pub(super) fn receipt(tx: &Transaction<'_>, scope: &str, id: &str) -> Result<Option<Receipt>> {
     let row = tx
         .query_row(
             "SELECT destination,epoch,number,outcome,worker,action,reviewed
@@ -165,6 +168,15 @@ fn available(tx: &Transaction<'_>, request: &Request, v: &View) -> Result<bool> 
          AND ((reviewed=0 AND (outcome IS NULL OR outcome=?))
               OR ?)",
     )?;
+    if matches!(request.action, Action::Prompt(_))
+        && tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM service_ends WHERE session=? AND epoch=?)",
+            (&a.session, a.epoch),
+            |row| row.get::<_, bool>(0),
+        )?
+    {
+        return Ok(false);
+    }
     let unknown = a::Outcome::Unknown(a::Unknown {
         tag: a::UnknownTag::Unknown,
     });
@@ -198,10 +210,10 @@ fn available(tx: &Transaction<'_>, request: &Request, v: &View) -> Result<bool> 
             continue;
         }
         let conflict = match (&request.action, action) {
-            (Action::Start, Action::Start)
-            | (Action::Prompt(_), Action::Prompt(_))
-            | (Action::Hibernate | Action::StopSession, Action::Hibernate | Action::StopSession) => {
-                true
+            (Action::Start, Action::Start) | (Action::Prompt(_), Action::Prompt(_)) => true,
+            (Action::Hibernate | Action::StopSession, Action::Hibernate | Action::StopSession) => {
+                a.epoch == r.get::<_, u64>(2)?
+                    && v.binding.worker == r.get::<_, Option<String>>(3)?
             }
             (Action::Cancel, Action::Cancel) => {
                 a.epoch == r.get::<_, u64>(2)?
@@ -371,7 +383,9 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
     fn claim(&mut self, request: &Request, v: &View) -> Result<R::Guard, Error> {
         let candidate = self.candidate(request)?;
         let a = &request.attempt;
-        if request.action == Action::Cancel && candidate.target != v.turn {
+        if (request.action == Action::Cancel && candidate.target != v.turn)
+            || (request.action == Action::StopSession && candidate.target != v.binding.worker)
+        {
             return Err(Error::Stale);
         }
         let guard = self.route.guard(request)?;
@@ -384,7 +398,7 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         self.db()
             .claim_with(
                 &self.service.scope,
-                &key(&a.session),
+                &candidate.actor,
                 Some(&candidate.item),
                 &reference,
                 |tx, assigned| {
@@ -420,6 +434,20 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
     ) -> Result<(), Error> {
         self.db()
             .settle_with(&self.service.scope, a, outcome, |tx, _| {
+                // A proven unhanded launch has no worker to wait for.
+                if matches!(outcome, a::Outcome::NotWritten(_))
+                    && let Some(r) = receipt(tx, &self.service.scope, &a.attempt_id)?
+                    && r.request.action == Action::Start
+                    && let Some(old) = view(tx, &a.session)?
+                    && old.binding.epoch == a.epoch
+                    && old.binding.worker.is_none()
+                    && !old.exited
+                {
+                    let mut next = old.clone();
+                    next.exited = true;
+                    next.held = true;
+                    save(tx, Some(&old), &next)?;
+                }
                 // The first proof and report commit together. The authority
                 // may already have consumed the report when settlement repeats.
                 let proved: bool = tx.query_row(

@@ -106,7 +106,7 @@ impl Journal {
 
     /// SQL only. Queue reports here and apply them outside the transaction.
     /// Attach matching evidence in the same transaction as the inbox result.
-    /// The callback runs on an identical result too, for cursor reconciliation.
+    /// The callback also runs for an identical outcome and must be repeatable.
     pub fn settle_with(
         &self,
         scope: &str,

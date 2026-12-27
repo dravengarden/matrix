@@ -30,7 +30,9 @@ alias ReevaluateTag = "reevaluate";
 model Reevaluate { tag: ReevaluateTag; operation: Id; session: Id; input_id: Detail; }
 alias DismissTag = "dismiss";
 model Dismiss { tag: DismissTag; operation: Id; session: Id; input_id: Detail; }
-union Request { Dismiss, Reevaluate, ReadReply, Resume, Create, Prompt, Stop, Approve, Lookup, ListSessions, History, Reasons }
+alias EndWorkerTag = "end_worker";
+model EndWorker { tag: EndWorkerTag; operation: Id; session: Id; attempt_id: Id; }
+union Request { EndWorker, Dismiss, Reevaluate, ReadReply, Resume, Create, Prompt, Stop, Approve, Lookup, ListSessions, History, Reasons }
 
 alias ReadyTag = "ready";
 alias UnknownTag = "unknown";

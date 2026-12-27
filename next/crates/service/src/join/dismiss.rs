@@ -58,11 +58,12 @@ impl Joined {
 
 fn skip_frame(tx: &Transaction<'_>, q: &Dismiss, payload: &str) -> Result<()> {
     let session = &q.session;
-    let (attempt, worker): (String, String) = tx.query_row(
-        "SELECT c.active,b.worker FROM service_cursor c JOIN service_begin b
-          ON b.session=c.session AND b.attempt=c.active WHERE c.session=?",
+    let (attempt, worker, epoch): (Option<String>, String, u64) = tx.query_row(
+        "SELECT c.active,r.worker,r.epoch FROM service_runs r
+         LEFT JOIN service_cursor c USING(session)
+         WHERE r.session=? AND r.exited=0",
         [session],
-        |r| Ok((r.get(0)?, r.get(1)?)),
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
     let stream = transcript::Stream::new(session, &worker)?;
     let event = stream.next(tx)?.context("missing held event")?;
@@ -73,10 +74,28 @@ fn skip_frame(tx: &Transaction<'_>, q: &Dismiss, payload: &str) -> Result<()> {
     );
     let raw: Value = serde_json::from_str(event.raw())?;
     let held: Value = serde_json::from_str(payload)?;
-    let epoch = held["source"]["epoch"].as_u64().context("missing epoch")?;
-    let (expected, ended) =
-        events::decision_event(session, attempt, sequence, epoch, &raw["frame"]["event"])?;
-    ensure!(held == expected, "wrong held input");
+    let body = &raw["frame"]["event"];
+    let ended = if let Some(id) = attempt {
+        let (expected, ended) = events::decision_event(session, id, sequence, epoch, body)?;
+        ensure!(held == expected, "wrong held input");
+        ended
+    } else {
+        ensure!(
+            body["event"] == "status"
+                && matches!(body["state"].as_str(), Some("exited" | "crashed"))
+                && held["tag"] == "exit"
+                && held["source"] == json!({"session":session,"sequence":sequence,"epoch":epoch}),
+            "wrong held input"
+        );
+        None
+    };
+    if held["tag"] == "exit" {
+        // Skipping the Pack decision cannot confer a restart grant.
+        tx.execute(
+            "UPDATE service_runs SET exited=1,restart=0 WHERE session=?",
+            [session],
+        )?;
+    }
     stream.advance(tx, &event)?;
     tx.execute(
         "INSERT INTO service_skips VALUES(?,?,1)

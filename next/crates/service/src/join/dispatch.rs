@@ -7,6 +7,7 @@ use machine_link::Action;
 pub struct Reservation {
     request: machine_link::Request,
     by: account_authority::By,
+    pub(super) actor: String,
     pub(super) item: String,
     pub(super) target: Option<String>,
     scope: String,
@@ -21,11 +22,15 @@ impl Reservation {
         self.by
     }
     /// Only for the link with the account gate installed at its writer.
-    pub async fn send(self, link: &impl WorkerLink) -> Result<Outcome> {
+    pub async fn send(
+        self,
+        link: &machine_link::Link<impl machine_link::Ledger>,
+    ) -> Result<Outcome> {
         let attempt = self.request.attempt;
         let result = match self.request.action {
             Action::Start => link.start(&attempt).await,
             Action::Prompt(text) => link.write(&attempt, &text).await,
+            Action::StopSession => link.stop_session(&attempt),
             Action::Cancel => link.stop(&attempt).await,
             Action::Permission {
                 request,
@@ -152,9 +157,10 @@ impl Joined {
                             &input
                         } else {
                             ensure!(
-                                input["tag"] == "submit"
-                                    && reg.idle_restart
-                                    && idle::permits_idle(&reg.provider),
+                                (idle::permits_idle(&reg.provider)
+                                    && input["tag"] == "submit"
+                                    && reg.idle_restart)
+                                    || (input["tag"] == "resume" && input["by"] == "person"),
                                 "unauthorized restart"
                             );
                             &input["start"]
@@ -168,6 +174,9 @@ impl Joined {
                     Action::Start
                 }
                 "write_prompt" => {
+                    ensure!(self.db.read_with(|tx| Ok(tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM service_runs WHERE session=? AND epoch=? AND exited=0)",
+                        (session,epoch),|row|row.get::<_,bool>(0))?))?, "not accepted: worker exited");
                     let prompt = &data["prompt"];
                     let name = string(prompt, "prompt")?;
                     ensure!(prompt["text_id"] == name, "wrong text reference");
@@ -227,8 +236,13 @@ impl Joined {
 
     /// Each sweep includes effects from earlier turns, even after a restart.
     pub fn reserve(&self, session: &str) -> Result<Option<Reservation>> {
+        let ending = self.pending_end(session)?;
         let blocked = self.blocked(session)?;
-        let actor = key(session);
+        let actor = if ending.is_some() {
+            format!("end:{session}")
+        } else {
+            key(session)
+        };
         let mut cursor = 0;
         let pending = loop {
             let batch = self.db.unclaimed(cursor, 64)?;
@@ -236,10 +250,14 @@ impl Joined {
                 return Ok(None);
             };
             cursor = last.cursor;
-            if let Some(next) = batch
-                .into_iter()
-                .find(|p| p.actor == actor && (!blocked || p.effect.kind == "stop"))
-            {
+            if let Some(next) = batch.into_iter().find(|p| {
+                p.actor == actor
+                    && ending
+                        .as_ref()
+                        .map_or(!blocked || p.effect.kind == "stop", |(_, id, _)| {
+                            p.effect.effect_id == *id
+                        })
+            }) {
                 break next;
             }
         };
@@ -266,7 +284,23 @@ impl Joined {
         } else {
             None
         };
-        let checked = self.check(session, &turn, &reg, None)?;
+        let checked = if let Some((epoch, id, _)) = &ending {
+            ensure!(
+                effect.kind == "end_worker" && effect.class == EffectClass::NeverRepeat,
+                "wrong control"
+            );
+            Checked {
+                reference: AttemptRef {
+                    session: session.into(),
+                    epoch: *epoch,
+                    attempt_id: id.clone(),
+                },
+                action: Action::StopSession,
+                item: None,
+            }
+        } else {
+            self.check(session, &turn, &reg, None)?
+        };
         // Journal::claim_with allocates the authoritative number and rolls
         // back if the preview is stale.
         let number=self.db.read_with(|tx| Ok(tx.query_row(
@@ -283,13 +317,23 @@ impl Joined {
                 attempt,
                 action: checked.action,
             },
+            actor,
             item: pending.item,
-            target: if effect.kind == "stop" {
+            target: if let Some((_, _, worker)) = ending {
+                Some(worker)
+            } else if effect.kind == "stop" {
                 Some(string(&serde_json::from_str(&effect.payload)?, "running")?.into())
             } else {
                 None
             },
-            by: reg.owner.by(),
+            by: if effect.kind == "end_worker"
+                || effect.kind == "start_worker"
+                    && self.message(session, &turn.input_id)?["tag"] == "resume"
+            {
+                account_authority::By::Person
+            } else {
+                reg.owner.by()
+            },
             scope: self.scope.clone(),
             db: self.db.clone(),
         }))
@@ -318,6 +362,12 @@ impl Joined {
             }
             for row in page {
                 cursor = row.cursor;
+                if let Some(session) = row.actor.strip_prefix("end:")
+                    && self.pending_end(session)?.is_some()
+                    && seen.insert(session.to_owned())
+                {
+                    sessions.push(session.to_owned());
+                }
                 if let Some(session) = row.actor.strip_prefix("session:")
                     && (row.effect.kind == "stop" || !self.blocked(session)?)
                     && seen.insert(session.to_owned())
@@ -379,7 +429,10 @@ impl Joined {
                         continue;
                     };
                     if pending.binary_search(&session).is_ok()
-                        && !matches!(candidate.request.action, Action::Cancel)
+                        && !matches!(
+                            candidate.request.action,
+                            Action::Cancel | Action::StopSession
+                        )
                     {
                         continue;
                     }
