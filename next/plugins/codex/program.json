@@ -1,7 +1,7 @@
 {
   "publisher": "cowboy-first-party",
   "release": "release.json",
-  "method": "chatgpt",
+  "method": "chatgpt-subscription",
   "portable_schema": "codex-auth-v1",
   "projection_schema": "codex-home-v1"
 }
