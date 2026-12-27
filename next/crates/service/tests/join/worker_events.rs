@@ -57,12 +57,12 @@ async fn first_prompt(queued: bool) -> Result<(Lab, Line, Machine, Connection, S
 #[tokio::test]
 #[ignore = "staged Pack"]
 async fn hard_kill_running() -> Result<()> {
-    anyway::detached(false, false).await
+    anyway::detached(false, false, true).await
 }
 #[tokio::test]
 #[ignore = "staged Pack"]
 async fn hard_kill_idle() -> Result<()> {
-    anyway::detached(true, false).await
+    anyway::detached(true, false, true).await
 }
 #[tokio::test]
 #[ignore = "staged Pack"]
