@@ -133,6 +133,8 @@ def exercise(installed, base, source, suite):
                 assert self.crashed_epoch == self.epoch
             if self.case == "local-gap":
                 assert self.snapshot["worker_epoch"] == self.epoch
+            if suite == "codex-recovery":
+                return self.recovery(prior)
             if self.case != "local-gap":
                 try:
                     self.call("end_worker","end",attempt_id=self.writes[1].split()[1])
@@ -151,7 +153,7 @@ def exercise(installed, base, source, suite):
 
         def story(self):
             self.order = ["start","first"]
-            if suite == "codex-frames":
+            if suite in ("codex-frames","codex-recovery"):
                 return self.capture()
             for marker in ("thread-story","crash"):
                 (self.root/marker).touch()
@@ -190,6 +192,10 @@ def exercise(installed, base, source, suite):
             assert calls(self.root) == ["initialize","initialize","session/new","first"]
             print("PROBE",self.case,"ok","drained",self.drained,"alive",self.pid.exists(),file=sys.stderr)
 
+    if suite == "codex-recovery":
+        from recovery import checked
+        Probe = checked(Probe)
+
     failures = []
     cases = ("end","resume","reconnect") if suite == "codex-crash" else ("idle","busy","local-gap","uncertain")
     for case in cases:
@@ -199,6 +205,8 @@ def exercise(installed, base, source, suite):
         try:
             trial.run()
         except Exception:
+            if suite == "codex-recovery":
+                raise
             traceback.print_exc()
             failures.append(case)
         finally:
