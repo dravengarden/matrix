@@ -259,9 +259,16 @@ impl Joined {
         if effect.kind == "start_worker" && !matches!((self.gate)(session), StartGate::Open) {
             return Ok(None);
         }
-        let _pin = (effect.kind == "start_worker")
-            .then(|| self.provider(&reg))
-            .transpose()?;
+        // An unavailable provider holds only its own launch. Keep sweeping
+        // other sessions and let an already-running worker finish.
+        let _pin = if effect.kind == "start_worker" {
+            let Ok(pin) = self.provider(&reg) else {
+                return Ok(None);
+            };
+            Some(pin)
+        } else {
+            None
+        };
         let checked = self.check(session, &turn, &reg, None)?;
         // Journal::claim_with allocates the authoritative number and rolls
         // back if the preview is stale.
@@ -346,6 +353,55 @@ impl Joined {
         };
         self.db.release(subject, floor)?;
         self.check_pending();
+        Ok(())
+    }
+}
+
+impl Joined {
+    /// Wake the single account dispatcher after inventory or an admission change.
+    /// A wake never supplies a payload or grants permission to write.
+    pub fn wake_dispatch(&self) {
+        self.dispatch.notify_one();
+    }
+
+    /// Run once per joined account. The host keeps the same link across sockets.
+    /// Finish the current bounded write before observing shutdown.
+    pub async fn dispatch_until<R: MachineRoute>(
+        &self,
+        link: &machine_link::Link<MachineJournal<R>>,
+        mut stop: tokio::sync::watch::Receiver<bool>,
+    ) -> Result<()> {
+        while !*stop.borrow() && stop.has_changed().is_ok() {
+            if !self.db.needs_review() {
+                let pending = self.recover((self.now)()).await?;
+                for session in self.pending_sessions()? {
+                    if *stop.borrow() || stop.has_changed().is_err() {
+                        return Ok(());
+                    }
+                    let Some(candidate) = self.reserve(&session)? else {
+                        continue;
+                    };
+                    if pending.binary_search(&session).is_ok()
+                        && !matches!(candidate.request.action, Action::Cancel)
+                    {
+                        continue;
+                    }
+                    let id = candidate.request.attempt.attempt_id.clone();
+                    let result = candidate.send(link).await?;
+                    // Only a committed result needs an immediate inbox pass.
+                    // Waiting for a line or capacity must not spin or claim.
+                    if !waiting(&result) && self.db.attempt(&id)?.is_some() {
+                        self.wake_dispatch();
+                    }
+                }
+            }
+            tokio::select! {
+                _ = stop.changed() => {},
+                _ = self.dispatch.notified() => {},
+                // Time-based admission and due inputs can change without I/O.
+                _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {},
+            }
+        }
         Ok(())
     }
 }

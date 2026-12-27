@@ -332,7 +332,9 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                 save(tx, prior, next)?;
                 queue(tx, report)
             })
-            .map_err(storage)
+            .map_err(storage)?;
+        self.service.wake_dispatch();
+        Ok(())
     }
     fn view(&self, session: &str) -> Result<Option<View>, Error> {
         self.db().read_with(|tx| view(tx, session)).map_err(storage)
@@ -418,16 +420,25 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
     ) -> Result<(), Error> {
         self.db()
             .settle_with(&self.service.scope, a, outcome, |tx, _| {
-                ensure!(
-                    tx.execute(
-                        "UPDATE link_targets SET proof=? WHERE id=? AND reviewed=0",
-                        (proof, &a.attempt_id)
-                    )? == 1,
-                    "missing target"
-                );
+                // The first proof and report commit together. The authority
+                // may already have consumed the report when settlement repeats.
+                let proved: bool = tx.query_row(
+                    "SELECT proof IS NOT NULL FROM link_targets WHERE id=? AND reviewed=0",
+                    [&a.attempt_id],
+                    |r| r.get(0),
+                )?;
+                if proved {
+                    return Ok(());
+                }
+                tx.execute(
+                    "UPDATE link_targets SET proof=? WHERE id=?",
+                    (proof, &a.attempt_id),
+                )?;
                 queue(tx, report)
             })
-            .map_err(storage)
+            .map_err(storage)?;
+        self.service.wake_dispatch();
+        Ok(())
     }
     fn confirm_review(&mut self, a: &a::Attempt, report: PendingReport) -> Result<(), Error> {
         self.db()
@@ -480,7 +491,14 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                 stream.decode(s.raw.into())?.sequence() == s.position,
                 "position mismatch"
             );
+            // receive checks the original bytes even on a replay. The view
+            // records which frames have already queued their account reports.
             stream.receive(tx, s.raw.into())?;
+            if view(tx, s.session)?.is_some_and(|current| {
+                current.binding == next.binding && current.position >= s.position
+            }) {
+                return Ok(());
+            }
             save(tx, Some(prior), next)?;
             queue(tx, report)
         };
@@ -493,7 +511,9 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                 .map_err(storage)
         } else {
             self.db().write_with(apply).map_err(storage)
-        }
+        }?;
+        self.service.wake_dispatch();
+        Ok(())
     }
     fn page(&self, session: &str, cursor: &str) -> Result<a::Page, Error> {
         let after = if cursor.is_empty() {

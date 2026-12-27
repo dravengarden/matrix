@@ -521,3 +521,198 @@ fn lost_ack_still_blocks_a_second_stop_of_the_same_turn() {
     assert!(lab.db.attempt(&second.attempt_id).unwrap().is_none());
     assert_eq!(peer.commands().len(), 2);
 }
+
+async fn until(mut test: impl FnMut() -> bool) {
+    tokio::time::timeout(std::time::Duration::from_secs(4), async {
+        while !test() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("dispatch did not progress");
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn continuous_dispatch_after_reconnect() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("journal");
+    let witness = root.path().join("witness");
+    let db = Journal::create(&path, &witness)?;
+    Joined::install_events(&db)?;
+    let cat = catalog().await?;
+    let service = fixture_service(db.clone(), cat.clone(), "fixture".into());
+    let store = Store::default();
+    let link = Link::new(
+        "node".into(),
+        account::adapter(db.clone(), service.clone(), store.clone()),
+        store.clone(),
+    );
+    let peer = Machine::new(&store, None);
+    link.enroll(enrollment()).unwrap();
+    link.bind(session(SESSION, None)).unwrap();
+    let create = json!({"tag":"create","provider":"fixture","session":SESSION,"operation":"one","first":"first"});
+    call(&service, create.clone()).await?;
+    let first = service
+        .reserve(SESSION)?
+        .unwrap()
+        .request()
+        .attempt
+        .attempt_id
+        .clone();
+    let (stop, rx) = tokio::sync::watch::channel(false);
+    let drive = service.dispatch_until(&link, rx);
+    let input = async {
+        tokio::task::yield_now().await;
+        assert!(service.reserve(SESSION)?.is_some());
+        assert!(peer.commands().is_empty());
+        assert!(db.attempt(&first)?.is_none());
+        let c = open(&link, &peer, "one", vec![]);
+        service.wake_dispatch();
+        until(|| !peer.commands().is_empty()).await;
+        link.bind(session(SESSION, Some("w"))).unwrap();
+        peer.deliver(&link, c, &snap("w", 0, "running"), 3).unwrap();
+        peer.deliver(&link, c, &event(0, json!({"event":"ready"})), 4)
+            .unwrap();
+        until(|| peer.commands().len() >= 2).await;
+        assert_eq!(peer.commands().len(), 2);
+        let id: String = db.read_with(|tx| {
+            Ok(tx.query_row(
+                "SELECT attempt FROM service_ops WHERE session=? AND id='command:one'",
+                [SESSION],
+                |r| r.get(0),
+            )?)
+        })?;
+        link.disconnect(c).unwrap();
+        stop.send(true)?;
+        Ok::<_, anyhow::Error>(id)
+    };
+    let ((), id) = tokio::try_join!(drive, input)?;
+    drop(link);
+    drop(service);
+    drop(db);
+    let db = Journal::open(&path, &witness)?;
+    let service = fixture_service(db.clone(), cat, "fixture".into());
+    let link = Link::new(
+        "node".into(),
+        account::adapter(db.clone(), service.clone(), store.clone()),
+        store.clone(),
+    );
+    let c = open(&link, &peer, "two", vec![worker(1)]);
+    let (stop, rx) = tokio::sync::watch::channel(false);
+    let input = async {
+        peer.deliver(&link, c, &started(1, &id), 4).unwrap();
+        peer.deliver(&link, c, &ended(2, &id), 5).unwrap();
+        until(|| {
+            db.read_with(|tx| Ok(transcript::Stream::new(SESSION, "w")?.position(tx)?.through == 3))
+                .unwrap()
+        })
+        .await;
+        call(&service, create).await?;
+        assert_eq!(
+            history(&service).await?["items"].as_array().unwrap().len(),
+            1
+        );
+        assert_eq!(peer.commands().len(), 2);
+        let replayed = peer.commands();
+        call(
+            &service,
+            json!({"tag":"prompt","operation":"two","session":SESSION,"text":"second"}),
+        )
+        .await?;
+        until(|| peer.commands().len() >= 3).await;
+        assert_eq!(&peer.commands()[..2], replayed.as_slice());
+        assert_eq!(peer.commands().len(), 3);
+        assert!(peer.commands()[2].to_string().contains("second"));
+        stop.send(true)?;
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::try_join!(service.dispatch_until(&link, rx), input)?;
+    Ok(())
+}
+
+fn report(a: &Attempt, what: account_authority::Reported) -> machine_link::PendingReport {
+    (
+        "fixture".into(),
+        account_authority::Report {
+            session: a.session.clone(),
+            id: a.attempt_id.clone(),
+            number: a.number,
+            what,
+        },
+    )
+}
+
+#[test]
+#[ignore = "staged Pack"]
+fn repeated_refusal_does_not_report_again() {
+    let (lab, link) = setup(true);
+    let peer = lab.peer();
+    let c = open(&link, &peer, "first", vec![worker(0)]);
+    let a = lab.effect("a", Action::Prompt("t".into()));
+    unknown(run(link.write(&a, "t")));
+    let raw = ack("a", false).replace("provider package missing", "unhanded: refused");
+    peer.deliver(&link, c, &raw, 3).unwrap();
+    let outcome = lab.receipt("a").unwrap();
+    assert!(matches!(outcome, Outcome::NotWritten(_)));
+    drop(link);
+    let mut adapter = account::adapter(lab.db.clone(), lab.service.clone(), lab.store.clone());
+    assert!(adapter.pending_report().unwrap().is_none());
+    adapter
+        .settle(
+            &a,
+            &outcome,
+            &raw,
+            Some(report(&a, account_authority::Reported::NotWritten)),
+        )
+        .unwrap();
+    assert!(adapter.pending_report().unwrap().is_none());
+}
+
+#[test]
+#[ignore = "staged Pack"]
+fn recovered_claim_waits_for_evidence_and_repeated_start_is_inert() {
+    let (lab, link) = setup(true);
+    let peer = lab.peer();
+    open(&link, &peer, "first", vec![worker(0)]);
+    let a = lab.effect("a", Action::Prompt("t".into()));
+    unknown(run(link.write(&a, "t")));
+    assert!(lab.receipt("a").is_none());
+    drop(link);
+    let lab = lab.reopen();
+    unknown(lab.receipt("a").unwrap());
+    let adapter = account::adapter(lab.db.clone(), lab.service.clone(), lab.store.clone());
+    let prior = adapter.view(SESSION).unwrap().unwrap();
+    unknown(adapter.receipt("a").unwrap().unwrap().outcome);
+    let link = Link::new("node".into(), adapter, lab.store.clone());
+    let c = open(&link, &peer, "again", vec![worker(0)]);
+    unknown(run(link.write(&a, "t")));
+    assert_eq!(peer.commands().len(), 1);
+    let raw = started(1, "a");
+    peer.deliver(&link, c, &raw, 3).unwrap();
+    written(lab.receipt("a").unwrap());
+    drop(link);
+    let mut adapter = account::adapter(lab.db.clone(), lab.service.clone(), lab.store.clone());
+    let next = adapter.view(SESSION).unwrap().unwrap();
+    assert!(adapter.pending_report().unwrap().is_none());
+    adapter
+        .commit_with(
+            machine_link::Source {
+                session: SESSION,
+                epoch: "w",
+                position: 2,
+                raw: &raw,
+                event: Some(&machine_wire::RuntimeEvent::TurnStarted {
+                    turn_id: "a".into(),
+                    command_id: "a".into(),
+                }),
+            },
+            &prior,
+            &next,
+            Some(&a),
+            Some(report(&a, account_authority::Reported::Began)),
+        )
+        .unwrap();
+    assert!(adapter.pending_report().unwrap().is_none());
+    assert!(adapter.view(SESSION).unwrap().unwrap() == next);
+}

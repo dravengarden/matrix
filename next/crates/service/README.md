@@ -101,9 +101,25 @@ From `next/` in the pinned shell with the Wasm target available, run
 `bash crates/service/test-join.sh`. This stages the session Pack and its
 compiled core in a temporary directory. The test sends requests through
 the HTTP router with a fixture identity. It uses the SQLite journal,
-Pack host, account authority, transcript and Machine link. The test
-drives the dispatch loop explicitly and supplies a scripted Machine.
+Pack host, account authority, transcript and Machine link. The tests
+use a scripted Machine with both individual steps and continuous dispatch.
 The standalone `--fake` server still uses memory.
+
+Build one `MachineJournal` with the same `Joined`, route and account
+authority as the dispatcher. Keep the `Link` across socket replacements.
+Run `service.dispatch_until(&link, stop_receiver)` once per account, with
+a Tokio watch channel initially set to false. Signal true and await the
+loop to shut down. The default clock is service Unix time in milliseconds.
+For a controlled clock install `with_clock` before cloning the service.
+
+On reconnect, authenticate the peer, feed inventory and call
+`service.wake_dispatch()`. Bind each session to its authenticated worker.
+Commits, worker events and outcomes wake the loop. It processes due
+inputs and pending streams before scanning unclaimed effects. A one-second
+fallback covers timers and admission changes. Only the link claims a write.
+The test `line::continuous_dispatch_after_reconnect` disconnects after the
+first prompt write, reopens SQLite, replays worker evidence, then sends
+a second prompt and checks the Machine command list.
 
 The story queues another prompt before claiming the first prompt's write,
 answers a permission request and stops the turn. On reopening the journal,
@@ -131,8 +147,7 @@ callback only after opening the authority with the resulting policy.
 The join defaults to held and rechecks the gate before claiming a start.
 The Machine writer still makes the final authority check.
 
-Use `join::account_refusal` inside the authenticated Machine ledger's
-refusal hook. This join reports a failure once at the error ending of the
+The Machine journal calls `join::account_refusal` from its refusal hook. This join reports a failure once at the error ending of the
 current turn. The binding supplies the provider. The [shared classifier](../provider-signals/README.md)
 lists local errors, including bad requests, tool and sandbox failures,
 and Codex context exhaustion. Display text and arbitrary update fields
