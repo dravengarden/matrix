@@ -12,7 +12,7 @@ mod contract;
 mod lanes;
 mod turn;
 pub use lanes::Priority;
-pub use turn::{Snapshot, TurnHost};
+pub use turn::{Cause, Snapshot, TurnHost};
 mod plugins;
 pub use plugins::{Catalog, Directory, Pinned};
 mod runtime;
@@ -24,7 +24,7 @@ use runtime::Isolate;
 pub use runtime::Runtime;
 use std::sync::Mutex;
 use std::{collections::BTreeMap, time::Duration};
-use tokio::{sync::Semaphore, time::timeout};
+use tokio::sync::Semaphore;
 
 struct Pack {
     source: String,
@@ -126,14 +126,19 @@ impl Host {
         Ok(())
     }
 
-    async fn turn(&self, input: &[u8]) -> Result<(String, Proposal)> {
-        let id = check_input(input)?;
-        let _place = self.admission.try_acquire().context("Pack queue full")?;
-        let _worker = self.workers.acquire().await?;
+    async fn checkout(
+        &self,
+    ) -> Result<(
+        tokio::sync::SemaphorePermit<'_>,
+        tokio::sync::SemaphorePermit<'_>,
+        Isolate,
+    )> {
+        let place = self.admission.try_acquire().context("Pack queue full")?;
+        let worker = self.workers.acquire().await?;
         // Each vacant slot gets one bounded preparation with recorded inputs.
         // A failed exchange drops its child. Never retry the live request.
         let idle = self.idle.lock().unwrap().pop();
-        let mut isolate = match idle {
+        let isolate = match idle {
             Some(child) => child,
             None => {
                 self.runtime
@@ -141,14 +146,34 @@ impl Host {
                     .await?
             }
         };
-        let bytes = timeout(
-            self.limits.deadline,
-            isolate.exchange("/transition", input, self.limits.bytes),
+        Ok((place, worker, isolate))
+    }
+
+    async fn turn(&self, input: &[u8]) -> turn::Evaluation<(String, Proposal)> {
+        let unseen = |error| (Cause::NotEvaluated, error);
+        let id = check_input(input).map_err(unseen)?;
+        let (_place, _worker, mut isolate) = self.checkout().await.map_err(unseen)?;
+        let deadline = tokio::time::Instant::now() + self.limits.deadline;
+        let stream = tokio::time::timeout_at(deadline, isolate.connect())
+            .await
+            .context("Pack connect timeout")
+            .map_err(unseen)?
+            .map_err(unseen)?;
+        let failed = |error| (Cause::Failed, error);
+        let bytes = tokio::time::timeout_at(
+            deadline,
+            Isolate::send(stream, "/transition", input, self.limits.bytes),
         )
         .await
-        .context("Pack timeout")??;
+        .context("Pack timeout")
+        .map_err(failed)?
+        .map_err(failed)?;
         self.idle.lock().unwrap().push(isolate);
-        Ok((id, self.runtime.answer(bytes)?))
+        let proposal = self
+            .runtime
+            .answer(bytes)
+            .map_err(|e| (Cause::AnswerRefused, e))?;
+        Ok((id, proposal))
     }
 }
 
