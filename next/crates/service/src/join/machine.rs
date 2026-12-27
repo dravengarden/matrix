@@ -1,0 +1,464 @@
+//! The Journal owns attempts and outcomes. The extension records the worker
+//! each claim targeted, replay cursors and reports still owed to the account.
+use super::{Joined, a, key};
+use account_authority as ac;
+use anyhow::{Context, Result, ensure};
+use ledger::Journal;
+use machine_link::{
+    Action, Admission, Error, Ledger, PendingReport, Receipt, Request, Session, Source, View,
+};
+use rusqlite::{OptionalExtension, Transaction, params};
+use std::sync::Arc;
+use transcript::Stream;
+
+pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch("CREATE TABLE IF NOT EXISTS link_views(session TEXT PRIMARY KEY, body BLOB NOT NULL) STRICT;
+ CREATE TABLE IF NOT EXISTS link_targets(id TEXT PRIMARY KEY REFERENCES attempts(attempt_id), worker TEXT, action BLOB NOT NULL, turn TEXT, reviewed INTEGER NOT NULL DEFAULT 0, proof TEXT) STRICT;
+ CREATE TABLE IF NOT EXISTS link_reports(scope TEXT NOT NULL, body BLOB NOT NULL) STRICT;
+ CREATE TABLE IF NOT EXISTS link_private(raw TEXT NOT NULL) STRICT;")?;
+    Ok(())
+}
+
+/// Host-owned placement, access guard and signal classification. Supply the
+/// effective policy and time used by the authority for a read-only first look.
+pub trait MachineRoute: Send {
+    type Time: ac::Clock;
+    type Guard: machine_link::Gate;
+    fn machine(&self) -> &str;
+    fn admission(&self, request: &Request) -> Result<Admission, Error>;
+    fn policy(&self) -> (ac::Policy, ac::Now);
+    fn guard(&self, request: &Request) -> Result<Self::Guard, Error>;
+    fn refusal(&self, frame: &machine_wire::MachineFrame) -> Result<Option<ac::Signal>, Error>;
+}
+pub struct MachineJournal<R: MachineRoute> {
+    service: Joined,
+    route: R,
+    authority: Arc<ac::Authority<Journal, R::Time>>,
+}
+impl<R: MachineRoute> MachineJournal<R> {
+    pub fn new(service: Joined, route: R, authority: Arc<ac::Authority<Journal, R::Time>>) -> Self {
+        Self {
+            service,
+            route,
+            authority,
+        }
+    }
+    fn db(&self) -> &Journal {
+        &self.service.db
+    }
+    fn candidate(&self, request: &Request) -> Result<super::Reservation, Error> {
+        self.service
+            .reserve(&request.attempt.session)
+            .map_err(storage)?
+            .filter(|c| c.request() == request)
+            .ok_or(Error::Unclaimed)
+    }
+}
+fn storage(_: anyhow::Error) -> Error {
+    Error::Storage
+}
+
+fn view(tx: &Transaction<'_>, session: &str) -> Result<Option<View>> {
+    let raw: Option<Vec<u8>> = tx
+        .query_row(
+            "SELECT body FROM link_views WHERE session=?",
+            [session],
+            |r| r.get(0),
+        )
+        .optional()?;
+    raw.map(|b| Ok(serde_json::from_slice(&b)?)).transpose()
+}
+fn save(tx: &Transaction<'_>, prior: Option<&View>, next: &View) -> Result<()> {
+    let id = &next.binding.launch.session_id;
+    ensure!(view(tx, id)?.as_ref() == prior, "binding changed");
+    tx.execute(
+        "INSERT INTO link_views VALUES(?,?) ON CONFLICT(session) DO UPDATE SET body=excluded.body",
+        (id, serde_json::to_vec(next)?),
+    )?;
+    Ok(())
+}
+fn queue(tx: &Transaction<'_>, report: Option<PendingReport>) -> Result<()> {
+    if let Some((scope, body)) = report {
+        tx.execute(
+            "INSERT INTO link_reports VALUES(?,?)",
+            (scope, serde_json::to_vec(&body)?),
+        )?;
+    }
+    Ok(())
+}
+pub(super) fn check_source(tx: &Transaction<'_>, attempt: &a::Attempt, worker: &str) -> Result<()> {
+    if let Some((epoch, reviewed)) = tx
+        .query_row(
+            "SELECT worker,reviewed FROM link_targets WHERE id=?",
+            [&attempt.attempt_id],
+            |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, bool>(1)?)),
+        )
+        .optional()?
+    {
+        ensure!(
+            !reviewed && epoch.as_deref() == Some(worker),
+            "wrong worker evidence"
+        );
+    }
+    Ok(())
+}
+
+fn receipt(tx: &Transaction<'_>, scope: &str, id: &str) -> Result<Option<Receipt>> {
+    let Some((session,epoch,number,result,worker,action,reviewed))=tx.query_row(
+ "SELECT destination,epoch,number,outcome,worker,action,reviewed FROM attempts JOIN link_targets ON id=attempt_id WHERE scope=? AND id=?",
+ (scope,id),|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get::<_,Option<Vec<u8>>>(3)?,r.get(4)?,r.get::<_,Vec<u8>>(5)?,r.get(6)?))).optional()? else{return Ok(None)};
+    let outcome = match result {
+        Some(bytes) => a::decode(&bytes)?,
+        None => a::Outcome::Unknown(a::Unknown {
+            tag: a::UnknownTag::Unknown,
+        }),
+    };
+    Ok(Some(Receipt {
+        request: Request {
+            attempt: a::Attempt {
+                attempt_id: id.into(),
+                session,
+                epoch,
+                number,
+            },
+            action: serde_json::from_slice(&action)?,
+        },
+        outcome,
+        worker,
+        reviewed,
+    }))
+}
+
+fn available(tx: &Transaction<'_>, request: &Request, v: &View) -> Result<bool> {
+    let a = &request.attempt;
+    let mut stmt=tx.prepare("SELECT action,turn,epoch,worker,outcome,reviewed FROM attempts JOIN link_targets ON id=attempt_id WHERE destination=?")?;
+    let mut rows = stmt.query([&a.session])?;
+    while let Some(r) = rows.next()? {
+        let action: Action = serde_json::from_slice(&r.get::<_, Vec<u8>>(0)?)?;
+        if let (
+            Action::Permission {
+                answer, request, ..
+            },
+            Action::Permission {
+                answer: old,
+                request: other,
+                ..
+            },
+        ) = (&request.action, &action)
+            && (answer == old || (request == other && a.epoch == r.get::<_, u64>(2)?))
+        {
+            return Ok(false);
+        }
+        if r.get::<_, bool>(5)? {
+            continue;
+        }
+        if let Some(bytes) = r.get::<_, Option<Vec<u8>>>(4)?
+            && !matches!(a::decode::<a::Outcome>(&bytes)?, a::Outcome::Unknown(_))
+        {
+            continue;
+        }
+        let conflict = match (&request.action, action) {
+            (Action::Start, Action::Start)
+            | (Action::Prompt(_), Action::Prompt(_))
+            | (Action::Hibernate | Action::StopSession, Action::Hibernate | Action::StopSession) => {
+                true
+            }
+            (Action::Cancel, Action::Cancel) => {
+                a.epoch == r.get::<_, u64>(2)?
+                    && v.binding.worker == r.get::<_, Option<String>>(3)?
+                    && v.turn == r.get::<_, Option<String>>(1)?
+            }
+            _ => false,
+        };
+        if conflict {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+impl<R: MachineRoute> Ledger for MachineJournal<R> {
+    type Guard = R::Guard;
+    type Time = R::Time;
+    type Accounts = Journal;
+    fn authority(&self) -> Arc<ac::Authority<Journal, R::Time>> {
+        self.authority.clone()
+    }
+    fn accounts(&self, machine: &str) -> Result<Vec<String>, Error> {
+        if machine != self.route.machine() {
+            return Err(Error::Untrusted);
+        }
+        Ok(vec![self.service.scope.clone()])
+    }
+    fn admission(&self, request: &Request) -> Result<Admission, Error> {
+        let candidate = self.candidate(request)?;
+        let info = self.route.admission(request)?;
+        if info.account != self.service.scope || info.by != candidate.by() {
+            return Err(Error::Untrusted);
+        }
+        Ok(info)
+    }
+    fn preflight(&self, account: &str, attempt: &ac::Attempt) -> Result<(), Error> {
+        let mut state = self.authority.state(account).map_err(|_| Error::Account)?;
+        let (policy, now) = self.route.policy();
+        ac::apply(
+            &mut state,
+            &policy,
+            &now,
+            &ac::Op::Admit {
+                attempt: attempt.clone(),
+            },
+        )
+        .map_err(|_| Error::Account)?;
+        Ok(())
+    }
+    fn refusal(
+        &self,
+        machine: &str,
+        frame: &machine_wire::MachineFrame,
+    ) -> Result<Option<(String, ac::Signal)>, Error> {
+        if machine != self.route.machine() {
+            return Err(Error::Untrusted);
+        }
+        Ok(self
+            .route
+            .refusal(frame)?
+            .map(|s| (self.service.scope.clone(), s)))
+    }
+    fn pending_report(&self) -> Result<Option<PendingReport>, Error> {
+        let scope = &self.service.scope;
+        self.db()
+            .read_with(|tx| {
+                let bytes: Option<Vec<u8>> = tx
+                    .query_row(
+                        "SELECT body FROM link_reports WHERE scope=? ORDER BY rowid LIMIT 1",
+                        [scope],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                bytes
+                    .map(|b| Ok((scope.clone(), serde_json::from_slice(&b)?)))
+                    .transpose()
+            })
+            .map_err(storage)
+    }
+    fn reported(&mut self, report: &PendingReport) -> Result<(), Error> {
+        self.db().write_with(|tx|{
+ ensure!(tx.execute("DELETE FROM link_reports WHERE rowid=(SELECT min(rowid) FROM link_reports WHERE scope=?) AND body=?",(&report.0,serde_json::to_vec(&report.1)?))?==1,"report changed");Ok(())
+ }).map_err(storage)
+    }
+    fn observe(&mut self, v: &View, position: u64) -> Result<(), Error> {
+        let Some(w) = &v.binding.worker else {
+            return Err(Error::Stale);
+        };
+        self.db()
+            .write_with(|tx| {
+                Ok(Stream::new(&v.binding.launch.session_id, w)?.observe(tx, position)?)
+            })
+            .map_err(storage)
+    }
+    fn bind(
+        &mut self,
+        next: &View,
+        prior: Option<&View>,
+        report: Option<PendingReport>,
+    ) -> Result<(), Error> {
+        if next.binding.account != self.service.scope {
+            return Err(Error::Untrusted);
+        }
+        self.db()
+            .write_with(|tx| {
+                if let Some(old) = prior
+                    && old.binding.epoch != next.binding.epoch
+                    && let Some(w) = &old.binding.worker
+                {
+                    let p = Stream::new(&old.binding.launch.session_id, w)?.position(tx)?;
+                    ensure!(
+                        p.observed == old.position && p.received == old.position,
+                        "replay pending"
+                    );
+                }
+                save(tx, prior, next)?;
+                queue(tx, report)
+            })
+            .map_err(storage)
+    }
+    fn view(&self, session: &str) -> Result<Option<View>, Error> {
+        self.db().read_with(|tx| view(tx, session)).map_err(storage)
+    }
+    fn receipt(&self, id: &str) -> Result<Option<Receipt>, Error> {
+        self.db()
+            .read_with(|tx| receipt(tx, &self.service.scope, id))
+            .map_err(storage)
+    }
+    fn start_for(&self, b: &Session) -> Result<Option<Receipt>, Error> {
+        self.db().read_with(|tx|{
+ let id:Option<String>=tx.query_row("SELECT id FROM attempts JOIN link_targets ON id=attempt_id WHERE scope=? AND destination=? AND epoch=? AND action=? ORDER BY number DESC LIMIT 1",(&b.account,&b.launch.session_id,b.epoch,serde_json::to_vec(&Action::Start)?),|r|r.get(0)).optional()?;
+ match id{Some(id)=>receipt(tx,&b.account,&id),None=>Ok(None)}
+ }).map_err(storage)
+    }
+    fn claim(&mut self, request: &Request, v: &View) -> Result<R::Guard, Error> {
+        let candidate = self.candidate(request)?;
+        let a = &request.attempt;
+        if request.action == Action::Cancel && candidate.target != v.turn {
+            return Err(Error::Stale);
+        }
+        let guard = self.route.guard(request)?;
+        let reference = a::AttemptRef {
+            attempt_id: a.attempt_id.clone(),
+            session: a.session.clone(),
+            epoch: a.epoch,
+        };
+        let mut refused = None;
+        self.db()
+            .claim_with(
+                &self.service.scope,
+                &key(&a.session),
+                Some(&candidate.item),
+                &reference,
+                |tx, assigned| {
+                    if assigned != a || view(tx, &a.session)?.as_ref() != Some(v) {
+                        refused = Some(Error::Unclaimed);
+                        anyhow::bail!("stale preview");
+                    }
+                    if !available(tx, request, v)? {
+                        refused = Some(Error::Busy);
+                        anyhow::bail!("pending attempt");
+                    }
+                    tx.execute(
+                        "INSERT INTO link_targets(id,worker,action,turn) VALUES(?,?,?,?)",
+                        params![
+                            a.attempt_id,
+                            v.binding.worker,
+                            serde_json::to_vec(&request.action)?,
+                            candidate.target
+                        ],
+                    )?;
+                    Ok(())
+                },
+            )
+            .map_err(|_| refused.unwrap_or(Error::Storage))?;
+        Ok(guard)
+    }
+    fn settle(
+        &mut self,
+        a: &a::Attempt,
+        outcome: &a::Outcome,
+        proof: &str,
+        report: Option<PendingReport>,
+    ) -> Result<(), Error> {
+        self.db()
+            .settle_with(&self.service.scope, a, outcome, |tx, _| {
+                ensure!(
+                    tx.execute(
+                        "UPDATE link_targets SET proof=? WHERE id=? AND reviewed=0",
+                        (proof, &a.attempt_id)
+                    )? == 1,
+                    "missing target"
+                );
+                queue(tx, report)
+            })
+            .map_err(storage)
+    }
+    fn confirm_review(&mut self, a: &a::Attempt, report: PendingReport) -> Result<(), Error> {
+        self.db()
+            .write_with(|tx| {
+                let r =
+                    receipt(tx, &self.service.scope, &a.attempt_id)?.context("missing attempt")?;
+                ensure!(
+                    &r.request.attempt == a
+                        && matches!(r.outcome, a::Outcome::Unknown(_))
+                        && !r.reviewed,
+                    "stale review"
+                );
+                tx.execute(
+                    "UPDATE link_targets SET reviewed=1 WHERE id=?",
+                    [&a.attempt_id],
+                )?;
+                queue(tx, Some(report))
+            })
+            .map_err(storage)
+    }
+    fn keep(&mut self, raw: &str) -> Result<(), Error> {
+        self.db()
+            .write_with(|tx| {
+                tx.execute("INSERT INTO link_private VALUES(?)", [raw])?;
+                Ok(())
+            })
+            .map_err(storage)
+    }
+    fn duplicate(&self, s: &Source<'_>) -> Result<bool, Error> {
+        self.db()
+            .write_with(|tx| {
+                Ok(Stream::new(s.session, s.epoch)?
+                    .receive(tx, s.raw.into())?
+                    .received
+                    >= s.position)
+            })
+            .map_err(storage)
+    }
+    fn commit_with(
+        &mut self,
+        s: Source<'_>,
+        prior: &View,
+        next: &View,
+        written: Option<&a::Attempt>,
+        report: Option<PendingReport>,
+    ) -> Result<(), Error> {
+        let apply = |tx: &Transaction<'_>| {
+            let stream = Stream::new(s.session, s.epoch)?;
+            ensure!(
+                stream.decode(s.raw.into())?.sequence() == s.position,
+                "position mismatch"
+            );
+            stream.receive(tx, s.raw.into())?;
+            save(tx, Some(prior), next)?;
+            queue(tx, report)
+        };
+        if let Some(a) = written {
+            let outcome = a::Outcome::Written(a::Written {
+                tag: a::WrittenTag::Written,
+            });
+            self.db()
+                .settle_with(&self.service.scope, a, &outcome, |tx, _| apply(tx))
+                .map_err(storage)
+        } else {
+            self.db().write_with(apply).map_err(storage)
+        }
+    }
+    fn page(&self, session: &str, cursor: &str) -> Result<a::Page, Error> {
+        let after = if cursor.is_empty() {
+            0
+        } else {
+            cursor.parse().map_err(|_| Error::Cursor)?
+        };
+        self.db()
+            .read_with(|tx| {
+                let v = view(tx, session)?.context("no binding")?;
+                let w = v.binding.worker.context("no worker")?;
+                let page = Stream::new(session, &w)?.page(tx, after, 64)?;
+                let mut cursor = after;
+                let mut events = Vec::new();
+                for event in page.events {
+                    cursor = event.sequence();
+                    if event.is_opaque() {
+                        continue;
+                    }
+                    let mut value: serde_json::Value = serde_json::from_str(event.raw())?;
+                    value["frame"]
+                        .as_object_mut()
+                        .context("broken frame")?
+                        .remove("runtime_seq");
+                    events.push(a::WorkerEvent {
+                        tag: a::WorkerEventTag::WorkerEvent,
+                        payload: value.to_string(),
+                    });
+                }
+                Ok(a::Page {
+                    events,
+                    cursor: cursor.to_string(),
+                })
+            })
+            .map_err(storage)
+    }
+}

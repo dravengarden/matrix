@@ -296,6 +296,9 @@ impl<L: Ledger> Inner<L> {
                 login: info.login,
                 groups: info.groups,
             };
+            if self.ledger.preflight(&account, &attempt).is_err() {
+                return Ok(Err(not_written("waiting-admission")));
+            }
             grant = Some((attempt, info.write_ms));
         }
         let guard = match self.ledger.claim(req, &stream) {

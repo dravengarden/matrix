@@ -102,6 +102,15 @@ impl Store {
     pub fn kept(&self) -> Vec<String> {
         self.0.lock().unwrap().lost.clone()
     }
+    /// Mark the lifetime of a real Journal guard in the scripted transport.
+    pub fn guard(&self) -> Result<Guard, Error> {
+        let mut d = self.0.lock().unwrap();
+        if d.leased || d.paused {
+            return Err(Error::Busy);
+        }
+        d.leased = true;
+        Ok(Guard(self.clone()))
+    }
     pub fn leased(&self) -> bool {
         self.0.lock().unwrap().leased
     }
@@ -229,9 +238,9 @@ impl Machine {
             .map(|v| v["frame"]["command"].clone())
             .collect()
     }
-    pub fn deliver(
+    pub fn deliver<L: Ledger>(
         &self,
-        link: &Link<Store>,
+        link: &Link<L>,
         conn: Connection,
         text: &str,
         now: i64,

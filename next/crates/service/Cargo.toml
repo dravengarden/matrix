@@ -15,6 +15,7 @@ transcript = { path = "../transcript", optional = true }
 anyhow = { version = "1", optional = true }
 pack-host = { path = "../pack-host", optional = true }
 account-authority = { path = "../account-authority", optional = true }
+machine-wire = { path = "../machine-wire", optional = true }
 machine-link = { path = "../machine-link", optional = true }
 serde.workspace = true
 serde_json.workspace = true
@@ -23,7 +24,7 @@ tokio = { version = "1", features = ["rt", "macros", "net"], optional = true }
 
 [features]
 default = ["server"]
-server = ["dep:axum", "dep:tokio", "dep:actor-contract", "dep:anyhow", "dep:pack-host", "dep:account-authority", "dep:machine-link", "dep:ledger", "dep:transcript", "dep:rusqlite"]
+server = ["dep:axum", "dep:tokio", "dep:actor-contract", "dep:anyhow", "dep:pack-host", "dep:account-authority", "dep:machine-link","dep:machine-wire", "dep:ledger", "dep:transcript", "dep:rusqlite"]
 
 [[bin]]
 name = "service"

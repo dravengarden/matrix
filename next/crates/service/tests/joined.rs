@@ -173,7 +173,7 @@ async fn story() -> Result<()> {
     assert_eq!(history(&service).await?["items"][0]["text"], "first text");
 
     let store = Store::default();
-    let account = account::Adapter::new(db.clone(), store.clone());
+    let account = account::adapter(db.clone(), service.clone(), store.clone());
     let link = machine_link::Link::new("node".into(), account, store.clone());
     let peer = Machine::new(&store, None);
     link.enroll(enrollment()).unwrap();
@@ -184,11 +184,12 @@ async fn story() -> Result<()> {
     feed(inventory(vec![]));
     let send = || async {
         let claim = service.reserve("n-a")?.expect("expected committed effect");
-        let attempt = store.approve(claim.request().clone());
+        let attempt = claim.request().attempt.clone();
         assert_eq!(&attempt, &claim.request().attempt);
         assert_eq!(claim.by(), account_authority::By::Person);
-        assert!(service.reserve("n-a")?.is_none());
+        assert!(db.attempt(&attempt.attempt_id)?.is_none());
         assert!(matches!(claim.send(&link).await?, Outcome::Unknown(_)));
+        assert!(service.reserve("n-a")?.is_none());
         Ok::<_, anyhow::Error>(attempt)
     };
     let start = send().await?;
@@ -276,9 +277,7 @@ async fn recovery() -> Result<()> {
     let path = std::path::PathBuf::from(std::env::var_os("JOIN_TEST_ROOT").unwrap()).join("db");
     let db = Journal::open(&path, &path.with_extension("witness"))?;
     assert!(!db.needs_review());
-    if let Some(bytes) =
-        account_authority::Store::load(&db, "fixture").map_err(anyhow::Error::msg)?
-    {
+    if let Some(bytes) = account::stored(&db)? {
         account_authority::State::read(&bytes).unwrap();
     }
     let service = Joined::new(db.clone(), catalog().await?, "fixture".into());
@@ -467,7 +466,11 @@ fn refusal_scope() -> Result<()> {
     use machine_link::Ledger;
     let home = tempfile::tempdir()?;
     let db = Journal::create(&home.path().join("db"), &home.path().join("witness"))?;
-    let adapter = account::Adapter::new(db, Store::default());
+    let adapter = account::adapter(
+        db.clone(),
+        Joined::new(db, Arc::default(), "fixture".into()),
+        Store::default(),
+    );
     let refusal = |name: &str| {
         let raw = event(0, json!({"event":"update","update":{"signal":name}}));
         let frame = machine_wire::decode_from(machine_wire::FromPeer::Machine, &raw).unwrap();
@@ -517,3 +520,21 @@ mod aside;
 
 #[path = "join/dispatch.rs"]
 mod dispatch;
+
+// Actor-only fixtures inject a claim directly. The Machine story uses the real writer.
+fn fixture_claim(db: &Journal, s: &Joined, session: &str) -> Result<service::join::Reservation> {
+    let candidate = s.reserve(session)?.unwrap();
+    let a = &candidate.request().attempt;
+    let (stored, _) = db.claim(
+        "fixture",
+        &format!("session:{session}"),
+        None,
+        &a::AttemptRef {
+            attempt_id: a.attempt_id.clone(),
+            session: session.into(),
+            epoch: a.epoch,
+        },
+    )?;
+    assert_eq!(stored, *a);
+    Ok(candidate)
+}

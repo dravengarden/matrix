@@ -2,6 +2,8 @@
 //! Only the fixture transport is enabled until the Machine can prove a start.
 mod actor;
 mod dispatch;
+mod machine;
+pub use machine::{MachineJournal, MachineRoute};
 mod events;
 mod recovery;
 mod reply;

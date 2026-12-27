@@ -64,6 +64,19 @@ pub trait Ledger: Send {
     fn authority(&self) -> Arc<Authority<Self::Accounts, Self::Time>>;
     /// All accounts placed here, including ones with no current worker.
     fn accounts(&self, machine: &str) -> Result<Vec<String>, Error>;
+    /// Check the current policy without spending a number. The lease still
+    /// decides immediately before the write.
+    fn preflight(
+        &self,
+        _account: &str,
+        _attempt: &account_authority::Attempt,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+    /// Persist the highest advertised position, including gaps across restart.
+    fn observe(&mut self, _view: &View, _position: u64) -> Result<(), Error> {
+        Ok(())
+    }
     fn admission(&self, request: &Request) -> Result<Admission, Error>;
     /// Classify against the pinned program rules. Check the source and
     /// placement, never interpret an arbitrary error string as authority.
