@@ -54,11 +54,24 @@ fn signing_key(key: &str) -> Result<Vec<u8>> {
 }
 
 impl Keys {
-    pub fn open(cfg: &Config) -> Result<Self> {
+    fn registry(cfg: &Config) -> PathBuf {
         let mut path = cfg.witness.as_os_str().to_owned();
         path.push(".machines");
+        path.into()
+    }
+    pub fn initialize(cfg: &Config) -> Result<()> {
+        let path = Self::registry(cfg);
+        let dir = path.parent().context("missing identity directory")?;
+        let mut temp = NamedTempFile::new_in(dir)?;
+        temp.write_all(b"{}")?;
+        temp.as_file().sync_all()?;
+        temp.persist_noclobber(&path)?;
+        File::open(dir)?.sync_all()?;
+        Ok(())
+    }
+    pub fn open(cfg: &Config) -> Result<Self> {
         let keys = Self {
-            path: path.into(),
+            path: Self::registry(cfg),
             service: cfg.public_name.clone(),
             allowed: cfg.machines.clone(),
             lock: Arc::default(),
@@ -76,9 +89,6 @@ impl Keys {
         Ok(keys)
     }
     fn read(&self) -> Result<BTreeMap<String, Identity>> {
-        if !self.path.try_exists()? {
-            return Ok(BTreeMap::new());
-        }
         ensure!(
             self.path.symlink_metadata()?.is_file(),
             "invalid identity registry"
@@ -86,6 +96,7 @@ impl Keys {
         Ok(serde_json::from_slice(&fs::read(&self.path)?)?)
     }
     fn add(&self, req: MachineEnrollRequest) -> Result<MachineEnrollResponse> {
+        ensure!(!req.token.trim().is_empty(), "missing token");
         let token_hash = digest(&req.token);
         let (machine, _) = self
             .allowed

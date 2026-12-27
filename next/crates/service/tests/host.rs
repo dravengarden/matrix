@@ -366,3 +366,43 @@ async fn enrolled_identity_reconnect_health_and_sigterm() -> Result<()> {
     closed(&mut b).await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn restore_is_visible_and_no_enrolment_is_possible() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let cfg = setup(temp.path())?;
+    ensure!(
+        Command::new(BIN)
+            .arg("--init")
+            .arg(&cfg)
+            .status()?
+            .success()
+    );
+    fs::write(temp.path().join("witness"), [7; 32])?;
+    let process = Process::start(&cfg).await?;
+    assert_eq!(process.http("/healthz", None).await?.0, 503);
+    assert_eq!(process.health().await?["blocked"], true);
+    let text = include_str!("../../../fixtures/machine-wire/enroll-request.json");
+    assert_eq!(
+        process.http("/api/machine/enroll", Some(text)).await?.0,
+        503
+    );
+    process.stop().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn missing_registry_never_reopens_enrolment() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let cfg = setup(temp.path())?;
+    ensure!(
+        Command::new(BIN)
+            .arg("--init")
+            .arg(&cfg)
+            .status()?
+            .success()
+    );
+    fs::remove_file(temp.path().join("witness.machines"))?;
+    assert!(Process::start(&cfg).await.is_err());
+    Ok(())
+}

@@ -43,6 +43,12 @@ fn now() -> u64 {
         .as_millis() as u64
 }
 
+pub async fn initialize(cfg: &Config) -> Result<()> {
+    cfg.catalog().await?;
+    let _journal = Journal::create(&cfg.ledger, &cfg.witness)?;
+    trust::Keys::initialize(cfg)
+}
+
 pub async fn application(
     cfg: &Config,
     db: Journal,
@@ -73,12 +79,23 @@ pub async fn application(
             }
         }));
     let name = cfg.public_name.clone();
-    let mut router=commands.merge(peers.clone().routes()).route("/healthz",get(move||async move{
-        let blocked=db.needs_review();
-        let backup=db.last_backup_ms();
-        let status=if blocked||backup.is_err(){StatusCode::SERVICE_UNAVAILABLE}else{StatusCode::OK};
-        (status,Json(serde_json::json!({"blocked":blocked,"machine_away_since_ms":peers.away(),"last_backup_ms":backup.ok().flatten()})))
-    }));
+    let routes = peers.clone().routes();
+    let health = move || async move {
+        let blocked = db.needs_review();
+        let backup = db.last_backup_ms();
+        let status = if blocked || backup.is_err() {
+            StatusCode::SERVICE_UNAVAILABLE
+        } else {
+            StatusCode::OK
+        };
+        let body = serde_json::json!({
+            "blocked": blocked,
+            "machine_away_since_ms": peers.away(),
+            "last_backup_ms": backup.ok().flatten()
+        });
+        (status, Json(body))
+    };
+    let mut router = commands.merge(routes).route("/healthz", get(health));
     for (route, file, mime) in [
         ("/", "index.html", "text/html; charset=utf-8"),
         ("/app.js", "app.js", "text/javascript"),

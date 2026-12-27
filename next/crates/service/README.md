@@ -1,3 +1,48 @@
+# Installed service
+
+Build the service with the default features. Its wrapper supplies workerd,
+Bash, setpriv and ssh-keygen. Keep the service behind the TLS endpoint,
+preserve the original Host header and forward WebSocket upgrades. Use
+`service --init FILE` once for a new installation. Start or restart with
+`service --config FILE`. Neither command accepts defaults for missing paths.
+
+FILE is a private JSON object with these required fields.
+
+| Field | Value |
+| --- | --- |
+| listen | Socket address and port for the private HTTP listener |
+| public_name | Public HTTP authority without a scheme, also the enrollment service ID |
+| ledger | Absolute directory for the ledger, absent on first initialization |
+| witness | Absolute filename in a separate existing private directory |
+| page | Absolute directory containing index.html, app.js and app.css |
+| scope | Native account scope for the join |
+| machines | Object mapping Machine IDs to distinct lowercase SHA-256 hex digests of random single-use tokens |
+| plugins | Array of approved directories, including the session actor and a Machine program manifest |
+
+Each plugin entry requires `directory` (absolute) and `digest` (approved
+Pack directory digest). For actors supply `replay`, the absolute path
+to alternating compact input and answer JSON lines. Stage the session
+bundle and each provider's manifest as separate Pack directories. Machine
+program files stay with the Machine installer. Supply `effects` as a map
+of granted kinds to contract classes and `targets` as an array of allowed
+actors. Both grants default to empty.
+
+Deliver the token separately to the intended Machine. Its one-time
+`POST /api/machine/enroll` pins its SSH and encryption public keys.
+Keep the adjacent `.machines` registry with the witness across restarts
+and restores. A lost registry needs operator recovery. Every connection
+to `/api/machine/connect` must prove its own fresh challenge. The same
+Machine may replace its connection without waiting for a dead socket.
+
+`GET /healthz` reports the ledger review block, last completed local
+backup in Unix milliseconds (null before the first) and the time each
+Machine was first observed away since startup (null while online).
+A blocked ledger returns 503. SIGTERM stops admission and closes links.
+
+The installed binary denies commands pending the sign-in adapter.
+Machine transport accepts control and observation frames. Dispatch stays
+closed until the join supplies native account and session bindings.
+
 # Session HTTP fixture
 
 Run these commands from the isolated workspace. The first prints a loopback
@@ -5,7 +50,7 @@ address with an ephemeral port. Use that address as `$endpoint` in another
 terminal. All identifiers and choices in this example are fixture data.
 
 ```sh
-cargo run -p service -- --fake fixture
+cargo run -p service --features test-fixture -- --fake fixture
 ```
 
 ```sh

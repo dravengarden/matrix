@@ -1,5 +1,5 @@
 # Supply the pinned Rust platform from the build environment.
-{ rustPlatform, lib, stdenv, fetchurl, autoPatchelfHook, makeWrapper, util-linux, bash }:
+{ rustPlatform, lib, stdenv, fetchurl, autoPatchelfHook, makeWrapper, util-linux, bash, openssh, procps }:
 let
   # Copied from flake.nix at 68e580ad7ad79c634f211474a3e522253b27a265.
   workerd = stdenv.mkDerivation rec {
@@ -14,7 +14,7 @@ let
     sourceRoot = "package";
     installPhase = "install -Dm755 bin/workerd $out/bin/workerd";
   };
-  serviceTools = [ workerd util-linux bash ];
+  serviceTools = [ workerd util-linux bash openssh ];
 in
 rustPlatform.buildRustPackage {
   pname = "next-workspace";
@@ -25,7 +25,7 @@ rustPlatform.buildRustPackage {
   };
   passthru = { inherit workerd; };
   nativeBuildInputs = [ makeWrapper ];
-  nativeCheckInputs = serviceTools;
+  nativeCheckInputs = serviceTools ++ [ procps ];
   cargoLock.lockFile = ./Cargo.lock;
   postInstall = ''
     install -Dm644 contract/descriptor.json "$out/share/actor-contract/descriptor.json"

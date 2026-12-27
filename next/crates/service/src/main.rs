@@ -12,9 +12,7 @@ async fn main() -> Result<()> {
         "--config" => serve(Config::read(Path::new(file))?, Deny).await,
         "--init" => {
             let cfg = Config::read(Path::new(file))?;
-            cfg.catalog().await?;
-            ledger::Journal::create(&cfg.ledger, &cfg.witness)?;
-            Ok(())
+            service::host::initialize(&cfg).await
         }
         #[cfg(feature = "test-fixture")]
         "--fake" => fixture(file).await,
