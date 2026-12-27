@@ -464,3 +464,92 @@ fn adoption_needs_the_current_observation_even_after_restart() -> Result<()> {
     assert_eq!(op(&route, cmd, &send)?.state, "completed");
     Ok(())
 }
+
+#[test]
+fn cancel_adoption_allows_corrected_generation_with_same_id() -> Result<()> {
+    for restart in [false, true] {
+        let root = tempfile::tempdir()?;
+        let (mut route, mut db) = fixture(root.path())?;
+        let sent = RefCell::new(Vec::new());
+        let send = |out| {
+            sent.borrow_mut().push(serde_json::to_value(out).unwrap());
+            true
+        };
+        let adopt = |generation| json!({"tag":"adopt","account_id":UUID,"request_id":"first","generation":generation});
+        op(&route, adopt(9), &send)?;
+        let old = sent.borrow()[0]["request_id"].clone();
+        event(
+            &route,
+            json!({"event":"native_profile_observed","request_id":old,"profile":null}),
+        )?;
+        assert!(op(&route, adopt(7), &send).is_err());
+        if restart {
+            drop((route, db));
+            (route, db) = fixture(root.path())?;
+        }
+        let cancel = json!({"tag":"cancel_login","request_id":"first"});
+        let login = route.login().unwrap();
+        assert!(
+            login
+                .operate(
+                    &route,
+                    serde_json::from_value(cancel.clone())?,
+                    "other",
+                    true,
+                    &send
+                )
+                .is_err()
+        );
+        assert_eq!(op(&route, cancel.clone(), &send)?.state, "cancelled");
+        assert_eq!(sent.borrow().len(), 1);
+        if restart {
+            drop((route, db));
+            route = fixture(root.path())?.0;
+        }
+        route.login().unwrap().reconnect(&send)?;
+        assert_eq!(sent.borrow().len(), 1);
+        op(&route, adopt(7), &send)?;
+        let mut proof = profile(&route);
+        proof["generation"] = json!(7);
+        let observed = |id: Value| {
+            event(
+                &route,
+                json!({"event":"native_profile_observed","request_id":id,"profile":proof}),
+            )
+        };
+        assert!(observed(old).is_err());
+        assert_eq!(route.login().unwrap().current(), None);
+        observed(sent.borrow()[1]["request_id"].clone())?;
+        assert_eq!(op(&route, cancel, &send)?.state, "completed");
+        assert_eq!(route.login().unwrap().current(), Some(7));
+        assert_eq!(sent.borrow().len(), 2);
+    }
+    Ok(())
+}
+
+#[test]
+fn cancel_adoption_offline_allows_new_login_after_restart() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    {
+        let (route, _db) = fixture(root.path())?;
+        op(
+            &route,
+            json!({"tag":"adopt","account_id":UUID,"request_id":"mistyped","generation":9}),
+            &|_| true,
+        )?;
+        let login = route.login().unwrap();
+        login.disconnected();
+        let cancel = serde_json::from_value(json!({"tag":"cancel_login","request_id":"mistyped"}))?;
+        let view = login.operate(&route, cancel, "person", false, &|_| {
+            panic!("unexpected Machine command")
+        })?;
+        assert_eq!(view.unwrap().state, "cancelled");
+    }
+    let (route, _db) = fixture(root.path())?;
+    let view = op(&route, begin(), &|out| {
+        matches!(out, Out::BeginNativeLogin { .. })
+    })?;
+    assert_eq!(view.state, "sent");
+    assert_eq!(view.generation, 1);
+    Ok(())
+}

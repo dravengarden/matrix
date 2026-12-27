@@ -249,6 +249,21 @@ impl Records {
             self.select(tx, Some(id), false)?.context("missing request")
         })
     }
+    // An adoption only queried a profile. Its proposed generation and ID
+    // were never issued by this service, so neither reserves a login slot.
+    pub fn cancel_adoption(&self, row: &Row) -> Result<()> {
+        ensure!(row.binding.adopted && row.open(), "inactive adoption");
+        self.db.write_with(|tx| {
+            let changed = tx.execute(
+                "DELETE FROM native_logins
+                 WHERE scope=? AND request=? AND generation=? AND who=?
+                 AND state IN ('sending','sent') AND identity_hash IS NULL",
+                params![self.scope, self.key(&row.id, true), row.generation, row.who],
+            )?;
+            ensure!(changed == 1, "adoption changed");
+            Ok(())
+        })
+    }
     pub fn mark(&self, row: &Row, state: &str) -> Result<()> {
         self.db.write_with(|tx| {
             let changed = tx.execute(
