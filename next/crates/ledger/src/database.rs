@@ -41,6 +41,7 @@ impl Witness {
             .ok_or_else(|| anyhow::anyhow!("missing file name"))?;
         let path = dir.join(name);
         if path.try_exists()? {
+            ensure!(!create, "witness exists");
             ensure!(path.symlink_metadata()?.is_file(), "invalid witness");
         }
         ensure!(!path.is_symlink(), "invalid witness");
@@ -60,9 +61,14 @@ impl Witness {
             .mode(0o600)
             .open(counter)?;
         let lock = Held::take(lock)?;
+        let parent = File::open(dir)?;
+        if create {
+            lock.0.sync_all()?;
+            parent.sync_all()?;
+        }
         Ok(Self {
             path,
-            parent: File::open(dir)?,
+            parent,
             _lock: lock,
         })
     }
@@ -95,25 +101,48 @@ impl Witness {
     }
 }
 
+enum Opening {
+    Create,
+    Open,
+    Restore,
+}
+
 impl Journal {
     pub fn create(path: &Path, witness: &Path) -> Result<Self> {
         fs::DirBuilder::new().mode(0o700).create(path)?;
         let path = path.canonicalize()?;
         File::open(path.parent().unwrap())?.sync_all()?;
-        Self::connect(&path, witness, true)
+        Self::connect(&path, witness, Opening::Create)
     }
 
     pub fn open(path: &Path, witness: &Path) -> Result<Self> {
-        Self::connect(&path.canonicalize()?, witness, false)
+        Self::connect(&path.canonicalize()?, witness, Opening::Open)
     }
 
-    fn connect(path: &Path, witness: &Path, create: bool) -> Result<Self> {
+    /// First opening of a blocked backup in a fresh directory. Only the
+    /// counter is initialized. Reopen with open() until a person releases it.
+    pub fn restore(path: &Path, witness: &Path) -> Result<Self> {
+        Self::connect(&path.canonicalize()?, witness, Opening::Restore)
+    }
+
+    fn connect(path: &Path, witness: &Path, mode: Opening) -> Result<Self> {
         let dir = File::open(path)?;
         let dir = Held::take(dir)?;
-        let witness = Witness::outside(path, witness, create)?;
+        let create = matches!(mode, Opening::Create);
+        let restore = matches!(mode, Opening::Restore);
+        if restore {
+            // Check the on-disk marker before a missing witness can cause
+            // normal startup to set it. Hold the directory lock throughout.
+            let source = Connection::open_with_flags(
+                path.join("ledger.sqlite"),
+                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+            )?;
+            ensure!(is_blocked(&source)?, "restore requires a blocked copy");
+            generation(&source)?;
+        }
+        let witness = Witness::outside(path, witness, create || restore)?;
         let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
         if create {
-            ensure!(!witness.path.try_exists()?, "witness exists");
             flags |= OpenFlags::SQLITE_OPEN_CREATE;
         }
         let mut db = Connection::open_with_flags(path.join("ledger.sqlite"), flags)?;
@@ -126,11 +155,8 @@ impl Journal {
             tx.commit()?;
             witness.publish(&generation(&db)?)?;
         }
-        let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        ensure!(version == 3, "unrecognized format");
-        let held: bool = db.query_row("SELECT blocked FROM home WHERE singleton=1", [], |r| {
-            r.get(0)
-        })?;
+        let held = is_blocked(&db)?;
+        ensure!(!restore || held, "restore requires a blocked copy");
         let blocked = held || !witness.reconcile(&generation(&db)?)?;
         let owners = crate::snapshots::Owners::default();
         let mut inner = Database {
@@ -208,6 +234,16 @@ impl Journal {
             .lock()
             .map_err(|_| anyhow::anyhow!("journal unavailable"))
     }
+}
+
+fn is_blocked(db: &Connection) -> Result<bool> {
+    let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    ensure!(version == 3, "unrecognized format");
+    let marker: i64 = db.query_row("SELECT blocked FROM home WHERE singleton=1", [], |r| {
+        r.get(0)
+    })?;
+    ensure!(matches!(marker, 0 | 1), "invalid review marker");
+    Ok(marker == 1)
 }
 
 fn generation(db: &Connection) -> Result<Vec<u8>> {
