@@ -74,6 +74,13 @@ impl Joined {
             }));
         }
         if let Some(v) = self.db.read_with(|tx| machine::view(tx, session))? {
+            if v.crashed && !v.exited {
+                return Ok(Some(InputIssue {
+                    input_id: format!("worker:{}", v.binding.epoch),
+                    state: IssueState::Held,
+                    reason: "Worker crashed, still running. End the worker before resuming.".into(),
+                }));
+            }
             if !Self::permits_launch(&reg.provider, &v.binding.launch.provider) {
                 return Ok(Some(InputIssue {
                     input_id: format!("provider:{}", v.binding.epoch),

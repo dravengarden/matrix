@@ -91,6 +91,21 @@ impl Joined {
                 })?;
                 continue;
             };
+            // Only a local terminal already sealed by the person can represent
+            // an Exit here. A Machine crash status never seals a stream.
+            let body = if matches!(body, Body::Crash)
+                && self.db.read_with(|tx| {
+                    Ok(super::anyway::closed(tx, session, worker)?
+                        && machine::view(tx, session)?.is_some_and(|v| {
+                            v.exited
+                                && v.position == event.sequence()
+                                && v.binding.worker.as_deref() == Some(worker)
+                        }))
+                })? {
+                Body::Exit(machine_wire::WorkerState::Crashed)
+            } else {
+                body
+            };
             let (seq, active) = self.db.read_with(|tx| {
                 Ok(tx.query_row(
                     "SELECT coalesce(max(seq),0),max(active) FROM service_cursor WHERE session=?",

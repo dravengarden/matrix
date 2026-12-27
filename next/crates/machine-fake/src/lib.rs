@@ -372,12 +372,7 @@ impl Machine {
             assert!(self.store.leased());
             assert!(!matches!(
                 value["frame"]["command"]["command"].as_str(),
-                Some(
-                    "stop_session"
-                        | "drain_crashed_worker"
-                        | "quiesce_account_session"
-                        | "drain_session"
-                )
+                Some("stop_session" | "quiesce_account_session" | "drain_session")
             ));
         }
         let cut = self

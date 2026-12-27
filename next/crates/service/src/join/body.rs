@@ -45,6 +45,7 @@ pub(super) enum Body {
     Ended(String),
     Rejected(String),
     Ready,
+    Crash,
     Exit(WorkerState),
     Ask(Question),
     Resolved(String),
@@ -82,7 +83,11 @@ impl Body {
                 ..
             } => Self::Ready,
             Wire::Status {
-                state: state @ (WorkerState::Exited | WorkerState::Crashed),
+                state: WorkerState::Crashed,
+                ..
+            } => Self::Crash,
+            Wire::Status {
+                state: state @ WorkerState::Exited,
                 ..
             } => Self::Exit(state.clone()),
             Wire::PermissionRequest {

@@ -382,7 +382,15 @@ impl Joined {
     pub(super) fn check_action(&self, session: &str, r: &Request) -> Result<()> {
         match r {
             Request::Prompt(x) => return self.check_prompt(session, &x.text),
-            Request::Resume(_) => return Ok(()),
+            Request::Resume(_) => {
+                ensure!(
+                    !self.db.read_with(|tx| Ok(
+                        machine::view(tx, session)?.is_some_and(|v| v.crashed && !v.exited)
+                    ))?,
+                    "worker not resolved"
+                );
+                return Ok(());
+            }
             Request::Stop(_) | Request::Approve(_) => ensure!(
                 self.unreachable_epoch(session)?.is_none(),
                 "not accepted: Worker is not reachable. Use End to check whether the worker stopped."

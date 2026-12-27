@@ -413,11 +413,15 @@ impl<L: Ledger> Inner<L> {
                 next.permissions.remove(request_id);
             }
             Some(Event::Status {
-                state: WorkerState::Exited | WorkerState::Crashed,
+                state: WorkerState::Exited,
                 ..
             }) => {
                 report = self.exit(&mut next)?;
             }
+            Some(Event::Status {
+                state: WorkerState::Crashed,
+                ..
+            }) => next.crashed = true,
             Some(Event::Status {
                 state: WorkerState::Draining,
                 ..

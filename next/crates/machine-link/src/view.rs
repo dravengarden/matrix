@@ -75,6 +75,8 @@ pub struct View {
     pub position: u64,
     pub turn: Option<String>,
     pub permissions: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub crashed: bool,
     pub exited: bool,
     pub held: bool,
     pub ready: Option<u64>,
@@ -112,6 +114,7 @@ impl View {
             position: 0,
             turn: None,
             permissions: BTreeSet::new(),
+            crashed: false,
             exited: false,
             held: false,
             ready: None,
@@ -142,6 +145,7 @@ impl View {
 
     pub(crate) fn observe_controls(&mut self, s: &WorkerSnapshot) {
         self.uncertain_effect = s.uncertain_effect.is_some();
+        self.crashed |= s.state == machine_wire::WorkerState::Crashed;
         let pins = if s.reports_worker_pins {
             s.worker_pinned_background_tasks
         } else {

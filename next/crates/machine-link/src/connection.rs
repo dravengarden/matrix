@@ -607,9 +607,9 @@ impl<L: Ledger> Inner<L> {
     fn runtime(&mut self, frame: Frame, text: &str) -> Result<(), Error> {
         let id = match &frame {
             Frame::Snapshot { worker } => worker.session_id.clone(),
-            Frame::CommandAck { session_id, .. } | Frame::WorkerEvent { session_id, .. } => {
-                session_id.clone()
-            }
+            Frame::CrashedWorkerDrained { session_id, .. }
+            | Frame::CommandAck { session_id, .. }
+            | Frame::WorkerEvent { session_id, .. } => session_id.clone(),
             _ => return self.handle(frame, text),
         };
         let result = self.handle(frame, text);
@@ -619,6 +619,30 @@ impl<L: Ledger> Inner<L> {
     fn handle(&mut self, frame: Frame, text: &str) -> Result<(), Error> {
         match frame {
             Frame::Snapshot { worker } => self.snapshot(*worker, false),
+            Frame::CrashedWorkerDrained {
+                session_id,
+                worker_epoch,
+                agent_no,
+            } => {
+                let Some(v) = self.ledger.view(&session_id)? else {
+                    return self.ledger.keep(text);
+                };
+                if v.exited
+                    || !v.crashed
+                    || v.binding.worker.as_ref() != Some(&worker_epoch)
+                    || v.binding.launch.agent_no != agent_no
+                    || self
+                        .workers
+                        .get(&session_id)
+                        .is_some_and(|w| !v.accepts(w) || w.last_runtime_seq != v.cursor())
+                {
+                    return self.ledger.keep(text);
+                }
+                self.ledger.hibernated(&v, v.cursor())?;
+                self.workers.remove(&session_id);
+                self.invalidate(&session_id);
+                self.retry_reports()
+            }
             Frame::CommandAck {
                 session_id,
                 command_id,

@@ -461,13 +461,13 @@ async fn refused_welcome_holds_both_accounts() -> Result<()> {
 
 fn registration(root: &Path, session: &str) -> Result<Vec<u8>> {
     let db = Journal::open(&root.join("ledger"), &root.join("witness"))?;
-    Ok(db.read_with(|tx| {
+    db.read_with(|tx| {
         Ok(tx.query_row(
             "SELECT registration FROM service_sessions WHERE session=?",
             [session],
             |r| r.get(0),
         )?)
-    })?)
+    })
 }
 
 #[tokio::test]

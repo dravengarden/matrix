@@ -273,6 +273,13 @@ impl Joined {
             return Ok(None);
         }
         let ending = self.pending_end(session)?;
+        if ending.is_none()
+            && self.db.read_with(|tx| {
+                Ok(machine::view(tx, session)?.is_some_and(|v| v.crashed && !v.exited))
+            })?
+        {
+            return Ok(None);
+        }
         let blocked = self.blocked(session)?;
         let actor = if ending.is_some() {
             format!("end:{session}")
