@@ -327,6 +327,34 @@ pub enum RuntimeEvent {
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 #[allow(clippy::large_enum_variant)]
 pub enum Frame {
+    Hello {
+        role: PeerRole,
+        min_protocol: u16,
+        max_protocol: u16,
+        build: String,
+        session_id: Option<String>,
+        worker_epoch: Option<String>,
+        generation: Option<String>,
+        executable: Option<String>,
+        fallback_for: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        outer_machine_protocol: Option<u16>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        post_edit_http: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        accepted_crashed_drain: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        reports_worker_pins: bool,
+    },
+    Welcome {
+        protocol: u16,
+        controller_epoch: u64,
+        workers: Vec<WorkerSnapshot>,
+    },
+    Reject {
+        reason: String,
+    },
+    Heartbeat {},
     CoreCommand {
         command: CoreCommand,
     },
@@ -361,4 +389,10 @@ pub enum Frame {
         worker_epoch: String,
         after_runtime_seq: u64,
     },
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum PeerRole {
+    Core,
 }

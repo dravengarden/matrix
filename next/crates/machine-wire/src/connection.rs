@@ -330,3 +330,12 @@ pub struct MachineEnrollResponse {
 pub enum BrowserNetwork {
     Ipv4OnlyV1,
 }
+
+/// Attached to the resident Hello by machine_cli/handshake_frames.rs.
+/// Only the authenticated connection may interpret this separate observation.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeviceReport {
+    pub body: String,
+    pub signature: String,
+}

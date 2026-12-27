@@ -2,14 +2,17 @@
 
 use serde::{Deserialize, Serialize};
 
+mod codec;
 mod connection;
 mod plugin;
 mod runtime;
+pub use codec::*;
 pub use connection::*;
 pub use plugin::*;
 pub use runtime::*;
 
 pub const MACHINE_PROTOCOL_VERSION: u16 = 81;
+pub const RUNTIME_PROTOCOL_VERSION: u16 = 13;
 pub const MAX_FRAME_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -24,6 +27,8 @@ pub enum MachineFrame {
     },
     Hello {
         hello: MachineHello,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device_report: Option<DeviceReport>,
     },
     Welcome {
         protocol: u16,
