@@ -155,16 +155,26 @@ impl Joined {
                         reason: "sent, turn ended without a reply".into(),
                     }));
                 }
-                let open = state["decisions"].as_array().and_then(|all| {
-                    all.iter().find(|d| {
-                        (d["closed"].is_null() || d["closed"] == false)
-                            && d["answer_id"].is_null()
-                            && d["question"]["source"]["attempt_id"] == id
-                    })
-                });
+                // A question the worker closed itself must not hide a later one.
+                let mut open = None;
+                for d in state["decisions"].as_array().into_iter().flatten() {
+                    let q = &d["question"];
+                    if (d["closed"].is_null() || d["closed"] == false)
+                        && d["answer_id"].is_null()
+                        && q["source"]["attempt_id"] == id
+                        && !self.closed(
+                            session,
+                            &id,
+                            q["request"].as_str().unwrap_or_default(),
+                            q["source"]["sequence"].as_u64().unwrap_or(u64::MAX),
+                        )?
+                    {
+                        open = Some(d);
+                        break;
+                    }
+                }
                 let approval = match open {
                     Some(d) => match self.approval(session, &id, &d["question"]) {
-                        Ok(q) if self.closed(session, &id, &q.request, q.sequence)? => None,
                         Ok(q) => Some(q),
                         Err(_) => {
                             return Ok(Visible::Held(Held {
