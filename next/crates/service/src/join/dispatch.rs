@@ -150,6 +150,9 @@ impl Joined {
                     Action::Start
                 }
                 "write_prompt" => {
+                    ensure!(self.db.read_with(|tx| Ok(tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM service_runs WHERE session=? AND epoch=? AND exited=0)",
+                        (session,epoch),|row|row.get::<_,bool>(0))?))?, "not accepted: worker exited");
                     let prompt = &data["prompt"];
                     let name = string(prompt, "prompt")?;
                     ensure!(prompt["text_id"] == name, "wrong text reference");

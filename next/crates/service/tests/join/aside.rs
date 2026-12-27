@@ -416,3 +416,47 @@ async fn dismissing_an_end_preserves_the_terminal_evidence() -> Result<()> {
     assert!(s.recover(5).await?.is_empty());
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn dismissing_an_idle_exit_never_grants_a_restart() -> Result<()> {
+    let (_dir, db, plugins, s) = fixture().await?;
+    running(&db, &s).await?;
+    s.follow("n-a", "w", 4).await?;
+    receive(
+        &db,
+        3,
+        &event(
+            2,
+            json!({"event":"status","state":"exited","detail":"idle"}),
+        ),
+    )?;
+    broken(&plugins, "{unexpected:'private-answer'}").await?;
+    assert!(s.follow("n-a", "w", 5).await.is_err());
+    let held = history(&s).await?["summary"]["issue"]["input_id"].clone();
+    call(
+        &s,
+        json!({"tag":"dismiss","session":"n-a","operation":"dismiss-exit","input_id":held}),
+    )
+    .await?;
+    assert!(s.recover(6).await?.is_empty());
+    let s = fixture_service(db.clone(), catalog().await?, "fixture".into());
+    let next = json!({"tag":"prompt","session":"n-a","operation":"after","text":"after exit"});
+    assert!(
+        s.execute(
+            Caller::AgentSession {
+                session: "creator".into()
+            },
+            serde_json::from_value(next)?
+        )
+        .await
+        .is_err()
+    );
+    assert!(s.reserve("n-a")?.is_none());
+    assert!(db.read_with(|tx| Ok(tx.query_row(
+        "SELECT exited AND NOT restart FROM service_runs WHERE session='n-a'",
+        [],
+        |r| r.get::<_, bool>(0)
+    )?))?);
+    Ok(())
+}

@@ -124,8 +124,7 @@ impl Joined {
         let worker = if matches!(row.item.input, a::Input::WorkerEvent(_)) {
             Some(self.db.read_with(|tx| {
                 let worker = tx.query_row(
-                    "SELECT b.worker FROM service_cursor c JOIN service_begin b
-                     ON b.session=c.session AND b.attempt=c.active WHERE c.session=?",
+                    "SELECT worker FROM service_runs WHERE session=? AND exited=0",
                     [session],
                     |r| r.get::<_, String>(0),
                 )?;
