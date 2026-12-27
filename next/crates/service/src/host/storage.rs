@@ -39,6 +39,9 @@ pub(super) struct Account {
 // first authenticated snapshot arrives after the refusal.
 const END_WORKERS: &str = "end_account_workers";
 impl Account {
+    pub(super) fn uses_relay(&self, target: &crate::execution::Target) -> bool {
+        target.routes(&self.place.machine, &self.provider)
+    }
     pub(super) fn uuid(&self) -> &str {
         self.provider_account_id.as_str()
     }
@@ -86,7 +89,7 @@ impl Account {
         ensure!(
             cfg.execution
                 .as_ref()
-                .is_none_or(|t| cfg.machines.len() == 2 && t.worker == self.place.machine)
+                .is_none_or(|t| t.code != self.place.machine)
                 && cfg.machines.contains_key(&self.place.machine)
                 && self.effective()?.places.contains(&self.place)
                 && !self.provider_account_id.is_default()
@@ -342,12 +345,7 @@ pub(super) fn connect(
         if let Some(target) = &cfg.execution
             && !db.needs_review()
         {
-            if execution.is_none() {
-                service = service.with_execution(target.clone())?;
-                execution = service.execution.clone();
-            } else {
-                service.execution = execution.clone();
-            }
+            service = service.attach_execution(target, &machine, &provider, &mut execution)?;
         }
         members.insert(scope.clone(), (provider, service.clone()));
         routes.insert(
@@ -369,7 +367,7 @@ pub(super) fn connect(
         .directory(members);
     let machines = Machines::new(cfg, db.clone(), stop.clone(), |id| Adapter {
         original: cfg.scope.clone(),
-        execution: execution.clone(),
+        execution: execution.clone().filter(|network| network.participates(id)),
         machine: id.into(),
         db: db.clone(),
         auth: authority.clone(),

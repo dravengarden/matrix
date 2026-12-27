@@ -22,6 +22,9 @@ pub struct Target {
 }
 
 impl Target {
+    pub(crate) fn routes(&self, machine: &str, provider: &str) -> bool {
+        machine == self.worker && provider == "codex"
+    }
     pub(crate) fn valid(&self) -> bool {
         PreparationV1 {
             schema: 1,
@@ -79,22 +82,19 @@ enum Entry {
 #[derive(Default)]
 struct Table {
     lines: Ports,
+    dispatch: HashMap<String, std::sync::Arc<tokio::sync::Notify>>,
     sessions: HashMap<String, Entry>,
 }
 pub(crate) struct Network {
     db: Journal,
     target: Target,
     table: Mutex<Table>,
-    notify: std::sync::Arc<tokio::sync::Notify>,
+    original: String,
 }
 type Checked<T> = std::result::Result<T, Error>;
 
 impl Network {
-    pub(crate) fn new(
-        db: Journal,
-        target: Target,
-        notify: std::sync::Arc<tokio::sync::Notify>,
-    ) -> Result<Self> {
+    pub(crate) fn new(db: Journal, target: Target, original: String) -> Result<Self> {
         ensure!(
             target.valid() && !target.service.is_empty(),
             "invalid execution placement"
@@ -113,9 +113,45 @@ impl Network {
             db,
             target,
             table: Mutex::default(),
-            notify,
+            original,
         })
     }
+    pub(crate) fn participates(&self, machine: &str) -> bool {
+        machine == self.target.worker || machine == self.target.code
+    }
+
+    pub(crate) fn register(
+        &self,
+        scope: &str,
+        dispatch: std::sync::Arc<tokio::sync::Notify>,
+    ) -> Result<()> {
+        let mut table = self
+            .table
+            .lock()
+            .map_err(|_| anyhow::anyhow!("execution unavailable"))?;
+        ensure!(
+            !table.dispatch.contains_key(scope),
+            "duplicate execution scope"
+        );
+        table.dispatch.insert(scope.into(), dispatch);
+        Ok(())
+    }
+
+    // The session registration survives both reconnect and service restart.
+    // A line change affects all relay accounts, a reply only its owner.
+    fn wake(&self, table: &Table, session: &str) {
+        if table.dispatch.len() == 1 {
+            if let Some(only) = table.dispatch.values().next() {
+                only.notify_one();
+            }
+        } else if let Ok(Some(scope)) =
+            crate::join::Joined::account_of(&self.db, session, &self.original)
+            && let Some(dispatch) = table.dispatch.get(&scope)
+        {
+            dispatch.notify_one();
+        }
+    }
+
     fn lock(&self) -> Checked<std::sync::MutexGuard<'_, Table>> {
         self.table.lock().map_err(|_| Error::Closed)
     }
@@ -346,9 +382,11 @@ impl Network {
             ref request_id,
             ref response,
         } = event;
+        let mut owner = None;
         for (s, entry) in &mut table.sessions {
             match entry {
                 Entry::Runtime { line: from, id, .. } if from == line && id == request_id => {
+                    owner = Some(s.clone());
                     let t = &self.target;
                     let Response::RuntimePrepared { runtime } = response.as_ref() else {
                         *entry = self.failed(s, Reason::InvalidBinding)?;
@@ -381,17 +419,22 @@ impl Network {
                     break;
                 }
                 Entry::Active(r) if r.pending.contains_key(request_id) => {
-                    r.response(&mut table.lines, line, event)
-                        .map_err(|_| Error::Storage)?;
+                    if r.response(&mut table.lines, line, event)
+                        .map_err(|_| Error::Storage)?
+                    {
+                        owner = Some(s.clone());
+                    }
                     break;
                 }
                 _ => {}
             }
         }
+        if let Some(s) = owner {
+            self.wake(table, &s);
+        }
         table
             .sessions
             .retain(|_, e| !matches!(e,Entry::Active(r) if r.state==State::Dormant));
-        self.notify.notify_one();
         Ok(())
     }
 }
@@ -410,7 +453,7 @@ impl Table {
 
 impl Execution for Network {
     fn code_only(&self, machine: &str) -> bool {
-        machine != self.target.worker
+        machine == self.target.code
     }
     fn online(&self, line: Line, wake: SyncSender<()>) -> Checked<()> {
         let mut t = self.lock()?;
@@ -425,7 +468,9 @@ impl Execution for Network {
                 out: VecDeque::new(),
             },
         );
-        self.notify.notify_one();
+        for dispatch in t.dispatch.values() {
+            dispatch.notify_one();
+        }
         Ok(())
     }
     fn offline(&self, line: &Line) {
@@ -437,7 +482,9 @@ impl Execution for Network {
             if line.machine == self.target.worker {
                 t.sessions.clear();
             }
-            self.notify.notify_one();
+            for dispatch in t.dispatch.values() {
+                dispatch.notify_one();
+            }
         }
     }
     fn accept(&self, line: &Line, packet: Frame) -> Checked<()> {
@@ -450,7 +497,9 @@ impl Execution for Network {
             Frame::Runtime {
                 frame: Runtime::ExecutionRequest { request },
             } => {
-                let Table { sessions, lines } = &mut *table;
+                let Table {
+                    sessions, lines, ..
+                } = &mut *table;
                 if let Some(Entry::Active(r)) = sessions.get_mut(&request.session_id) {
                     r.request(lines, line, *request)
                         .map_err(|_| Error::Storage)?;

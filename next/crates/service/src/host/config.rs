@@ -158,9 +158,12 @@ impl Config {
         }
         if let Some(t) = &cfg.execution {
             ensure!(
-                cfg.account.is_some()
+                cfg.account
+                    .iter()
+                    .chain(cfg.accounts.values())
+                    .any(|a| a.uses_relay(t))
                     && cfg.machines.contains_key(&t.code)
-                    && t.service == cfg.public_name
+                    && t.service == cfg.service_id
                     && t.worker != t.code
                     && t.valid(),
                 "invalid execution route"

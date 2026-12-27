@@ -171,24 +171,7 @@ async fn lost_second_line_does_not_recover_first_account() -> Result<()> {
     let host = Process::start(&path).await?;
     let (key, enc) = enroll(&host, root.path()).await?;
     let mut first = online(&host, &key, &enc).await?;
-    let second_key = root.path().join("second-key");
-    let encryption = STANDARD.encode([2; 32]);
-    let enrollment = serde_json::to_string(&EnrollmentRequest {
-        token: "second-token",
-        public_key: &keypair(&second_key)?,
-        encryption_public_key: &encryption,
-    })?;
-    let (status, reply) = host.http("/api/machine/enroll", Some(&enrollment)).await?;
-    assert_eq!(status, 200);
-    let receipt: Value = serde_json::from_str(&reply)?;
-    assert_eq!(receipt["service_id"], SERVICE);
-    assert_eq!(receipt["machine_id"], "second");
-    let mut second = prove_on(&host, &second_key, &encryption, false, "second").await?;
-    let hello = read(&mut second).await?;
-    read(&mut second).await?;
-    let mut inv = frame("runtime");
-    inv["frame"]["controller_epoch"] = hello["controller_epoch"].clone();
-    second.send(Message::Text(inv.to_string().into())).await?;
+    let mut second = second_line(&host, root.path()).await?;
     other(&host, json!({"tag":"open","number":1,"approval":"allowed"})).await?;
     adopt(&host, &mut second, false).await?;
     start(&host, &mut second, "n-other", true, SECOND).await?;
@@ -550,4 +533,81 @@ pub(crate) async fn way_back(binary: &Path) -> Result<()> {
     let page = api(&host, &json!({"tag":"history","session":"n-extra"})).await?;
     assert_eq!(page["items"].as_array().unwrap().len(), 2);
     host.stop().await
+}
+
+async fn second_line(host: &Process, root: &Path) -> Result<Socket> {
+    let second_key = root.join("second-key");
+    let encryption = STANDARD.encode([2; 32]);
+    let enrollment = serde_json::to_string(&EnrollmentRequest {
+        token: "second-token",
+        public_key: &keypair(&second_key)?,
+        encryption_public_key: &encryption,
+    })?;
+    let (status, reply) = host.http("/api/machine/enroll", Some(&enrollment)).await?;
+    assert_eq!(status, 200);
+    let receipt: Value = serde_json::from_str(&reply)?;
+    assert_eq!(receipt["service_id"], SERVICE);
+    assert_eq!(receipt["machine_id"], "second");
+    let mut second = prove_on(host, &second_key, &encryption, false, "second").await?;
+    let hello = read(&mut second).await?;
+    read(&mut second).await?;
+    let mut inv = frame("runtime");
+    inv["frame"]["controller_epoch"] = hello["controller_epoch"].clone();
+    second.send(Message::Text(inv.to_string().into())).await?;
+    Ok(second)
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn relay_third_machine_keeps_its_account() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = relay_config(root.path())?;
+    let host = Process::start(&path).await?;
+    let mut second = second_line(&host, root.path()).await?;
+    other(&host, json!({"tag":"open","number":1,"approval":"allowed"})).await?;
+    adopt(&host, &mut second, false).await?;
+    let launch = start(&host, &mut second, "n-other", true, SECOND).await?;
+    assert!(launch["session"]["execution_binding"].is_null());
+    send(
+        &mut second,
+        json!({"type":"snapshot","worker":snapshot(&launch)}),
+    )
+    .await?;
+    send(&mut second,json!({"type":"worker_event","session_id":"n-other","worker_epoch":"w","runtime_seq":1,"event":{"event":"ready"}})).await?;
+    scoped(
+        &host,
+        SECOND,
+        &json!({"tag":"prompt","session":"n-other","operation":"say","text":"test"}),
+    )
+    .await?;
+    let prompt = workers::next(&mut second, "prompt").await?;
+    assert_eq!(prompt["session_id"], "n-other");
+    assert!(host.health().await?["machine_away_since_ms"]["second"].is_null());
+    host.stop().await
+}
+
+#[test]
+#[ignore = "staged Pack"]
+fn relay_third_machine_requires_the_enrollment_identity() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = relay_config(root.path())?;
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    cfg["execution"]["service"] = json!(NAME);
+    fs::write(&path, cfg.to_string())?;
+    assert!(Config::read(&path).is_err());
+    cfg["execution"]["service"] = json!(SERVICE);
+    cfg["execution"]["code"] = json!("second");
+    fs::write(&path, cfg.to_string())?;
+    assert!(Config::read(&path).is_err());
+    Ok(())
+}
+
+fn relay_config(root: &Path) -> Result<PathBuf> {
+    let path = pair(root, true)?;
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    cfg["machines"]["code"] = json!(format!("{:x}", Sha256::digest(b"code-token")));
+    cfg["execution"] = json!({"worker":"fixture","code":"code","service":SERVICE,"workspace":"project","source_path":"/source","executor_digest":format!("sha256:{}","a".repeat(64))});
+    fs::write(&path, cfg.to_string())?;
+    Config::read(&path)?;
+    Ok(path)
 }

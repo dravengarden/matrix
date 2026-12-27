@@ -870,3 +870,64 @@ fn local_google_adoption_can_be_checked_and_cancelled_only_by_its_requester() ->
     assert!(local(begin()).is_err());
     Ok(())
 }
+
+#[test]
+fn relay_worker_also_accepts_antigravity() -> Result<()> {
+    use machine_link::Ledger;
+    let root = tempfile::tempdir()?;
+    let (mut route, db) = provider_fixture(root.path(), "antigravity")?;
+    Joined::install_events(&db)?;
+    db.write_with(|tx|{
+        let reg=json!({"scope":"scope","owner":{"Agent":"creator"},"provider":"antigravity","digest":"google","creation":"setup"});
+        tx.execute("INSERT INTO service_sessions VALUES('n-google',?)",[serde_json::to_vec(&reg)?])?;
+        Ok(())
+    })?;
+    let target = crate::execution::Target {
+        service: "service".into(),
+        worker: "node".into(),
+        code: "code".into(),
+        workspace: "project".into(),
+        source_path: "/project".into(),
+        executor_digest: format!("sha256:{}", "a".repeat(64)),
+    };
+    let mut shared = None;
+    let _codex = Joined::new(db.clone(), Arc::default(), "codex".into()).attach_execution(
+        &target,
+        "node",
+        "codex",
+        &mut shared,
+    )?;
+    route.service = route
+        .service
+        .with_provider_kinds([("google".into(), crate::join::ProviderKind::Antigravity)])
+        .attach_execution(&target, "node", "antigravity", &mut shared)?;
+    let adapter = super::super::Adapter {
+        original: "scope".into(),
+        machine: "node".into(),
+        db,
+        auth: route.authority.clone(),
+        execution: shared,
+        routes: [("scope".into(), route)].into(),
+    };
+    let mut launch = machine_wire::StartSession {
+        session_id: "n-google".into(),
+        provider: "antigravity".into(),
+        provider_account_id: serde_json::from_value(json!(UUID))?,
+        ..Default::default()
+    };
+    assert!(adapter.place("node", &mut launch).is_ok());
+    assert!(launch.execution_binding.is_none());
+    let session = machine_link::Session {
+        account: "scope".into(),
+        epoch: 1,
+        worker: None,
+        launch,
+    };
+    assert!(adapter.execution().is_some());
+    assert!(adapter.session_execution(&session).unwrap().is_none());
+    assert_eq!(
+        adapter.plugin_vendor("n-google").unwrap(),
+        Some(machine_link::Vendor::Google)
+    );
+    Ok(())
+}

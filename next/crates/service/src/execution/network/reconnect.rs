@@ -114,7 +114,7 @@ impl Network {
         {
             r.state = State::Held(Reason::CodeOffline);
         }
-        self.notify.notify_one();
+        self.wake(&t, s);
         Ok(())
     }
 
@@ -198,7 +198,7 @@ impl Network {
             r.worker = Some((line.clone(), epoch.into()));
             r.record(State::Dormant).map_err(|_| Error::Storage)?;
             t.sessions.remove(s);
-            self.notify.notify_one();
+            self.wake(t, s);
             return Ok(());
         }
         if v.unreachable || v.worker_fault {

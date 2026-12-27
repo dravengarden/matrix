@@ -28,6 +28,7 @@ class Split(Installed):
         config = json.loads(path.read_bytes())
         executor = json.loads(Path("/etc/execution.json").read_bytes())["executor"]
         config["machines"]["code"] = hashlib.sha256(TOKEN.encode()).hexdigest()
+        config["service_id"] = NAME
         config["execution"] = dict(service=NAME, worker="fixture", code="code",
                                    workspace="project", source_path=str(SOURCE),
                                    executor_digest="sha256:" + executor["sha256"])

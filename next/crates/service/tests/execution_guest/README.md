@@ -17,12 +17,14 @@ checks both the command's file and its returned bytes, kills the code
 Machine, then checks the person's session listing for the hold.
 
 The optional service configuration field `execution` has six required
-strings. `service` matches the enrollment service identity, `worker` is
-the account placement, and `code` names the other enrolled Machine.
+strings. `service` matches the enrollment `service_id`. The `worker`
+Machine hosts the Codex accounts using the relay. The `code` Machine
+is dedicated to execution and cannot have a provider account.
 `workspace`, `source_path` and `executor_digest` pin the code Machine's
-workspace ID, canonical source and accepted SHA-256 digest. This placement
-applies to the whole joined scope. Sessions cannot change it. After an interruption the relay
-checks both Machines again. An unknown command needs human review.
+workspace ID, canonical source and accepted SHA-256 digest. Antigravity on the worker Machine and
+accounts on other Machines keep their own placement. A session reserved
+for the relay cannot switch to local execution. After an interruption the
+relay checks both Machines again. An unknown command needs human review.
 The service never moves execution back to the worker.
 
 The guest bridge also delays the first snapshot and sends synthetic
