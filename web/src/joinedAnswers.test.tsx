@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
-import recorded from "../../next/gui/fixture/forms.json";
 import {
   asksSecret,
   elicitationAnswer,
@@ -11,6 +10,8 @@ import {
   joinedAnswerProblem,
 } from "./elicitation";
 import { ElicitationFields, useElicitationForm } from "./ElicitationFields";
+// Recorded from the released Codex adapter behind the real worker.
+import recorded from "./joinedAnswers.fixture.json";
 
 interface Recorded {
   name: string;

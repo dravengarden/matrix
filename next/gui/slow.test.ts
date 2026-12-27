@@ -126,8 +126,8 @@ test("a slow answer to each request still connects, a missing one does not", asy
     Object.assign(globalThis, globals);
     AbortSignal.timeout = (ms) => limit(ms / FASTER);
     // Another test may have loaded the joined form of the same module already.
-    const page: string = "./install.ts?old-off";
-    await import(page);
+    // @ts-expect-error The query only makes this a second copy of the module.
+    await import("./install.ts?old-off");
     start();
     while (Reflect.get(globalThis, "matrixNewAccess") !== "ready")
       await new Promise((resolve) => wait(resolve, 5));
