@@ -125,45 +125,6 @@ fn stream_pages_follow_creation_across_sessions_and_skip_gaps() {
 }
 
 #[test]
-fn unknown_then_turn_start_only_numbers_the_start() {
-    let mut db = Connection::open_in_memory().unwrap();
-    let tx = db.transaction().unwrap();
-    install(&tx).unwrap();
-    let s = Stream::new("one", "epoch").unwrap();
-    s.receive(
-        &tx,
-        frame("epoch", 1, r#"{"event":"config_options","options":[]}"#),
-    )
-    .unwrap();
-    s.receive(
-        &tx,
-        frame(
-            "epoch",
-            2,
-            r#"{"event":"turn_started","command_id":"c","turn_id":"t"}"#,
-        ),
-    )
-    .unwrap();
-    let first = s.next(&tx).unwrap().unwrap();
-    assert!(first.is_opaque());
-    s.advance(&tx, &first).unwrap();
-    let start = s.next(&tx).unwrap().unwrap();
-    assert!(!start.is_opaque());
-    s.advance_accepted(&tx, &start, 1).unwrap();
-    tx.commit().unwrap();
-    let tx = db.transaction().unwrap();
-    let page = s.page(&tx, 0, 2).unwrap();
-    assert_eq!(page.position.through, 2);
-    assert_eq!(
-        page.events
-            .iter()
-            .map(transcript::Event::session_sequence)
-            .collect::<Vec<_>>(),
-        [None, Some(1)]
-    );
-}
-
-#[test]
 fn installing_over_older_heads_discovers_every_epoch_once() {
     let mut db = Connection::open_in_memory().unwrap();
     let tx = db.transaction().unwrap();

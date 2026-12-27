@@ -1,8 +1,7 @@
 //! One ordered stream per authenticated binding. The caller owns the ledger
 //! transaction and must roll it back on error. Only a committed position may
 //! be acknowledged. Arrival alone never authorizes an effect.
-mod opaque;
-use machine_wire::{Frame, FromPeer, MachineFrame};
+use machine_wire::{Frame, FromPeer, MachineFrame, RuntimeEvent};
 use rusqlite::{OptionalExtension, Transaction, params};
 
 const MAX_PENDING: u64 = 8192;
@@ -115,23 +114,20 @@ impl<'a> Stream<'a> {
     }
 
     pub fn decode(self, raw: String) -> Result<Event> {
-        let (session_id, worker_epoch, runtime_seq, opaque) =
-            match machine_wire::decode_from(FromPeer::Machine, &raw) {
-                Ok(MachineFrame::Runtime {
-                    frame:
-                        Frame::WorkerEvent {
-                            session_id,
-                            worker_epoch,
-                            runtime_seq,
-                            ..
-                        },
-                }) => (session_id, worker_epoch, runtime_seq, false),
-                Err(e) if e.rule == machine_wire::Rule::Shape => {
-                    let (session, epoch, seq) = opaque::decode(&raw).ok_or(Error::Invalid)?;
-                    (session, epoch, seq, true)
-                }
-                _ => return Err(Error::Invalid),
-            };
+        let Ok(MachineFrame::Runtime {
+            frame:
+                Frame::WorkerEvent {
+                    session_id,
+                    worker_epoch,
+                    runtime_seq,
+                    event,
+                    ..
+                },
+        }) = machine_wire::decode_from(FromPeer::Machine, &raw)
+        else {
+            return Err(Error::Invalid);
+        };
+        let opaque = matches!(event, RuntimeEvent::Unknown { .. });
         if session_id != self.session || worker_epoch != self.epoch {
             return Err(Error::Foreign);
         }

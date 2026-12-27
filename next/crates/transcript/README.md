@@ -65,8 +65,8 @@ without the payload. Use the same receive and replay path. Check
 `Event::is_opaque()` on the stored successor before evaluation. Advance
 such observations without a session number or effects. Their original
 classification survives a decoder upgrade. Malformed known kinds and
-duplicate fields are rejected. The temporary worker envelope decoder
-tracks the link until machine-wire provides this operation.
+duplicate fields are rejected. The wire decoder identifies unknown
+events with `RuntimeEvent::Unknown`.
 
 ## Finding work after restart
 
