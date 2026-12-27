@@ -2,14 +2,18 @@ use super::*;
 const SECOND: &str = "22222222-3333-4444-5555-666666666666";
 const SERVICE: &str = "svc-0123456789abcdef0123456789abcdef";
 fn pair(root: &Path, separate: bool) -> Result<PathBuf> {
+    // Successful routing needs two usable accounts without a Google floor.
+    placements(root, separate, "codex")
+}
+fn placements(root: &Path, separate: bool, provider: &str) -> Result<PathBuf> {
     let path = prepare(root)?;
     let mut cfg: Value = serde_json::from_slice(&fs::read(&path)?)?;
     cfg["service_id"] = json!(SERVICE);
     let dir = root.join("other");
     fs::create_dir(&dir)?;
-    let (version, digest) = native::named(&dir, "antigravity")?;
+    let (version, digest) = native::named(&dir, provider)?;
     let mut a = cfg["account"].clone();
-    a["provider"] = json!("antigravity");
+    a["provider"] = json!(provider);
     a["provider_account_id"] = json!(SECOND);
     a["provider_version"] = version;
     a["provider_generation_digest"] = json!(digest);
@@ -21,12 +25,14 @@ fn pair(root: &Path, separate: bool) -> Result<PathBuf> {
         cfg["machines"]["second"] = json!(format!("{:x}", Sha256::digest(b"second-token")));
     }
     cfg["accounts"] = json!({"other":a});
-    let package = root.join("other-pack");
-    fs::create_dir(&package)?;
-    fs::copy(dir.join("manifest.json"), package.join("manifest.json"))?;
-    let pin = Directory::read(&package)?.digest().to_owned();
-    cfg["provider_kinds"][&pin] = json!("antigravity");
-    cfg["plugins"].as_array_mut().unwrap().push(json!({"directory":package,"digest":pin,"effects":{"start_worker":"lookup","login":"never_repeat"}}));
+    if provider == "antigravity" {
+        let package = root.join("other-pack");
+        fs::create_dir(&package)?;
+        fs::copy(dir.join("manifest.json"), package.join("manifest.json"))?;
+        let pin = Directory::read(&package)?.digest().to_owned();
+        cfg["provider_kinds"][&pin] = json!("antigravity");
+        cfg["plugins"].as_array_mut().unwrap().push(json!({"directory":package,"digest":pin,"effects":{"start_worker":"lookup","login":"never_repeat"}}));
+    }
     fs::write(&path, cfg.to_string())?;
     Ok(path)
 }
@@ -38,18 +44,32 @@ async fn other(host: &Process, cmd: Value) -> Result<Value> {
     ensure!(code == 200, "account {code}: {body}");
     Ok(serde_json::from_str(&body)?)
 }
+async fn scoped(host: &Process, uuid: &str, command: &Value) -> Result<Value> {
+    let scope = if uuid == SECOND { "other" } else { "fixture" };
+    let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+    let (status, body) = host
+        .request(
+            &format!("/accounts/{scope}/v1/commands"),
+            Some(&command.to_string()),
+            &headers,
+        )
+        .await?;
+    ensure!(status == 200, "{status} {body}");
+    Ok(serde_json::from_str(&body)?)
+}
 async fn start(
     host: &Process,
     ws: &mut Socket,
     s: &str,
-    provider: &str,
+    scoped_create: bool,
     uuid: &str,
 ) -> Result<Value> {
-    api(
-        host,
-        &json!({"tag":"create","session":s,"provider":provider,"operation":"create"}),
-    )
-    .await?;
+    let create = json!({"tag":"create","session":s,"provider":"codex","operation":"create"});
+    if !scoped_create {
+        api(host, &create).await?;
+    } else {
+        scoped(host, uuid, &create).await?;
+    }
     let start = workers::next(ws, "ensure_session").await?;
     assert_eq!(start["session"]["session_id"], s);
     assert_eq!(start["session"]["provider_account_id"], uuid);
@@ -57,13 +77,13 @@ async fn start(
 }
 async fn adopt(host: &Process, ws: &mut Socket, wrong: bool) -> Result<()> {
     let status = json!({"tag":"status"});
-    let version = serde_json::from_slice::<Value>(include_bytes!(
-        "../../../../plugins/antigravity/manifest.json"
-    ))?["version"]
-        .clone();
+    let version =
+        serde_json::from_slice::<Value>(include_bytes!("../../../../plugins/codex/manifest.json"))?
+            ["version"]
+            .clone();
     let digest = format!("sha256:{:x}", Sha256::digest(b"generation"));
     let inventory = json!({"type":"event","event":{"event":"plugin_inventory","observed_at_ms":1,"plugins":[{
-        "plugin_id":"antigravity","plugin_version":version,"plugin_kind":"agent_provider","generation_digest":digest,
+        "plugin_id":"codex","plugin_version":version,"plugin_kind":"agent_provider","generation_digest":digest,
         "contract_fingerprint":"contract","state":"active","active_session_leases":0,"replica_state":"absent","materialization_state":"not_installed"}]}});
     ws.send(Message::Text(inventory.to_string().into())).await?;
     let cmd = json!({"tag":"adopt","account_id":SECOND,"generation":7,"request_id":"login"});
@@ -79,8 +99,8 @@ async fn adopt(host: &Process, ws: &mut Socket, wrong: bool) -> Result<()> {
     assert_eq!(q["command"]["generation"], 7);
     assert_eq!(q["command"]["login_request_id"], "login");
     let reply = json!({"type":"event","event":{"event":"native_profile_observed","request_id":q["command"]["request_id"],"profile":{
-        "account_id":if wrong{UUID}else{SECOND},"provider_id":"antigravity","request_id":"login","generation":7,
-        "method":"google-subscription","provider_version":version,"generation_digest":digest,
+        "account_id":if wrong{UUID}else{SECOND},"provider_id":"codex","request_id":"login","generation":7,
+        "method":"chatgpt-subscription","provider_version":version,"generation_digest":digest,
         "auth_contract_fingerprint":"native","identity":{"authority":"example","subject":"synthetic"}}}});
     ws.send(Message::Text(reply.to_string().into())).await?;
     if wrong {
@@ -110,7 +130,7 @@ async fn shared_line_bad_receipt_and_suspension_are_local() -> Result<()> {
     )
     .await?;
     adopt(&host, &mut ws, true).await?;
-    let first = start(&host, &mut ws, "n-a", "codex", UUID).await?;
+    let first = start(&host, &mut ws, "n-a", true, UUID).await?;
     adopt(&host, &mut ws, false).await?;
     send(
         &mut ws,
@@ -138,7 +158,7 @@ async fn shared_line_bad_receipt_and_suspension_are_local() -> Result<()> {
         other(&host, json!({"tag":"status"})).await?["holds"],
         json!([])
     );
-    let second = start(&host, &mut ws, "n-b", "antigravity", SECOND).await?;
+    let second = start(&host, &mut ws, "n-b", true, SECOND).await?;
     assert_eq!(second["session"]["provider_auth_generation"], 7);
     host.stop().await
 }
@@ -171,7 +191,7 @@ async fn lost_second_line_does_not_recover_first_account() -> Result<()> {
     second.send(Message::Text(inv.to_string().into())).await?;
     other(&host, json!({"tag":"open","number":1,"approval":"allowed"})).await?;
     adopt(&host, &mut second, false).await?;
-    start(&host, &mut second, "n-other", "antigravity", SECOND).await?;
+    start(&host, &mut second, "n-other", true, SECOND).await?;
     drop(second);
     timeout(Duration::from_secs(3), async {
         while host.health().await.unwrap()["machine_away_since_ms"]["second"].is_null() {
@@ -180,7 +200,7 @@ async fn lost_second_line_does_not_recover_first_account() -> Result<()> {
     })
     .await?;
     assert!(host.health().await?["machine_away_since_ms"]["fixture"].is_null());
-    start(&host, &mut first, "n-a", "codex", UUID).await?;
+    start(&host, &mut first, "n-a", true, UUID).await?;
     host.stop().await
 }
 
@@ -194,7 +214,7 @@ async fn full_queue_does_not_block_another_account() -> Result<()> {
     let mut ws = online(&host, &key, &enc).await?;
     other(&host, json!({"tag":"open","number":1,"approval":"allowed"})).await?;
     adopt(&host, &mut ws, false).await?;
-    start(&host, &mut ws, "n-a", "codex", UUID).await?;
+    start(&host, &mut ws, "n-a", true, UUID).await?;
     for i in 0..128 {
         api(
             &host,
@@ -209,7 +229,7 @@ async fn full_queue_does_not_block_another_account() -> Result<()> {
     .await
     .unwrap_err();
     assert!(err.to_string().contains("limit"), "{err}");
-    start(&host, &mut ws, "n-other", "antigravity", SECOND).await?;
+    start(&host, &mut ws, "n-other", true, SECOND).await?;
     host.stop().await
 }
 
@@ -265,7 +285,7 @@ async fn same_provider_never_falls_back_after_restart() -> Result<()> {
     );
     let (key, enc) = enroll(&host, root.path()).await?;
     let mut ws = online(&host, &key, &enc).await?;
-    start(&host, &mut ws, "n-new", "codex", UUID).await?;
+    start(&host, &mut ws, "n-new", false, UUID).await?;
     host.stop().await
 }
 #[test]
@@ -313,14 +333,47 @@ async fn damaged_stored_receipt_closes_only_its_placement() -> Result<()> {
     let host = Process::start(&path).await?;
     let (key, enc) = enroll(&host, root.path()).await?;
     let mut ws = online(&host, &key, &enc).await?;
-    let result = api(
+    let result = scoped(
         &host,
+        UUID,
         &json!({"tag":"create","session":"n-a","provider":"codex","operation":"create"}),
     )
     .await?;
     assert_eq!(result["start"]["tag"], "held");
     other(&host, json!({"tag":"open","number":1,"approval":"allowed"})).await?;
     adopt(&host, &mut ws, false).await?;
-    start(&host, &mut ws, "n-b", "antigravity", SECOND).await?;
+    start(&host, &mut ws, "n-b", true, SECOND).await?;
+    host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn other_google_account_needs_its_machine_floor() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = placements(root.path(), false, "antigravity")?;
+    let host = Process::start(&path).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut ws = online(&host, &key, &enc).await?;
+    other(&host, json!({"tag":"open","number":1,"approval":"allowed"})).await?;
+    assert!(
+        other(&host, json!({"tag":"begin_login","operation":"browser"}))
+            .await
+            .is_err()
+    );
+    let held = api(
+        &host,
+        &json!({"tag":"create","session":"n-google","provider":"antigravity","operation":"create"}),
+    )
+    .await?;
+    assert_eq!(held["start"]["tag"], "held");
+    api(
+        &host,
+        &json!({"tag":"create","session":"n-a","provider":"codex","operation":"create"}),
+    )
+    .await?;
+    let start = read(&mut ws).await?;
+    let command = &start["frame"]["command"];
+    assert_eq!(command["command"], "ensure_session", "{start}");
+    assert_eq!(command["session"]["session_id"], "n-a");
     host.stop().await
 }

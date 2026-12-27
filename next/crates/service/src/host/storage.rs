@@ -376,16 +376,15 @@ pub(super) fn connect(
                 crate::http::router(service.selected(&scope)),
             );
         }
-        if route.account.is_some() {
-            ensure!(
-                route
-                    .service
-                    .floor
-                    .set(machines.link(&route.machine).floor_reader())
-                    .is_ok(),
-                "duplicate floor reader"
-            );
-        }
+        // Keep the configured Machine’s evidence visible even when admission is closed.
+        ensure!(
+            route
+                .service
+                .floor
+                .set(machines.link(&route.machine).floor_reader())
+                .is_ok(),
+            "duplicate floor reader"
+        );
         controls = controls.merge(admin::routes(cfg, machines.clone(), route.clone())?);
         let Route {
             account,
