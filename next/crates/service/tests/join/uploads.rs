@@ -83,7 +83,8 @@ async fn lost_upload_receipt_and_restart_deliver_one_complete_prompt() -> Result
         let refusal = calls::refusal(&path)?;
         if let Some(text) = &refusal {
             assert!(
-                text.contains("pictures and long prompts") && text.contains("n-a"),
+                text.contains("no rollback for n-a")
+                    || text.contains("withdraw pictures before rollback for n-a"),
                 "{text}"
             );
         }
@@ -153,18 +154,8 @@ async fn lost_upload_receipt_and_restart_deliver_one_complete_prompt() -> Result
             tag: a::WrittenTag::Written,
         }),
     )?;
-    assert!(!waits()?);
-    s.step("n-a", 2).await?;
-    s.step("n-a", 2).await?;
-    let long = json!({"tag":"prompt","session":"n-a","operation":"three","text":"x".repeat(8193)});
-    call(&s, long).await?;
+    // A delivered picture blocks for good.
     assert!(waits()?);
-    call(
-        &s,
-        json!({"tag":"withdraw","session":"n-a","operation":"four","prompt":"three"}),
-    )
-    .await?;
-    assert!(!waits()?);
     Ok(())
 }
 
@@ -202,5 +193,57 @@ async fn long_prompt_pages_fit_even_with_json_escaping() -> Result<()> {
         q["after"] = page["next"].clone();
     }
     assert_eq!(count, 7);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn upload_withdrawn_allows_the_way_back() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("db");
+    let db = Journal::create(&path, &root.path().join("stamp"))?;
+    Joined::install_events(&db)?;
+    let s = fixture_service(db.clone(), catalog().await?, "fixture".into()).with_uploads();
+    let data = b"picture";
+    let digest = format!("{:x}", Sha256::digest(data));
+    assert_eq!(upload(&s, "PUT", &digest, data, true).await?.0, 200);
+    call(
+        &s,
+        json!({"tag":"create","session":"n-a","operation":"one","provider":"fixture","first":"first"}),
+    )
+    .await?;
+    assert_eq!(calls::refusal(&path)?, None);
+    for (id, mut prompt) in [
+        ("long", json!({"text":"x".repeat(8193)})),
+        (
+            "picture",
+            json!({"text":"see","content":[{"type":"image","digest":digest,"name":"image"}]}),
+        ),
+    ] {
+        prompt["tag"] = json!("prompt");
+        prompt["session"] = json!("n-a");
+        prompt["operation"] = json!(id);
+        call(&s, prompt).await?;
+        let text = calls::refusal(&path)?.unwrap_or_default();
+        assert!(
+            text.contains("withdraw pictures before rollback for n-a"),
+            "{text}"
+        );
+        call(
+            &s,
+            json!({"tag":"withdraw","session":"n-a","operation":format!("no-{id}"),"prompt":id}),
+        )
+        .await?;
+        assert_eq!(calls::refusal(&path)?, None);
+    }
+    db.write_with(|tx| {
+        tx.execute_batch(
+            "INSERT INTO service_projects VALUES('n-a','node','/source',NULL,NULL);
+            INSERT INTO service_colocated VALUES('n-a',x'00');",
+        )?;
+        Ok(())
+    })?;
+    let text = calls::refusal(&path)?.unwrap_or_default();
+    assert!(text.contains("no rollback for n-a"), "{text}");
     Ok(())
 }

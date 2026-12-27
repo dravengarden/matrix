@@ -92,7 +92,7 @@ async fn fixture(provider: &str, person: bool) -> Result<()> {
 }
 
 /// Run with the service stopped, before switching to a reader without calls,
-/// steering or uploads.
+/// steering, uploads or Antigravity starts.
 fn check_call_rollback(path: &Path) -> Result<()> {
     let dir = std::fs::File::open(path)?;
     dir.try_lock()?;
@@ -114,21 +114,35 @@ fn check_call_rollback(path: &Path) -> Result<()> {
     let parents = q
         .query_map([], |r| r.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    // An older reader decodes the action of each unresolved, unreviewed
-    // attempt and closes the line at one it does not know.
     let unknown = serde_json::to_vec(&a::Outcome::Unknown(a::Unknown {
         tag: a::UnknownTag::Unknown,
     }))?;
-    let named = |sql: &str| {
+    let named = |sql: &str, values: &[&dyn rusqlite::ToSql]| {
         db.prepare(sql)?
-            .query_map([&unknown], |r| r.get::<_, String>(0))?
+            .query_map(values, |r| r.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()
     };
+    // An older reader decodes the stored action of an attempt again, also of
+    // a settled one. It closes the Machine's line at an action or launch it
+    // does not know, so these sessions block the switch for good.
+    let used = named(
+        "SELECT s.session FROM service_steers s JOIN attempts a ON a.attempt_id=s.effect
+        UNION SELECT m.session FROM service_prompt_more m
+          JOIN service_ops o ON o.session=m.session AND o.id=m.id
+          JOIN attempts a ON a.attempt_id=o.attempt
+          WHERE json_extract(CAST(m.body AS TEXT),'$.content') IS NOT NULL
+        UNION SELECT session FROM service_colocated ORDER BY 1",
+        &[],
+    )?;
+    // The older reader never reports the end of a child to its parent.
+    let children = named(
+        "SELECT DISTINCT child FROM agent_calls WHERE state='open' ORDER BY 1",
+        &[],
+    )?;
     let steers = named(
-        "SELECT DISTINCT s.session FROM service_steers s
-        LEFT JOIN attempts a ON a.attempt_id=s.effect LEFT JOIN link_targets t ON t.id=s.effect
-        WHERE s.state IN ('waiting','sending') OR (a.attempt_id IS NOT NULL
-          AND (a.outcome IS NULL OR a.outcome=?1) AND coalesce(t.reviewed,0)=0) ORDER BY 1",
+        "SELECT DISTINCT session FROM service_steers
+        WHERE state IN ('waiting','sending') ORDER BY 1",
+        &[],
     )?;
     // Such an input is stored by its hash, which an older reader would send
     // as the text. Without an attempt it still waits.
@@ -139,15 +153,21 @@ fn check_call_rollback(path: &Path) -> Result<()> {
         WHERE NOT EXISTS(SELECT 1 FROM service_dropped d WHERE d.session=m.session AND d.id=m.id)
           AND (a.attempt_id IS NULL OR ((a.outcome IS NULL OR a.outcome=?1)
           AND coalesce(t.reviewed,0)=0)) ORDER BY 1",
+        &[&unknown],
     )?;
     let blocked: Vec<_> = [
-        ("Drain pending call notices", parents),
-        ("Settle additions to a running turn", steers),
-        ("Send or withdraw pictures and long prompts", inputs),
+        ("Only a corrected new version can follow, no rollback", used),
+        ("Let running child calls end before rollback", children),
+        ("Drain pending call notices before rollback", parents),
+        ("Settle additions to a running turn before rollback", steers),
+        (
+            "Send or withdraw long prompts, withdraw pictures before rollback",
+            inputs,
+        ),
     ]
     .into_iter()
     .filter(|(_, sessions)| !sessions.is_empty())
-    .map(|(what, sessions)| format!("{what} before rollback for {}", sessions.join(", ")))
+    .map(|(what, sessions)| format!("{what} for {}", sessions.join(", ")))
     .collect();
     if !blocked.is_empty() {
         bail!(blocked.join("\n"))

@@ -28,7 +28,8 @@ fn blocks_return(path: &std::path::Path) -> Result<bool> {
     let refusal = calls::refusal(path)?;
     if let Some(text) = &refusal {
         assert!(
-            text.contains("additions to a running turn") && text.contains("n-a"),
+            text.contains("no rollback for n-a")
+                || text.contains("additions to a running turn before rollback for n-a"),
             "{text}"
         );
     }
@@ -172,7 +173,8 @@ async fn scenario(case: &str) -> Result<()> {
         }
         assert_eq!(state().await?, "not_delivered");
         assert_eq!(peer.commands().len(), 2);
-        assert!(!blocks_return(&path)?);
+        // Its attempt is on record, although nothing was sent.
+        assert!(blocks_return(&path)?);
         return Ok(());
     }
     let more = send().await?;
@@ -257,7 +259,8 @@ async fn scenario(case: &str) -> Result<()> {
         }
     };
     assert_eq!(state().await?, expected);
-    assert_eq!(blocks_return(&path)?, expected == "unclear", "{case}");
+    // Once handed over, no outcome opens the way back.
+    assert!(blocks_return(&path)?, "{case}");
     if expected == "taken" {
         assert!(matches!(
             link.lookup(&more.attempt_id).await,

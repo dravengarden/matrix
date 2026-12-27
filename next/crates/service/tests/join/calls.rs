@@ -723,6 +723,11 @@ pub(super) fn refusal(path: &std::path::Path) -> Result<Option<String>> {
 async fn calls_exit_proof_and_return_guard() -> Result<()> {
     let root = tempfile::tempdir()?;
     let (db, s, child, _) = pending(root.path(), catalog().await?).await?;
+    let open = refusal(&root.path().join("db"))?.unwrap_or_default();
+    assert!(
+        open.contains(&format!("child calls end before rollback for {child}")),
+        "{open}"
+    );
     let claim = fixture_claim(&db, &s, &child)?;
     let epoch = claim.request().attempt.epoch;
     drop(claim);
