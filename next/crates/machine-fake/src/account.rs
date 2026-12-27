@@ -63,9 +63,9 @@ pub fn place() -> Place {
         network: "network".into(),
     }
 }
-pub fn open(disk: ArcDisk) -> Authority<ArcDisk, Time> {
+pub fn open(disk: ArcDisk, large: bool) -> Authority<ArcDisk, Time> {
     let authority = Authority::new(disk, Time(AtomicU64::new(1_000)));
-    let policy = Policy {
+    let mut policy = Policy {
         start_gap_ms: 1,
         first_start_ms: 1,
         recovered_ms: 1000,
@@ -108,6 +108,12 @@ pub fn open(disk: ArcDisk) -> Authority<ArcDisk, Time> {
         write_ms: WRITE_MS,
         cut_ms: 5,
     };
+    if large {
+        policy.limits.starts_per_hour = 1000;
+        policy.limits.sessions_kept = 1000;
+        policy.alone.account.full = 1000;
+        policy.alone.session.full = 1000;
+    }
     authority.open(ACCOUNT, policy, &[], None).unwrap();
     let carried = Carried {
         holds: Some(vec![]),

@@ -166,7 +166,12 @@ impl Broker {
                 Some(w)
                     if w["state"] != "crashed"
                         || blocked(w)
-                        || !w["uncertain_effect"].is_null()
+                        || w["uncertain_effect"]["sequence"].as_u64().is_some_and(|n| {
+                            c["acknowledged_uncertain_sequence"]
+                                .as_u64()
+                                .unwrap_or_default()
+                                < n.max(1)
+                        })
                         || w["crashed_drain_active"] == true =>
                 {
                     Some("crashed worker still has active or uncertain work")

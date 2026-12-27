@@ -33,11 +33,27 @@ impl Joined {
 
     pub(super) fn issue(&self, session: &str, reg: &Registration) -> Result<Option<InputIssue>> {
         if let Some(v) = self.db.read_with(|tx| machine::view(tx, session))? {
-            if v.crashed && !v.exited {
+            if v.crashed && !v.exited && !v.unreachable {
+                if let Some(n) = v.uncertain_sequence {
+                    return Ok(Some(InputIssue {
+                        input_id: format!("worker:{}", v.binding.epoch),
+                        state: IssueState::Held,
+                        reason: format!(
+                            "Worker crashed, still running. Action {n} has an uncertain outcome. Only a person can acknowledge it by choosing End."
+                        ),
+                    }));
+                }
                 return Ok(Some(InputIssue {
                     input_id: format!("worker:{}", v.binding.epoch),
                     state: IssueState::Held,
                     reason: "Worker crashed, still running. End the worker before resuming.".into(),
+                }));
+            }
+            if v.uncertain_effect && !v.exited && !v.unreachable {
+                return Ok(Some(InputIssue {
+                    input_id: format!("uncertain:{}",v.binding.epoch),
+                    state: IssueState::Held,
+                    reason: "The outcome of a worker action is uncertain. Check the worker before continuing.".into(),
                 }));
             }
             if !Self::permits_launch(&reg.provider, &v.binding.launch.provider) {
@@ -68,6 +84,9 @@ impl Joined {
                     state: IssueState::Held,
                     reason: format!("Machine start failed. {detail}"),
                 }));
+            }
+            if v.worker_limit {
+                return Ok(Some(InputIssue {input_id:format!("worker:{}",v.binding.epoch),state:IssueState::Held,reason:"Machine connection has reached its limit of 64 live workers. End an idle worker to free a slot.".into()}));
             }
             if v.worker_fault {
                 return Ok(Some(InputIssue {
@@ -278,6 +297,7 @@ impl Joined {
                     work.entry(session.into()).or_default();
                 }
                 if let Some(session) = actor.strip_prefix("end:")
+                    && !self.foreign(session)?
                     && self.drain_control(&actor, now).is_err()
                 {
                     self.dispatch_status(session, true)?;
@@ -306,6 +326,9 @@ impl Joined {
         }
         let mut jobs = tokio::task::JoinSet::new();
         for (session, workers) in work {
+            if self.foreign(&session)? {
+                continue;
+            }
             let s = self.clone();
             jobs.spawn(async move {
                 let result = s.drain(&session, workers, now).await;

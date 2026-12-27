@@ -21,6 +21,24 @@ fn can_read(owner: &Principal, reg: &Registration) -> bool {
 
 impl Joined {
     pub(super) fn summary(&self, session: &str, reg: &Registration) -> Result<Summary> {
+        if reg.scope.as_ref().is_some_and(|s| s != &self.scope) {
+            let reason =
+                "This session belongs to another account. Open it in the multi-account service.";
+            return Ok(Summary {
+                session: session.into(),
+                provider: reg.provider.clone(),
+                worker: None,
+                start: Start::Held(Held {
+                    tag: HeldTag::Held,
+                    reason: reason.into(),
+                }),
+                issue: Some(InputIssue {
+                    input_id: "account".into(),
+                    state: IssueState::Held,
+                    reason: reason.into(),
+                }),
+            });
+        }
         let first = self
             .db
             .read(&key(session), Some(self.run_revision(session)?))?;
@@ -201,6 +219,9 @@ impl Joined {
     }
 
     pub(super) fn prompt_status(&self, session: &str, id: &str) -> Result<Status> {
+        self.status_in(session, id, &self.scope)
+    }
+    fn status_in(&self, session: &str, id: &str, scope_id: &str) -> Result<Status> {
         let effect: Option<String> = self.db.read_with(|tx| {
             Ok(tx.query_row(
                 "SELECT attempt FROM service_ops WHERE session=? AND id=?",
@@ -212,7 +233,7 @@ impl Joined {
             && let Some((scope, attempt, result)) = self.db.attempt(&effect)?
         {
             ensure!(
-                scope == self.scope && attempt.session == session,
+                scope == scope_id && attempt.session == session,
                 "wrong scope"
             );
             return Ok(match result {
@@ -257,7 +278,8 @@ impl Joined {
             else {
                 continue;
             };
-            let mut status = self.prompt_status(session, &id)?;
+            let mut status =
+                self.status_in(session, &id, reg.scope.as_deref().unwrap_or(&self.scope))?;
             if let Some(reason) = &held
                 && matches!(status, Status::Waiting)
             {
@@ -486,7 +508,10 @@ impl Joined {
             _ => 0,
         };
         let mut page = self.page(session, &reg, after)?;
-        if matches!(owner, Principal::Person(_)) && matches!(r, Request::History(_)) {
+        if reg.scope.as_ref().is_none_or(|s| s == &self.scope)
+            && matches!(owner, Principal::Person(_))
+            && matches!(r, Request::History(_))
+        {
             page.summary.worker = self.worker_view(session)?;
         }
         Self::private_issue(owner, &mut page.summary);
