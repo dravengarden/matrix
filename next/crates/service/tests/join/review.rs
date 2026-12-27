@@ -106,7 +106,7 @@ async fn sent_states_and_approval() -> Result<()> {
         2,
         &event(
             1,
-            json!({"event":"permission_request","request_id":"req","tool_call":{"title":"Allow?"},"options":[{"option_id":"yes"}]}),
+            json!({"event":"permission_request","request_id":"req","tool_call":{"title":"Allow?"},"options":[{"optionId":"yes"}]}),
         ),
     )?;
     s.follow("n-a", "w", 4).await?;
@@ -465,7 +465,7 @@ async fn repeated_long_questions_leave_state_only_after_write() -> Result<()> {
             n + 1,
             &event(
                 n,
-                json!({"event":"permission_request","request_id":request,"tool_call":{"title":title},"options":[{"option_id":"yes"}]}),
+                json!({"event":"permission_request","request_id":request,"tool_call":{"title":title},"options":[{"optionId":"yes"}]}),
             ),
         )?;
         s.follow("n-a", "w", 4).await?;
