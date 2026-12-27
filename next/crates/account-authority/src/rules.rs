@@ -1,0 +1,1184 @@
+//! The decisions, without files, clocks or locks.
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
+
+use crate::policy::{LONGEST_MS, Lift, Points, Policy};
+use crate::state::{
+    Attempt, By, Carried, CarriedSession, Entry, Hold, Kind, Login, Now, Owner, Report, Reported,
+    Round, Session, Signal, SignedIn, Stage, Stamp, State, Step, Used,
+};
+
+const HOUR_MS: u64 = 60 * 60 * 1000;
+/// The largest whole number that every reader of the stored text keeps.
+const LARGEST: u64 = (1 << 53) - 1;
+const MOST_HOLDS: usize = 256;
+const MOST_ITEMS: usize = 10_000;
+
+/// Something that happens to an account.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Op {
+    /// The service starts to use the account. `older`: the stored state may
+    /// not be the last one.
+    Open {
+        older: bool,
+    },
+    /// The service was asked to stop.
+    Close,
+    Admit {
+        attempt: Attempt,
+    },
+    Report {
+        report: Report,
+    },
+    Signal {
+        signal: Signal,
+    },
+    /// Somebody closes the account.
+    Hold {
+        reason: String,
+    },
+    /// Somebody lifts the hold that he has seen.
+    Release {
+        hold: u64,
+        by: By,
+    },
+    /// Somebody gives the points back, of one session or of the account.
+    Refill {
+        session: Option<String>,
+        by: By,
+    },
+    /// Somebody looked at an unclear question beside a turn.
+    AsideSeen {
+        by: By,
+    },
+    LoggedIn {
+        login: Login,
+    },
+    LoggedOut {
+        machine: String,
+    },
+    /// What the outside says about the account. `None`: not known.
+    Admission {
+        granted: Option<bool>,
+    },
+    /// A Machine connected, or a session is not cut off any more.
+    Recover,
+    Handover {
+        step: Step,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Answer {
+    Done,
+    /// It was so before. Nothing changed.
+    Same,
+    /// No open attempt is this one. Nothing changed.
+    NoMatch,
+    /// It speaks of a sign-in that was replaced. Nothing changed.
+    Late,
+    /// The policy does not list this signal, and says that it holds nothing.
+    Unlisted,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "reason", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Reason {
+    Owner {
+        owner: Owner,
+    },
+    Held {
+        hold: String,
+    },
+    CrashLoop,
+    Closed,
+    /// `known`: the answer is no. Otherwise there is no answer.
+    NotAdmitted {
+        known: bool,
+    },
+    Place,
+    Login,
+    ConfirmNeeded,
+    /// This number was used, or a higher one for the same session.
+    Repeated,
+    /// Something of this session is open, or still runs.
+    Open,
+    /// The worker with this number does not run for this sign-in and place.
+    Worker,
+    /// The start waits for its turn.
+    Pace,
+    StartsPerHour,
+    SessionsAtOnce,
+    TurnsAtOnce,
+    SessionsKept,
+    /// The points for what no person sends are used up.
+    Spent,
+    /// Only something from a person lets the session go on.
+    PersonNeeded,
+    AsideLimit,
+    AsideUnclear,
+    /// The lease is over.
+    Expired,
+    /// The caller's own last look said no.
+    Caller,
+    /// The account is being changed.
+    Changing,
+    /// The state could not be stored, so it is not certain.
+    NotStored,
+    NotOpen,
+    /// This step of the handover does not follow the last one.
+    Order,
+    Invalid {
+        field: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Refusal {
+    pub why: Reason,
+    /// Asking earlier makes no sense. `None`: time alone changes nothing.
+    pub again_ms: Option<u64>,
+}
+
+impl From<Reason> for Refusal {
+    fn from(why: Reason) -> Self {
+        Self {
+            why,
+            again_ms: None,
+        }
+    }
+}
+
+fn wait(why: Reason, ms: u64) -> Refusal {
+    Refusal {
+        why,
+        again_ms: Some(ms),
+    }
+}
+
+fn invalid(field: &str) -> Refusal {
+    Reason::Invalid {
+        field: field.into(),
+    }
+    .into()
+}
+
+fn text(field: &str, value: &str) -> Result<(), Refusal> {
+    if value.is_empty() || value.len() > 256 {
+        return Err(invalid(field));
+    }
+    Ok(())
+}
+
+fn person(by: By) -> Result<(), Refusal> {
+    if by == By::Person {
+        Ok(())
+    } else {
+        Err(Reason::PersonNeeded.into())
+    }
+}
+
+/// What `op` makes of `state`. After a refusal only the passing of time shows
+/// in it, and who waited.
+///
+/// # Errors
+/// The operation is refused.
+pub fn apply(state: &mut State, policy: &Policy, now: &Now, op: &Op) -> Result<Answer, Refusal> {
+    if !matches!(op, Op::Open { .. }) {
+        if state.opened.is_none() {
+            return Err(Reason::NotOpen.into());
+        }
+        pass(state, policy, now);
+    }
+    match op {
+        Op::Open { older } => Ok(open(state, policy, now, *older)),
+        Op::Close => {
+            state.closed = true;
+            Ok(Answer::Done)
+        }
+        Op::Admit { attempt } => admit(state, policy, now, attempt),
+        Op::Report { report } => Ok(report_of(state, now, report)),
+        Op::Signal { signal } => signal_of(state, policy, now, signal),
+        Op::Hold { reason } => {
+            text("reason", reason)?;
+            add_hold(state, now, person_hold(reason));
+            Ok(Answer::Done)
+        }
+        Op::Release { hold, by } => {
+            person(*by)?;
+            let Some(at) = state.holds.iter().position(|it| it.id == *hold) else {
+                return Ok(Answer::NoMatch);
+            };
+            if state.holds[at].lift == Lift::Login {
+                return Err(Reason::Login.into());
+            }
+            state.holds.remove(at);
+            recover(state, now);
+            Ok(Answer::Done)
+        }
+        Op::Refill { session, by } => {
+            person(*by)?;
+            let used = match session {
+                None => &mut state.used,
+                Some(id) => match state.sessions.get_mut(id) {
+                    None => return Ok(Answer::NoMatch),
+                    Some(session) => &mut session.used,
+                },
+            };
+            *used = Used::default();
+            recover(state, now);
+            Ok(Answer::Done)
+        }
+        Op::AsideSeen { by } => {
+            person(*by)?;
+            state.aside_unclear = false;
+            Ok(Answer::Done)
+        }
+        Op::LoggedIn { login } => logged_in(state, policy, now, login),
+        Op::LoggedOut { machine } => {
+            let Some(login) = state.logins.get_mut(machine) else {
+                return Ok(Answer::NoMatch);
+            };
+            login.usable = false;
+            Ok(Answer::Done)
+        }
+        Op::Admission { granted } => {
+            if *granted == Some(true) && state.admitted != Some(true) {
+                recover(state, now);
+            }
+            state.admitted = *granted;
+            Ok(Answer::Done)
+        }
+        Op::Recover => {
+            recover(state, now);
+            Ok(Answer::Done)
+        }
+        Op::Handover { step } => {
+            // Whole or not at all.
+            let mut next = state.clone();
+            let answer = handover(&mut next, policy, now, step)?;
+            *state = next;
+            Ok(answer)
+        }
+    }
+}
+
+/// What changes by itself: holds that end, a crash loop that is over.
+fn pass(state: &mut State, policy: &Policy, now: &Now) {
+    let ended = |hold: &Hold| {
+        if hold.lift != Lift::Time {
+            return false;
+        }
+        let same_clock = hold.since.run == state.run
+            || (hold.since.boot.is_some() && hold.since.boot == now.boot);
+        if same_clock {
+            now.up_ms.saturating_sub(hold.since.up_ms) >= hold.for_ms
+        } else {
+            now.day_ms >= hold.until_day_ms
+        }
+    };
+    let gone: BTreeSet<u64> = state
+        .holds
+        .iter()
+        .filter(|hold| ended(hold))
+        .map(|hold| hold.id)
+        .collect();
+    if !gone.is_empty() {
+        state.holds.retain(|hold| !gone.contains(&hold.id));
+        recover(state, now);
+    }
+    if state.open_for(now) >= policy.brake_window_ms {
+        state.crashes.clear();
+        if state.looping {
+            state.looping = false;
+            recover(state, now);
+        }
+    }
+    if let Some(round) = &state.round
+        && state.since(&round.wanted, now) >= policy.recovered_ms
+        && state.open_for(now) >= policy.recovered_ms
+    {
+        state.round = None;
+    }
+}
+
+/// Every session takes a turn again.
+fn recover(state: &mut State, now: &Now) {
+    state.round = Some(Round {
+        wanted: state.stamp(now),
+        had: BTreeSet::new(),
+    });
+}
+
+fn open(state: &mut State, policy: &Policy, now: &Now, older: bool) -> Answer {
+    let first = state.opened.is_none();
+    state.run += 1;
+    let stamp = state.stamp(now);
+    if !first && !state.closed {
+        state.crashes.push(stamp.clone());
+    }
+    // Times of another boot cannot be compared, so they count.
+    state.crashes.retain(|at| {
+        at.boot.is_none()
+            || at.boot != now.boot
+            || now.up_ms.saturating_sub(at.up_ms) < policy.brake_window_ms
+    });
+    let most = policy.brake_crashes as usize;
+    state.looping |= state.crashes.len() >= most;
+    if state.crashes.len() > most {
+        state.crashes.drain(..state.crashes.len() - most);
+    }
+    state.opened = Some(stamp);
+    state.closed = false;
+    // It has to be told again: what was true may have changed meanwhile.
+    state.admitted = None;
+    // Whether a byte left was known only to the process before.
+    for session in state.sessions.values_mut() {
+        for kind in [Kind::Start, Kind::Turn, Kind::More, Kind::Aside] {
+            if let Some(entry) = session.slot(kind)
+                && (entry.stage == Stage::Reserved || (older && entry.stage == Stage::Sent))
+            {
+                entry.stage = Stage::Unknown;
+            }
+        }
+    }
+    if older {
+        add_hold(state, now, person_hold("older_copy"));
+        spend_all(state);
+    }
+    recover(state, now);
+    Answer::Done
+}
+
+fn spend_all(state: &mut State) {
+    state.used.spent = true;
+    state.strangers = true;
+    for session in state.sessions.values_mut() {
+        session.used.spent = true;
+    }
+}
+
+/// What has to be true for everything that leaves, at every look.
+fn standing(state: &State, policy: &Policy, attempt: &Attempt) -> Result<(), Refusal> {
+    if state.closed {
+        return Err(Reason::Closed.into());
+    }
+    if state.owner != Owner::New {
+        return Err(Reason::Owner { owner: state.owner }.into());
+    }
+    let holds = |hold: &&Hold| match (&hold.group, &attempt.groups) {
+        (Some(group), Some(groups)) => groups.contains(group),
+        _ => true,
+    };
+    if let Some(hold) = state.holds.iter().find(holds) {
+        let hold = hold.reason.clone();
+        return Err(Reason::Held { hold }.into());
+    }
+    if !policy.places.contains(&attempt.place) {
+        return Err(Reason::Place.into());
+    }
+    if policy.confirm_needed && !attempt.confirms {
+        return Err(Reason::ConfirmNeeded.into());
+    }
+    if policy.admission_needed && state.admitted != Some(true) {
+        let known = state.admitted.is_some();
+        return Err(Reason::NotAdmitted { known }.into());
+    }
+    let login = state.logins.get(&attempt.place.machine);
+    if !login.is_some_and(|it| it.usable && it.generation == attempt.login) {
+        return Err(Reason::Login.into());
+    }
+    Ok(())
+}
+
+fn valid(attempt: &Attempt) -> Result<(), Refusal> {
+    text("id", &attempt.id)?;
+    text("session", &attempt.session)?;
+    if attempt.number == 0 || attempt.number > LARGEST {
+        return Err(invalid("number"));
+    }
+    if (attempt.kind == Kind::Start) != attempt.worker.is_none() {
+        return Err(invalid("worker"));
+    }
+    if attempt
+        .groups
+        .as_ref()
+        .is_some_and(|groups| groups.is_empty() || groups.len() > 64)
+    {
+        return Err(invalid("groups"));
+    }
+    Ok(())
+}
+
+fn admit(
+    state: &mut State,
+    policy: &Policy,
+    now: &Now,
+    attempt: &Attempt,
+) -> Result<Answer, Refusal> {
+    let decided = may_be_admitted(state, policy, now, attempt);
+    let paced = match decided {
+        Ok(paced) => paced,
+        Err(refusal) => {
+            // It waits, for whatever reason: a recovery goes on.
+            let stamp = state.stamp(now);
+            if let Some(round) = &mut state.round {
+                round.wanted = stamp.clone();
+            }
+            if refusal.why == Reason::Pace && attempt.by != By::Unasked {
+                state.waited = Some(stamp);
+            }
+            return Err(refusal);
+        }
+    };
+    make_room(state, policy, now, &attempt.session)?;
+    let stamp = state.stamp(now);
+    let strangers = state.strangers;
+    let run = state.run;
+    let session = state
+        .sessions
+        .entry(attempt.session.clone())
+        .or_insert_with(|| {
+            let mut session = Session::default();
+            session.used.spent = strangers;
+            session
+        });
+    session.last = attempt.number;
+    match attempt.by {
+        By::Person => {
+            session.unasked = 0;
+            session.failed = 0;
+            if strangers {
+                session.used.spent = false;
+            }
+            if attempt.kind == Kind::Start {
+                session.person_run = Some(run);
+            }
+        }
+        By::Unasked if attempt.kind == Kind::Turn => session.unasked += 1,
+        By::Unasked | By::Program => {}
+    }
+    *session.slot(attempt.kind) = Some(Entry {
+        attempt: attempt.clone(),
+        stage: Stage::Reserved,
+        paced,
+        at: stamp.clone(),
+    });
+    if uses_points(attempt) {
+        let (points, all) = (policy.alone.session, policy.alone.account);
+        let mut used = std::mem::take(&mut session.used);
+        use_point(state, now, points, &mut used);
+        if let Some(session) = state.sessions.get_mut(&attempt.session) {
+            session.used = used;
+        }
+        let mut used = std::mem::take(&mut state.used);
+        use_point(state, now, all, &mut used);
+        state.used = used;
+    }
+    if attempt.kind == Kind::Start {
+        state.starts.push(stamp.clone());
+    }
+    if attempt.kind == Kind::Aside {
+        state.asides.push(stamp.clone());
+    }
+    if paced {
+        state.last_start = Some(stamp.clone());
+        if let Some(round) = &mut state.round {
+            round.had.insert(attempt.session.clone());
+        }
+    }
+    if attempt.by == By::Unasked {
+        state.last_unasked = Some(stamp);
+    }
+    Ok(Answer::Done)
+}
+
+fn uses_points(attempt: &Attempt) -> bool {
+    attempt.by != By::Person && attempt.kind != Kind::Start
+}
+
+/// Every rule, without a change. `true`: it had to wait for its turn.
+fn may_be_admitted(
+    state: &mut State,
+    policy: &Policy,
+    now: &Now,
+    attempt: &Attempt,
+) -> Result<bool, Refusal> {
+    valid(attempt)?;
+    let known = state.sessions.get(&attempt.session);
+    if attempt.number <= known.map_or(state.floor, |session| session.last) {
+        return Err(Reason::Repeated.into());
+    }
+    standing(state, policy, attempt)?;
+    let none = Session::default();
+    let session = known.unwrap_or(&none);
+    fits(session, attempt)?;
+    crash_loop(state, policy, now, session, attempt)?;
+    if attempt.by != By::Person {
+        alone(state, policy, now, known, attempt)?;
+    }
+    if attempt.kind == Kind::Aside {
+        aside(state, policy, now, attempt)?;
+    }
+    limits(state, policy, now, attempt)?;
+    state.starts = recent(state, now, &state.starts);
+    state.asides = recent(state, now, &state.asides);
+    pace(state, policy, now, attempt)
+}
+
+/// What the session already has, or needs to have.
+fn fits(session: &Session, attempt: &Attempt) -> Result<(), Refusal> {
+    if !session.carried.is_empty() {
+        return Err(Reason::Open.into());
+    }
+    if attempt.kind == Kind::Start {
+        return if session.idle() {
+            Ok(())
+        } else {
+            Err(Reason::Open.into())
+        };
+    }
+    let worker = session.start.as_ref().filter(|start| {
+        start.stage == Stage::Began
+            && Some(start.attempt.number) == attempt.worker
+            && start.attempt.login == attempt.login
+            && start.attempt.place == attempt.place
+    });
+    if worker.is_none() {
+        return Err(Reason::Worker.into());
+    }
+    if session.entry(attempt.kind).is_some() {
+        return Err(Reason::Open.into());
+    }
+    let runs = session
+        .turn
+        .as_ref()
+        .is_some_and(|turn| turn.stage == Stage::Began);
+    if attempt.kind == Kind::More && !runs {
+        return Err(Reason::Worker.into());
+    }
+    if attempt.kind == Kind::Turn && session.more.is_some() {
+        return Err(Reason::Open.into());
+    }
+    Ok(())
+}
+
+fn crash_loop(
+    state: &State,
+    policy: &Policy,
+    now: &Now,
+    session: &Session,
+    attempt: &Attempt,
+) -> Result<(), Refusal> {
+    if !state.looping {
+        return Ok(());
+    }
+    let passes = match (attempt.kind, attempt.by) {
+        (Kind::Start, By::Person) => {
+            policy.brake_lets_person && session.person_run != Some(state.run)
+        }
+        (Kind::Start, _) | (_, By::Unasked) => false,
+        (_, By::Person | By::Program) => true,
+    };
+    if passes {
+        return Ok(());
+    }
+    let rest = policy.brake_window_ms.saturating_sub(state.open_for(now));
+    Err(wait(Reason::CrashLoop, rest))
+}
+
+/// The limits of what no person sends.
+fn alone(
+    state: &State,
+    policy: &Policy,
+    now: &Now,
+    known: Option<&Session>,
+    attempt: &Attempt,
+) -> Result<(), Refusal> {
+    let limits = &policy.alone;
+    if attempt.kind == Kind::Aside {
+        return Err(Reason::PersonNeeded.into());
+    }
+    if known.is_some_and(|it| it.failed > limits.restarts) {
+        return Err(Reason::PersonNeeded.into());
+    }
+    if attempt.by == By::Unasked
+        && attempt.kind == Kind::Turn
+        && known.map_or(0, |it| it.unasked) >= limits.unasked_in_row
+    {
+        return Err(Reason::PersonNeeded.into());
+    }
+    if uses_points(attempt) {
+        let spent = known.map_or(state.strangers, |it| {
+            !has_point(state, now, limits.session, &it.used)
+        });
+        if spent || !has_point(state, now, limits.account, &state.used) {
+            return Err(Reason::Spent.into());
+        }
+    }
+    Ok(())
+}
+
+fn debt(state: &State, now: &Now, used: &Used) -> u64 {
+    let passed = used.at.as_ref().map_or(0, |at| state.since(at, now));
+    used.ms.saturating_sub(passed)
+}
+
+fn has_point(state: &State, now: &Now, points: Points, used: &Used) -> bool {
+    let all = u64::from(points.full).saturating_mul(points.back_ms);
+    !used.spent && debt(state, now, used).saturating_add(points.back_ms) <= all
+}
+
+fn use_point(state: &State, now: &Now, points: Points, used: &mut Used) {
+    used.ms = debt(state, now, used).saturating_add(points.back_ms);
+    used.at = Some(state.stamp(now));
+    // Kept now, so that no later restart forgets it.
+    used.spent |= !has_point(state, now, points, used);
+}
+
+fn aside(state: &State, policy: &Policy, now: &Now, attempt: &Attempt) -> Result<(), Refusal> {
+    if state.aside_unclear {
+        return Err(Reason::AsideUnclear.into());
+    }
+    let limits = policy.aside;
+    let busy = state
+        .sessions
+        .iter()
+        .any(|(id, it)| *id != attempt.session && it.aside.is_some());
+    if busy {
+        return Err(Reason::AsideLimit.into());
+    }
+    let rest =
+        |at: Option<&Stamp>, ms: u64| at.map_or(0, |at| ms.saturating_sub(state.since(at, now)));
+    let asked = recent(state, now, &state.asides);
+    let mut ms = rest(asked.last(), limits.gap_ms)
+        .max(rest(state.aside_failed.as_ref(), limits.after_failure_ms));
+    if asked.len() >= limits.per_hour as usize {
+        ms = ms.max(rest(asked.first(), HOUR_MS)).max(1);
+    }
+    if ms > 0 {
+        return Err(wait(Reason::AsideLimit, ms));
+    }
+    Ok(())
+}
+
+fn recent(state: &State, now: &Now, all: &[Stamp]) -> Vec<Stamp> {
+    all.iter()
+        .filter(|at| state.since(at, now) < HOUR_MS)
+        .cloned()
+        .collect()
+}
+
+fn limits(state: &State, policy: &Policy, now: &Now, attempt: &Attempt) -> Result<(), Refusal> {
+    let limits = policy.limits;
+    let count = |kind: Kind| {
+        let all = state.sessions.values();
+        all.filter(|session| session.entry(kind).is_some()).count()
+    };
+    match attempt.kind {
+        Kind::Start => {
+            if count(Kind::Start) >= limits.sessions_at_once as usize {
+                return Err(Reason::SessionsAtOnce.into());
+            }
+            let starts = recent(state, now, &state.starts);
+            if starts.len() >= limits.starts_per_hour as usize {
+                let first = starts.first().map_or(0, |at| state.since(at, now));
+                return Err(wait(Reason::StartsPerHour, HOUR_MS.saturating_sub(first)));
+            }
+        }
+        Kind::Turn if count(Kind::Turn) >= limits.turns_at_once as usize => {
+            return Err(Reason::TurnsAtOnce.into());
+        }
+        Kind::Turn | Kind::More | Kind::Aside => {}
+    }
+    Ok(())
+}
+
+/// Every start waits for its turn, and while the account recovers the first
+/// turn of each session as well. `true`: this one had to.
+fn pace(state: &State, policy: &Policy, now: &Now, attempt: &Attempt) -> Result<bool, Refusal> {
+    let first_turn = attempt.kind == Kind::Turn
+        && state
+            .round
+            .as_ref()
+            .is_some_and(|round| !round.had.contains(&attempt.session));
+    let paced = attempt.kind == Kind::Start || first_turn;
+    let since = |at: Option<&Stamp>| at.map_or(u64::MAX, |at| state.since(at, now));
+    let last = since(state.last_start.as_ref());
+    let mut rest = 0;
+    if paced {
+        rest = policy.first_start_ms.saturating_sub(state.open_for(now));
+        rest = rest.max(policy.start_gap_ms.saturating_sub(last));
+        if attempt.by != By::Person && state.round.is_some() {
+            rest = rest.max(policy.alone.recovery_gap_ms.saturating_sub(last));
+        }
+        // One that was admitted and has not left yet counts from its first
+        // byte, so nobody can know now how long to wait.
+        let leaving = state.sessions.values().any(|session| {
+            [Kind::Start, Kind::Turn].iter().any(|kind| {
+                session
+                    .entry(*kind)
+                    .is_some_and(|it| it.paced && it.stage == Stage::Reserved)
+            })
+        });
+        if leaving {
+            rest = rest.max(1);
+        }
+    }
+    if attempt.by == By::Unasked {
+        let gap = policy.alone.unasked_gap_ms;
+        rest = rest.max(gap.saturating_sub(since(state.last_unasked.as_ref())));
+        // Who was asked for goes first. One that still waits asks again soon.
+        let asked = policy.start_gap_ms.saturating_mul(2);
+        rest = rest.max(asked.saturating_sub(since(state.waited.as_ref())));
+    }
+    if rest > 0 {
+        return Err(wait(Reason::Pace, rest));
+    }
+    Ok(paced)
+}
+
+/// Forgets the idle session with the lowest number if there are too many.
+fn make_room(state: &mut State, policy: &Policy, now: &Now, id: &str) -> Result<(), Refusal> {
+    if state.sessions.contains_key(id) {
+        return Ok(());
+    }
+    while state.sessions.len() >= policy.limits.sessions_kept as usize {
+        let oldest = state
+            .sessions
+            .iter()
+            .filter(|(_, it)| {
+                it.idle()
+                    && it.failed == 0
+                    && it.unasked == 0
+                    && !it.used.spent
+                    && debt(state, now, &it.used) == 0
+            })
+            .min_by_key(|(_, it)| it.last)
+            .map(|(id, it)| (id.clone(), it.last));
+        let Some((oldest, last)) = oldest else {
+            return Err(Reason::SessionsKept.into());
+        };
+        state.sessions.remove(&oldest);
+        state.floor = state.floor.max(last);
+    }
+    Ok(())
+}
+
+/// The last look, directly before the first byte of an admitted attempt.
+///
+/// # Errors
+/// It must not leave any more.
+pub fn look(state: &State, policy: &Policy, now: &Now, attempt: &Attempt) -> Result<(), Refusal> {
+    standing(state, policy, attempt)?;
+    let entry = state
+        .sessions
+        .get(&attempt.session)
+        .and_then(|session| session.entry(attempt.kind))
+        .filter(|entry| entry.attempt == *attempt && entry.stage == Stage::Reserved)
+        .ok_or(Reason::Expired)?;
+    if entry.at.run != state.run || state.since(&entry.at, now) >= policy.lease_ms {
+        return Err(Reason::Expired.into());
+    }
+    Ok(())
+}
+
+/// The last writer on the Machine asks this before he passes the attempt on.
+/// It finds what changed since the last byte went into the stream here.
+///
+/// # Errors
+/// He must not pass it on. That proves that it was not written.
+pub fn confirm(state: &State, policy: &Policy, attempt: &Attempt) -> Result<(), Refusal> {
+    standing(state, policy, attempt)?;
+    state
+        .sessions
+        .get(&attempt.session)
+        .and_then(|session| session.entry(attempt.kind))
+        .filter(|it| it.attempt == *attempt && matches!(it.stage, Stage::Reserved | Stage::Sent))
+        .map(|_| ())
+        .ok_or_else(|| Reason::Expired.into())
+}
+
+fn report_of(state: &mut State, now: &Now, report: &Report) -> Answer {
+    let stamp = state.stamp(now);
+    let Some(session) = state.sessions.get_mut(&report.session) else {
+        return Answer::NoMatch;
+    };
+    if report.number == 0 {
+        // Of the old owner. Only an end settles it.
+        let ended = report.what == Reported::Ended && session.carried.remove(&report.id);
+        return if ended { Answer::Done } else { Answer::NoMatch };
+    }
+    let kind = [Kind::Start, Kind::Turn, Kind::More, Kind::Aside]
+        .into_iter()
+        .find(|kind| {
+            session.entry(*kind).is_some_and(|entry| {
+                entry.attempt.number == report.number && entry.attempt.id == report.id
+            })
+        });
+    let Some(kind) = kind else {
+        return Answer::NoMatch;
+    };
+    let slot = session.slot(kind);
+    let stage = slot.as_ref().map(|entry| entry.stage);
+    match (report.what, stage) {
+        (Reported::Began, Some(Stage::Began)) => return Answer::Same,
+        (Reported::Began, _) => {
+            if kind == Kind::More {
+                *slot = None;
+            } else if let Some(entry) = slot {
+                entry.stage = Stage::Began;
+            }
+        }
+        // While it is leaving only the one who writes knows.
+        (_, Some(Stage::Reserved)) | (Reported::NotWritten, Some(Stage::Began)) => {
+            return Answer::NoMatch;
+        }
+        (Reported::NotWritten | Reported::Ended, _) => *slot = None,
+        (Reported::Failed | Reported::Unclear, _) => {
+            *slot = None;
+            if kind == Kind::Aside {
+                state.aside_failed = Some(stamp);
+                state.aside_unclear |= report.what == Reported::Unclear;
+            } else {
+                session.failed = session.failed.saturating_add(1);
+            }
+        }
+    }
+    if kind == Kind::Start && session.start.is_none() {
+        // What the worker had begun ended with it. The rest stays open.
+        for kind in [Kind::Turn, Kind::Aside] {
+            let slot = session.slot(kind);
+            if slot.as_ref().is_some_and(|it| it.stage == Stage::Began) {
+                *slot = None;
+            }
+        }
+    }
+    Answer::Done
+}
+
+struct NewHold {
+    reason: String,
+    lift: Lift,
+    group: Option<String>,
+    login: Option<Login>,
+    for_ms: u64,
+}
+
+fn person_hold(reason: &str) -> NewHold {
+    NewHold {
+        reason: reason.into(),
+        lift: Lift::Person,
+        group: None,
+        login: None,
+        for_ms: 0,
+    }
+}
+
+/// Adds a hold, or renews the same one. Others stay as they are, and none
+/// becomes shorter.
+fn add_hold(state: &mut State, now: &Now, new: NewHold) {
+    let mut for_ms = new.for_ms;
+    let same = |hold: &Hold| {
+        hold.reason == new.reason
+            && hold.lift == new.lift
+            && hold.group == new.group
+            && hold.login.as_ref().map(|it| &it.machine) == new.login.as_ref().map(|it| &it.machine)
+    };
+    if let Some(at) = state.holds.iter().position(same) {
+        let old = state.holds.remove(at);
+        let same_clock =
+            old.since.run == state.run || (old.since.boot.is_some() && old.since.boot == now.boot);
+        let rest = if same_clock {
+            let passed = now.up_ms.saturating_sub(old.since.up_ms);
+            old.for_ms.saturating_sub(passed)
+        } else {
+            old.until_day_ms.saturating_sub(now.day_ms)
+        };
+        for_ms = for_ms.max(rest);
+    }
+    let mut hold = Hold {
+        id: state.next_hold,
+        reason: new.reason,
+        lift: new.lift,
+        group: new.group,
+        login: new.login,
+        since: state.stamp(now),
+        for_ms,
+        until_day_ms: now.day_ms.saturating_add(for_ms),
+    };
+    state.next_hold += 1;
+    if state.holds.len() >= MOST_HOLDS {
+        // Too many to tell apart: a person has to look at the account.
+        hold.lift = Lift::Person;
+        hold.group = None;
+        hold.reason = "too_many_holds".into();
+        state.holds.pop();
+    }
+    state.holds.push(hold);
+}
+
+fn signal_of(
+    state: &mut State,
+    policy: &Policy,
+    now: &Now,
+    signal: &Signal,
+) -> Result<Answer, Refusal> {
+    text("name", &signal.name)?;
+    if let Some(group) = &signal.group {
+        text("group", group)?;
+    }
+    let Some(rule) = policy.signals.get(&signal.name) else {
+        if policy.unlisted_signal_holds {
+            add_hold(state, now, person_hold("unlisted_signal"));
+            return Ok(Answer::Done);
+        }
+        return Ok(Answer::Unlisted);
+    };
+    let mut new = person_hold(&rule.reason);
+    match rule.lift {
+        Lift::Person => {}
+        Lift::Login => {
+            let known = signal
+                .login
+                .as_ref()
+                .and_then(|login| Some((login, state.logins.get(&login.machine)?.generation)));
+            match known {
+                Some((login, current)) if login.generation < current => return Ok(Answer::Late),
+                Some((login, current)) if login.generation == current => {
+                    new.lift = Lift::Login;
+                    new.login = Some(login.clone());
+                }
+                // Nobody can say which sign-in ends it.
+                _ => {}
+            }
+        }
+        Lift::Time => {
+            new.lift = Lift::Time;
+            new.for_ms = signal
+                .for_ms
+                .filter(|ms| *ms <= policy.longest_hold_ms)
+                .unwrap_or(rule.untold_ms)
+                .max(rule.least_ms);
+            if rule.by_group {
+                new.group.clone_from(&signal.group);
+            }
+        }
+    }
+    add_hold(state, now, new);
+    Ok(Answer::Done)
+}
+
+fn logged_in(
+    state: &mut State,
+    policy: &Policy,
+    now: &Now,
+    login: &Login,
+) -> Result<Answer, Refusal> {
+    if !policy
+        .places
+        .iter()
+        .any(|place| place.machine == login.machine)
+    {
+        return Err(Reason::Place.into());
+    }
+    if login.generation == 0 || login.generation > LARGEST {
+        return Err(invalid("generation"));
+    }
+    if let Some(known) = state.logins.get(&login.machine) {
+        if login.generation == known.generation && known.usable {
+            return Ok(Answer::Same);
+        }
+        if login.generation <= known.generation {
+            return Ok(Answer::Late);
+        }
+    }
+    state.logins.insert(
+        login.machine.clone(),
+        SignedIn {
+            generation: login.generation,
+            usable: true,
+        },
+    );
+    state.holds.retain(|hold| {
+        hold.lift != Lift::Login
+            || hold
+                .login
+                .as_ref()
+                .is_none_or(|it| it.machine != login.machine || it.generation >= login.generation)
+    });
+    // Somebody else may have signed in: ask again.
+    state.admitted = None;
+    recover(state, now);
+    Ok(Answer::Done)
+}
+
+fn handover(state: &mut State, policy: &Policy, now: &Now, step: &Step) -> Result<Answer, Refusal> {
+    let order = || Err(Reason::Order.into());
+    match step {
+        Step::GivenBack => {
+            if state.sessions.values().any(|session| {
+                [Kind::Start, Kind::Turn, Kind::More, Kind::Aside]
+                    .iter()
+                    .any(|kind| session.entry(*kind).is_some())
+            }) {
+                return Err(Reason::Open.into());
+            }
+            if state.owner == Owner::Old {
+                return Ok(Answer::Same);
+            }
+            if state.owner == Owner::Unknown {
+                return order();
+            }
+            state.owner = Owner::Old;
+            state.steps.clear();
+            // Two owners never use the same sign-in.
+            for login in state.logins.values_mut() {
+                login.usable = false;
+            }
+            return Ok(Answer::Done);
+        }
+        Step::OwnLogin { approval } => {
+            text("approval", approval)?;
+            if state.steps.last() == Some(step) {
+                return Ok(Answer::Same);
+            }
+            if !policy.own_login_allowed || !state.steps.is_empty() {
+                return order();
+            }
+            state.owner = Owner::New;
+        }
+        Step::Disabled { .. }
+        | Step::TurnsEnded { .. }
+        | Step::Uncertain { .. }
+        | Step::Recorded { .. }
+        | Step::Enabled => {
+            if state.steps.last() == Some(step) {
+                return Ok(Answer::Same);
+            }
+            let place = match step {
+                Step::Disabled { proof } => {
+                    text("proof", proof)?;
+                    0
+                }
+                Step::TurnsEnded { proof } => {
+                    text("proof", proof)?;
+                    1
+                }
+                Step::Uncertain { items } => {
+                    if items.len() > MOST_ITEMS {
+                        return Err(invalid("items"));
+                    }
+                    for item in items {
+                        text("session", &item.session)?;
+                        text("id", &item.id)?;
+                    }
+                    2
+                }
+                Step::Recorded { .. } => 3,
+                _ => 4,
+            };
+            if state.steps.len() != place || state.owner == Owner::New {
+                return order();
+            }
+            match step {
+                Step::Uncertain { items } => {
+                    for item in items {
+                        let session = state.sessions.entry(item.session.clone()).or_default();
+                        session.carried.insert(item.id.clone());
+                    }
+                }
+                Step::Recorded { carried } => record(state, policy, now, carried)?,
+                _ => {}
+            }
+            state.owner = if *step == Step::Enabled {
+                Owner::New
+            } else {
+                Owner::Moving
+            };
+        }
+    }
+    state.steps.push(step.clone());
+    if state.owner == Owner::New {
+        // The old owner may have started something a moment ago.
+        state.last_start = Some(state.stamp(now));
+        recover(state, now);
+    }
+    Ok(Answer::Done)
+}
+
+/// Takes over what the old owner knew. What it did not tell counts as the
+/// worst that could be true.
+fn record(state: &mut State, policy: &Policy, now: &Now, carried: &Carried) -> Result<(), Refusal> {
+    for (told, missing) in [
+        (&carried.holds, "holds_not_told"),
+        (&carried.usage_limits, "usage_limits_not_told"),
+    ] {
+        let Some(holds) = told else {
+            add_hold(state, now, person_hold(missing));
+            continue;
+        };
+        if holds.len() > MOST_HOLDS / 4 {
+            return Err(invalid("holds"));
+        }
+        for hold in holds {
+            text("reason", &hold.reason)?;
+            let mut new = person_hold(&hold.reason);
+            new.group.clone_from(&hold.group);
+            if let Some(ms) = hold.for_ms {
+                new.lift = Lift::Time;
+                new.for_ms = ms.min(LONGEST_MS);
+            }
+            add_hold(state, now, new);
+        }
+    }
+    if carried.verification_open != Some(false) {
+        add_hold(state, now, person_hold("verification_open"));
+    }
+    if carried.stops_open != Some(false) {
+        add_hold(state, now, person_hold("stop_orders_open"));
+    }
+    for login in &carried.logins {
+        logged_in(state, policy, now, login)?;
+    }
+    state.admitted = carried.admitted;
+    let stamp = state.stamp(now);
+    let times = |told: Option<u32>, most: u32| {
+        let count = told.unwrap_or(most).min(most) as usize;
+        vec![stamp.clone(); count]
+    };
+    state.starts = times(carried.starts_last_hour, policy.limits.starts_per_hour);
+    state.asides = times(carried.asides_last_hour, policy.aside.per_hour);
+    state.aside_unclear = carried.aside_unclear != Some(false);
+    let used = |told: Option<u32>, points: Points| {
+        let told = told.unwrap_or(points.full);
+        Used {
+            ms: u64::from(told.min(points.full)).saturating_mul(points.back_ms),
+            at: Some(stamp.clone()),
+            spent: told >= points.full,
+        }
+    };
+    state.used = used(carried.points_used, policy.alone.account);
+    state.strangers = carried.sessions.is_none();
+    let none = BTreeMap::new();
+    let told = carried.sessions.as_ref().unwrap_or(&none);
+    if told.len() > MOST_ITEMS {
+        return Err(invalid("sessions"));
+    }
+    for id in told.keys() {
+        text("session", id)?;
+        state.sessions.entry(id.clone()).or_default();
+    }
+    let unknown = CarriedSession::default();
+    for (id, session) in &mut state.sessions {
+        let told = told.get(id).unwrap_or(&unknown);
+        session.used = used(told.points_used, policy.alone.session);
+        session.unasked = told.unasked.unwrap_or(policy.alone.unasked_in_row);
+        session.failed = told.failed.unwrap_or(policy.alone.restarts + 1);
+    }
+    Ok(())
+}
