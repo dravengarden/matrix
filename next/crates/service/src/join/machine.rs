@@ -533,7 +533,11 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         }
         match self.service.checkout(&launch.session_id).map_err(storage)? {
             super::project::Checkout::Ready(path) if self.service.execution.is_none() => {
-                launch.cwd = path
+                launch.cwd = path;
+                launch.execution_binding = self
+                    .db()
+                    .read_with(|tx| super::project::colocated::selection(tx, machine, launch))
+                    .map_err(|_| Error::Untrusted)?;
             }
             super::project::Checkout::Legacy => {}
             _ => return Err(Error::Untrusted),
@@ -952,7 +956,14 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                             super::project::Checkout::Legacy => {}
                             super::project::Checkout::Ready(path)
                                 if path == v.binding.launch.cwd
-                                    && v.binding.launch.execution_binding.is_none() => {}
+                                    && super::project::colocated::selection(
+                                        tx,
+                                        self.route.machine(),
+                                        &v.binding.launch,
+                                    )
+                                    .is_ok_and(|expected| {
+                                        expected == v.binding.launch.execution_binding
+                                    }) => {}
                             _ => {
                                 refused = Some(Error::Untrusted);
                                 anyhow::bail!("project binding not admitted");

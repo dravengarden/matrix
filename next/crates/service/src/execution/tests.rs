@@ -495,7 +495,7 @@ fn online_pair(
     ));
     n.place("worker", &mut launch).unwrap();
     assert_eq!(launch.cwd, "/runtime");
-    assert_eq!(launch.execution_binding.as_deref(), Some(&binding()));
+    assert_eq!(launch.split_binding(), Some(&binding()));
     assert!(n.allowed("n-test", true));
     assert!(!n.allowed("n-test", false));
     let view = machine_link::View::new(machine_link::Session {
@@ -735,7 +735,7 @@ fn resume(restart: bool) {
     assert!(n.place("worker", &mut next).is_err());
     proof(&n, 1, Scope::from_binding(&binding()));
     n.place("worker", &mut next).unwrap();
-    assert_eq!(next.execution_binding.as_deref(), Some(&binding()));
+    assert_eq!(next.split_binding(), Some(&binding()));
     v.exited = false;
     v.binding.epoch += 1;
     v.binding.worker = Some("next".into());
@@ -908,13 +908,12 @@ fn recovery_rejects_unproven_owners() {
         match mismatch {
             0 => v.binding.worker = Some("stale".into()),
             1 => {
-                v.binding
-                    .launch
-                    .execution_binding
-                    .as_mut()
-                    .unwrap()
-                    .workspace
-                    .cwd = "/other".into()
+                let Some(machine_wire::execution::LaunchBinding::Split(b)) =
+                    v.binding.launch.execution_binding.as_deref_mut()
+                else {
+                    unreachable!()
+                };
+                b.workspace.cwd = "/other".into();
             }
             _ => {}
         }
@@ -1185,7 +1184,7 @@ fn recovery_after_a_cut_keeps_the_call_unknown_and_the_same_recovery_id() {
     }}),Action::Call{binding:b,command:Command::Describe,..} if *b==successor())
     );
     n.place("worker", &mut l).unwrap();
-    assert_eq!(l.execution_binding.as_deref(), Some(&successor()));
+    assert_eq!(l.split_binding(), Some(&successor()));
     v.binding.launch = l;
     v.binding.worker = Some("next".into());
     v.previous_worker = Some("current".into());

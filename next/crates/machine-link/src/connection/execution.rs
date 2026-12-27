@@ -100,7 +100,7 @@ impl<L: Ledger> Inner<L> {
             return Ok(());
         };
         if view.binding.worker.is_some()
-            || view.binding.launch.execution_binding.is_none()
+            || view.binding.launch.split_binding().is_none()
             || view.binding.launch.agent_no != agent
             || view.exited
             || view.unreachable
@@ -160,7 +160,7 @@ impl<L: Ledger> Inner<L> {
                     && !v.worker_fault
                     && !v.held
                     && v.previous_worker.as_ref() != Some(&request.worker_epoch)
-                    && v.binding.launch.execution_binding.as_deref() == Some(&request.binding)
+                    && v.binding.launch.split_binding() == Some(&request.binding)
                     && match &v.binding.worker {
                         // The relay knows whether an authenticated event already
                         // established an epoch. A request alone cannot do so.

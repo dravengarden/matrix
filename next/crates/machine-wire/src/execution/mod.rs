@@ -1,5 +1,7 @@
 //! Protocol 81 execution lane adapted from Matrix 68e580ad7ad79c634f211474a3e522253b27a265.
 //! Decode before the general event reader. Only the authenticated line owns routing.
+mod colocated;
+pub use colocated::*;
 mod environment;
 pub mod protocol;
 use crate::{FromPeer, Rejected, Rule};
