@@ -1810,3 +1810,5 @@ fn a_placeholder_is_not_proof_but_allows_personal_confirmation() {
     link.confirm_gone(&session("n-a", Some("w"))).unwrap();
     assert!(account(&store).sessions["n-a"].start.is_none());
 }
+#[path = "link/workers.rs"]
+mod workers;
