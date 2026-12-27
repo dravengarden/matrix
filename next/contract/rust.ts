@@ -27,7 +27,9 @@ function validate(d: Descriptor, type: string, field: string, value: string): st
     case "list": {
       const length = value + (t.kind === "text" ? ".chars().count()" : ".len()");
       const limit = guard(length + " > " + t.max, "length <= " + t.max, length);
-      if (t.kind === "text") return limit;
+      if (t.kind === "text") return t.nonblank === true
+        ? limit + guard(value + ".trim().is_empty()", "nonblank text", length)
+        : limit;
       const item = validate(d, t.item, field + "[]", "item");
       return item === "" ? limit : limit + "for item in &" + value + " {" + item + "}";
     }
