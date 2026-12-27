@@ -4626,6 +4626,9 @@
     "call:record_subagent_cancel_outcome": 2,
     "call:record_subagent_turn_delivery": 1
   },
+  "src/remote_runtime/trash.rs": {
+    "call:begin_folder_tx": 1
+  },
   "src/remote_runtime/wakeups.rs": {
     "call:schedule_asked_wakeup": 1
   },
