@@ -112,8 +112,9 @@ async fn new_launch_after_refused_start() -> Result<()> {
     let root = tempfile::tempdir()?;
     let db = Journal::create(&root.path().join("db"), &root.path().join("stamp"))?;
     Joined::install_events(&db)?;
-    let cat = catalog().await?;
-    let service = fixture_service(db.clone(), cat.clone(), "fixture".into());
+    let cat = catalog_for("codex").await?;
+    let service = fixture_service(db.clone(), cat.clone(), "fixture".into())
+        .with_login_generation(|| Some(1));
     let lab = Lab {
         root,
         db,
@@ -123,25 +124,38 @@ async fn new_launch_after_refused_start() -> Result<()> {
     };
     let link = lab.line();
     link.enroll(enrollment()).unwrap();
-    link.bind(session(SESSION, None)).unwrap();
+    link.bind(named(&lab.store)).unwrap();
     let peer = lab.peer();
     let c = open(&link, &peer, "one", vec![]);
-    call(&lab.service,json!({"tag":"create","provider":"fixture","session":SESSION,"operation":"one","first":"first"})).await?;
+    call(&lab.service,json!({"tag":"create","provider":"codex","session":SESSION,"operation":"one","first":"first"})).await?;
     let s = lab.service.reserve(SESSION)?.unwrap();
     let id = s.request().attempt.attempt_id.clone();
+    peer.refuse_start(MISSING, true);
     unknown(s.send(&link).await?);
-    let nack = frame(
-        json!({"type":"command_ack","session_id":SESSION,"command_id":format!("ensure:{SESSION}"),"accepted":false,"reason":"unhanded: provider package missing"}),
+    let frames = peer.replies();
+    assert_eq!(frames.len(), 2);
+    peer.deliver(&link, c, &frames[0], 3).unwrap();
+    unknown(lab.receipt(&id).unwrap());
+    assert!(
+        history(&lab.service).await?["summary"]["issue"]["reason"]
+            .as_str()
+            .unwrap_or_default()
+            .contains(MISSING)
     );
-    peer.deliver(&link, c, &nack, 3).unwrap();
+    peer.deliver(&link, c, &frames[1], 4).unwrap();
     assert!(matches!(lab.receipt(&id), Some(Outcome::NotWritten(_))));
     lab.service.recover(4).await?;
+    assert_eq!(
+        history(&lab.service).await?["summary"]["start"]["reason"],
+        MISSING
+    );
+    assert!(lab.service.reserve(SESSION)?.is_none());
     call(
         &lab.service,
         json!({"tag":"resume","operation":"res","session":SESSION}),
     )
     .await?;
-    let mut same = session(SESSION, None);
+    let mut same = named(&lab.store);
     same.epoch = 2;
     let mut fresh = same.clone();
     fresh.launch.provider_version = "2".into();
@@ -213,4 +227,72 @@ fn journal_refuses_altered_provider_before_claim() {
         );
         assert!(lab.db.attempt("start").unwrap().is_none());
     }
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn startup_exit_waits_for_ensure_reply_and_person() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let db = Journal::create(&root.path().join("db"), &root.path().join("stamp"))?;
+    Joined::install_events(&db)?;
+    let s = fixture_service(db.clone(), catalog().await?, "fixture".into());
+    let store = Store::default();
+    let link = Link::new(
+        "node".into(),
+        account::adapter(db.clone(), s.clone(), store.clone()),
+        store.clone(),
+    );
+    link.enroll(enrollment()).unwrap();
+    link.bind(session(SESSION, None)).unwrap();
+    let peer = Machine::new(&store, None);
+    let c = open(&link, &peer, "start", vec![]);
+    call(&s,json!({"tag":"create","provider":"fixture","session":SESSION,"operation":"one","first":"first"})).await?;
+    let start = s.reserve(SESSION)?.unwrap();
+    let id = start.request().attempt.attempt_id.clone();
+    unknown(start.send(&link).await?);
+    peer.deliver(&link, c, &snap("w", 1, "starting"), 3)
+        .unwrap();
+    peer.deliver(
+        &link,
+        c,
+        &event(0, json!({"event":"status","state":"crashed"})),
+        4,
+    )
+    .unwrap();
+    s.recover(5).await?;
+    let resume = json!({"tag":"resume","session":SESSION,"operation":"res"});
+    use service::http::Backend;
+    assert!(
+        s.execute(
+            Caller::Person {
+                subject: "reader".into()
+            },
+            serde_json::from_value(resume.clone())?
+        )
+        .await
+        .is_err()
+    );
+    let reason = "worker exited before readiness";
+    peer.deliver(
+        &link,
+        c,
+        &ack("ensure:n-a", false).replace("provider package missing", reason),
+        6,
+    )
+    .unwrap();
+    assert!(
+        history(&s).await?["summary"]["issue"]["reason"]
+            .as_str()
+            .unwrap_or_default()
+            .contains(reason)
+    );
+    assert_eq!(peer.commands().len(), 1);
+    call(&s, resume).await?;
+    link.bind(next_epoch()).unwrap();
+    assert_eq!(s.reserve(SESSION)?.unwrap().request().attempt.epoch, 2);
+    assert!(matches!(
+        db.attempt(&id)?.unwrap().2,
+        Some(Outcome::Unknown(_))
+    ));
+    Ok(())
 }

@@ -53,7 +53,9 @@ fn only_a_live_new_worker_can_take_a_start() {
         assert!(view.binding.worker.is_none() && !view.exited);
         link.disconnect(c).unwrap();
     }
-    let c = open(&link, &peer, "last", vec![snapshot("new", "running")]).unwrap();
+    let mut new = snapshot("new", "running");
+    new["launch"] = peer.commands()[0]["session"].clone();
+    let c = open(&link, &peer, "last", vec![new]).unwrap();
     assert_eq!(
         store
             .view("n-a")
@@ -67,7 +69,7 @@ fn only_a_live_new_worker_can_take_a_start() {
     peer.deliver(
         &link,
         c,
-        &event(0, json!({"event":"ready"})).replace("\"w\"", "\"new\""),
+        &event(0, json!({"event":"status","state":"running"})).replace("\"w\"", "\"new\""),
         5,
     )
     .unwrap();

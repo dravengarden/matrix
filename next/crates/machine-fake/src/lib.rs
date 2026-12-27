@@ -1,6 +1,7 @@
 //! Scripted text transport. Receipt storage outlives both endpoints. No sockets,
 //! clocks, external accounts or credentials are used.
 mod account;
+mod broker;
 mod records;
 use account_authority::{Authority, Signal, Stream};
 use machine_link::{
@@ -20,6 +21,8 @@ use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
 struct Durable {
+    broker: broker::Broker,
+    route: Option<(String, machine_wire::ProviderAccountId)>,
     records: records::Records,
     commit_barrier: Option<Arc<std::sync::Barrier>>,
     page_barrier: Option<Arc<std::sync::Barrier>>,
@@ -51,6 +54,10 @@ impl Default for Store {
 }
 
 impl Store {
+    pub fn route(&self, launch: &machine_wire::StartSession) {
+        self.0.lock().unwrap().route =
+            Some((launch.provider.clone(), launch.provider_account_id.clone()));
+    }
     /// The caller role in tests. The link cannot mint a committed attempt.
     pub fn approve(&self, mut request: Request) -> actor_contract::Attempt {
         let mut d = self.0.lock().unwrap();
@@ -247,7 +254,10 @@ impl Machine {
     ) -> Result<(), Error> {
         let cut = self.trace.lock().unwrap().cross(Direction::Incoming, text);
         let result = match cut {
-            Ok(_) => link.receive(conn, text, now),
+            Ok(_) => {
+                self.store.0.lock().unwrap().broker.observe(text);
+                link.receive(conn, text, now)
+            }
             Err(error) => Err(error),
         };
         if cut != Ok(false) {
@@ -318,16 +328,38 @@ impl Stream for Machine {
 impl Machine {
     fn send(&mut self, text: &str) -> Result<(), Error> {
         let value: Value = serde_json::from_str(text).map_err(|_| Error::Protocol)?;
+        if value["type"] == "command" {
+            assert!(matches!(
+                value["command"]["command"].as_str(),
+                Some("begin_native_login" | "query_native_profile" | "cancel_login_request")
+            ));
+        }
         if value["frame"]["type"] == "core_command" {
             assert!(self.store.leased());
-            assert_ne!(value["frame"]["command"]["command"], "stop_session");
+            assert!(!matches!(
+                value["frame"]["command"]["command"].as_str(),
+                Some(
+                    "stop_session"
+                        | "drain_crashed_worker"
+                        | "quiesce_account_session"
+                        | "drain_session"
+                )
+            ));
         }
-        if self
+        let cut = self
             .trace
             .lock()
             .unwrap()
-            .cross(Direction::Outgoing, text)?
-        {
+            .cross(Direction::Outgoing, text)?;
+        if value["frame"]["type"] == "core_command" {
+            self.store
+                .0
+                .lock()
+                .unwrap()
+                .broker
+                .command(&value["frame"]["command"]);
+        }
+        if cut {
             return Err(Error::Closed);
         }
         Ok(())

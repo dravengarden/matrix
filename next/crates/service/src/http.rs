@@ -12,6 +12,8 @@ use axum::{
 };
 use std::sync::Arc;
 
+pub(crate) const IN_PROGRESS: &str = "still in progress";
+
 /// Installed per request by trusted sign-in middleware only. No wire decoder.
 /// An agent remains a program even when acting on behalf of a person.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -103,6 +105,9 @@ async fn command<B: Backend>(
             if response.matches_request(&request) && !matches!(response, Response::Problem(_)) =>
         {
             (StatusCode::OK, Json(response))
+        }
+        Err(error) if error.rule == IN_PROGRESS => {
+            (StatusCode::CONFLICT, Json(Response::Problem(error)))
         }
         Err(error) if request.key().is_some() && !error.rule.starts_with("not accepted: ") => (
             StatusCode::INTERNAL_SERVER_ERROR,

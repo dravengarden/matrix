@@ -2,6 +2,7 @@ mod absence;
 mod delivery;
 mod evidence;
 mod silence;
+mod snapshot;
 use super::{Channel, Error, Ledger, wire};
 use actor_contract::Outcome;
 use machine_wire::{
@@ -44,6 +45,13 @@ struct Candidate {
     created: Instant,
 }
 
+// A broker placeholder may replace a crashed worker in the inventory.
+// Evidence that this launch could have run must outlive that snapshot.
+struct SentStart {
+    attempt: String,
+    saw_worker: bool,
+}
+
 pub(super) struct Inner<L> {
     pub ledger: L,
     machine: String,
@@ -57,6 +65,8 @@ pub(super) struct Inner<L> {
     alarm: Option<std::sync::mpsc::SyncSender<()>>,
     evidence: absence::Evidence,
     phase: Phase,
+    tested_build: bool,
+    starts: BTreeMap<String, SentStart>,
     workers: BTreeMap<String, WorkerSnapshot>,
     pending: Option<String>,
     controls: std::collections::VecDeque<delivery::Control>,
@@ -111,6 +121,8 @@ impl<L: Ledger> Link<L> {
                 alarm: None,
                 evidence: Default::default(),
                 phase: Phase::Closed,
+                tested_build: false,
+                starts: BTreeMap::new(),
                 workers: BTreeMap::new(),
                 pending: None,
                 controls: Default::default(),
@@ -231,6 +243,7 @@ impl<L: Ledger> Inner<L> {
         self.controls.clear();
         self.phase = Phase::Closed;
         self.socket = None;
+        self.starts.clear();
         self.workers.clear();
         if authenticated {
             self.recover()?;
@@ -326,6 +339,9 @@ impl<L: Ledger> Inner<L> {
         self.close()?;
         self.recover()?;
         self.retry_reports()?;
+        self.tested_build = hello.host_build == "0.1.0"
+            && hello.max_protocol == 81
+            && hello.max_runtime_protocol == 13;
         self.connection = id;
         self.socket = Some(socket);
         self.last_frame = (self.clock)();
@@ -359,6 +375,11 @@ impl<L: Ledger> Inner<L> {
         self.evidence.snapshot(&worker);
         let id = worker.session_id.clone();
         if worker.worker_epoch == format!("broker-{id}") {
+            if worker.state == machine_wire::WorkerState::Crashed
+                && let Some(detail) = &worker.exit_detail
+            {
+                self.start_failure(&id, detail, None)?;
+            }
             self.invalidate(&id);
             self.workers.remove(&id);
             if let Some(old) = self.ledger.view(&id)?
@@ -381,6 +402,9 @@ impl<L: Ledger> Inner<L> {
         };
         if old.previous_worker.as_ref() == Some(&worker.worker_epoch) {
             return Ok(());
+        }
+        if let Some(start) = self.starts.get_mut(&id) {
+            start.saw_worker = true;
         }
         self.invalidate(&id);
         if worker.worker_epoch.is_empty()
@@ -408,8 +432,17 @@ impl<L: Ledger> Inner<L> {
             }
             bound.binding.worker = Some(worker.worker_epoch.clone());
         }
+        if old.binding.worker.is_none() {
+            bound.start_failure = None;
+        }
         if !bound.accepts(&worker) {
             return self.isolate(&id);
+        }
+        if !bound.exited
+            && worker.last_runtime_seq >= bound.position
+            && let Some(native) = &worker.agent_session_id
+        {
+            bound.thread(native, worker.native_thread_materialized != Some(false));
         }
         bound.worker_fault = false;
         bound.unreachable = !bound.exited && !wire::live(&worker);
@@ -433,6 +466,19 @@ impl<L: Ledger> Inner<L> {
             return Err(Error::Limit);
         }
         let frame = machine_wire::decode_from(machine_wire::FromPeer::Machine, text);
+        // Optional protocol messages must not tear down an authenticated line.
+        // Retain only a fixed marker. Unknown data may contain private fields.
+        match &frame {
+            Err(_) if machine_wire::extension(text, &self.machine) => {
+                return self.ledger.keep("unknown frame");
+            }
+            Ok(MachineFrame::Event { event }) if event.private_reply() => return Ok(()),
+            Err(_) => {
+                self.ledger.keep("invalid frame")?;
+                return Err(Error::UnknownFrame);
+            }
+            _ => {}
+        }
         if let Ok(MachineFrame::Runtime {
             frame:
                 Frame::WorkerEvent {
@@ -522,6 +568,19 @@ impl<L: Ledger> Inner<L> {
                 reason,
                 ..
             } => {
+                if command_id == format!("ensure:{session_id}") {
+                    if !accepted {
+                        self.ledger.keep(text)?;
+                        self.start_failure(
+                            &session_id,
+                            reason
+                                .as_deref()
+                                .unwrap_or("Start refused without a reason"),
+                            Some(text),
+                        )?;
+                    }
+                    return Ok(());
+                }
                 if accepted {
                     return self.control_reply(&session_id, &command_id, false, text);
                 }
@@ -573,6 +632,9 @@ impl<L: Ledger> Inner<L> {
         event: Option<&machine_wire::RuntimeEvent>,
         text: &str,
     ) -> Result<(), Error> {
+        if let Some(start) = self.starts.get_mut(&session_id) {
+            start.saw_worker = true;
+        }
         let Some(worker) = self.workers.get_mut(&session_id) else {
             return self.ledger.keep(text);
         };
@@ -609,6 +671,11 @@ impl<L: Ledger> Inner<L> {
                 return Err(Error::Conflict);
             }
         } else {
+            if runtime_seq >= worker.last_runtime_seq
+                && let Some(e) = event
+            {
+                snapshot::observe(worker, e);
+            }
             self.invalidate(&session_id);
             self.append(&stream, source)?;
         }

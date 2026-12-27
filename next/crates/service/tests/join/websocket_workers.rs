@@ -13,7 +13,11 @@ async fn inventory(host: &Process, key: &Path, enc: &str, worker: Value) -> Resu
 }
 
 async fn create(host: &Process, ws: &mut Socket, id: &str) -> Result<Value> {
-    api(host,&json!({"tag":"create","session":id,"operation":"one","provider":"fixture","first":"first"})).await?;
+    api(
+        host,
+        &json!({"tag":"create","session":id,"operation":"one","provider":"codex","first":"first"}),
+    )
+    .await?;
     next(ws, "ensure_session").await
 }
 async fn next(ws: &mut Socket, kind: &str) -> Result<Value> {
@@ -25,7 +29,7 @@ async fn ready(ws: &mut Socket, start: &Value, epoch: &str) -> Result<Value> {
     w["worker_epoch"] = json!(epoch);
     w["generation"] = start["session"]["generation"].clone();
     send(ws, json!({"type":"snapshot","worker":w})).await?;
-    send(ws,json!({"type":"worker_event","session_id":start["session"]["session_id"],"worker_epoch":epoch,"runtime_seq":1,"event":{"event":"ready"}})).await?;
+    send(ws,json!({"type":"worker_event","session_id":start["session"]["session_id"],"worker_epoch":epoch,"runtime_seq":1,"event":{"event":"status","state":"running"}})).await?;
     next(ws, "prompt").await
 }
 
@@ -61,24 +65,30 @@ async fn resume(change: bool) -> Result<()> {
     event(
         &mut ws,
         2,
-        json!({"event":"turn_started","command_id":id,"turn_id":id}),
+        json!({"event":"agent_session_id","agent_session_id":"thread","materialized":true}),
     )
     .await?;
     event(
         &mut ws,
         3,
-        json!({"event":"turn_ended","turn_id":id,"stop_reason":"end_turn"}),
+        json!({"event":"turn_started","command_id":id,"turn_id":id}),
     )
     .await?;
     event(
         &mut ws,
         4,
+        json!({"event":"turn_ended","turn_id":id,"stop_reason":"end_turn"}),
+    )
+    .await?;
+    event(
+        &mut ws,
+        5,
         json!({"event":"status","state":"exited","detail":null}),
     )
     .await?;
     loop {
         let msg = read(&mut ws).await?;
-        if msg["frame"]["type"] == "ack" && msg["frame"]["runtime_seq"] == 4 {
+        if msg["frame"]["type"] == "ack" && msg["frame"]["runtime_seq"] == 5 {
             break;
         }
     }
@@ -106,13 +116,14 @@ async fn resume(change: bool) -> Result<()> {
     })
     .await?;
     let fresh = next(&mut ws, "ensure_session").await?;
+    assert_eq!(fresh["session"]["agent_session_id"], "thread");
     if change {
         assert_eq!(fresh["session"]["generation"], "build2");
     }
     drop(ws);
     let mut old = snapshot(&start);
     old["state"] = json!("exited");
-    old["last_runtime_seq"] = json!(4);
+    old["last_runtime_seq"] = json!(5);
     let mut ws = inventory(&host, &key, &enc, old).await?;
     assert_eq!(
         ready(&mut ws, &fresh, "w2").await?["content"][0]["text"],
@@ -149,7 +160,7 @@ async fn h5_untrusted_snapshot_is_local() -> Result<()> {
             bad["launch"]["cwd"] = json!("/other");
         }
         send(&mut ws, json!({"type":"snapshot","worker":bad})).await?;
-        event(&mut ws, 1, json!({"event":"ready"})).await?;
+        event(&mut ws, 1, json!({"event":"status","state":"running"})).await?;
         let other = create(&host, &mut ws, "n-b").await?;
         assert_eq!(other["session"]["session_id"], "n-b");
         let page = api(&host, &json!({"tag":"history","session":"n-a"})).await?;

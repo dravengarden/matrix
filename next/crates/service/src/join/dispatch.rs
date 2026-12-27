@@ -234,6 +234,43 @@ impl Joined {
         Ok(self.check(session, turn, reg, intake)?.item)
     }
 
+    // Only an unambiguous rejection in the original Machine frame may
+    // cross a hold. Option IDs and labels have no intrinsic meaning.
+    pub(crate) fn is_denial(&self, r: &machine_link::Request) -> Result<bool> {
+        let Action::Permission {
+            request, option, ..
+        } = &r.action
+        else {
+            return Ok(false);
+        };
+        let session = &r.attempt.session;
+        let candidate = self
+            .reserve(session)?
+            .filter(|c| c.request() == r)
+            .context("stale answer")?;
+        let input = self.message(session, &candidate.item)?;
+        let sequence = input["sequence"].as_u64().context("missing question")?;
+        let attempt: String = self.db.read_with(|tx| {
+            Ok(tx.query_row(
+                "SELECT attempt FROM service_begin JOIN service_runs USING(session,worker)
+             WHERE session=? AND epoch=? AND exited=0 ORDER BY position DESC LIMIT 1",
+                (session, r.attempt.epoch),
+                |row| row.get(0),
+            )?)
+        })?;
+        let q = self.recorded_question(session, &attempt, sequence)?;
+        ensure!(q["request_id"] == *request, "wrong question");
+        let mut matches = q["options"]
+            .as_array()
+            .context("missing options")?
+            .iter()
+            .filter(|o| o["option_id"] == *option);
+        Ok(matches!(
+            matches.next().and_then(|o| o["kind"].as_str()),
+            Some("reject_once" | "reject_always")
+        ) && matches.next().is_none())
+    }
+
     /// Each sweep includes effects from earlier turns, even after a restart.
     pub fn reserve(&self, session: &str) -> Result<Option<Reservation>> {
         let ending = self.pending_end(session)?;
@@ -282,7 +319,7 @@ impl Joined {
         if matches!(
             effect.kind.as_str(),
             "start_worker" | "write_prompt" | "answer_permission"
-        ) && self.check_provider(&reg).is_err()
+        ) && (self.check_provider(&reg).is_err() || self.login_block(session, &reg)?.is_some())
         {
             return Ok(None);
         }
@@ -445,11 +482,15 @@ impl Joined {
         link: &machine_link::Link<MachineJournal<R>>,
         session: &str,
         held: bool,
+        bind: &impl Fn(&machine_link::Request) -> bool,
     ) -> Result<()> {
         let Some(candidate) = self.reserve(session)? else {
             return Ok(());
         };
         if held && !matches!(candidate.request.action, Action::Cancel | Action::Hibernate) {
+            return Ok(());
+        }
+        if !bind(candidate.request()) {
             return Ok(());
         }
         let id = candidate.request.attempt.attempt_id.clone();
@@ -465,17 +506,27 @@ impl Joined {
     pub async fn dispatch_until<R: MachineRoute>(
         &self,
         link: &machine_link::Link<MachineJournal<R>>,
+        stop: tokio::sync::watch::Receiver<bool>,
+    ) -> Result<()> {
+        self.dispatch_bound(link, stop, |_| true).await
+    }
+
+    pub(crate) async fn dispatch_bound<R: MachineRoute>(
+        &self,
+        link: &machine_link::Link<MachineJournal<R>>,
         mut stop: tokio::sync::watch::Receiver<bool>,
+        bind: impl Fn(&machine_link::Request) -> bool,
     ) -> Result<()> {
         while !*stop.borrow() && stop.has_changed().is_ok() {
             if !self.db.needs_review() {
                 let pending = self.recover((self.now)()).await?;
+                self.recovered();
                 for session in self.pending_sessions()? {
                     if *stop.borrow() || stop.has_changed().is_err() {
                         return Ok(());
                     }
                     let held = pending.binary_search(&session).is_ok();
-                    match self.dispatch_one(link, &session, held).await {
+                    match self.dispatch_one(link, &session, held, &bind).await {
                         Ok(()) if !held => self.dispatch_status(&session, false)?,
                         Ok(()) => {}
                         Err(_) => self.dispatch_status(&session, true)?,

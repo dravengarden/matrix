@@ -32,8 +32,13 @@ impl Scene {
         unknown(lab.service.reserve(SESSION)?.unwrap().send(&link).await?);
         link.bind(session(SESSION, Some("w"))).unwrap();
         peer.deliver(&link, c, &snap("w", 0, "running"), 3).unwrap();
-        peer.deliver(&link, c, &event(0, json!({"event":"ready"})), 4)
-            .unwrap();
+        peer.deliver(
+            &link,
+            c,
+            &event(0, json!({"event":"status","state":"running"})),
+            4,
+        )
+        .unwrap();
         lab.service.recover(5).await?;
         let p = lab.service.reserve(SESSION)?.unwrap();
         let turn = p.request().attempt.attempt_id.clone();
@@ -173,8 +178,7 @@ async fn question_and_prompt(prompt_first: bool) -> Result<()> {
         }
         other => panic!("{other:?}"),
     }
-    let (a, b) = tokio::join!(call(svc, prompt()), call(svc, prompt()));
-    assert_eq!(a?, b?);
+    concurrent_posts(svc).await?;
     let page = call(svc, lookup_next()).await?;
     let items = page["record"]["items"].as_array().unwrap();
     assert_eq!(items.len(), 1);
@@ -217,8 +221,7 @@ async fn question_and_prompt(prompt_first: bool) -> Result<()> {
 async fn overlap_two_http_requests_for_one_operation_share_the_receipt() -> Result<()> {
     let s = Scene::new().await?;
     let svc = &s.lab.service;
-    let (a, b) = tokio::join!(call(svc, prompt()), call(svc, prompt()));
-    assert_eq!(a?, b?);
+    concurrent_posts(svc).await?;
     let mut changed = prompt();
     changed["text"] = json!("different");
     let (status, body) = post(svc, changed).await?;
@@ -550,5 +553,22 @@ async fn long_open_question_allows_a_durable_queued_prompt() -> Result<()> {
             .count(),
         1
     );
+    Ok(())
+}
+
+async fn concurrent_posts(svc: &Joined) -> Result<()> {
+    let (a, b) = tokio::join!(post(svc, prompt()), post(svc, prompt()));
+    let receipt = call(svc, prompt()).await?;
+    let mut accepted = 0;
+    for (status, reply) in [a?, b?] {
+        if status == 200 {
+            assert_eq!(serde_json::to_value(reply)?, receipt);
+            accepted += 1;
+        } else {
+            assert_eq!(status, 409);
+            assert!(matches!(reply,Response::Problem(e) if e.rule=="still in progress"));
+        }
+    }
+    assert!(accepted >= 1);
     Ok(())
 }

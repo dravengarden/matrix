@@ -44,7 +44,7 @@ pub trait MachineRoute: Send {
     type Guard: machine_link::Gate;
     fn machine(&self) -> &str;
     fn admission(&self, request: &Request) -> Result<Admission, Error>;
-    fn policy(&self) -> (ac::Policy, ac::Now);
+    fn policy(&self) -> Option<(ac::Policy, ac::Now)>;
     fn guard(&self, request: &Request) -> Result<Self::Guard, Error>;
     /// Request a stop for workers on this account without re-entering the link.
     fn stop_workers(&self, account: &str);
@@ -125,6 +125,24 @@ pub(super) fn check_source(tx: &Transaction<'_>, attempt: &a::Attempt, worker: &
         );
     }
     Ok(())
+}
+
+pub(super) fn start_id(tx: &Transaction<'_>, b: &Session) -> Result<Option<String>> {
+    let id: Option<String> = tx
+        .query_row(
+            "SELECT id FROM attempts JOIN link_targets ON id=attempt_id
+                 WHERE scope=? AND destination=? AND epoch=? AND action=?
+                 ORDER BY number DESC LIMIT 1",
+            (
+                &b.account,
+                &b.launch.session_id,
+                b.epoch,
+                serde_json::to_vec(&Action::Start)?,
+            ),
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(id)
 }
 
 pub(super) fn receipt(tx: &Transaction<'_>, scope: &str, id: &str) -> Result<Option<Receipt>> {
@@ -369,7 +387,12 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         if machine != self.route.machine() {
             return Err(Error::Untrusted);
         }
-        Ok(vec![self.service.scope.clone()])
+        Ok(self
+            .route
+            .policy()
+            .map(|_| self.service.scope.clone())
+            .into_iter()
+            .collect())
     }
     fn admission(&self, request: &Request) -> Result<Admission, Error> {
         let candidate = self.candidate(request)?;
@@ -381,7 +404,7 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
     }
     fn preflight(&self, account: &str, attempt: &ac::Attempt) -> Result<(), Error> {
         let mut state = self.authority.state(account).map_err(|_| Error::Account)?;
-        let (policy, now) = self.route.policy();
+        let (policy, now) = self.route.policy().ok_or(Error::Account)?;
         ac::apply(
             &mut state,
             &policy,
@@ -461,6 +484,15 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         self.db()
             .write_with(|tx| {
                 if let Some(old) = prior
+                    && old.binding.launch.provider_auth_generation
+                        != next.binding.launch.provider_auth_generation
+                {
+                    let reg = Joined::registration_in(tx, &old.binding.launch.session_id)?;
+                    if reg.is_none_or(|reg| self.service.pins_login(&reg)) {
+                        return Err(transcript::Error::Conflict.into());
+                    }
+                }
+                if let Some(old) = prior
                     && old.binding.epoch != next.binding.epoch
                     && let Some(w) = &old.binding.worker
                 {
@@ -484,6 +516,9 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         Ok(())
     }
     fn view(&self, session: &str) -> Result<Option<View>, Error> {
+        if self.route.policy().is_none() {
+            return Ok(None);
+        }
         self.db().read_with(|tx| view(tx, session)).map_err(storage)
     }
     fn receipt(&self, id: &str) -> Result<Option<Receipt>, Error> {
@@ -494,20 +529,7 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
     fn start_for(&self, b: &Session) -> Result<Option<Receipt>, Error> {
         self.db()
             .read_with(|tx| {
-                let id: Option<String> = tx
-                    .query_row(
-                        "SELECT id FROM attempts JOIN link_targets ON id=attempt_id
-                 WHERE scope=? AND destination=? AND epoch=? AND action=?
-                 ORDER BY number DESC LIMIT 1",
-                        (
-                            &b.account,
-                            &b.launch.session_id,
-                            b.epoch,
-                            serde_json::to_vec(&Action::Start)?,
-                        ),
-                        |r| r.get(0),
-                    )
-                    .optional()?;
+                let id = start_id(tx, b)?;
                 match id {
                     Some(id) => receipt(tx, &b.account, &id),
                     None => Ok(None),
@@ -519,7 +541,8 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         let candidate = self.candidate(request)?;
         let a = &request.attempt;
         if (request.action == Action::Cancel && candidate.target != v.turn)
-            || (request.action == Action::Hibernate && candidate.target != v.binding.worker)
+            || (request.action == Action::Hibernate
+                && candidate.target.as_deref() != Some(&v.end_epoch()))
         {
             return Err(Error::Stale);
         }

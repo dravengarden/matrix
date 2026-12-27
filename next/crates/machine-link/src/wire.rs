@@ -47,12 +47,11 @@ pub fn command(
             session: stream.binding.launch.clone(),
         }
     } else if req.action == Action::Hibernate
-        && stream.unreachable
-        && stream.binding.worker.is_some()
+        && (stream.unreachable || stream.binding.worker.is_none())
         && !snapshot.is_some_and(live)
     {
         CoreCommand::HibernateSession {
-            expected_worker_epoch: stream.binding.worker.clone(),
+            expected_worker_epoch: Some(stream.end_epoch()),
             session_id,
             command_id,
         }
@@ -85,11 +84,23 @@ pub fn command(
                 observe_subagents: false,
                 acknowledged_uncertain_sequence: None,
             },
-            Action::Hibernate if idle => CoreCommand::HibernateSession {
-                session_id,
-                command_id,
-                expected_worker_epoch: Some(worker_epoch),
-            },
+            Action::Hibernate
+                if idle
+                    && stream.permissions.is_empty()
+                    && !s.native_cycle_active
+                    && s.native_cycle_id.is_none()
+                    && (if s.reports_worker_pins {
+                        s.worker_pinned_background_tasks
+                    } else {
+                        s.background_tasks
+                    }) == Some(0) =>
+            {
+                CoreCommand::HibernateSession {
+                    session_id,
+                    command_id,
+                    expected_worker_epoch: Some(worker_epoch),
+                }
+            }
             Action::Cancel => {
                 let turn_id = stream.turn().ok_or(Error::Stale)?.to_owned();
                 CoreCommand::CancelTurn {

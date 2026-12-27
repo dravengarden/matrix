@@ -57,6 +57,16 @@ pub struct View {
     /// A snapshot lost this route. Only positive exit evidence releases the worker.
     #[serde(default)]
     pub unreachable: bool,
+    /// Observed provider identity, kept separate from the immutable launch.
+    #[serde(default)]
+    pub(crate) native: Option<String>,
+    #[serde(default)]
+    pub(crate) materialized: bool,
+    #[serde(default)]
+    pub(crate) conversation: bool,
+    /// Private diagnostic for the current launch. Never evidence of delivery.
+    #[serde(default)]
+    pub start_failure: Option<(String, String)>,
     pub position: u64,
     pub turn: Option<String>,
     pub permissions: BTreeSet<String>,
@@ -84,10 +94,14 @@ impl View {
         }
 
         Ok(Self {
+            native: session.launch.agent_session_id.clone(),
+            materialized: session.launch.agent_session_id.is_some(),
+            conversation: session.launch.agent_session_id.is_some(),
             binding: session,
             previous_worker: None,
             worker_fault: false,
             unreachable: false,
+            start_failure: None,
             position: 0,
             turn: None,
             permissions: BTreeSet::new(),
@@ -96,6 +110,29 @@ impl View {
             ready: None,
         })
     }
+    /// For a start without a known worker, never send an unqualified
+    /// Hibernate. The broker checks absence before comparing epochs. This
+    /// local marker cannot match a real worker or authorize its termination.
+    pub fn end_epoch(&self) -> String {
+        self.binding
+            .worker
+            .clone()
+            .unwrap_or_else(|| format!("unbound-start-{}", self.binding.epoch))
+    }
+    pub fn missing_conversation(&self) -> bool {
+        self.conversation
+            && (!self.materialized || self.native.as_ref().is_none_or(|id| id.trim().is_empty()))
+    }
+
+    pub(crate) fn thread(&mut self, id: &str, materialized: bool) {
+        if self.native.as_deref() != Some(id) {
+            self.native = Some(id.to_owned());
+            self.materialized = false;
+        }
+        self.materialized |= materialized;
+        self.conversation |= materialized;
+    }
+
     pub fn cursor(&self) -> u64 {
         self.position
     }
@@ -104,7 +141,14 @@ impl View {
             && s.session_id == self.binding.launch.session_id
             && s.agent_no == self.binding.launch.agent_no
             && s.generation == self.binding.launch.generation
-            && s.launch.as_ref() == Some(&self.binding.launch)
+            && s.launch.as_ref().is_some_and(|l| {
+                // The worker declares the behavior of its installed generation.
+                // The digest already pins it. A start never sets this field.
+                let mut l = l.clone();
+                l.provider_behavior
+                    .clone_from(&self.binding.launch.provider_behavior);
+                l == self.binding.launch
+            })
     }
     pub fn turn(&self) -> Option<&str> {
         self.turn.as_deref()

@@ -27,6 +27,7 @@ struct Writer<'a, L: Ledger> {
     conn: Connection,
     finished: bool,
     started: bool,
+    start: Option<&'a Attempt>,
 }
 
 impl<L: Ledger> Stream for Writer<'_, L> {
@@ -68,8 +69,21 @@ impl<L: Ledger> Stream for Writer<'_, L> {
             // A disconnect must wake us even if the socket never wakes again.
             *waiter = Some(cx.waker().clone());
         }
-        if matches!(result, Poll::Ready(Ok(n)) if n > 0) {
+        if let Poll::Ready(Ok(n)) = result
+            && n > 0
+        {
             self.started = true;
+            if n == bytes.len()
+                && let Some(a) = self.start
+            {
+                i.starts.insert(
+                    a.session.clone(),
+                    super::SentStart {
+                        attempt: a.attempt_id.clone(),
+                        saw_worker: false,
+                    },
+                );
+            }
         }
         result
     }
@@ -117,6 +131,7 @@ impl<L: Ledger> Link<L> {
             conn,
             finished: false,
             started: false,
+            start: (req.action == Action::Start).then_some(attempt),
         };
         // A busy account keeps this one claim. Sleep outside the link
         // lock. Only admission is retried, never the send.
@@ -357,5 +372,49 @@ impl<L: Ledger> Inner<L> {
             frame,
             conn: self.connection,
         })))
+    }
+}
+impl<L: Ledger> Link<L> {
+    /// Send only native device-login controls on the exact proven line.
+    /// Never queue a begin behind a partially written attempt.
+    pub fn login(
+        &self,
+        conn: Connection,
+        command: machine_wire::MachineCommand,
+    ) -> Result<(), Error> {
+        use machine_wire::MachineCommand::*;
+        let allowed = match &command {
+            BeginNativeLogin {
+                provider,
+                account_id,
+                spec,
+                ..
+            } => {
+                provider == "codex"
+                    && !account_id.is_default()
+                    && spec.generation > 0
+                    && spec.method == "chatgpt-subscription"
+            }
+            QueryNativeProfile {
+                provider,
+                account_id,
+                generation,
+                ..
+            } => provider == "codex" && !account_id.is_default() && *generation > 0,
+            CancelLoginRequest { .. } => true,
+            _ => false,
+        };
+        if !allowed {
+            return Err(Error::Protocol);
+        }
+        self.with(|i| {
+            if i.connection != conn {
+                return Err(Error::Stale);
+            }
+            if i.phase != Phase::Online || i.pending.is_some() {
+                return Err(Error::Busy);
+            }
+            i.send(machine_wire::MachineFrame::Command { command })
+        })
     }
 }

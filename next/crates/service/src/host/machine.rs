@@ -1,0 +1,425 @@
+use super::storage::{Adapter, Route};
+use super::{Config, now, trust::Keys};
+use anyhow::{Context, Result, ensure};
+use axum::{
+    Json, Router,
+    extract::{DefaultBodyLimit, Request, State},
+    http::StatusCode,
+    response::IntoResponse,
+    routing::{get, post},
+};
+use futures_util::{Sink, Stream};
+use futures_util::{SinkExt, StreamExt};
+use hyper_util::rt::TokioIo;
+use ledger::Journal;
+use std::{future::poll_fn, pin::Pin};
+use tokio::io::AsyncReadExt;
+use tokio::io::AsyncWrite;
+use tokio_tungstenite::tungstenite::protocol::frame::{
+    Frame,
+    coding::{Data, OpCode},
+};
+use tokio_tungstenite::{
+    WebSocketStream,
+    tungstenite::{
+        Message,
+        handshake::server::create_response_with_body,
+        protocol::{CloseFrame, Role, WebSocketConfig, frame::coding::CloseCode},
+    },
+};
+type Socket = TokioIo<hyper::upgrade::Upgraded>;
+type WebSocket = WebSocketStream<Socket>;
+use machine_link::{Challenge, Channel, Connection, Error, Link, Trust};
+use machine_wire::{FromPeer, MAX_FRAME_BYTES, MachineEnrollResponse, MachineFrame};
+use std::{
+    collections::BTreeMap,
+    io,
+    sync::{Arc, Mutex},
+    task::{Context as Task, Poll},
+    time::Duration,
+};
+use tokio::{
+    sync::{oneshot, watch},
+    task::spawn_blocking,
+    time::timeout,
+};
+
+const PROOF: Duration = Duration::from_secs(10);
+const CLOCK_SKEW: Duration = Duration::from_secs(10);
+const TOO_LARGE: &str = "Machine hello exceeds 65535 bytes";
+const SILENCE: Duration = Duration::from_secs(30);
+
+// The account lease covers the actual socket poll. A buffered Sink could
+// accept a command before the first byte leaves. Never finish a short frame
+// on a later grant or interleave it with a control frame.
+struct Controls {
+    challenge: Option<String>,
+    socket: Arc<Mutex<WebSocket>>,
+    closed: Option<oneshot::Sender<()>>,
+}
+impl Controls {
+    fn write(&mut self, cx: &mut Task<'_>, bytes: &[u8]) -> Poll<io::Result<usize>> {
+        if self.closed.is_none() {
+            return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
+        }
+        let mut ws = self.socket.lock().unwrap();
+        match Pin::new(&mut *ws).poll_flush(cx) {
+            Poll::Pending => return Poll::Pending,
+            Poll::Ready(Err(_)) => {
+                self.closed.take();
+                return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
+            }
+            Poll::Ready(Ok(())) => {}
+        }
+        let mut frame = Vec::with_capacity(bytes.len() + 10);
+        Frame::message(bytes.to_vec(), OpCode::Data(Data::Text), true)
+            .format(&mut frame)
+            .map_err(io::Error::other)?;
+        match Pin::new(ws.get_mut()).poll_write(cx, &frame) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Ok(n)) if n == frame.len() => Poll::Ready(Ok(bytes.len())),
+            Poll::Ready(_) => {
+                self.closed.take();
+                Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()))
+            }
+        }
+    }
+}
+impl Channel for Controls {
+    fn control(&mut self, text: &str) -> Result<(), Error> {
+        if let Some(sent) = self.challenge.take() {
+            return if text == sent {
+                Ok(())
+            } else {
+                Err(Error::Protocol)
+            };
+        }
+        match self.write(
+            &mut Task::from_waker(std::task::Waker::noop()),
+            text.as_bytes(),
+        ) {
+            Poll::Ready(Ok(_)) => Ok(()),
+            _ => Err(Error::Closed),
+        }
+    }
+}
+impl account_authority::Stream for Controls {
+    fn poll_write(&mut self, cx: &mut Task<'_>, bytes: &[u8]) -> Poll<io::Result<usize>> {
+        self.write(cx, bytes)
+    }
+}
+
+struct Presence {
+    active: Option<Connection>,
+    away: Option<u64>,
+}
+struct Peer {
+    route: Route,
+    link: Link<Adapter>,
+    presence: Mutex<Presence>,
+}
+pub(super) struct Machines {
+    peers: BTreeMap<String, Arc<Peer>>,
+    keys: Keys,
+    db: Journal,
+    stop: watch::Receiver<bool>,
+}
+impl Machines {
+    pub fn new(
+        cfg: &Config,
+        db: Journal,
+        stop: watch::Receiver<bool>,
+        make: impl Fn(&str) -> Route,
+    ) -> Result<Arc<Self>> {
+        let keys = Keys::open(cfg)?;
+        let peers = cfg
+            .machines
+            .keys()
+            .map(|id| {
+                let route = make(id);
+                (
+                    id.clone(),
+                    Arc::new(Peer {
+                        link: Link::new(id.clone(), route.journal(), keys.clone()),
+                        route,
+                        presence: Mutex::new(Presence {
+                            active: None,
+                            away: Some(now()),
+                        }),
+                    }),
+                )
+            })
+            .collect();
+        Ok(Arc::new(Self {
+            peers,
+            keys,
+            db,
+            stop,
+        }))
+    }
+
+    pub fn link(&self, id: &str) -> &Link<Adapter> {
+        &self.peers[id].link
+    }
+    pub fn login(
+        &self,
+        machine: &str,
+        cmd: crate::account_client::generated::AccountCommand,
+        who: &str,
+    ) -> Result<Option<crate::account_client::generated::LoginView>> {
+        let peer = self.peers.get(machine).context("unknown Machine")?;
+        let state = peer.presence.lock().unwrap();
+        let active = state
+            .active
+            .filter(|_| state.away.is_none() && !*self.stop.borrow() && !self.db.needs_review());
+        peer.route.login().context("login unavailable")?.operate(
+            &peer.route,
+            cmd,
+            who,
+            active.is_some(),
+            &|c| active.is_some_and(|id| peer.link.login(id, c).is_ok()),
+        )
+    }
+    pub fn away(&self) -> BTreeMap<String, Option<u64>> {
+        self.peers
+            .iter()
+            .map(|(id, p)| (id.clone(), p.presence.lock().unwrap().away))
+            .collect()
+    }
+
+    pub fn routes(self: Arc<Self>) -> Router {
+        Router::new()
+            .route(
+                "/api/machine/enroll",
+                post(enroll).layer(DefaultBodyLimit::max(16384)),
+            )
+            .route("/api/machine/connect", get(connect))
+            .with_state(self)
+    }
+
+    async fn serve(&self, io: Socket) -> Result<()> {
+        let random = || -> Result<String> {
+            let mut bytes = [0; 32];
+            getrandom::fill(&mut bytes).map_err(|_| anyhow::anyhow!("no randomness"))?;
+            Ok(super::trust::digest(&format!("{bytes:?}")))
+        };
+        // Only the signed wall-clock expiry includes skew. The service
+        // enforces the original proof budget with its monotonic clock.
+        let deadline = tokio::time::Instant::now() + PROOF;
+        let challenge = Challenge {
+            id: random()?,
+            nonce: random()?,
+            expires_at_ms: (now() + (PROOF + CLOCK_SKEW).as_millis() as u64) as i64,
+        };
+        let sent = machine_wire::encode(&MachineFrame::Challenge {
+            challenge_id: challenge.id.clone(),
+            nonce: challenge.nonce.clone(),
+            expires_at_ms: challenge.expires_at_ms,
+            proof_version: 3,
+        })
+        .map_err(|_| anyhow::anyhow!("challenge"))?;
+        let (ws, text) = tokio::time::timeout_at(deadline, hello_frame(io, &sent)).await??;
+        let (tx, mut rx) = oneshot::channel();
+        let ws = Arc::new(Mutex::new(ws));
+        let socket = ws.clone();
+        let keys = self.keys.clone();
+        let MachineFrame::Hello { hello, .. } = machine_wire::decode_from(FromPeer::Machine, &text)
+            .map_err(|_| anyhow::anyhow!("bad hello"))?
+        else {
+            anyhow::bail!("expected hello")
+        };
+        let peer = self
+            .peers
+            .get(&hello.machine_id)
+            .context("unknown Machine")?
+            .clone();
+        let (session, access) = spawn_blocking(move || {
+            // An unproven challenger must never evict the live connection.
+            let access = keys.check(&challenge, &hello)?;
+            ensure!(
+                hello.connection_mode == machine_wire::ConnectionMode::OutboundTls,
+                "remote mode required"
+            );
+            let mut state = peer.presence.lock().unwrap();
+            ensure!(
+                tokio::time::Instant::now() < deadline && (now() as i64) < challenge.expires_at_ms,
+                "expired challenge"
+            );
+            if let Some(old) = state.active.take() {
+                state.away = Some(now());
+                let _ = peer.link.disconnect(old);
+            }
+            let id = peer
+                .link
+                .connect(
+                    Controls {
+                        challenge: Some(sent),
+                        socket,
+                        closed: Some(tx),
+                    },
+                    challenge,
+                    now() as i64,
+                )
+                .map_err(|_| anyhow::anyhow!("link unavailable"))?;
+            peer.link
+                .receive(id, &text, now() as i64)
+                .map_err(|_| anyhow::anyhow!("proof refused"))?;
+            if let Some(login) = peer.route.login() {
+                login.disconnected();
+                login.inventory(&hello.plugins);
+            }
+            state.active = Some(id);
+            drop(state);
+            Ok::<_, anyhow::Error>((Session { peer, id }, access))
+        })
+        .await??;
+        let revoked = access.revoked();
+        tokio::pin!(revoked);
+        let mut deadline = tokio::time::Instant::now() + SILENCE;
+        loop {
+            tokio::select! {
+                biased;
+                _=&mut revoked=>break,
+                _=tokio::time::sleep_until(deadline)=>break,
+                _=&mut rx=>break,
+                frame=poll_fn(|cx|Pin::new(&mut *ws.lock().unwrap()).poll_next(cx))=>{
+                    match frame {
+                        Some(Ok(Message::Text(text)))=>{
+                            deadline=tokio::time::Instant::now()+SILENCE;
+                            let peer=session.peer.clone();
+                            let id=session.id;
+                            spawn_blocking(move||{
+                                let mut state=peer.presence.lock().unwrap();
+                                if state.active!=Some(id){return Err(Error::Stale)}
+                                peer.link.receive(id,&text,now() as i64)?;
+                                let decoded=machine_wire::decode(&text);
+                                if let Ok(MachineFrame::Event{event})=&decoded && let Some(login)=peer.route.login(){
+                                    let _=login.event(&peer.route,event,&text);
+                                }
+                                if let Ok(MachineFrame::Runtime{frame})=decoded{
+                                    if matches!(frame,machine_wire::Frame::Welcome{..}) {
+                                        state.away=None;
+                                        if let Some(login)=peer.route.login(){
+                                            let _=login.reconnect(&|c|peer.link.login(id,c).is_ok());
+                                        }
+                                    }
+                                    peer.route.wake();
+                                }
+                                Ok::<_,Error>(())
+                            }).await?.map_err(|_|anyhow::anyhow!("link closed"))?;
+                        }
+                        Some(Ok(Message::Ping(_) | Message::Pong(_)))=>{},
+                        _=>break,
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+struct Session {
+    peer: Arc<Peer>,
+    id: Connection,
+}
+impl Drop for Session {
+    fn drop(&mut self) {
+        let mut state = self.peer.presence.lock().unwrap();
+        if state.active == Some(self.id) {
+            let _ = self.peer.link.disconnect(self.id);
+            if let Some(login) = self.peer.route.login() {
+                login.disconnected()
+            }
+            state.active = None;
+            state.away.get_or_insert_with(now);
+        }
+    }
+}
+async fn enroll(
+    State(host): State<Arc<Machines>>,
+    text: String,
+) -> Result<Json<MachineEnrollResponse>, StatusCode> {
+    let req = machine_wire::decode_enroll_request(&text).map_err(|_| StatusCode::BAD_REQUEST)?;
+    spawn_blocking(move || {
+        if host.db.needs_review() || *host.stop.borrow() {
+            return Err(StatusCode::SERVICE_UNAVAILABLE);
+        }
+        host.keys
+            .clone()
+            .enroll(req)
+            .map(Json)
+            .map_err(|_| StatusCode::FORBIDDEN)
+    })
+    .await
+    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+}
+
+// Check the first frame header before tungstenite reserves its declared
+// payload. Replay the header to the normal decoder, preserving read-ahead.
+async fn hello_frame(io: Socket, challenge: &str) -> Result<(WebSocket, String)> {
+    let mut ws = WebSocket::from_raw_socket(
+        io,
+        Role::Server,
+        Some(WebSocketConfig::default().read_buffer_size(4096)),
+    )
+    .await;
+    ws.send(Message::Text(challenge.to_owned().into())).await?;
+    let mut io = ws.into_inner();
+    let mut prefix = vec![0; 2];
+    io.read_exact(&mut prefix).await?;
+    // FIN, text, no extensions, masked. A 64-bit length cannot be a small hello.
+    ensure!(
+        prefix[0] == 0x81 && prefix[1] & 0x80 != 0,
+        "expected one text frame"
+    );
+    match prefix[1] & 0x7f {
+        // A canonical 64-bit length starts at 65536. Refuse on the
+        // length marker alone, even if the peer withholds the payload.
+        127 => {
+            eprintln!("{TOO_LARGE}");
+            let mut ws = WebSocket::from_raw_socket(io, Role::Server, None).await;
+            ws.close(Some(CloseFrame {
+                code: CloseCode::Size,
+                reason: TOO_LARGE.into(),
+            }))
+            .await?;
+            anyhow::bail!(TOO_LARGE)
+        }
+        126 => {
+            let length = io.read_u16().await?;
+            prefix.extend(length.to_be_bytes());
+        }
+        _ => {}
+    }
+    let config = WebSocketConfig::default()
+        .read_buffer_size(4096)
+        .max_frame_size(Some(MAX_FRAME_BYTES))
+        .max_message_size(Some(MAX_FRAME_BYTES));
+    let mut ws = WebSocket::from_partially_read(io, prefix, Role::Server, Some(config)).await;
+    let Some(Ok(Message::Text(text))) = ws.next().await else {
+        anyhow::bail!("expected hello")
+    };
+    Ok((ws, text.to_string()))
+}
+
+async fn connect(State(host): State<Arc<Machines>>, mut request: Request) -> impl IntoResponse {
+    if host.db.needs_review() || *host.stop.borrow() {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    let Ok(response) = create_response_with_body(&request, axum::body::Body::empty) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let upgrade = hyper::upgrade::on(&mut request);
+    tokio::spawn(async move {
+        let mut stop = host.stop.clone();
+        tokio::select! {
+            _=stop.wait_for(|v|*v)=>{},
+            _=async {
+                if let Ok(Ok(io))=timeout(PROOF,upgrade).await{
+                    let _=host.serve(TokioIo::new(io)).await;
+                }
+            }=>{},
+        }
+    });
+    response
+}

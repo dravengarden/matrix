@@ -31,14 +31,35 @@ impl Joined {
         }
     }
 
-    pub(super) fn issue(&self, session: &str, provider: &str) -> Result<Option<InputIssue>> {
+    pub(super) fn issue(&self, session: &str, reg: &Registration) -> Result<Option<InputIssue>> {
         if let Some(v) = self.db.read_with(|tx| machine::view(tx, session))? {
-            if !Self::permits_launch(provider, &v.binding.launch.provider) {
+            if !Self::permits_launch(&reg.provider, &v.binding.launch.provider) {
                 return Ok(Some(InputIssue {
                     input_id: format!("provider:{}", v.binding.epoch),
                     state: IssueState::Held,
                     reason: "Check the worker route. This session cannot use its launch provider."
                         .into(),
+                }));
+            }
+            if let Some(reason) = self.login_reason(reg, &v.binding) {
+                return Ok(Some(InputIssue {
+                    input_id: format!("login:{}", v.binding.epoch),
+                    state: IssueState::Held,
+                    reason: reason.into(),
+                }));
+            }
+            if v.exited && v.missing_conversation() {
+                return Ok(Some(InputIssue{input_id:format!("thread:{}",v.binding.epoch),state:IssueState::Held,
+                    reason:"The previous provider conversation cannot be resumed. No new worker was started.".into()}));
+            }
+            if let Some((input_id, detail)) = v.start_failure {
+                if let Some(issue) = self.end_issue(session)? {
+                    return Ok(Some(issue));
+                }
+                return Ok(Some(InputIssue {
+                    input_id,
+                    state: IssueState::Held,
+                    reason: format!("Machine start failed. {detail}"),
                 }));
             }
             if v.worker_fault {
@@ -79,6 +100,14 @@ impl Joined {
     }
 
     pub(super) fn private_issue(owner: &Principal, summary: &mut Summary) {
+        if matches!(owner, Principal::Person(_))
+            && let Start::Refused(r) = &mut summary.start
+            && let Some(issue) = &summary.issue
+            && issue.input_id == r.reason
+            && let Some(detail) = issue.reason.strip_prefix("Machine start failed. ")
+        {
+            r.reason = detail.into();
+        }
         if let Principal::Agent(_) = owner
             && let Some(issue) = &mut summary.issue
         {
@@ -281,6 +310,7 @@ impl Joined {
         }
         if !self.db.needs_review() {
             self.retire_closed(now, &mut pending).await?;
+            self.end_account_workers(&mut pending)?;
             self.continue_ends(&mut pending)?;
         }
         pending.sort();
