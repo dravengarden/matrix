@@ -7,6 +7,7 @@ export type Field = {
 };
 
 export type Shape =
+  | { readonly kind: "json"; readonly max: number }
   | { readonly kind: "text"; readonly max: number; readonly nonblank?: boolean }
   | { readonly kind: "token"; readonly max: number; readonly first: string; readonly rest: string }
   | { readonly kind: "int"; readonly min: number; readonly max: number }
@@ -126,6 +127,7 @@ export function validate(d: Descriptor): void {
       case "finite":
         fractions.add(name);
         break;
+      case "json":
       case "text":
       case "bool":
       case "int64":

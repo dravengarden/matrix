@@ -1,0 +1,290 @@
+use super::*;
+use axum::{
+    Extension,
+    body::{Body, to_bytes},
+    http::Request as HttpRequest,
+};
+use futures_util::StreamExt;
+use tower::ServiceExt;
+
+fn fixture(count: usize) -> Result<(tempfile::TempDir, Joined)> {
+    let root = tempfile::tempdir()?;
+    let db = Journal::create(&root.path().join("db"), &root.path().join("stamp"))?;
+    Joined::install_events(&db)?;
+    db.write_with(|tx| {
+        for n in 0..count {
+            let reg = json!({"owner":{"Person":"reader"},"provider":"fixture","digest":"digest","creation":"one"});
+            tx.execute("INSERT INTO service_sessions VALUES(?,?)",(format!("n-{n}"),serde_json::to_vec(&reg)?))?;
+        }
+        Ok(())
+    })?;
+    Ok((root, Joined::new(db, Arc::default(), "fixture".into())))
+}
+async fn post(s: &Joined, path: &str, value: Value, person: bool) -> axum::response::Response {
+    let caller = if person {
+        Caller::Person {
+            subject: "reader".into(),
+        }
+    } else {
+        Caller::AgentSession {
+            session: "n-0".into(),
+        }
+    };
+    s.clone()
+        .read_routes()
+        .layer(Extension(caller))
+        .oneshot(
+            HttpRequest::post(path)
+                .header("content-type", "application/json")
+                .body(Body::from(value.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+}
+async fn page(s: &Joined, body: Value) -> Transcript {
+    let r = post(s, "/v1/transcript", body, true).await;
+    assert_eq!(r.status(), 200);
+    serde_json::from_slice(&to_bytes(r.into_body(), 8 << 20).await.unwrap()).unwrap()
+}
+#[tokio::test]
+async fn pages() -> Result<()> {
+    let (_root, s) = fixture(1)?;
+    assert!(page(&s, json!({"session":"n-0"})).await.events.is_empty());
+    Ok(())
+}
+#[tokio::test(start_paused = true)]
+async fn notices() -> Result<()> {
+    let (_root, s) = fixture(1)?;
+    let r = post(&s, "/v1/watch", json!({}), true).await;
+    assert_eq!(r.status(), 200);
+    assert_eq!(r.headers()["content-type"], "application/x-ndjson");
+    let mut lines = r.into_body().into_data_stream();
+    assert_eq!(lines.next().await.unwrap()?, "{}\n");
+    for _ in 0..300 {
+        s.changed("n-0");
+    }
+    assert_eq!(lines.next().await.unwrap()?, "{}\n");
+    s.changed("n-1");
+    assert_eq!(lines.next().await.unwrap()?, "{\"session\":\"n-1\"}\n");
+    tokio::time::advance(std::time::Duration::from_secs(10)).await;
+    assert_eq!(lines.next().await.unwrap()?, "{}\n");
+    Ok(())
+}
+#[tokio::test]
+async fn entire_list() -> Result<()> {
+    let (_root, s) = fixture(200)?;
+    let Response::Listing(list) = s
+        .execute(
+            Caller::Person {
+                subject: "reader".into(),
+            },
+            serde_json::from_value(json!({"tag":"list"}))?,
+        )
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(list.sessions.len(), 200);
+    assert_eq!(list.next, None);
+    Ok(())
+}
+
+fn raw(epoch: &str, seq: u64) -> String {
+    let update = if seq == 2 {
+        "user_message_chunk"
+    } else {
+        "agent_message_chunk"
+    };
+    format!(
+        " {} ",
+        json!({"type":"runtime","frame":{"type":"worker_event","session_id":"n-0","worker_epoch":epoch,"runtime_seq":seq,
+ "event":{"event":"update","cmid":"attempt","update":{"sessionUpdate":update,"content":{"type":"text","text":seq.to_string()}}}}})
+    )
+}
+
+#[tokio::test]
+async fn twenty_thousand_frames() -> Result<()> {
+    let (_root, s) = fixture(1)?;
+    s.db.write_with(|tx| {
+        for epoch in ["z", "a"] {
+            tx.execute(
+                "INSERT INTO transcript_heads VALUES('n-0',?,10000,10000,10000,0)",
+                [epoch],
+            )?;
+            tx.execute(
+                "INSERT INTO transcript_streams(session,epoch) VALUES('n-0',?)",
+                [epoch],
+            )?;
+            let mut add = tx.prepare("INSERT INTO transcript_events VALUES('n-0',?,?,?)")?;
+            for seq in 1..=10000 {
+                add.execute((epoch, seq, raw(epoch, seq)))?;
+            }
+        }
+        tx.execute(
+            "INSERT INTO service_ops VALUES('n-0','command:original',?,'attempt')",
+            [b"{}".to_vec()],
+        )?;
+        tx.execute(
+            "INSERT INTO service_begin VALUES('attempt','n-0','z',1)",
+            [],
+        )?;
+        Ok(())
+    })?;
+    Joined::install_events(&s.db)?;
+    Joined::install_events(&s.db)?;
+    let mut after = 0;
+    while after < 20000 {
+        let p = page(&s, json!({"session":"n-0","after":after})).await;
+        assert_eq!((p.first, p.last), (1, 20000));
+        assert!((1..=128).contains(&p.events.len()));
+        for e in p.events {
+            after += 1;
+            assert_eq!(e.position, after);
+            assert_eq!(
+                e.frame,
+                raw(
+                    if after <= 10000 { "z" } else { "a" },
+                    (after - 1) % 10000 + 1
+                )
+            );
+            assert_eq!(e.prompt.as_deref(), (after == 2).then_some("original"));
+        }
+    }
+    let mut before = 20001;
+    while before > 1 {
+        let p = page(&s, json!({"session":"n-0","before":before})).await;
+        assert!(!p.events.is_empty());
+        for e in p.events.iter().rev() {
+            before -= 1;
+            assert_eq!(e.position, before);
+        }
+    }
+    let newest = page(&s, json!({"session":"n-0","limit":1})).await;
+    assert_eq!(newest.events[0].position, 20000);
+    Ok(())
+}
+
+#[tokio::test]
+async fn private_and_strict() -> Result<()> {
+    let (_root, s) = fixture(1)?;
+    for p in ["/v1/transcript", "/v1/watch"] {
+        assert_eq!(
+            post(&s, p, json!({"session":"n-0"}), false).await.status(),
+            403
+        );
+    }
+    for ask in [
+        json!({"session":"n-0","before":1,"after":0}),
+        json!({"session":"n-0","limit":0}),
+        json!({"session":"n-0","limit":129}),
+        json!({"session":"n-0","x":1}),
+    ] {
+        assert_eq!(post(&s, "/v1/transcript", ask, true).await.status(), 422);
+    }
+    assert_eq!(
+        post(&s, "/v1/transcript", json!({"session":"n-b"}), true)
+            .await
+            .status(),
+        409
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn live_and_late() -> Result<()> {
+    let (_root, s) = fixture(1)?;
+    let r = post(&s, "/v1/watch", json!({}), true).await;
+    let mut lines = r.into_body().into_data_stream();
+    assert_eq!(lines.next().await.unwrap()?, "{}\n");
+    for (epoch, n) in [("z", 1), ("a", 1), ("z", 2)] {
+        s.db.write_with(|tx| {
+            transcript::Stream::new("n-0", epoch)?.receive(tx, raw(epoch, n))?;
+            Ok(())
+        })?;
+        s.follow("n-0", epoch, n + 1).await?;
+        assert_eq!(
+            tokio::time::timeout(std::time::Duration::from_secs(1), lines.next())
+                .await?
+                .unwrap()?,
+            "{\"session\":\"n-0\"}\n"
+        );
+    }
+    let p = page(&s, json!({"session":"n-0"})).await;
+    assert_eq!(
+        p.events.iter().map(|e| &e.frame).collect::<Vec<_>>(),
+        [&raw("z", 1), &raw("a", 1), &raw("z", 2)]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn one_large_event_is_never_skipped() -> Result<()> {
+    let (_root, s) = fixture(1)?;
+    let large = raw("z", 1).replace(
+        "\"text\":\"1\"",
+        &format!("\"text\":\"{}\"", "x".repeat(crate::MAX_RESPONSE)),
+    );
+    s.db.write_with(|tx| {
+        let stream = transcript::Stream::new("n-0", "z")?;
+        stream.receive(tx, large.clone())?;
+        stream.receive(tx, raw("z", 2))?;
+        Ok(())
+    })?;
+    s.follow("n-0", "z", 2).await?;
+    let p = page(&s, json!({"session":"n-0","after":0})).await;
+    assert_eq!(p.last, 2);
+    assert_eq!(p.events.len(), 1);
+    assert_eq!(p.events[0].frame, large);
+    assert_eq!(page(&s, json!({"session":"n-0"})).await.events.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn generated_limits() {
+    for text in [
+        r#"{"session":"n-a","before":9007199254740992}"#,
+        r#"{"session":"n-a","after":null}"#,
+        r#"{"session":"n-a","limit":129}"#,
+    ] {
+        assert!(serde_json::from_str::<TranscriptAsk>(text).is_err());
+    }
+    let mut summary = json!({"session":"n-a","provider":"fixture","start":{"tag":"ready"},"title":"a","created_ms":0,"changed_ms":1,"last":2,"activity":"idle","approvals":0,"questions":0,"queued":1,"options":[{"id":"model","values":[1,true,null]}]});
+    let row: Summary = serde_json::from_value(summary.clone()).unwrap();
+    assert_eq!(serde_json::to_value(row).unwrap(), summary);
+    summary["options"] = json!("🌱".repeat(4096));
+    assert!(serde_json::from_value::<Summary>(summary).is_err());
+}
+
+#[tokio::test]
+async fn metadata_uses_only_applied_frames() -> Result<()> {
+    let (_root, s) = fixture(1)?;
+    let options = json!([{"id":"mode","values":["fast","slow"]}]);
+    let stream = transcript::Stream::new("n-0", "z")?;
+    for (n, event) in [
+        (1, json!({"event":"context_usage","used":51,"size":1024})),
+        (2, json!({"event":"config_options","options":options})),
+        (4, json!({"event":"context_usage","used":103,"size":1024})),
+    ] {
+        let mut frame: Value = serde_json::from_str(&raw("z", n))?;
+        frame["frame"]["event"] = event;
+        s.db.write_with(|tx| {
+            stream.receive(tx, frame.to_string())?;
+            Ok(())
+        })?;
+    }
+    s.follow("n-0", "z", 1234).await?;
+    let reg = s.registration("n-0")?;
+    let summary = s.summary("n-0", &reg)?;
+    assert_eq!(summary.options, Some(options));
+    assert_eq!(
+        summary.context,
+        Some(UsageContext {
+            used: 51,
+            size: 1024
+        })
+    );
+    assert_eq!((summary.last, summary.changed_ms), (2, 1234));
+    Ok(())
+}

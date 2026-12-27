@@ -216,6 +216,16 @@ impl Response {
                 request.key() == Some((&x.operation, &x.session))
                     && match (&x.start, request) {
                         (Some(start), Request::Create(q)) => valid_summary(&Summary {
+                            options: None,
+                            title: String::new(),
+                            created_ms: 0,
+                            changed_ms: 0,
+                            last: 0,
+                            activity: Activity::Idle,
+                            approvals: 0,
+                            questions: 0,
+                            queued: 0,
+                            context: None,
                             project: q.project.clone(),
                             worker: None,
                             issue: None,
@@ -234,7 +244,7 @@ impl Response {
                 if x.operation == q.operation && valid_page(&x.record,&q.session)),
             Self::Listing(x) => {
                 matches!(request, Request::ListSessions(_))
-                    && x.sessions.len() <= 64
+                    && x.sessions.len() <= 200
                     && x.sessions
                         .iter()
                         .all(|s| valid_summary(s) && seen.insert(&s.session))

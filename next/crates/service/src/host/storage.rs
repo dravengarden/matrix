@@ -318,6 +318,7 @@ pub(super) fn connect(
     );
     let authority = Arc::new(Authority::new(store, time.clone()));
     let mut routes = std::collections::BTreeMap::new();
+    let notices = tokio::sync::broadcast::channel(256).0;
     let mut members = std::collections::BTreeMap::new();
     // Worker and code connections must share one router, including on a
     // Machine with no local account routes.
@@ -380,6 +381,7 @@ pub(super) fn connect(
             });
 
         let mut service = service;
+        service.notices = notices.clone();
         if let Some(target) = &cfg.execution
             && !db.needs_review()
         {
@@ -399,10 +401,11 @@ pub(super) fn connect(
             },
         );
     }
-    let service = Joined::new(db.clone(), catalog, cfg.scope.clone())
+    let mut service = Joined::new(db.clone(), catalog, cfg.scope.clone())
         .with_provider_kinds(cfg.provider_kinds())
         .with_clock(now)
         .directory(members);
+    service.notices = notices;
     let machines = Machines::new(cfg, db.clone(), stop.clone(), |id| Adapter {
         original: cfg.scope.clone(),
         execution: execution.clone().filter(|network| network.participates(id)),

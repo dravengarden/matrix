@@ -279,8 +279,42 @@ impl Session {
         }
     }
 
-    fn summary(&self, attempts: &Attempts) -> Summary {
+    fn summary(&self, memory: &Memory) -> Summary {
+        let attempts = &memory.attempts;
+        let approvals = u64::from(
+            !self.stopped
+                && self.unavailable(memory).is_none()
+                && matches!(self.start(attempts), Start::Ready(_))
+                && self
+                    .head(attempts)
+                    .is_some_and(|i| matches!(self.items[i].stage, Stage::Pending)),
+        );
+        let pending = self
+            .items
+            .iter()
+            .filter(|item| matches!(item.stage, Stage::Pending))
+            .count() as u64;
         Summary {
+            options: None,
+            title: self
+                .items
+                .first()
+                .map_or(self.id.as_str(), |i| i.text.trim())
+                .chars()
+                .take(80)
+                .collect(),
+            created_ms: 0,
+            changed_ms: 0,
+            last: 0,
+            activity: if self.turn.is_some() {
+                Activity::Busy
+            } else {
+                Activity::Idle
+            },
+            approvals,
+            questions: 0,
+            queued: pending - approvals,
+            context: None,
             project: None,
             worker: None,
             issue: None,
@@ -299,7 +333,7 @@ impl Session {
     }
 
     fn page(&self, memory: &Memory, reasons: bool) -> RecordPage {
-        let summary = self.summary(&memory.attempts);
+        let summary = self.summary(memory);
         let head = self.head(&memory.attempts);
         let mut items = Vec::new();
         for (index, item) in self.items.iter().enumerate() {
@@ -379,7 +413,7 @@ impl Memory {
                         .sessions
                         .values()
                         .filter(|s| &s.owner == caller || matches!(caller, Caller::Person { .. }))
-                        .map(|s| s.summary(&self.attempts))
+                        .map(|s| s.summary(self))
                         .collect(),
                 }));
             }
@@ -428,10 +462,10 @@ impl Memory {
         if x.project.is_some() {
             return Err(problem("project", "projects require a Machine", ""));
         }
-        if self.sessions.contains_key(&x.session) || self.sessions.len() >= 64 {
+        if self.sessions.contains_key(&x.session) || self.sessions.len() >= 200 {
             return Err(problem(
                 "session",
-                "expected a new ID and fewer than 64 sessions",
+                "expected a new ID and fewer than 200 sessions",
                 &x.session,
             ));
         }

@@ -64,7 +64,8 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         (status, Json(body))
     };
     // Put the fallback behind the same guard as commands, including unknown paths.
-    let api = http::router(service)
+    let api = http::router(service.clone())
+        .merge(service.read_routes())
         .merge(account)
         .fallback(|| async { StatusCode::NOT_FOUND });
     let mut router = access::protect(auth, api)

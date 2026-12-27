@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "bun:test";
-import { decodeTranscriptAsk, decodeTranscript, decodeNotice, Refusal } from "../contract.generated.ts";
+import { decodeSessionOptions, decodeTranscriptAsk, decodeTranscript, decodeNotice, Refusal } from "../crates/service/contract.generated.ts";
 
 test("read wire bounds and exact fields", () => {
   const ask = { session: "n-a", after: 0, limit: 128 };
@@ -12,4 +12,11 @@ test("read wire bounds and exact fields", () => {
   assert.deepEqual(decodeTranscript(page), page);
   assert.deepEqual(decodeNotice({}), {});
   assert.ok(decodeNotice({ session: "n-a", frame: "x" }) instanceof Refusal);
+});
+
+test("summary options stay bounded JSON", () => {
+  const options = [{ id: "model", values: [null, true, 1, "🌱"] }];
+  assert.deepEqual(decodeSessionOptions(options), options);
+  for (const bad of [undefined, [undefined], "🌱".repeat(4096), NaN, 1n, new Date()])
+    assert.ok(decodeSessionOptions(bad) instanceof Refusal);
 });

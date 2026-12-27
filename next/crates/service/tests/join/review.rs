@@ -416,7 +416,7 @@ async fn one_invalid_state_does_not_hide_other_text() -> Result<()> {
     struct Bad;
     impl Backend for Bad {
         async fn execute(&self, _: Caller, _: Request) -> Result<Response, Problem> {
-            let mut page:RecordPage=serde_json::from_value(json!({"tag":"record","summary":{"session":"n-a","provider":"fixture","start":{"tag":"ready"}},"items":[{"prompt":"x","text":"first","state":{"tag":"delivered","reply":"short","reference":"original"}},{"prompt":"y","text":"second","state":{"tag":"ended","reason":"sent"}},{"prompt":"z","text":"last","state":{"tag":"waiting","reason":{"tag":"queued"}}}]})).unwrap();
+            let mut page:RecordPage=serde_json::from_value(json!({"tag":"record","summary":{"session":"n-a","provider":"fixture","title":"s","created_ms":0,"changed_ms":0,"last":0,"activity":"idle","approvals":0,"questions":0,"queued":0,"start":{"tag":"ready"}},"items":[{"prompt":"x","text":"first","state":{"tag":"delivered","reply":"short","reference":"original"}},{"prompt":"y","text":"second","state":{"tag":"ended","reason":"sent"}},{"prompt":"z","text":"last","state":{"tag":"waiting","reason":{"tag":"queued"}}}]})).unwrap();
             if let Visible::Delivered(x) = &mut page.items[0].state {
                 x.reply = "x".repeat(8193);
             }
