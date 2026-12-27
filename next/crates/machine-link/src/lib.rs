@@ -3,12 +3,12 @@
 //! The ledger adapter owns durability and account admission. Successful socket
 //! submission alone says nothing about the outcome of a turn.
 mod connection;
-mod history;
+mod view;
 mod wire;
 
 use actor_contract::{AnswerPermission, Attempt, Outcome, Page, Unknown, UnknownTag, WorkerLink};
 pub use connection::{Challenge, Connection, Link, Trust};
-pub use history::{Action, History, Request, Session};
+pub use view::{Action, Receipt, Request, Session, View};
 
 use account_authority::{Authority, Clock, Signal, Store};
 use std::sync::Arc;
@@ -48,12 +48,9 @@ pub struct Source<'a> {
     pub event: Option<&'a machine_wire::RuntimeEvent>,
 }
 
-/// Atomic adapter for the service ledger. Load only the current, witnessed
-/// machine revision. A commit replaces revision n with n+1 or refuses it.
-/// For a request, check the committed attempt, exact payload, unique global
-/// ID and current admission, recording possible delivery BEFORE returning.
-/// A failed or ambiguous commit closes the channel. Hold the returned guard
-/// through the final byte. On restart an open record is already Unknown.
+/// Native adapter over the one attempts table and the transcript. Each
+/// mutation must compare the supplied binding and position in its transaction.
+/// A recorded outcome and its actor inbox entry always commit together.
 pub trait Ledger: Send {
     type Guard: Gate;
     type Accounts: Store;
@@ -69,18 +66,31 @@ pub trait Ledger: Send {
         machine: &str,
         frame: &machine_wire::MachineFrame,
     ) -> Result<Option<(String, Signal)>, Error>;
-    fn load(&self) -> Result<History, Error>;
+    fn bind(&mut self, next: &View, prior: Option<&View>) -> Result<(), Error>;
+    fn view(&self, session: &str) -> Result<Option<View>, Error>;
+    fn receipt(&self, id: &str) -> Result<Option<Receipt>, Error>;
+    /// The unique latest claimed start in this binding, including a ready worker.
+    fn start_for(&self, binding: &Session) -> Result<Option<Receipt>, Error>;
+    /// Validate the committed payload, epoch, open attempts and permission
+    /// uniqueness. Only a fresh exclusive claim can return a write guard.
+    fn claim(&mut self, req: &Request, view: &View) -> Result<Self::Guard, Error>;
+    fn settle(&mut self, attempt: &Attempt, outcome: &Outcome, proof: &str) -> Result<(), Error>;
+    /// The service must authenticate and record an explicit person's decision
+    /// for this exact unknown prompt. Preserve its outcome and prevent resend.
+    fn confirm_review(&mut self, attempt: &Attempt) -> Result<(), Error>;
     /// Private evidence log. Never print the raw frame.
     fn keep(&mut self, raw: &str) -> Result<(), Error>;
-    /// Commit the source and any transcript effects with this revision before
-    /// ACK. Standalone links retain the original frame in History alone.
-    fn commit_event(&mut self, next: &History, source: Source<'_>) -> Result<(), Error> {
-        if source.event.is_none() {
-            self.keep(source.raw)?;
-        }
-        self.commit(next, None).map(drop)
-    }
-    fn commit(&mut self, next: &History, request: Option<&Request>) -> Result<Self::Guard, Error>;
+    fn duplicate(&self, source: &Source<'_>) -> Result<bool, Error>;
+    /// Append one event to the transcript, advancing its position and any
+    /// matching attempt and inbox in the same transaction before ACK.
+    fn commit_with(
+        &mut self,
+        source: Source<'_>,
+        prior: &View,
+        next: &View,
+        written: Option<&Attempt>,
+    ) -> Result<(), Error>;
+    fn page(&self, session: &str, cursor: &str) -> Result<Page, Error>;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,6 +100,7 @@ pub enum Error {
     Untrusted,
     Stale,
     Conflict,
+    Busy,
     Limit,
     Storage,
     Account,
@@ -111,13 +122,11 @@ impl<L: Ledger> Link<L> {
     /// Provision a session from the service's checked placement. The numeric
     /// attempt epoch and the worker's opaque epoch are distinct.
     pub fn bind(&self, session: Session) -> Result<(), Error> {
-        self.with(|inner| {
-            let mut state = inner.ledger.load()?;
-            let id = session.launch.session_id.clone();
-            state.bind(session)?;
-            state.save(&mut inner.ledger, None)?;
-            inner.replay_bound(&id, state.stream(&id)?)
-        })
+        self.with(|inner| inner.bind(session))
+    }
+    /// Called only by the native owner after explicit review of the named prompt.
+    pub fn confirm_review(&self, attempt: &Attempt) -> Result<(), Error> {
+        self.with(|inner| inner.confirm_review(attempt))
     }
     fn perform(&self, attempt: &Attempt, action: Action) -> Outcome {
         if !valid(attempt) {
@@ -167,6 +176,6 @@ impl<L: Ledger> WorkerLink for Link<L> {
             .unwrap_or_else(|_| unknown())
     }
     async fn follow(&self, session: &str, cursor: &str) -> Result<Page, Error> {
-        self.with(|inner| inner.ledger.load()?.page(session, cursor))
+        self.with(|inner| inner.ledger.page(session, cursor))
     }
 }

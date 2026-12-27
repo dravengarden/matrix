@@ -1,6 +1,6 @@
 //! Runtime handshake shape from 68e580ad7ad79c634f211474a3e522253b27a265.
 //! The inner broker protocol has a version independent of the machine.
-use crate::{Action, Error, Request, history::Stream};
+use crate::{Action, Error, Request, View};
 use machine_wire::{CoreCommand, DeliveryTarget, Frame, MachineFrame, WorkerSnapshot, WorkerState};
 
 use serde_json::json;
@@ -29,7 +29,7 @@ pub fn runtime(frame: Frame) -> MachineFrame {
 
 pub fn command(
     req: &Request,
-    stream: &Stream,
+    stream: &View,
     snapshot: Option<&WorkerSnapshot>,
 ) -> Result<String, Error> {
     let session_id = req.attempt.session.clone();

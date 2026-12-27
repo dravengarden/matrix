@@ -1,5 +1,5 @@
 mod delivery;
-mod opaque;
+mod evidence;
 use super::{Channel, Error, Ledger, wire};
 use actor_contract::Outcome;
 use machine_wire::{
@@ -44,28 +44,33 @@ pub(super) struct Inner<L> {
     challenge: Option<Challenge>,
     phase: Phase,
     workers: BTreeMap<String, WorkerSnapshot>,
-    pending: bool,
+    pending: Option<String>,
+    controls: std::collections::VecDeque<delivery::Control>,
     changed: bool,
 }
 
 /// Owned by a single service instance. Its generation token fences callbacks
 /// from sockets that have been replaced in the meantime.
-pub struct Link<L: Ledger>(Mutex<Inner<L>>);
+pub struct Link<L: Ledger>(Mutex<Inner<L>>, Mutex<Option<std::task::Waker>>);
 
 impl<L: Ledger> Link<L> {
     pub fn new(machine: String, ledger: L, trust: impl Trust + 'static) -> Self {
-        Self(Mutex::new(Inner {
-            ledger,
-            machine,
-            trust: Box::new(trust),
-            socket: None,
-            connection: Connection(0),
-            challenge: None,
-            phase: Phase::Closed,
-            workers: BTreeMap::new(),
-            pending: false,
-            changed: false,
-        }))
+        Self(
+            Mutex::new(Inner {
+                ledger,
+                machine,
+                trust: Box::new(trust),
+                socket: None,
+                connection: Connection(0),
+                challenge: None,
+                phase: Phase::Closed,
+                workers: BTreeMap::new(),
+                pending: None,
+                controls: Default::default(),
+                changed: false,
+            }),
+            Mutex::new(None),
+        )
     }
 
     pub(super) fn with<T>(
@@ -73,7 +78,13 @@ impl<L: Ledger> Link<L> {
         f: impl FnOnce(&mut Inner<L>) -> Result<T, Error>,
     ) -> Result<T, Error> {
         let mut inner = self.0.lock().map_err(|_| Error::Closed)?;
-        f(&mut inner)
+        let result = f(&mut inner);
+        drop(inner);
+        let wake = self.1.lock().map_err(|_| Error::Closed)?.take();
+        if let Some(w) = wake {
+            w.wake();
+        }
+        result
     }
 
     pub fn enroll(&self, request: MachineEnrollRequest) -> Result<MachineEnrollResponse, Error> {
@@ -160,7 +171,8 @@ impl<L: Ledger> Inner<L> {
 
     fn close(&mut self) -> Result<(), Error> {
         let authenticated = matches!(self.phase, Phase::Online | Phase::Inventory);
-        self.pending = false;
+        self.pending = None;
+        self.controls.clear();
         self.phase = Phase::Closed;
         self.socket = None;
         self.challenge = None;
@@ -172,8 +184,10 @@ impl<L: Ledger> Inner<L> {
     }
 
     fn write(&mut self, text: &str) -> Result<(), Error> {
-        if self.pending {
-            return Err(Error::Conflict);
+        if self.pending.is_some() {
+            self.controls
+                .push_back(delivery::Control::Protocol(text.to_string()));
+            return Ok(());
         }
         let result = self.socket.as_mut().ok_or(Error::Closed)?.control(text);
         if result.is_err() {
@@ -187,25 +201,23 @@ impl<L: Ledger> Inner<L> {
     }
 
     pub(super) fn lookup(&mut self, id: &str) -> Result<Outcome, Error> {
-        let state = self.ledger.load()?;
-        let result = state.outcome(id);
-        if matches!(result, Outcome::Unknown(_))
-            && self.phase == Phase::Online
-            && let Some(req) = state.request(id)
-            && let Some(worker) = self.workers.get(&req.attempt.session)
-            && let Ok(stream) = state.stream(&worker.session_id)
-            && stream.accepts(worker)
+        let Some(r) = self.ledger.receipt(id)? else {
+            return Ok(crate::unknown());
+        };
+        if matches!(r.outcome, Outcome::Unknown(_))
+            && let Some(v) = self.ledger.view(&r.request.attempt.session)?
         {
-            self.replay(&worker.session_id.clone(), stream.cursor())?;
+            self.replay_bound(&r.request.attempt.session, &v)?;
         }
-        Ok(result)
+        Ok(r.outcome)
+    }
+    fn invalidate(&mut self, id: &str) {
+        if self.pending.as_deref() == Some(id) {
+            self.changed = true;
+        }
     }
 
-    pub(super) fn replay_bound(
-        &mut self,
-        id: &str,
-        stream: &crate::history::Stream,
-    ) -> Result<(), Error> {
+    pub(super) fn replay_bound(&mut self, id: &str, stream: &crate::View) -> Result<(), Error> {
         if self.phase == Phase::Online
             && self
                 .workers
@@ -273,10 +285,10 @@ impl<L: Ledger> Inner<L> {
         if !self.workers.contains_key(&id) && self.workers.len() >= 64 {
             return Err(Error::Limit);
         }
-        let state = self.ledger.load()?;
-        let cursor = state
-            .stream(&id)
-            .ok()
+        self.invalidate(&id);
+        let cursor = self
+            .ledger
+            .view(&id)?
             .filter(|s| s.accepts(&worker))
             .map(|s| s.cursor());
         self.workers.insert(id.clone(), worker);
@@ -301,30 +313,6 @@ impl<L: Ledger> Inner<L> {
                 .map_err(|_| Error::Account)?;
         }
         match frame {
-            Err(rejected)
-                if rejected.rule == machine_wire::Rule::Shape && self.phase != Phase::Challenge =>
-            {
-                match opaque::decode(text) {
-                    Some(opaque::Observation::Machine) => self.ledger.keep(text),
-                    Some(opaque::Observation::Worker {
-                        agent_no,
-                        session_id,
-                        worker_epoch,
-                        runtime_seq,
-                    }) => self.worker_event(
-                        agent_no,
-                        session_id,
-                        worker_epoch,
-                        runtime_seq,
-                        None,
-                        text,
-                    ),
-                    None => {
-                        self.ledger.keep(text)?;
-                        Err(Error::UnknownFrame)
-                    }
-                }
-            }
             Ok(MachineFrame::Hello { hello, .. }) if self.phase == Phase::Challenge => {
                 self.accept(hello, now)
             }
@@ -332,7 +320,7 @@ impl<L: Ledger> Inner<L> {
                 frame: Frame::Welcome { workers, .. },
             }) if self.phase == Phase::Inventory => {
                 // A missing worker or empty replay cannot settle an open attempt.
-                self.ledger.load()?;
+
                 for worker in workers {
                     self.snapshot(worker, true)?;
                 }
@@ -359,23 +347,7 @@ impl<L: Ledger> Inner<L> {
         }
     }
 
-    fn report(
-        &self,
-        state: &crate::History,
-        report: Option<account_authority::Report>,
-    ) -> Result<(), Error> {
-        if let Some(report) = report {
-            let account = &state.stream(&report.session)?.binding.account;
-            self.ledger
-                .authority()
-                .report(account, report)
-                .map_err(|_| Error::Account)?;
-        }
-        Ok(())
-    }
-
     fn runtime(&mut self, frame: Frame, text: &str) -> Result<(), Error> {
-        self.changed = true;
         match frame {
             Frame::Snapshot { worker } => self.snapshot(*worker, false),
             Frame::CommandAck {
@@ -393,15 +365,7 @@ impl<L: Ledger> Inner<L> {
                     {
                         return Ok(());
                     }
-                    let mut state = self.ledger.load()?;
-                    let report = state.report(
-                        &session_id,
-                        &command_id,
-                        account_authority::Reported::NotWritten,
-                    );
-                    state.refuse(&session_id, &command_id, text)?;
-                    self.report(&state, report)?;
-                    state.save(&mut self.ledger, None)?;
+                    self.unhanded(&session_id, &command_id, text)?;
                 }
                 Ok(())
             }
@@ -417,7 +381,13 @@ impl<L: Ledger> Inner<L> {
                 session_id,
                 worker_epoch,
                 runtime_seq,
-                Some(&event),
+                match &event {
+                    machine_wire::RuntimeEvent::ConfigOptions { .. }
+                    | machine_wire::RuntimeEvent::ContextUsage { .. }
+                    | machine_wire::RuntimeEvent::ScheduleWakeup { .. }
+                    | machine_wire::RuntimeEvent::Unknown { .. } => None,
+                    other => Some(other),
+                },
                 text,
             ),
             _ => {
@@ -435,7 +405,6 @@ impl<L: Ledger> Inner<L> {
         event: Option<&machine_wire::RuntimeEvent>,
         text: &str,
     ) -> Result<(), Error> {
-        let mut state = self.ledger.load()?;
         let Some(worker) = self.workers.get_mut(&session_id) else {
             return self.ledger.keep(text);
         };
@@ -443,7 +412,7 @@ impl<L: Ledger> Inner<L> {
             self.ledger.keep(text)?;
             return Err(Error::Stale);
         }
-        let Ok(stream) = state.stream(&session_id) else {
+        let Some(stream) = self.ledger.view(&session_id)? else {
             return self.ledger.keep(text);
         };
         if stream.binding.worker.is_none() {
@@ -458,39 +427,21 @@ impl<L: Ledger> Inner<L> {
         if runtime_seq > cursor + 1 {
             return self.replay(&session_id, cursor);
         }
+        let source = crate::Source {
+            session: &session_id,
+            epoch: &worker_epoch,
+            position: runtime_seq,
+            raw: text,
+            event,
+        };
         if runtime_seq <= cursor {
-            if !stream.duplicate(runtime_seq, text) {
+            if !self.ledger.duplicate(&source)? {
                 self.ledger.keep(text)?;
                 return Err(Error::Conflict);
             }
         } else {
-            use account_authority::Reported;
-            use machine_wire::RuntimeEvent::*;
-            let report = match event {
-                Some(Ready { .. }) => Some(state.started(&session_id)?),
-                Some(TurnStarted {
-                    turn_id,
-                    command_id,
-                }) if turn_id == command_id => {
-                    state.report(&session_id, command_id, Reported::Began)
-                }
-                Some(TurnEnded { turn_id, .. }) if stream.turn() == Some(turn_id) => {
-                    state.report(&session_id, turn_id, Reported::Ended)
-                }
-                _ => None,
-            };
-            state.append(&session_id, &worker_epoch, runtime_seq, event, text)?;
-            self.report(&state, report)?;
-            state.save_event(
-                &mut self.ledger,
-                crate::Source {
-                    session: &session_id,
-                    epoch: &worker_epoch,
-                    position: runtime_seq,
-                    raw: text,
-                    event,
-                },
-            )?;
+            self.invalidate(&session_id);
+            self.append(&stream, source)?;
         }
         self.send(wire::runtime(Frame::Ack {
             session_id,

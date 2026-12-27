@@ -131,6 +131,12 @@ fn open(
     peer.deliver(link, conn, &inventory(workers), 2)?;
     Ok(conn)
 }
+fn waiting(outcome: Outcome, expected: &str) {
+    let Outcome::NotWritten(reason) = outcome else {
+        panic!("expected waiting")
+    };
+    assert_eq!(reason.proof, expected);
+}
 fn unknown(outcome: Outcome) {
     assert!(matches!(outcome, Outcome::Unknown(_)), "{outcome:?}");
 }
@@ -168,7 +174,7 @@ fn handshake_requires_identity_version_freshness_and_inventory() {
     let c = link.connect(peer.clone(), challenge("ok"), 0).unwrap();
     peer.deliver(&link, c, &hello("ok").to_string(), 1).unwrap();
     let a = commit(&store, "a", Action::Prompt("hello".into()));
-    unknown(run(link.write(&a, "hello")));
+    waiting(run(link.write(&a, "hello")), "waiting-offline");
     assert!(peer.commands().is_empty());
     let welcome = peer
         .sent()
@@ -201,11 +207,10 @@ fn duplicate_start_and_lost_start_stay_unknown() {
     let restarted = store.link();
     open(&restarted, &peer, "b", vec![]).unwrap();
     unknown(run(restarted.start(&a)));
-    unknown(run(restarted.start(&commit(
-        &store,
-        "second",
-        Action::Start,
-    ))));
+    waiting(
+        run(restarted.start(&commit(&store, "second", Action::Start))),
+        "waiting-attempt",
+    );
     assert_eq!(peer.commands().len(), 1);
     assert_eq!(peer.commands()[0]["command"], "ensure_session");
 }
@@ -409,7 +414,7 @@ fn every_frame_cut_preserves_one_write_and_only_committed_positions() {
                 again.sent().last().unwrap()["frame"]["after_runtime_seq"],
                 count + 1
             );
-            let state = store.load().unwrap();
+
             for command in cut.commands() {
                 let id = command["command_id"].as_str().unwrap();
                 assert_eq!(
@@ -419,7 +424,7 @@ fn every_frame_cut_preserves_one_write_and_only_committed_positions() {
                         .count(),
                     1
                 );
-                assert!(state.request(id).is_some());
+                assert!(store.receipt(id).unwrap().is_some());
             }
             let result = run(restarted.lookup("prompt"));
             if count == 0 {
@@ -428,7 +433,8 @@ fn every_frame_cut_preserves_one_write_and_only_committed_positions() {
                 written(result);
             }
             for id in ["prompt", "permit", "cancel", "sleep", "stop"] {
-                if let Some(req) = state.request(id) {
+                if let Some(row) = store.receipt(id).unwrap() {
+                    let req = row.request;
                     let outcome = match &req.action {
                         Action::Prompt(s) => run(restarted.write(&req.attempt, s)),
                         Action::Permission { .. } => run(restarted.answer(&permission(&store))),
@@ -437,7 +443,7 @@ fn every_frame_cut_preserves_one_write_and_only_committed_positions() {
                         Action::StopSession => restarted.stop_session(&req.attempt),
                         Action::Start => unreachable!(),
                     };
-                    assert_eq!(outcome, state.outcome(id));
+                    assert_eq!(outcome, row.outcome);
                 }
             }
             assert!(again.commands().is_empty());
@@ -513,10 +519,7 @@ fn only_matching_explicit_refusal_proves_no_write() {
     let Outcome::NotWritten(found) = run(link.lookup("a")) else {
         panic!("missing proof")
     };
-    assert_eq!(
-        store.load().unwrap().proof(&found.proof),
-        Some(proof.as_str())
-    );
+    assert_eq!(store.proof(&found.proof).as_deref(), Some(proof.as_str()));
     let receipt = Outcome::NotWritten(found);
     assert_eq!(
         actor_contract::decode::<Outcome>(&serde_json::to_vec(&receipt).unwrap()).unwrap(),
@@ -526,14 +529,15 @@ fn only_matching_explicit_refusal_proves_no_write() {
 }
 
 #[test]
-fn an_unknown_offline_attempt_is_lookup_only_after_reconnect() {
+fn offline_work_is_not_dispatched_by_reconnect() {
     let (store, link) = setup(Some("w"));
     let a = commit(&store, "offline", Action::Prompt("content".into()));
-    unknown(run(link.write(&a, "content")));
+    waiting(run(link.write(&a, "content")), "waiting-offline");
     let next = store.link();
     let peer = Machine::new(&store, None);
     open(&next, &peer, "c", vec![worker(0)]).unwrap();
-    unknown(run(next.write(&a, "content")));
+    unknown(run(next.lookup(&a.attempt_id)));
+    assert!(store.receipt(&a.attempt_id).unwrap().is_none());
     assert!(peer.commands().is_empty());
 }
 
@@ -643,23 +647,25 @@ fn snapshot_behind_committed_events_cannot_authorize_another_prompt() {
     link.disconnect(c).unwrap();
     open(&link, &peer, "d", vec![worker(0)]).unwrap();
     let a = commit(&store, "a", Action::Prompt("hi".into()));
-    unknown(run(link.write(&a, "hi")));
+    waiting(run(link.write(&a, "hi")), "waiting-worker");
     assert!(peer.commands().is_empty());
 }
 
 #[test]
-fn blocked_attempt_does_not_send_when_an_earlier_refusal_arrives() {
+fn blocked_attempt_waits_for_explicit_dispatch_after_refusal() {
     let (store, link) = setup(Some("w"));
     let peer = Machine::new(&store, None);
     let c = open(&link, &peer, "c", vec![worker(0)]).unwrap();
     let a = commit(&store, "a", Action::Prompt("first".into()));
     let b = commit(&store, "b", Action::Prompt("next".into()));
     unknown(run(link.write(&a, "first")));
-    unknown(run(link.write(&b, "next")));
+    waiting(run(link.write(&b, "next")), "waiting-attempt");
     assert_eq!(peer.commands().len(), 1);
     peer.deliver(&link, c, &ack("a", false), 3).unwrap();
-    unknown(run(link.write(&b, "next")));
     assert_eq!(peer.commands().len(), 1);
+    assert!(store.receipt("b").unwrap().is_none());
+    unknown(run(link.write(&b, "next")));
+    assert_eq!(peer.commands().len(), 2);
 }
 
 #[test]
@@ -679,7 +685,7 @@ fn running_snapshot_without_ready_never_allows_a_turn() {
     )
     .unwrap();
     let a = commit(&store, "a", Action::Prompt("wait".into()));
-    unknown(run(link.write(&a, "wait")));
+    waiting(run(link.write(&a, "wait")), "waiting-worker");
     assert_eq!(peer.commands().len(), 1);
 }
 
@@ -849,7 +855,7 @@ fn committed_admission_must_name_the_launch_account() {
     let peer = Machine::new(&store, None);
     open(&link, &peer, "c", vec![]).unwrap();
     let a = commit(&store, "start", Action::Start);
-    unknown(run(link.start(&a)));
+    waiting(run(link.start(&a)), "waiting-admission");
     assert!(peer.commands().is_empty());
     assert!(!account(&store).sessions.contains_key("n-a"));
 }
@@ -935,6 +941,8 @@ fn machine_observations_do_not_interrupt_inventory_or_a_turn() {
         let text = match kind {
             "background_command_capability" => r#"{"type":"event","event":{"event":"background_command_capability","capability":{"ready":false,"max_concurrent":0},"observed_at_ms":1}}"#.to_string(),
             "host_resources" => r#"{"type":"event","event":{"event":"host_resources","observed_at_ms":1,"resources":{"memory_total_bytes":1,"memory_available_bytes":0,"swap_total_bytes":0,"swap_free_bytes":0,"load_1m_milli":0,"cpu_count":1,"disk_total_bytes":1,"disk_available_bytes":0,"uptime_seconds":3}}}"#.to_string(),
+            "inventory"=>json!({"type":"event","event":{"event":kind,"components":[],"observed_at_ms":1}}).to_string(),
+            "provider_usage_batch"=>json!({"type":"event","event":{"event":kind,"producer_id":"fixture","first_sequence":1,"last_sequence":1,"events":[]}}).to_string(),
             _=>json!({"type":"event","event":{"event":kind,"observation":{"value":7}}}).to_string(),
         };
         peer.deliver(&link, c, &text, 2).unwrap();
@@ -1107,5 +1115,221 @@ fn negative_worker_events_are_not_delivery_proof() {
         unknown(run(link.lookup("p")));
         peer.deliver(&link, c, &started(2, "p"), 4).unwrap();
         written(run(link.lookup("p")));
+    }
+}
+
+#[test]
+fn offline_waits_before_claim() {
+    let (store, link) = setup(Some("w"));
+    let a = commit(&store, "offline", Action::Prompt("hello".into()));
+    let Outcome::NotWritten(reason) = run(link.write(&a, "hello")) else {
+        panic!("offline was never sent")
+    };
+    assert_eq!(reason.proof, "waiting-offline");
+    let peer = Machine::new(&store, None);
+    open(&link, &peer, "online", vec![worker(0)]).unwrap();
+    unknown(run(link.write(&a, "hello")));
+    unknown(run(link.write(&a, "hello")));
+    assert_eq!(peer.commands().len(), 1);
+}
+
+#[test]
+fn refused_ensure_matches_only_the_open_start() {
+    let (store, link) = setup(None);
+    let peer = Machine::new(&store, None);
+    let c = open(&link, &peer, "start", vec![]).unwrap();
+    let a = commit(&store, "launch", Action::Start);
+    unknown(run(link.start(&a)));
+    let no = ack("ensure:n-a", false).replace("unhanded: fixture", "delivery_ambiguous: lost");
+    peer.deliver(&link, c, &no, 3).unwrap();
+    unknown(run(link.lookup("launch")));
+    let proof = ack("ensure:n-a", false);
+    peer.deliver(&link, c, &proof, 4).unwrap();
+    assert!(matches!(run(link.lookup("launch")), Outcome::NotWritten(_)));
+    assert!(store.kept().contains(&proof));
+    let b = commit(&store, "launch-again", Action::Start);
+    unknown(run(link.start(&b)));
+    assert_eq!(peer.commands().len(), 2);
+}
+
+#[test]
+fn worker_exit_allows_another_epoch() {
+    let (store, link) = setup(Some("w"));
+    let peer = Machine::new(&store, None);
+    let c = open(&link, &peer, "exit", vec![worker(0)]).unwrap();
+    peer.deliver(
+        &link,
+        c,
+        &event(1, json!({"event":"status","state":"exited"})),
+        3,
+    )
+    .unwrap();
+    let mut next = session("n-a", None);
+    next.epoch += 1;
+    link.bind(next.clone()).unwrap();
+    let a = store.approve(Request {
+        attempt: Attempt {
+            session: "n-a".into(),
+            epoch: 3,
+            number: 0,
+            attempt_id: "new".into(),
+        },
+        action: Action::Start,
+    });
+    unknown(run(link.start(&a)));
+    assert_eq!(peer.commands().len(), 1);
+    next.worker = Some("later".into());
+    link.bind(next).unwrap();
+    let mut snapshot = worker(0);
+    snapshot["worker_epoch"] = json!("later");
+    peer.deliver(
+        &link,
+        c,
+        &frame(json!({"type":"snapshot","worker":snapshot})),
+        4,
+    )
+    .unwrap();
+    peer.deliver(
+        &link,
+        c,
+        &event(0, json!({"event":"ready"})).replace("\"w\"", "\"later\""),
+        5,
+    )
+    .unwrap();
+    written(run(link.lookup("new")));
+}
+
+#[test]
+fn only_the_owners_store_attempts_and_events() {
+    let link = include_str!("../../machine-link/src/lib.rs");
+    assert!(!link.contains("Result<History, Error>"));
+    assert!(!link.contains("next: &History"));
+}
+
+#[test]
+fn transcript_has_no_session_event_ceiling() {
+    let (store, link) = setup(Some("w"));
+    let peer = Machine::new(&store, None);
+    let c = open(&link, &peer, "many", vec![worker(0)]).unwrap();
+    for seq in 1..=8200 {
+        peer.deliver(
+            &link,
+            c,
+            &event(seq, json!({"event":"update","update":{"text":"x"}})),
+            3,
+        )
+        .unwrap();
+    }
+    assert_eq!(peer.sent().last().unwrap()["frame"]["runtime_seq"], 8201);
+    assert_eq!(run(link.follow("n-a", "8192")).unwrap().events.len(), 9);
+}
+
+fn for_b(store: &Store, id: &str, action: Action) -> Attempt {
+    store.approve(Request {
+        attempt: Attempt {
+            number: 0,
+            session: "n-b".into(),
+            epoch: 2,
+            attempt_id: id.into(),
+        },
+        action,
+    })
+}
+#[test]
+fn b_streams_and_stops_behind_a_pending_write() {
+    let (store, link) = setup(Some("w"));
+    let peer = Machine::new(&store, None);
+    let c = open(&link, &peer, "both", vec![worker(0)]).unwrap();
+    link.bind(session("n-b", None)).unwrap();
+    unknown(run(link.start(&for_b(&store, "start-b", Action::Start))));
+    link.bind(session("n-b", Some("w"))).unwrap();
+    let send = |s: String| peer.deliver(&link, c, &s.replace("n-a", "n-b"), 3).unwrap();
+    send(frame(json!({"type":"snapshot","worker":worker(0)})));
+    send(event(0, json!({"event":"ready"})));
+    unknown(run(
+        link.write(&for_b(&store, "b", Action::Prompt("b".into())), "b")
+    ));
+    send(started(1, "b"));
+    let a = commit(&store, "a", Action::Prompt("text".into()));
+    let stop = for_b(&store, "cancel-b", Action::Cancel);
+    let before = peer.sent().len();
+    peer.stall_after(peer.bytes());
+    run(async {
+        let mut pending = std::pin::pin!(link.write(&a, "text"));
+        std::future::poll_fn(|cx| {
+            assert!(pending.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        send(event(2, json!({"event":"update","update":{}})));
+        unknown(link.stop(&stop).await);
+        assert_eq!(peer.sent().len(), before);
+        peer.resume();
+        unknown(pending.await);
+    });
+    let sent = peer.sent();
+    assert_eq!(sent[before]["frame"]["command"]["command_id"], "a");
+    assert_eq!(sent[before + 1]["frame"]["runtime_seq"], 3);
+    assert_eq!(
+        sent[before + 2]["frame"]["command"]["command_id"],
+        "cancel-b"
+    );
+    unknown(run(link.stop(&stop)));
+    assert_eq!(peer.sent().len(), before + 3);
+}
+
+#[test]
+fn review_releases_only_the_named_unknown_and_never_resends_it() {
+    let (store, link) = setup(Some("w"));
+    let peer = Machine::new(&store, None);
+    let c = open(&link, &peer, "look", vec![worker(0)]).unwrap();
+    let a = commit(&store, "a", Action::Prompt("first".into()));
+    let b = commit(&store, "b", Action::Prompt("next".into()));
+    unknown(run(link.write(&a, "first")));
+    peer.deliver(
+        &link,
+        c,
+        &ack("a", false).replace("unhanded: fixture", "delivery_ambiguous: lost"),
+        3,
+    )
+    .unwrap();
+    let mut wrong = a.clone();
+    wrong.number += 1;
+    assert!(link.confirm_review(&wrong).is_err());
+    waiting(run(link.write(&b, "next")), "waiting-attempt");
+    link.confirm_review(&a).unwrap();
+    unknown(run(link.write(&a, "first")));
+    unknown(run(link.write(&b, "next")));
+    assert_eq!(peer.commands().len(), 2);
+    assert_eq!(peer.commands()[1]["command_id"], "b");
+    unknown(run(link.lookup("a")));
+}
+
+#[test]
+fn outcome_inbox_and_transcript_are_one_commit() {
+    for edge in [Edge::Before, Edge::After] {
+        let (store, link) = setup(Some("w"));
+        let peer = Machine::new(&store, None);
+        let c = open(&link, &peer, "atomic", vec![worker(0)]).unwrap();
+        let a = commit(&store, "a", Action::Prompt("text".into()));
+        unknown(run(link.write(&a, "text")));
+        store.fail_commit(edge);
+        let raw = started(1, "a");
+        assert_eq!(peer.deliver(&link, c, &raw, 4), Err(Error::Storage));
+        let next = store.link();
+        let count = usize::from(edge == Edge::After);
+        assert_eq!(
+            store.inbox().iter().filter(|(id, _)| id == "a").count(),
+            count
+        );
+        assert_eq!(run(next.follow("n-a", "1")).unwrap().events.len(), count);
+        assert_eq!(
+            matches!(run(next.lookup("a")), Outcome::Written(_)),
+            edge == Edge::After
+        );
+        let c = open(&next, &peer, "again", vec![worker(1)]).unwrap();
+        peer.deliver(&next, c, &raw, 5).unwrap();
+        assert_eq!(store.inbox().iter().filter(|(id, _)| id == "a").count(), 1);
+        written(run(next.lookup("a")));
     }
 }
