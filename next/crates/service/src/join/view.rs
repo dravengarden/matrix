@@ -159,6 +159,7 @@ impl Joined {
                 });
                 let approval = match open {
                     Some(d) => match self.approval(session, &id, &d["question"]) {
+                        Ok(q) if self.closed(session, &id, &q.request, q.sequence)? => None,
                         Ok(q) => Some(q),
                         Err(_) => {
                             return Ok(Visible::Held(Held {
@@ -433,6 +434,7 @@ impl Joined {
                 "unknown attempt"
             );
             return Ok(Response::LookupResult(LookupResult {
+                not_written: self.not_written(session, &x.operation)?,
                 tag: LookupResultTag::LookupResult,
                 operation: x.operation.clone(),
                 record: page,

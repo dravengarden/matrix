@@ -934,3 +934,6 @@ async fn bb_person_ends_one_unknown_worker() -> Result<()> {
     }
     Ok(())
 }
+
+#[path = "obsolete.rs"]
+mod obsolete;

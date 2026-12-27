@@ -1137,6 +1137,8 @@ pub struct LookupResult {
     pub tag: LookupResultTag,
     pub operation: Id,
     pub record: RecordPage,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub not_written: Option<Detail>,
 }
 impl<'de> serde::Deserialize<'de> for LookupResult {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -1146,6 +1148,8 @@ impl<'de> serde::Deserialize<'de> for LookupResult {
             tag: LookupResultTag,
             operation: Id,
             record: RecordPage,
+            #[serde(default, deserialize_with = "present")]
+            not_written: Option<Detail>,
         }
         let wire: Wire = object(d)?;
 
@@ -1162,10 +1166,20 @@ impl<'de> serde::Deserialize<'de> for LookupResult {
                 wire.operation
             )));
         }
+
+        for value in wire.not_written.as_slice() {
+            if value.chars().count() > 512 {
+                return Err(serde::de::Error::custom(format!(
+                    "LookupResult.not_written: expected length <= 512, got {:?}",
+                    value.chars().count()
+                )));
+            }
+        }
         Ok(Self {
             tag: wire.tag,
             operation: wire.operation,
             record: wire.record,
+            not_written: wire.not_written,
         })
     }
 }
