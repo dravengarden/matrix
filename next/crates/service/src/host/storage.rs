@@ -331,6 +331,15 @@ pub(super) fn connect(
         authority: authority.clone(),
     };
     let machines = Machines::new(cfg, db.clone(), stop.clone(), route)?;
+    if let Some(a) = &cfg.account {
+        ensure!(
+            service
+                .floor
+                .set(machines.link(&a.place.machine).floor_reader())
+                .is_ok(),
+            "duplicate floor reader"
+        );
+    }
     let controls = admin::routes(
         cfg,
         machines.clone(),

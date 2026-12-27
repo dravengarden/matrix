@@ -174,6 +174,7 @@ pub enum Direction {
 
 #[derive(Default)]
 struct Trace {
+    google: bool,
     stall: Option<usize>,
     bytes: usize,
     cut: Option<(usize, Edge)>,
@@ -215,6 +216,9 @@ impl Machine {
                 ..Trace::default()
             })),
         }
+    }
+    pub fn allow_google(&self) {
+        self.trace.lock().unwrap().google = true;
     }
     pub fn attached(&self) -> bool {
         Arc::strong_count(&self.trace) > 1
@@ -284,6 +288,17 @@ impl Machine {
 }
 
 impl Channel for Machine {
+    fn google(&self) -> Result<(), String> {
+        if self.trace.lock().unwrap().google {
+            Ok(())
+        } else {
+            Err("No fresh observation".into())
+        }
+    }
+    fn floor_reply(&mut self, _: &str, _: i64) -> bool {
+        self.trace.lock().unwrap().google = false;
+        true
+    }
     fn control(&mut self, text: &str) -> Result<(), Error> {
         let value: Value = serde_json::from_str(text).unwrap();
         assert!(!matches!(

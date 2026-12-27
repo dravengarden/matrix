@@ -52,13 +52,20 @@ const SILENCE: Duration = Duration::from_secs(30);
 // The account lease covers the actual socket poll. A buffered Sink could
 // accept a command before the first byte leaves. Never finish a short frame
 // on a later grant or interleave it with a control frame.
+mod floor;
 struct Controls {
+    floor: floor::Floor,
     challenge: Option<String>,
     socket: Arc<Mutex<WebSocket>>,
     closed: Option<oneshot::Sender<()>>,
 }
 impl Controls {
-    fn write(&mut self, cx: &mut Task<'_>, bytes: &[u8]) -> Poll<io::Result<usize>> {
+    fn write(
+        &mut self,
+        cx: &mut Task<'_>,
+        bytes: &[u8],
+        opcode: OpCode,
+    ) -> Poll<io::Result<usize>> {
         if self.closed.is_none() {
             return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
         }
@@ -72,9 +79,12 @@ impl Controls {
             Poll::Ready(Ok(())) => {}
         }
         let mut frame = Vec::with_capacity(bytes.len() + 10);
-        Frame::message(bytes.to_vec(), OpCode::Data(Data::Text), true)
-            .format(&mut frame)
-            .map_err(io::Error::other)?;
+        match opcode {
+            OpCode::Control(_) => Frame::ping(bytes.to_vec()),
+            _ => Frame::message(bytes.to_vec(), opcode, true),
+        }
+        .format(&mut frame)
+        .map_err(io::Error::other)?;
         match Pin::new(ws.get_mut()).poll_write(cx, &frame) {
             Poll::Pending => Poll::Pending,
             Poll::Ready(Ok(n)) if n == frame.len() => Poll::Ready(Ok(bytes.len())),
@@ -86,6 +96,34 @@ impl Controls {
     }
 }
 impl Channel for Controls {
+    fn google(&self) -> Result<(), String> {
+        self.floor.google().map_err(|e| e.to_string())
+    }
+    fn floor_reply(&mut self, text: &str, unix_ms: i64) -> bool {
+        self.floor.consume(text, unix_ms)
+    }
+    fn refresh_floor(&mut self) -> Result<Option<Duration>, Error> {
+        let Some((bytes, delay)) = self.floor.refresh() else {
+            return Ok(None);
+        };
+        if let Some(bytes) = bytes {
+            match self.write(
+                &mut Task::from_waker(std::task::Waker::noop()),
+                &bytes,
+                OpCode::Control(
+                    tokio_tungstenite::tungstenite::protocol::frame::coding::Control::Ping,
+                ),
+            ) {
+                Poll::Ready(Ok(_)) => {}
+                Poll::Pending => {
+                    self.floor.retry();
+                    return Ok(Some(floor::SOON));
+                }
+                Poll::Ready(Err(_)) => return Err(Error::Closed),
+            }
+        }
+        Ok(Some(delay))
+    }
     fn control(&mut self, text: &str) -> Result<(), Error> {
         if let Some(sent) = self.challenge.take() {
             return if text == sent {
@@ -97,6 +135,7 @@ impl Channel for Controls {
         match self.write(
             &mut Task::from_waker(std::task::Waker::noop()),
             text.as_bytes(),
+            OpCode::Data(Data::Text),
         ) {
             Poll::Ready(Ok(_)) => Ok(()),
             _ => Err(Error::Closed),
@@ -105,7 +144,7 @@ impl Channel for Controls {
 }
 impl account_authority::Stream for Controls {
     fn poll_write(&mut self, cx: &mut Task<'_>, bytes: &[u8]) -> Poll<io::Result<usize>> {
-        self.write(cx, bytes)
+        self.write(cx, bytes, OpCode::Data(Data::Text))
     }
 }
 
@@ -114,6 +153,7 @@ struct Presence {
     away: Option<u64>,
 }
 struct Peer {
+    policy: Option<super::config::FloorPolicy>,
     route: Route,
     link: Link<Adapter>,
     presence: Mutex<Presence>,
@@ -140,6 +180,7 @@ impl Machines {
                 (
                     id.clone(),
                     Arc::new(Peer {
+                        policy: cfg.floors.get(id).cloned(),
                         link: Link::new(id.clone(), route.journal(), keys.clone()),
                         route,
                         presence: Mutex::new(Presence {
@@ -235,7 +276,7 @@ impl Machines {
             .clone();
         let (session, access) = spawn_blocking(move || {
             // An unproven challenger must never evict the live connection.
-            let access = keys.check(&challenge, &hello)?;
+            let (access, key) = keys.check(&challenge, &hello)?;
             ensure!(
                 hello.connection_mode == machine_wire::ConnectionMode::OutboundTls,
                 "remote mode required"
@@ -253,6 +294,7 @@ impl Machines {
                 .link
                 .connect(
                     Controls {
+                        floor: floor::Floor::open(peer.policy.as_ref(), &key, &challenge.id),
                         challenge: Some(sent),
                         socket,
                         closed: Some(tx),
@@ -273,6 +315,7 @@ impl Machines {
             Ok::<_, anyhow::Error>((Session { peer, id }, access))
         })
         .await??;
+        let mut refresh = session.refresh()?;
         let revoked = access.revoked();
         tokio::pin!(revoked);
         let mut deadline = tokio::time::Instant::now() + SILENCE;
@@ -282,16 +325,19 @@ impl Machines {
                 _=&mut revoked=>break,
                 _=tokio::time::sleep_until(deadline)=>break,
                 _=&mut rx=>break,
+                _=async { if let Some(at)=refresh {tokio::time::sleep_until(at).await} else {std::future::pending::<()>().await} }=>{refresh=session.refresh()?},
                 frame=poll_fn(|cx|Pin::new(&mut *ws.lock().unwrap()).poll_next(cx))=>{
                     match frame {
                         Some(Ok(Message::Text(text)))=>{
                             deadline=tokio::time::Instant::now()+SILENCE;
+                            let floor=text.starts_with(machine_link::FLOOR_PREFIX);
                             let peer=session.peer.clone();
                             let id=session.id;
                             spawn_blocking(move||{
                                 let mut state=peer.presence.lock().unwrap();
                                 if state.active!=Some(id){return Err(Error::Stale)}
                                 peer.link.receive(id,&text,now() as i64)?;
+                                if floor {peer.route.wake();return Ok(())}
                                 let decoded=machine_wire::decode(&text);
                                 if let Ok(MachineFrame::Event{event})=&decoded && let Some(login)=peer.route.login(){
                                     let _=login.event(&peer.route,event,&text);
@@ -307,6 +353,7 @@ impl Machines {
                                 }
                                 Ok::<_,Error>(())
                             }).await?.map_err(|_|anyhow::anyhow!("link closed"))?;
+                            if floor {refresh=session.refresh()?}
                         }
                         Some(Ok(Message::Ping(_) | Message::Pong(_)))=>{},
                         _=>break,
@@ -321,6 +368,16 @@ impl Machines {
 struct Session {
     peer: Arc<Peer>,
     id: Connection,
+}
+impl Session {
+    fn refresh(&self) -> Result<Option<tokio::time::Instant>> {
+        Ok(self
+            .peer
+            .link
+            .refresh_floor(self.id)
+            .map_err(|_| anyhow::anyhow!("floor channel closed"))?
+            .map(|d| tokio::time::Instant::now() + d))
+    }
 }
 impl Drop for Session {
     fn drop(&mut self) {
