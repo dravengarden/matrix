@@ -321,7 +321,8 @@ class Host(story.Trial):
             "--state-dir",str(self.root/"state"),"--workspace-config","/etc/matrix-machine/workspaces.json",
             "--spawn-mode","systemd-user","--desired-generation","fixture","--worker-command",sys.argv[2],
             "--controller-url",f"http://127.0.0.1:{self.relay_port}","--max-sessions","1",
-            *([] if restart else ["--enrollment-token","synthetic-one-use-token"])],stdout=subprocess.DEVNULL))
+            *([] if restart else ["--enrollment-token","synthetic-one-use-token"])],
+            start_new_session=getattr(self, "isolate_machine", False), stdout=subprocess.DEVNULL))
         self.stack.callback(child.kill)
 
 

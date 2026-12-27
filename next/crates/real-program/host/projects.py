@@ -26,7 +26,7 @@ def exercise(installed, base, source, suite):
             if packet["type"] == "hello":
                 hello = packet["hello"]
                 roots = [(w["id"], w["canonical_path"]) for w in hello["workspaces"]]
-                assert roots == ([] if suite == "codex-empty" else [("demo", str(SOURCE))]), roots
+                assert roots == ([] if suite in ("codex-empty", "codex-empty-hold") else [("demo", str(SOURCE))]), roots
                 assert hello["workspace_revision"] == "fixture-1"
                 print("Machine declared", roots, file=sys.stderr)
             return False
@@ -47,13 +47,26 @@ def exercise(installed, base, source, suite):
             TREES.mkdir()
             config = self.root/"config"
             data = json.loads(config.read_text())
-            data["account"]["cwd"] = str(SOURCE)
+            data["account"]["cwd"] = str(SOURCE/"absent" if suite == "codex-roots-refusal" else SOURCE)
             config.write_text(json.dumps(data))
 
         def story(self):
             (self.root/"no-question").touch()
             (self.root/"idle").touch()
+            if suite == "codex-roots-refusal":
+                return roots_refusal(self)
             self.call("create", "one", first="one", provider="codex")
+            if suite == "codex-empty-hold":
+                self.pump(1)
+                expected = f"session workspace is outside this Machine's trusted roots: {SOURCE}"
+                summary, = self.state["sessions"]
+                assert summary["start"] == dict(tag="held", reason=expected), summary
+                hold, = self.request("/v1/account", '{"tag":"status"}')["holds"]
+                assert hold["reason"] == expected and hold["releasable"] is False, hold
+                assert self.state["items"][0]["text"] == "one"
+                assert not self.writes and not calls(self.root) and not (self.root/"worker-pids").exists()
+                print("empty roots held before Ensure", hold, file=sys.stderr)
+                return
             self.wait_for(lambda: self.refusal or "first" in calls(self.root))
             self.pump(1)
             if suite == "codex-empty":
@@ -74,6 +87,9 @@ def exercise(installed, base, source, suite):
         Workspace = adapter_probe(Workspace)
     if suite == "codex-projects":
         Workspace = joined(Workspace)
+    if suite in ("codex-use", "codex-fresh"):
+        from interrupted import probe
+        Workspace = probe(joined(Workspace), suite.removeprefix("codex-"))
     trial = Workspace(base/"codex", "prepare" if suite == "codex-projects" else None, False)
     trial.provider, trial.account, trial.content = "codex","11111111-1111-4111-8111-111111111111",source
     trial.run()
@@ -84,10 +100,13 @@ def git(*args):
     return subprocess.check_output(["git", "-C", SOURCE, *args], text=True).strip()
 
 
-def repository():
+def repository(big=False):
     git("init", "-b", "main")
     (SOURCE/"file").write_text("committed")
     git("add", "file")
+    if big:
+        from interrupted import populate
+        populate()
     git("-c", "user.name=Guest", "-c", "user.email=fixture@example.invalid",
         "commit", "-m", "base")
     (SOURCE/"file").write_text("dirty")
@@ -158,9 +177,11 @@ def adapter_probe(workspace):
 def joined(workspace):
 
     class Projects(workspace):
+        large_checkout = False
+
         def setup(self):
             super().setup()
-            self.before = repository()
+            self.before = repository(self.large_checkout)
             (self.root/"projects").touch()
             cfg = self.root/"config"
             data = json.loads(cfg.read_text())
@@ -171,6 +192,12 @@ def joined(workspace):
             self.starts = []
             self.prompts = []
 
+        def workspace_request(self, sid):
+            assert sid in ("n-a", "n-b")
+
+        def destination(self, sid):
+            return TREES/sid
+
         def send(self, raw):
             packet = json.loads(raw)
             if packet["type"] == "command":
@@ -178,7 +205,8 @@ def joined(workspace):
                 if cmd.get("adapter") == "workspace":
                     payload = cmd["payload"]
                     sid = payload["session_id"]
-                    assert cmd["command"] == "adapter_request" and sid in ("n-a", "n-b")
+                    assert cmd["command"] == "adapter_request"
+                    self.workspace_request(sid)
                     assert payload["root"] == str(SOURCE) and payload.get("base_session_id") is None
                     self.requests[cmd["request_id"]] = sid
             cmd = packet.get("frame", {}).get("command", {})
@@ -186,7 +214,7 @@ def joined(workspace):
             if kind == "ensure_session":
                 launch = cmd["session"]
                 sid = launch["session_id"]
-                assert self.prepared[sid] == Path(launch["cwd"]) == TREES/sid
+                assert self.prepared[sid] == Path(launch["cwd"]) == self.destination(sid)
                 assert launch["provider_account_id"] == self.account and launch["provider"] == "codex"
                 assert launch["provider_generation_digest"] == self.digest
                 self.starts.append(sid)
@@ -206,13 +234,13 @@ def joined(workspace):
             first = sid not in self.prepared
             dest = tree(sid, event, self.before[0], first)
             self.prepared[sid] = dest
-            if sid == "n-b" and first:
+            if sid == "n-b" and first and self.cut == "prepare":
                 # The Machine completed git worktree add. Withhold its reply
                 # from the service and kill only the service in this guest.
                 self.identity = dest.stat().st_ino
                 self.kill()
                 return True
-            if sid == "n-b":
+            if sid == "n-b" and self.cut == "prepare":
                 assert dest.stat().st_ino == self.identity
                 self.reused = True
             return False
@@ -234,6 +262,32 @@ def joined(workspace):
             assert result["tag"] == "accepted" and result["operation"] == "create-"+sid, result
             print("Create receipt", sid, result, file=sys.stderr)
 
+        def choose(self, sid, choice):
+            def held():
+                self.state = self.api(sid, "history")
+                return self.state["summary"].get("issue") or sid in calls(self.root)
+
+            self.wait_for(held, 35)
+            self.receive(1)
+            page = self.api(sid, "history")
+            print("before decision", page, self.starts, self.prompts, calls(self.root),
+                  "ACP file count", (self.root/"file-count").read_text()
+                  if (self.root/"file-count").exists() else None, file=sys.stderr)
+            assert sid not in self.starts and sid not in self.prompts and sid not in calls(self.root)
+            if not self.starts:
+                assert not (self.root/"worker-pids").exists() and not calls(self.root)
+            item, = page["items"]
+            assert item["text"] == sid and page["summary"]["start"]["tag"] == "held"
+            issue = page["summary"]["issue"]
+            assert "worktree existed already and may be incomplete" in issue["reason"].lower()
+            ticket = issue["input_id"]
+            assert ticket.startswith("worktree-")
+            self.decision = choice
+            request = dict(operation="decision-"+sid, input_id=choice+":"+ticket)
+            reply = self.api(sid, "reevaluate", **request)
+            print("decision", choice, reply, file=sys.stderr)
+            assert reply["tag"] == "accepted", reply
+
         def end(self, sid):
             def delivered():
                 self.state = self.api(sid, "history")
@@ -252,12 +306,12 @@ def joined(workspace):
             assert self.snapshot["session_id"] == sid
             self.epoch = self.snapshot["worker_epoch"]
             self.create(sid)
-            self.wait_for(lambda: (TREES/sid/"draft").is_file())
+            self.wait_for(lambda: (self.destination(sid)/"draft").is_file())
             assert self.api(sid,"end_worker",operation="end-"+sid,
                             attempt_id=self.target["attempt_id"])["tag"] == "accepted"
             self.wait_for(lambda: getattr(self,"exited",None) == self.epoch, 35)
             self.wait_for(lambda: (self.api(sid,"history")["summary"].get("worker") or {}).get("state") == "ended")
-            assert (TREES/sid/"draft").read_text() == sid and checkout() == self.before
+            assert (self.destination(sid)/"draft").read_text() == sid and checkout() == self.before
 
         def story(self):
             choices = self.request("/v1/projects")
@@ -289,6 +343,7 @@ def joined(workspace):
             self.start()
             self.connect()
             self.wait_for(lambda: self.reused, 35)
+            self.choose("n-b", "use")
             self.end("n-b")
             assert self.starts == self.prompts == ["n-a","n-b"]
             self.restart_machine()
@@ -303,7 +358,35 @@ def joined(workspace):
                      if line.startswith("worktree ")]
             assert sorted(roots) == sorted(map(str,[SOURCE,TREES/"n-a",TREES/"n-b"]))
             for sid in ("n-a","n-b"):
-                assert (TREES/sid/"draft").read_text() == sid and calls(self.root).count(sid) == 1
+                assert (self.destination(sid)/"draft").read_text() == sid and calls(self.root).count(sid) == 1
             print("project recovery",roots,calls(self.root),file=sys.stderr)
 
     return Projects
+
+
+def roots_refusal(trial):
+    # The advertised parent passes placement. Only the Machine knows
+    # that this subdirectory cannot yet be canonicalized.
+    path = SOURCE/"absent"
+    expected = f"session workspace is outside this Machine's trusted roots: {path}"
+    trial.order = ["start", "start", "first"]
+    trial.call("create", "one", first="one", provider="codex")
+    trial.wait_for(lambda: trial.refusal)
+    trial.pump(1)
+    print("pre-broker refusal", trial.refusal, trial.state, file=sys.stderr)
+    assert trial.welcomes == 1 and trial.refusal == expected and not trial.snapshot
+    summary, = trial.state["sessions"]
+    item, = trial.state["items"]
+    assert summary["start"] == dict(tag="refused", reason=expected)
+    assert expected in summary["issue"]["reason"]
+    assert item["text"] == "one" and expected in item["state"]["reason"]
+    path.mkdir()
+    trial.pump(1)
+    assert trial.writes == ["start"] and not (trial.root/"worker-pids").exists()
+    assert not calls(trial.root)
+    trial.call("resume", "fixed")
+    trial.until(lambda: trial.state["items"][0]["state"]["tag"] == "delivered")
+    assert trial.snapshot["launch"]["cwd"] == str(path) and trial.welcomes == 1
+    assert [w.split()[0] for w in trial.writes] == trial.order
+    assert calls(trial.root) == ["initialize","initialize","session/new","first"]
+    print("corrected directory, explicit Resume", trial.writes, calls(trial.root), file=sys.stderr)

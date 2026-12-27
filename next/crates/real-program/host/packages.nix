@@ -1,5 +1,5 @@
 { repetition ? 1, search ? false, pkgs, host, python, acpWorker, candidate, packages, suite, setup }:
-assert builtins.elem suite [ "codex-empty" "codex-workspace" "codex-projects" "codex-adapter" "codex-reask" "codex-local-gap" "codex-uncertain" "codex-end" "codex-recovery" "codex-resend" "codex-seventy" "codex-crash" "codex-frames" "codex" "startup" "antigravity" "normal" "refusals" "codex-refusals" "codex-login" "codex-thread" "codex-number" "codex-control" "codex-stop" "codex-drain" "codex-hold" "codex-background" ];
+assert builtins.elem suite [ "codex-empty" "codex-empty-hold" "codex-workspace" "codex-projects" "codex-adapter" "codex-use" "codex-fresh" "codex-roots-refusal" "codex-reask" "codex-local-gap" "codex-uncertain" "codex-end" "codex-recovery" "codex-resend" "codex-seventy" "codex-crash" "codex-frames" "codex" "startup" "antigravity" "normal" "refusals" "codex-refusals" "codex-login" "codex-thread" "codex-number" "codex-control" "codex-stop" "codex-drain" "codex-hold" "codex-background" ];
 assert acpWorker != null;
 let
   worker = pkgs.writeShellScript "guest-acp-worker" ''
@@ -20,6 +20,7 @@ pkgs.testers.runNixOSTest {
     environment.etc."release-worker".source = "${acpWorker}/bin/matrix-acp-worker";
     environment.etc."installed.py".source = ./installed.py;
     environment.etc."projects.py".source = ./projects.py;
+    environment.etc."interrupted.py".source = ./interrupted.py;
     environment.etc."conversation.py".source = ./conversation.py;
     environment.etc."cuts.py".source = ./cuts.py;
     environment.etc."resend.py".source = ./resend.py;

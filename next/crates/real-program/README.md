@@ -325,5 +325,19 @@ under the fixture user's home, separate from runtime state.
 * `codex-projects` requires the project-aware service. Only the service
   sends preparation requests in this case. The guest kills the service
   after the Machine creates the second tree but before it receives the
-  reply. The same directory must survive recovery. After End and a
+  reply. Recovery must wait for a person to choose the existing
+  directory, even though this checkout finished. After End and a
   Machine restart the resumed ACP peer must find its original draft.
+* `codex-empty-hold` checks that an empty advertised list holds the
+  account before any start. `codex-roots-refusal` instead advertises a
+  valid parent with a missing session subdirectory. Check the Machine's
+  exact refusal and retained prompt, create the directory, then require
+  a person's Resume to deliver once on the same connection.
+* `codex-use` and `codex-fresh` each stop the guest Machine process
+  group including Git while Git writes a 24,000-file directory. Restart
+  the Machine with the same disk. On a reused tree the service must
+  hold the first prompt until a person decides. The offline ACP peer
+  counts the files it sees. Use must see the original partial checkout.
+  Fresh must see all files in a different tree with the original session
+  ID. Both preserve the original checkout and dirty source, deliver
+  the prompt once and end the worker.

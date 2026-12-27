@@ -36,7 +36,9 @@ for line in sys.stdin:
     elif method in ("session/new", "session/load", "session/resume"):
         record(method)
         if projects:
-            assert Path.cwd() == Path("/home/fixture/trees")/guest_id, Path.cwd()
+            fresh = root/"fresh-path"
+            expected = Path(fresh.read_text()) if fresh.exists() else Path("/home/fixture/trees")/guest_id
+            assert Path.cwd() == expected, Path.cwd()
             draft = Path("draft")
             if method == "session/new":
                 assert not draft.exists() and Path("file").read_text() == "committed"
@@ -53,6 +55,8 @@ for line in sys.stdin:
         text, = [block["text"] for block in params["prompt"] if block["type"] == "text"]
         if short:
             assert text == guest_id
+            if projects and Path("z-bulk").is_dir():
+                (root/"file-count").write_text(str(sum(1 for _ in Path("z-bulk").iterdir())))
             record(guest_id)
             send(method="session/update", params=dict(sessionId=session, update=dict(
                 sessionUpdate="agent_message_chunk", content=dict(type="text", text="answer " + text))))
