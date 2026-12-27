@@ -98,8 +98,19 @@ A fresh encryption can produce a different name for the same source.
 
 The newest copy must have a filename timestamp between three hours ago
 and now, inclusive. A future or stale timestamp fails the unit before upload
-and prevents cleanup. Check the clock and local backup schedule. Preserve any
-misdated copy for review and verify a fresh backup before retrying.
+and prevents cleanup. Check the clock and local backup schedule. A copy
+dated in the future keeps blocking uploads even after a service restart.
+
+To recover after a clock error, follow these steps in order.
+
+1. Correct the clock.
+2. Move each `ledger-without-witness-<time>-*.sqlite` whose filename time
+   is still later than now out of `/var/lib/matrix-next/backups` into a
+   separate root-only directory for review.
+3. Verify that the backup directory contains a fresh, valid copy made
+   after the clock was corrected. Delete nothing.
+4. Run `systemctl start matrix-next-upload.service` and confirm that
+   `systemctl show matrix-next-upload.service -p Result` reports `Result=success`.
 
 Only a complete GET with a matching hash permits local cleanup. Keep the
 newest 48 completed copies. Remove older copies only after a newer copy is
