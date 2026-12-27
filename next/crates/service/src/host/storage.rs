@@ -254,6 +254,35 @@ impl MachineRoute for Route {
     }
 }
 
+fn choices(cfg: &Config, routes: &std::collections::BTreeMap<String, Route>) -> axum::Router {
+    use axum::{Extension, Json, http::StatusCode, routing::get};
+    use serde_json::json;
+    let projects: Vec<_> = cfg
+        .projects
+        .iter()
+        .map(|p| json!({"name":p.name,"machine":p.machine}))
+        .collect();
+    let accounts: Vec<_> = routes
+        .values()
+        .filter_map(|r| {
+            let a = r.account.as_ref()?;
+            Some(json!({"scope":r.scope,"provider":a.provider,"machine":r.machine}))
+        })
+        .collect();
+    let list = json!({"projects":projects,"accounts":accounts});
+    axum::Router::new().route(
+        "/v1/projects",
+        get(
+            move |Extension(caller): Extension<crate::http::Caller>| async move {
+                match caller {
+                    crate::http::Caller::Person { .. } => Ok(Json(list)),
+                    _ => Err(StatusCode::FORBIDDEN),
+                }
+            },
+        ),
+    )
+}
+
 pub(super) fn connect(
     cfg: &Config,
     db: Journal,
@@ -310,6 +339,7 @@ pub(super) fn connect(
         let configured = account.clone();
         let logins = account.clone();
         let service = Joined::new(db.clone(), catalog, scope.clone())
+            .with_projects(&cfg.projects, &machine)
             .with_login_generation(move || logins.as_ref()?.generation())
             .with_provider_kinds(cfg.provider_kinds())
             .with_clock(now)
@@ -380,10 +410,10 @@ pub(super) fn connect(
             .map(|(k, r)| (k.clone(), r.clone()))
             .collect(),
     })?;
-    let mut controls = axum::Router::new();
+    let mut controls = choices(cfg, &routes);
     let mut tasks = Vec::new();
     for (scope, route) in routes {
-        if scope != cfg.scope || !cfg.accounts.is_empty() {
+        if !cfg.projects.is_empty() || scope != cfg.scope || !cfg.accounts.is_empty() {
             controls = controls.nest(
                 &format!("/accounts/{scope}"),
                 crate::http::router(service.selected(&scope)),
@@ -420,7 +450,9 @@ pub(super) fn connect(
                         return false;
                     }
                     request.action != Action::Start
-                        || (a.generation().is_some() && link.bind(a.binding(&scope, request)).is_ok())
+                        || (a.generation().is_some()
+                            && peers.prepared(&a.place.machine,&joined,&request.attempt.session)
+                            && link.bind(a.binding(&scope, request)).is_ok())
                 };
                 let mut stop = stop;
                 while joined

@@ -527,6 +527,13 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         if launch.execution_binding.is_some() {
             return Err(Error::Untrusted);
         }
+        match self.service.checkout(&launch.session_id).map_err(storage)? {
+            super::project::Checkout::Ready(path) if self.service.execution.is_none() => {
+                launch.cwd = path
+            }
+            super::project::Checkout::Legacy => {}
+            _ => return Err(Error::Untrusted),
+        }
         let Some(router) = &self.service.execution else {
             if crate::execution::reserved(self.db(), &launch.session_id).map_err(storage)? {
                 return Err(Error::Untrusted);
@@ -811,6 +818,18 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                     }) {
                         refused = Some(Error::Untrusted);
                         anyhow::bail!("launch provider not admitted");
+                    }
+                    if matches!(request.action, Action::Start | Action::Prompt(_)) {
+                        match Joined::checkout_in(tx, &a.session)? {
+                            super::project::Checkout::Legacy => {}
+                            super::project::Checkout::Ready(path)
+                                if path == v.binding.launch.cwd
+                                    && v.binding.launch.execution_binding.is_none() => {}
+                            _ => {
+                                refused = Some(Error::Untrusted);
+                                anyhow::bail!("project binding not admitted");
+                            }
+                        }
                     }
                     if !available(tx, request, v, &candidate.item)? {
                         refused = Some(Error::Busy);

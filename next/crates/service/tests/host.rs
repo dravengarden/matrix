@@ -220,7 +220,12 @@ async fn read(socket: &mut Socket) -> Result<Value> {
     if frame["type"] == "command" {
         assert!(matches!(
             frame["command"]["command"].as_str(),
-            Some("begin_native_login" | "query_native_profile" | "cancel_login_request")
+            Some(
+                "begin_native_login"
+                    | "query_native_profile"
+                    | "cancel_login_request"
+                    | "adapter_request"
+            )
         ));
     }
     assert_ne!(frame["frame"]["command"]["command"], "stop_session");

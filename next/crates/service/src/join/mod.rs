@@ -2,6 +2,7 @@
 //! Only the fixture transport is enabled until the Machine can prove a start.
 mod account;
 mod placement;
+pub(crate) mod project;
 pub use account::{AccountRefusal, PrivatePlacement, account_policy, account_refusal};
 mod actor;
 mod answers;
@@ -59,6 +60,7 @@ pub struct Joined {
     members: Arc<BTreeMap<String, (String, Joined)>>,
     selected: Option<String>,
     directory_root: bool,
+    projects: Option<Arc<BTreeMap<String, project::Project>>>,
     provider_kinds: Arc<BTreeMap<String, ProviderKind>>,
     idle_plugins: std::collections::BTreeSet<String>,
     login_generation: Arc<dyn Fn() -> Option<u64> + Send + Sync>,
@@ -157,6 +159,7 @@ impl Joined {
             members: Default::default(),
             selected: None,
             directory_root: false,
+            projects: None,
             provider_kinds: Arc::default(),
             idle_plugins: Default::default(),
             login_generation: Arc::new(|| None),
@@ -281,7 +284,8 @@ impl Joined {
             )?)
         })?;
         ensure!(
-            previous.input == command.input
+            (!command.create || self.registration(session)?.scope == command.registration.scope)
+                && previous.input == command.input
                 && serde_json::from_slice::<Principal>(&recorded)? == command.caller,
             "operation conflict"
         );
@@ -306,7 +310,7 @@ impl Joined {
             Self::check_name(&c.provider)?;
             let provider = self.catalog.pin(&c.provider)?;
             registration = Some(Registration {
-                scope: (self.scope != self.original).then(|| self.scope.clone()),
+                scope: self.create_scope(c)?,
                 owner: caller.clone(),
                 provider: c.provider.clone(),
                 digest: provider.digest().into(),
@@ -342,7 +346,9 @@ impl Joined {
         let message = match request {
             Request::Create(c) => {
                 ensure!(
-                    reg.creation == op && reg.provider == c.provider,
+                    reg.creation == op
+                        && reg.provider == c.provider
+                        && reg.project() == c.project.as_deref(),
                     "session already exists"
                 );
                 // Host-selected start data belongs to the original receipt.

@@ -873,3 +873,6 @@ async fn floor_kind_holds_unclaimed_start_and_explains_why() -> Result<()> {
     host.stop().await?;
     Ok(())
 }
+
+#[path = "projects.rs"]
+mod projects;

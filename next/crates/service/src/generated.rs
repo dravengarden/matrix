@@ -358,6 +358,8 @@ pub struct Create {
     pub session: Id,
     pub provider: Id,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<Id>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub first: Option<Body>,
 }
 impl<'de> serde::Deserialize<'de> for Create {
@@ -369,6 +371,8 @@ impl<'de> serde::Deserialize<'de> for Create {
             operation: Id,
             session: Id,
             provider: Id,
+            #[serde(default, deserialize_with = "present")]
+            project: Option<Id>,
             #[serde(default, deserialize_with = "present")]
             first: Option<Body>,
         }
@@ -413,6 +417,21 @@ impl<'de> serde::Deserialize<'de> for Create {
                 wire.provider
             )));
         }
+        for value in wire.project.as_slice() {
+            if value.len() > 128
+                || !value.starts_with(|c: char| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                })
+                || !value.chars().skip(1).all(|c| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+                })
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "Create.project: expected Id token up to 128, got {:?}",
+                    value
+                )));
+            }
+        }
         for value in wire.first.as_slice() {
             if value.chars().count() > 8192 {
                 return Err(serde::de::Error::custom(format!(
@@ -426,6 +445,7 @@ impl<'de> serde::Deserialize<'de> for Create {
             operation: wire.operation,
             session: wire.session,
             provider: wire.provider,
+            project: wire.project,
             first: wire.first,
         })
     }
@@ -2403,6 +2423,8 @@ pub type StoppedQueue = Vec<Id>;
 pub struct Summary {
     pub session: Id,
     pub provider: Id,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<Id>,
     pub start: Start,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub issue: Option<InputIssue>,
@@ -2416,6 +2438,8 @@ impl<'de> serde::Deserialize<'de> for Summary {
         struct Wire {
             session: Id,
             provider: Id,
+            #[serde(default, deserialize_with = "present")]
+            project: Option<Id>,
             start: Start,
             #[serde(default, deserialize_with = "present")]
             issue: Option<InputIssue>,
@@ -2449,10 +2473,26 @@ impl<'de> serde::Deserialize<'de> for Summary {
                 wire.provider
             )));
         }
+        for value in wire.project.as_slice() {
+            if value.len() > 128
+                || !value.starts_with(|c: char| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                })
+                || !value.chars().skip(1).all(|c| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+                })
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "Summary.project: expected Id token up to 128, got {:?}",
+                    value
+                )));
+            }
+        }
 
         Ok(Self {
             session: wire.session,
             provider: wire.provider,
+            project: wire.project,
             start: wire.start,
             issue: wire.issue,
             worker: wire.worker,

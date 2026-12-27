@@ -508,11 +508,11 @@ export function decodeCreateTag(raw: unknown): T_CreateTag | Refusal {
   return raw === "create" ? raw : refusal;
 }
 
-export type T_Create = { readonly tag: T_CreateTag; readonly operation: T_Id; readonly session: T_Id; readonly provider: T_Id; readonly first?: T_Body };
+export type T_Create = { readonly tag: T_CreateTag; readonly operation: T_Id; readonly session: T_Id; readonly provider: T_Id; readonly project?: T_Id; readonly first?: T_Body };
 
 export function decodeCreate(raw: unknown): T_Create | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "operation", "session", "provider", "first"];
+  const keys: readonly string[] = ["tag", "operation", "session", "provider", "project", "first"];
   for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
   const v_tag = decodeCreateTag(raw["tag"]);
@@ -526,9 +526,11 @@ export function decodeCreate(raw: unknown): T_Create | Refusal {
   if (!Object.hasOwn(raw, "provider")) return new Refusal("provider", "required");
   const v_provider = decodeId(raw["provider"]);
   if (v_provider instanceof Refusal) return v_provider.at("provider");
+  const v_project = Object.hasOwn(raw, "project") ? decodeId(raw["project"]) : undefined;
+  if (v_project instanceof Refusal) return v_project.at("project");
   const v_first = Object.hasOwn(raw, "first") ? decodeBody(raw["first"]) : undefined;
   if (v_first instanceof Refusal) return v_first.at("first");
-  return { tag: v_tag, operation: v_operation, session: v_session, provider: v_provider, ...(v_first === undefined ? {} : { first: v_first }) };
+  return { tag: v_tag, operation: v_operation, session: v_session, provider: v_provider, ...(v_project === undefined ? {} : { project: v_project }), ...(v_first === undefined ? {} : { first: v_first }) };
 }
 
 export type T_PromptTag = "prompt";

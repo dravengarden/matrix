@@ -13,7 +13,7 @@ alias LookupTag = "lookup";
 alias ListTag = "list";
 alias HistoryTag = "history";
 alias ReasonsTag = "reasons";
-model Create { tag: CreateTag; operation: Id; session: Id; provider: Id; first?: Body; }
+model Create { tag: CreateTag; operation: Id; session: Id; provider: Id; project?: Id; first?: Body; }
 alias StoppedQueue = List<Id, 128>;
 enum QueueAction { send_all, drop }
 model QueueView { prompts: StoppedQueue; }
@@ -58,7 +58,7 @@ enum IssueState { waiting, held }
 model InputIssue { input_id: Detail; state: IssueState; reason: HeldReason; }
 enum WorkerState { available, ending, ended, `unknown` }
 model WorkerView { attempt_id: Id; state: WorkerState; reason?: Detail; }
-model Summary { session: Id; provider: Id; start: Start; issue?: InputIssue; worker?: WorkerView; }
+model Summary { session: Id; provider: Id; project?: Id; start: Start; issue?: InputIssue; worker?: WorkerView; }
 alias Sessions = List<Summary, 64>;
 
 alias ApprovalTag = "approval";

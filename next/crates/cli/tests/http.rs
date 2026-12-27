@@ -807,3 +807,14 @@ async fn check_contention(args: &[&str], request: Value) {
         }
     }
 }
+
+#[tokio::test]
+async fn create_sends_the_project_separately_from_the_first_prompt() {
+    let s = Server::fixture(Fixture::Normal).await;
+    // A fixture has no Machine, so project Create must reach its explicit refusal.
+    s.refuse(
+        &["create", "c", "s", "fixture", "--project", "demo", "first"],
+        "project",
+    )
+    .await;
+}

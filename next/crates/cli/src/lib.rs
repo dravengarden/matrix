@@ -25,6 +25,8 @@ enum Action {
         operation: Id,
         session: Id,
         provider: Id,
+        #[arg(long)]
+        project: Option<Id>,
         #[arg(allow_hyphen_values = true)]
         first: Option<Body>,
     },
@@ -112,12 +114,14 @@ impl From<Action> for Request {
                 operation,
                 session,
                 provider,
+                project,
                 first,
             } => Self::Create(Create {
                 tag: CreateTag::Create,
                 operation,
                 session,
                 provider,
+                project,
                 first,
             }),
             Action::Prompt {

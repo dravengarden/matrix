@@ -50,11 +50,11 @@ export function decodeWorkerView(raw: unknown): T_WorkerView | Refusal {
   return { attempt_id: v_attempt_id, state: v_state, ...(v_reason === undefined ? {} : { reason: v_reason }) };
 }
 
-export type T_Summary = { readonly session: T_Id; readonly provider: T_Id; readonly start: T_Start; readonly issue?: T_InputIssue; readonly worker?: T_WorkerView };
+export type T_Summary = { readonly session: T_Id; readonly provider: T_Id; readonly project?: T_Id; readonly start: T_Start; readonly issue?: T_InputIssue; readonly worker?: T_WorkerView };
 
 export function decodeSummary(raw: unknown): T_Summary | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["session", "provider", "start", "issue", "worker"];
+  const keys: readonly string[] = ["session", "provider", "project", "start", "issue", "worker"];
   for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
   const v_session = decodeId(raw["session"]);
@@ -62,6 +62,8 @@ export function decodeSummary(raw: unknown): T_Summary | Refusal {
   if (!Object.hasOwn(raw, "provider")) return new Refusal("provider", "required");
   const v_provider = decodeId(raw["provider"]);
   if (v_provider instanceof Refusal) return v_provider.at("provider");
+  const v_project = Object.hasOwn(raw, "project") ? decodeId(raw["project"]) : undefined;
+  if (v_project instanceof Refusal) return v_project.at("project");
   if (!Object.hasOwn(raw, "start")) return new Refusal("start", "required");
   const v_start = decodeStart(raw["start"]);
   if (v_start instanceof Refusal) return v_start.at("start");
@@ -69,7 +71,7 @@ export function decodeSummary(raw: unknown): T_Summary | Refusal {
   if (v_issue instanceof Refusal) return v_issue.at("issue");
   const v_worker = Object.hasOwn(raw, "worker") ? decodeWorkerView(raw["worker"]) : undefined;
   if (v_worker instanceof Refusal) return v_worker.at("worker");
-  return { session: v_session, provider: v_provider, start: v_start, ...(v_issue === undefined ? {} : { issue: v_issue }), ...(v_worker === undefined ? {} : { worker: v_worker }) };
+  return { session: v_session, provider: v_provider, ...(v_project === undefined ? {} : { project: v_project }), start: v_start, ...(v_issue === undefined ? {} : { issue: v_issue }), ...(v_worker === undefined ? {} : { worker: v_worker }) };
 }
 
 export type T_WaitingTag = "waiting";

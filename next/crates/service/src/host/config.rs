@@ -23,6 +23,8 @@ pub struct Config {
     pub signin: signin::Config,
     pub scope: String,
     #[serde(default)]
+    pub(super) projects: Vec<crate::join::project::Project>,
+    #[serde(default)]
     pub(super) floors: BTreeMap<String, FloorPolicy>,
     pub(super) execution: Option<crate::execution::Target>,
     #[serde(default)]
@@ -156,6 +158,16 @@ impl Config {
                 "missing page file {name}"
             );
         }
+        let mut projects = BTreeSet::new();
+        for p in &cfg.projects {
+            ensure!(
+                crate::id("project", &p.name).is_ok()
+                    && projects.insert(&p.name)
+                    && cfg.machines.contains_key(&p.machine)
+                    && super::machine::project_path(&p.source_path),
+                "invalid project or duplicate project name"
+            );
+        }
         if let Some(t) = &cfg.execution {
             ensure!(
                 cfg.account
@@ -180,7 +192,7 @@ impl Config {
             .map(|a| (&cfg.scope, a))
             .chain(&cfg.accounts)
         {
-            if scope != &cfg.scope || !cfg.accounts.is_empty() {
+            if !cfg.projects.is_empty() || scope != &cfg.scope || !cfg.accounts.is_empty() {
                 ensure!(
                     !scope.is_empty()
                         && scope.len() <= 48

@@ -511,3 +511,35 @@ impl<L: Ledger> Link<L> {
         })
     }
 }
+
+impl<L: Ledger> Link<L> {
+    /// Session preparation is idempotent at the Machine for a given root
+    /// and session. Do not expose a generic adapter or interrupt a write.
+    pub fn prepare_workspace(
+        &self,
+        conn: Connection,
+        request_id: String,
+        session: &str,
+        root: &str,
+    ) -> Result<(), Error> {
+        self.with(|i| {
+            if i.connection != conn {
+                return Err(Error::Stale);
+            }
+            if i.phase != Phase::Online || i.pending.is_some() {
+                return Err(Error::Busy);
+            }
+            i.send(machine_wire::MachineFrame::Command {
+                command: machine_wire::MachineCommand::AdapterRequest {
+                    request_id,
+                    adapter: machine_wire::WorkspaceAdapter::Workspace,
+                    payload: machine_wire::WorkspaceRequest {
+                        root: root.into(),
+                        session_id: session.into(),
+                        base_session_id: None,
+                    },
+                },
+            })
+        })
+    }
+}

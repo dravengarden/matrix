@@ -229,6 +229,7 @@ impl Ledger for Host {
                 })
                 .transpose()?;
             let revision = turn.expected_rev + 1;
+            let service = self.service.clone();
             return self.service.db.command_with(turn, &i.input, |tx| {
                 ensure!(!tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM service_reviews WHERE session=? AND operation=?)",
@@ -240,6 +241,7 @@ impl Ledger for Host {
                         "INSERT INTO service_sessions VALUES(?,?)",
                         (session, serde_json::to_vec(&i.registration)?),
                     )?;
+                    service.pin_project(tx,session,&i.registration)?;
                 }
                 tx.execute(
                     "INSERT INTO service_ops(session,id,principal) VALUES(?,?,?)",

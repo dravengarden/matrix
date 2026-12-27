@@ -21,7 +21,7 @@ impl Joined {
     ) -> Result<Option<String>> {
         db.read_with(|tx| {
             Ok(Self::registration_in(tx, session)?
-                .map(|r| r.scope.unwrap_or_else(|| original.to_owned())))
+                .map(|r| r.account().unwrap_or(original).to_owned()))
         })
     }
     pub(crate) fn owns(&self, session: &str) -> Result<bool> {
@@ -30,12 +30,10 @@ impl Joined {
         }
         Ok(self
             .find_registration(session)?
-            .is_some_and(|r| r.scope.as_ref().unwrap_or(&self.original) == &self.scope))
+            .is_some_and(|r| r.account().unwrap_or(&self.original) == self.scope))
     }
     pub(super) fn member(&self, reg: &Registration) -> Option<&Self> {
-        let (provider, service) = self
-            .members
-            .get(reg.scope.as_ref().unwrap_or(&self.original))?;
+        let (provider, service) = self.members.get(reg.account().unwrap_or(&self.original))?;
         (provider == &reg.provider && self.selected.as_ref().is_none_or(|s| s == &service.scope))
             .then_some(service)
     }
@@ -46,8 +44,8 @@ impl Joined {
             return service.clone();
         }
         let mut closed = self.clone();
-        if let Some(scope) = &reg.scope {
-            closed.scope = scope.clone()
+        if let Some(scope) = reg.account() {
+            closed.scope = scope.to_owned()
         }
         closed
     }
@@ -65,7 +63,9 @@ impl Joined {
         };
         if let Some(reg) = self.find_registration(session)? {
             ensure!(
-                self.selected.as_ref().is_none_or(|selected| selected==reg.scope.as_ref().unwrap_or(&self.original)),
+                self.selected
+                    .as_ref()
+                    .is_none_or(|selected| selected == reg.account().unwrap_or(&self.original)),
                 "different account"
             );
             if req.key().is_none() {

@@ -280,6 +280,7 @@ impl Session {
 
     fn summary(&self, attempts: &Attempts) -> Summary {
         Summary {
+            project: None,
             worker: None,
             issue: None,
             session: self.id.clone(),
@@ -423,6 +424,9 @@ impl Memory {
     }
 
     fn create(&mut self, caller: &Caller, x: &Create, fixture: Fixture) -> Result<(), Problem> {
+        if x.project.is_some() {
+            return Err(problem("project", "projects require a Machine", ""));
+        }
         if self.sessions.contains_key(&x.session) || self.sessions.len() >= 64 {
             return Err(problem(
                 "session",

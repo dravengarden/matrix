@@ -101,7 +101,18 @@ impl Joined {
                 },
             },
         };
+        let start = if let Some(reason) =
+            self.project_reason(session, reg, matches!(start, Start::Starting(_)))?
+        {
+            Start::Held(Held {
+                tag: HeldTag::Held,
+                reason,
+            })
+        } else {
+            start
+        };
         Ok(Summary {
+            project: reg.project().map(str::to_owned),
             worker: None,
             issue: self.issue(session, reg)?.or_else(|| {
                 floor.map(|reason| InputIssue {

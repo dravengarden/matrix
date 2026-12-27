@@ -24,7 +24,7 @@ pub(super) async fn next(ws: &mut Socket, kind: &str) -> Result<Value> {
     let store = Store::default();
     command(ws, &store, &mut Machine::new(&store, None), kind).await
 }
-async fn ready(ws: &mut Socket, start: &Value, epoch: &str) -> Result<Value> {
+pub(super) async fn ready(ws: &mut Socket, start: &Value, epoch: &str) -> Result<Value> {
     let mut w = snapshot(start);
     w["worker_epoch"] = json!(epoch);
     w["generation"] = start["session"]["generation"].clone();

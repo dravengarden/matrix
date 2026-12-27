@@ -176,6 +176,17 @@ fn invalid_known_events_and_envelopes_never_become_opaque() {
     }
 }
 
+#[test]
+fn only_the_workspace_adapter_can_be_requested() {
+    let mut frame = json!({"type":"command","command":{
+        "command":"adapter_request","adapter":"workspace","request_id":"workspace-1",
+        "payload":{"root":"/source","session_id":"n-test","base_session_id":null}
+    }});
+    round_trip(FromPeer::Controller, &frame);
+    frame["command"]["adapter"] = json!("other");
+    assert!(decode_from(FromPeer::Controller, &frame.to_string()).is_err());
+}
+
 // Frozen variant inventories from the two release enums. The typed cases
 // use their full payloads in the exchange fixtures and the tests above.
 // Unused kinds need no payload knowledge to keep their exact bytes.
@@ -203,7 +214,14 @@ fn all_release_event_tags_have_a_path() {
             }
         }
     }
-    for event in observations().into_iter().chain(profiles()) {
+    let workspace = json!({"event":"adapter_response","request_id":"workspace-1","accepted":true,
+        "payload":{"path":"/sessions/n-test","source_path":"/source","isolated":true,
+        "revision":"abc","created":true,"upstream_ref":null}});
+    for event in observations()
+        .into_iter()
+        .chain(profiles())
+        .chain([workspace])
+    {
         machine_tags.insert(event["event"].as_str().unwrap().to_owned());
         round_trip(FromPeer::Machine, &machine(event));
     }

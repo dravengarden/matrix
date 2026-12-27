@@ -148,7 +148,10 @@ impl account_authority::Stream for Controls {
     }
 }
 
+mod workspace;
+pub(super) use workspace::project_path;
 struct Presence {
+    preparing: workspace::Pending,
     active: Option<Connection>,
     away: Option<u64>,
 }
@@ -185,6 +188,7 @@ impl Machines {
                         link: Link::new(id.clone(), adapter, keys.clone()),
                         routes,
                         presence: Mutex::new(Presence {
+                            preparing: Default::default(),
                             active: None,
                             away: Some(now()),
                         }),
@@ -318,6 +322,7 @@ impl Machines {
                 login.disconnected();
                 login.inventory(&hello.plugins);
             }
+            state.preparing.clear();
             state.active = Some(id);
             drop(state);
             Ok::<_, anyhow::Error>((Session { peer, id }, access))
@@ -348,6 +353,10 @@ impl Machines {
                                 if floor {for route in &peer.routes {route.wake();}return Ok(())}
                                 let decoded=machine_wire::decode(&text);
                                 if let Ok(MachineFrame::Event{event})=&decoded {
+                                    if let Some(work)=workspace::response(&mut state.preparing,event)? {
+                                        work.wake_dispatch();
+                                        return Ok(())
+                                    }
                                     for route in &peer.routes {
                                         if let Some(login)=route.login(){let _=login.event(route,event,&text);}
                                     }
