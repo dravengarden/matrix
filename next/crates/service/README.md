@@ -15,6 +15,7 @@ FILE is a private JSON object with these required fields.
 | ledger | Absolute directory for the ledger, absent on first initialization |
 | witness | Absolute filename in a separate existing private directory |
 | page | Absolute directory containing index.html, app.js and app.css |
+| signin | Sign-in settings described below |
 | scope | Native account scope for the join |
 | machines | Object mapping Machine IDs to distinct lowercase SHA-256 hex digests of random single-use tokens |
 | plugins | Array of approved directories, including the session actor and a Machine program manifest |
@@ -44,7 +45,30 @@ backup in Unix milliseconds (null before the first) and the time each
 Machine was first observed away since startup (null while online).
 A blocked ledger returns 503. SIGTERM stops admission and closes links.
 
-The installed binary denies commands pending the sign-in adapter.
+The `signin` object requires `issuer`, `client_id`, `client_secret_file`,
+`public_origin`, `owner`, `session_seconds` and `state_dir`. Use an absolute
+private state directory and an absolute private client secret file.
+The public origin is `https://` followed by `public_name`. The owner is
+the permitted issuer subject. The static page opens `/auth/sign-in`,
+the issuer returns to `/auth/callback` and the browser signs out with
+`POST /auth/sign-out` from the same origin.
+
+Commands and health require a signed-in browser or a bearer credential.
+Give monitoring its own host credential. Run these local commands as
+the service user. Capture issue output directly into a private file.
+Issuing again replaces the previous credential.
+
+```
+service credentials FILE issue host NAME
+service credentials FILE revoke host NAME
+service credentials FILE issue session NAME
+service credentials FILE revoke session NAME
+```
+
+Host identities have the reserved prefix `host:`. Session names cannot
+start with it. Both map to agent callers. Data streams check access
+before each chunk and every second while idle.
+
 Machine transport accepts control and observation frames. Dispatch stays
 closed until the join supplies native account and session bindings.
 

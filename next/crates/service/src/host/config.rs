@@ -18,6 +18,7 @@ pub struct Config {
     pub witness: PathBuf,
     pub public_name: String,
     pub page: PathBuf,
+    pub signin: signin::Config,
     pub scope: String,
     pub machines: BTreeMap<String, String>,
     plugins: Vec<Plugin>,
@@ -46,6 +47,12 @@ impl Config {
     pub fn read(path: &Path) -> Result<Self> {
         let cfg: Self = serde_json::from_slice(&fs::read(path)?)
             .map_err(|_| anyhow::anyhow!("missing or invalid configuration field"))?;
+        ensure!(
+            cfg.signin.public_origin == format!("https://{}", cfg.public_name)
+                && cfg.signin.state_dir.is_absolute()
+                && cfg.signin.client_secret_file.is_absolute(),
+            "invalid sign-in origin or paths"
+        );
         let name = cfg.public_name.parse::<axum::http::uri::Authority>()?;
         ensure!(
             !name.host().is_empty()

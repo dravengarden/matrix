@@ -1,19 +1,8 @@
 //! Process boundary. The join owns all session decisions.
+mod access;
 mod config;
-use crate::http::Caller;
-use axum::http::request::Parts;
+pub use access::credential;
 pub use config::Config;
-
-/// Only the sign-in adapter may mint an identity.
-pub trait SignIn: Send + Sync + 'static {
-    fn caller(&self, request: &Parts) -> impl Future<Output = Option<Caller>> + Send;
-}
-pub struct Deny;
-impl SignIn for Deny {
-    async fn caller(&self, _: &Parts) -> Option<Caller> {
-        None
-    }
-}
 mod machine;
 mod proof;
 mod storage;
@@ -44,17 +33,14 @@ fn now() -> u64 {
 }
 
 pub async fn initialize(cfg: &Config) -> Result<()> {
+    signin::SignIn::open(cfg.signin.clone())?;
     cfg.catalog().await?;
     let _journal = Journal::create(&cfg.ledger, &cfg.witness)?;
     trust::Keys::initialize(cfg)
 }
 
-pub async fn application(
-    cfg: &Config,
-    db: Journal,
-    sign_in: impl SignIn,
-    stop: watch::Receiver<bool>,
-) -> Result<Router> {
+async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> Result<Router> {
+    let auth = signin::SignIn::open(cfg.signin.clone())?;
     let catalog = Arc::new(cfg.catalog().await?);
     if !db.needs_review() {
         Joined::install_events(&db)?;
@@ -65,20 +51,6 @@ pub async fn application(
     })?;
     let service = Joined::new(db.clone(), catalog, cfg.scope.clone())
         .with_admission(|_| crate::join::StartGate::Held);
-    let sign_in = Arc::new(sign_in);
-    let commands =
-        http::router(service).layer(middleware::from_fn(move |req: Request, next: Next| {
-            let auth = sign_in.clone();
-            async move {
-                let (mut parts, body) = req.into_parts();
-                parts.extensions.remove::<Caller>();
-                let Some(caller) = auth.caller(&parts).await else {
-                    return StatusCode::UNAUTHORIZED.into_response();
-                };
-                parts.extensions.insert(caller);
-                next.run(Request::from_parts(parts, body)).await
-            }
-        }));
     let name = cfg.public_name.clone();
     let routes = peers.clone().routes();
     let health = move || async move {
@@ -96,7 +68,8 @@ pub async fn application(
         });
         (status, Json(body))
     };
-    let mut router = commands.merge(routes).route("/healthz", get(health));
+    let api = http::router(service).route("/healthz", get(health));
+    let mut router = access::protect(auth, api).merge(routes);
     for (route, file, mime) in [
         ("/", "index.html", "text/html; charset=utf-8"),
         ("/app.js", "app.js", "text/javascript"),
@@ -124,11 +97,11 @@ pub async fn application(
     )
 }
 
-pub async fn serve(cfg: Config, sign_in: impl SignIn) -> Result<()> {
+pub async fn serve(cfg: Config) -> Result<()> {
     ensure!(cfg.witness.is_file(), "missing witness");
     let db = Journal::open(&cfg.ledger, &cfg.witness)?;
     let (shutdown, stop) = watch::channel(false);
-    let app = application(&cfg, db.clone(), sign_in, stop.clone()).await?;
+    let app = application(&cfg, db.clone(), stop.clone()).await?;
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let listener = tokio::net::TcpListener::bind(cfg.listen).await?;
     let mut request =

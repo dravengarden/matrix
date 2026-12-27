@@ -1,15 +1,27 @@
 use anyhow::{Result, bail};
-use service::host::{Config, Deny, serve};
+use service::host::{Config, credential, serve};
 use std::path::Path;
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if let [cmd, file, action, kind, name] = args.as_slice()
+        && cmd == "credentials"
+    {
+        let issue = match action.as_str() {
+            "issue" => true,
+            "revoke" => false,
+            _ => bail!("expected issue or revoke"),
+        };
+        return credential(Config::read(Path::new(file))?.signin, issue, kind, name).await;
+    }
     let [mode, file] = &args[..] else {
-        bail!("usage: service --config FILE or --init FILE")
+        bail!(
+            "usage: service --config FILE or --init FILE or credentials FILE issue|revoke host|session NAME"
+        )
     };
     match mode.as_str() {
-        "--config" => serve(Config::read(Path::new(file))?, Deny).await,
+        "--config" => serve(Config::read(Path::new(file))?).await,
         "--init" => {
             let cfg = Config::read(Path::new(file))?;
             service::host::initialize(&cfg).await

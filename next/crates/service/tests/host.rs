@@ -73,9 +73,15 @@ fn setup(root: &Path) -> Result<PathBuf> {
     for f in ["index.html", "app.js", "app.css"] {
         fs::write(root.join(f), f)?;
     }
+    use std::os::unix::fs::PermissionsExt;
+    let secret = root.join("client");
+    fs::write(&secret, "synthetic")?;
+    fs::set_permissions(&secret, fs::Permissions::from_mode(0o600))?;
     let config = root.join("config");
     fs::write(&config,json!({
         "listen":SocketAddr::from((Ipv4Addr::LOCALHOST,0)),"public_name":NAME,"scope":"fixture",
+        "signin":{"issuer":"https://issuer.invalid","client_id":"fixture","owner":"person",
+        "public_origin":format!("https://{NAME}"),"client_secret_file":secret,"session_seconds":600,"state_dir":root.join("auth")},
         "ledger":root.join("ledger"),"witness":root.join("witness"),"page":root,
         "plugins":[{"directory":session,"digest":Directory::read(&session)?.digest(),"replay":replay},
             {"directory":provider,"digest":Directory::read(&provider)?.digest()}],
@@ -99,6 +105,7 @@ async fn fail_closed_start() -> Result<()> {
         "public_name",
         "machines",
         "scope",
+        "signin",
     ] {
         let mut bad = good.clone();
         bad.as_object_mut().unwrap().remove(field);
@@ -111,11 +118,7 @@ async fn fail_closed_start() -> Result<()> {
     assert!(Config::read(&config)?.catalog().await.is_err());
     fs::write(&config, good.to_string())?;
     let cfg = Config::read(&config)?;
-    assert!(
-        service::host::serve(cfg, service::host::Deny)
-            .await
-            .is_err()
-    );
+    assert!(service::host::serve(cfg).await.is_err());
     for f in ["app.js", "index.html", "app.css"] {
         fs::remove_file(temp.path().join(f))?;
         assert!(Config::read(&config).is_err(), "{f}");
@@ -124,7 +127,19 @@ async fn fail_closed_start() -> Result<()> {
     Ok(())
 }
 
+async fn admin(cfg: &Path, action: &str, kind: &str, name: &str) -> Result<String> {
+    let result = tokio::process::Command::new(BIN)
+        .arg("credentials")
+        .arg(cfg)
+        .args([action, kind, name])
+        .output()
+        .await?;
+    ensure!(result.status.success(), "credential admin refused");
+    Ok(String::from_utf8(result.stdout)?.trim().to_owned())
+}
+
 struct Process {
+    monitoring: String,
     child: tokio::process::Child,
     addr: SocketAddr,
 }
@@ -145,14 +160,31 @@ impl Process {
         .await??
         .context("no listener")?
         .parse()?;
-        Ok(Self { child, addr })
+        Ok(Self {
+            child,
+            addr,
+            monitoring: admin(config, "issue", "host", "monitor").await?,
+        })
     }
     async fn http(&self, path: &str, body: Option<&str>) -> Result<(u16, String)> {
+        let headers = if path == "/healthz" {
+            format!("Authorization: Bearer {}\r\n", self.monitoring)
+        } else {
+            String::new()
+        };
+        self.request(path, body, &headers).await
+    }
+    async fn request(
+        &self,
+        path: &str,
+        body: Option<&str>,
+        headers: &str,
+    ) -> Result<(u16, String)> {
         let mut stream = TcpStream::connect(self.addr).await?;
         let method = if body.is_some() { "POST" } else { "GET" };
         let body = body.unwrap_or_default();
         let request = format!(
-            "{method} {path} HTTP/1.1\r\nHost: {NAME}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            "{method} {path} HTTP/1.1\r\nHost: {NAME}\r\n{headers}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         );
         stream.write_all(request.as_bytes()).await?;
@@ -449,5 +481,47 @@ async fn local_backup_on_start_and_request() -> Result<()> {
     );
     next(&host, first).await?;
     assert!(fs::read_dir(copies)?.count() >= 2);
+    host.stop().await
+}
+
+#[tokio::test]
+async fn only_verified_callers_read_data_and_admin_names_are_separate() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let cfg = setup(temp.path())?;
+    ensure!(
+        Command::new(BIN)
+            .arg("--init")
+            .arg(&cfg)
+            .status()?
+            .success()
+    );
+    let host = Process::start(&cfg).await?;
+    assert_eq!(host.request("/healthz", None, "").await?.0, 401);
+    let headers = |token: String| format!("Authorization: Bearer {token}\r\n");
+    let cli = headers(admin(&cfg, "issue", "host", "same").await?);
+    let session = headers(admin(&cfg, "issue", "session", "same").await?);
+    assert!(admin(&cfg, "issue", "session", "host:same").await.is_err());
+    for auth in [&cli, &session] {
+        assert_eq!(host.request("/healthz", None, auth).await?.0, 200);
+        assert_eq!(host.request("/v1/commands", Some("{}"), auth).await?.0, 422);
+        assert_eq!(
+            host.request(
+                "/healthz",
+                None,
+                &format!("{auth}Origin: https://wrong.invalid\r\n")
+            )
+            .await?
+            .0,
+            403
+        );
+    }
+    admin(&cfg, "revoke", "host", "same").await?;
+    assert_eq!(host.request("/healthz", None, &cli).await?.0, 401);
+    assert_eq!(host.request("/healthz", None, &session).await?.0, 200);
+    admin(&cfg, "revoke", "session", "same").await?;
+    assert_eq!(
+        host.request("/v1/commands", Some("{}"), &session).await?.0,
+        401
+    );
     host.stop().await
 }
