@@ -1519,6 +1519,32 @@ mod recovery {
         frame(json!({"type":"snapshot","worker":w}))
     }
     #[test]
+    fn u5_unknown_prompt_reviewed_after_the_next_binding() {
+        let (store, link) = setup(Some("w"));
+        let peer = Machine::new(&store, None);
+        let c = open(&link, &peer, "x", vec![worker(0)]).unwrap();
+        let a = commit(&store, "a", Action::Prompt("t".into()));
+        unknown(run(link.write(&a, "t")));
+        peer.deliver(&link, c, &snap("w", 1, "crashed"), 3).unwrap();
+        let mut next = session("n-a", None);
+        next.epoch += 1;
+        link.bind(next).unwrap();
+        link.confirm_review(&a).unwrap();
+        assert!(account(&store).sessions["n-a"].turn.is_none());
+        unknown(run(link.lookup("a")));
+        let s = store.approve(Request {
+            attempt: Attempt {
+                session: "n-a".into(),
+                epoch: 3,
+                number: 0,
+                attempt_id: "again".into(),
+            },
+            action: Action::Start,
+        });
+        unknown(run(link.start(&s)));
+        assert_eq!(peer.commands().len(), 2);
+    }
+    #[test]
     fn t1_kill_after_commit_before_the_account_hears_of_the_end() {
         let (store, link) = setup(Some("w"));
         let peer = Machine::new(&store, None);

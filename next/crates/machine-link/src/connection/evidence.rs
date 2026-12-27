@@ -123,13 +123,16 @@ impl<L: Ledger> Inner<L> {
         let view = self.ledger.view(&a.session)?.ok_or(Error::Stale)?;
         let r = self.ledger.receipt(&a.attempt_id)?.ok_or(Error::Stale)?;
         if &r.request.attempt != a
-            || a.epoch != view.binding.epoch
+            || a.epoch > view.binding.epoch
+            || (a.epoch < view.binding.epoch && !matches!(r.request.action, Action::Prompt(_)))
             || match r.request.action {
                 Action::Start => {
                     (view.binding.worker.is_some() && !view.exited)
                         || self.workers.get(&a.session).is_some_and(super::wire::live)
                 }
-                Action::Prompt(_) => r.worker != view.binding.worker,
+                Action::Prompt(_) => {
+                    a.epoch == view.binding.epoch && r.worker != view.binding.worker
+                }
                 _ => true,
             }
             || !matches!(r.outcome, Outcome::Unknown(_))

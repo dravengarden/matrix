@@ -10,6 +10,7 @@ pub(super) struct Row {
     pub request: Request,
     claimed: bool,
     worker: Option<String>,
+    stop_turn: Option<String>,
     outcome: Outcome,
     proof: Option<String>,
     reviewed: bool,
@@ -40,6 +41,7 @@ impl Records {
                 request,
                 claimed: false,
                 worker: None,
+                stop_turn: None,
                 outcome: Outcome::Unknown(Unknown {
                     tag: UnknownTag::Unknown,
                 }),
@@ -240,19 +242,24 @@ impl Ledger for Store {
                 {
                     return Err(Error::Conflict);
                 }
+                let same_stop = req.action == Action::Cancel
+                    && prior.action == Action::Cancel
+                    && prior.attempt.epoch == a.epoch
+                    && r.worker == view.binding.worker
+                    && r.stop_turn == view.turn;
                 if a.session == prior.attempt.session
                     && !r.reviewed
                     && matches!(r.outcome, Outcome::Unknown(_))
-                    && matches!(
-                        (&req.action, &prior.action),
-                        (Action::Prompt(_), Action::Prompt(_))
-                            | (Action::Start, Action::Start)
-                            | (Action::Cancel, Action::Cancel)
-                            | (
-                                Action::Hibernate | Action::StopSession,
-                                Action::Hibernate | Action::StopSession
-                            )
-                    )
+                    && (same_stop
+                        || matches!(
+                            (&req.action, &prior.action),
+                            (Action::Prompt(_), Action::Prompt(_))
+                                | (Action::Start, Action::Start)
+                                | (
+                                    Action::Hibernate | Action::StopSession,
+                                    Action::Hibernate | Action::StopSession
+                                )
+                        ))
                 {
                     return Err(Error::Busy);
                 }
@@ -260,6 +267,9 @@ impl Ledger for Store {
             let row = rows.attempts.get_mut(&a.attempt_id).unwrap();
             row.claimed = true;
             row.worker = view.binding.worker.clone();
+            if req.action == Action::Cancel {
+                row.stop_turn = view.turn.clone();
+            }
             d.leased = true;
             fresh = true;
             Ok(Guard(self.clone()))
