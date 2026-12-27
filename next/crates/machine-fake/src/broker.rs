@@ -1,0 +1,164 @@
+//! Scripted counterpart of machine_broker/{hibernation,crashed_drain}.rs
+//! and account_unit/serialized.rs at cfa7a65024. No process or disk access.
+use super::*;
+use serde_json::json;
+
+#[derive(Default)]
+pub(super) struct Broker {
+    workers: BTreeMap<String, Value>,
+    deleted: BTreeSet<String>,
+    replies: Vec<String>,
+}
+fn frame(body: Value) -> String {
+    json!({"type":"runtime","frame":body}).to_string()
+}
+fn blocked(w: &Value) -> bool {
+    let pins = if w["reports_worker_pins"] == true {
+        &w["worker_pinned_background_tasks"]
+    } else {
+        &w["background_tasks"]
+    };
+    pins != 0
+        || !w["current_turn_id"].is_null()
+        || w["native_cycle_active"] == true
+        || !w["native_cycle_id"].is_null()
+        || w["pending_prompt_count"] != 0
+        || !w["pending_permissions"]
+            .as_array()
+            .is_some_and(Vec::is_empty)
+}
+impl Broker {
+    fn snapshot(&mut self, w: &Value) {
+        if let Some(s) = w["session_id"].as_str() {
+            if w["worker_epoch"] == format!("broker-{s}") || w["state"] == "exited" {
+                self.workers.remove(s);
+            } else {
+                self.workers.insert(s.into(), w.clone());
+            }
+        }
+    }
+    pub(super) fn observe(&mut self, text: &str) {
+        let Ok(raw) = serde_json::from_str::<Value>(text) else {
+            return;
+        };
+        let f = &raw["frame"];
+        match f["type"].as_str() {
+            Some("welcome") => {
+                self.workers.clear();
+                for w in f["workers"].as_array().into_iter().flatten() {
+                    self.snapshot(w);
+                }
+            }
+            Some("snapshot") => self.snapshot(&f["worker"]),
+            Some("worker_event") => {
+                let Some(w) = f["session_id"]
+                    .as_str()
+                    .and_then(|s| self.workers.get_mut(s))
+                else {
+                    return;
+                };
+                if w["worker_epoch"] != f["worker_epoch"] {
+                    return;
+                }
+                w["last_runtime_seq"] = f["runtime_seq"].clone();
+                let e = &f["event"];
+                match e["event"].as_str() {
+                    Some("turn_started") => w["current_turn_id"] = e["turn_id"].clone(),
+                    Some("turn_ended") if w["current_turn_id"] == e["turn_id"] => {
+                        w["current_turn_id"] = Value::Null
+                    }
+                    Some("permission_request") => {
+                        w["pending_permissions"] = json!([e["request_id"]])
+                    }
+                    Some("permission_resolved") => w["pending_permissions"] = json!([]),
+                    Some("status") => w["state"] = e["state"].clone(),
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    pub(super) fn command(&mut self, c: &Value) {
+        let cmd = c["command"].as_str().unwrap_or_default();
+        let s = c["session_id"]
+            .as_str()
+            .or_else(|| c["session"]["session_id"].as_str())
+            .unwrap_or_default();
+        let id = c["command_id"]
+            .as_str()
+            .map_or_else(|| format!("ensure:{s}"), str::to_owned);
+        let ack = |reason: Option<&str>| {
+            frame(
+                json!({"type":"command_ack","session_id":s,"command_id":id,"accepted":reason.is_none(),"reason":reason}),
+            )
+        };
+        if self.deleted.contains(s) {
+            self.replies.push(ack(Some("session was deleted")));
+            return;
+        }
+        let reason = match cmd {
+            "stop_session" => {
+                if !id.starts_with("reset-") {
+                    self.deleted.insert(s.into());
+                }
+                self.workers.remove(s);
+                None
+            }
+            "hibernate_session" => match self.workers.get(s) {
+                None => Some("session has no live worker"),
+                Some(w) if c["expected_worker_epoch"] != w["worker_epoch"] => {
+                    Some("worker epoch changed before hibernation")
+                }
+                Some(w) if w["state"] != "running" || blocked(w) => Some("session is busy"),
+                Some(_) => {
+                    let mut w = self.workers.remove(s).unwrap();
+                    w["state"] = json!("exited");
+                    w["exit_detail"] = json!("hibernated");
+                    self.replies
+                        .push(frame(json!({"type":"snapshot","worker":w})));
+                    None
+                }
+            },
+            "drain_crashed_worker" => match self.workers.get(s) {
+                None => Some("no live worker attached for session"),
+                Some(w) if w["worker_epoch"] != c["worker_epoch"] => {
+                    Some("worker epoch changed before crashed drain")
+                }
+                Some(w)
+                    if w["state"] != "crashed"
+                        || blocked(w)
+                        || !w["uncertain_effect"].is_null()
+                        || w["crashed_drain_active"] == true =>
+                {
+                    Some("crashed worker still has active or uncertain work")
+                }
+                Some(_) => {
+                    let w = self.workers.remove(s).unwrap();
+                    self.replies.push(ack(None));
+                    self.replies.push(frame(json!({"type":"crashed_worker_drained","session_id":s,"worker_epoch":w["worker_epoch"],"agent_no":w["agent_no"]})));
+                    return;
+                }
+            },
+            _ => return,
+        };
+        self.replies.push(ack(reason));
+    }
+}
+impl Machine {
+    /// Allow the script to drop or delay a broker reply independently of the write.
+    pub fn replies(&self) -> Vec<String> {
+        std::mem::take(&mut self.store.0.lock().unwrap().broker.replies)
+    }
+}
+#[test]
+fn deletion_survives_another_ensure_and_reset_does_not_delete() {
+    for id in ["stop", "reset-x"] {
+        let mut b = Broker::default();
+        b.command(&json!({"command":"stop_session","command_id":id,"session_id":"n-a"}));
+        b.command(&json!({"command":"ensure_session","session":{"session_id":"n-a"}}));
+        assert_eq!(
+            b.replies.last().unwrap().contains("session was deleted"),
+            id == "stop"
+        );
+    }
+}

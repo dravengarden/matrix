@@ -1,6 +1,7 @@
 //! Scripted text transport. Receipt storage outlives both endpoints. No sockets,
 //! clocks, external accounts or credentials are used.
 mod account;
+mod broker;
 mod records;
 use account_authority::{Authority, Signal, Stream};
 use machine_link::{
@@ -20,6 +21,7 @@ use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
 struct Durable {
+    broker: broker::Broker,
     records: records::Records,
     commit_barrier: Option<Arc<std::sync::Barrier>>,
     page_barrier: Option<Arc<std::sync::Barrier>>,
@@ -247,7 +249,10 @@ impl Machine {
     ) -> Result<(), Error> {
         let cut = self.trace.lock().unwrap().cross(Direction::Incoming, text);
         let result = match cut {
-            Ok(_) => link.receive(conn, text, now),
+            Ok(_) => {
+                self.store.0.lock().unwrap().broker.observe(text);
+                link.receive(conn, text, now)
+            }
             Err(error) => Err(error),
         };
         if cut != Ok(false) {
@@ -320,6 +325,12 @@ impl Machine {
         let value: Value = serde_json::from_str(text).map_err(|_| Error::Protocol)?;
         if value["frame"]["type"] == "core_command" {
             assert!(self.store.leased());
+            self.store
+                .0
+                .lock()
+                .unwrap()
+                .broker
+                .command(&value["frame"]["command"]);
             assert_ne!(value["frame"]["command"]["command"], "stop_session");
         }
         if self
