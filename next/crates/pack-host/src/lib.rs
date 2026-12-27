@@ -1,3 +1,11 @@
+//! All callers, including built-ins, must supply a checked plugin directory.
+//! ```compile_fail
+//! use pack_host::Host;
+//! ```
+//! ```compile_fail
+//! use pack_host::Pack;
+//! ```
+//!
 //! An exclusive input boundary for one Pack. The caller owns commits and effects.
 //! A stopped isolate never causes an input to be tried automatically.
 mod contract;
@@ -13,9 +21,9 @@ pub use runtime::Runtime;
 use std::{collections::BTreeMap, time::Duration};
 use tokio::time::timeout;
 
-pub struct Pack {
-    pub source: String,
-    pub modules: BTreeMap<String, Vec<u8>>,
+struct Pack {
+    source: String,
+    modules: BTreeMap<String, Vec<u8>>,
 }
 
 #[derive(Clone)]
@@ -60,21 +68,16 @@ impl std::fmt::Debug for Rejected {
 }
 impl std::error::Error for Rejected {}
 
-struct Release {
-    pack: Pack,
-    samples: Vec<Sample>,
-}
-
-pub struct Host {
+struct Host {
     runtime: Runtime,
     limits: Limits,
-    active: Release,
-    previous: Option<Release>,
+    pack: Pack,
+    samples: Vec<Sample>,
     isolate: Option<Isolate>,
 }
 
 impl Host {
-    pub async fn start(
+    async fn start(
         runtime: Runtime,
         limits: Limits,
         pack: Pack,
@@ -91,49 +94,24 @@ impl Host {
         Ok(Self {
             runtime,
             limits,
-            active: Release {
-                pack,
-                samples: samples.to_vec(),
-            },
-            previous: None,
+            pack,
+            samples: samples.to_vec(),
             isolate: Some(isolate),
         })
     }
 
-    pub async fn switch(&mut self, pack: Pack, samples: &[Sample]) -> Result<()> {
-        let candidate = self.runtime.prepare(&pack, samples, self.limits).await?;
-        let next = Release {
-            pack,
-            samples: samples.to_vec(),
-        };
-        self.previous = Some(std::mem::replace(&mut self.active, next));
-        self.isolate = Some(candidate);
-        Ok(())
-    }
-
-    pub async fn rollback(&mut self) -> Result<()> {
-        let old = self.previous.as_mut().context("no previous Pack")?;
-        let isolate = self
-            .runtime
-            .prepare(&old.pack, &old.samples, self.limits)
-            .await?;
-        std::mem::swap(&mut self.active, old);
-        self.isolate = Some(isolate);
-        Ok(())
-    }
-
     /// Explicitly restart after cancellation or a transport failure. Only
     /// recorded fixtures are evaluated. No live input is replayed.
-    pub async fn restart(&mut self) -> Result<()> {
+    async fn restart(&mut self) -> Result<()> {
         let candidate = self
             .runtime
-            .prepare(&self.active.pack, &self.active.samples, self.limits)
+            .prepare(&self.pack, &self.samples, self.limits)
             .await?;
         self.isolate = Some(candidate);
         Ok(())
     }
 
-    pub async fn turn(&mut self, input: &[u8]) -> Result<Proposal> {
+    async fn turn(&mut self, input: &[u8]) -> Result<Proposal> {
         check_input(input, self.limits)?;
         // Own the child across await. Cancellation or timeout drops and kills it.
         let mut isolate = self.isolate.take().context("Pack stopped")?;

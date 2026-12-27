@@ -147,6 +147,7 @@ async fn changes_are_local_and_only_between_turns() -> Result<()> {
 
 // Native fixture only. A proposal's state never settles a durable attempt.
 struct Accepted {
+    digest: String,
     input: Vec<u8>,
     attempt: Option<&'static str>,
 }
@@ -159,19 +160,25 @@ impl Accepted {
 #[tokio::test]
 async fn native_items_remain_visible_without_a_pack() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    directory(dir.path(), "third", "one", "1", &[])?;
     let catalog = Catalog::default();
-    let digest = install(&catalog, Directory::read(dir.path())?, None).await?;
+    for id in ["first", "second", "third"] {
+        let path = dir.path().join(id);
+        directory(&path, id, "one", "1", &[])?;
+        install(&catalog, Directory::read(&path)?, None).await?;
+    }
+    let pin = catalog.pin("third")?;
+    let digest = pin.digest().to_owned();
+    assert_eq!(pin.manifest().machine_program.as_deref(), Some("third.bin"));
     let cases = [
         ("refused", None, "waiting"),
         ("large", Some("delivered"), "delivered"),
         ("timeout", Some("unknown"), "unknown"),
     ];
     let items = cases.map(|(id, attempt, _)| Accepted {
+        digest: pin.digest().to_owned(),
         input: input(id),
         attempt,
     });
-    let pin = catalog.pin("third")?;
     for (i, item) in items.iter().enumerate() {
         if i == 2 {
             pin.restart().await?;
@@ -186,8 +193,18 @@ async fn native_items_remain_visible_without_a_pack() -> Result<()> {
     }
     drop(pin);
     catalog.remove("third", &digest)?;
+    fs::remove_dir_all(dir.path().join("third"))?;
     assert!(catalog.pin("third").is_err());
+    assert_eq!(
+        catalog
+            .pin("first")?
+            .turn("demo", &input("next"))
+            .await?
+            .state,
+        "one"
+    );
     for (item, (id, _, state)) in items.iter().zip(cases) {
+        assert_eq!(item.digest, digest);
         assert_eq!(item.visible(), (state, input(id).as_slice()));
     }
     Ok(())

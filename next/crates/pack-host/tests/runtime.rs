@@ -1,5 +1,6 @@
+use actor_contract::{EffectClass, Proposal};
 use anyhow::Result;
-use pack_host::{Host, Limits, Pack, Rejected, Runtime, Sample};
+use pack_host::{Catalog, Directory, Limits, Rejected, Runtime, Sample};
 use serde_json::json;
 use std::{collections::BTreeMap, time::Duration};
 
@@ -14,6 +15,63 @@ fn samples() -> [Sample; 1] {
         input: input("probe"),
         answer: br#"{"state":"42","log":[],"messages":[],"timers":[],"effects":[]}"#.to_vec(),
     }]
+}
+
+struct Pack {
+    source: String,
+    modules: BTreeMap<String, Vec<u8>>,
+}
+
+struct Harness {
+    catalog: Catalog,
+    limits: Limits,
+}
+
+impl Harness {
+    async fn start(limits: Limits, pack: Pack) -> Result<Self> {
+        let host = Self {
+            catalog: Catalog::default(),
+            limits,
+        };
+        host.install(pack, &samples()).await?;
+        Ok(host)
+    }
+
+    async fn install(&self, pack: Pack, replay: &[Sample]) -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let manifest = json!({"id":"test","version":"1","contract_version":"1","actors":["demo"],
+            "settings_schema":"{}","requested_rights":["publish"]});
+        std::fs::write(dir.path().join("manifest.json"), manifest.to_string())?;
+        std::fs::write(dir.path().join("index.ts"), pack.source)?;
+        for (name, bytes) in pack.modules {
+            std::fs::write(dir.path().join(format!("{name}.wasm")), bytes)?;
+        }
+        let directory = Directory::read(dir.path())?;
+        let approved = directory.digest().to_owned();
+        let current = self.catalog.pin("test").ok().map(|p| p.digest().to_owned());
+        let runtime = Runtime::pinned().await?.with_rights(BTreeMap::from([(
+            "publish".into(),
+            EffectClass::NeverRepeat,
+        )]));
+        self.catalog
+            .install(
+                directory,
+                &approved,
+                current.as_deref(),
+                runtime,
+                self.limits,
+                replay,
+            )
+            .await
+    }
+
+    async fn turn(&self, input: &[u8]) -> Result<Proposal> {
+        self.catalog.pin("test")?.turn("demo", input).await
+    }
+
+    async fn restart(&self) -> Result<()> {
+        self.catalog.pin("test")?.restart().await
+    }
 }
 
 fn pack(code: &str) -> Pack {
@@ -31,14 +89,8 @@ fn pack(code: &str) -> Pack {
     }
 }
 
-async fn start(code: &str) -> Result<Host> {
-    Host::start(
-        Runtime::pinned().await?,
-        Limits::default(),
-        pack(code),
-        &samples(),
-    )
-    .await
+async fn start(code: &str) -> Result<Harness> {
+    Harness::start(Limits::default(), pack(code)).await
 }
 
 #[tokio::test]
@@ -57,20 +109,14 @@ async fn rust_wasm_by_digest() -> Result<()> {
         ),
         modules: BTreeMap::from([(digest.to_owned(), include_bytes!("tiny.wasm").to_vec())]),
     };
-    let mut host = Host::start(
-        Runtime::pinned().await?,
-        Limits::default(),
-        wasm,
-        &samples(),
-    )
-    .await?;
+    let host = Harness::start(Limits::default(), wasm).await?;
     let live = String::from_utf8(input("live"))?.replace("21", "23");
     assert_eq!(host.turn(live.as_bytes()).await?.state, "46");
     let mut bad = pack("");
     bad.modules
         .insert("0".repeat(64), include_bytes!("tiny.wasm").to_vec());
     assert!(
-        host.switch(bad, &samples())
+        host.install(bad, &samples())
             .await
             .unwrap_err()
             .to_string()
@@ -81,24 +127,24 @@ async fn rust_wasm_by_digest() -> Result<()> {
 
 #[tokio::test]
 async fn switch_and_return_between_inputs() -> Result<()> {
-    let mut host = start("state='old'").await?;
+    let host = start("state='old'").await?;
     assert_eq!(host.turn(&input("first")).await?.state, "old");
-    host.switch(pack("state='new'"), &samples()).await?;
+    host.install(pack("state='new'"), &samples()).await?;
     assert_eq!(host.turn(&input("second")).await?.state, "new");
-    host.rollback().await?;
+    host.install(pack("state='old'"), &samples()).await?;
     assert_eq!(host.turn(&input("third")).await?.state, "old");
     Ok(())
 }
 
 #[tokio::test]
-async fn failed_preflight_preserves_both_slots() -> Result<()> {
-    let mut host = start("state='old'").await?;
-    host.switch(pack("state='new'"), &samples()).await?;
+async fn failed_preflight_preserves_active_plugin() -> Result<()> {
+    let host = start("state='old'").await?;
+    host.install(pack("state='new'"), &samples()).await?;
     let mut bad = pack("");
     bad.source
         .push_str("export function health(){return false}");
     assert!(
-        host.switch(bad, &samples())
+        host.install(bad, &samples())
             .await
             .unwrap_err()
             .to_string()
@@ -107,22 +153,22 @@ async fn failed_preflight_preserves_both_slots() -> Result<()> {
     let mut changed = samples();
     changed[0].answer[10] = b'9';
     assert!(
-        host.switch(pack(""), &changed)
+        host.install(pack(""), &changed)
             .await
             .unwrap_err()
             .to_string()
             .contains("mismatch")
     );
-    assert!(host.switch(pack(""), &[]).await.is_err());
+    assert!(host.install(pack(""), &[]).await.is_err());
     assert_eq!(host.turn(&input("first")).await?.state, "new");
-    host.rollback().await?;
+    host.install(pack("state='old'"), &samples()).await?;
     assert_eq!(host.turn(&input("second")).await?.state, "old");
     Ok(())
 }
 
 #[tokio::test]
 async fn unknown_effect_is_kept() -> Result<()> {
-    let mut host = start("return {state, log:[],messages:[],timers:[],effects:[{effect_id:'id',kind:'other',class:'lookup',payload:'kept'}]}").await?;
+    let host = start("return {state, log:[],messages:[],timers:[],effects:[{effect_id:'id',kind:'other',class:'lookup',payload:'kept'}]}").await?;
     let err = host.turn(&input("live")).await.unwrap_err();
     let rejected = err.downcast_ref::<Rejected>().unwrap();
     assert!(rejected.to_string().contains("Proposal.effects[0].kind"));
@@ -137,8 +183,7 @@ async fn limits_and_explicit_recovery() -> Result<()> {
         bytes: 256,
         memory_mb: 64,
     };
-    let mut host = Host::start(
-        Runtime::pinned().await?,
+    let host = Harness::start(
         limits,
         pack(
             "
@@ -146,7 +191,6 @@ async fn limits_and_explicit_recovery() -> Result<()> {
         if(input.input_id==='big') state='a'.repeat(257)
     ",
         ),
-        &samples(),
     )
     .await?;
     assert!(
@@ -186,18 +230,13 @@ async fn limits_and_explicit_recovery() -> Result<()> {
 
 #[tokio::test]
 async fn candidate_cannot_change_granted_class() -> Result<()> {
-    use actor_contract::EffectClass;
-    let runtime = Runtime::pinned().await?.with_rights(BTreeMap::from([(
-        "publish".into(),
-        EffectClass::NeverRepeat,
-    )]));
     let good = "return {state, log:[],messages:[],timers:[],effects:[{effect_id:'id',kind:'publish',class:'never_repeat',payload:'ok'}]}";
-    let mut host = Host::start(runtime, Limits::default(), pack(good), &samples()).await?;
+    let host = Harness::start(Limits::default(), pack(good)).await?;
     assert_eq!(host.turn(&input("before")).await?.effects.len(), 1);
     let bad = good.replace("never_repeat", "repeatable");
     let sample = Sample { input: input("live"), answer: br#"{"state":"42","log":[],"messages":[],"timers":[],"effects":[{"effect_id":"id","kind":"publish","class":"repeatable","payload":"ok"}]}"#.to_vec() };
     assert!(
-        host.switch(pack(&bad), &[sample])
+        host.install(pack(&bad), &[sample])
             .await
             .unwrap_err()
             .to_string()
@@ -212,7 +251,7 @@ async fn candidate_cannot_change_granted_class() -> Result<()> {
 
 #[tokio::test]
 async fn nested_bounds_checked_on_live_answers() -> Result<()> {
-    let mut host = start(r#"
+    let host = start(r#"
         if(input.input_id==="count") return {state,log:Array(129).fill(""),messages:[],timers:[],effects:[]};
         const timer = {tag:"timer", timer_id:"bad id", payload:""};
         return {state,log:[],messages:[],timers:[{due_ms:0,timer}],effects:[]};
@@ -232,7 +271,7 @@ async fn nested_bounds_checked_on_live_answers() -> Result<()> {
 
 #[tokio::test]
 async fn invalid_input_never_reaches_pack() -> Result<()> {
-    let mut host = start("").await?;
+    let host = start("").await?;
     let bytes=br#"{"now_ms":9007199254740992,"input_id":"x","state":"","input":{"tag":"message","payload":"a"}}"#;
     assert!(
         host.turn(bytes)
@@ -254,7 +293,7 @@ async fn invalid_input_never_reaches_pack() -> Result<()> {
 
 #[tokio::test]
 async fn cancelled_input_needs_explicit_restart() -> Result<()> {
-    let mut host = start("while(true){}").await?;
+    let host = start("while(true){}").await?;
     assert!(
         tokio::time::timeout(Duration::from_millis(80), host.turn(&input("cancel")))
             .await
@@ -274,12 +313,12 @@ async fn cancelled_input_needs_explicit_restart() -> Result<()> {
 
 #[tokio::test]
 async fn replay_checks_the_answer_even_before_comparison() -> Result<()> {
-    let mut host = start("state='current'").await?;
+    let host = start("state='current'").await?;
     let candidate = Pack {
         source: "export function turn(){return {state:'bad',log:[],messages:[],timers:[],effects:[],extra:true}}".into(),
         modules: BTreeMap::new(),
     };
-    let err = host.switch(candidate, &samples()).await.unwrap_err();
+    let err = host.install(candidate, &samples()).await.unwrap_err();
     let rejected = err.downcast_ref::<Rejected>().unwrap();
     assert!(rejected.to_string().contains("extra"));
     assert_eq!(host.turn(&input("live")).await?.state, "current");
@@ -288,7 +327,7 @@ async fn replay_checks_the_answer_even_before_comparison() -> Result<()> {
 
 #[tokio::test]
 async fn a_pack_cannot_report_an_attempt_result() -> Result<()> {
-    let mut host = start(r#"
+    let host = start(r#"
         const input = {tag:"effect_result",attempt_id:"a1",outcome:{tag:"written"}};
         return {state:"delivered",log:[],messages:[{actor:"other",input_id:"i1",input}],timers:[],effects:[]};
     "#).await?;
