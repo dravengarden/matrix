@@ -212,6 +212,9 @@ class Host(story.Trial):
             # socket while a reply is arriving.
             peer.close()
 
+    def enroll(self, path, headers, body):
+        return 200, json.dumps(self.request(path, body)).encode()
+
     def listen(self, addr):
         trial = self
         class Enrollment(BaseHTTPRequestHandler):
@@ -221,8 +224,9 @@ class Host(story.Trial):
                 # Enrollment can arrive during a startup cut. Forward
                 # only once, to the listener of the running process.
                 assert trial.ready.wait(15)
-                reply = json.dumps(trial.request(self.path,body)).encode()
-                self.send_response(200)
+                status, reply = trial.enroll(self.path, self.headers, body)
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length",str(len(reply)))
                 self.end_headers()
                 self.wfile.write(reply)

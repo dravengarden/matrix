@@ -120,6 +120,10 @@ in pkgs.testers.runNixOSTest {
         service.succeed(launch + "endpoint ${python}/bin/python3 -u /etc/" + script + ".py " + case)
         wait(service, "listener")
         resident(True)
+        identity = home + ("/codex" if real else "") + "/state/machine-id"
+        peer.wait_until_succeeds("test -s " + identity, timeout=30)
+        assert peer.succeed("cat " + identity).strip() == "fixture"
+        print("Machine persisted its enrollment through https://${name}", case)
         if loss:
             wait(service,"busy")
             peer.succeed("sync")

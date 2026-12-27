@@ -9,7 +9,7 @@ import socketserver
 import sys
 
 sys.path.insert(0, "/etc")
-from guest import NAME, Refused, guest_only, thread
+from guest import NAME, SERVICE_ID, Refused, guest_only, thread
 from provider import wait_for
 from remote import Remote
 
@@ -20,6 +20,20 @@ class TLS(Remote):
         if path == "/v1/commands":
             return http.client.HTTPSConnection(NAME, timeout=10)
         return super().http(path)
+
+    def enroll(self, path, headers, body):
+        # Forward the proxy's request without the browser fixture's cookie,
+        # Origin or host override. Preserve the host response for the Machine.
+        assert headers["Host"] in (NAME, NAME + ":443")
+        assert headers["X-Forwarded-Proto"] == "https"
+        assert "Cookie" not in headers and "Authorization" not in headers
+        with contextlib.closing(self.http(path)) as upstream:
+            upstream.request("POST", path, body, dict(headers.items()))
+            response = upstream.getresponse()
+            reply = response.read()
+        if response.status == 200:
+            self.enrolled = json.loads(reply)["service_id"]
+        return response.status, reply
 
     def upstream(self):
         # Preserve the host's own signature verification and HTTP routing.
@@ -137,11 +151,17 @@ class TLS(Remote):
     def run(self):
         self.setup()
         self.case = sys.argv[1]
+        config = json.loads((self.root/"config").read_bytes())
+        assert config["public_name"] == NAME == "service.invalid"
+        assert config["service_id"] == SERVICE_ID != NAME
+        self.enrolled = None
         with contextlib.ExitStack() as self.stack:
             self.start()
             self.upstream()
             (self.root/"listener").touch()
             self.connect()
+            assert self.enrolled == SERVICE_ID
+            print("TLS enrollment and authenticated Machine", NAME, SERVICE_ID, flush=True)
             if self.case in ("worker", "power"):
                 self.loss()
             else:
