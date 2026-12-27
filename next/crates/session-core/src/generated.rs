@@ -368,7 +368,8 @@ pub struct Source {
     pub session: Key,
     pub epoch: Count,
     pub sequence: Count,
-    pub attempt_id: Key,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attempt_id: Option<Key>,
 }
 impl<'de> serde::Deserialize<'de> for Source {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -378,7 +379,8 @@ impl<'de> serde::Deserialize<'de> for Source {
             session: Key,
             epoch: Count,
             sequence: Count,
-            attempt_id: Key,
+            #[serde(default, deserialize_with = "present")]
+            attempt_id: Option<Key>,
         }
         let wire: Wire = object(d)?;
         if wire.session.len() > 256
@@ -406,18 +408,21 @@ impl<'de> serde::Deserialize<'de> for Source {
                 wire.sequence
             )));
         }
-        if wire.attempt_id.len() > 256
-            || !wire.attempt_id.starts_with(|c: char| {
-                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
-            })
-            || !wire.attempt_id.chars().skip(1).all(|c| {
-                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:/-".contains(c)
-            })
-        {
-            return Err(serde::de::Error::custom(format!(
-                "Source.attempt_id: expected Key token up to 256, got {:?}",
-                wire.attempt_id
-            )));
+        for value in wire.attempt_id.as_slice() {
+            if value.len() > 256
+                || !value.starts_with(|c: char| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                })
+                || !value.chars().skip(1).all(|c| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:/-"
+                        .contains(c)
+                })
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "Source.attempt_id: expected Key token up to 256, got {:?}",
+                    value
+                )));
+            }
         }
         Ok(Self {
             session: wire.session,
