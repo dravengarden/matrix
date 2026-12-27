@@ -23,6 +23,8 @@ def run(binary, name, root, cut):
     log = child.stdout.read().decode()
     if status == 0 and "1 passed" in log:
         return True
+    if name == "aside::recovery_interrupt" and status == -signal.SIGKILL and f"park {cut}." in log:
+        return False
     if name == "story" and status == -signal.SIGKILL and f"commit {cut}." in log:
         return False
     raise RuntimeError(log)
@@ -45,9 +47,30 @@ with tempfile.TemporaryDirectory() as folder:
                 std::process::Command::new("kill").arg("-KILL").arg(std::process::id().to_string()).status().unwrap();
                 panic!("kill failed");
             }'''))
+    pages=root/"crates/ledger/src/pages.rs"
+    # Cut after UPDATE, either inside the transaction or after write returns.
+    marker="params![park,critical,reason,answer,actor,input_id])?;"
+    source=pages.read_text()
+    assert source.count(marker)==1
+    head,rest=source.split(marker)
+    end="        })"
+    assert rest.startswith("\n            Ok(())\n"+end)
+    kill="""eprintln!("park {}.", cut);
+                std::process::Command::new("kill").arg("-KILL").arg(std::process::id().to_string()).status().unwrap();
+                panic!("kill failed");"""
+    before='if let Ok(cut)=std::env::var("JOIN_CUT") && cut=="before" {'+kill+'}'
+    after='?; if let Ok(cut)=std::env::var("JOIN_CUT") && cut=="after" {'+kill+'} Ok(())'
+    pages.write_text(head+marker+before+rest.replace(end,end+after,1))
     build=subprocess.check_output(["cargo","test","--locked","-p","service","--test","joined",
         "--no-run","--message-format=json","--target-dir",str(Path.cwd()/"target/kill-test")],cwd=root)
     binary,=[entry["executable"] for line in build.splitlines() if (entry:=json.loads(line)).get("executable") and entry["target"]["name"]=="joined"]
+    for phase in ("before","after"):
+        home=root/phase
+        home.mkdir()
+        if run(binary,"aside::recovery_interrupt",home,phase):
+            raise RuntimeError("missing park cut")
+        run(binary,"aside::recovery_check",home,0)
+        print("Recovered park",phase,flush=True)
     for n in range(1,128):
         home=root/str(n)
         home.mkdir()

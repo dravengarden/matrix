@@ -196,6 +196,9 @@ impl Joined {
 
     /// Each sweep includes effects from earlier turns, even after a restart.
     pub fn reserve(&self, session: &str) -> Result<Option<Reservation>> {
+        if self.blocked(session)? {
+            return Ok(None);
+        }
         let actor = key(session);
         let mut cursor = 0;
         let pending = loop {

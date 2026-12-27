@@ -3,6 +3,7 @@
 mod actor;
 mod dispatch;
 mod events;
+mod recovery;
 mod reply;
 pub use dispatch::Reservation;
 mod view;
@@ -211,7 +212,9 @@ impl Joined {
                 "operation conflict"
             );
         } else {
+            ensure!(!self.review_exists(session, op)?, "operation conflict");
             if !create {
+                ensure!(!self.blocked(session)?, "session held");
                 self.check_action(session, reg, request)?;
             }
             let intake = Intake {
@@ -244,7 +247,9 @@ impl Backend for Joined {
             Caller::Person { subject } => Principal::Person(subject),
             Caller::AgentSession { session } => Principal::Agent(session),
         };
-        let result = if request.key().is_some() {
+        let result = if let Request::Reevaluate(q) = &request {
+            self.reevaluate(&owner, q).await
+        } else if request.key().is_some() {
             self.accept(owner, &request).await
         } else {
             self.read(&owner, &request)
@@ -255,6 +260,8 @@ impl Backend for Joined {
                 .strip_prefix("not accepted: ")
                 .unwrap_or(match reason.as_str() {
                     "person required"
+                    | "session held"
+                    | "wrong held input"
                     | "unknown session"
                     | "operation conflict"
                     | "history full"
