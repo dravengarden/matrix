@@ -1,0 +1,254 @@
+//! Turns an HTTP request into who is asking. Persons sign in with OpenID
+//! Connect and hold a session cookie; agents and the CLI hold a credential of
+//! their own. Neither can become the other.
+//!
+//! ```no_run
+//! # use axum::Router;
+//! # #[derive(Clone)] enum Caller { Person(String), Agent(String) }
+//! # fn host(config: signin::Config, api: Router) -> Result<Router, signin::Error> {
+//! let signin = signin::SignIn::open(config)?;
+//! let app = signin
+//!     .protect(api, |who| match who {
+//!         signin::Who::Person { subject } => Caller::Person(subject),
+//!         signin::Who::AgentSession { session } => Caller::Agent(session),
+//!     })
+//!     .merge(signin.routes());
+//! # Ok(app) }
+//! ```
+mod oidc;
+mod store;
+
+use axum::{
+    Router,
+    extract::Request,
+    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+};
+use serde::Deserialize;
+use std::{fmt, path::PathBuf, sync::Arc};
+
+pub use store::{Credentials, Secret};
+
+/// Starts a sign-in when the browser opens it.
+pub const SIGN_IN: &str = "/auth/sign-in";
+/// The return address registered at the issuer is `public_origin` + this path.
+pub const CALLBACK: &str = "/auth/callback";
+/// `POST` ends the session of this browser.
+pub const SIGN_OUT: &str = "/auth/sign-out";
+
+const SESSION_COOKIE: &str = "__Host-session";
+
+/// Read from the configuration file. Every field is required.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    /// Compared exactly with discovery, the callback and the ID token.
+    pub issuer: String,
+    pub client_id: String,
+    /// Read again at each sign-in, so a rotation needs no restart.
+    pub client_secret_file: PathBuf,
+    /// Scheme and host as the browser sees them, without a trailing slash.
+    pub public_origin: String,
+    /// The only subject that may become a person here.
+    pub owner: String,
+    /// Fixed lifetime of a person's session; use does not extend it.
+    pub session_seconds: u64,
+    /// Private directory for digests. It never holds a usable credential.
+    pub state_dir: PathBuf,
+}
+
+/// The verified asker. An agent stays an agent, whoever it works for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Who {
+    Person { subject: String },
+    AgentSession { session: String },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// Nothing was presented.
+    NoCredential,
+    /// Unknown, expired, revoked, malformed or ambiguous.
+    BadCredential,
+    WrongOrigin,
+    /// The step of a sign-in that failed.
+    SignIn(&'static str),
+    /// Could not be checked. Never treated as signed in.
+    Unavailable(&'static str),
+}
+
+impl Refusal {
+    fn parts(self) -> (StatusCode, &'static str, &'static str) {
+        match self {
+            Self::NoCredential => (StatusCode::UNAUTHORIZED, "caller", "sign-in required"),
+            Self::BadCredential => (
+                StatusCode::UNAUTHORIZED,
+                "caller",
+                "exactly one valid credential",
+            ),
+            Self::WrongOrigin => (StatusCode::FORBIDDEN, "origin", "the service's own origin"),
+            Self::SignIn(step) => (StatusCode::UNAUTHORIZED, "sign-in", step),
+            Self::Unavailable(what) => (StatusCode::SERVICE_UNAVAILABLE, "sign-in", what),
+        }
+    }
+}
+
+/// The shape of the contract's `Problem`.
+impl IntoResponse for Refusal {
+    fn into_response(self) -> Response {
+        let (status, field, rule) = self.parts();
+        let body =
+            serde_json::json!({"tag": "error", "field": field, "rule": rule, "value": "refused"});
+        (
+            status,
+            [
+                (header::CONTENT_TYPE, "application/json"),
+                (header::CACHE_CONTROL, "no-store"),
+            ],
+            body.to_string(),
+        )
+            .into_response()
+    }
+}
+
+/// A configuration or storage fault, for the operator. Holds no secret.
+#[derive(Debug)]
+pub struct Error(String);
+
+impl Error {
+    fn new(field: &str, rule: impl fmt::Display) -> Self {
+        Self(format!("{field}: {rule}"))
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Error {}
+
+#[derive(Clone)]
+pub struct SignIn(Arc<oidc::Inner>);
+
+impl SignIn {
+    /// Checks the configuration. Does not contact the issuer, so agents work
+    /// while it is away.
+    pub fn open(config: Config) -> Result<Self, Error> {
+        Self::with(config, oidc::https(true)?, Arc::new(oidc::unix_now))
+    }
+
+    fn with(config: Config, fetch: oidc::Fetch, clock: oidc::Clock) -> Result<Self, Error> {
+        Ok(Self(Arc::new(oidc::Inner::new(config, fetch, clock)?)))
+    }
+
+    /// Issue and revoke credentials of agents and the CLI.
+    pub fn credentials(&self) -> &Credentials {
+        &self.0.credentials
+    }
+
+    /// The only decision about who asks. Only method and headers count, never
+    /// anything the request says about itself.
+    pub fn identify(&self, method: &Method, headers: &HeaderMap) -> Result<Who, Refusal> {
+        let own_origin = self.origin(headers)?;
+        let sessions = cookies(headers, SESSION_COOKIE)?;
+        let mut bearers = headers.get_all(header::AUTHORIZATION).iter();
+        match (bearers.next(), bearers.next(), sessions.as_slice()) {
+            (None, None, []) => Err(Refusal::NoCredential),
+            (Some(value), None, []) => {
+                let token = value
+                    .to_str()
+                    .ok()
+                    .and_then(|v| v.strip_prefix("Bearer "))
+                    .ok_or(Refusal::BadCredential)?;
+                let session = self.0.credentials.check(token)?;
+                Ok(Who::AgentSession { session })
+            }
+            (None, None, [token]) => {
+                // A browser sends the cookie by itself, so it must also prove
+                // that the service's own page asked.
+                let reads = matches!(*method, Method::GET | Method::HEAD)
+                    && !headers.contains_key(header::UPGRADE);
+                if !reads && !own_origin {
+                    return Err(Refusal::WrongOrigin);
+                }
+                let subject = self.0.person(token)?;
+                Ok(Who::Person { subject })
+            }
+            _ => Err(Refusal::BadCredential),
+        }
+    }
+
+    /// False without an `Origin`; any other origin is refused.
+    fn origin(&self, headers: &HeaderMap) -> Result<bool, Refusal> {
+        let mut origins = headers.get_all(header::ORIGIN).iter();
+        match (origins.next(), origins.next()) {
+            (None, _) => Ok(false),
+            (Some(one), None) if one.as_bytes() == self.0.config.public_origin.as_bytes() => {
+                Ok(true)
+            }
+            _ => Err(Refusal::WrongOrigin),
+        }
+    }
+
+    /// Refuses every request without a verified asker, and gives the others
+    /// `caller(who)` as a request extension. Routes added later are not covered.
+    pub fn protect<C>(&self, router: Router, caller: fn(Who) -> C) -> Router
+    where
+        C: Clone + Send + Sync + 'static,
+    {
+        let signin = self.clone();
+        router.layer(middleware::from_fn(
+            move |mut request: Request, next: Next| {
+                let who = signin.identify(request.method(), request.headers());
+                async move {
+                    match who {
+                        Ok(who) => {
+                            request.extensions_mut().insert(caller(who));
+                            next.run(request).await
+                        }
+                        Err(refusal) => refusal.into_response(),
+                    }
+                }
+            },
+        ))
+    }
+
+    /// Sign-in, callback and sign-out. Merge them outside `protect`.
+    pub fn routes(&self) -> Router {
+        oidc::routes(self.clone())
+    }
+}
+
+/// Every value of one cookie name; the caller decides about more than one.
+fn cookies(headers: &HeaderMap, name: &str) -> Result<Vec<String>, Refusal> {
+    let mut found = Vec::new();
+    for header in headers.get_all(header::COOKIE) {
+        let text = header.to_str().map_err(|_| Refusal::BadCredential)?;
+        for cookie in cookie::Cookie::split_parse(text).flatten() {
+            if cookie.name() == name {
+                found.push(cookie.value().to_owned());
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// `__Host-` makes the browser insist on Secure, this host only and the whole
+/// path. Lax, because the way back from the issuer is a cross-site navigation.
+fn set_cookie(name: &'static str, value: &str, seconds: u64) -> Result<HeaderValue, Refusal> {
+    let age = i64::try_from(seconds).map_err(|_| Refusal::Unavailable("cookie lifetime"))?;
+    let cookie = cookie::Cookie::build((name, value))
+        .path("/")
+        .secure(true)
+        .http_only(true)
+        .same_site(cookie::SameSite::Lax)
+        .max_age(cookie::time::Duration::seconds(age))
+        .build();
+    HeaderValue::from_str(&cookie.to_string()).map_err(|_| Refusal::Unavailable("cookie"))
+}
+
+#[cfg(test)]
+mod tests;
