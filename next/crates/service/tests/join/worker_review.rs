@@ -209,3 +209,55 @@ async fn question_and_start_refuse_end() -> Result<()> {
     }
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn uncertain_effect_visible_immediately_and_after_restart() -> Result<()> {
+    for snapshot in [false, true] {
+        let (lab, link, peer, c, id) = prompt().await?;
+        peer.deliver(&link, c, &started(1, &id), 5).unwrap();
+        let raw = if snapshot {
+            let mut w = worker(1);
+            w["uncertain_effect"] = json!({"method":"process/start","sequence":7});
+            frame(json!({"type":"snapshot","worker":w}))
+        } else {
+            event(
+                2,
+                json!({"event":"update","update":{"sessionUpdate":"cowboy_uncertain_effect","method":"process/start","sequence":7}}),
+            )
+        };
+        peer.deliver(&link, c, &raw, 6).unwrap();
+        let h = history(&lab.service).await.unwrap();
+        assert!(
+            h["summary"]["issue"]["reason"]
+                .as_str()
+                .is_some_and(|r| r.contains("uncertain")),
+            "{}",
+            h["summary"]["issue"]
+        );
+        drop(link);
+        let lab = lab.reopen();
+        let h = history(&lab.service).await.unwrap();
+        assert!(
+            h["summary"]["issue"]["reason"]
+                .as_str()
+                .is_some_and(|r| r.contains("uncertain"))
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn undelivered_releases_pending_count_without_reconnect() -> Result<()> {
+    let (lab, link, peer, c, id) = first_prompt(true).await?;
+    peer.deliver(&link, c, &event(1, returned(&id)), 6).unwrap();
+    lab.service.recover(7).await?;
+    call(&lab.service, end(&id, "e")).await?;
+    lab.service.reserve(SESSION)?.unwrap().send(&link).await?;
+    assert_eq!(
+        peer.commands().last().unwrap()["command"],
+        "hibernate_session"
+    );
+    Ok(())
+}

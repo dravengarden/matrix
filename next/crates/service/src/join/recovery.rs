@@ -41,6 +41,13 @@ impl Joined {
                         .into(),
                 }));
             }
+            if v.uncertain_effect && !v.exited {
+                return Ok(Some(InputIssue {
+                    input_id: format!("uncertain:{}",v.binding.epoch),
+                    state: IssueState::Held,
+                    reason: "The outcome of a worker action is uncertain. Check the worker before continuing.".into(),
+                }));
+            }
             if let Some(reason) = self.login_reason(reg, &v.binding) {
                 return Ok(Some(InputIssue {
                     input_id: format!("login:{}", v.binding.epoch),

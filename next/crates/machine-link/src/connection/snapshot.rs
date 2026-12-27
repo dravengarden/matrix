@@ -8,6 +8,9 @@ pub(super) fn observe(w: &mut WorkerSnapshot, e: &Event) {
             w.state = state.clone();
             w.exit_detail.clone_from(detail);
         }
+        Event::UndeliveredPrompt { .. } => {
+            w.pending_prompt_count = w.pending_prompt_count.saturating_sub(1);
+        }
         Event::TurnStarted { turn_id, .. } => {
             w.current_turn_id = Some(turn_id.clone());
             w.state = WorkerState::Busy;

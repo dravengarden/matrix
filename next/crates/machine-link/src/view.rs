@@ -70,6 +70,8 @@ pub struct View {
     /// Last authenticated snapshot, including subsequent event updates.
     #[serde(default)]
     pub end_refusal: Option<String>,
+    #[serde(default)]
+    pub uncertain_effect: bool,
     pub position: u64,
     pub turn: Option<String>,
     pub permissions: BTreeSet<String>,
@@ -106,6 +108,7 @@ impl View {
             unreachable: false,
             start_failure: None,
             end_refusal: None,
+            uncertain_effect: false,
             position: 0,
             turn: None,
             permissions: BTreeSet::new(),
@@ -138,6 +141,7 @@ impl View {
     }
 
     pub(crate) fn observe_controls(&mut self, s: &WorkerSnapshot) {
+        self.uncertain_effect = s.uncertain_effect.is_some();
         let pins = if s.reports_worker_pins {
             s.worker_pinned_background_tasks
         } else {
