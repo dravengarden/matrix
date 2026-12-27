@@ -355,3 +355,45 @@ test("4 maximal identifiers leave room for Stop and completion at capacity", () 
   expect<unknown>(s.cursor.phase).toBe("ready");
   expect(s.cursor.stopped).toBe(true);
 });
+
+test("AT 300 written answers leave no questions in one running turn",()=>{
+ const s=new Run();s.running();
+ for(let sequence=1;sequence<=300;sequence++){
+ const request="q"+sequence;
+ s.event({...question,request,text:"x".repeat(4000)},sequence);
+ const id=s.cmd({...approve,sequence,request}).effects[0]?.effect_id;
+ if(id===undefined)throw new Error("missing answer");
+ s.result(id);
+ }
+ expect(s.state.length).toBeLessThan(1024);
+ expect<unknown>(s.cursor.phase).toBe("running");
+ s.event({tag:"finished"},301);
+ expect<unknown>(s.cursor.phase).toBe("ready");
+});
+
+test("AT a 64 KiB question remains readable and leaves state after written",()=>{
+ const s=new Run();s.running();
+ const text="z".repeat(65536);
+ s.event({...question,text},1);
+ expect(s.state).not.toContain("zzzz");
+ const v=view(s.state,s.native.snapshot());
+ if(v instanceof Bad)throw new Error("history");
+ expect<unknown>(v.waitingForPerson[0]?.question.text).toBe(text);
+ const id=s.cmd(approve).effects[0]?.effect_id;
+ if(id===undefined)throw new Error("missing answer");
+ s.result(id);
+ expect(s.state).not.toContain("request");
+});
+
+for(const id of ["codex","antigravity","claude"]){
+ test("AU agent prompt after normal idle exit for "+id,()=>{
+ const s=new Run();
+ const selected={...provider,id,idle_restart:id!=="claude"};
+ s.cmd({...create,provider:selected});s.result();
+ s.event({tag:"exit",normal_idle:true},1);
+ const r=s.cmd({tag:"submit",prompt:{...submit("second").prompt,by:"agent"},start:{provider:selected,admission}});
+ expect<unknown>(r.answer?.tag).toBe("accepted");
+ expect<unknown>(r.effects.map(e=>e.kind)).toEqual(id==="claude"?[]:["start_worker"]);
+ if(id!=="claude")expect<unknown>(s.result().effects[0]?.kind).toBe("write_prompt");
+ });
+}
