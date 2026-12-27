@@ -17,3 +17,13 @@ CREATE TABLE IF NOT EXISTS transcript_events (
     PRIMARY KEY(session, epoch, seq),
     FOREIGN KEY(session, epoch) REFERENCES transcript_heads(session, epoch)
 ) STRICT, WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS transcript_numbers (
+    session TEXT NOT NULL,
+    epoch TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    number INTEGER NOT NULL CHECK(number BETWEEN 1 AND 9007199254740991),
+    PRIMARY KEY(session, number),
+    UNIQUE(session, epoch, seq),
+    FOREIGN KEY(session, epoch, seq) REFERENCES transcript_events(session, epoch, seq)
+) STRICT, WITHOUT ROWID;
