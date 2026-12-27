@@ -416,3 +416,17 @@ async fn lookup_only_settles_the_matching_write() {
     s.accept(APPROVE).await;
     assert_eq!(s.page("history").await.len(), 2);
 }
+
+#[tokio::test]
+async fn text_boundary_refuses_before_acceptance_and_keeps_stop_available() {
+    let s = Server::fixture(Fixture::Normal).await;
+    s.accept(CREATE).await;
+    let text = "🦀".repeat(8192);
+    let error = s.call(&["prompt", "p", "s", &format!("{text}x")]).await;
+    assert_eq!(error["field"], "text");
+    assert!(error["rule"].as_str().unwrap().contains("8192"));
+    assert!(s.page("history").await.is_empty());
+    s.accept(&["prompt", "p", "s", &text]).await;
+    s.accept(&["stop", "stop", "s", "p"]).await;
+    assert_eq!(s.page("history").await[0]["text"], text);
+}
