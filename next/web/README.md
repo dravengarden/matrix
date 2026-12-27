@@ -14,10 +14,14 @@ Disable proxy retries and caching for commands. Use the configured sign-in
 routes for authentication. The page does not supply an agent credential.
 The static assets require only same-origin scripts, styles and connections.
 
-An interrupted change keeps its operation and text in the open tab. Once
-connectivity returns the page reads the list and selected history. It never
-replays the change. Check an unknown outcome before sending new work.
-Closing or reloading the tab discards local drafts and unresolved notices.
+Before sending, the page saves each change, including its full text and
+operation ID, in this origin's local storage. Use a private browser profile.
+If storage cannot be written, the page keeps the input and refuses to send.
+Reload and reconnect only read history. When the outcome remains unknown,
+**Send again** repeats the exact request with its original ID. **Dismiss**
+removes the saved copy after confirmation and cannot cancel work that
+already reached the service. Stop and approvals remain available while
+another change is unresolved. Clearing site data removes saved copies.
 
 ## Local fixture
 
@@ -47,9 +51,8 @@ Ctrl+Enter or Command+Enter sends a prompt. Enter inserts a line break.
 
 The visible page reads the list and selected history every 1.5 seconds and
 backs off on a history read failure. Queue and Reasons filter that same
-snapshot. Earlier scroll positions are preserved while reading. Drafts and
-unconfirmed changes stay in this tab's memory until reload. Changes are
-never retried. Check status uses the current service's lookup command.
+snapshot. Earlier scroll positions are preserved while reading. Unsent drafts
+stay in the tab until reload. Check status looks up a service attempt.
 This preview does not follow links to a previous service.
 
 ## Checks

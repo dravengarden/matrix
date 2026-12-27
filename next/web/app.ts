@@ -1,3 +1,12 @@
+import {
+  type Write,
+  writeRequest,
+  remember,
+  forget,
+  restore,
+  description,
+  confirmed,
+} from "./pending.ts";
 import type {
   T_Entry,
   T_Approval,
@@ -52,14 +61,42 @@ const phone = matchMedia(
   "(max-width: 720px), (pointer: coarse) and (max-width: 1024px)",
 );
 const drafts = new Map<string, string>();
-const pending = new Map<
-  string,
-  {
-    readonly operation: string;
-    readonly action: Change;
-    readonly text: string;
+const pending = new Map<string, Write>();
+function visible(q: Write): boolean {
+  return q.tag === "create" || sessions.some((s) => s.session === q.session);
+}
+function unresolved(session: string) {
+  return [...pending.values()].filter((q) => q.session === session);
+}
+function loadPending() {
+  try {
+    const saved = restore(localStorage);
+    pending.clear();
+    for (const q of saved) pending.set(q.operation, q);
+  } catch {
+    show(
+      "notice",
+      "Local storage is unavailable. Changes cannot be saved safely.",
+    );
   }
->();
+}
+function remove(q: Write) {
+  try {
+    forget(localStorage, q);
+    pending.delete(q.operation);
+  } catch {
+    show(
+      "notice",
+      "Could not clear the saved operation. Check history before trying again.",
+    );
+  }
+}
+let listedOnce = false;
+window.addEventListener("storage", () => {
+  if (!listedOnce) return;
+  loadPending();
+  render();
+});
 let selected = "";
 let tab = "history";
 let sessions: readonly T_Summary[] = [];
@@ -132,10 +169,13 @@ function choose(id: string) {
 el("new").onclick = () => choose("");
 
 function list() {
-  const missing = [...pending.keys()].filter(
+  const affected = new Set(
+    [...pending.values()].filter(visible).map((q) => q.session),
+  );
+  const missing = [...affected].filter(
     (id) => !sessions.some((x) => x.session === id),
   );
-  const key = JSON.stringify([sessions, selected, missing]);
+  const key = JSON.stringify([sessions, selected, [...affected]]);
   if (listed === key) return;
   listed = key;
   el("total").textContent = String(sessions.length);
@@ -145,7 +185,11 @@ function list() {
       line("strong", s.session),
       line(
         "span",
-        s.start.tag === "ready" ? s.provider : startLabels[s.start.tag],
+        affected.has(s.session)
+          ? "Outcome unknown"
+          : s.start.tag === "ready"
+            ? s.provider
+            : startLabels[s.start.tag],
       ),
     );
     if (s.session === selected) b.setAttribute("aria-current", "page");
@@ -292,7 +336,12 @@ function history(record: T_RecordPage) {
       : tab === "queue"
         ? waiting
         : record.items.filter((i) => i.state.tag !== "delivered");
-  const key = JSON.stringify([tab, items, record.summary]);
+  const key = JSON.stringify([
+    tab,
+    items,
+    record.summary,
+    unresolved(selected).some((q) => q.tag === "resume"),
+  ]);
   if (rendered === key) return;
   rendered = key;
   const bottom = latest || atBottom();
@@ -323,7 +372,11 @@ function history(record: T_RecordPage) {
         "empty",
       ),
     );
-  if (tab === "queue" && start.tag === "ready") {
+  if (
+    tab === "queue" &&
+    start.tag === "ready" &&
+    !unresolved(selected).some((q) => q.tag === "resume")
+  ) {
     const controls = line(
       "div",
       "Resume the session without resending stopped prompts. ",
@@ -349,6 +402,49 @@ for (const id of ["history", "queue", "reasons"]) {
     render();
   };
 }
+let shownPending = "";
+function recovery() {
+  const changes = unresolved(selected).filter(
+    (q) => visible(q) || page?.summary.session === q.session,
+  );
+  const key = JSON.stringify(changes);
+  if (key === shownPending) return;
+  shownPending = key;
+  const panel = el("uncertain");
+  panel.hidden = changes.length === 0;
+  panel.replaceChildren();
+  for (const q of changes) {
+    const row = line(
+      "div",
+      "Outcome unknown · " +
+        q.tag +
+        " · " +
+        q.operation +
+        "\n" +
+        description(q),
+    );
+    row.append(
+      button("Send again", () => run(submit(q, true)), "lookup"),
+      button(
+        "Dismiss",
+        () => {
+          if (
+            window.confirm(
+              "Remove the local copy? This does not cancel a change that reached the service.",
+            )
+          ) {
+            remove(q);
+            render();
+          }
+        },
+        "dismiss",
+      ),
+    );
+    panel.append(row);
+  }
+  if (changes.length > 0)
+    panel.append(button("Check history", () => run(refresh()), "lookup"));
+}
 function render() {
   list();
   el("title").textContent = selected === "" ? "New session" : selected;
@@ -357,31 +453,8 @@ function render() {
     el(id).setAttribute("aria-pressed", String(tab === id));
   if (page !== undefined) history(page);
   else el("queue").textContent = "Queue";
-  const uncertain = pending.get(selected);
-  show(
-    "uncertain",
-    uncertain === undefined
-      ? ""
-      : "Outcome unknown · " +
-          uncertain.action.tag +
-          " · " +
-          uncertain.operation +
-          "\n" +
-          uncertain.text,
-  );
-  if (uncertain !== undefined) {
-    const kind = uncertain.action.tag;
-    el("uncertain").append(
-      kind === "create" || kind === "approve" || kind === "resume"
-        ? lookup(uncertain.operation)
-        : button("Check history", () => run(refresh()), "lookup"),
-    );
-  }
-  const locked =
-    busy() ||
-    !fresh ||
-    uncertain !== undefined ||
-    page?.summary.start.tag !== "ready";
+  recovery();
+  const locked = busy() || !fresh || page?.summary.start.tag !== "ready";
   el<HTMLButtonElement>("send").disabled = locked || text.value.trim() === "";
   el<HTMLButtonElement>("createButton").disabled = busy() || disconnected;
   for (const field of [first, name, source]) field.readOnly = active.has("");
@@ -416,6 +489,10 @@ async function refresh() {
     ]);
     if (token !== revision) return;
     if (ls.status === "fulfilled" && ls.value.tag === "listing") {
+      if (!listedOnce) {
+        listedOnce = true;
+        loadPending();
+      }
       sessions = ls.value.sessions;
       list();
     } else if (id === "") {
@@ -427,15 +504,17 @@ async function refresh() {
     if (record?.tag === "record") {
       page = record;
       fresh = true;
-      const p = pending.get(id);
-      if (p !== undefined && observed(page, p.action, p.operation))
-        pending.delete(id);
+      for (const q of unresolved(id)) if (confirmed(page, q)) remove(q);
     }
     disconnected = false;
     el("live").textContent = "Live";
     el("live").className = "online";
     if (!initialized) {
-      choose(sessions[0]?.session ?? "");
+      choose(
+        [...pending.values()].find(visible)?.session ??
+          sessions[0]?.session ??
+          "",
+      );
       return;
     }
     render();
@@ -449,7 +528,6 @@ async function refresh() {
         : "Offline";
     el("live").className = "";
     if (!initialized) {
-      initialized = true;
       el("welcome").hidden = false;
     }
     fresh = false;
@@ -490,7 +568,7 @@ async function inspect(id: string, operation: string) {
     const answer = await command({ tag: "lookup", session: id, operation });
     if (selected === id && answer.tag === "lookup_result") {
       page = answer.record;
-      if (pending.get(id)?.operation === operation) pending.delete(id);
+      for (const q of unresolved(id)) if (confirmed(page, q)) remove(q);
       fresh = true;
       show("notice", "");
     }
@@ -529,54 +607,53 @@ type Change =
   | (FormFields<Extract<T_Request, { tag: "create" }>> & {
       readonly session: string;
     });
-// A lost reply is never permission to repeat a change. Unblock only when
-// history identifies that prompt or shows the old action is no longer open.
-function observed(record: T_RecordPage, action: Change, operation: string) {
-  switch (action.tag) {
-    case "create":
-    case "prompt":
-      return (
-        record.items.some((i) => i.prompt === operation) ||
-        (record.summary.start.tag === "unknown" &&
-          record.summary.start.attempt_id === operation)
-      );
-    case "resume":
-      return false; // History has no receipt for this command.
-    case "stop":
-      return record.items.some(
-        (i) => i.prompt === action.prompt && !inProgress(i),
-      );
-    case "approve":
-      return !record.items.some(({ state }) => {
-        const q =
-          state.tag === "running"
-            ? state.approval
-            : state.tag === "waiting" && state.reason.tag === "approval"
-              ? state.reason
-              : undefined;
-        return (
-          q !== undefined &&
-          q.epoch === action.epoch &&
-          q.sequence === action.sequence &&
-          q.request === action.request
-        );
-      });
-  }
-}
 async function change(action: Change) {
-  if (busy()) return;
-  const creating = action.tag === "create";
-  const session = creating ? action.session : selected;
-  if (disconnected || pending.has(session) || (!creating && !fresh)) return;
-  const operation = crypto.randomUUID();
-  const original =
-    action.tag === "prompt"
-      ? action.text
-      : creating
-        ? (action.first ?? "")
-        : "";
+  const session = action.tag === "create" ? action.session : selected;
+  if (action.tag !== "create" && !fresh) return;
+  const q = writeRequest({
+    ...action,
+    session,
+    operation: crypto.randomUUID(),
+  });
+  if (q === undefined) {
+    show(
+      "notice",
+      "Not accepted · Check the ID and the 8,192 character prompt limit.",
+    );
+    return;
+  }
+  if (unresolved(session).some((old) => sameAction(old, q))) {
+    show(
+      "notice",
+      "This change is still unconfirmed. Use Send again on the saved change.",
+    );
+    return;
+  }
+  await submit(q, false);
+}
+
+function sameAction(old: Write, q: Write) {
+  if (old.tag !== q.tag) return false;
+  return (
+    JSON.stringify({ ...old, operation: q.operation }) === JSON.stringify(q)
+  );
+}
+
+async function submit(q: Write, retry: boolean) {
   const origin = selected;
-  if (active.has(session)) return;
+  const { session } = q;
+  if (busy() || disconnected || active.has(session)) return;
+  if (retry && (selected !== session || !pending.has(q.operation))) return;
+  try {
+    if (!retry) remember(localStorage, q);
+  } catch {
+    show(
+      "notice",
+      "Not sent · Could not save the change in this browser. Check local storage.",
+    );
+    return;
+  }
+  const creating = !retry && q.tag === "create";
   active.add(origin);
   active.add(session);
   messages.delete(origin);
@@ -585,15 +662,17 @@ async function change(action: Change) {
   show("notice", "");
   let submitted = false;
   try {
-    await command({ ...action, operation, session });
+    await command(q);
+    remove(q);
     submitted = true;
   } catch (e) {
     if (e instanceof Refused) {
+      if (!retry) remove(q);
       const message = "Not accepted · " + e.message;
       messages.set(origin, message);
       if (selected === origin) show("notice", message);
     } else {
-      pending.set(session, { operation, action, text: original });
+      pending.set(q.operation, q);
       submitted = true;
     }
   } finally {
@@ -603,14 +682,15 @@ async function change(action: Change) {
       first.value = "";
       name.value = "";
     }
-    if (submitted && action.tag === "prompt") {
+    if (submitted && !retry && q.tag === "prompt") {
+      const original = q.text;
       if (selected === session && text.value === original) text.value = "";
       if (drafts.get(session) === original) drafts.delete(session);
     }
     if (submitted && creating && selected === origin) choose(session);
     else {
       if (selected === session && submitted) {
-        latest = action.tag === "prompt";
+        latest = q.tag === "prompt";
         fresh = false;
       }
       render();
@@ -621,7 +701,11 @@ async function change(action: Change) {
 el<HTMLFormElement>("create").onsubmit = (e) => {
   e.preventDefault();
   const session = name.value.trim();
-  if (session === "" || source.value.trim() === "" || pending.has(session)) {
+  if (
+    session === "" ||
+    source.value.trim() === "" ||
+    unresolved(session).some((q) => q.tag === "create")
+  ) {
     show("notice", "Choose an available session ID and provider.");
     return;
   }
@@ -643,7 +727,6 @@ text.oninput = () => {
   el<HTMLButtonElement>("send").disabled =
     busy() ||
     !fresh ||
-    pending.has(selected) ||
     page?.summary.start.tag !== "ready" ||
     text.value.trim() === "";
 };

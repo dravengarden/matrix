@@ -1,0 +1,127 @@
+import { test, expect } from "bun:test";
+import {
+  decodeRecordPage,
+  Refusal,
+} from "../crates/service/contract.generated.ts";
+import { command } from "./api.ts";
+import {
+  confirmed,
+  description,
+  forget,
+  remember,
+  restore,
+  writeRequest,
+  type Write,
+} from "./pending.ts";
+
+class BrowserStore {
+  readonly data = new Map<string, string>();
+  get length(): number {
+    return this.data.size;
+  }
+  key(i: number): string | null {
+    return [...this.data.keys()][i] ?? null;
+  }
+  setItem(k: string, v: string): void {
+    this.data.set(k, v);
+  }
+  getItem(k: string): string | null {
+    return this.data.get(k) ?? null;
+  }
+  removeItem(k: string): void {
+    this.data.delete(k);
+  }
+}
+
+function change(raw: unknown): Write {
+  const q = writeRequest(raw);
+  if (q === undefined) throw new Error("Invalid test change");
+  return q;
+}
+const prompt = change({
+  tag: "prompt",
+  session: "s",
+  operation: "a",
+  text: "BBB\n🦀",
+});
+const resume = change({ tag: "resume", session: "s", operation: "b" });
+
+test("a dropped request or answer survives reload until an explicit exact repeat", async () => {
+  for (const q of [prompt, resume]) {
+    const store = new BrowserStore();
+    const writes: unknown[] = [];
+    const proxy = async (_: string, init: RequestInit) => {
+      writes.push(init.body);
+      if (writes.length === 1) return new Response(null, { status: 502 });
+      return Response.json({
+        tag: "accepted",
+        session: q.session,
+        operation: q.operation,
+      });
+    };
+    remember(store, q);
+    await expect(command(q, proxy)).rejects.toThrow();
+    const [saved] = restore(store);
+    if (saved === undefined) throw new Error("Missing saved text");
+    expect(saved).toEqual(q);
+    expect(writes).toHaveLength(1);
+    await command(saved, proxy);
+    expect(writes).toEqual([JSON.stringify(q), JSON.stringify(q)]);
+    forget(store, saved);
+    expect(restore(store)).toEqual([]);
+  }
+});
+test("independent controls cannot overwrite an unconfirmed prompt", () => {
+  const store = new BrowserStore();
+  remember(store, prompt);
+  for (const q of [
+    resume,
+    change({ tag: "stop", prompt: "p", session: "s", operation: "c" }),
+    change({
+      tag: "approve",
+      session: "s",
+      operation: "d",
+      epoch: 1,
+      sequence: 2,
+      request: "req",
+      option: "yes",
+    }),
+  ]) {
+    remember(store, q);
+    expect(restore(store)).toHaveLength(2);
+    forget(store, q);
+  }
+  expect(restore(store)).toEqual([prompt]);
+  expect(description(prompt)).toBe("BBB\n🦀");
+});
+test("only matching history resolves a prompt and history alone never resolves Resume", () => {
+  for (const [session, id, text, ok] of [
+    ["s", "a", "BBB\n🦀", true],
+    ["other", "a", "BBB\n🦀", false],
+    ["s", "a", "different", false],
+    ["s", "other", "BBB\n🦀", false],
+  ]) {
+    const page = decodeRecordPage({
+      tag: "record",
+      summary: { session, provider: "fixture", start: { tag: "ready" } },
+      items: [{ prompt: id, text, state: { tag: "running" } }],
+    });
+    if (page instanceof Refusal) throw new Error("Invalid test record");
+    expect<unknown>(confirmed(page, prompt)).toBe(ok);
+    expect(confirmed(page, resume)).toBe(false);
+  }
+});
+test("damaged storage and read commands are never retry candidates", () => {
+  const store = new BrowserStore();
+  remember(store, prompt);
+  const key = store.key(0);
+  if (key === null) throw new Error("missing key");
+  for (const raw of [
+    "{",
+    JSON.stringify(resume),
+    JSON.stringify({ tag: "lookup", session: "s", operation: "a" }),
+  ]) {
+    store.setItem(key, raw);
+    expect(restore(store)).toEqual([]);
+  }
+});
