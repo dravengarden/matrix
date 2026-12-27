@@ -27,6 +27,7 @@ struct Writer<'a, L: Ledger> {
     conn: Connection,
     finished: bool,
     started: bool,
+    start: Option<&'a Attempt>,
 }
 
 impl<L: Ledger> Stream for Writer<'_, L> {
@@ -68,8 +69,15 @@ impl<L: Ledger> Stream for Writer<'_, L> {
             // A disconnect must wake us even if the socket never wakes again.
             *waiter = Some(cx.waker().clone());
         }
-        if matches!(result, Poll::Ready(Ok(n)) if n > 0) {
+        if let Poll::Ready(Ok(n)) = result
+            && n > 0
+        {
             self.started = true;
+            if n == bytes.len()
+                && let Some(a) = self.start
+            {
+                i.starts.insert(a.session.clone(), a.attempt_id.clone());
+            }
         }
         result
     }
@@ -117,6 +125,7 @@ impl<L: Ledger> Link<L> {
             conn,
             finished: false,
             started: false,
+            start: (req.action == Action::Start).then_some(attempt),
         };
         // A busy account keeps this one claim. Sleep outside the link
         // lock. Only admission is retried, never the send.

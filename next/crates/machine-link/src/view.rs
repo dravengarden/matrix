@@ -64,6 +64,9 @@ pub struct View {
     pub(crate) materialized: bool,
     #[serde(default)]
     pub(crate) conversation: bool,
+    /// Private diagnostic for the current launch. Never evidence of delivery.
+    #[serde(default)]
+    pub start_failure: Option<(String, String)>,
     pub position: u64,
     pub turn: Option<String>,
     pub permissions: BTreeSet<String>,
@@ -98,6 +101,7 @@ impl View {
             previous_worker: None,
             worker_fault: false,
             unreachable: false,
+            start_failure: None,
             position: 0,
             turn: None,
             permissions: BTreeSet::new(),

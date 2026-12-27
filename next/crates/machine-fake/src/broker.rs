@@ -6,6 +6,7 @@ use serde_json::json;
 #[derive(Default)]
 pub(super) struct Broker {
     workers: BTreeMap<String, Value>,
+    refusal: Option<(String, bool)>,
     deleted: BTreeSet<String>,
     replies: Vec<String>,
 }
@@ -105,6 +106,21 @@ impl Broker {
             return;
         }
         let reason = match cmd {
+            "ensure_session" => {
+                let Some((reason, placeholder)) = self.refusal.take() else {
+                    return;
+                };
+                if placeholder {
+                    self.replies.push(frame(json!({"type":"snapshot","worker":{
+                    "session_id":s,"worker_epoch":format!("broker-{s}"),"generation":c["session"]["generation"],
+                    "state":"crashed","exit_detail":reason,"last_runtime_seq":0,"pending_permissions":[],
+                    "delivery_controls":{"version":1,"next_checkpoint":false},
+                    "pending_prompt_count":0,"supports_current_turn":false,"drain_requested":false
+                    }})));
+                }
+                self.replies.push(ack(Some(&reason)));
+                return;
+            }
             "stop_session" => {
                 if !id.starts_with("reset-") {
                     self.deleted.insert(s.into());
@@ -153,6 +169,9 @@ impl Broker {
     }
 }
 impl Machine {
+    pub fn refuse_start(&self, reason: &str, placeholder: bool) {
+        self.store.0.lock().unwrap().broker.refusal = Some((reason.to_owned(), placeholder));
+    }
     /// Allow the script to drop or delay a broker reply independently of the write.
     pub fn replies(&self) -> Vec<String> {
         std::mem::take(&mut self.store.0.lock().unwrap().broker.replies)

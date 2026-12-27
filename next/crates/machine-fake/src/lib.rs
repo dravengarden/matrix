@@ -22,6 +22,7 @@ use std::sync::{Arc, Mutex};
 #[derive(Default)]
 struct Durable {
     broker: broker::Broker,
+    route: Option<(String, machine_wire::ProviderAccountId)>,
     records: records::Records,
     commit_barrier: Option<Arc<std::sync::Barrier>>,
     page_barrier: Option<Arc<std::sync::Barrier>>,
@@ -53,6 +54,10 @@ impl Default for Store {
 }
 
 impl Store {
+    pub fn route(&self, launch: &machine_wire::StartSession) {
+        self.0.lock().unwrap().route =
+            Some((launch.provider.clone(), launch.provider_account_id.clone()));
+    }
     /// The caller role in tests. The link cannot mint a committed attempt.
     pub fn approve(&self, mut request: Request) -> actor_contract::Attempt {
         let mut d = self.0.lock().unwrap();
