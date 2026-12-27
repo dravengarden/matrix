@@ -17,11 +17,18 @@ mod events;
 mod idle;
 mod obsolete;
 mod provider;
+mod sleep;
+mod wait;
 pub use provider::ProviderKind;
+mod queue;
 mod recovery;
 mod reply;
 mod resume;
 pub use dispatch::Reservation;
+#[cfg(test)]
+mod gui_read;
+mod reads;
+mod summary;
 mod view;
 
 use crate::{
@@ -63,6 +70,8 @@ pub struct Joined {
     roots: Arc<std::sync::RwLock<Option<project::Roots>>>,
     projects: Option<Arc<BTreeMap<String, project::Project>>>,
     provider_kinds: Arc<BTreeMap<String, ProviderKind>>,
+    idle_delay: Option<std::time::Duration>,
+    runtime: Arc<std::sync::Mutex<wait::Runtime>>,
     idle_plugins: std::collections::BTreeSet<String>,
     login_generation: Arc<dyn Fn() -> Option<u64> + Send + Sync>,
     gate: Arc<dyn Fn(&str) -> StartGate + Send + Sync>,
@@ -70,6 +79,7 @@ pub struct Joined {
     recovered: Option<Arc<tokio::sync::Notify>>,
     pub(crate) floor: Arc<std::sync::OnceLock<machine_link::FloorCheck>>,
     absence: Arc<std::sync::Mutex<Option<machine_link::CheckGone>>>,
+    pub(crate) notices: tokio::sync::broadcast::Sender<String>,
     dispatch: Arc<tokio::sync::Notify>,
     active: Arc<Active>,
     pub(crate) execution: Option<Arc<crate::execution::Network>>,
@@ -125,6 +135,7 @@ fn command(id: &str) -> String {
 
 #[derive(Clone)]
 struct Intake {
+    edit: Option<Request>,
     restart: Option<resume::Restart>,
     input: a::Input,
     registration: Registration,
@@ -149,6 +160,7 @@ impl Joined {
             }),
             floor: Default::default(),
             absence: Default::default(),
+            notices: tokio::sync::broadcast::channel(256).0,
             dispatch: Arc::default(),
             recovered: None,
             active: Arc::default(),
@@ -163,6 +175,8 @@ impl Joined {
             roots: Default::default(),
             projects: None,
             provider_kinds: Arc::default(),
+            idle_delay: None,
+            runtime: Default::default(),
             idle_plugins: Default::default(),
             login_generation: Arc::new(|| None),
             gate: Arc::new(|_| StartGate::Held),
@@ -321,10 +335,16 @@ impl Joined {
                     && self.idle_plugins.contains(provider.digest()),
             });
         }
+        let editing = matches!(
+            request,
+            Request::Withdraw(_) | Request::Replace(_) | Request::Reorder(_)
+        );
+        ensure!(!editing || caller.signed_in(), "person required");
         let reg = registration
             .as_mut()
             .filter(|r| {
-                r.owner == caller
+                editing
+                    || r.owner == caller
                     || (matches!(caller, Principal::Person(_))
                         && matches!(
                             request,
@@ -405,10 +425,16 @@ impl Joined {
                 }
                 body
             }
+            Request::Withdraw(c) => json!({"tag":"withdraw","by":by,"prompt":c.prompt}),
+            Request::Replace(c) => json!({"tag":"replace","by":by,"prompt":c.prompt,"text":c.text}),
+            Request::Reorder(c) => {
+                json!({"tag":"reorder","by":by,"expected":c.expected,"prompts":c.prompts})
+            }
             Request::Stop(c) => json!({"tag":"stop","prompt":c.prompt}),
             _ => bail!("not a command"),
         };
         let intake = Intake {
+            edit: editing.then(|| request.clone()),
             restart,
             input: a::Input::Message(a::Message {
                 tag: a::MessageTag::Message,

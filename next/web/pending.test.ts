@@ -112,7 +112,7 @@ test("only matching history resolves a prompt and history alone never resolves R
   ]) {
     const page = decodeRecordPage({
       tag: "record",
-      summary: { session, provider: "fixture", start: { tag: "ready" } },
+      summary: { session, provider: "fixture", title: "s", created_ms: 0, changed_ms: 0, last: 0, activity: "idle", approvals: 0, questions: 0, queued: 0, start: { tag: "ready" } },
       items: [{ prompt: id, text, state: { tag: "running" } }],
     });
     if (page instanceof Refusal) throw new Error("Invalid test record");

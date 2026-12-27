@@ -18,6 +18,7 @@ struct Host {
 impl TurnHost for Host {
     fn after_commit(&mut self) {
         if !self.staged {
+            self.service.changed(&self.session);
             self.service.check_pending();
         }
     }
@@ -80,6 +81,25 @@ impl TurnHost for Host {
                 t.proposal.state
             }
         };
+        // An older host did not supply the opt-in. Project the grant for
+        // the exact pinned digest on an idle exit, never on a new prompt.
+        if self
+            .event
+            .as_ref()
+            .is_some_and(|e| e.payload["normal_idle"] == true)
+        {
+            let reg = self.service.registration(&self.session)?;
+            if !reg.idle_restart && self.service.host_idle(&reg) {
+                let mut current: Value = serde_json::from_str(&state)?;
+                ensure!(
+                    current["provider"]["digest"] == reg.digest
+                        && current["provider"]["id"] == reg.provider,
+                    "provider changed"
+                );
+                current["provider"]["idle_restart"] = json!(true);
+                state = serde_json::to_string(&current)?;
+            }
+        }
         if let Some(choice) = self.intake.as_ref().and_then(|i| i.choice.as_ref()) {
             let current: Value = serde_json::from_str(&state)?;
             ensure!(
@@ -154,6 +174,14 @@ impl Host {
         if let Some(a::CommandAnswer::NotAccepted(n)) = &p.answer {
             bail!("not accepted: {}", n.reason)
         }
+        if let Some(edit) = self.intake.as_ref().and_then(|i| i.edit.as_ref()) {
+            let prior = self
+                .service
+                .db
+                .read(&turn.actor, Some(self.revision))?
+                .context("missing session")?;
+            queue::validate(edit, &prior.proposal.state, p)?;
+        }
         if self.intake.as_ref().is_some_and(|i| i.stop.is_some()) {
             ensure!(
                 p.effects.first().is_some_and(|e| e.kind == "stop"),
@@ -206,6 +234,7 @@ impl Ledger for Host {
             .as_ref()
             .map(|id| (id.clone(), p.effects[0].effect_id.clone()));
         let save = |tx: &rusqlite::Transaction<'_>| -> Result<()> {
+            summary::record(tx, session, self.now, self.intake.as_ref())?;
             if let Some((ref id, ref attempt)) = link {
                 ensure!(tx.execute("UPDATE service_ops SET attempt=?1 WHERE session=?2 AND id=?3 AND attempt IS NULL AND NOT EXISTS(SELECT 1 FROM service_dropped WHERE session=?2 AND id=?3)",(attempt,session,id))?==1,"prompt already bound");
             }
@@ -247,6 +276,9 @@ impl Ledger for Host {
                     "INSERT INTO service_ops(session,id,principal) VALUES(?,?,?)",
                     (session, &i.id, serde_json::to_vec(&i.caller)?),
                 )?;
+                if let Some(edit)=&i.edit {
+                    queue::save(tx,session,&i.id,edit)?;
+                }
                 if let Some(choice)=&i.choice && choice.action==QueueAction::Drop {
                     for op in &choice.prompts{
                         ensure!(tx.execute("INSERT INTO service_dropped(session,id,decision)
@@ -292,6 +324,7 @@ impl Ledger for Host {
             save(tx)?;
             let Some(pos)=&self.event else{return Ok(())};
             transcript::Stream::new(session,&pos.worker)?.advance_accepted(tx,&pos.event,pos.sequence)?;
+            reads::index(tx,session,&pos.worker,pos.event.sequence(),self.now)?;
             if pos.payload["tag"]=="exit"{
                 let normal=pos.payload["normal_idle"]==true;
                 let epoch=pos.payload["source"]["epoch"].as_u64().context("missing worker epoch")?;

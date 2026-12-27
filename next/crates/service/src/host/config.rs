@@ -18,10 +18,13 @@ pub struct Config {
     pub backup: PathBuf,
     pub witness: PathBuf,
     pub public_name: String,
+    #[serde(default)]
+    pub(super) additional_origins: Vec<String>,
     pub(super) service_id: String,
     pub page: PathBuf,
     pub signin: signin::Config,
     pub scope: String,
+    pub(super) idle_hibernate_ms: Option<u64>,
     #[serde(default)]
     pub(super) projects: Vec<crate::join::project::Project>,
     #[serde(default)]
@@ -92,6 +95,7 @@ impl Config {
                 && cfg.signin.client_secret_file.is_absolute(),
             "invalid sign-in origin or paths"
         );
+        cfg.signin.check_origins(&cfg.additional_origins)?;
         let name = cfg.public_name.parse::<axum::http::uri::Authority>()?;
         ensure!(
             !name.host().is_empty()

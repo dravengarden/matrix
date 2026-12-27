@@ -17,7 +17,7 @@ import {
 
 const prompt = { tag: "prompt", operation: "op", session: "s", text: "hello" };
 const receipt = { tag: "accepted", session: "s", operation: "op" };
-const summary = { session: "s", provider: "fixture", start: { tag: "ready" } };
+const summary = { session: "s", provider: "fixture", title: "s", created_ms: 0, changed_ms: 0, last: 0, activity: "idle", approvals: 0, questions: 0, queued: 0, start: { tag: "ready" } };
 function answer(data: unknown, status = 200) {
   return async () => Response.json(data, { status });
 }

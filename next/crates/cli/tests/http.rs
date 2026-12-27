@@ -96,7 +96,7 @@ async fn every_accepted_prompt_has_one_state_and_full_text() {
     s.accept(CREATE).await;
     assert_eq!(
         s.call(&["list"]).await["sessions"],
-        json!([{"session":"s","provider":"fixture","start":{"tag":"ready"}}])
+        json!([{"session":"s","provider":"fixture","title":"s","created_ms":0,"changed_ms":0,"last":0,"activity":"idle","approvals":0,"questions":0,"queued":0,"start":{"tag":"ready"}}])
     );
     s.accept(FIRST).await;
     s.accept(SECOND).await;
@@ -637,7 +637,7 @@ fn starts_give_reasons() {
             start["attempt_id"] = json!("a");
         }
         let req = serde_json::from_value(json!({"tag":"list"})).unwrap();
-        let r:Response=serde_json::from_value(json!({"tag":"listing","sessions":[{"session":"s","provider":"fixture","start":start}]})).unwrap();
+        let r:Response=serde_json::from_value(json!({"tag":"listing","sessions":[{"session":"s","provider":"fixture","title":"s","created_ms":0,"changed_ms":0,"last":0,"activity":"idle","approvals":0,"questions":0,"queued":0,"start":start}]})).unwrap();
         assert!(r.matches_request(&req));
     }
 }
@@ -676,7 +676,7 @@ impl service::http::Backend for Probe {
             self.2.fetch_add(1, Ordering::SeqCst);
             return Err(service::problem("session", "finished", "s"));
         }
-        let mut reply:Response=serde_json::from_value(json!({"tag":"record","summary":{"session":"s","provider":"fixture","start":{"tag":"ready"}},"items":[{"prompt":"long","text":"first","state":{"tag":"delivered","reply":"ok"}},{"prompt":"bad","text":"second","state":{"tag":"kept","reason":"ok"}},{"prompt":"last","text":"third","state":{"tag":"kept","reason":"ok"}}]})).unwrap();
+        let mut reply:Response=serde_json::from_value(json!({"tag":"record","summary":{"session":"s","provider":"fixture","title":"s","created_ms":0,"changed_ms":0,"last":0,"activity":"idle","approvals":0,"questions":0,"queued":0,"start":{"tag":"ready"}},"items":[{"prompt":"long","text":"first","state":{"tag":"delivered","reply":"ok"}},{"prompt":"bad","text":"second","state":{"tag":"kept","reason":"ok"}},{"prompt":"last","text":"third","state":{"tag":"kept","reason":"ok"}}]})).unwrap();
         if let Response::RecordPage(p) = &mut reply {
             if let Visible::Delivered(x) = &mut p.items[0].state {
                 x.reply = "🦀".repeat(9000);

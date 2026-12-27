@@ -245,7 +245,7 @@ impl Joined {
         Ok(receipt)
     }
 
-    fn enqueue_end(
+    pub(super) fn enqueue_end(
         &self,
         q: &EndWorker,
         v: &View,
@@ -261,7 +261,11 @@ impl Joined {
             .db
             .read(&actor, None)?
             .map_or(0, |t| t.expected_rev + 1);
-        let id = format!("end:{s}:{}", rev + 1);
+        let id = if input_id.starts_with("idle:") {
+            format!("end:idle:{s}:{}", rev + 1)
+        } else {
+            format!("end:{s}:{}", rev + 1)
+        };
         let (id, kind) = if cancel {
             (format!("cancel:{id}"), "end_cancel")
         } else {

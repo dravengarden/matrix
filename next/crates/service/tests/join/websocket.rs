@@ -879,3 +879,5 @@ mod projects;
 
 #[path = "trusted.rs"]
 mod trusted;
+#[path = "waits.rs"]
+mod waits;

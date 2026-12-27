@@ -77,6 +77,7 @@ async fn worker_closed_question() -> Result<()> {
     let h = history(&lab.service).await?;
     assert!(h["items"][0]["state"]["approval"].is_null());
     assert!(h["summary"]["issue"].is_null());
+    assert_eq!(h["summary"]["approvals"], 0);
     assert_eq!(h["summary"]["worker"]["attempt_id"], id);
     assert!(lab.service.reserve(SESSION)?.is_none());
     assert_eq!(peer.commands().len(), 3);
@@ -133,11 +134,15 @@ async fn later_inventory_closes_reopened_question() -> Result<()> {
     let link = lab.line();
     let c = open(&link, &peer, "pending", vec![snapshot(&id, true)]);
     assert!(history(&lab.service).await?["items"][0]["state"]["approval"].is_object());
+    let row = &call(&lab.service, json!({"tag":"list"})).await?["sessions"][0];
+    assert_eq!(row["approvals"], 1);
+    assert_eq!(row["activity"], "busy");
     link.disconnect(c).unwrap();
     open(&link, &peer, "closed", vec![snapshot(&id, false)]);
     let h = history(&lab.service).await?;
     assert!(h["items"][0]["state"]["approval"].is_null());
     assert!(h["summary"]["issue"].is_null());
+    assert_eq!(h["summary"]["approvals"], 0);
     assert_eq!(peer.commands().len(), 3);
     Ok(())
 }

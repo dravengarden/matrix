@@ -132,9 +132,12 @@ mod tests {
             state_dir: root.join("auth"),
             client_secret_file: file,
         })?;
+        let db = ledger::Journal::create(&root.join("db"), &root.join("stamp"))?;
+        let reads = crate::join::Joined::new(db, Arc::default(), "fixture".into());
         let app = protect(
             auth.clone(),
             Router::new()
+                .merge(reads.clone().read_routes())
                 .route(
                     "/socket",
                     get(
@@ -188,6 +191,9 @@ mod tests {
             socket_request.headers_mut().insert(header, value.parse()?);
             socket_request
                 .headers_mut()
+                .insert("host", "service.invalid".parse()?);
+            socket_request
+                .headers_mut()
                 .insert("origin", origin.parse()?);
             let (mut socket, _) = connect_async(socket_request).await?;
             let req = HttpRequest::get("/events")
@@ -201,11 +207,24 @@ mod tests {
                 .into_data_stream();
             assert_eq!(stream.next().await.unwrap()?, name);
             if name == "person" {
+                let watch = HttpRequest::post("/v1/watch")
+                    .header("cookie", cookie)
+                    .header("origin", origin)
+                    .body(Body::empty())?;
+                let response = app.clone().oneshot(watch).await?;
+                assert_eq!(response.status(), 200);
+                let mut lines = response.into_body().into_data_stream();
+                assert_eq!(lines.next().await.unwrap()?, "{}\n");
                 let end = HttpRequest::post(signin::SIGN_OUT)
                     .header("cookie", cookie)
                     .header("origin", origin)
                     .body(Body::empty())?;
                 assert_eq!(app.clone().oneshot(end).await?.status(), 204);
+                assert!(
+                    tokio::time::timeout(Duration::from_secs(3), lines.next())
+                        .await?
+                        .is_none()
+                );
             } else {
                 let admin = auth.clone();
                 assert!(

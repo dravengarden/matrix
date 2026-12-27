@@ -30,6 +30,9 @@ impl Reservation {
         let result = match self.request.action {
             Action::Start => link.start(&attempt).await,
             Action::Prompt(text) => link.write(&attempt, &text).await,
+            Action::Hibernate if attempt.attempt_id.starts_with("end:idle:") => {
+                link.hibernate_idle(&attempt)
+            }
             Action::Hibernate => link.hibernate(&attempt),
             Action::Cancel => link.stop(&attempt).await,
             Action::Permission {
@@ -191,8 +194,9 @@ impl Joined {
                         source["id"] == name && source["by"] == reg.owner.sender(),
                         "unbound prompt"
                     );
+                    let text = self.effective_text(session, &original, string(source, "text")?)?;
                     item = Some(original);
-                    Action::Prompt(string(source, "text")?.into())
+                    Action::Prompt(text)
                 }
                 "stop" => {
                     let input = message(&turn.input_id)?;
@@ -568,17 +572,23 @@ impl Joined {
             if !self.db.needs_review() {
                 let pending = self.recover((self.now)()).await?;
                 self.recovered();
-                for session in self.pending_sessions()? {
+                let sessions = self.pending_sessions()?;
+                let mut waiting = Vec::new();
+                for session in sessions {
                     if *stop.borrow() || stop.has_changed().is_err() {
                         return Ok(());
                     }
                     let held = pending.binary_search(&session).is_ok();
                     match self.dispatch_one(link, &session, held, &bind).await {
-                        Ok(()) if !held => self.dispatch_status(&session, false)?,
+                        Ok(()) if !held => {
+                            self.dispatch_status(&session, false)?;
+                            waiting.push(session);
+                        }
                         Ok(()) => {}
                         Err(_) => self.dispatch_status(&session, true)?,
                     }
                 }
+                self.sleep_workers(link, &waiting);
             }
             tokio::select! {
                 _ = stop.changed() => {},

@@ -79,7 +79,7 @@ impl Joined {
         self.db.dismiss_with(&actor, &q.input_id, |tx| {
             record(tx)?;
             if let a::Input::WorkerEvent(input) = &row.item.input {
-                skip_frame(tx, q, &input.payload)?;
+                skip_frame(tx, q, &input.payload, (self.now)())?;
             }
             Ok(())
         })?;
@@ -88,7 +88,7 @@ impl Joined {
     }
 }
 
-fn skip_frame(tx: &Transaction<'_>, q: &Dismiss, payload: &str) -> Result<()> {
+fn skip_frame(tx: &Transaction<'_>, q: &Dismiss, payload: &str, now: u64) -> Result<()> {
     let session = &q.session;
     let (attempt, worker, epoch): (Option<String>, String, u64) = tx.query_row(
         "SELECT c.active,r.worker,r.epoch FROM service_runs r
@@ -127,7 +127,7 @@ fn skip_frame(tx: &Transaction<'_>, q: &Dismiss, payload: &str) -> Result<()> {
             [session],
         )?;
     }
-    stream.advance(tx, &event)?;
+    reads::advance(tx, session, &worker, &event, now)?;
     tx.execute(
         "INSERT INTO service_skips VALUES(?,?,1)
          ON CONFLICT(session,sequence) DO UPDATE SET skipped=skipped+1",

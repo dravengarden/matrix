@@ -404,7 +404,8 @@ impl MachineEvent {
     pub fn private_reply(&self) -> bool {
         matches!(
             self,
-            Self::AdapterResponse { .. }
+            Self::ManagedCall { .. }
+                | Self::AdapterResponse { .. }
                 | Self::NativeProfileCompleted { .. }
                 | Self::NativeProfileObserved { .. }
                 | Self::LoginState { .. }

@@ -301,6 +301,9 @@ impl Machines {
             if let Some(old) = state.active.take() {
                 state.away = Some(now());
                 let _ = peer.link.disconnect(old);
+                for r in &peer.routes {
+                    r.clear_line();
+                }
             }
             let id = peer
                 .link
@@ -406,6 +409,9 @@ impl Drop for Session {
         let mut state = self.peer.presence.lock().unwrap();
         if state.active == Some(self.id) {
             let _ = self.peer.link.disconnect(self.id);
+            for r in &self.peer.routes {
+                r.clear_line();
+            }
             for login in self.peer.routes.iter().filter_map(Route::login) {
                 login.disconnected()
             }

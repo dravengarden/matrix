@@ -15,6 +15,8 @@
 //!     .merge(signin.routes());
 //! # Ok(app) }
 //! ```
+#[allow(dead_code)] // Shared generator includes input helpers for optional fields.
+mod generated;
 mod issuer;
 mod oidc;
 mod store;
@@ -137,7 +139,27 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {}
 
 #[derive(Clone)]
-pub struct SignIn(Arc<oidc::Inner>);
+pub struct SignIn(Arc<oidc::Inner>, Arc<[String]>);
+
+impl Config {
+    pub fn check_origins(&self, additional: &[String]) -> Result<(), Error> {
+        let mut seen = std::collections::HashSet::new();
+        for value in std::iter::once(&self.public_origin).chain(additional) {
+            let origin = url::Url::parse(value).map_err(|e| Error::new("public_origin", e))?;
+            if origin.scheme() != "https"
+                || value.contains('*')
+                || origin.origin().ascii_serialization() != *value
+                || !seen.insert(value)
+            {
+                return Err(Error::new(
+                    "public_origin",
+                    "distinct https origins without paths or wildcards",
+                ));
+            }
+        }
+        Ok(())
+    }
+}
 
 impl SignIn {
     /// Checks the configuration. Does not contact the issuer, so agents work
@@ -147,7 +169,40 @@ impl SignIn {
     }
 
     fn with(config: Config, fetch: issuer::Fetch, clock: oidc::Clock) -> Result<Self, Error> {
-        Ok(Self(Arc::new(oidc::Inner::new(config, fetch, clock)?)))
+        Ok(Self(
+            Arc::new(oidc::Inner::new(config, fetch, clock)?),
+            Arc::default(),
+        ))
+    }
+
+    /// All names share the issuer registration and its sign-in budget.
+    pub fn with_origins(mut self, additional: Vec<String>) -> Result<Self, Error> {
+        self.0.config.check_origins(&additional)?;
+        self.1 = additional.into();
+        Ok(self)
+    }
+
+    /// The outer HTTP boundary always requires exactly one configured Host.
+    pub fn accepts_host(&self, headers: &HeaderMap) -> bool {
+        headers.contains_key(header::HOST) && self.address(headers).is_ok()
+    }
+
+    fn address(&self, headers: &HeaderMap) -> Result<&str, Refusal> {
+        let mut hosts = headers.get_all(header::HOST).iter();
+        let primary = &self.0.config.public_origin;
+        match (hosts.next(), hosts.next()) {
+            // Single-origin embeddings can supply only the Origin header.
+            (None, None) if self.1.is_empty() => Ok(primary),
+            (Some(host), None) => std::iter::once(primary)
+                .chain(self.1.iter())
+                .find(|s| {
+                    host.as_bytes()
+                        .eq_ignore_ascii_case(&s.as_bytes()["https://".len()..])
+                })
+                .map(String::as_str)
+                .ok_or(Refusal::WrongOrigin),
+            _ => Err(Refusal::WrongOrigin),
+        }
     }
 
     /// Issue and revoke credentials of agents and the CLI.
@@ -180,7 +235,7 @@ impl SignIn {
                 if !reads && !own_origin {
                     return Err(Refusal::WrongOrigin);
                 }
-                let subject = self.0.person(token)?;
+                let subject = self.0.person(self.address(headers)?, token)?.subject;
                 Ok(Who::Person { subject })
             }
             _ => Err(Refusal::BadCredential),
@@ -189,12 +244,11 @@ impl SignIn {
 
     /// False without an `Origin`; any other origin is refused.
     fn origin(&self, headers: &HeaderMap) -> Result<bool, Refusal> {
+        let address = self.address(headers)?;
         let mut origins = headers.get_all(header::ORIGIN).iter();
         match (origins.next(), origins.next()) {
             (None, _) => Ok(false),
-            (Some(one), None) if one.as_bytes() == self.0.config.public_origin.as_bytes() => {
-                Ok(true)
-            }
+            (Some(one), None) if one.as_bytes() == address.as_bytes() => Ok(true),
             _ => Err(Refusal::WrongOrigin),
         }
     }
