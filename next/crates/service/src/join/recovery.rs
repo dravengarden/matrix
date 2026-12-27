@@ -574,6 +574,7 @@ async fn only_a_person_can_dismiss_the_exact_unknown_tool_result() -> Result<()>
     let person = Principal::Person("owner".into());
     let agent = Principal::Agent("n-other".into());
     let reg = Registration {
+        scope: None,
         owner: person.clone(),
         provider: "fixture".into(),
         digest: "digest".into(),
