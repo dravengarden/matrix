@@ -1,5 +1,5 @@
 -- Adapted from actor_ledger/{schema,delivery}.sql at 68e580ad7ad79c634f211474a3e522253b27a265.
-PRAGMA user_version=2;
+PRAGMA user_version=3;
 CREATE TABLE home (
  singleton INTEGER PRIMARY KEY CHECK(singleton=1),
  generation BLOB NOT NULL CHECK(length(generation)=32),
@@ -40,7 +40,7 @@ CREATE TABLE attempts (
 CREATE INDEX by_destination ON attempts(destination,scope);
 CREATE INDEX unsettled ON attempts(attempt_id) WHERE outcome IS NULL;
 CREATE TABLE snapshots (
- scope TEXT PRIMARY KEY, revision INTEGER NOT NULL CHECK(revision>0), state BLOB NOT NULL
+ scope TEXT PRIMARY KEY, reviewed INTEGER NOT NULL CHECK(reviewed>=0), state BLOB NOT NULL
 ) STRICT;
 CREATE TABLE reviews (generation BLOB PRIMARY KEY, reviewer TEXT NOT NULL, floor INTEGER NOT NULL) STRICT;
 CREATE INDEX blocked_inputs ON deliveries(recipient) WHERE parked=1 AND critical=1;

@@ -24,7 +24,8 @@ fn result_is_atomic_and_unique() {
 fn restored_directory_requires_recorded_release() {
     let (dir, path, mut db) = fixture();
     let before = State {
-        rev: 1,
+        handover: 1,
+        steps: vec![account_authority::Step::Enabled],
         run: 2,
         owner: account_authority::Owner::New,
         looping: false,
@@ -36,8 +37,8 @@ fn restored_directory_requires_recorded_release() {
         }],
         ..State::default()
     };
-    db.save("s", 0, &serde_json::to_vec(&before).unwrap())
-        .unwrap();
+    let owner = db.take("s").unwrap().owner;
+    db.save("s", owner, &before.write().unwrap()).unwrap();
     prepared(&mut db);
     drop(db);
     let saved = dir.path().join("copy");
@@ -63,8 +64,12 @@ fn restored_directory_requires_recorded_release() {
     assert!(!db.needs_review());
     assert!(db.claim("s", "a", None, &reference("e")).is_err());
     assert!(db.unclaimed(0, 1).unwrap().is_empty());
-    let state = State::read(&db.load("s").unwrap().unwrap()).unwrap();
-    assert_eq!(state.rev, before.rev + 1);
+    assert_eq!(db.older("s").unwrap(), Some(10));
+    let taken = db.take("s").unwrap();
+    assert!(taken.owner > owner);
+    assert!(!db.while_owned("s", taken.owner, &mut || panic!("not recovered")));
+    let state = State::read(&taken.state.unwrap()).unwrap();
+    assert!(db.save("s", taken.owner, &state.write().unwrap()).is_err());
     assert_eq!(state.crashes, before.crashes);
     assert_eq!(state.owner, account_authority::Owner::Unknown);
     assert!(state.looping && state.strangers && state.used.spent);
@@ -247,4 +252,63 @@ fn release_keeps_unknown_and_its_single_result() {
         })
         .collect::<Vec<_>>();
     assert_eq!(results, [(attempt.attempt_id, unknown())]);
+}
+
+#[test]
+fn take_waits_for_poll_and_excludes_other_processes() {
+    let (_dir, path, db) = fixture();
+    let old = db.take("s").unwrap().owner;
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "tests::child"])
+        .env("TEST_JOURNAL", &path)
+        .env("TEST_OP", "exclude")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let (started, wait) = std::sync::mpsc::channel();
+    let (done, result) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let other = db.clone();
+        assert!(db.while_owned("s", old, &mut || {
+            let db = other.clone();
+            let started = started.clone();
+            let done = done.clone();
+            scope.spawn(move || {
+                started.send(()).unwrap();
+                done.send(db.take("s").unwrap().owner).unwrap();
+            });
+            wait.recv().unwrap();
+            assert!(matches!(
+                result.recv_timeout(std::time::Duration::from_millis(30)),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            ));
+        }));
+    });
+    let current = result.recv().unwrap();
+    assert!(current > old);
+    let _busy = db.lock().unwrap();
+    let mut calls = 0;
+    assert!(db.while_owned("s", current, &mut || calls += 1));
+    assert_eq!(calls, 1);
+}
+
+#[test]
+fn mismatch_revokes_current_poll_rights() {
+    let (_dir, path, db) = fixture();
+    let owner = db.take("s").unwrap().owner;
+    fs::remove_file(witness(&path)).unwrap();
+    assert!(db.save("s", owner, &snapshot(1)).is_err());
+    assert!(!db.while_owned("s", owner, &mut || panic!("closed")));
+}
+
+#[test]
+fn missing_owner_counter_never_restarts_numbering() {
+    let (_dir, path, db) = fixture();
+    db.take("s").unwrap();
+    drop(db);
+    let stamp = witness(&path);
+    let counter = stamp.with_extension("lock");
+    fs::remove_file(&counter).unwrap();
+    assert!(Journal::open(&path, &stamp).is_err());
+    assert!(!counter.exists());
 }
