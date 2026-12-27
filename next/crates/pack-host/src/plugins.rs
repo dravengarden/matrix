@@ -129,7 +129,8 @@ impl Pinned {
         let pin = Self(self.0.clone());
         let input = input.to_vec();
         Ok(tokio::spawn(async move { pin.evaluate(&input).await })
-            .await??
+            .await?
+            .map_err(|(_, error)| error)?
             .1)
     }
 
@@ -141,8 +142,16 @@ impl Pinned {
         Ok(())
     }
 
-    pub(crate) async fn evaluate(&self, input: &[u8]) -> Result<(String, Proposal)> {
-        let host = self.0.host.as_ref().context("no Pack")?;
+    pub(crate) async fn evaluate(
+        &self,
+        input: &[u8],
+    ) -> crate::turn::Evaluation<(String, Proposal)> {
+        let host = self
+            .0
+            .host
+            .as_ref()
+            .context("no Pack")
+            .map_err(|e| (crate::Cause::NotEvaluated, e))?;
         host.turn(input).await
     }
 
@@ -216,7 +225,7 @@ impl Catalog {
             "plugin version changed"
         );
         ensure!(
-            old.is_none_or(|slot| Arc::strong_count(slot) == 1),
+            next.is_some() || old.is_none_or(|slot| Arc::strong_count(slot) == 1),
             "plugin is pinned"
         );
         let retired = if let Some(next) = next {
