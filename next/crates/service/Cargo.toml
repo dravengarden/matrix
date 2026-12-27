@@ -36,6 +36,7 @@ name = "service"
 required-features = ["server"]
 
 [dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
 tokio-tungstenite = "0.29"
 futures-util = {version="0.3",features=["sink"]}
 tower = { version = "0.5", features = ["util"] }

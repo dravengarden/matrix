@@ -136,8 +136,7 @@ pub async fn serve(cfg: Config, sign_in: impl SignIn) -> Result<()> {
     let mut stopping = stop;
     tokio::spawn(async move {
         let Some(directory) = cfg.backup else { return };
-        let mut hourly = tokio::time::interval(std::time::Duration::from_secs(3600));
-        hourly.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut hourly = backup_schedule();
         loop {
             tokio::select! {
                 biased;
@@ -167,4 +166,25 @@ pub async fn serve(cfg: Config, sign_in: impl SignIn) -> Result<()> {
         .await?;
     drain.closed().await;
     Ok(())
+}
+
+fn backup_schedule() -> tokio::time::Interval {
+    let mut hourly = tokio::time::interval(std::time::Duration::from_secs(3600));
+    hourly.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    hourly
+}
+
+#[tokio::test(start_paused = true)]
+async fn hourly_backup_skips_missed_copies() {
+    use std::time::Duration;
+    use tokio::time::{Instant, advance};
+    let start = Instant::now();
+    let hour = Duration::from_secs(60 * 60);
+    let mut schedule = backup_schedule();
+    assert_eq!(schedule.tick().await, start);
+    assert_eq!(schedule.tick().await, start + hour);
+    // A slow copy spans two more deadlines. Only one copy is due now.
+    advance(hour * 2 + Duration::from_secs(1)).await;
+    schedule.tick().await;
+    assert_eq!(schedule.tick().await, start + hour * 4);
 }
