@@ -1,5 +1,11 @@
-{ pkgs, host, python, worker, candidate, packages, suite, setup }:
-assert builtins.elem suite [ "codex" "antigravity" "normal" "refusals" ];
+{ pkgs, host, python, acpWorker, candidate, packages, suite, setup }:
+assert builtins.elem suite [ "codex" "startup" "antigravity" "normal" "refusals" ];
+assert acpWorker != null;
+let
+  worker = pkgs.writeShellScript "guest-acp-worker" ''
+    exec ${python}/bin/python3 -u /etc/worker.py ${acpWorker}/bin/matrix-acp-worker ${python}/bin/python3 "$@"
+  '';
+in
 pkgs.testers.runNixOSTest {
   name = "guest-installed-providers";
   nodes.guest = {
@@ -11,7 +17,10 @@ pkgs.testers.runNixOSTest {
     environment.systemPackages = [ pkgs.iproute2 ];
     environment.etc."floor.sh".source = ./floor.sh;
     virtualisation.diskSize = 6000;
+    environment.etc."release-worker".source = "${acpWorker}/bin/matrix-acp-worker";
     environment.etc."installed.py".source = ./installed.py;
+    environment.etc."worker.py".source = ./worker.py;
+    environment.etc."acp.py".source = ./acp.py;
   };
   testScript = ''
     guest.start()

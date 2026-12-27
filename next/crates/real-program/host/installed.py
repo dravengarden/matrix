@@ -63,7 +63,6 @@ class Observation:
 class Installed(Host):
     def setup(self):
         super().setup()
-        (self.root/"loss").touch()
         release = json.loads((self.content/"plugin-release.json").read_bytes())
         assert release["plugin_id"] == self.provider
         self.release = release
@@ -103,7 +102,7 @@ class Installed(Host):
 
     def native_profile(self):
         # Based on machine_plugins/native_profile.rs tests::ready at 68e580ad7ad.
-        # Synthetic metadata only. Both homes stay empty.
+        # Synthetic metadata only. No secret or live profile.
         manifest = json.loads((self.content/"package.cowboy-provider").read_bytes())["manifest"]
         assert manifest["id"] == self.provider
         native = (self.root/"state/provider-auth/accounts"/self.account/
@@ -112,6 +111,12 @@ class Installed(Host):
         directory.mkdir(parents=True)
         home = native if self.provider == "antigravity" else directory
         (home/"home").mkdir(mode=0o700)
+        for credential in manifest["authentication"]["credential_files"]:
+            relative = Path(credential["relative_path"])
+            assert not relative.is_absolute() and ".." not in relative.parts
+            path = home/"home"/relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("{}")
         identity = dict(authority="fixture", subject="personal", tenant=None)
         profile = dict(schema=1, account=self.account, provider=self.provider,
                        generation=1, request="login-1", identity=identity,
@@ -126,6 +131,28 @@ class Installed(Host):
     def digest(self):
         return self.release["artifact_digest"]
 
+    def queued(self):
+        super().queued()
+        (self.root/"queued").touch()
+
+    def verify_calls(self):
+        pids = (self.root/"worker-pids").read_text().splitlines()
+        assert len(pids) == 1 and pids[0].isdigit(), pids
+        executable = Path("/proc")/pids[0]/"exe"
+        assert executable.samefile("/etc/release-worker")
+        assert executable.samefile(self.snapshot["executable"])
+        events = self.state["events"]
+        assert "ready" not in self.events()
+        assert self.events()[:5] == ["update", "agent_session_id", "update", "config_options", "status"]
+        assert events[0]["update"]["sessionUpdate"] == "cowboy_delivery_capabilities"
+        assert events[1]["agent_session_id"] == "guest-thread-" + self.provider
+        assert events[2]["update"]["sessionUpdate"] == "cowboy_background_tasks"
+        assert events[4]["state"] == "running"
+        calls = (self.root/"provider-calls").read_text().splitlines()
+        print("release worker", executable.resolve().name, "ACP", calls, file=sys.stderr)
+        assert calls[:3] == ["initialize", "initialize", "session/new"]
+        assert calls[3:] == [w.split()[0] for w in self.writes[1:]], calls
+
     def story(self):
         plugin, = [p for p in self.inventory if p["plugin_id"] == self.provider]
         assert plugin["generation_digest"] == self.digest
@@ -134,8 +161,14 @@ class Installed(Host):
               plugin["materialization_state"], file=sys.stderr)
         assert plugin["state"] == "active"
         if self.mode == "normal":
+            if sys.argv[3] == "startup":
+                self.call("create", "one", first="one", provider=self.provider)
+                self.until(lambda: self.snapshot and self.snapshot["state"] == "running"
+                           and any(e["event"] == "status" and e["state"] == "running"
+                                   for e in self.state["events"]))
+                self.verify_calls()
+                return
             super().story()
-            assert not (self.root/"overlap").exists()
             self.check()
             print(self.provider, "worker verified", self.order, file=sys.stderr)
             return
@@ -147,7 +180,7 @@ class Installed(Host):
                         else "machine_floor_missing_policy")
             assert self.refusal == expected, self.refusal
         self.pump(2)
-        assert self.writes == ["start"] and not (self.root/"calls").exists()
+        assert self.writes == ["start"] and not (self.root/"worker-pids").exists()
         assert len(self.state["attempts"]) == 1 and not self.events()
         assert [i["text"] for i in self.state["items"]] == ["one"]
         print(self.provider, "restarted", self.restarted,
@@ -159,6 +192,10 @@ class Installed(Host):
     def observe(self, frame):
         if not frame.get("accepted", True):
             print(self.provider,"refused",frame.get("reason"),file=sys.stderr)
+        if frame.get("type") == "worker_event":
+            event = frame["event"]
+            print("worker event", frame["runtime_seq"], event["event"],
+                  event.get("state"), event.get("update", {}).get("sessionUpdate"), file=sys.stderr)
         if frame.get("type") == "snapshot":
             w = frame["worker"]
             print(self.provider,w["state"],w.get("exit_detail"),file=sys.stderr)
@@ -190,6 +227,8 @@ if __name__ == "__main__":
     failed = []
     for provider, content in zip(("codex","antigravity"),sys.argv[4:],strict=True):
         case = sys.argv[3]
+        if case == "startup" and provider != "codex":
+            continue
         if case in ("codex", "antigravity") and case != provider:
             continue
         trial = Installed(BASE/provider,None,False,"refusals" if case == "refusals" else "normal")

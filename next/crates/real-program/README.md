@@ -209,15 +209,23 @@ prove what happens when only a broker dies and its worker survives.
 Pass `packages = { codex = …; antigravity = …; };` to `host/vm.nix`.
 Each value is the immutable signed release content directory alone. Never
 pass a state directory, account data or a login home. Use the host build
-with both matching catalog manifests. The guest takes its external
-interface down, runs the real broker and supplies a fake worker command.
-It forwards the original digest and checks the Machine hello against the
-release. It never invokes the provider executable or performs login.
+with both matching catalog manifests. Supply `acpWorker` as the pinned
+release derivation containing `bin/matrix-acp-worker`. The guest takes
+its external interface down. The Machine verifies the signed generation.
+A guest launcher stages a byte-identical package file with test component
+paths in a private directory and execs the unmodified release worker.
+Only the ACP adapter is simulated. Other component commands fail closed.
+Nothing rewrites the release, runs the vendor CLI or performs login.
+The old scripted broker peer is restricted to the separate fixture provider.
+
+* `suite = "startup";` checks Codex through running status. The test compares
+  the process executable and the Machine snapshot with the pinned release.
+  ACP v1 negotiation starts two adapter processes and creates one session.
 
 * `suite = "normal";` runs both providers. Use `"codex"` or `"antigravity"`
   for one. The guest creates named native profiles with synthetic metadata
-  and empty homes. It checks first and queued prompts, a question and
-  approval, turn cancellation, the HTTP history and the worker's own log.
+  and empty JSON files at the declared credential paths. It checks first and queued prompts, a question and
+  approval, turn cancellation, the HTTP history and the ACP program's log.
 * `suite = "refusals";` checks the empty guest with no account replicas or
   floor policy. It requires the specific refusal for each package, kills
   the service, reconnects and checks for one attempt, retained first text

@@ -1,4 +1,4 @@
-{ pkgs, candidate, binaries, pack, workerd, suite ? "both", edge ? null, packages ? null }:
+{ pkgs, candidate, binaries, pack, workerd, suite ? "both", edge ? null, packages ? null, acpWorker ? null }:
 let
   python = pkgs.python3.withPackages (ps: [ ps.websockets ]);
   worker = pkgs.writeShellScript "guest-worker" ''
@@ -25,7 +25,7 @@ let
   };
   setup = "touch /run/real-program-guest && cp -r ${pack} /etc/session-fixture";
 in if packages != null then
-  import ./packages.nix { inherit pkgs host python worker candidate packages suite setup; }
+  import ./packages.nix { inherit pkgs host python acpWorker candidate packages suite setup; }
 else if edge != null then
   import ./tls.nix { inherit pkgs common host python worker candidate pack suite edge; }
 else if suite == "wide" || suite == "silent" then

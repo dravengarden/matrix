@@ -1,0 +1,46 @@
+"""Guest entrypoint. Bind only ACP to the fixture, then exec the release worker."""
+import json
+import os
+from pathlib import Path
+import shutil
+import sys
+
+sys.path.insert(0, "/etc")
+from provider import guest_only
+
+guest_only()
+binary, python, *args = sys.argv[1:]
+if args == ["--help"]:
+    os.execv(binary, [binary, *args])
+provider = args[args.index("--provider")+1]
+assert provider in ("codex", "antigravity")
+root = Path("/run/user/1000/story")/provider
+assert Path(args[args.index("--socket")+1]) == root/"broker"
+assert args[args.index("--session-id")+1] == "n-test"
+source = Path(os.environ["COWBOY_PROVIDER_PACKAGE_PATH"])
+assert source.samefile(root/"state/plugins"/provider/"active/content/package.cowboy-provider")
+# The Machine has checked the signed release. Give the worker a private
+# fixture directory with the same manifest and only fake commands.
+directory = root/"test-components"
+directory.mkdir(mode=0o700, exist_ok=True)
+package = directory/source.name
+shutil.copyfile(source, package)
+assert package.read_bytes() == source.read_bytes()
+commands = json.loads(os.environ["COWBOY_PROVIDER_COMPONENT_COMMANDS"])
+entry = Path(os.environ["COWBOY_PROVIDER_ENTRYPOINT"])
+bound = {}
+for i, (name, path) in enumerate(commands.items()):
+    stub = directory/str(i)
+    if entry.samefile(path):
+        stub.write_text(f"#!{python}\nimport runpy\nrunpy.run_path('/etc/acp.py', init_globals={{'provider':'{provider}'}})\n")
+        os.environ["COWBOY_PROVIDER_ENTRYPOINT"] = str(stub)
+    else:
+        stub.write_text("#!/bin/sh\nexit 1\n")
+    stub.chmod(0o700)
+    bound[name] = str(stub)
+assert os.environ["COWBOY_PROVIDER_ENTRYPOINT"] in bound.values()
+os.environ["COWBOY_PROVIDER_PACKAGE_PATH"] = str(package)
+os.environ["COWBOY_PROVIDER_COMPONENT_COMMANDS"] = json.dumps(bound)
+with (root/"worker-pids").open("a") as log:
+    print(os.getpid(), file=log)
+os.execv(binary, [binary, *args])

@@ -169,7 +169,7 @@ class Host(story.Trial):
                                     raw = json.dumps(packet)
                             # Delay only the guest link. The worker must
                             # remain free to replay turn_started after a cut.
-                            if (self.local and inner.get("type") == "worker_event"
+                            if (self.provider == "fixture" and self.local and inner.get("type") == "worker_event"
                                     and inner["event"]["event"] == "update"):
                                 while not self.queued_prompt.wait(.02):
                                     if killed.is_set():

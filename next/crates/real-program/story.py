@@ -186,6 +186,10 @@ class Trial:
         if self.mode == "duplicate" and not self.restarted:
             self.kill()
 
+    def answers(self):
+        return [e["update"]["content"]["text"] for e in self.state["events"]
+                if e["event"] == "update" and e["update"]["sessionUpdate"] == "agent_message_chunk"]
+
     def story(self):
         self.call("create", "one", first="one", provider=self.provider)
         if self.mode in ("refuse", "die"):
@@ -199,15 +203,21 @@ class Trial:
         # Act on the HTTP view. A replay uses the existing receipt.
         if "approval" not in self.restored:
             self.until(lambda: self.state["items"][0]["state"].get("approval"))
-        self.call("approve", "approval", request="ask", epoch=1, sequence=1, option="yes")
+        if self.provider == "fixture":
+            self.call("approve", "approval", request="ask", epoch=1, sequence=1, option="yes")
+        else:
+            approval = self.state["items"][0]["state"]["approval"]
+            self.call("approve", "approval", request=approval["request"],
+                      epoch=approval["epoch"], sequence=approval["sequence"], option="yes")
         self.until(lambda: "permission_resolved" in self.events())
         if not self.stop_first:
-            self.until(lambda: self.events().count("update") == 2)
+            self.until(lambda: len(self.answers()) == 2)
         if "cancel" not in self.restored:
             self.until(lambda: self.state["items"][int(not self.stop_first)]["state"]["tag"] == "running")
         self.call("stop", "cancel", prompt="one" if self.stop_first else "two")
         self.until(lambda: self.events().count("turn_ended") == (1 if self.stop_first else 2))
-        assert self.state["events"][-1]["stop_reason"] == "cancelled"
+        ended = [e for e in self.state["events"] if e["event"] == "turn_ended"]
+        assert ended[-1]["stop_reason"] == "cancelled"
         self.until(lambda: self.state["items"][int(not self.stop_first)]["state"]["tag"] == "delivered")
         self.check_history()
         self.verify_calls()
@@ -248,11 +258,19 @@ class Trial:
         if not self.stop_first:
             expected.extend(["turn_started", "update", "turn_ended"])
             answers.append("answer second")
-        if self.provider != "fixture":
-            expected.insert(0, "agent_session_id")
-        assert self.events() == expected
-        assert [e["update"]["content"]["text"] for e in self.state["events"]
-                if e["event"] == "update"] == answers
+        if self.provider == "fixture":
+            assert self.events() == expected
+        else:
+            # Keep the full transcript. Worker lifecycle and capability
+            # updates are independent of the command and answer sequence.
+            turns = [e for e in self.state["events"] if e["event"] == "turn_started"]
+            assert [e["command_id"] for e in turns] == [
+                w.split()[1] for w in self.writes if w.split()[0] in ("first", "second")]
+            actions = [e["event"] for e in self.state["events"]
+                       if e["event"] in ("turn_started", "permission_request", "permission_resolved", "turn_ended")
+                       or (e["event"] == "update" and e["update"]["sessionUpdate"] == "agent_message_chunk")]
+            assert actions == expected[2:], actions
+        assert self.answers() == answers
         items = self.state["items"]
         assert [i["text"] for i in items] == ["one", "two"]
         assert [i["state"]["reply"] for i in items if i["state"]["tag"] == "delivered"] == answers
