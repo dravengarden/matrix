@@ -83,10 +83,10 @@ pub use matrix_store::context_rollover;
 pub mod controller_hooks;
 #[cfg(feature = "full")]
 pub mod core;
-#[cfg(all(test, feature = "full"))]
-mod permission_observations;
 #[cfg(any(feature = "full", feature = "machine-host"))]
 pub mod cowboy_skills_catalog;
+#[cfg(all(test, feature = "full"))]
+mod permission_observations;
 #[cfg(feature = "full")]
 pub use matrix_store::core_passkeys;
 #[cfg(feature = "full")]
