@@ -25,9 +25,10 @@ def check(root, joined):
     else:
         assert proof not in html and '<script type="module"' not in html
         assert f'data-old="off" data-main="{main}"' in html
+        assert 'navigator.serviceWorker.register("/sw.js")' in html
         assert worker.index('url.pathname.startsWith("/api/")') < worker.index("importScripts(")
     return int(generation), main, adapter
 
 
 on, off = [check(Path(sys.argv[n]), n == 1) for n in (1, 2)]
-assert on[0] < off[0] and on[1] == off[1] and on[2] != off[2]
+assert on[0] < off[0] and on[1:] == off[1:]

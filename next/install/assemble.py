@@ -26,6 +26,14 @@ def assemble(base, adapter, output, generation, guard=None):
         assets.append("/device-proof.js")
     else:
         startup = f'<script data-old="off" data-main="{main}" src="{path}"></script>'
+        # The adapter waits for /v1/me. The main module's load listener can
+        # therefore arrive too late to register the old-off fetch guard.
+        startup += (
+            '<script>window.addEventListener("load", () => {'
+            'if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js")'
+            '.catch(() => console.warn("Service worker registration failed"));'
+            '}, {once:true})</script>'
+        )
         worker = guard.read_text() + "\n" + worker
     assets.extend([main, path])
     html = html.replace(module, startup).replace(manifest, json.dumps(list(dict.fromkeys(assets)), separators=(",", ":")))
@@ -37,6 +45,8 @@ def assemble(base, adapter, output, generation, guard=None):
     html = html.replace(f'name="cowboy-web-build" content="{build}"', f'name="cowboy-web-build" content="{version}"')
     worker = worker.replace(f'const VERSION = "cowboy-v{old}";', f'const VERSION = "{version}";')
     shutil.copytree(base, output)
+    # Store inputs have read-only directories. Only the copy receives the new asset.
+    (output / "assets").chmod(0o755)
     for name, contents in [("index.html", html.encode()), ("sw.js", worker.encode()), (path[1:], data)]:
         file = output / name
         if file.exists():

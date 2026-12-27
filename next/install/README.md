@@ -49,21 +49,24 @@ Investigate repeated restarts and check health after recovery.
 
 ## Replace the public directory
 
-Build the production web directory once. For each approved adapter, run
+Build the production web directory once. Build the shared adapter once with
 `bash next/install/adapter.sh "$adapter_checkout/next/gui" adapter.js`
-from the target service checkout. Both adapters must use that service's
+from the target service checkout. The adapter must use that service's
 generated decoders. Older bindings can reject a history reply containing
 the queue and hide open approvals. Use two increasing numeric generations above the installed worker.
 
 ```sh
-python3 next/install/assemble.py "$web" "$joined_adapter" page "$generation"
-python3 next/install/assemble.py "$web" "$off_adapter" old-off "$((generation+1))" "$off_worker"
+python3 next/install/assemble.py "$web" adapter.js page "$generation"
+python3 next/install/assemble.py "$web" adapter.js old-off "$((generation+1))" "$off_worker"
 python3 next/install/check-pages.py page old-off
 ```
 
-Use the archive adapter's `gui/off-worker.js` for `off_worker`.
+Use the same checkout's `gui/off-worker.js` for `off_worker`.
 Keep the joined directory at the existing origin with the split proxy.
 The second directory `share/matrix-next/old-off` is for the later switch.
+Its shell registers the guarded worker at load even if the session check
+delays loading the main module. Test a cold browser as well as a browser
+with a controlling worker, a saved dataset, a draft and a waiting prompt.
 To reverse that switch, assemble the joined shell with a newer generation,
 restore both upstreams and reload without clearing browser data. Before
 returning to the old GUI alone warn that new sessions and device drafts
