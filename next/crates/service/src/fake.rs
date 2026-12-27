@@ -666,6 +666,9 @@ impl Memory {
                 if s.stopped {
                     return Err(refuse());
                 }
+                if x.answer.is_some() {
+                    return Err(problem("answer", "this request takes no answer", ""));
+                }
                 let index = s.head(&self.attempts).ok_or_else(refuse)?;
                 let item = &mut s.items[index];
                 let a = approval(&item.prompt, index as u64 + 1);

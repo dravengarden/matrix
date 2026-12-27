@@ -130,6 +130,8 @@ impl TryFrom<String> for Activity {
     }
 }
 
+pub type AnswerInput = String;
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Approval {
     pub tag: ApprovalTag,
@@ -254,6 +256,8 @@ pub struct Approve {
     pub sequence: Count,
     pub request: Id,
     pub option: Id,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answer: Option<AnswerInput>,
 }
 impl<'de> serde::Deserialize<'de> for Approve {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -267,6 +271,8 @@ impl<'de> serde::Deserialize<'de> for Approve {
             sequence: Count,
             request: Id,
             option: Id,
+            #[serde(default, deserialize_with = "present")]
+            answer: Option<AnswerInput>,
         }
         let wire: Wire = object(d)?;
 
@@ -334,6 +340,14 @@ impl<'de> serde::Deserialize<'de> for Approve {
                 wire.option
             )));
         }
+        for value in wire.answer.as_slice() {
+            if value.chars().count() > 65536 {
+                return Err(serde::de::Error::custom(format!(
+                    "Approve.answer: expected length <= 65536, got {:?}",
+                    value.chars().count()
+                )));
+            }
+        }
         Ok(Self {
             tag: wire.tag,
             operation: wire.operation,
@@ -342,6 +356,7 @@ impl<'de> serde::Deserialize<'de> for Approve {
             sequence: wire.sequence,
             request: wire.request,
             option: wire.option,
+            answer: wire.answer,
         })
     }
 }

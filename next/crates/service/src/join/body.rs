@@ -19,6 +19,7 @@ pub(super) struct Question {
     pub request_id: String,
     pub title: String,
     pub options: Vec<Choice>,
+    pub form: Option<super::form::Form>,
 }
 
 #[derive(Deserialize)]
@@ -113,6 +114,7 @@ impl Body {
                     request_id: machine_link::question_key(request_id),
                     title,
                     options,
+                    form: super::form::Form::of(tool_call),
                 })
             }
             Wire::PermissionResolved { request_id, .. } => {

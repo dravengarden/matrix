@@ -155,7 +155,21 @@ fn check_call_rollback(path: &Path) -> Result<()> {
           AND coalesce(t.reviewed,0)=0)) ORDER BY 1",
         &[&unknown],
     )?;
+    // Until its attempt an answer is only half known to an older reader,
+    // which would hand the worker an accepted form without any content.
+    let answers = named(
+        "SELECT DISTINCT s.session FROM service_answers s
+        JOIN log l ON l.actor='session:'||s.session AND l.input_id=s.id
+        JOIN effects e ON e.receipt=l.receipt
+        LEFT JOIN attempts a ON a.attempt_id=e.effect_id
+        WHERE a.attempt_id IS NULL ORDER BY 1",
+        &[],
+    )?;
     let blocked: Vec<_> = [
+        (
+            "Let the answer to a question reach its worker before rollback",
+            answers,
+        ),
         ("Only a corrected new version can follow, no rollback", used),
         ("Let running child calls end before rollback", children),
         ("Drain pending call notices before rollback", parents),

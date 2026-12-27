@@ -183,7 +183,12 @@ impl Request {
                     }
                 }
                 id("request", &x.request)?;
-                id("option", &x.option)
+                id("option", &x.option)?;
+                if let Some(answer) = &x.answer {
+                    text("answer", answer)?;
+                    crate::join::form::validate(&x.option, answer)?;
+                }
+                Ok(())
             }
             Self::Lookup(x) => {
                 id("session", &x.session)?;

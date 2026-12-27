@@ -1,7 +1,28 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part1.generated.ts";
-import { Refusal, record, refusal, type T_ResumeTag, decodeResumeTag, type T_Id, decodeId, type T_Number, decodeNumber, type T_Proposal, decodeProposal } from "./contract.part1.generated.ts";
+import { Refusal, record, refusal, type T_Id, decodeId, type T_Number, decodeNumber, type T_Proposal, decodeProposal } from "./contract.part1.generated.ts";
 
+
+export type T_ReplyRef = { readonly prompt: T_Id; readonly reply_id: T_Id };
+
+export function decodeReplyRef(raw: unknown): T_ReplyRef | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["prompt", "reply_id"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "prompt")) return new Refusal("prompt", "required");
+  const v_prompt = decodeId(raw["prompt"]);
+  if (v_prompt instanceof Refusal) return v_prompt.at("prompt");
+  if (!Object.hasOwn(raw, "reply_id")) return new Refusal("reply_id", "required");
+  const v_reply_id = decodeId(raw["reply_id"]);
+  if (v_reply_id instanceof Refusal) return v_reply_id.at("reply_id");
+  return { prompt: v_prompt, reply_id: v_reply_id };
+}
+
+export type T_ResumeTag = "resume";
+
+export function decodeResumeTag(raw: unknown): T_ResumeTag | Refusal {
+  return raw === "resume" ? raw : refusal;
+}
 
 export type T_Resume = { readonly tag: T_ResumeTag; readonly operation: T_Id; readonly session: T_Id };
 

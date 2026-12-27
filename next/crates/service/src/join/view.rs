@@ -550,13 +550,18 @@ impl Joined {
         };
         match r {
             Request::Stop(x) => ensure!(x.prompt == current, "not running"),
-            Request::Approve(x) => ensure!(
-                turn.approval.is_some_and(|q| q.epoch == x.epoch
-                    && q.sequence == x.sequence
-                    && q.request == x.request
-                    && q.options.contains(&x.option)),
-                "stale approval"
-            ),
+            Request::Approve(x) => {
+                ensure!(
+                    turn.approval.is_some_and(|q| q.epoch == x.epoch
+                        && q.sequence == x.sequence
+                        && q.request == x.request
+                        && q.options.contains(&x.option)),
+                    "stale approval"
+                );
+                if x.answer.is_some() {
+                    self.check_form(session, x, &state)?;
+                }
+            }
             _ => bail!("invalid action"),
         }
         Ok(())

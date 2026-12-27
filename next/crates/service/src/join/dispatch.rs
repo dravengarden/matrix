@@ -43,11 +43,13 @@ impl Reservation {
                 option,
                 answer,
             } => {
+                let (choice, content) = form::split(&option);
                 link.answer(&a::AnswerPermission {
                     tag: a::AnswerPermissionTag::AnswerPermission,
                     attempt: attempt.clone(),
                     request_id: request,
-                    option_id: option,
+                    answer: content.map(str::to_owned),
+                    option_id: choice.to_owned(),
                     answer_id: answer,
                 })
                 .await
@@ -187,11 +189,19 @@ impl Joined {
                 running.session == session && running.epoch == answer.attempt.epoch,
                 "wrong turn"
             );
+            // The Pack decided on the offered option. The content belongs to
+            // the same command and is only joined for the worker.
+            let content = match intake.filter(|i| i.id == turn.input_id) {
+                Some(i) => i.answer.clone(),
+                None => self
+                    .db
+                    .read_with(|tx| form::stored(tx, session, &turn.input_id))?,
+            };
             (
                 running.epoch,
                 Action::Permission {
                     request: answer.request_id,
-                    option: answer.option_id,
+                    option: form::join(answer.option_id, content.as_deref())?,
                     answer: answer.answer_id,
                 },
             )

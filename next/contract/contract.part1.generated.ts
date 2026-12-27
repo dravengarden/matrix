@@ -382,11 +382,24 @@ export function decodeAttempt(raw: unknown): T_Attempt | Refusal {
   return { attempt_id: v_attempt_id, session: v_session, epoch: v_epoch, number: v_number };
 }
 
-export type T_AnswerPermission = { readonly tag: T_AnswerPermissionTag; readonly attempt: T_Attempt; readonly answer_id: T_Id; readonly request_id: T_Id; readonly option_id: T_Id };
+export type T_AnswerText = string & { readonly [brand]: "Actor.AnswerText" };
+
+export function isAnswerText(raw: unknown): raw is T_AnswerText {
+  return typeof raw === "string" && raw.isWellFormed() && Array.from(raw).length <= 8192;
+}
+export function makeAnswerText(raw: unknown): T_AnswerText | Refusal {
+  return isAnswerText(raw) ? raw : new Refusal("", "AnswerText", raw);
+}
+
+export function decodeAnswerText(raw: unknown): T_AnswerText | Refusal {
+  return makeAnswerText(raw);
+}
+
+export type T_AnswerPermission = { readonly tag: T_AnswerPermissionTag; readonly attempt: T_Attempt; readonly answer_id: T_Id; readonly request_id: T_Id; readonly option_id: T_Id; readonly answer?: T_AnswerText };
 
 export function decodeAnswerPermission(raw: unknown): T_AnswerPermission | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "attempt", "answer_id", "request_id", "option_id"];
+  const keys: readonly string[] = ["tag", "attempt", "answer_id", "request_id", "option_id", "answer"];
   for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
   const v_tag = decodeAnswerPermissionTag(raw["tag"]);
@@ -403,7 +416,9 @@ export function decodeAnswerPermission(raw: unknown): T_AnswerPermission | Refus
   if (!Object.hasOwn(raw, "option_id")) return new Refusal("option_id", "required");
   const v_option_id = decodeId(raw["option_id"]);
   if (v_option_id instanceof Refusal) return v_option_id.at("option_id");
-  return { tag: v_tag, attempt: v_attempt, answer_id: v_answer_id, request_id: v_request_id, option_id: v_option_id };
+  const v_answer = Object.hasOwn(raw, "answer") ? decodeAnswerText(raw["answer"]) : undefined;
+  if (v_answer instanceof Refusal) return v_answer.at("answer");
+  return { tag: v_tag, attempt: v_attempt, answer_id: v_answer_id, request_id: v_request_id, option_id: v_option_id, ...(v_answer === undefined ? {} : { answer: v_answer }) };
 }
 
 export type T_NotAcceptedTag = "not_accepted";
@@ -766,25 +781,4 @@ export function decodeProposal(raw: unknown): T_Proposal | Refusal {
   const v_effects = decodeEffects(raw["effects"]);
   if (v_effects instanceof Refusal) return v_effects.at("effects");
   return { ...(v_answer === undefined ? {} : { answer: v_answer }), state: v_state, log: v_log, messages: v_messages, timers: v_timers, effects: v_effects };
-}
-
-export type T_ReplyRef = { readonly prompt: T_Id; readonly reply_id: T_Id };
-
-export function decodeReplyRef(raw: unknown): T_ReplyRef | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["prompt", "reply_id"];
-  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "prompt")) return new Refusal("prompt", "required");
-  const v_prompt = decodeId(raw["prompt"]);
-  if (v_prompt instanceof Refusal) return v_prompt.at("prompt");
-  if (!Object.hasOwn(raw, "reply_id")) return new Refusal("reply_id", "required");
-  const v_reply_id = decodeId(raw["reply_id"]);
-  if (v_reply_id instanceof Refusal) return v_reply_id.at("reply_id");
-  return { prompt: v_prompt, reply_id: v_reply_id };
-}
-
-export type T_ResumeTag = "resume";
-
-export function decodeResumeTag(raw: unknown): T_ResumeTag | Refusal {
-  return raw === "resume" ? raw : refusal;
 }

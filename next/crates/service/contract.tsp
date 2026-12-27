@@ -12,6 +12,8 @@ model UploadPart { `type`: UploadKind; digest: UploadDigest; name: UploadName; }
 alias Attachments = List<UploadPart, 8>;
 model UploadReceipt { digest: UploadDigest; bytes: Count; media: Detail; }
 alias Detail = Text<512>;
+// The service itself refuses more than 8192 characters, with a reason.
+alias AnswerInput = Text<65536>;
 alias CreateTag = "create";
 alias PromptTag = "prompt";
 alias StopTag = "stop";
@@ -33,7 +35,7 @@ model Replace { tag: ReplaceTag; operation: Id; session: Id; prompt: Id; text: B
 alias ReorderTag = "reorder";
 model Reorder { tag: ReorderTag; operation: Id; session: Id; expected: StoppedQueue; prompts: StoppedQueue; }
 model Stop { tag: StopTag; operation: Id; session: Id; prompt: Id; }
-model Approve { tag: ApproveTag; operation: Id; session: Id; epoch: Count; sequence: Count; request: Id; option: Id; }
+model Approve { tag: ApproveTag; operation: Id; session: Id; epoch: Count; sequence: Count; request: Id; option: Id; answer?: AnswerInput; }
 model Lookup { tag: LookupTag; session: Id; operation: Id; }
 model ListSessions { tag: ListTag; after?: PageCursor; }
 model History { tag: HistoryTag; session: Id; after?: PageCursor; }
