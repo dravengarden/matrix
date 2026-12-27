@@ -105,6 +105,15 @@ the permitted issuer subject. The static page opens `/auth/sign-in`,
 the issuer returns to `/auth/callback` and the browser signs out with
 `POST /auth/sign-out` from the same origin.
 
+The optional top-level `additional_origins` array defaults to empty. Supply
+distinct canonical HTTPS origins without a trailing slash. Register each
+origin plus `/auth/callback` on the same client. Forward Host and Origin
+unchanged. Each browser signs in and out on the address it used to enter.
+All addresses share the same sign-in rate limit and configured lifetime.
+`GET /v1/me` returns `person` and the fixed Unix expiry `expires_ms` in
+milliseconds. It returns 401 without a valid browser session, including
+for bearer credentials. Do not cache the answer.
+
 Health is public. Commands require a signed-in browser or a bearer
 credential. Only a person may resume or approve. Run these local commands as
 the service user. Capture issue output directly into a private file.

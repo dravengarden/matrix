@@ -10,7 +10,7 @@ workspace = true
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
-axum = { version = "0.8", default-features = false, features = ["query"] }
+axum = { version = "0.8", default-features = false, features = ["query", "json"] }
 base64 = "0.22"
 cardea-oidc-client = { git = "ssh://git@github.com/dravengarden/cardea.git", rev = "bb74850ac54ff0b2ee7fb2108ecdcf7fac655302", version = "=0.1.0" }
 cookie = "0.18"

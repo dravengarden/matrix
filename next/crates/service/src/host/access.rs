@@ -188,6 +188,9 @@ mod tests {
             socket_request.headers_mut().insert(header, value.parse()?);
             socket_request
                 .headers_mut()
+                .insert("host", "service.invalid".parse()?);
+            socket_request
+                .headers_mut()
                 .insert("origin", origin.parse()?);
             let (mut socket, _) = connect_async(socket_request).await?;
             let req = HttpRequest::get("/events")

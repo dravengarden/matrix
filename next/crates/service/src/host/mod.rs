@@ -40,13 +40,14 @@ pub async fn initialize(cfg: &Config) -> Result<()> {
 }
 
 async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> Result<Router> {
-    let auth = signin::SignIn::open(cfg.signin.clone())?;
+    let auth =
+        signin::SignIn::open(cfg.signin.clone())?.with_origins(cfg.additional_origins.clone())?;
     let catalog = Arc::new(cfg.catalog().await?);
     if !db.needs_review() {
         Joined::install_events(&db)?;
     }
     let (service, peers, account) = storage::connect(cfg, db.clone(), catalog, stop)?;
-    let name = cfg.public_name.clone();
+    let hosts = auth.clone();
     let routes = peers.clone().routes();
     let health = move || async move {
         let blocked = db.needs_review();
@@ -83,10 +84,7 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
     }
     Ok(
         router.layer(middleware::from_fn(move |req: Request, next: Next| {
-            let valid = req
-                .headers()
-                .get(header::HOST)
-                .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(name.as_bytes()));
+            let valid = hosts.accepts_host(req.headers());
             async move {
                 if !valid {
                     return StatusCode::MISDIRECTED_REQUEST.into_response();
