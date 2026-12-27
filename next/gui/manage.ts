@@ -1,0 +1,41 @@
+// What a person does with a session as a whole. The service keeps the receipt with
+// the change, so asking again under the same operation never changes it twice.
+import { record, type T_Request } from "../crates/service/contract.generated.ts";
+import type { Service } from "./service.ts";
+import type { Json } from "./wire.ts";
+
+export interface Rename {
+  readonly kind: "rename";
+  readonly title: string;
+}
+export type Change = Rename;
+export interface Changed {
+  readonly state: "done" | "refused" | "unclear";
+  readonly reason?: string;
+}
+const NAMES = ["rename"] as const satisfies readonly (Change["kind"] & T_Request["tag"])[];
+
+/** Published for the page before the first list. An older service names nothing. */
+export function offered(offers: unknown): Json {
+  return Object.fromEntries(
+    NAMES.map((name) => [name, record(offers) && offers[name] === true]),
+  );
+}
+
+export async function change(service: Service, session: string, wish: Change): Promise<Changed> {
+  const operation = "c-" + crypto.randomUUID();
+  const { kind, ...rest } = wish;
+  const request = { tag: kind, operation, session, ...rest };
+  let answer = await service.command(request);
+  // The first answer was lost. This asks for the same receipt again.
+  if (answer.tag === "unknown") answer = await service.command(request);
+  if (answer.tag === "refused") return { state: "refused", reason: answer.reason };
+  if (answer.tag === "signed_out")
+    return { state: "refused", reason: "Sign in again. Nothing was changed." };
+  return answer.tag === "ok" &&
+    answer.response.tag === "stored" &&
+    answer.response.operation === operation &&
+    answer.response.session === session
+    ? { state: "done" }
+    : { state: "unclear", reason: "Not confirmed. Look at the session before you try again." };
+}

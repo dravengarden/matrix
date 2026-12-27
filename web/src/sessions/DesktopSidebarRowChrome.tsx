@@ -273,14 +273,18 @@ export function desktopSessionDockActions(
     row.focus({ preventScroll: true });
     runCommand(command, row);
   };
-  const held = (command: SessionRowCommand) =>
-    options?.session === undefined ? undefined : heldRow(command, options.session);
+  // Read when shown: what the service offers is known only once connected.
+  const held = (command: SessionRowCommand) => ({
+    get held() {
+      return options?.session === undefined ? undefined : heldRow(command, options.session);
+    },
+  });
   return [
     {
       key: "R",
       label: "Rename",
       icon: <EditNoteOutlined />,
-      held: held("rename"),
+      ...held("rename"),
       onInvoke: run("rename"),
     },
     {
@@ -288,7 +292,7 @@ export function desktopSessionDockActions(
       label: "Move to folder",
       caption: "Move",
       icon: <DriveFileMoveOutlined />,
-      held: held("move"),
+      ...held("move"),
       onInvoke: run("move"),
     },
     {
@@ -296,7 +300,7 @@ export function desktopSessionDockActions(
       label: "Session settings",
       caption: "Settings",
       icon: <TuneOutlined />,
-      held: held("preferences"),
+      ...held("preferences"),
       onInvoke: run("preferences"),
     },
     ...(options?.canFork !== false
@@ -306,7 +310,7 @@ export function desktopSessionDockActions(
             label: "Replace or fork",
             caption: "Fork",
             icon: <ForkRightOutlined />,
-            held: held("replaceOrFork"),
+            ...held("replaceOrFork"),
             onInvoke: run("replaceOrFork"),
           },
         ]
@@ -316,7 +320,7 @@ export function desktopSessionDockActions(
       label: "Move to Trash",
       caption: "Trash",
       icon: <DeleteOutlineOutlined />,
-      held: held("trash"),
+      ...held("trash"),
       onInvoke: run("trash"),
     },
     {

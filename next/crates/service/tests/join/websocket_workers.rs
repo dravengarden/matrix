@@ -247,6 +247,8 @@ async fn h5_untrusted_snapshot_is_local() -> Result<()> {
     Ok(())
 }
 
+#[path = "manage.rs"]
+mod manage;
 #[path = "modes.rs"]
 mod modes;
 #[path = "options.rs"]

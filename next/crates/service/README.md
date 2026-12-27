@@ -195,6 +195,14 @@ modes is refused in that case.
 An earlier release ignores the choice and runs with the widest mode.
 `--check-call-rollback` names each session with a narrower one.
 
+## Renaming
+
+The optional top-level `rename` flag defaults to false and is reported by
+`GET /v1/projects`. A person's `rename` stores a title of one trimmed line of
+at most 160 characters. The receipt and the title are one write, so the same
+operation changes it once. The first prompt names only a session without a
+title. An earlier release shows the stored title.
+
 ## Account placement
 
 The required top-level `service_id` fixes the enrollment identity independently

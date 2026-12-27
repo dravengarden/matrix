@@ -165,7 +165,7 @@ impl Fake {
         let Some((operation, session)) = request.key() else {
             return memory.read(&caller, &request);
         };
-        if matches!(request, Request::SetOption(_))
+        if request.is_stored()
             || matches!(&request,Request::Create(c) if c.model.is_some() || c.effort.is_some())
         {
             return Err(problem("option", "not available", ""));

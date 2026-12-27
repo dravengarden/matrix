@@ -19,7 +19,12 @@ import {
 
 const all = Object.keys(SERVICE_RULES) as ServiceFunction[];
 const alone = (value: boolean) => Object.assign(globalThis, { matrixOnlyNew: value });
-afterEach(() => alone(false));
+const offer = (offers?: Readonly<Record<string, boolean>>) =>
+  Object.assign(globalThis, { matrixOffers: offers });
+afterEach(() => {
+  alone(false);
+  offer();
+});
 
 describe("against the present server", () => {
   test("nothing is held and no attribute is added", () => {
@@ -87,6 +92,16 @@ describe("in the page of the new service", () => {
     expect(heldToolbar("attach", "n-1", { next_uploads: true })).toBeUndefined();
     expect(commandHeld("composer.attach", "n-1", { next_uploads: true })).toBeUndefined();
     expect(commandHeld("composer.attach", "n-1", {})).toBe(SERVICE_LATER);
+  });
+
+  test("an offer for every session needs no row", () => {
+    alone(true);
+    offer({ rename: false });
+    expect(heldRow("rename", "n-1")).toBe(SERVICE_LATER);
+    offer({ rename: true });
+    expect(heldRow("rename", "n-1")).toBeUndefined();
+    expect(commandHeld("item.rename", null)).toBeUndefined();
+    expect(heldRow("rename", undefined)).toBe(SERVICE_LATER);
   });
 
   test("settings, views, delivery and rows follow the same list", () => {

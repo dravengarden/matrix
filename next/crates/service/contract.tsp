@@ -56,7 +56,10 @@ model EndAnyway { tag: EndAnywayTag; operation: Id; session: Id; end_id: Id; }
 alias SetOptionTag = "set_option";
 alias OptionValue = Json<512>;
 model SetOption { tag: SetOptionTag; operation: Id; session: Id; option: Id; `value`: OptionValue; }
-union Request { SetOption, Steer, EndAnyway, EndWorker, Dismiss, Reevaluate, ReadReply, Resume, Create, Prompt, Withdraw, Replace, Reorder, Stop, Approve, Lookup, ListSessions, History, Reasons }
+alias RenameTag = "rename";
+alias Title = NonBlankText<160>;
+model Rename { tag: RenameTag; operation: Id; session: Id; title: Title; }
+union Request { Rename, SetOption, Steer, EndAnyway, EndWorker, Dismiss, Reevaluate, ReadReply, Resume, Create, Prompt, Withdraw, Replace, Reorder, Stop, Approve, Lookup, ListSessions, History, Reasons }
 
 alias ReadyTag = "ready";
 alias UnknownTag = "unknown";

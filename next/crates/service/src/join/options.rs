@@ -144,36 +144,11 @@ impl Joined {
         let s = &q.session;
         let reg = self.registration(s)?;
         let name = self.option_name(caller, &reg, &q.option)?;
-        ensure!(!self.db.needs_review(), "review required");
         ensure!(valid(&q.value), "not accepted: invalid option value");
-        let by = serde_json::to_vec(&("set_option", caller, q))?;
-        self.db.write_with(|tx| {
-            if let Some(prior) = tx
-                .query_row(
-                    "SELECT principal FROM service_reviews WHERE session=? AND operation=?",
-                    (s, &q.operation),
-                    |r| r.get::<_, Vec<u8>>(0),
-                )
-                .optional()?
-            {
-                ensure!(by == prior, "operation conflict");
-                return Ok(());
-            }
-            ensure!(
-                !tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM service_ops WHERE session=? AND id=?)",
-                    (s, command(&q.operation)),
-                    |r| r.get::<_, bool>(0)
-                )?,
-                "operation conflict"
-            );
+        self.store_once(caller, ("set_option", &q.operation, s), q, |tx| {
             if name == modes::OPTION {
                 modes::check(tx, s, &q.value)?;
             }
-            tx.execute(
-                "INSERT INTO service_reviews VALUES(?,?,'set_option',?)",
-                (s, &q.operation, by),
-            )?;
             tx.execute(
                 &format!(
                     "INSERT INTO {}(session,name,desired,revision) VALUES(?,?,?,1)
@@ -183,14 +158,7 @@ impl Joined {
                 (s, &name, q.value.to_string()),
             )?;
             summary::record(tx, s, (self.now)(), None)
-        })?;
-        self.changed(s);
-        self.wake_dispatch();
-        Ok(Response::Stored(Stored {
-            tag: StoredTag::Stored,
-            operation: q.operation.clone(),
-            session: s.clone(),
-        }))
+        })
     }
     pub(super) fn initial_options(&self, s: &str) -> Result<Option<Map<String, Value>>> {
         let options = self

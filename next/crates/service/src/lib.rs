@@ -98,8 +98,14 @@ impl Request {
         Some(order)
     }
 
+    /// Answered with a stored receipt, without the session's Pack.
+    pub(crate) fn is_stored(&self) -> bool {
+        matches!(self, Self::Rename(_) | Self::SetOption(_))
+    }
+
     pub fn key(&self) -> Option<(&str, &str)> {
         match self {
+            Self::Rename(x) => Some((&x.operation, &x.session)),
             Self::SetOption(x) => Some((&x.operation, &x.session)),
             Self::Create(x) => Some((&x.operation, &x.session)),
             Self::Prompt(x) => Some((&x.operation, &x.session)),
@@ -149,6 +155,13 @@ impl Request {
             }
             Self::EndAnyway(x) => id("end_id", &x.end_id),
             Self::EndWorker(x) => id("attempt_id", &x.attempt_id),
+            Self::Rename(x) => {
+                if x.title.trim() == x.title && !x.title.contains(char::is_control) {
+                    Ok(())
+                } else {
+                    Err(problem("title", "expected one trimmed line", ""))
+                }
+            }
             Self::SetOption(x) => id("option", &x.option),
             Self::Resume(_) => Ok(()),
             Self::Withdraw(x) => id("prompt", &x.prompt),
@@ -275,13 +288,13 @@ impl Response {
         let mut seen = std::collections::HashSet::new();
         match self {
             Self::Stored(x) => {
-                matches!(request,Request::SetOption(q) if x.operation==q.operation && x.session==q.session)
+                request.is_stored() && request.key() == Some((&x.operation, &x.session))
             }
             Self::ReplyPage(x) => {
                 matches!(request, Request::ReadReply(q) if x.session==q.session && x.reference==q.reference && x.offset==q.offset && !x.text.is_empty() && x.text.chars().count()<=8192 && (x.next==0 || x.next<=MAX_COUNT && Some(x.next)==q.offset.checked_add(x.text.chars().count() as u64)))
             }
             Self::Accepted(x) => {
-                if matches!(request, Request::SetOption(_)) {
+                if request.is_stored() {
                     return false;
                 }
                 request.key() == Some((&x.operation, &x.session))

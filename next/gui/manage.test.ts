@@ -1,0 +1,90 @@
+import { expect, test } from "bun:test";
+import { change, offered } from "./manage.ts";
+import { Matrix } from "./line.ts";
+import { Service } from "./service.ts";
+import type { Json } from "./wire.ts";
+
+const SESSION = "n-one";
+const summary: Json = {
+  session: SESSION,
+  provider: "codex",
+  project: "demo",
+  title: "Old",
+  created_ms: 1,
+  changed_ms: 2,
+  last: 0,
+  activity: "idle",
+  approvals: 0,
+  questions: 0,
+  queued: 0,
+  start: { tag: "ready" },
+};
+const stored = (asked: Json): Response =>
+  Response.json({ tag: "stored", session: SESSION, operation: asked["operation"] });
+/** A stand-in that answers each change with the next reply. */
+function service(replies: ((asked: Json) => Response)[], row: () => Json = () => summary) {
+  const asked: Json[] = [];
+  const it = new Service((path, init) => {
+    if (path === "/v1/transcript")
+      return Promise.resolve(Response.json({ events: [], first: 0, last: 0 }));
+    const body: Json = JSON.parse(String(init.body));
+    if (body["tag"] === "list")
+      return Promise.resolve(Response.json({ tag: "listing", sessions: [row()] }));
+    if (body["tag"] === "history")
+      return Promise.resolve(Response.json({ tag: "record", summary: row(), items: [] }));
+    asked.push(body);
+    const reply = replies.shift();
+    if (reply === undefined) return Promise.reject(new Error("cut"));
+    return Promise.resolve(reply(body));
+  });
+  return { it, asked };
+}
+const cut = (): Response => new Response("", { status: 502 });
+
+test("an older service offers nothing", () => {
+  expect(offered(undefined)).toEqual({ rename: false });
+  expect(offered({ accounts: [], rename: true })).toEqual({ rename: true });
+});
+
+test("a lost answer is asked for again under the same operation", async () => {
+  const { it, asked } = service([cut, stored]);
+  expect(await change(it, SESSION, { kind: "rename", title: "New" })).toEqual({ state: "done" });
+  expect(asked).toHaveLength(2);
+  expect(asked[1]).toEqual(asked[0]);
+  expect(asked[0]).toMatchObject({ tag: "rename", session: SESSION, title: "New" });
+});
+
+test("nothing is called done without its receipt", async () => {
+  const silent = service([cut, cut, stored]);
+  expect((await change(silent.it, SESSION, { kind: "rename", title: "New" })).state).toBe("unclear");
+  expect(silent.asked).toHaveLength(2);
+  const other = service([() => Response.json({ tag: "stored", session: SESSION, operation: "c-x" })]);
+  expect((await change(other.it, SESSION, { kind: "rename", title: "New" })).state).toBe("unclear");
+  const out = service([() => new Response("", { status: 401 })]);
+  expect((await change(out.it, SESSION, { kind: "rename", title: "New" })).state).toBe("refused");
+  const bad = service([]);
+  expect((await change(bad.it, SESSION, { kind: "rename", title: " " })).state).toBe("refused");
+  expect(bad.asked).toEqual([]);
+});
+
+test("the page shows the stored title, and a child its own one for renaming", async () => {
+  const sent: Json[] = [];
+  let row: Json = {
+    ...summary,
+    parent: "n-parent",
+    call: { id: "c-1", purpose: "task", state: "open", notice: "none" },
+  };
+  const { it } = service([
+    (asked) => {
+      row = { ...row, title: asked["title"] };
+      return stored(asked);
+    },
+  ], () => row);
+  const line = new Matrix(it);
+  await line.connect((message) => sent.push(message));
+  expect(await line.manage(SESSION, { kind: "rename", title: "New" })).toEqual({ state: "done" });
+  expect(sent.findLast((m) => m["type"] === "session_updated")?.["session"]).toMatchObject({
+    title: "Task open · New",
+    next_title: "New",
+  });
+});

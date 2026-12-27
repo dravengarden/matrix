@@ -1,4 +1,7 @@
 import type { SessionActionOwner } from "../sessionActionWait";
+import { joinedSession } from "../joinedSession";
+import { heldReason } from "../service/serviceFunctions";
+import { manageSession } from "../service/manageSession";
 import { productSessionSignal } from "../productSessionEnd";
 import { readUsage, startUsageRefresh } from "../usageApi";
 import { type MobileReviewState, mobileReviewMutators } from "../mobileReviewState";
@@ -13,7 +16,7 @@ import { mintShortId, SHORT_ID_TIER_S } from "../shortId";
 import { type ArgsOf } from "@cowboy/state-sync";
 import { useEffect } from "react";
 import { EMPTY_MOBILE_REVIEW_STATE, type MobileReviewMutation, type State, type TrashSelection } from "./types";
-import { mobileReviewClients, rt, setState, useStoreSelector, waitForState } from "./state";
+import { mobileReviewClients, notify, rt, setState, useStoreSelector, waitForState } from "./state";
 import { foldersSync, orderSync, registerSync, titleSync, workspaceOrderSync } from "./replica";
 
 export function mobileReviewClient(sessionId: string) {
@@ -307,12 +310,18 @@ export function organizeSessionsByProject(): number {
 export function renameSession(sessionId: string, title: string): void {
   const trimmed = title.trim();
   if (trimmed === "") return;
+  if (joinedSession(sessionId)) {
+    if (heldReason("session.rename", sessionId)) return;
+    void manageSession(sessionId, { kind: "rename", title: trimmed }).catch((error: unknown) => notify(error instanceof Error ? error.message : String(error)));
+    return;
+  }
   titleSync.mutate("rename", { session_id: sessionId, title: trimmed });
 }
 
 export function renameSessionAcknowledged(sessionId: string, title: string): Promise<void> {
   const trimmed = title.trim();
   if (!trimmed) return Promise.reject(new Error("Title cannot be empty"));
+  if (joinedSession(sessionId)) return manageSession(sessionId, { kind: "rename", title: trimmed });
   return titleSync.mutateAcknowledged("rename", { session_id: sessionId, title: trimmed });
 }
 

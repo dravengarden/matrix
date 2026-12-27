@@ -41,6 +41,7 @@ const modes = [
   { value: "agent-full-access", name: "Full access", default: true },
 ];
 const chosenModes = new Map<string, string>();
+const titles = new Map<string, string>();
 const pages = new Set<ServerResponse>();
 const at = Date.now() - 60_000;
 const history = (id: string): string => "History of " + id;
@@ -49,7 +50,7 @@ function summary(id: string): Json {
   const prompts = sessions.get(id) ?? [];
   return {
     session: id,
-    title: "Title " + id,
+    title: titles.get(id) ?? "Title " + id,
     provider: "codex",
     project: "demo",
     created_ms: at + [...sessions.keys()].indexOf(id),
@@ -137,6 +138,10 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
       chosenModes.set(id, String(asked["value"]));
       changed();
       return [200, { tag: "stored", session: id, operation }];
+    case "rename":
+      titles.set(id, String(asked["title"]));
+      changed();
+      return [200, { tag: "stored", session: id, operation }];
     case "history":
       return [200, page(id)];
     case "create":
@@ -175,6 +180,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
         },
       ],
       projects: [{ machine: "fixture", name: "demo" }],
+      ...(offers.has("rename") ? { rename: true } : {}),
     });
   if (path === "/v1/watch") {
     reply.writeHead(200, { "content-type": "application/x-ndjson" }).write("{}\n");
@@ -370,6 +376,28 @@ const cases: Readonly<
     await until("shown", async () => (await field.textContent()) === "Auto review");
     await page.getByRole("button", { name: "Done" }).click();
   },
+  // Menu, key and tab. An older service shows the function disabled.
+  async rename(context, url, phone) {
+    let page = await opened(context, url, phone);
+    let menu = await rowMenu(page, phone, "n-second");
+    assert.equal(await menu.getByRole("menuitem", { name: /^Rename/ }).getAttribute("aria-disabled"), "true");
+    page = await opened(context, url, phone, ["rename"]);
+    menu = await rowMenu(page, phone, "n-second");
+    commands = [];
+    await menu.getByRole("menuitem", { name: /^Rename/ }).click();
+    await renamed(page, "Title n-second", "From the menu");
+    if (phone) return;
+    const row = rowOf(page, "n-second");
+    await row.focus();
+    await page.keyboard.press("r");
+    await renamed(page, "From the menu", "From a key");
+    await row.click();
+    await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
+    // The tab of the open session.
+    await page.getByRole("tab").filter({ hasText: "From a key" }).click({ button: "right" });
+    await page.getByRole("menuitem", { name: /^Rename/ }).click();
+    await renamed(page, "From a key", "From its tab");
+  },
   // Every form and approval of the released Codex adapter, answered by hand.
   async answers(context, url, phone) {
     const page = await opened(context, url, phone);
@@ -432,6 +460,32 @@ async function line(
   assert.equal(await notice.count(), 0, "the notice goes away");
 }
 
+const rowOf = (page: Page, id: string) =>
+  page.locator(`[data-desktop-item="${id}"]`).filter({ visible: true }).first();
+async function rowMenu(page: Page, phone: boolean, id: string) {
+  if (phone) {
+    await page.getByRole("button", { name: /^Open sessions$/ }).click();
+    await page.getByRole("button", { name: `row actions ${id}`, exact: true }).click();
+  } else {
+    await rowOf(page, id).focus();
+    await page.keyboard.press("s");
+  }
+  const menu = page.getByRole("menu");
+  await menu.waitFor();
+  return menu;
+}
+/** Types a title into the open field and waits until the service has it. */
+async function renamed(page: Page, before: string, after: string): Promise<void> {
+  const field = page.locator("[data-rename-input], input[aria-label*=ename]").filter({ visible: true }).first();
+  await field.waitFor();
+  assert.equal(await field.inputValue(), before);
+  const count = commands.length;
+  await field.fill(after);
+  await field.press("Enter");
+  await until("rename", () => commands.slice(count).some((row) => row["tag"] === "rename" && row["title"] === after));
+  await page.getByText(after).filter({ visible: true }).first().waitFor();
+  assert.equal(commands.filter((row) => row["title"] === after).length, 1);
+}
 async function creation(page: Page, phone: boolean) {
   if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).click();
   await page.getByRole("button", { name: /new session|create/i }).first().click();
@@ -447,6 +501,7 @@ async function opened(
 ): Promise<Page> {
   offers = new Set(offered);
   chosenModes.clear();
+  titles.clear();
   held = 0;
   slow = undefined;
   requests = [];

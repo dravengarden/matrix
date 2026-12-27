@@ -911,6 +911,8 @@ async fn calls_never_widen_the_access_mode() -> Result<()> {
         json!({"tag":"set_option","session":"n-a","operation":"wide","option":"mode","value":FULL}),
         json!({"tag":"set_option","session":other,"operation":"wide","option":"mode","value":FULL}),
         json!({"tag":"create","provider":"fixture","session":"n-c","operation":"wide","mode":FULL}),
+        json!({"tag":"rename","session":"n-a","operation":"wide","title":"Mine"}),
+        json!({"tag":"rename","session":other,"operation":"wide","title":"Mine"}),
     ] {
         use service::http::Backend;
         assert!(

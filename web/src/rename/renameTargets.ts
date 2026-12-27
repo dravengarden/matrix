@@ -1,6 +1,7 @@
 import { heldReason } from "../service/serviceFunctions";
 import type { DraftMetadata } from "../documents/model";
 import { draftRepository } from "../documents/store";
+import { joinedSession } from "../joinedSession";
 import type { SessionMeta } from "../protocol";
 import { productSessionSignal } from "../productSessionEnd";
 import { normalizeSessionFolderName, type SessionFolder } from "../sessionFolders";
@@ -22,7 +23,8 @@ export function requestSessionRename(
     kind: "session",
     surface,
     anchor: anchor ?? null,
-    title: session.title,
+    title: session.next_title ?? session.title,
+    ...(joinedSession(session.id) ? { normalize: normalizeDraftName } : {}),
     save: (title) => renameSessionAcknowledged(session.id, title),
   });
 }

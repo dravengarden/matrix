@@ -13,6 +13,7 @@ mod body;
 mod dismiss;
 mod dispatch;
 mod machine;
+pub(crate) mod manage;
 pub(crate) mod modes;
 pub use machine::{MachineJournal, MachineRoute};
 mod end;
@@ -84,6 +85,7 @@ pub struct Joined {
     person_prompts: bool,
     session_options: bool,
     access_modes: bool,
+    offers: manage::Offers,
     steering: bool,
     uploads: bool,
     idle_delay: Option<std::time::Duration>,
@@ -202,6 +204,7 @@ impl Joined {
             person_prompts: false,
             session_options: false,
             access_modes: false,
+            offers: Default::default(),
             steering: false,
             uploads: false,
             idle_delay: None,
@@ -675,6 +678,8 @@ impl Joined {
                 Ok(None) => self.accept(owner, &request).await,
                 Err(e) => Err(e),
             }
+        } else if let Request::Rename(q) = &request {
+            self.rename(&owner, q)
         } else if let Request::SetOption(q) = &request {
             self.store_option(&owner, q)
         } else if let Request::Steer(q) = &request {

@@ -4,6 +4,7 @@ import { Actions, type Outcome } from "./actions.ts";
 import { array } from "../crates/service/contract.generated.ts";
 import { LATER } from "./held.ts";
 import { editQueue, inOrder, queueOffer, type Edit, type Edited } from "./queue.ts";
+import { change, type Change, type Changed } from "./manage.ts";
 import { prepare } from "./uploads.ts";
 import type {
   T_Approval,
@@ -201,11 +202,13 @@ export class Matrix {
     const call = this.#children.observe(summary) ? summary.call : undefined;
     const needsPerson = call?.state === "unclear" || call?.state === "needs_person";
     let title: string = summary.title.length > 0 ? summary.title : summary.session;
+    let named: string | undefined;
     const reasons = new Set(
       this.#sessions.get(summary.session)?.record?.items.flatMap(waitingReason),
     );
     if (call !== undefined) {
       const state = call.state === "needs_person" ? "needs a person" : call.state;
+      named = title;
       title = (call.purpose === "review" ? "Review" : "Task") + " " + state + " · " + title;
       if (needsPerson)
         reasons.add(
@@ -239,7 +242,11 @@ export class Matrix {
       title,
       ...(call === undefined
         ? {}
-        : { parent_session_id: summary.parent, parent_relation: "spawned" }),
+        : {
+            parent_session_id: summary.parent,
+            parent_relation: "spawned",
+            next_title: named,
+          }),
       created_at_ms: summary.created_ms,
       status: status(summary),
       origin: "web",
@@ -619,6 +626,13 @@ export class Matrix {
   async edit(session: string, edit: Edit): Promise<Edited> {
     if (!newSession(session)) return { state: "refused", reason: "Not a new session." };
     const result = await editQueue(this.#service, session, this.#known(session).record, edit);
+    await this.changed(session).catch(() => undefined);
+    return result;
+  }
+  /** Reads the session again whatever the answer was: it shows what is true. */
+  async manage(session: string, wish: Change): Promise<Changed> {
+    if (!newSession(session)) return { state: "refused", reason: "Not a new session." };
+    const result = await change(this.#service, session, wish);
     await this.changed(session).catch(() => undefined);
     return result;
   }

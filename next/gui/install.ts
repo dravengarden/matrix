@@ -14,6 +14,7 @@ import { CONNECTED, installPlacements, supported } from "./placements.ts";
 import { accountAction } from "./address.ts";
 import { LATER } from "./held.ts";
 import type { Edit, Edited } from "./queue.ts";
+import { offered, type Change, type Changed } from "./manage.ts";
 import { signedTransport } from "./proof.ts";
 import {
   deviceDataset,
@@ -38,6 +39,8 @@ Object.assign(globalThis, {
   matrixOnlyNew: !migrating,
   matrixQueue: async (session: string, edit: Edit): Promise<Edited> =>
     (await active?.connected()?.edit(session, edit)) ?? { state: "refused", reason: away("new") },
+  matrixManage: async (session: string, wish: Change): Promise<Changed> =>
+    (await active?.connected()?.manage(session, wish)) ?? { state: "refused", reason: away("new") },
   matrixSteer: async (session: string, prompt: string, text: string, operation: string) => {
     const matrix = active?.connected();
     return matrix === undefined
@@ -472,7 +475,11 @@ class Line extends EventTarget {
         signal: AbortSignal.any([this.#end.signal, AbortSignal.timeout(migrating ? 2500 : ANSWER_MS)]),
       })
         .then(async (r): Promise<unknown> => (r.ok ? await r.json() : undefined))
-        .catch(() => undefined);
+        .catch(() => undefined)
+        .then((list) => {
+          if (!this.#end.signal.aborted) Object.assign(globalThis, { matrixOffers: offered(list) });
+          return list;
+        });
       const notices = this.#matrix.watch(this.#end.signal);
       const [greeting, ready] = await Promise.all([
         notices.next(),

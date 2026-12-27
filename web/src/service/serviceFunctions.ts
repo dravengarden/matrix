@@ -12,7 +12,10 @@ type SessionOffers = Pick<
   SessionMeta,
   "next_options" | "next_mode" | "next_uploads" | "next_steer_prompt" | "next_queue"
 >;
-type Offer = "options" | "mode" | "uploads" | "steer" | "queue";
+type RowOffer = "options" | "mode" | "uploads" | "steer" | "queue";
+/** Offered for every session alike, so the adapter names it once. */
+type PageOffer = "rename";
+type Offer = RowOffer | PageOffer;
 interface Rule {
   /** "session" follows the conversation, "page" the whole page. */
   readonly scope: "session" | "page";
@@ -73,7 +76,7 @@ export const SERVICE_RULES = {
   "conversation.pages": session,
   // One row of the session list
   "session.info": session,
-  "session.rename": session,
+  "session.rename": { scope: "session", offer: "rename" },
   "session.move": session,
   "session.mute": session,
   "session.hibernate": session,
@@ -108,7 +111,13 @@ export function newServiceOnly(): boolean {
   return (globalThis as { matrixOnlyNew?: unknown }).matrixOnlyNew === true;
 }
 
-const offered: Record<Offer, (row: SessionOffers) => boolean> = {
+function pageOffered(offer: PageOffer): boolean {
+  return (
+    (globalThis as { matrixOffers?: Partial<Record<PageOffer, unknown>> }).matrixOffers?.[offer] ===
+    true
+  );
+}
+const offered: Record<RowOffer, (row: SessionOffers) => boolean> = {
   options: (row) => row.next_options === true,
   mode: (row) => row.next_mode === true,
   uploads: (row) => row.next_uploads === true,
@@ -125,7 +134,9 @@ export function heldReason(
   const rule: Rule = SERVICE_RULES[fn];
   const applies = newServiceOnly() || (rule.scope === "session" && joinedSession(id ?? undefined));
   if (!applies) return undefined;
-  if (rule.offer && offers && offered[rule.offer](offers)) return undefined;
+  if (rule.offer === "rename") {
+    if (pageOffered(rule.offer)) return undefined;
+  } else if (rule.offer && offers && offered[rule.offer](offers)) return undefined;
   return rule.reason ?? SERVICE_LATER;
 }
 

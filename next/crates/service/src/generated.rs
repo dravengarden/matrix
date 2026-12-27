@@ -2890,6 +2890,88 @@ impl TryFrom<String> for RefusedTag {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Rename {
+    pub tag: RenameTag,
+    pub operation: Id,
+    pub session: Id,
+    pub title: Title,
+}
+impl<'de> serde::Deserialize<'de> for Rename {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            tag: RenameTag,
+            operation: Id,
+            session: Id,
+            title: Title,
+        }
+        let wire: Wire = object(d)?;
+
+        if wire.operation.len() > 128
+            || !wire.operation.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.operation.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "Rename.operation: expected Id token up to 128, got {:?}",
+                wire.operation
+            )));
+        }
+        if wire.session.len() > 128
+            || !wire.session.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.session.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "Rename.session: expected Id token up to 128, got {:?}",
+                wire.session
+            )));
+        }
+        if wire.title.chars().count() > 160 {
+            return Err(serde::de::Error::custom(format!(
+                "Rename.title: expected length <= 160, got {:?}",
+                wire.title.chars().count()
+            )));
+        }
+        if wire.title.trim().is_empty() {
+            return Err(serde::de::Error::custom(format!(
+                "Rename.title: expected nonblank text, got {:?}",
+                wire.title.chars().count()
+            )));
+        }
+        Ok(Self {
+            tag: wire.tag,
+            operation: wire.operation,
+            session: wire.session,
+            title: wire.title,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub enum RenameTag {
+    #[serde(rename = "rename")]
+    Rename,
+}
+impl TryFrom<String> for RenameTag {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, String> {
+        match value.as_str() {
+            "rename" => Ok(Self::Rename),
+            _ => Err(format!("expected RenameTag, got {:?}", value)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Reorder {
     pub tag: ReorderTag,
     pub operation: Id,
@@ -3186,6 +3268,7 @@ impl TryFrom<String> for ReplyTag {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(untagged)]
 pub enum Request {
+    Rename(Rename),
     SetOption(SetOption),
     Steer(Steer),
     EndAnyway(EndAnyway),
@@ -4147,6 +4230,8 @@ impl<'de> serde::Deserialize<'de> for Summary {
         })
     }
 }
+
+pub type Title = String;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Transcript {

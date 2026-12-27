@@ -33,6 +33,8 @@ pub struct Config {
     #[serde(default)]
     pub(super) access_modes: bool,
     #[serde(default)]
+    pub(super) rename: bool,
+    #[serde(default)]
     pub(super) steer: bool,
     pub(super) idle_hibernate_ms: Option<u64>,
     #[serde(default)]
@@ -87,6 +89,12 @@ fn digest(text: &str) -> bool {
 }
 
 impl Config {
+    pub(super) fn offers(&self) -> crate::join::manage::Offers {
+        crate::join::manage::Offers {
+            rename: self.rename,
+        }
+    }
+
     pub fn read(path: &Path) -> Result<Self> {
         let cfg: Self = serde_json::from_slice(&fs::read(path)?)
             .map_err(|_| anyhow::anyhow!("missing or invalid configuration field"))?;

@@ -1,0 +1,55 @@
+use super::*;
+
+async fn history(host: &Process) -> Result<Value> {
+    api(host, &json!({"tag":"history","session":"n-a"})).await
+}
+fn rename(operation: &str, title: &str) -> Value {
+    json!({"tag":"rename","session":"n-a","operation":operation,"title":title})
+}
+
+#[tokio::test]
+#[ignore = "staged session Pack"]
+async fn manage_a_title_is_changed_once() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let cfg = prepare(root.path())?;
+    let mut host = Process::start(&cfg).await?;
+    let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+    let (_, body) = host.request("/v1/projects", None, &headers).await?;
+    assert!(!body.contains("rename"), "{body}");
+    let create = json!({"tag":"create","session":"n-a","provider":"codex","operation":"one"});
+    api(&host, &create).await?;
+    assert!(api(&host, &rename("two", "Mine")).await.is_err());
+
+    host.child.kill().await?;
+    let mut data: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
+    data["rename"] = json!(true);
+    fs::write(&cfg, data.to_string())?;
+    let mut host = Process::start(&cfg).await?;
+    let (_, body) = host.request("/v1/projects", None, &headers).await?;
+    assert_eq!(serde_json::from_str::<Value>(&body)?["rename"], true);
+    let receipt = api(&host, &rename("two", "Mine")).await?;
+    assert_eq!(receipt["tag"], "stored");
+    assert_eq!(api(&host, &rename("two", "Mine")).await?, receipt);
+    assert!(api(&host, &rename("two", "Other")).await.is_err());
+    // Neither the operation of the creation nor a title that is none.
+    assert!(api(&host, &rename("one", "Mine")).await.is_err());
+    for title in ["", " Mine", "two\nlines", &"a".repeat(161)] {
+        assert!(api(&host, &rename("bad", title)).await.is_err());
+    }
+    let missing = json!({"tag":"rename","session":"n-b","operation":"two","title":"Mine"});
+    assert!(api(&host, &missing).await.is_err());
+
+    host.child.kill().await?;
+    let host = Process::start(&cfg).await?;
+    assert_eq!(history(&host).await?["summary"]["title"], "Mine");
+    // Neither a prompt nor a late copy of the first change takes it back.
+    api(
+        &host,
+        &json!({"tag":"prompt","session":"n-a","operation":"three","text":"first words"}),
+    )
+    .await?;
+    api(&host, &rename("four", "Ours")).await?;
+    api(&host, &rename("two", "Mine")).await?;
+    assert_eq!(history(&host).await?["summary"]["title"], "Ours");
+    host.stop().await
+}

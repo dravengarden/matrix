@@ -288,6 +288,9 @@ fn choices(cfg: &Config, routes: &std::collections::BTreeMap<String, Route>) -> 
     if cfg.session_options {
         list["session_options"] = json!(true);
     }
+    if cfg.rename {
+        list["rename"] = json!(true);
+    }
     axum::Router::new().route(
         "/v1/projects",
         get(
@@ -371,6 +374,7 @@ pub(super) fn connect(
             .with_idle_delay(cfg.idle_hibernate_ms)
             .with_options(cfg.session_options)
             .with_modes(cfg.access_modes)
+            .with_offers(cfg.offers())
             .with_login_generation(move || logins.as_ref()?.generation())
             .with_provider_kinds(cfg.provider_kinds())
             .with_clock(now)
@@ -476,6 +480,7 @@ pub(super) fn connect(
         .with_clock(now)
         .with_options(cfg.session_options)
         .with_modes(cfg.access_modes)
+        .with_offers(cfg.offers())
         .directory(members);
     if !db.needs_review()
         && !db.read_with(|tx| {
