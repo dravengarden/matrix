@@ -10,6 +10,7 @@ pub(super) struct Evidence {
     welcome: Option<Instant>,
     live: BTreeSet<String>,
     stops: BTreeMap<String, (String, Instant, Connection)>,
+    detached: BTreeMap<String, (String, Connection)>,
     opened: Option<Instant>,
 }
 
@@ -17,6 +18,7 @@ impl Evidence {
     pub(super) fn inventory(&mut self, at: Instant, workers: &[WorkerSnapshot]) {
         self.welcome = Some(at);
         self.live.clear();
+        self.detached.clear();
         for w in workers {
             self.snapshot(w);
         }
@@ -26,8 +28,17 @@ impl Evidence {
             self.seen(&w.session_id);
         }
     }
+    pub(super) fn ended(&mut self, id: &str) {
+        self.live.remove(id);
+    }
+    pub(super) fn detached(&mut self, id: &str, command: &str, line: Connection) {
+        self.live.remove(id);
+        self.detached
+            .insert(id.to_owned(), (command.to_owned(), line));
+    }
     pub(super) fn seen(&mut self, id: &str) {
-        if self.live.len() >= 64 {
+        self.detached.remove(id);
+        if self.live.len() >= super::MAX_WORKERS && !self.live.contains(id) {
             self.welcome = None;
         } else {
             self.live.insert(id.into());
@@ -72,7 +83,14 @@ impl<L: Ledger + 'static> Link<L> {
                         if inner.pending.is_some() || !inner.evidence.elapsed(session, id, now) {
                             return Ok(Finished);
                         }
-                        if !inner.evidence.fresh(session, now, inner.connection) {
+                        // A drain reply is a direct observation on this line. A later
+                        // sighting or a new line invalidates it. The elapsed check still applies.
+                        let detached = inner
+                            .evidence
+                            .detached
+                            .get(session)
+                            .is_some_and(|(stop, line)| stop == id && *line == inner.connection);
+                        if !detached && !inner.evidence.fresh(session, now, inner.connection) {
                             if first && decide(false) {
                                 inner.close()?;
                                 return Ok(Waiting);

@@ -302,7 +302,7 @@ impl<L: Ledger> Inner<L> {
         if id.starts_with("ensure:") {
             return Err(Error::Conflict);
         }
-        let Some(stream) = self.ledger.view(session)? else {
+        let Some(mut stream) = self.ledger.view(session)? else {
             return Ok(Err(not_written("waiting-binding")));
         };
         if stream.binding.epoch != req.attempt.epoch || stream.held || stream.worker_fault {
@@ -324,6 +324,18 @@ impl<L: Ledger> Inner<L> {
         };
         if self.phase != Phase::Online {
             return Ok(Err(not_written("waiting-offline")));
+        }
+        if kind == Some(Kind::Start) {
+            let full = self.workers.len() >= super::MAX_WORKERS;
+            if stream.worker_limit != full {
+                let mut next = stream.clone();
+                next.worker_limit = full;
+                self.ledger.bind(&next, Some(&stream), None)?;
+                stream = next;
+            }
+            if full {
+                return Ok(Err(not_written("waiting-worker-limit")));
+            }
         }
         if kind == Some(Kind::Turn) && stream.ready.is_none() {
             return Ok(Err(not_written("waiting-worker")));

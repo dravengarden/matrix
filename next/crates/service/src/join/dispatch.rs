@@ -342,6 +342,15 @@ impl Joined {
         } else {
             None
         };
+        let drain = if effect.kind == "end_cancel" {
+            self.db.read_with(|tx| {
+                Ok(machine::view(tx, session)?
+                    .filter(|v| v.crashed || v.unreachable)
+                    .map(|v| v.end_epoch()))
+            })?
+        } else {
+            None
+        };
         let checked = if let Some((epoch, id, _)) = &ending {
             ensure!(
                 matches!(effect.kind.as_str(), "end_worker" | "end_cancel")
@@ -354,7 +363,7 @@ impl Joined {
                     epoch: *epoch,
                     attempt_id: id.clone(),
                 },
-                action: if effect.kind == "end_cancel" {
+                action: if effect.kind == "end_cancel" && drain.is_none() {
                     Action::Cancel
                 } else {
                     Action::Hibernate
@@ -383,7 +392,7 @@ impl Joined {
             actor,
             item: pending.item,
             target: if let Some((_, _, worker)) = &ending {
-                Some(worker.clone())
+                Some(drain.unwrap_or_else(|| worker.clone()))
             } else if effect.kind == "stop" {
                 Some(string(&serde_json::from_str(&effect.payload)?, "running")?.into())
             } else {

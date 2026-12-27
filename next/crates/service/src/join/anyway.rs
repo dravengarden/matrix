@@ -255,7 +255,7 @@ fn acknowledged(tx: &Transaction<'_>, scope: &str, s: &str, id: &str, v: &View) 
         machine_wire::decode_from(machine_wire::FromPeer::Machine,&raw),
         Ok(machine_wire::MachineFrame::Runtime{frame:machine_wire::Frame::CommandAck{
             accepted:false,session_id,command_id,reason:Some(reason),..
-        }}) if session_id==s && command_id==id && reason=="session has no live worker"
+        }}) if session_id==s && command_id==id && matches!(reason.as_str(),"session has no live worker"|"no live worker attached for session")
     ))
 }
 

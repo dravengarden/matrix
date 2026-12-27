@@ -2308,3 +2308,92 @@ fn google_login_checks_the_current_floor_for_begin_and_code() {
         "submit_login_code"
     );
 }
+
+#[test]
+fn ended_workers_free_live_slots_on_one_line() {
+    let store = Store::with_large_history(true);
+    let link = store.link();
+    link.enroll(enrollment()).unwrap();
+    let peer = Machine::new(&store, None);
+    let c = open(&link, &peer, "line", vec![]).unwrap();
+    for i in 1..=67 {
+        let id = format!("n-{i}");
+        link.bind(session(&id, None)).unwrap();
+        let approve = |key: &str, action| {
+            store.approve(Request {
+                attempt: Attempt {
+                    number: 0,
+                    attempt_id: format!("{key}{i}"),
+                    session: id.clone(),
+                    epoch: 2,
+                },
+                action,
+            })
+        };
+        unknown(run(link.start(&approve("s", Action::Start))));
+        let mut w = worker(0);
+        w["session_id"] = json!(id);
+        w["launch"] = json!(session(&id, None).launch);
+        let send = |body| peer.deliver(&link, c, &frame(body), 3 + i).unwrap();
+        send(json!({"type":"snapshot","worker":w}));
+        let event = |seq: u64, body: Value| {
+            send(
+                json!({"type":"worker_event","session_id":id,"worker_epoch":"w","runtime_seq":seq,"event":body}),
+            )
+        };
+        event(1, json!({"event":"status","state":"running"}));
+        assert!(!store.view(&id).unwrap().unwrap().worker_fault, "{id}");
+        unknown(run(
+            link.write(&approve("p", Action::Prompt("x".into())), "x")
+        ));
+        let t = format!("p{i}");
+        event(
+            2,
+            json!({"event":"turn_started","turn_id":t,"command_id":t}),
+        );
+        event(
+            3,
+            json!({"event":"turn_ended","turn_id":t,"stop_reason":"end_turn"}),
+        );
+        event(4, json!({"event":"status","state":"exited"}));
+        w["state"] = json!("exited");
+        w["last_runtime_seq"] = json!(4);
+        send(json!({"type":"snapshot","worker":w}));
+        event(5, json!({"event":"status","state":"exited"}));
+        let v = store.view(&id).unwrap().unwrap();
+        assert!(v.exited && v.position == 5, "{id}");
+    }
+    assert_eq!(peer.commands().len(), 134);
+}
+
+#[test]
+fn full_live_worker_table_holds_start_until_a_slot_opens() {
+    let (store, link) = setup(None);
+    let peer = Machine::new(&store, None);
+    let workers: Vec<_> = (0..64)
+        .map(|n| {
+            let mut w = worker(0);
+            let id = format!("n-{n}");
+            w["session_id"] = json!(id);
+            w["launch"] = json!(session(&id, None).launch);
+            w
+        })
+        .collect();
+    let mut ended = workers[0].clone();
+    let c = open(&link, &peer, "full", workers).unwrap();
+    let a = commit(&store, "new", Action::Start);
+    waiting(run(link.start(&a)), "waiting-worker-limit");
+    assert!(store.view("n-a").unwrap().unwrap().worker_limit);
+    assert!(peer.commands().is_empty());
+    ended["state"] = json!("exited");
+    peer.deliver(
+        &link,
+        c,
+        &frame(json!({"type":"snapshot","worker":ended})),
+        5,
+    )
+    .unwrap();
+    unknown(run(link.start(&a)));
+    assert!(!store.view("n-a").unwrap().unwrap().worker_limit);
+    assert_eq!(peer.commands().len(), 1);
+}
