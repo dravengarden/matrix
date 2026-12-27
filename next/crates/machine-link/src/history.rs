@@ -37,6 +37,7 @@ pub struct Request {
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Session {
+    pub account: String,
     pub epoch: u64,
     pub worker: Option<String>,
     pub launch: StartSession,
@@ -60,6 +61,7 @@ pub(crate) struct Stream {
     turn: Option<String>,
     permissions: BTreeSet<String>,
     held: bool,
+    pub ready: Option<u64>,
 }
 
 /// A bounded projection of the ledger, including the receipts for this link.
@@ -99,7 +101,8 @@ impl History {
     }
     pub(crate) fn bind(&mut self, session: Session) -> Result<(), Error> {
         let id = &session.launch.session_id;
-        if !id.starts_with("n-")
+        if session.account.is_empty()
+            || !id.starts_with("n-")
             || id.len() <= 2
             || session.worker.as_ref().is_some_and(String::is_empty)
             || session.launch.provider.is_empty()
@@ -115,6 +118,7 @@ impl History {
             }
             if old.binding.worker.is_some()
                 || session.worker.is_none()
+                || old.binding.account != session.account
                 || old.binding.epoch != session.epoch
                 || old.binding.launch != session.launch
             {
@@ -134,6 +138,7 @@ impl History {
                 turn: None,
                 permissions: BTreeSet::new(),
                 held: false,
+                ready: None,
             },
         );
         Ok(())
@@ -219,6 +224,55 @@ impl History {
         Ok(possible)
     }
 
+    pub(crate) fn report(
+        &self,
+        session: &str,
+        id: &str,
+        what: account_authority::Reported,
+    ) -> Option<account_authority::Report> {
+        let record = self.attempts.get(id)?;
+        if !record.possible
+            || record.request.attempt.session != session
+            || !matches!(record.request.action, Action::Prompt(_))
+        {
+            return None;
+        }
+        Some(account_authority::Report {
+            session: session.into(),
+            id: id.into(),
+            number: record.request.attempt.number,
+            what,
+        })
+    }
+    pub(crate) fn started(&mut self, session: &str) -> Result<account_authority::Report, Error> {
+        let record = self
+            .attempts
+            .values()
+            .find(|r| {
+                r.possible
+                    && r.request.attempt.session == session
+                    && r.request.action == Action::Start
+            })
+            .ok_or(Error::Stale)?;
+        let number = record.request.attempt.number;
+        self.sessions.get_mut(session).ok_or(Error::Stale)?.ready = Some(number);
+        Ok(account_authority::Report {
+            session: session.into(),
+            id: record.request.attempt.attempt_id.clone(),
+            number,
+            what: account_authority::Reported::Began,
+        })
+    }
+    pub(crate) fn unsent(&mut self, id: &str, proof: &str) -> Result<(), Error> {
+        let record = self.attempts.get_mut(id).ok_or(Error::Stale)?;
+        record.possible = false;
+        record.refusal = Some(proof.into());
+        record.outcome = Outcome::NotWritten(NotWritten {
+            tag: NotWrittenTag::NotWritten,
+            proof: id.into(),
+        });
+        Ok(())
+    }
     pub(crate) fn refuse(&mut self, session: &str, id: &str, proof: &str) -> Result<(), Error> {
         let Some(record) = self.attempts.get_mut(id) else {
             return Ok(());
