@@ -115,6 +115,18 @@ impl Store {
 }
 
 impl Ledger for Store {
+    fn execution(&self) -> Option<std::sync::Arc<dyn machine_link::Execution>> {
+        None
+    }
+    fn place(&self, _: &str, launch: &mut machine_wire::StartSession) -> Result<(), Error> {
+        if launch.execution_binding.is_some() {
+            return Err(Error::Untrusted);
+        }
+        Ok(())
+    }
+    fn plugin_vendor(&self, _session: &str) -> Result<Option<machine_link::Vendor>, Error> {
+        Ok(self.0.lock().unwrap().vendor)
+    }
     type Guard = Guard;
     type Accounts = account::ArcDisk;
     type Time = account::Time;
@@ -143,23 +155,26 @@ impl Ledger for Store {
             write_ms: account::WRITE_MS,
         })
     }
-    fn refusal(
+    fn refusals(
         &self,
         _: &str,
         frame: &machine_wire::MachineFrame,
-    ) -> Result<Option<(String, Signal)>, Error> {
+    ) -> Result<Vec<(String, Signal)>, Error> {
         let refused = matches!(frame,machine_wire::MachineFrame::Runtime{frame:machine_wire::Frame::WorkerEvent{event:machine_wire::RuntimeEvent::Update{update,..},..}} if update["signal"]=="hold");
-        Ok(refused.then(|| {
-            (
-                account::ACCOUNT.into(),
-                Signal {
-                    name: "hold".into(),
-                    group: None,
-                    login: None,
-                    for_ms: None,
-                },
-            )
-        }))
+        Ok(refused
+            .then(|| {
+                (
+                    account::ACCOUNT.into(),
+                    Signal {
+                        name: "hold".into(),
+                        group: None,
+                        login: None,
+                        for_ms: None,
+                    },
+                )
+            })
+            .into_iter()
+            .collect())
     }
     fn pending_report(&self) -> Result<Option<PendingReport>, Error> {
         Ok(self.0.lock().unwrap().records.reports.front().cloned())
@@ -401,7 +416,7 @@ impl Ledger for Store {
                         | RuntimeEvent::TurnEnded { .. }
                         | RuntimeEvent::PermissionRequest { .. }
                         | RuntimeEvent::Status {
-                            state: WorkerState::Exited | WorkerState::Crashed,
+                            state: WorkerState::Exited,
                             ..
                         }
                 ) {

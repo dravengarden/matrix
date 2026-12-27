@@ -12,6 +12,8 @@ use std::{
     time::Duration,
 };
 
+pub(crate) const PERSON_REQUIRED: &[u8] = b"sign-in required";
+
 pub fn account(
     socket: &Path,
     args: &[String],
@@ -20,6 +22,7 @@ pub fn account(
     let body = match args.as_slice() {
         ["status"] => json!({"tag":"status"}),
         ["open", n, proof] => json!({"tag":"open","number":n.parse::<u64>()?,"approval":proof}),
+        ["adopt", account, generation, id] => json!({"tag":"adopt","account_id":account,"generation":generation.parse::<u64>()?,"request_id":id}),
         ["login", id] => json!({"tag":"begin_login","operation":id}),
         ["login-status"] => json!({"tag":"login_status"}),
         ["login-status", id] => json!({"tag":"login_status","request_id":id}),
@@ -33,7 +36,7 @@ pub fn account(
         ["release", id, reason] => json!({"tag":"release","id":id,"reason":reason}),
         ["handover", n, step] => json!({"tag":"handover","number":n.parse::<u64>()?,"step":step}),
         ["brake-seen"] => json!({"tag":"brake_seen"}),
-        _ => return Err("expected status | open NUMBER APPROVAL | login OPERATION | login-status [ID] | login-cancel ID | login-code ID | release ID REASON | handover NUMBER STEP_JSON | brake-seen".into()),
+        _ => return Err("expected status | open NUMBER APPROVAL | adopt UUID GENERATION REQUEST | login OPERATION | login-status [ID] | login-cancel ID | login-code ID | release ID REASON | handover NUMBER STEP_JSON | brake-seen".into()),
     };
     let cmd: AccountCommand =
         serde_json::from_value(body).map_err(|_| "invalid account request")?;
@@ -47,8 +50,27 @@ pub fn account(
     stream
         .take(crate::MAX_RESPONSE as u64 + 1)
         .read_to_end(&mut reply)?;
+    if reply == PERSON_REQUIRED {
+        return Err("not accepted: signed-in person required".into());
+    }
     let view: AccountView = serde_json::from_slice(&reply)
         .map_err(|_| "account operation refused or outcome unknown, check status")?;
     println!("{}", serde_json::to_string(&view)?);
     Ok(())
+}
+
+#[test]
+fn local_release_reports_a_definite_person_only_refusal() {
+    let tmp = tempfile::tempdir().unwrap();
+    let socket = tmp.path().join("account.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let peer = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let command: AccountCommand = serde_json::from_reader(&mut stream).unwrap();
+        assert!(matches!(command, AccountCommand::ReleaseHold(_)));
+        stream.write_all(PERSON_REQUIRED).unwrap();
+    });
+    let error = account(&socket, &["release".into(), "1".into(), "hold".into()]).unwrap_err();
+    peer.join().unwrap();
+    assert_eq!(error.to_string(), "not accepted: signed-in person required");
 }

@@ -28,7 +28,8 @@ pub fn runtime(frame: Frame) -> MachineFrame {
 }
 
 pub fn live(worker: &WorkerSnapshot) -> bool {
-    !matches!(worker.state, WorkerState::Exited | WorkerState::Crashed)
+    worker.state != WorkerState::Exited
+        && worker.worker_epoch != format!("broker-{}", worker.session_id)
 }
 
 pub fn command(
@@ -59,9 +60,14 @@ pub fn command(
         let s = snapshot.ok_or(Error::Stale)?;
         if !stream.accepts(s)
             || s.last_runtime_seq != stream.cursor()
-            || s.uncertain_effect.is_some()
+            || (s.uncertain_effect.is_some()
+                && !(s.state == WorkerState::Crashed && req.action == Action::Hibernate))
             || s.drain_requested
-            || !matches!(s.state, WorkerState::Running | WorkerState::Busy)
+            || (stream.crashed && req.action != Action::Hibernate)
+            || !matches!(
+                s.state,
+                WorkerState::Running | WorkerState::Busy | WorkerState::Crashed
+            )
         {
             return Err(Error::Stale);
         }
@@ -72,6 +78,36 @@ pub fn command(
             && s.pending_prompt_count == 0
             && s.pending_permissions.is_empty();
         match &req.action {
+            Action::Hibernate
+                if s.state == WorkerState::Crashed
+                    && !s.crashed_drain_active
+                    && stream.permissions.is_empty()
+                    && s.current_turn_id.is_none()
+                    && stream.end_refusal.is_none()
+                    && s.pending_prompt_count == 0
+                    && s.pending_permissions.is_empty() =>
+            {
+                let sequence = if let Some(effect) = &s.uncertain_effect {
+                    let sequence = effect.sequence.max(1);
+                    if !stream
+                        .drain_ack
+                        .as_ref()
+                        .is_some_and(|(id, n)| id == &command_id && *n == sequence)
+                    {
+                        return Err(Error::Stale);
+                    }
+                    sequence
+                } else {
+                    0
+                };
+                CoreCommand::DrainCrashedWorker {
+                    session_id,
+                    command_id,
+                    worker_epoch,
+                    acknowledged_uncertain_sequence: sequence,
+                }
+            }
+            _ if s.state == WorkerState::Crashed => return Err(Error::Stale),
             Action::Prompt(text) if idle && !text.is_empty() => CoreCommand::Prompt {
                 session_id,
                 turn_id: command_id.clone(),

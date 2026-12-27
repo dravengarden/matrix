@@ -22,6 +22,7 @@ use std::sync::{Arc, Mutex};
 #[derive(Default)]
 struct Durable {
     broker: broker::Broker,
+    vendor: Option<machine_link::Vendor>,
     route: Option<(String, machine_wire::ProviderAccountId)>,
     records: records::Records,
     commit_barrier: Option<Arc<std::sync::Barrier>>,
@@ -44,16 +45,24 @@ pub struct Store(
 );
 impl Default for Store {
     fn default() -> Self {
+        Self::with_large_history(false)
+    }
+}
+impl Store {
+    pub fn with_large_history(large: bool) -> Self {
         let disk = account::ArcDisk::default();
         Self(
             Default::default(),
-            Arc::new(account::open(disk.clone())),
+            Arc::new(account::open(disk.clone(), large)),
             disk,
         )
     }
 }
 
 impl Store {
+    pub fn pin_vendor(&self, vendor: machine_link::Vendor) {
+        self.0.lock().unwrap().vendor = Some(vendor);
+    }
     pub fn route(&self, launch: &machine_wire::StartSession) {
         self.0.lock().unwrap().route =
             Some((launch.provider.clone(), launch.provider_account_id.clone()));
@@ -175,6 +184,7 @@ pub enum Direction {
 #[derive(Default)]
 struct Trace {
     google: bool,
+    anthropic: bool,
     stall: Option<usize>,
     bytes: usize,
     cut: Option<(usize, Edge)>,
@@ -216,6 +226,9 @@ impl Machine {
                 ..Trace::default()
             })),
         }
+    }
+    pub fn allow_anthropic(&self) {
+        self.trace.lock().unwrap().anthropic = true;
     }
     pub fn allow_google(&self) {
         self.trace.lock().unwrap().google = true;
@@ -288,15 +301,21 @@ impl Machine {
 }
 
 impl Channel for Machine {
-    fn google(&self) -> Result<(), String> {
-        if self.trace.lock().unwrap().google {
+    fn floor(&self, vendor: machine_link::Vendor) -> Result<(), String> {
+        let trace = self.trace.lock().unwrap();
+        if match vendor {
+            machine_link::Vendor::Google => trace.google,
+            machine_link::Vendor::Anthropic => trace.anthropic,
+        } {
             Ok(())
         } else {
             Err("No fresh observation".into())
         }
     }
     fn floor_reply(&mut self, _: &str, _: i64) -> bool {
-        self.trace.lock().unwrap().google = false;
+        let mut trace = self.trace.lock().unwrap();
+        trace.google = false;
+        trace.anthropic = false;
         true
     }
     fn control(&mut self, text: &str) -> Result<(), Error> {
@@ -346,19 +365,19 @@ impl Machine {
         if value["type"] == "command" {
             assert!(matches!(
                 value["command"]["command"].as_str(),
-                Some("begin_native_login" | "query_native_profile" | "cancel_login_request")
+                Some(
+                    "begin_native_login"
+                        | "query_native_profile"
+                        | "cancel_login_request"
+                        | "submit_login_code"
+                )
             ));
         }
         if value["frame"]["type"] == "core_command" {
             assert!(self.store.leased());
             assert!(!matches!(
                 value["frame"]["command"]["command"].as_str(),
-                Some(
-                    "stop_session"
-                        | "drain_crashed_worker"
-                        | "quiesce_account_session"
-                        | "drain_session"
-                )
+                Some("stop_session" | "quiesce_account_session" | "drain_session")
             ));
         }
         let cut = self

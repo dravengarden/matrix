@@ -26,6 +26,7 @@ impl Joined {
             CREATE TABLE IF NOT EXISTS service_reviews(session TEXT NOT NULL,operation TEXT NOT NULL,input_id TEXT NOT NULL,principal BLOB NOT NULL,PRIMARY KEY(session,operation)) STRICT;
             CREATE TABLE IF NOT EXISTS service_skips(session TEXT NOT NULL,sequence INTEGER NOT NULL,skipped INTEGER NOT NULL,PRIMARY KEY(session,sequence)) STRICT;
             CREATE TABLE IF NOT EXISTS service_ops(session TEXT NOT NULL,id TEXT NOT NULL,principal BLOB NOT NULL,attempt TEXT UNIQUE,PRIMARY KEY(session,id)) STRICT;
+            CREATE TABLE IF NOT EXISTS service_dropped(session TEXT NOT NULL,id TEXT NOT NULL,decision TEXT NOT NULL,PRIMARY KEY(session,id)) STRICT;
             CREATE TABLE IF NOT EXISTS service_cursor (
                 session TEXT PRIMARY KEY, seq INTEGER NOT NULL, active TEXT
             ) STRICT;
@@ -89,6 +90,21 @@ impl Joined {
                     Ok(stream.advance(tx, &event)?)
                 })?;
                 continue;
+            };
+            // Only a local terminal already sealed by the person can represent
+            // an Exit here. A Machine crash status never seals a stream.
+            let body = if matches!(body, Body::Crash)
+                && self.db.read_with(|tx| {
+                    Ok(super::anyway::closed(tx, session, worker)?
+                        && machine::view(tx, session)?.is_some_and(|v| {
+                            v.exited
+                                && v.position == event.sequence()
+                                && v.binding.worker.as_deref() == Some(worker)
+                        }))
+                })? {
+                Body::Exit(machine_wire::WorkerState::Crashed)
+            } else {
+                body
             };
             let (seq, active) = self.db.read_with(|tx| {
                 Ok(tx.query_row(

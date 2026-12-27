@@ -83,6 +83,16 @@ impl TurnHost for Host {
                 t.proposal.state
             }
         };
+        if let Some(choice) = self.intake.as_ref().and_then(|i| i.choice.as_ref()) {
+            let current: Value = serde_json::from_str(&state)?;
+            ensure!(
+                current["paused_by_stop"] == true
+                    && current["cursor"]["stopped"] == true
+                    && !choice.prompts.is_empty()
+                    && current["cursor"]["queue"] == json!(choice.prompts),
+                "not accepted: the queue changed, review it again"
+            );
+        }
         // Bind the person's target to the exact revision supplied to the Pack.
         if let Some(prompt) = self.intake.as_ref().and_then(|i| i.stop.as_deref()) {
             let current: Value = serde_json::from_str(&state)?;
@@ -196,7 +206,7 @@ impl Ledger for Host {
             .map(|id| (id.clone(), p.effects[0].effect_id.clone()));
         let save = |tx: &rusqlite::Transaction<'_>| -> Result<()> {
             if let Some((ref id, ref attempt)) = link {
-                ensure!(tx.execute("UPDATE service_ops SET attempt=?1 WHERE session=?2 AND id=?3 AND attempt IS NULL",(attempt,session,id))?==1,"prompt already bound");
+                ensure!(tx.execute("UPDATE service_ops SET attempt=?1 WHERE session=?2 AND id=?3 AND attempt IS NULL AND NOT EXISTS(SELECT 1 FROM service_dropped WHERE session=?2 AND id=?3)",(attempt,session,id))?==1,"prompt already bound");
             }
             Ok(())
         };
@@ -234,6 +244,13 @@ impl Ledger for Host {
                     "INSERT INTO service_ops(session,id,principal) VALUES(?,?,?)",
                     (session, &i.id, serde_json::to_vec(&i.caller)?),
                 )?;
+                if let Some(choice)=&i.choice && choice.action==QueueAction::Drop {
+                    for op in &choice.prompts{
+                        ensure!(tx.execute("INSERT INTO service_dropped(session,id,decision)
+                            SELECT session,id,? FROM service_ops WHERE session=? AND id=? AND attempt IS NULL",
+                            (&i.id,session,command(op)))?==1,"not accepted: prompt already dispatched");
+                    }
+                }
                 Joined::record_start(tx, session, i, revision, start)?;
                 save(tx)
             });
@@ -366,6 +383,34 @@ impl Joined {
             .db
             .read(&actor, None)?
             .map_or(0, |t| t.expected_rev + 1);
+        // Only native intake supplies a caller. A Pack message cannot assert
+        // "by: person". Keep the service's own effect timeouts operational.
+        if matches!(input, a::Input::Message(_) | a::Input::Timer(_))
+            && let Some(reg) = self.find_registration(session)?
+            && self.person_only(&reg.provider, Some(&reg.digest))
+        {
+            let timeout = match input {
+                a::Input::Timer(_) => self.db.read_with(|tx| {
+                    Ok(tx.query_row(
+                    "SELECT origin IS NOT NULL FROM deliveries WHERE recipient=? AND input_id=?",
+                    (&actor, &id),
+                    |row| row.get::<_, bool>(0),
+                )?)
+                })?,
+                _ => false,
+            };
+            if !timeout {
+                self.db.set_aside(
+                    &actor,
+                    &id,
+                    revision,
+                    ledger::Cause::AnswerRefused,
+                    "person required",
+                    None,
+                )?;
+                bail!("person required");
+            }
+        }
         let prepared = Arc::new(AtomicBool::new(false));
         let result = self
             .evaluate(session, now, event, None, id.clone(), prepared.clone())

@@ -96,8 +96,8 @@ impl Controls {
     }
 }
 impl Channel for Controls {
-    fn google(&self) -> Result<(), String> {
-        self.floor.google().map_err(|e| e.to_string())
+    fn floor(&self, vendor: machine_floor::Vendor) -> Result<(), String> {
+        self.floor.check(vendor).map_err(|e| e.to_string())
     }
     fn floor_reply(&mut self, text: &str, unix_ms: i64) -> bool {
         self.floor.consume(text, unix_ms)
@@ -154,7 +154,7 @@ struct Presence {
 }
 struct Peer {
     policy: Option<super::config::FloorPolicy>,
-    route: Route,
+    routes: Vec<Route>,
     link: Link<Adapter>,
     presence: Mutex<Presence>,
 }
@@ -169,20 +169,21 @@ impl Machines {
         cfg: &Config,
         db: Journal,
         stop: watch::Receiver<bool>,
-        make: impl Fn(&str) -> Route,
+        make: impl Fn(&str) -> Adapter,
     ) -> Result<Arc<Self>> {
         let keys = Keys::open(cfg)?;
         let peers = cfg
             .machines
             .keys()
             .map(|id| {
-                let route = make(id);
+                let adapter = make(id);
+                let routes = adapter.routes.values().cloned().collect();
                 (
                     id.clone(),
                     Arc::new(Peer {
                         policy: cfg.floors.get(id).cloned(),
-                        link: Link::new(id.clone(), route.journal(), keys.clone()),
-                        route,
+                        link: Link::new(id.clone(), adapter, keys.clone()),
+                        routes,
                         presence: Mutex::new(Presence {
                             active: None,
                             away: Some(now()),
@@ -204,22 +205,29 @@ impl Machines {
     }
     pub fn login(
         &self,
-        machine: &str,
+        route: &Route,
         cmd: crate::account_client::generated::AccountCommand,
         who: &str,
     ) -> Result<Option<crate::account_client::generated::LoginView>> {
-        let peer = self.peers.get(machine).context("unknown Machine")?;
+        let peer = self.peers.get(&route.machine).context("unknown Machine")?;
         let state = peer.presence.lock().unwrap();
         let active = state
             .active
             .filter(|_| state.away.is_none() && !*self.stop.borrow() && !self.db.needs_review());
-        peer.route.login().context("login unavailable")?.operate(
-            &peer.route,
-            cmd,
-            who,
-            active.is_some(),
-            &|c| active.is_some_and(|id| peer.link.login(id, c).is_ok()),
-        )
+        // Do not reserve a Google login while its connection lacks evidence.
+        // Link checks again at the write itself. Status remains available.
+        use crate::account_client::generated::AccountCommand;
+        let login = route.login().context("login unavailable")?;
+        let needs_floor = login.google()
+            && matches!(
+                cmd,
+                AccountCommand::BeginLogin(_) | AccountCommand::SubmitLoginCode(_)
+            );
+        let online = active.is_some()
+            && (!needs_floor || peer.link.floor_reader()(machine_link::Vendor::Google).is_ok());
+        login.operate(route, cmd, who, online, &|c| {
+            active.is_some_and(|id| peer.link.login(id, c).is_ok())
+        })
     }
     pub fn away(&self) -> BTreeMap<String, Option<u64>> {
         self.peers
@@ -306,7 +314,7 @@ impl Machines {
             peer.link
                 .receive(id, &text, now() as i64)
                 .map_err(|_| anyhow::anyhow!("proof refused"))?;
-            if let Some(login) = peer.route.login() {
+            for login in peer.routes.iter().filter_map(Route::login) {
                 login.disconnected();
                 login.inventory(&hello.plugins);
             }
@@ -337,19 +345,21 @@ impl Machines {
                                 let mut state=peer.presence.lock().unwrap();
                                 if state.active!=Some(id){return Err(Error::Stale)}
                                 peer.link.receive(id,&text,now() as i64)?;
-                                if floor {peer.route.wake();return Ok(())}
+                                if floor {for route in &peer.routes {route.wake();}return Ok(())}
                                 let decoded=machine_wire::decode(&text);
-                                if let Ok(MachineFrame::Event{event})=&decoded && let Some(login)=peer.route.login(){
-                                    let _=login.event(&peer.route,event,&text);
+                                if let Ok(MachineFrame::Event{event})=&decoded {
+                                    for route in &peer.routes {
+                                        if let Some(login)=route.login(){let _=login.event(route,event,&text);}
+                                    }
                                 }
                                 if let Ok(MachineFrame::Runtime{frame})=decoded{
                                     if matches!(frame,machine_wire::Frame::Welcome{..}) {
                                         state.away=None;
-                                        if let Some(login)=peer.route.login(){
+                                        for login in peer.routes.iter().filter_map(Route::login){
                                             let _=login.reconnect(&|c|peer.link.login(id,c).is_ok());
                                         }
                                     }
-                                    peer.route.wake();
+                                    for route in &peer.routes {route.wake();}
                                 }
                                 Ok::<_,Error>(())
                             }).await?.map_err(|_|anyhow::anyhow!("link closed"))?;
@@ -384,7 +394,7 @@ impl Drop for Session {
         let mut state = self.peer.presence.lock().unwrap();
         if state.active == Some(self.id) {
             let _ = self.peer.link.disconnect(self.id);
-            if let Some(login) = self.peer.route.login() {
+            for login in self.peer.routes.iter().filter_map(Route::login) {
                 login.disconnected()
             }
             state.active = None;

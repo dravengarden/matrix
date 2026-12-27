@@ -118,7 +118,35 @@ impl Joined {
                 },
             }));
         }
+        if let Some(input_id) = self
+            .db
+            .read_with(|tx| machine::answer_refusal(tx, session))?
+        {
+            return Ok(Some(InputIssue {
+                input_id,
+                state: IssueState::Held,
+                reason:
+                    "The model refused to answer. Review this session before continuing its queue."
+                        .into(),
+            }));
+        }
         if let Some(v) = self.db.read_with(|tx| machine::view(tx, session))? {
+            if v.crashed && !v.exited && !v.unreachable {
+                if let Some(n) = v.uncertain_sequence {
+                    return Ok(Some(InputIssue {
+                        input_id: format!("worker:{}", v.binding.epoch),
+                        state: IssueState::Held,
+                        reason: format!(
+                            "Worker crashed, still running. Action {n} has an uncertain outcome. Only a person can acknowledge it by choosing End."
+                        ),
+                    }));
+                }
+                return Ok(Some(InputIssue {
+                    input_id: format!("worker:{}", v.binding.epoch),
+                    state: IssueState::Held,
+                    reason: "Worker crashed, still running. End the worker before resuming.".into(),
+                }));
+            }
             if !Self::permits_launch(&reg.provider, &v.binding.launch.provider) {
                 return Ok(Some(InputIssue {
                     input_id: format!("provider:{}", v.binding.epoch),
@@ -127,7 +155,7 @@ impl Joined {
                         .into(),
                 }));
             }
-            if v.uncertain_effect && !v.exited {
+            if v.uncertain_effect && !v.exited && !v.unreachable {
                 return Ok(Some(InputIssue {
                     input_id: format!("uncertain:{}",v.binding.epoch),
                     state: IssueState::Held,
@@ -154,6 +182,9 @@ impl Joined {
                     state: IssueState::Held,
                     reason: format!("Machine start failed. {detail}"),
                 }));
+            }
+            if v.worker_limit {
+                return Ok(Some(InputIssue {input_id:format!("worker:{}",v.binding.epoch),state:IssueState::Held,reason:"Machine connection has reached its limit of 64 live workers. End an idle worker to free a slot.".into()}));
             }
             if v.worker_fault {
                 return Ok(Some(InputIssue {
@@ -220,7 +251,7 @@ impl Joined {
     pub(super) fn blocked(&self, session: &str) -> Result<bool> {
         if self
             .db
-            .read_with(|tx| machine::unbound(tx, session))?
+            .read_with(|tx| machine::pending_review(tx, session))?
             .is_some()
         {
             return Ok(true);
@@ -382,10 +413,13 @@ impl Joined {
                 break;
             }
             for actor in actors {
-                if let Some(session) = actor.strip_prefix("session:") {
+                if let Some(session) = actor.strip_prefix("session:")
+                    && self.owns(session)?
+                {
                     work.entry(session.into()).or_default();
                 }
                 if let Some(session) = actor.strip_prefix("end:")
+                    && self.owns(session)?
                     && self.drain_control(&actor, now).is_err()
                 {
                     self.dispatch_status(session, true)?;
@@ -409,6 +443,9 @@ impl Joined {
             }
             for entry in page {
                 cursor = entry.ordinal;
+                if !self.owns(&entry.session)? {
+                    continue;
+                }
                 work.entry(entry.session).or_default().push(entry.epoch);
             }
         }
@@ -504,6 +541,7 @@ fn execution_offline_is_visible() -> Result<()> {
     };
     assert!(network.place("worker", &mut launch).is_err());
     let reg = Registration {
+        scope: None,
         owner: Principal::Person("owner".into()),
         provider: "fixture".into(),
         digest: "digest".into(),
@@ -536,6 +574,7 @@ async fn only_a_person_can_dismiss_the_exact_unknown_tool_result() -> Result<()>
     let person = Principal::Person("owner".into());
     let agent = Principal::Agent("n-other".into());
     let reg = Registration {
+        scope: None,
         owner: person.clone(),
         provider: "fixture".into(),
         digest: "digest".into(),

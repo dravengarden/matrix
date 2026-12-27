@@ -69,7 +69,7 @@ fn target(
                 || (!v.exited
                     && !v.worker_fault
                     && v.binding.worker.is_some()
-                    && (v.unreachable || v.ready.is_some())
+                    && (v.crashed || v.unreachable || v.ready.is_some())
                     && v.turn.as_deref().is_none_or(|t| t == id)
                     && super::anyway::latest(tx, session, &v)?.as_deref() == Some(id))
                 || ((active || v.exited)
@@ -219,7 +219,8 @@ impl Joined {
     ) -> Result<()> {
         let s = &q.session;
         let worker = v.end_epoch();
-        let cancel = !v.unreachable && v.turn.as_ref() == Some(&q.attempt_id);
+        let personal = input_id == command(&q.operation);
+        let cancel = !v.unreachable && !v.crashed && v.turn.as_ref() == Some(&q.attempt_id);
         let actor = format!("end:{s}");
         let rev = self
             .db
@@ -255,6 +256,11 @@ impl Joined {
                      AND EXISTS(SELECT 1 FROM attempts WHERE attempt_id=service_ends.effect)",
                     (s, v.binding.epoch, worker, &q.attempt_id, &id, v.exited),
                 )?==1, "worker not resolved");
+                if personal && v.crashed && let Some(n)=v.uncertain_sequence {
+                    let mut granted=v.clone();
+                    granted.drain_ack=Some((id.clone(),n));
+                    machine::save(tx,Some(v),&granted)?;
+                }
                 exited(tx, v)
             },
         )?;
@@ -281,7 +287,11 @@ impl Joined {
 
     fn end_suspended(&self, s: &str, bytes: &[u8]) -> Result<()> {
         let v: View = serde_json::from_slice(bytes)?;
-        if v.binding.account != self.scope || v.binding.worker.is_none() || v.exited {
+        if v.binding.account != self.scope
+            || v.binding.worker.is_none()
+            || v.exited
+            || (v.crashed && v.uncertain_effect)
+        {
             return Ok(());
         }
         let target = match &v.turn {
@@ -362,7 +372,7 @@ impl Joined {
                     !v.exited
                         && v.binding.epoch == epoch
                         && v.binding.worker.as_deref() == Some(worker)
-                        && (v.turn.is_none() || v.unreachable),
+                        && (v.turn.is_none() || v.unreachable || v.crashed),
                     "worker changed"
                 );
                 ensure!(
@@ -380,25 +390,31 @@ impl Joined {
 
     // A claimed cancel disappears from the unclaimed sweep. Recover the
     // next step from the durable End even when no other effects are waiting.
+    // An unsent cancel can instead have been claimed as the drain itself
+    // after a crash. Its ID still starts with cancel but no step follows.
     pub(super) fn continue_ends(&self, pending: &mut Vec<String>) -> Result<()> {
         let controls = self.db.read_with(|tx| {
             let mut stmt = tx.prepare(
                 "SELECT e.session,e.epoch,e.effect,e.worker FROM service_ends e
                 JOIN service_runs r USING(session,epoch) JOIN attempts a ON a.attempt_id=e.effect
-                WHERE r.exited=0 AND e.effect GLOB 'cancel:*' AND a.scope=?",
+                WHERE r.exited=0 AND e.effect GLOB 'cancel:*' AND a.scope=?
+                AND NOT EXISTS (SELECT 1 FROM link_targets WHERE id=e.effect AND action=?)",
             )?;
             let mut controls = Vec::new();
-            for row in stmt.query_map([&self.scope], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, u64>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                ))
-            })? {
+            for row in stmt.query_map(
+                (&self.scope, serde_json::to_vec(&Action::Hibernate)?),
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, u64>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                    ))
+                },
+            )? {
                 let entry = row?;
                 if machine::view(tx, &entry.0)?
-                    .is_some_and(|v| !v.exited && (v.turn.is_none() || v.unreachable))
+                    .is_some_and(|v| !v.exited && (v.turn.is_none() || v.unreachable || v.crashed))
                 {
                     controls.push(entry);
                 }

@@ -57,12 +57,18 @@ async fn first_prompt(queued: bool) -> Result<(Lab, Line, Machine, Connection, S
 #[tokio::test]
 #[ignore = "staged Pack"]
 async fn hard_kill_running() -> Result<()> {
-    killed("running").await
+    anyway::detached(false, false, true).await
 }
 #[tokio::test]
 #[ignore = "staged Pack"]
 async fn hard_kill_idle() -> Result<()> {
-    killed("idle").await
+    anyway::detached(true, false, true).await
+}
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn exited_snapshot_keeps_late_evidence() -> Result<()> {
+    killed("idle").await?;
+    killed("running").await
 }
 #[tokio::test]
 #[ignore = "staged Pack"]
@@ -81,8 +87,8 @@ async fn killed(turn: &str) -> Result<()> {
     lab.service.recover(7).await?;
     let raw = match turn {
         "unknown" => snap("broker-n-a", 0, "crashed"),
-        "idle" => snap("w", 3, "crashed"),
-        _ => snap("w", 2, "crashed"),
+        "idle" => snap("w", 3, "exited"),
+        _ => snap("w", 2, "exited"),
     };
     peer.deliver(&link, c, &raw, 8).unwrap();
     link.disconnect(c).unwrap();
@@ -180,7 +186,7 @@ async fn killed(turn: &str) -> Result<()> {
         peer.deliver(
             &link,
             c,
-            &event(n, json!({"event":"status","state":"crashed"})),
+            &event(n, json!({"event":"status","state":"exited"})),
             10,
         )
         .unwrap();
@@ -624,5 +630,112 @@ async fn recorded_question_answers_the_exact_worker_request() -> Result<()> {
     assert_eq!(answer["command"], "permission");
     assert_eq!(answer["request_id"], r#""ask""#);
     assert_eq!(answer["option_id"], "yes");
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn cb_crash_is_live_until_drain_proof() -> Result<()> {
+    use service::http::Backend;
+    for held in [false, true] {
+        let (lab, link, peer, c, id) = prompt().await?;
+        peer.deliver(&link, c, &started(1, &id), 5).unwrap();
+        peer.deliver(&link, c, &ended(2, &id), 6).unwrap();
+        peer.deliver(
+            &link,
+            c,
+            &event(3, json!({"event":"status","state":"crashed"})),
+            7,
+        )
+        .unwrap();
+        lab.service.recover(8).await?;
+        let h = history(&lab.service).await?;
+        assert!(
+            h["summary"]["issue"]["reason"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("crashed, still running"),
+            "{h}"
+        );
+        assert!(
+            lab.service
+                .execute(
+                    Caller::Person {
+                        subject: "reader".into()
+                    },
+                    serde_json::from_value(
+                        json!({"tag":"resume","operation":"bad","session":SESSION})
+                    )?
+                )
+                .await
+                .is_err()
+        );
+        assert!(link.bind(next_epoch()).is_err());
+        call(
+            &lab.service,
+            json!({"tag":"prompt","session":SESSION,"operation":"queued","text":"keep me"}),
+        )
+        .await?;
+        let queued = history(&lab.service).await?;
+        assert_eq!(queued["items"][1]["text"], "keep me");
+        assert!(
+            matches!(
+                queued["items"][1]["state"]["tag"].as_str(),
+                Some("held" | "waiting")
+            ),
+            "{queued}"
+        );
+        drop(link);
+        let lab = lab.reopen();
+        let adapter = account::adapter(lab.db.clone(), lab.service.clone(), lab.store.clone());
+        if held {
+            adapter
+                .authority()
+                .signal(
+                    "fixture",
+                    account_authority::Signal {
+                        name: "suspended".into(),
+                        group: None,
+                        login: None,
+                        for_ms: None,
+                    },
+                )
+                .unwrap();
+        }
+        let link = Link::new("node".into(), adapter, lab.store.clone());
+        let mut w = worker(3);
+        w["state"] = json!("crashed");
+        let c = open(&link, &peer, "reopened", vec![w]);
+        let s = &lab.service;
+        s.recover(9).await?;
+        if !held {
+            call(
+                s,
+                json!({"tag":"end_worker","operation":"end","session":SESSION,"attempt_id":id}),
+            )
+            .await?;
+        }
+        let request = s.reserve(SESSION)?.unwrap();
+        unknown(request.send(&link).await?);
+        let commands = peer.commands();
+        assert_eq!(commands.len(), 3);
+        assert_eq!(commands[2]["command"], "drain_crashed_worker");
+        assert_eq!(commands[2]["acknowledged_uncertain_sequence"], 0);
+        assert_eq!(commands[2]["worker_epoch"], "w");
+        let replies = peer.replies();
+        assert_eq!(replies.len(), 2);
+        peer.deliver(&link, c, &replies[0], 10).unwrap();
+        let stale = replies[1].replace("\"worker_epoch\":\"w\"", "\"worker_epoch\":\"old\"");
+        assert_ne!(stale, replies[1]);
+        peer.deliver(&link, c, &stale, 11).unwrap();
+        s.recover(11).await?;
+        assert!(link.bind(next_epoch()).is_err());
+        assert!(s.reserve(SESSION)?.is_none());
+        peer.deliver(&link, c, &replies[1], 12).unwrap();
+        s.recover(13).await?;
+        assert!(s.end_target(SESSION)?.is_none());
+        assert!(lab.state().sessions[SESSION].start.is_none());
+        assert_eq!(peer.commands().len(), 3);
+    }
     Ok(())
 }

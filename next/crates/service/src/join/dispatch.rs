@@ -213,6 +213,20 @@ impl Joined {
             };
             (epoch, action)
         };
+        // A worker event may advance a previously queued prompt. Authorize
+        // the original command, never the event or a Pack-supplied label.
+        if matches!(action, Action::Start | Action::Prompt(_))
+            && self.person_only(&reg.provider, Some(&reg.digest))
+        {
+            let source = item.as_deref().unwrap_or(&turn.input_id);
+            let person = if let Some(i) = intake.filter(|i| i.id == source) {
+                i.caller.signed_in()
+            } else {
+                self.db
+                    .read_with(|tx| machine::person_command(tx, session, source))?
+            };
+            ensure!(person, "person required");
+        }
         Ok(Checked {
             reference: AttemptRef {
                 attempt_id: id.clone(),
@@ -269,7 +283,17 @@ impl Joined {
 
     /// Each sweep includes effects from earlier turns, even after a restart.
     pub fn reserve(&self, session: &str) -> Result<Option<Reservation>> {
+        if !self.owns(session)? {
+            return Ok(None);
+        }
         let ending = self.pending_end(session)?;
+        if ending.is_none()
+            && self.db.read_with(|tx| {
+                Ok(machine::view(tx, session)?.is_some_and(|v| v.crashed && !v.exited))
+            })?
+        {
+            return Ok(None);
+        }
         let blocked = self.blocked(session)?;
         let actor = if ending.is_some() {
             format!("end:{session}")
@@ -319,6 +343,14 @@ impl Joined {
         {
             return Ok(None);
         }
+        if matches!(effect.kind.as_str(), "start_worker" | "write_prompt")
+            && self.person_only(&reg.provider, Some(&reg.digest))
+            && !self
+                .db
+                .read_with(|tx| machine::person_command(tx, session, &pending.item))?
+        {
+            return Ok(None);
+        }
         if effect.kind == "start_worker" && !matches!((self.gate)(session), StartGate::Open) {
             return Ok(None);
         }
@@ -329,6 +361,15 @@ impl Joined {
                 return Ok(None);
             };
             Some(pin)
+        } else {
+            None
+        };
+        let drain = if effect.kind == "end_cancel" {
+            self.db.read_with(|tx| {
+                Ok(machine::view(tx, session)?
+                    .filter(|v| v.crashed || v.unreachable)
+                    .map(|v| v.end_epoch()))
+            })?
         } else {
             None
         };
@@ -344,7 +385,7 @@ impl Joined {
                     epoch: *epoch,
                     attempt_id: id.clone(),
                 },
-                action: if effect.kind == "end_cancel" {
+                action: if effect.kind == "end_cancel" && drain.is_none() {
                     Action::Cancel
                 } else {
                     Action::Hibernate
@@ -373,7 +414,7 @@ impl Joined {
             actor,
             item: pending.item,
             target: if let Some((_, _, worker)) = &ending {
-                Some(worker.clone())
+                Some(drain.unwrap_or_else(|| worker.clone()))
             } else if effect.kind == "stop" {
                 Some(string(&serde_json::from_str(&effect.payload)?, "running")?.into())
             } else {
@@ -415,6 +456,11 @@ impl Joined {
             }
             for row in page {
                 cursor = row.cursor;
+                if let Some((_, id)) = row.actor.split_once(':')
+                    && !self.owns(id)?
+                {
+                    continue;
+                }
                 let (session, eligible) = if let Some(id) = row.actor.strip_prefix("end:") {
                     (id, self.pending_end(id).map(|v| v.is_some()))
                 } else if let Some(id) = row.actor.strip_prefix("session:") {
@@ -473,9 +519,9 @@ impl Joined {
         self.dispatch.notify_one();
     }
 
-    async fn dispatch_one<R: MachineRoute>(
+    async fn dispatch_one<L: machine_link::Ledger>(
         &self,
-        link: &machine_link::Link<MachineJournal<R>>,
+        link: &machine_link::Link<L>,
         session: &str,
         held: bool,
         bind: &impl Fn(&machine_link::Request) -> bool,
@@ -507,9 +553,9 @@ impl Joined {
         self.dispatch_bound(link, stop, |_| true).await
     }
 
-    pub(crate) async fn dispatch_bound<R: MachineRoute>(
+    pub(crate) async fn dispatch_bound<L: machine_link::Ledger>(
         &self,
-        link: &machine_link::Link<MachineJournal<R>>,
+        link: &machine_link::Link<L>,
         mut stop: tokio::sync::watch::Receiver<bool>,
         bind: impl Fn(&machine_link::Request) -> bool,
     ) -> Result<()> {

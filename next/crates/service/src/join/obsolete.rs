@@ -197,6 +197,9 @@ impl Joined {
                 return Ok(());
             };
             cursor = index;
+            if !self.owns(&session)? {
+                continue;
+            }
             if self.finish_one(&session, &id, proof).is_err() {
                 self.dispatch_status(&session, true)?;
                 pending.push(session);
@@ -236,6 +239,9 @@ impl Joined {
                 else {
                     continue;
                 };
+                if !self.owns(session)? {
+                    continue;
+                }
                 match self.retire(session, &p) {
                     Ok(true) => {
                         changed.insert((session.to_owned(), p.actor.starts_with("end:")));

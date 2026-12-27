@@ -18,12 +18,15 @@ pub struct Config {
     pub backup: PathBuf,
     pub witness: PathBuf,
     pub public_name: String,
+    pub(super) service_id: String,
     pub page: PathBuf,
     pub signin: signin::Config,
     pub scope: String,
     #[serde(default)]
     pub(super) floors: BTreeMap<String, FloorPolicy>,
     pub(super) execution: Option<crate::execution::Target>,
+    #[serde(default)]
+    pub(super) accounts: BTreeMap<String, super::storage::Account>,
     pub machines: BTreeMap<String, String>,
     pub(super) account: Option<super::storage::Account>,
     plugins: Vec<Plugin>,
@@ -34,6 +37,8 @@ pub struct Config {
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct FloorPolicy {
+    #[serde(default)]
+    pub anthropic: bool,
     pub path: PathBuf,
     pub digest: String,
 }
@@ -70,6 +75,15 @@ impl Config {
     pub fn read(path: &Path) -> Result<Self> {
         let cfg: Self = serde_json::from_slice(&fs::read(path)?)
             .map_err(|_| anyhow::anyhow!("missing or invalid configuration field"))?;
+        ensure!(
+            cfg.service_id
+                .strip_prefix("svc-")
+                .is_some_and(|id| id.len() == 32
+                    && id
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))),
+            "invalid service id"
+        );
         ensure!(
             cfg.signin.public_origin == format!("https://{}", cfg.public_name)
                 && cfg.signin.state_dir.is_absolute()
@@ -128,6 +142,7 @@ impl Config {
                     && digest(&p.digest)),
             "invalid Machine floor placement"
         );
+        anthropic_machine(&cfg.floors)?;
         for (id, token) in &cfg.machines {
             ensure!(
                 crate::id("machine", id).is_ok() && digest(token) && used.insert(token),
@@ -151,8 +166,29 @@ impl Config {
                 "invalid execution route"
             );
         }
-        if let Some(account) = &cfg.account {
+        ensure!(
+            !cfg.accounts.contains_key(&cfg.scope),
+            "duplicate account scope"
+        );
+        let mut names = BTreeSet::new();
+        for (scope, account) in cfg
+            .account
+            .iter()
+            .map(|a| (&cfg.scope, a))
+            .chain(&cfg.accounts)
+        {
+            if scope != &cfg.scope || !cfg.accounts.is_empty() {
+                ensure!(
+                    !scope.is_empty()
+                        && scope.len() <= 48
+                        && scope
+                            .bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c)),
+                    "invalid account scope"
+                );
+            }
             account.validate(&cfg)?;
+            ensure!(names.insert(account.uuid()), "repeated named account");
         }
         Ok(cfg)
     }
@@ -219,4 +255,30 @@ impl Config {
         ensure!(provider, "no Machine program");
         Ok(catalog)
     }
+}
+
+// A service with no Anthropic placement can still serve other vendors.
+pub(super) fn anthropic_machine(floors: &BTreeMap<String, FloorPolicy>) -> Result<Option<&str>> {
+    let mut ids = floors
+        .iter()
+        .filter(|(_, p)| p.anthropic)
+        .map(|(id, _)| id.as_str());
+    let first = ids.next();
+    ensure!(ids.next().is_none(), "Only one Machine may serve Anthropic");
+    Ok(first)
+}
+
+#[test]
+fn anthropic_placement_is_unique() {
+    let policy = |anthropic| FloorPolicy {
+        path: "/fixture".into(),
+        digest: "a".repeat(64),
+        anthropic,
+    };
+    let mut floors = BTreeMap::from([("first".into(), policy(false))]);
+    assert_eq!(anthropic_machine(&floors).unwrap(), None);
+    floors.insert("second".into(), policy(true));
+    assert_eq!(anthropic_machine(&floors).unwrap(), Some("second"));
+    floors.insert("third".into(), policy(true));
+    assert!(anthropic_machine(&floors).is_err());
 }

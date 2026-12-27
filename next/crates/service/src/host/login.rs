@@ -20,7 +20,10 @@ use std::sync::{
 #[derive(Default)]
 struct Live {
     installed: bool,
-    challenge: Option<(String, String, String, u64)>,
+    challenge: Option<(String, String, Option<String>, u64)>,
+    // A browser challenge belongs only to the line that sent the begin.
+    awaiting_browser: Option<String>,
+    unsupported_address: bool,
     query: Option<(String, ProfileCheck)>,
     cancel: Option<(String, String)>,
     reason: Option<(String, String)>,
@@ -52,7 +55,7 @@ impl Login {
         let b = Binding::new(a);
         let r = &package.desired().release;
         ensure!(
-            r.plugin_id == "codex"
+            matches!(r.plugin_id.as_str(), "codex" | "antigravity")
                 && r.plugin_id == b.provider
                 && r.plugin_version == b.provider_version
                 && r.artifact_digest == b.generation_digest
@@ -82,8 +85,8 @@ impl Login {
             live: Mutex::default(),
         })
     }
-    pub fn store(&self) -> Journal {
-        self.records.store()
+    pub fn store<'a>(db: Journal, logins: impl Iterator<Item = &'a Self>) -> Journal {
+        Records::store(db, logins.map(|l| &l.records))
     }
     pub fn current(&self) -> Option<u64> {
         let n = self.generation.load(Ordering::Acquire);
@@ -105,7 +108,9 @@ impl Login {
         *self.live.lock().unwrap() = Live::default()
     }
     fn native(&self, row: &Row) -> Result<provider_plugins::Native> {
-        ensure!(self.binding == row.binding, "provider changed during login");
+        let mut expected = self.binding.clone();
+        expected.adopted = row.binding.adopted;
+        ensure!(expected == row.binding, "provider changed during login");
         self.package
             .login(
                 row.id.clone(),
@@ -127,13 +132,15 @@ impl Login {
         Ok(())
     }
     pub fn reconnect(&self, send: &SendFrame) -> Result<()> {
+        let mut live = self.live.lock().unwrap();
         if let Some(row) = self.records.read(None)?.filter(Row::open) {
-            self.observe(&row, &mut self.live.lock().unwrap(), send)?;
+            self.observe(&row, &mut live, send)?;
         }
         Ok(())
     }
     fn begin(
         &self,
+        adopt: Option<u64>,
         id: &str,
         who: &str,
         route: &Route,
@@ -159,11 +166,14 @@ impl Login {
                 .get(&self.binding.machine)
                 .map_or(0, |l| l.generation),
         );
-        let row = self.records.reserve(id, who, &self.binding, floor)?;
+        let row = self.records.reserve(id, who, &self.binding, floor, adopt)?;
         *live = Live {
             installed: true,
             ..Default::default()
         };
+        if adopt.is_some() {
+            return self.observe(&row, live, send);
+        }
         let (frame, _) = self
             .native(&row)?
             .begin(
@@ -173,9 +183,15 @@ impl Login {
             .map_err(anyhow::Error::msg)?;
         let begin = command(frame)?;
         if send(begin) {
-            self.records.mark(&row, "sent")?
+            self.records.mark(&row, "sent")?;
+            if self.google() {
+                live.awaiting_browser = Some(row.id);
+            }
         }
         Ok(())
+    }
+    pub fn google(&self) -> bool {
+        self.binding.provider == "antigravity"
     }
     pub fn operate(
         &self,
@@ -186,24 +202,106 @@ impl Login {
         send: &SendFrame,
     ) -> Result<Option<LoginView>> {
         let mut live = self.live.lock().unwrap();
+        let adoption_only =
+            self.google() && !who.strip_prefix("person:").is_some_and(|s| !s.is_empty());
+        if adoption_only {
+            ensure!(
+                matches!(
+                    cmd,
+                    Command::AdoptLogin(_) | Command::LoginStatus(_) | Command::CancelLogin(_)
+                ),
+                "signed-in person required"
+            );
+        }
         let id = match &cmd {
-            Command::BeginLogin(q) => {
-                if self.records.read(Some(&q.operation))?.is_none() {
+            Command::AdoptLogin(q) => {
+                ensure!(
+                    q.account_id == self.binding.account_id.as_str() && q.generation > 0,
+                    "wrong account"
+                );
+                if let Some(row) = self.records.read(Some(&q.request_id))? {
+                    ensure!(
+                        row.binding.adopted && row.generation == q.generation && row.who == who,
+                        "different adoption"
+                    );
+                    if online && row.open() {
+                        self.observe(&row, &mut live, send)?
+                    }
+                } else {
                     ensure!(online, "Machine offline");
-                    self.begin(&q.operation, who, route, &mut live, send)?;
+                    ensure!(self.current().is_none(), "login already present");
+                    self.begin(
+                        Some(q.generation),
+                        &q.request_id,
+                        who,
+                        route,
+                        &mut live,
+                        send,
+                    )?;
+                }
+                Some(q.request_id.as_str())
+            }
+            Command::BeginLogin(q) => {
+                if let Some(previous) = self.records.read(Some(&q.operation))? {
+                    ensure!(!previous.binding.adopted, "different operation");
+                } else {
+                    ensure!(online, "Machine offline");
+                    self.begin(None, &q.operation, who, route, &mut live, send)?;
                 }
                 Some(q.operation.as_str())
             }
+            Command::SubmitLoginCode(q) => Some(q.request_id.as_str()),
             Command::LoginStatus(q) => q.request_id.as_deref(),
             Command::CancelLogin(q) => Some(q.request_id.as_str()),
             _ => anyhow::bail!("unsupported login command"),
         };
-        let Some(row) = self.records.read(id)? else {
+        let Some(mut row) = self.records.read(id)? else {
             ensure!(id.is_none(), "unknown login");
             return Ok(None);
         };
         ensure!(row.who == who, "different requester");
-        if row.open() && online {
+        ensure!(
+            !adoption_only || row.binding.adopted,
+            "signed-in person required"
+        );
+        if let Command::SubmitLoginCode(q) = &cmd {
+            ensure!(
+                online
+                    && live.installed
+                    && row.binding.provider == "antigravity"
+                    && live.cancel.is_none()
+                    && view(&row, &mut live, now()).input_required == Some(true),
+                "no active browser challenge"
+            );
+            self.native(&row)?;
+            ensure!(
+                route
+                    .authority
+                    .state(&route.scope)
+                    .is_ok_and(|s| s.owner == ac::Owner::New),
+                "account not open"
+            );
+            let code = q.code.trim();
+            ensure!(
+                q.code.len() <= 4096 && !code.is_empty() && !code.contains(['\r', '\n', '\0']),
+                "invalid code"
+            );
+            // Consume before transport. Even an uncertain write is never repeated.
+            live.challenge = None;
+            ensure!(
+                send(Out::SubmitLoginCode {
+                    request_id: row.id.clone(),
+                    code: code.into()
+                }),
+                "submission unconfirmed"
+            );
+        }
+        if row.open() && row.binding.adopted && matches!(cmd, Command::CancelLogin(_)) {
+            self.records.cancel_adoption(&row)?;
+            live.query = None;
+            live.reason = None;
+            row.state = "cancelled".into();
+        } else if row.open() && online {
             match cmd {
                 Command::LoginStatus(_) => {
                     let _ = self.observe(&row, &mut live, send);
@@ -215,6 +313,7 @@ impl Login {
                         login_request_id: row.id.clone(),
                     }) {
                         live.cancel = Some((key, row.id.clone()));
+                        live.awaiting_browser = None;
                         live.challenge = None;
                     }
                 }
@@ -235,7 +334,38 @@ impl Login {
         let Some(row) = self.records.read(None)?.filter(Row::open) else {
             return Ok(());
         };
+        if row.binding.adopted && !matches!(event, Event::NativeProfileObserved { .. }) {
+            return Ok(());
+        }
         match event {
+            Event::LoginChallenge {
+                request_id,
+                provider,
+                verification_url,
+                input_required: true,
+                secret_input: false,
+                expires_at_ms,
+                ..
+            } if provider == "antigravity"
+                && provider == &row.binding.provider
+                && request_id == &row.id
+                && live.awaiting_browser.as_ref() == Some(request_id)
+                && live.cancel.is_none() =>
+            {
+                // Keep the reason through profile polls without retaining the address.
+                live.unsupported_address = !google_address(verification_url);
+                if live.unsupported_address {
+                    return Ok(());
+                }
+                live.awaiting_browser = None;
+                live.challenge = Some((
+                    row.id,
+                    verification_url.clone(),
+                    None,
+                    (*expires_at_ms).max(0) as u64,
+                ));
+                return Ok(());
+            }
             Event::LoginChallenge {
                 request_id,
                 provider,
@@ -246,6 +376,7 @@ impl Login {
                 expires_at_ms,
                 ..
             } if request_id == &row.id
+                && provider == "codex"
                 && provider == &row.binding.provider
                 && live.cancel.is_none()
                 && matches!(
@@ -258,7 +389,7 @@ impl Login {
                 live.challenge = Some((
                     row.id,
                     verification_url.clone(),
-                    code.clone(),
+                    Some(code.clone()),
                     (*expires_at_ms).max(0) as u64,
                 ));
                 return Ok(());
@@ -281,6 +412,14 @@ impl Login {
                 detail,
                 ..
             } if request_id == &row.id => {
+                // The code acknowledgement reuses the begin ID. A refused code
+                // cannot settle the login while its profile may still arrive.
+                if self.google()
+                    && detail.as_deref() == Some("login request is not accepting a code")
+                {
+                    live.reason = Some((row.id, "Code refused. Check sign-in status.".into()));
+                    return Ok(());
+                }
                 self.fail(&row, &mut live, detail.as_deref())?;
             }
             Event::LoginState {
@@ -372,6 +511,22 @@ impl Login {
         Ok(())
     }
 }
+fn google_address(url: &str) -> bool {
+    url.len() <= 8192
+        && url
+            .bytes()
+            .all(|b| b.is_ascii_graphic() && !matches!(b, b'#' | b'\\'))
+        && [
+            "https://accounts.google.com/o/oauth2/v2/auth?",
+            "https://accounts.google.com/o/oauth2/auth?",
+        ]
+        .iter()
+        .any(|prefix| {
+            url.strip_prefix(prefix)
+                .is_some_and(|query| !query.is_empty())
+        })
+}
+
 fn view(row: &Row, live: &mut Live, time: u64) -> LoginView {
     let mut v = LoginView {
         request_id: row.id.clone(),
@@ -389,6 +544,9 @@ fn view(row: &Row, live: &mut Live, time: u64) -> LoginView {
         v.detail = Some(reason.clone())
     }
     if row.open() {
+        if live.unsupported_address && live.awaiting_browser.as_ref() == Some(&row.id) {
+            v.detail = Some("Unrecognized Google sign-in address. Cancel this sign-in.".into());
+        }
         let limit = row.created.saturating_add(900_000);
         if let Some((id, url, code, end)) = &live.challenge
             && id == &row.id
@@ -396,8 +554,8 @@ fn view(row: &Row, live: &mut Live, time: u64) -> LoginView {
             && time < limit.min(*end)
         {
             v.verification_url = Some(url.clone());
-            v.user_code = Some(code.clone());
-            v.input_required = Some(false);
+            v.user_code = code.clone();
+            v.input_required = Some(code.is_none());
             v.expires_at_ms = limit.min(*end);
         } else {
             live.challenge = None;

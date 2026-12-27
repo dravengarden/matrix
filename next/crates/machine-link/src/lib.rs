@@ -8,8 +8,9 @@ mod wire;
 
 use actor_contract::{AnswerPermission, Attempt, Outcome, Page, Unknown, UnknownTag, WorkerLink};
 pub const FLOOR_PREFIX: &str = "matrix.egress_facts.v1:";
-pub use connection::google;
-pub type FloorCheck = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
+pub use connection::vendor;
+pub use machine_floor::Vendor;
+pub type FloorCheck = Arc<dyn Fn(Vendor) -> Result<(), String> + Send + Sync>;
 pub use connection::execution::{Execution, Line};
 pub use connection::{Challenge, Connection, Link, Trust};
 pub use view::{Action, Receipt, Request, Session, View, question_key};
@@ -22,7 +23,7 @@ use std::sync::Arc;
 /// Dropping the channel must close its transport and release a blocked reader.
 /// The link drops it on silence, replacement or explicit disconnection.
 pub trait Channel: account_authority::Stream + Send {
-    fn google(&self) -> Result<(), String> {
+    fn floor(&self, _vendor: Vendor) -> Result<(), String> {
         Err("Missing Machine floor policy".into())
     }
     fn refresh_floor(&mut self) -> Result<Option<std::time::Duration>, Error> {
@@ -82,21 +83,12 @@ pub type CheckGone =
 /// mutation must compare the supplied binding and position in its transaction.
 /// A recorded outcome and its actor inbox entry always commit together.
 pub trait Ledger: Send {
-    fn execution(&self) -> Option<Arc<dyn Execution>> {
-        None
-    }
-    fn place(&self, _machine: &str, launch: &mut machine_wire::StartSession) -> Result<(), Error> {
-        if launch.execution_binding.is_some() {
-            return Err(Error::Untrusted);
-        }
-        Ok(())
-    }
+    fn execution(&self) -> Option<Arc<dyn Execution>>;
+    fn place(&self, machine: &str, launch: &mut machine_wire::StartSession) -> Result<(), Error>;
     type Guard: Gate;
     type Accounts: Store;
     type Time: Clock;
-    fn google_provider(&self, _session: &str) -> Result<bool, Error> {
-        Ok(false)
-    }
+    fn plugin_vendor(&self, session: &str) -> Result<Option<Vendor>, Error>;
     fn register_check(&self, _check: CheckGone) {}
     fn late(&self, _session: &str, _epoch: &str, _text: &str) -> Result<bool, Error> {
         Ok(false)
@@ -126,11 +118,11 @@ pub trait Ledger: Send {
     fn admission(&self, request: &Request) -> Result<Admission, Error>;
     /// Classify against the pinned program rules. Check the source and
     /// placement, never interpret an arbitrary error string as authority.
-    fn refusal(
+    fn refusals(
         &self,
         machine: &str,
         frame: &machine_wire::MachineFrame,
-    ) -> Result<Option<(String, Signal)>, Error>;
+    ) -> Result<Vec<(String, Signal)>, Error>;
     fn pending_report(&self) -> Result<Option<PendingReport>, Error>;
     fn reported(&mut self, report: &PendingReport) -> Result<(), Error>;
     fn bind(
@@ -207,10 +199,9 @@ impl<L: Ledger> Link<L> {
     /// attempt epoch and the worker's opaque epoch are distinct.
     pub fn bind(&self, session: Session) -> Result<(), Error> {
         self.with(|inner| {
-            if session.worker.is_none()
-                && (google(&session.launch.provider)
-                    || inner.ledger.google_provider(&session.launch.session_id)?)
-                && inner.google().is_err()
+            let vendor = inner.required(&session.launch)?;
+            if (session.worker.is_none() || vendor == Some(Vendor::Anthropic))
+                && inner.floor(vendor).is_err()
             {
                 return Err(Error::Untrusted);
             }

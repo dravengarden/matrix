@@ -67,6 +67,7 @@ impl<L: Ledger> Inner<L> {
             } else if !old.exited
                 && old.binding.worker.is_none()
                 && next.binding.worker.is_some()
+                && old.retired_through.is_none()
                 && next.binding.worker != old.previous_worker
                 && self
                     .workers
@@ -413,11 +414,15 @@ impl<L: Ledger> Inner<L> {
                 next.permissions.remove(request_id);
             }
             Some(Event::Status {
-                state: WorkerState::Exited | WorkerState::Crashed,
+                state: WorkerState::Exited,
                 ..
             }) => {
                 report = self.exit(&mut next)?;
             }
+            Some(Event::Status {
+                state: WorkerState::Crashed,
+                ..
+            }) => next.crashed = true,
             Some(Event::Status {
                 state: WorkerState::Draining,
                 ..
@@ -430,6 +435,9 @@ impl<L: Ledger> Inner<L> {
         let pending = report.as_ref().map(|(a, what)| Self::report(v, a, *what));
         self.ledger
             .commit_with(source, v, &next, written, pending)?;
+        if next.exited {
+            self.retire(&v.binding.launch.session_id);
+        }
         if next.exited
             && !v.exited
             && let Some(router) = self.ledger.execution()

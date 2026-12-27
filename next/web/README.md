@@ -28,6 +28,22 @@ sends the hold ID and displayed reason once, then checks status on uncertainty.
 End targets the worker attempt supplied by the service. An accepted request
 does not prove the worker has exited.
 
+## Provider sign-in
+
+Open **Provider sign-in** in the session sidebar. The page reads the current
+status first. Only **Start sign-in** begins a login. After a lost answer,
+**Check status** uses the same request ID. Closing the dialog clears the
+challenge locally. **Cancel sign-in** requests cancellation and waits for
+the service to confirm it.
+
+The verification address and code are selectable text. The page never
+navigates to the address or saves the challenge in session history or
+browser storage. For Antigravity, paste the code returned by Google into this dialog and
+submit it once. The field clears immediately. Only a confirmed profile
+completes sign-in. Codex continues to display a device code instead.
+A newer login requires a new session to continue working. Earlier
+conversations stay readable.
+
 ## Local fixture
 
 This preview uses the generated service contract. Use only synthetic data.
