@@ -50,7 +50,7 @@ async fn missing_replay_after_worker_loss() -> Result<()> {
         let (link, _) = clocked(&lab);
         let c = open(&link, &peer, "two", vec![worker(4)]);
         if restart {
-            peer.deliver(&link, c, &snap("w", 5, "crashed"), 3).unwrap();
+            peer.deliver(&link, c, &snap("w", 5, "exited"), 3).unwrap();
         } else {
             link.disconnect(c).unwrap();
         }

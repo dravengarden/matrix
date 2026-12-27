@@ -255,7 +255,7 @@ async fn startup_exit_waits_for_ensure_reply_and_person() -> Result<()> {
     peer.deliver(
         &link,
         c,
-        &event(0, json!({"event":"status","state":"crashed"})),
+        &event(0, json!({"event":"status","state":"exited"})),
         4,
     )
     .unwrap();

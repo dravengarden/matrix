@@ -262,7 +262,7 @@ fn acknowledged(tx: &Transaction<'_>, scope: &str, s: &str, id: &str, v: &View) 
 pub(super) fn finish_hibernation(tx: &Transaction<'_>, v: &View) -> Result<()> {
     let s = &v.binding.launch.session_id;
     if !v.exited
-        && v.unreachable
+        && (v.unreachable || v.crashed)
         && !v.worker_fault
         && let Some(w) = &v.binding.worker
         && let Some(id) = tx

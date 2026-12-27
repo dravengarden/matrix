@@ -69,7 +69,7 @@ fn target(
                 || (!v.exited
                     && !v.worker_fault
                     && v.binding.worker.is_some()
-                    && (v.unreachable || v.ready.is_some())
+                    && (v.crashed || v.unreachable || v.ready.is_some())
                     && v.turn.as_deref().is_none_or(|t| t == id)
                     && super::anyway::latest(tx, session, &v)?.as_deref() == Some(id))
                 || ((active || v.exited)

@@ -309,7 +309,7 @@ async fn confirmed_exit_retires_old_effect_and_allows_cold_resume() -> Result<()
         s.reconnect(n);
         s.feed(&event(
             n,
-            json!({"event":"status","state":"crashed","detail":null}),
+            json!({"event":"status","state":"exited","detail":null}),
         ));
         let svc = &s.lab.service;
         svc.recover(10).await?;
@@ -423,7 +423,7 @@ async fn worker_exit_retires_unsent_person_end() -> Result<()> {
     assert!(s.lab.db.attempt(&id)?.is_none());
     s.feed(&event(
         2,
-        json!({"event":"status","state":"crashed","detail":null}),
+        json!({"event":"status","state":"exited","detail":null}),
     ));
     svc.recover(10).await?;
     s.retired(&id);

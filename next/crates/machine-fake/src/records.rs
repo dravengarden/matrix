@@ -401,7 +401,7 @@ impl Ledger for Store {
                         | RuntimeEvent::TurnEnded { .. }
                         | RuntimeEvent::PermissionRequest { .. }
                         | RuntimeEvent::Status {
-                            state: WorkerState::Exited | WorkerState::Crashed,
+                            state: WorkerState::Exited,
                             ..
                         }
                 ) {

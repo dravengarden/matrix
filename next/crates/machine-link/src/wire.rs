@@ -28,7 +28,8 @@ pub fn runtime(frame: Frame) -> MachineFrame {
 }
 
 pub fn live(worker: &WorkerSnapshot) -> bool {
-    !matches!(worker.state, WorkerState::Exited | WorkerState::Crashed)
+    worker.state != WorkerState::Exited
+        && worker.worker_epoch != format!("broker-{}", worker.session_id)
 }
 
 pub fn command(
@@ -61,7 +62,11 @@ pub fn command(
             || s.last_runtime_seq != stream.cursor()
             || s.uncertain_effect.is_some()
             || s.drain_requested
-            || !matches!(s.state, WorkerState::Running | WorkerState::Busy)
+            || (stream.crashed && req.action != Action::Hibernate)
+            || !matches!(
+                s.state,
+                WorkerState::Running | WorkerState::Busy | WorkerState::Crashed
+            )
         {
             return Err(Error::Stale);
         }
@@ -72,6 +77,24 @@ pub fn command(
             && s.pending_prompt_count == 0
             && s.pending_permissions.is_empty();
         match &req.action {
+            Action::Hibernate
+                if s.state == WorkerState::Crashed
+                    && !s.crashed_drain_active
+                    && stream.turn().is_none()
+                    && stream.permissions.is_empty()
+                    && s.current_turn_id.is_none()
+                    && stream.end_refusal.is_none()
+                    && s.pending_prompt_count == 0
+                    && s.pending_permissions.is_empty() =>
+            {
+                CoreCommand::DrainCrashedWorker {
+                    session_id,
+                    command_id,
+                    worker_epoch,
+                    acknowledged_uncertain_sequence: 0,
+                }
+            }
+            _ if s.state == WorkerState::Crashed => return Err(Error::Stale),
             Action::Prompt(text) if idle && !text.is_empty() => CoreCommand::Prompt {
                 session_id,
                 turn_id: command_id.clone(),

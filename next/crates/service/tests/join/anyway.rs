@@ -137,7 +137,7 @@ async fn end_anyway_after_restart_waits_again_and_closes_a_running_turn() -> Res
     let (lab, link, peer, c, target) = prompt().await?;
     peer.deliver(&link, c, &started(1, &target), 5).unwrap();
     lab.service.recover(6).await?;
-    peer.deliver(&link, c, &snap("w", 2, "crashed"), 7).unwrap();
+    peer.deliver(&link, c, &snap("w", 2, "exited"), 7).unwrap();
     call(
         &lab.service,
         json!({"tag":"end_worker","session":SESSION,"operation":"end","attempt_id":target}),
