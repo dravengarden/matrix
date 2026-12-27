@@ -14,13 +14,30 @@ offset before allocating again. A negative allocation result or empty
 reply refuses the call. All three functions take and return i32 values.
 
 The Pack binds the session, checks the Stop target and who may resume,
-keeps text and deduplicates submissions. The cursor references only the
+references native text and deduplicates submissions. The cursor references only the
 current attempts. A gap prevents dispatch until contiguous evidence arrives.
 An unknown write or start waits for evidence. A negative result never
 requeues the item. Stop holds subsequent work through completion. During a
 gap it only sets the hold, with no remote action. A fresh candidate ID comes
 from the caller. Native commit must check it against durable history, enforce
 limits and authorize each effect. The cursor alone cannot prove delivery.
+
+## Event and Stop contract
+
+The native transcript assigns one dense sequence per session, starting at
+one and continuing through worker replacement. The join supplies only that
+sequence in `Source.sequence`. The link replays missing Machine positions
+before admitting later frames. Machine positions remain source metadata.
+Only accepted echo, question, finished and exit events advance `through`.
+Ready, status, conversation IDs and ordinary updates consume no session
+number. The Pack verifies the session. Exit requires the current worker
+epoch even when idle or starting, and needs no `Source.attempt_id`. The
+other three events require the exact active attempt as well.
+
+A queue hold and a pending Stop are independent. A person's new Stop may
+target the same open turn with a fresh ID after proof of non-write or
+once the gap closes. Neither outcome releases the queue. While a Stop
+is unresolved its ID blocks another Stop.
 
 Run `bash crates/session-core/check.sh` from the new workspace with the
 workspace tools available. Set `WASM_TOOLCHAIN` to a Rust prefix containing

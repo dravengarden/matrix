@@ -61,3 +61,30 @@ service and link crates. The skeleton defines their boundaries only.
 The isolation check reads Cargo metadata and scans tracked and unignored
 source paths in both directions. Use literal imports and includes. This
 check does not sandbox arbitrary build scripts.
+
+## Interface and timing preview
+
+The normal gate and measurement keep their existing limits. Leave the
+preview out of the normal gate until the first real session is confirmed.
+At that point review any drift since this initial snapshot before enabling it.
+
+- `just check-interfaces` compares the workspace with `interfaces.txt`.
+  It uses the pinned nightly rustdoc JSON and cargo-public-api from the
+  pinned Nix package set, offline. It checks all workspace libraries with
+  all features on the build platform, including re-exports and derived
+  implementations, excluding blanket implementations. Binary command lines
+  and constant values are outside this comparison. Each `contract.tsp` is
+  compared as parsed types, including field bounds and optionality.
+- Keep new behavior in Packs or Wasm. For a necessary interface change,
+  run `just record-interfaces`, inspect the diff and commit the list with
+  the changed source. Include a nonblank Git trailer such as
+  `Interface-Reason: Preserve the worker position during replay`.
+  The check reads first-parent history, so a merge changing the list needs
+  that trailer too. An uncommitted list or a later explanation fails.
+- `just preview-stability [crate]` runs the full gate and interface check
+  with a combined 30-second limit, then measures one crate (default
+  `actor-contract`) in a disposable copy. After warming that crate it adds
+  one test line and limits the rebuild plus tests to five seconds. The
+  initial warmup is outside both budgets. Run for each affected crate.
+  `python3 -B tools/stability_probe.py` exercises both generators on a
+  disposable fixture after setup.
