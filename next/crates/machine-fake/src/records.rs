@@ -233,6 +233,10 @@ impl Ledger for Store {
             Ok(())
         })
     }
+    fn questions_ended(&self, _: &View, _: &[String]) -> Result<bool, Error> {
+        // The scripted store has no accepted question index.
+        Ok(false)
+    }
     fn view(&self, session: &str) -> Result<Option<View>, Error> {
         Ok(self.0.lock().unwrap().records.views.get(session).cloned())
     }
