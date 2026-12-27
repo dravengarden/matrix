@@ -416,3 +416,79 @@ async fn dismissing_an_end_preserves_the_terminal_evidence() -> Result<()> {
     assert!(s.recover(5).await?.is_empty());
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn exit_then_resume_after_dismissed_end_runs_only_the_later_prompt() -> Result<()> {
+    let (_dir, db, plugins, s) = fixture().await?;
+    running(&db, &s).await?;
+    broken(&plugins, "{unexpected:'private-answer'}").await?;
+    assert!(s.follow("n-a", "w", 4).await.is_err());
+    let held = history(&s).await?["summary"]["issue"]["input_id"].clone();
+    call(
+        &s,
+        json!({"tag":"dismiss","session":"n-a","operation":"dismiss-end","input_id":held}),
+    )
+    .await?;
+
+    let s = fixture_service(db.clone(), catalog().await?, "fixture".into());
+    let cursor = || -> Result<Value> {
+        let state: Value = serde_json::from_str(&db.read(ACTOR, None)?.unwrap().proposal.state)?;
+        Ok(state["cursor"].clone())
+    };
+    s.execute(
+        Caller::AgentSession {
+            session: "creator".into(),
+        },
+        serde_json::from_value(
+            json!({"tag":"prompt","session":"n-a","operation":"two","text":"later"}),
+        )?,
+    )
+    .await
+    .unwrap();
+    assert_eq!(cursor()?["current"], "one");
+    assert_eq!(cursor()?["queue"], json!(["two"]));
+    assert!(s.reserve("n-a")?.is_none());
+
+    // The Machine confirms that the worker has ended.
+    receive(
+        &db,
+        3,
+        &event(
+            2,
+            json!({"event":"status","state":"exited","detail":"gone"}),
+        ),
+    )?;
+    s.follow("n-a", "w", 6).await?;
+    assert!(cursor()?["current"].is_null());
+    assert_eq!(cursor()?["stopped"], true);
+    assert!(s.reserve("n-a")?.is_none());
+    call(
+        &s,
+        json!({"tag":"resume","session":"n-a","operation":"resume"}),
+    )
+    .await?;
+    s.recover(7).await?;
+    let state = cursor()?;
+    assert_eq!(state["stopped"], false);
+    assert_eq!(state["queue"], json!(["two"]));
+    let restart = s
+        .reserve("n-a")?
+        .unwrap_or_else(|| panic!("no admitted start after Resume: {state}"));
+    assert!(matches!(
+        restart.request().action,
+        machine_link::Action::Start
+    ));
+    let restart = fixture_claim(&db, &s, "n-a")?;
+    s.record_result(
+        &restart.request().attempt,
+        &Outcome::Written(a::Written {
+            tag: a::WrittenTag::Written,
+        }),
+    )?;
+    s.step("n-a", 8).await?;
+    let prompt = fixture_claim(&db, &s, "n-a")?;
+    assert!(matches!(&prompt.request().action,machine_link::Action::Prompt(text) if text=="later"));
+    assert!(s.reserve("n-a")?.is_none());
+    Ok(())
+}
