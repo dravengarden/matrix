@@ -521,3 +521,55 @@ fn lost_ack_still_blocks_a_second_stop_of_the_same_turn() {
     assert!(lab.db.attempt(&second.attempt_id).unwrap().is_none());
     assert_eq!(peer.commands().len(), 2);
 }
+
+fn claimed_start() -> (Lab, Attempt) {
+    let (lab, link) = setup(false);
+    let a = lab.effect("start", Action::Start);
+    let mut adapter = account::adapter(lab.db.clone(), lab.service.clone(), lab.store.clone());
+    let view = adapter.view(SESSION).unwrap().unwrap();
+    let candidate = lab.service.reserve(SESSION).unwrap().unwrap();
+    drop(adapter.claim(candidate.request(), &view).unwrap());
+    drop(link);
+    (lab, a)
+}
+
+#[test]
+#[ignore = "staged Pack"]
+fn repeated_settle_after_report_drain_does_not_enqueue_again() {
+    let (lab, a) = claimed_start();
+    let mut adapter = account::adapter(lab.db.clone(), lab.service.clone(), lab.store.clone());
+    let result = Outcome::NotWritten(a::NotWritten {
+        tag: a::NotWrittenTag::NotWritten,
+        proof: "refused".into(),
+    });
+    let report = (
+        "fixture".into(),
+        account_authority::Report {
+            session: SESSION.into(),
+            id: a.attempt_id.clone(),
+            number: a.number,
+            what: account_authority::Reported::NotWritten,
+        },
+    );
+    adapter
+        .settle(&a, &result, "refused", Some(report.clone()))
+        .unwrap();
+    assert_eq!(adapter.pending_report().unwrap(), Some(report.clone()));
+    adapter.reported(&report).unwrap();
+    assert!(adapter.pending_report().unwrap().is_none());
+    adapter
+        .settle(&a, &result, "refused", Some(report))
+        .unwrap();
+    assert_eq!(adapter.pending_report().unwrap(), None);
+}
+
+#[test]
+#[ignore = "staged Pack"]
+fn recovered_unknown_without_a_callback_still_blocks_a_second_start() {
+    let (lab, a) = claimed_start();
+    let lab = lab.reopen();
+    let adapter = account::adapter(lab.db.clone(), lab.service.clone(), lab.store.clone());
+    unknown(adapter.receipt(&a.attempt_id).unwrap().unwrap().outcome);
+    assert!(adapter.pending_report().unwrap().is_none());
+    assert!(lab.service.reserve(SESSION).unwrap().is_none());
+}
