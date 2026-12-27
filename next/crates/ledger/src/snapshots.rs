@@ -93,12 +93,32 @@ impl Journal {
         ensure!(current.is_some_and(|(n, _)| n == owner), "owner changed");
         db.write(|tx| {
             if let Some(floor) = pending(tx, account)? {
+                // A hold from a previous restore may have the very same
+                // floor. Only a new opening can settle this review.
+                let prior: Option<Vec<u8>> = tx
+                    .query_row(
+                        "SELECT state FROM snapshots WHERE scope=?",
+                        [account],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                let run = prior
+                    .as_deref()
+                    .map(State::read)
+                    .transpose()
+                    .map_err(anyhow::Error::msg)?
+                    .map_or(0, |s| s.run);
                 ensure!(
-                    state.floor >= floor
+                    run.checked_add(1) == Some(state.run)
+                        && state.floor >= floor
+                        && state.lost >= floor
+                        && state.all_anew
+                        && state.leaving.is_none()
                         && state.owner == Owner::Unknown
                         && state.strangers
                         && state.used.spent
                         && state.holds.iter().any(|h| h.lift == Lift::Person
+                            && h.since.run == state.run
                             && matches!(h.reason.as_str(), "older_copy" | "too_many_holds")),
                     "older copy must be opened with its reviewed floor"
                 );
