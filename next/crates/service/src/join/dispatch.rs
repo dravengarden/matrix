@@ -264,7 +264,7 @@ impl Joined {
             .as_array()
             .context("missing options")?
             .iter()
-            .filter(|o| o["option_id"] == *option);
+            .filter(|o| o["optionId"] == *option);
         Ok(matches!(
             matches.next().and_then(|o| o["kind"].as_str()),
             Some("reject_once" | "reject_always")
