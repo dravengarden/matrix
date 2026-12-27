@@ -11,6 +11,8 @@ use machine_wire::RuntimeEvent;
 use rusqlite::{OptionalExtension, Transaction, params};
 use std::sync::Arc;
 use transcript::Stream;
+#[path = "upgrade.rs"]
+mod upgrade;
 
 pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch(
@@ -618,15 +620,31 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
     fn preflight(&self, account: &str, attempt: &ac::Attempt) -> Result<(), Error> {
         let mut state = self.authority.state(account).map_err(|_| Error::Account)?;
         let (policy, now) = self.route.policy().ok_or(Error::Account)?;
-        ac::apply(
+        let answer = ac::apply(
             &mut state,
             &policy,
             &now,
             &ac::Op::Admit {
                 attempt: attempt.clone(),
             },
-        )
-        .map_err(|_| Error::Account)?;
+        );
+        if attempt.kind == ac::Kind::Start {
+            self.service
+                .runtime
+                .lock()
+                .unwrap()
+                .waiting
+                .remove(&attempt.session);
+            if let Err(r) = &answer {
+                let reopening = state.run > 1
+                    && state
+                        .opened
+                        .as_ref()
+                        .is_some_and(|t| now.up_ms.saturating_sub(t.up_ms) < policy.first_start_ms);
+                self.service.wait_for(attempt, &state, reopening, r);
+            }
+        }
+        answer.map_err(|_| Error::Account)?;
         Ok(())
     }
     fn refusals(
@@ -725,6 +743,14 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         prior: Option<&View>,
         report: Option<PendingReport>,
     ) -> Result<(), Error> {
+        if next.ready.is_some() || next.start_failure.is_some() || next.exited {
+            self.service
+                .runtime
+                .lock()
+                .unwrap()
+                .sent
+                .remove(&next.binding.launch.session_id);
+        }
         if next.binding.account != self.service.scope {
             return Err(Error::Untrusted);
         }
@@ -848,6 +874,12 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                 },
             )
             .map_err(|_| refused.unwrap_or(Error::Storage))?;
+        if request.action == Action::Start && self.service.recovered.is_some() {
+            self.service.runtime.lock().unwrap().sent.insert(
+                a.session.clone(),
+                (a.attempt_id.clone(), std::time::Instant::now()),
+            );
+        }
         Ok(guard)
     }
     fn settle(

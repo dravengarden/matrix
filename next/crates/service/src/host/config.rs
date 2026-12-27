@@ -22,6 +22,7 @@ pub struct Config {
     pub page: PathBuf,
     pub signin: signin::Config,
     pub scope: String,
+    pub(super) idle_hibernate_ms: Option<u64>,
     #[serde(default)]
     pub(super) projects: Vec<crate::join::project::Project>,
     #[serde(default)]

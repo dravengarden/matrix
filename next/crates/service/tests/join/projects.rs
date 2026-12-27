@@ -22,7 +22,16 @@ async fn request(ws: &mut Socket, s: &str) -> Result<Value> {
     Ok(cmd["request_id"].clone())
 }
 async fn reply(ws: &mut Socket, id: Value, path: &str, isolated: bool) -> Result<()> {
-    let body = json!({"type":"event","event":{"event":"adapter_response","request_id":id,"accepted":true,"payload":{"source_path":"/source","path":path,"created":false,"revision":"abc","upstream_ref":null,"isolated":isolated}}});
+    prepared(ws, id, path, isolated, true).await
+}
+async fn prepared(
+    ws: &mut Socket,
+    id: Value,
+    path: &str,
+    isolated: bool,
+    created: bool,
+) -> Result<()> {
+    let body = json!({"type":"event","event":{"event":"adapter_response","request_id":id,"accepted":true,"payload":{"source_path":"/source","path":path,"created":created,"revision":"abc","upstream_ref":null,"isolated":isolated}}});
     ws.send(Message::Text(body.to_string().into())).await?;
     Ok(())
 }
@@ -133,6 +142,96 @@ async fn refused_or_shared_checkout_never_launches() -> Result<()> {
     assert_eq!(
         read(&mut ws).await?["frame"]["command"]["session"]["cwd"],
         "/worktrees/n-ok"
+    );
+    host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn interrupted_checkout_is_held() -> Result<()> {
+    interrupted(true).await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn lost_line_cannot_launch_in_an_existing_tree() -> Result<()> {
+    interrupted(false).await
+}
+
+async fn interrupted(kill: bool) -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let cfg = config(root.path())?;
+    let mut host = Process::start(&cfg).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut ws = online(&host, &key, &enc).await?;
+    api(&host, &create("n-a")).await?;
+    let lost = request(&mut ws, "n-a").await?;
+    drop(ws);
+    if kill {
+        host.child.kill().await?;
+        host = Process::start(&cfg).await?;
+    }
+    let mut ws = online(&host, &key, &enc).await?;
+    let id = request(&mut ws, "n-a").await?;
+    assert_ne!(id, lost);
+    reply(&mut ws, lost, "/wrong/n-a", true).await?;
+    prepared(&mut ws, id, "/worktrees/n-a", true, false).await?;
+    timeout(Duration::from_secs(3), async {
+        loop {
+            let page = api(&host, &json!({"tag":"history","session":"n-a"})).await?;
+            let start = &page["summary"]["start"];
+            if start["tag"] == "held"
+                && start["reason"]
+                    .as_str()
+                    .unwrap()
+                    .contains("may be incomplete")
+            {
+                assert_eq!(page["items"][0]["text"], "keep");
+                break;
+            }
+            if let Ok(frame) = timeout(Duration::from_millis(25), read(&mut ws)).await {
+                anyhow::bail!(
+                    "unexpected frame during hold {:?}",
+                    frame?["frame"]["command"]["command"]
+                );
+            }
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
+    api(&host, &create("n-a")).await?;
+    ensure!(
+        timeout(Duration::from_millis(250), read(&mut ws))
+            .await
+            .is_err(),
+        "unexpected launch or preparation"
+    );
+    host.stop().await?;
+    let host = Process::start(&cfg).await?;
+    let mut ws = online(&host, &key, &enc).await?;
+    let ticket = ticket(&host).await?;
+    let action = if kill { "use" } else { "fresh" };
+    let choice = decision(action, &ticket);
+    assert!(api(&host, &decision("retry", &ticket)).await.is_err());
+    api(&host, &choice).await?;
+    api(&host, &choice).await?;
+    let cwd = if kill {
+        "/worktrees/n-a".to_string()
+    } else {
+        let frame = read(&mut ws).await?;
+        let name = frame["command"]["payload"]["session_id"].as_str().unwrap();
+        assert!(name.starts_with("n-") && name != "n-a");
+        assert!(api(&host, &create(name)).await.is_err());
+        let cwd = format!("/worktrees/{name}");
+        reply(&mut ws, frame["command"]["request_id"].clone(), &cwd, true).await?;
+        cwd
+    };
+    let start = workers::next(&mut ws, "ensure_session").await?;
+    assert_eq!(start["session"]["session_id"], "n-a");
+    assert_eq!(start["session"]["cwd"], cwd);
+    assert_eq!(
+        workers::ready(&mut ws, &start, "w").await?["content"][0]["text"],
+        "keep"
     );
     host.stop().await
 }
@@ -265,6 +364,69 @@ async fn enabling_projects_does_not_move_legacy_sessions() -> Result<()> {
     assert_eq!(
         frame["frame"]["command"]["session"]["cwd"], settings["account"]["cwd"],
         "{frame}"
+    );
+    host.stop().await
+}
+
+async fn ticket(host: &Process) -> Result<String> {
+    timeout(Duration::from_secs(3), async {
+        loop {
+            let page = api(host, &json!({"tag":"history","session":"n-a"})).await?;
+            if let Some(id) = page["summary"]["issue"]["input_id"]
+                .as_str()
+                .filter(|id| id.starts_with("worktree-"))
+            {
+                return Ok(id.to_owned());
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?
+}
+fn decision(action: &str, id: &str) -> Value {
+    json!({"tag":"reevaluate","session":"n-a","operation":action,"input_id":format!("{action}:{id}")})
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn failed_fetch_can_be_retried_by_a_person() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let cfg = config(root.path())?;
+    let host = Process::start(&cfg).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut ws = online(&host, &key, &enc).await?;
+    api(&host, &create("n-a")).await?;
+    let id = request(&mut ws, "n-a").await?;
+    let body = json!({"type":"event","event":{"event":"adapter_response","request_id":id,"accepted":false,"detail":"fetch from https://test.invalid/project failed: missing ref"}});
+    ws.send(Message::Text(body.to_string().into())).await?;
+    let id = ticket(&host).await?;
+    api(
+        &host,
+        &json!({"tag":"prompt","operation":"two","session":"n-a","text":"second"}),
+    )
+    .await?;
+    let page = api(&host, &json!({"tag":"history","session":"n-a"})).await?;
+    assert!(!page.to_string().contains("test.invalid"));
+    assert_eq!(page["items"].as_array().unwrap().len(), 2);
+    for item in page["items"].as_array().unwrap() {
+        assert!(
+            item["state"]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("missing ref"),
+            "{page}"
+        );
+    }
+    assert!(api(&host, &decision("use", &id)).await.is_err());
+    let q = decision("retry", &id);
+    api(&host, &q).await?;
+    let next = request(&mut ws, "n-a").await?;
+    api(&host, &q).await?;
+    reply(&mut ws, next, "/worktrees/n-a", true).await?;
+    let start = workers::next(&mut ws, "ensure_session").await?;
+    assert_eq!(
+        workers::ready(&mut ws, &start, "w").await?["content"][0]["text"],
+        "keep"
     );
     host.stop().await
 }

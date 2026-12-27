@@ -13,7 +13,7 @@ pub(crate) struct Project {
 
 pub(crate) enum Checkout {
     Legacy,
-    Prepare(String),
+    Prepare(String, String),
     Ready(String),
     Failed(String),
 }
@@ -24,7 +24,14 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
         session TEXT PRIMARY KEY REFERENCES service_sessions(session),
         machine TEXT NOT NULL, root TEXT NOT NULL, cwd TEXT, failure TEXT,
         UNIQUE(machine,cwd), CHECK(cwd IS NULL OR failure IS NULL)
-    ) STRICT;",
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS service_worktrees(
+        session TEXT PRIMARY KEY REFERENCES service_projects(session),
+        name TEXT UNIQUE NOT NULL, candidate TEXT, ticket TEXT NOT NULL
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS service_tree_names(name TEXT PRIMARY KEY) STRICT;
+    INSERT OR IGNORE INTO service_worktrees
+        SELECT session,session,NULL,'worktree-'||lower(hex(randomblob(16))) FROM service_projects p WHERE NOT EXISTS(SELECT 1 FROM service_worktrees w WHERE w.session=p.session);",
     )?;
     Ok(())
 }
@@ -86,6 +93,14 @@ impl Joined {
         s: &str,
         reg: &Registration,
     ) -> Result<()> {
+        ensure!(
+            !tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM service_tree_names WHERE name=?)",
+                [s],
+                |r| r.get::<_, bool>(0)
+            )?,
+            "reserved worktree name"
+        );
         if let Some(name) = reg.project() {
             let p = self
                 .projects
@@ -96,6 +111,7 @@ impl Joined {
                 "INSERT INTO service_projects(session,machine,root) VALUES(?,?,?)",
                 (s, &p.machine, &p.source_path),
             )?;
+            tx.execute("INSERT INTO service_worktrees VALUES(?1,?1,NULL,'worktree-'||lower(hex(randomblob(16))))",[s])?;
         }
         Ok(())
     }
@@ -109,7 +125,7 @@ impl Joined {
             return Ok(Checkout::Legacy);
         }
         tx.query_row(
-            "SELECT root,cwd,failure FROM service_projects WHERE session=?",
+            "SELECT root,cwd,failure,name FROM service_projects JOIN service_worktrees USING(session) WHERE session=?",
             [s],
             |r| {
                 Ok(if let Some(reason) = r.get(2)? {
@@ -117,7 +133,7 @@ impl Joined {
                 } else if let Some(cwd) = r.get(1)? {
                     Checkout::Ready(cwd)
                 } else {
-                    Checkout::Prepare(r.get(0)?)
+                    Checkout::Prepare(r.get(0)?,r.get(3)?)
                 })
             },
         )
@@ -135,7 +151,7 @@ impl Joined {
         }
         Ok(match self.checkout(s)? {
             Checkout::Failed(reason) => Some(reason),
-            Checkout::Prepare(_) if starting => {
+            Checkout::Prepare(..) if starting => {
                 Some("Preparing the session Git worktree on the Machine.".into())
             }
             _ => None,
@@ -148,21 +164,30 @@ pub(crate) fn finish(
     s: &str,
     machine: &str,
     root: &str,
-    result: Result<String, String>,
+    name: &str,
+    result: Result<(String, bool), String>,
 ) -> Result<()> {
     db.write_with(|tx| {
+        let mut candidate=None;
         let (cwd, error) = match result {
-            Ok(path) => (Some(path), None),
+            Ok((path,true)) => (Some(path), None),
+            Ok((path,false))=>{
+                let reason=format!("The worktree existed already and may be incomplete. Check it, then choose use or fresh with the issue ID. {path}");
+                candidate=Some(path);
+                (None,Some(reason.chars().take(512).collect()))
+            },
             Err(reason) => (
                 None,
                 Some(
-                    format!("Worktree preparation failed. {}", reason.trim())
+                    format!("Worktree preparation failed. Fix the cause and retry with the issue ID. {}", reason.trim())
                         .chars()
                         .take(512)
                         .collect::<String>(),
                 ),
             ),
         };
+        ensure!(tx.execute("UPDATE service_worktrees SET candidate=?, ticket='worktree-'||lower(hex(randomblob(16))) WHERE session=? AND name=?",
+            (candidate,s,name))?==1,"stale workspace name");
         ensure!(
             tx.execute(
                 "UPDATE service_projects SET cwd=?,failure=?
@@ -260,4 +285,62 @@ pub(crate) fn project_path(path: &str) -> bool {
         && path
             .strip_prefix('/')
             .is_some_and(|p| p.split('/').all(|part| !matches!(part, "" | "." | "..")))
+}
+
+impl Joined {
+    pub(super) fn project_issue(&self, s: &str) -> Result<Option<InputIssue>> {
+        self.db.read_with(|tx| {
+            Ok(tx.query_row(
+            "SELECT ticket,failure FROM service_projects JOIN service_worktrees USING(session)
+             WHERE session=? AND failure IS NOT NULL",[s],|r|Ok(InputIssue{
+                 input_id:r.get(0)?,state:IssueState::Held,reason:r.get(1)?
+             })).optional()?)
+        })
+    }
+
+    // Bind a person's decision and receipt to this one preparation result.
+    pub(super) fn choose_tree(
+        tx: &Transaction<'_>,
+        s: &str,
+        choice: &str,
+        ticket: &str,
+    ) -> Result<()> {
+        let candidate: Option<String> = tx
+            .query_row(
+                "SELECT candidate FROM service_projects JOIN service_worktrees USING(session)
+             WHERE session=? AND ticket=? AND failure IS NOT NULL AND cwd IS NULL",
+                (s, ticket),
+                |r| r.get(0),
+            )
+            .optional()?
+            .context("stale worktree decision")?;
+        let cwd = match (choice, candidate) {
+            ("use", Some(path)) => Some(path),
+            ("fresh", Some(_)) => {
+                // Reserve the name even if a later choice abandons this checkout.
+                // No user-selected session may inherit its directory.
+                let name: String =
+                    tx.query_row("SELECT 'n-tree-'||lower(hex(randomblob(16)))", [], |r| {
+                        r.get(0)
+                    })?;
+                ensure!(
+                    tx.execute(
+                        "INSERT INTO service_tree_names SELECT ?1 WHERE NOT EXISTS
+                    (SELECT 1 FROM service_sessions WHERE session=?1)",
+                        [&name]
+                    )? == 1,
+                    "worktree name taken"
+                );
+                tx.execute(
+                    "UPDATE service_worktrees SET name=?,candidate=NULL WHERE session=?",
+                    (&name, s),
+                )?;
+                None
+            }
+            ("retry", None) => None,
+            _ => bail!("wrong worktree decision"),
+        };
+        ensure!(tx.execute("UPDATE service_projects SET cwd=?, failure=NULL WHERE session=? AND cwd IS NULL AND failure IS NOT NULL",(cwd,s))?==1,"worktree changed");
+        Ok(())
+    }
 }

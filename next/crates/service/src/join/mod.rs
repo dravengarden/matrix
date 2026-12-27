@@ -17,6 +17,8 @@ mod events;
 mod idle;
 mod obsolete;
 mod provider;
+mod sleep;
+mod wait;
 pub use provider::ProviderKind;
 mod recovery;
 mod reply;
@@ -63,6 +65,8 @@ pub struct Joined {
     roots: Arc<std::sync::RwLock<Option<project::Roots>>>,
     projects: Option<Arc<BTreeMap<String, project::Project>>>,
     provider_kinds: Arc<BTreeMap<String, ProviderKind>>,
+    idle_delay: Option<std::time::Duration>,
+    runtime: Arc<std::sync::Mutex<wait::Runtime>>,
     idle_plugins: std::collections::BTreeSet<String>,
     login_generation: Arc<dyn Fn() -> Option<u64> + Send + Sync>,
     gate: Arc<dyn Fn(&str) -> StartGate + Send + Sync>,
@@ -163,6 +167,8 @@ impl Joined {
             roots: Default::default(),
             projects: None,
             provider_kinds: Arc::default(),
+            idle_delay: None,
+            runtime: Default::default(),
             idle_plugins: Default::default(),
             login_generation: Arc::new(|| None),
             gate: Arc::new(|_| StartGate::Held),

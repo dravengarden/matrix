@@ -80,6 +80,25 @@ impl TurnHost for Host {
                 t.proposal.state
             }
         };
+        // An older host did not supply the opt-in. Project the grant for
+        // the exact pinned digest on an idle exit, never on a new prompt.
+        if self
+            .event
+            .as_ref()
+            .is_some_and(|e| e.payload["normal_idle"] == true)
+        {
+            let reg = self.service.registration(&self.session)?;
+            if !reg.idle_restart && self.service.host_idle(&reg) {
+                let mut current: Value = serde_json::from_str(&state)?;
+                ensure!(
+                    current["provider"]["digest"] == reg.digest
+                        && current["provider"]["id"] == reg.provider,
+                    "provider changed"
+                );
+                current["provider"]["idle_restart"] = json!(true);
+                state = serde_json::to_string(&current)?;
+            }
+        }
         if let Some(choice) = self.intake.as_ref().and_then(|i| i.choice.as_ref()) {
             let current: Value = serde_json::from_str(&state)?;
             ensure!(

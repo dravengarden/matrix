@@ -506,8 +506,9 @@ impl<L: Ledger> Inner<L> {
         if bound != old {
             self.ledger.bind(&bound, Some(&old), None)?;
         }
+        // The worker can publish Exited before the broker confirms hibernation.
+        // The latter still proves which idle End can resume automatically.
         if !initial
-            && !bound.exited
             && worker.state == machine_wire::WorkerState::Exited
             && worker.exit_detail.as_deref() == Some("hibernated")
         {
@@ -853,5 +854,53 @@ impl<L: Ledger> Drop for Link<L> {
         if let Ok(mut inner) = self.0.inner.lock() {
             let _ = inner.close();
         }
+    }
+}
+
+fn idle(w: &WorkerSnapshot) -> bool {
+    w.state == machine_wire::WorkerState::Running
+        && w.current_turn_id.is_none()
+        && w.pending_permissions.is_empty()
+        && w.pending_prompt_count == 0
+        && !w.drain_requested
+        && !w.native_cycle_active
+        && w.native_cycle_id.is_none()
+        && w.background_tasks == Some(0)
+        && (!w.reports_worker_pins || w.worker_pinned_background_tasks == Some(0))
+        && w.uncertain_effect.is_none()
+        && !w.crashed_drain_active
+}
+
+impl<L: Ledger> Link<L> {
+    /// Candidates only. The native session must also have no queued work.
+    pub fn idle_workers(&self) -> Vec<(String, String)> {
+        self.with(|i| {
+            if i.phase != Phase::Online {
+                return Ok(Vec::new());
+            }
+            Ok(i.workers
+                .iter()
+                .filter(|(_, w)| idle(w))
+                .map(|(s, w)| (s.clone(), w.worker_epoch.clone()))
+                .collect())
+        })
+        .unwrap_or_default()
+    }
+    /// Never queue automatic hibernation behind a write. Recheck all background
+    /// work (even unpinned tasks) under the same lock as the normal control.
+    pub fn hibernate_idle(&self, a: &actor_contract::Attempt) -> Outcome {
+        if !super::valid(a) {
+            return super::unknown();
+        }
+        self.with(|i| {
+            if i.pending.is_some() || !i.workers.get(&a.session).is_some_and(idle) {
+                return Ok(delivery::not_written("waiting-worker"));
+            }
+            i.control(&super::Request {
+                attempt: a.clone(),
+                action: super::Action::Hibernate,
+            })
+        })
+        .unwrap_or_else(|_| super::unknown())
     }
 }

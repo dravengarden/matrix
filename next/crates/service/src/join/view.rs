@@ -80,6 +80,11 @@ impl Joined {
                         tag: RefusedTag::Refused,
                         reason: n.proof,
                     }),
+                    Some((_, _, Some(Outcome::Unknown(_))))
+                        if self.live_start(session, &e.effect_id) =>
+                    {
+                        starting(&e.effect_id)
+                    }
                     Some((_, _, Some(Outcome::Unknown(_)))) => {
                         Start::Unknown(unknown(session, &e.effect_id))
                     }
@@ -96,7 +101,9 @@ impl Joined {
                             tag: HeldTag::Held,
                             reason: "Account is on hold.".into(),
                         }),
-                        _ => starting(&e.effect_id),
+                        _ => self
+                            .waiting_start(session, &e.effect_id)
+                            .unwrap_or_else(|| starting(&e.effect_id)),
                     },
                     Some((_, _, None)) => starting(&e.effect_id),
                 },
@@ -133,6 +140,9 @@ impl Joined {
                 Start::Unknown(u) if i.input_id == u.attempt_id => u.reason = Some(detail.into()),
                 _ => {}
             }
+        }
+        if issue.is_none() && reg.project().is_some() {
+            issue = self.project_issue(session)?;
         }
         if issue.is_none() {
             issue = workspace.map(|reason| InputIssue {
