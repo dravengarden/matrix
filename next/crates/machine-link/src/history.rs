@@ -359,16 +359,6 @@ impl History {
                     });
                 }
             }
-            RuntimeEvent::CommandRejected { command_id, .. }
-            | RuntimeEvent::UndeliveredPrompt { command_id, .. } => {
-                if self
-                    .attempts
-                    .get(command_id)
-                    .is_some_and(|r| r.worker.as_deref() == Some(worker))
-                {
-                    self.refuse(session, command_id, raw)?;
-                }
-            }
             RuntimeEvent::TurnEnded { turn_id, .. } if stream.turn.as_ref() == Some(turn_id) => {
                 stream.turn = None;
                 stream.permissions.clear();

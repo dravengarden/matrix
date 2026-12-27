@@ -117,7 +117,7 @@ fn started(seq: u64, id: &str) -> String {
 }
 fn ack(id: &str, accepted: bool) -> String {
     frame(
-        json!({"type":"command_ack","command_id":id,"session_id":"n-a","accepted":accepted,"reason":"fixture"}),
+        json!({"type":"command_ack","command_id":id,"session_id":"n-a","accepted":accepted,"reason":"unhanded: fixture"}),
     )
 }
 fn open(
@@ -508,10 +508,7 @@ fn only_matching_explicit_refusal_proves_no_write() {
     )
     .unwrap();
     unknown(run(link.lookup("a")));
-    let proof = event(
-        3,
-        json!({"event":"command_rejected","command_id":"a","message":"no"}),
-    );
+    let proof = ack("a", false);
     peer.deliver(&link, c, &proof, 7).unwrap();
     let Outcome::NotWritten(found) = run(link.lookup("a")) else {
         panic!("missing proof")
@@ -1060,5 +1057,55 @@ fn lost_opaque_commit_reply_never_acks_or_duplicates_the_event() {
         assert_eq!(peer.sent().last().unwrap()["frame"]["runtime_seq"], 2);
         let changed = event(1, json!({"event":"future","opaque":2}));
         assert_eq!(peer.deliver(&link, c, &changed, 7), Err(Error::Conflict));
+    }
+}
+
+#[test]
+fn only_unhanded_proves_non_delivery() {
+    for reason in [
+        Some("delivery_ambiguous: lost"),
+        None,
+        Some("fixture"),
+        Some("unhanded: refused"),
+    ] {
+        let (store, link) = setup(Some("w"));
+        let peer = Machine::new(&store, None);
+        let c = open(&link, &peer, "proof", vec![worker(0)]).unwrap();
+        let a = commit(&store, "p", Action::Prompt("test".into()));
+        unknown(run(link.write(&a, "test")));
+        let mut ack =
+            json!({"type":"command_ack","command_id":"p","session_id":"n-a","accepted":false});
+        if let Some(reason) = reason {
+            ack["reason"] = json!(reason);
+        }
+        let raw = frame(ack);
+        peer.deliver(&link, c, &raw, 3).unwrap();
+        if reason == Some("unhanded: refused") {
+            assert!(matches!(run(link.lookup("p")), Outcome::NotWritten(_)));
+        } else {
+            unknown(run(link.lookup("p")));
+            peer.deliver(&link, c, &started(1, "p"), 4).unwrap();
+            written(run(link.lookup("p")));
+        }
+        assert!(store.kept().contains(&raw));
+        assert_eq!(peer.commands().len(), 1);
+    }
+}
+
+#[test]
+fn negative_worker_events_are_not_delivery_proof() {
+    for negative in [
+        json!({"event":"command_rejected","command_id":"p","message":"no"}),
+        json!({"event":"undelivered_prompt","command_id":"p","content":[],"error":"lost"}),
+    ] {
+        let (store, link) = setup(Some("w"));
+        let peer = Machine::new(&store, None);
+        let c = open(&link, &peer, "proof", vec![worker(0)]).unwrap();
+        let a = commit(&store, "p", Action::Prompt("test".into()));
+        unknown(run(link.write(&a, "test")));
+        peer.deliver(&link, c, &event(1, negative), 3).unwrap();
+        unknown(run(link.lookup("p")));
+        peer.deliver(&link, c, &started(2, "p"), 4).unwrap();
+        written(run(link.lookup("p")));
     }
 }

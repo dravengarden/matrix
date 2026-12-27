@@ -382,9 +382,17 @@ impl<L: Ledger> Inner<L> {
                 session_id,
                 command_id,
                 accepted,
+                reason,
                 ..
             } => {
                 if !accepted {
+                    self.ledger.keep(text)?;
+                    if !reason
+                        .as_deref()
+                        .is_some_and(|r| r.starts_with("unhanded:"))
+                    {
+                        return Ok(());
+                    }
                     let mut state = self.ledger.load()?;
                     let report = state.report(
                         &session_id,
@@ -468,9 +476,6 @@ impl<L: Ledger> Inner<L> {
                 }
                 Some(TurnEnded { turn_id, .. }) if stream.turn() == Some(turn_id) => {
                     state.report(&session_id, turn_id, Reported::Ended)
-                }
-                Some(CommandRejected { command_id, .. } | UndeliveredPrompt { command_id, .. }) => {
-                    state.report(&session_id, command_id, Reported::NotWritten)
                 }
                 _ => None,
             };
