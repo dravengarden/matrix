@@ -2,6 +2,7 @@
 // A session belongs to one side for good, and its ID says which.
 import { array, record } from "../crates/service/contract.generated.ts";
 import { namesNew, sessionRefs } from "./paths.ts";
+import { LATER } from "./held.ts";
 import type { Json } from "./wire.ts";
 
 export type Side = "old" | "new";
@@ -9,6 +10,7 @@ export const sides: readonly Side[] = ["old", "new"];
 /** The new service refuses every other ID, the old server never makes one like this. */
 export const owner = (session: string): Side => (session.startsWith("n-") ? "new" : "old");
 
+export const READ_ONLY = "This conversation is read only. Nothing was sent.";
 const names = { old: "The old Matrix", new: "The new Matrix" } as const;
 export const away = (side: Side): string => `${names[side]} cannot be reached. Nothing was sent.`;
 
@@ -16,8 +18,9 @@ export type Route =
   | { readonly tag: "to"; readonly side: Side }
   | { readonly tag: "refused"; readonly session: string | undefined; readonly reason: string };
 
-/** Exactly one side or none. An unreachable owner is never replaced by the other side. */
-export function route(message: Json, up: ReadonlySet<Side>): Route {
+/** Exactly one side or none. An unreachable owner is never replaced by the other side.
+ *  A page that stands alone has no old side and never speaks of one. */
+export function route(message: Json, up: ReadonlySet<Side>, alone = false): Route {
   const named = message["session_id"];
   const state = message["state"];
   const session =
@@ -29,6 +32,8 @@ export function route(message: Json, up: ReadonlySet<Side>): Route {
   const refs = sessionRefs(message);
   const side = session === undefined ? "old" : owner(session);
   const type = message["type"];
+  if (alone && side === "old")
+    return { tag: "refused", session, reason: session === undefined ? LATER : READ_ONLY };
   if (
     (typeof state === "string" &&
       state.startsWith("queue:") &&
@@ -40,7 +45,13 @@ export function route(message: Json, up: ReadonlySet<Side>): Route {
     (type === "new_session" && message["provider"] === "codex") ||
     (side === "new" && named === undefined && !String(state).startsWith("queue:"))
   )
-    return { tag: "refused", session, reason: "This action cannot be sent across services." };
+    return {
+      tag: "refused",
+      session,
+      reason: alone
+        ? "This action is not possible here. Nothing was sent."
+        : "This action cannot be sent across services.",
+    };
   if (up.has(side)) return { tag: "to", side };
   // The GUI keeps an unconfirmed text and offers it again under the same ID on its next line.
   const reason =

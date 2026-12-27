@@ -24,6 +24,28 @@ test("a command goes to the owner of its session or nowhere", () => {
   );
 });
 
+test("a page without an old side never speaks of one", () => {
+  const only = new Set<Side>(["new"]);
+  for (const up of [only, new Set<Side>()])
+    for (const type of ["submit", "cancel", "permission", "set_config_option", "sync", "rename"])
+      for (const named of [
+        { session_id: "sess-1" },
+        { session_id: "n-1" },
+        { session_id: "n-1", ids: ["sess-1"] },
+        { state: "order", args: { ids: ["n-1", "sess-1"] } },
+        { state: "queue:sess-1" },
+        {},
+      ]) {
+        const target = route({ type, ...named }, up, true);
+        expect(JSON.stringify(target)).not.toMatch(/old|across/i);
+        if (target.tag === "to") expect(target.side).toBe("new");
+      }
+  expect(route({ type: "cancel", session_id: "sess-1" }, only, true)).toMatchObject({
+    tag: "refused",
+    reason: "This conversation is read only. Nothing was sent.",
+  });
+});
+
 test("a side that is away keeps its sessions in the list", () => {
   const kept = shelf();
   const seen: Json[] = [];

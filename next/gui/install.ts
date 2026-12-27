@@ -221,7 +221,7 @@ async function check(signal: AbortSignal): Promise<boolean> {
 }
 
 async function call(path: string, init: RequestInit): Promise<Response> {
-  if (path === "/api/agents") return migrating ? network(path, init) : json(away("old"));
+  if (path === "/api/agents") return migrating ? network(path, init) : json(LATER);
   if (path === "/v1/projects" && !(await check(init.signal ?? AbortSignal.timeout(4000))))
     return json("Sign in to the new Matrix.", 401);
   if (
@@ -529,23 +529,9 @@ class Line extends EventTarget {
     const message: unknown = JSON.parse(raw);
     if (!record(message)) return;
     if (message["type"] === "connection_probe") return this.#emit(message);
-    const target = route(message, this.#both.up);
-    if (
-      !migrating &&
-      target.tag === "refused" &&
-      target.session !== undefined &&
-      !target.session.startsWith("n-")
-    )
-      return this.#emit({
-        type: "error",
-        session_id: target.session,
-        message: "This conversation is read only. Nothing was sent.",
-      });
-    if (!migrating && target.tag === "refused" && target.session === undefined) {
-      // Settings, folders and the like. The page holds them; this is the last guard.
-      if (message["type"] === "auth_activity") return;
-      return this.#emit({ type: "error", message: LATER });
-    }
+    // The page holds settings, folders and the like; the refusal is the last guard.
+    if (!migrating && message["type"] === "auth_activity") return;
+    const target = route(message, this.#both.up, !migrating);
     if (target.tag === "refused")
       return this.#emit({
         type: "error",

@@ -40,8 +40,7 @@ const network = async (input: RequestInfo | URL, init?: RequestInit): Promise<Re
     init?.signal?.addEventListener("abort", () => reject(new Error("aborted")));
     if (path !== silent) setTimeout(resolve, path === late ? 4000 : delay);
   });
-  if (path === "/v1/me")
-    return Response.json({ person: "p", expires_ms: Date.now() + 1_000_000 });
+  if (path === "/v1/me") return Response.json({ person: "p", expires_ms: Date.now() + 1_000_000 });
   if (path === "/v1/projects") return Response.json({ accounts: [], projects: [] });
   if (path === "/v1/watch")
     return new Response(
@@ -183,6 +182,17 @@ test("a slow answer to each request still connects, a missing one does not", asy
     const last = open();
     while (!has(last, "bootstrap_complete")) await new Promise((resolve) => wait(resolve, 5));
     expect(asked).not.toContain("/v1/me");
+    // Whatever the GUI sends or asks for, no answer speaks of an old side.
+    const said: string[] = [];
+    last.line.onmessage = (event: MessageEvent<string>) => void said.push(event.data);
+    for (const type of ["submit", "cancel", "permission", "sync", "rename", "new_session"])
+      for (const session of ["n-1", "sess-1", undefined])
+        last.line.send(JSON.stringify({ type, session_id: session, cmid: "c", text: "t" }));
+    for (const path of ["agents", "agents/options", "sessions", "sessions/sess-1", "machines"])
+      said.push(await (await fetch("https://fixture.invalid/api/" + path)).text());
+    await new Promise((resolve) => wait(resolve, 100));
+    expect(said.length).toBeGreaterThan(10);
+    expect(said.join("\n")).not.toMatch(/old matrix|across services/i);
     last.line.close();
   } finally {
     AbortSignal.timeout = limit;
