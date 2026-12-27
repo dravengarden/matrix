@@ -409,11 +409,36 @@ impl Joined {
                 .map(Response::ReplyPage)
                 .context("missing reply");
         }
-        let after=match r {
-            Request::History(q)=>q.after.as_ref().map_or(0,|c|c.position),
-            Request::Reasons(q)=>q.after.as_ref().map_or(0,|c|c.position),
-            Request::Lookup(q)=>self.db.read_with(|tx|Ok(tx.query_row("SELECT coalesce(min(rowid)-1,0) FROM service_ops WHERE session=? AND (attempt=? OR id=?)",(session,&q.operation,command(&q.operation)),|row|row.get(0))?))?,
-            _=>0,
+        let after = match r {
+            Request::History(q) => q.after.as_ref().map_or(0, |c| c.position),
+            Request::Reasons(q) => q.after.as_ref().map_or(0, |c| c.position),
+            Request::Lookup(q) => {
+                // Check receipt existence before reading the page. A restored
+                // journal awaiting review cannot prove non-acceptance.
+                let known = q.operation == reg.creation
+                    || self.review_exists(session, &q.operation)?
+                    || self
+                        .db
+                        .item(&key(session), &command(&q.operation))?
+                        .is_some()
+                    || self
+                        .db
+                        .attempt(&q.operation)?
+                        .is_some_and(|(_, a, _)| a.session == *session);
+                if !known {
+                    ensure!(!self.db.needs_review(), "review required");
+                    bail!("never accepted");
+                }
+                self.db.read_with(|tx| {
+                    Ok(tx.query_row(
+                        "SELECT coalesce(min(rowid)-1,0) FROM service_ops
+                         WHERE session=? AND (attempt=? OR id=?)",
+                        (session, &q.operation, command(&q.operation)),
+                        |row| row.get(0),
+                    )?)
+                })?
+            }
+            _ => 0,
         };
         let mut page = self.page(session, &reg, after)?;
         Self::private_issue(owner, &mut page.summary);
@@ -425,19 +450,6 @@ impl Joined {
             }
         }
         if let Request::Lookup(x) = r {
-            ensure!(
-                x.operation == reg.creation
-                    || self.review_exists(session, &x.operation)?
-                    || self
-                        .db
-                        .item(&key(session), &command(&x.operation))?
-                        .is_some()
-                    || self
-                        .db
-                        .attempt(&x.operation)?
-                        .is_some_and(|(_, a, _)| a.session == *session),
-                "unknown attempt"
-            );
             return Ok(Response::LookupResult(LookupResult {
                 not_written: self.not_written(session, &x.operation)?,
                 tag: LookupResultTag::LookupResult,
