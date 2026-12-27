@@ -1,0 +1,8 @@
+{
+  "id": "session",
+  "version": "1",
+  "actors": ["session"],
+  "contract_version": "1",
+  "requested_rights": ["start_worker", "write_prompt", "stop", "answer_permission", "notify"],
+  "settings_schema": "{}"
+}

@@ -14,13 +14,13 @@ model Submission { id: Key; text: Body; by: Sender; notify?: Key; }
 model Provider { id: Key; digest: Digest; enabled: Flag; }
 model Admission { held: Flag; spaced: Flag; brake: Flag; }
 alias CreateTag = "create";
-model Create { tag: CreateTag; session: Key; provider: Provider; admission: Admission; first: Submission; }
+model Create { tag: CreateTag; session: Key; provider: Provider; admission: Admission; first?: Submission; }
 alias SubmitTag = "submit";
 model Submit { tag: SubmitTag; prompt: Submission; }
 alias StartTag = "start";
 model Start { tag: StartTag; admission: Admission; }
 alias StopTag = "stop";
-model Stop { tag: StopTag; }
+model Stop { tag: StopTag; prompt: Key; }
 alias ResumeTag = "resume";
 model Resume { tag: ResumeTag; by: Sender; }
 alias AnswerTag = "approve";
@@ -41,8 +41,8 @@ model Exit { tag: ExitTag; source: Source; }
 union Worker { Echo, Finished, Question, Exit }
 
 enum Location { waiting, delivered, kept }
-model Prompt { submission: Submission; location: Location; attempt_id?: Key; reason: Body; reply?: Body; }
-enum Progress { pending, confirmed, uncertain, refused }
+model Prompt { submission: Submission; location: Location; check_original?: Flag; attempt_id?: Key; reason: Body; reply?: Body; }
+enum Progress { closed, pending, confirmed, uncertain, refused }
 model Decision { question: Question; answer_id?: Key; option?: Key; progress: Progress; reason: Body; }
 model Notice { id: Key; target: Key; prompt: Key; text: Body; progress: Progress; reason: Body; }
 alias Prompts = List<Prompt, 128>;
@@ -57,12 +57,17 @@ model Cursor {
 }
 enum Operation { submit, start, stop, resume, written, not_written, uncertain, echo, finished, question, exit, restart, timeout }
 model Step { operation: Operation; attempt_id: Key; item?: Key; source?: Source; }
-model CoreCall { state: Cursor; step: Step; }
+model CoreCall { state: Cursor; step: Step; next: Key; admission?: Admission; }
 enum Action { start_worker, write_prompt, stop }
-enum Code { accepted, duplicate, stopped, busy, limit, stale, gap, uncertain }
+enum Code { accepted, duplicate, held, spacing, brake, stopped, busy, limit, stale, gap, uncertain }
 model CoreReply { state: Cursor; code: Code; action?: Action; }
 model State {
   session: Key; provider: Provider; cursor: Cursor; prompts: Prompts; decisions: Decisions;
   notices: Notices; reason: Body; restored: Flag;
 }
 model Contract { state: State; command: Command; }
+
+model StartPayload { session: Key; epoch: Count; attempt_id: Key; provider: Provider; }
+model WritePayload { session: Key; epoch: Count; attempt_id: Key; prompt: Submission; }
+model StopPayload { session: Key; epoch: Count; attempt_id: Key; running: Key; }
+model NotifyPayload { session: Key; target: Key; prompt: Key; text: Body; }
