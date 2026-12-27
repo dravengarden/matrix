@@ -275,11 +275,11 @@ export function decodeOptions(raw: unknown): T_Options | Refusal {
   return values;
 }
 
-export type T_Approval = { readonly tag: T_ApprovalTag; readonly epoch: T_Count; readonly sequence: T_Count; readonly request: T_Id; readonly question: T_Body; readonly options: T_Options };
+export type T_Approval = { readonly tag: T_ApprovalTag; readonly epoch: T_Count; readonly sequence: T_Count; readonly request: T_Id; readonly question: T_Body; readonly reference?: T_Detail; readonly options: T_Options };
 
 export function decodeApproval(raw: unknown): T_Approval | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "epoch", "sequence", "request", "question", "options"];
+  const keys: readonly string[] = ["tag", "epoch", "sequence", "request", "question", "reference", "options"];
   for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
   const v_tag = decodeApprovalTag(raw["tag"]);
@@ -296,10 +296,12 @@ export function decodeApproval(raw: unknown): T_Approval | Refusal {
   if (!Object.hasOwn(raw, "question")) return new Refusal("question", "required");
   const v_question = decodeBody(raw["question"]);
   if (v_question instanceof Refusal) return v_question.at("question");
+  const v_reference = Object.hasOwn(raw, "reference") ? decodeDetail(raw["reference"]) : undefined;
+  if (v_reference instanceof Refusal) return v_reference.at("reference");
   if (!Object.hasOwn(raw, "options")) return new Refusal("options", "required");
   const v_options = decodeOptions(raw["options"]);
   if (v_options instanceof Refusal) return v_options.at("options");
-  return { tag: v_tag, epoch: v_epoch, sequence: v_sequence, request: v_request, question: v_question, options: v_options };
+  return { tag: v_tag, epoch: v_epoch, sequence: v_sequence, request: v_request, question: v_question, ...(v_reference === undefined ? {} : { reference: v_reference }), options: v_options };
 }
 
 export type T_ApproveTag = "approve";

@@ -118,3 +118,41 @@ async fn lost_receipt_is_unknown_and_same_id_recovers() -> Result<()> {
     assert_eq!(db.unclaimed(0, 10)?.len(), 1);
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn long_question_can_be_read_and_answered() -> Result<()> {
+    let (_dir, db, s) = setup().await?;
+    running(&db, &s, person()).await?;
+    let title = "🦀".repeat(9000);
+    receive(
+        &db,
+        2,
+        &event(
+            1,
+            json!({"event":"permission_request","request_id":"rq","tool_call":{"title":title},"options":[{"option_id":"yes"}]}),
+        ),
+    )?;
+    s.follow("n-a", "w", 4).await?;
+    let h = history(&s).await?;
+    let q = &h["items"][0]["state"]["approval"];
+    let part = q["question"].as_str().unwrap();
+    assert_eq!(part.chars().count(), 8192);
+    let page = call(
+        &s,
+        json!({"tag":"reply","session":"n-a","reference":q["reference"],"offset":8192}),
+    )
+    .await?;
+    assert_eq!(page["next"], 0);
+    assert_eq!(format!("{part}{}", page["text"].as_str().unwrap()), title);
+    assert!(
+        !db.read("session:n-a", None)?
+            .unwrap()
+            .proposal
+            .state
+            .contains('🦀')
+    );
+    call(&s,json!({"tag":"approve","session":"n-a","operation":"ap","request":"rq","epoch":1,"sequence":1,"option":"yes"})).await?;
+    assert!(history(&s).await?["items"][0]["state"]["approval"].is_null());
+    Ok(())
+}

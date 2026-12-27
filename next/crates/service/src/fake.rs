@@ -237,6 +237,7 @@ fn approval(request: &str, sequence: u64) -> Approval {
         request: request.into(),
         epoch: 1,
         sequence,
+        reference: None,
         question: "Deliver this fixture prompt?".into(),
         options: vec!["allow".into(), "deny".into()],
     }

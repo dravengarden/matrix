@@ -51,7 +51,7 @@ alias Sessions = List<Summary, 64>;
 
 alias ApprovalTag = "approval";
 alias QueuedTag = "queued";
-model Approval { tag: ApprovalTag; epoch: Count; sequence: Count; request: Id; question: Body; options: Options; }
+model Approval { tag: ApprovalTag; epoch: Count; sequence: Count; request: Id; question: Body; reference?: Detail; options: Options; }
 alias Options = List<Id, 16>;
 model Queued { tag: QueuedTag; }
 alias UnavailableTag = "unavailable";

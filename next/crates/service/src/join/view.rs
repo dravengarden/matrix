@@ -154,10 +154,18 @@ impl Joined {
                             && d["question"]["source"]["attempt_id"] == id
                     })
                 });
-                let approval=open.and_then(|d|{
-                    let q=&d["question"];
-                    serde_json::from_value(json!({"tag":"approval","epoch":q["source"]["epoch"],"sequence":q["source"]["sequence"],"request":q["request"],"question":q["text"],"options":q["options"]})).ok()
-                });
+                let approval = match open {
+                    Some(d) => match self.approval(session, &id, &d["question"]) {
+                        Ok(q) => Some(q),
+                        Err(_) => {
+                            return Ok(Visible::Held(Held {
+                                tag: HeldTag::Held,
+                                reason: "Question unavailable. Review this turn.".into(),
+                            }));
+                        }
+                    },
+                    None => None,
+                };
                 Visible::Running(Running {
                     tag: RunningTag::Running,
                     approval,
@@ -346,6 +354,15 @@ impl Joined {
             .filter(|r| can_read(owner, r))
             .context("missing session")?;
         if let Request::ReadReply(q) = r {
+            if let Some(reference) = q
+                .reference
+                .strip_prefix(&format!("/sessions/{session}/question/"))
+            {
+                let (seq, attempt) = reference.split_once('/').context("wrong reference")?;
+                let (_, page) = self.question_page(session, attempt, seq.parse()?, q.offset)?;
+                ensure!(page.reference == q.reference, "wrong reference");
+                return Ok(Response::ReplyPage(page));
+            }
             let prefix = format!("/sessions/{session}/transcript/");
             let id = q
                 .reference

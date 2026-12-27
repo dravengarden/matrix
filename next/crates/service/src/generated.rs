@@ -100,6 +100,8 @@ pub struct Approval {
     pub sequence: Count,
     pub request: Id,
     pub question: Body,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reference: Option<Detail>,
     pub options: Options,
 }
 impl<'de> serde::Deserialize<'de> for Approval {
@@ -112,6 +114,8 @@ impl<'de> serde::Deserialize<'de> for Approval {
             sequence: Count,
             request: Id,
             question: Body,
+            #[serde(default, deserialize_with = "present")]
+            reference: Option<Detail>,
             options: Options,
         }
         let wire: Wire = object(d)?;
@@ -147,6 +151,14 @@ impl<'de> serde::Deserialize<'de> for Approval {
                 wire.question.chars().count()
             )));
         }
+        for value in wire.reference.as_slice() {
+            if value.chars().count() > 512 {
+                return Err(serde::de::Error::custom(format!(
+                    "Approval.reference: expected length <= 512, got {:?}",
+                    value.chars().count()
+                )));
+            }
+        }
         if wire.options.len() > 16 {
             return Err(serde::de::Error::custom(format!(
                 "Approval.options: expected length <= 16, got {:?}",
@@ -174,6 +186,7 @@ impl<'de> serde::Deserialize<'de> for Approval {
             sequence: wire.sequence,
             request: wire.request,
             question: wire.question,
+            reference: wire.reference,
             options: wire.options,
         })
     }

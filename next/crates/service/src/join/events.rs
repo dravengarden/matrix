@@ -116,7 +116,7 @@ impl Joined {
                     .collect::<Result<Vec<_>>>()?;
                 ensure!(!options.is_empty(), "no options");
                 (
-                    json!({"tag":"question","source":source,"request":body["request_id"],"text":body["tool_call"]["title"],"options":options}),
+                    json!({"tag":"question","source":source,"request":body["request_id"],"options":options}),
                     None,
                 )
             };
