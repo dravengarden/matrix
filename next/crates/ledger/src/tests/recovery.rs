@@ -23,7 +23,21 @@ fn result_is_atomic_and_unique() {
 #[test]
 fn restored_directory_requires_recorded_release() {
     let (dir, path, mut db) = fixture();
-    db.save("s", 0, &snapshot(1)).unwrap();
+    let before = State {
+        rev: 1,
+        run: 2,
+        owner: account_authority::Owner::New,
+        looping: false,
+        strangers: false,
+        crashes: vec![account_authority::Stamp {
+            run: 2,
+            boot: None,
+            up_ms: 17,
+        }],
+        ..State::default()
+    };
+    db.save("s", 0, &serde_json::to_vec(&before).unwrap())
+        .unwrap();
     prepared(&mut db);
     drop(db);
     let saved = dir.path().join("copy");
@@ -50,7 +64,10 @@ fn restored_directory_requires_recorded_release() {
     assert!(db.claim("s", "a", None, &reference("e")).is_err());
     assert!(db.unclaimed(0, 1).unwrap().is_empty());
     let state = State::read(&db.load("s").unwrap().unwrap()).unwrap();
-    assert!(state.looping && state.used.spent);
+    assert_eq!(state.rev, before.rev + 1);
+    assert_eq!(state.crashes, before.crashes);
+    assert_eq!(state.owner, account_authority::Owner::Unknown);
+    assert!(state.looping && state.strangers && state.used.spent);
     assert_eq!(
         db.read_with(
             |tx| Ok(tx.query_row("SELECT reviewer FROM reviews", [], |r| r
@@ -192,4 +209,42 @@ fn held_reason_is_nonblank_after_reopen() {
         Status::Held("evaluation unavailable".into())
     );
     assert!(db.next("a", 0).unwrap().is_none());
+}
+
+#[test]
+fn release_keeps_unknown_and_its_single_result() {
+    let (_dir, path, mut db) = fixture();
+    prepared(&mut db);
+    let attempt = db.claim("s", "a", None, &reference("e")).unwrap().0;
+    drop(db);
+    fs::remove_file(witness(&path)).unwrap();
+    let db = Journal::open(&path, &witness(&path)).unwrap();
+    assert!(db.needs_review());
+    assert!(db.release("reviewer", 0).is_err());
+    assert!(db.needs_review());
+    db.release("reviewer", attempt.number).unwrap();
+    drop(db);
+
+    let db = Journal::open(&path, &witness(&path)).unwrap();
+    assert!(!db.needs_review());
+    assert_eq!(
+        db.item("a", "i").unwrap().unwrap().status,
+        Status::Recorded(attempt.clone(), unknown())
+    );
+    assert!(db.claim("s", "a", None, &reference("e")).is_err());
+    assert!(db.unclaimed(0, 1).unwrap().is_empty());
+    let open = db.unresolved(0, 2).unwrap();
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].attempt, attempt);
+    assert_eq!(open[0].outcome, Some(unknown()));
+    let results = db
+        .items("a", 0, 10)
+        .unwrap()
+        .into_iter()
+        .filter_map(|entry| match entry.item.input {
+            Input::EffectResult(result) => Some((result.attempt_id, result.outcome)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(results, [(attempt.attempt_id, unknown())]);
 }

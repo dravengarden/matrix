@@ -1,7 +1,7 @@
 //! One ordered stream per authenticated binding. The caller owns the ledger
 //! transaction and must roll it back on error. Only a committed position may
 //! be acknowledged. Arrival alone never authorizes an effect.
-use machine_wire::{Frame, FromPeer, MachineFrame};
+use machine_wire::{Frame, FromPeer, MachineFrame, RuntimeEvent};
 use rusqlite::{OptionalExtension, Transaction, params};
 
 const MAX_PENDING: u64 = 8192;
@@ -45,6 +45,7 @@ pub struct Stream<'a> {
 pub struct Event {
     sequence: u64,
     number: Option<u64>,
+    opaque: bool,
     raw: String,
 }
 
@@ -57,6 +58,11 @@ impl Event {
     /// Committed session number on a page. Link-only frames have none.
     pub fn session_sequence(&self) -> Option<u64> {
         self.number
+    }
+
+    /// Unknown at ingestion. Keep as history only, even after an upgrade.
+    pub fn is_opaque(&self) -> bool {
+        self.opaque
     }
 
     pub fn raw(&self) -> &str {
@@ -72,6 +78,18 @@ pub struct Position {
     pub received: u64,
     /// A higher value means replay is required from received + 1.
     pub observed: u64,
+}
+
+impl Position {
+    fn checked(self) -> Result<Self> {
+        if self.through > self.received
+            || self.received > self.observed
+            || self.received - self.through > MAX_PENDING
+        {
+            return Err(Error::Damaged);
+        }
+        Ok(self)
+    }
 }
 
 pub struct Page {
@@ -96,18 +114,20 @@ impl<'a> Stream<'a> {
     }
 
     pub fn decode(self, raw: String) -> Result<Event> {
-        let MachineFrame::Runtime {
+        let Ok(MachineFrame::Runtime {
             frame:
                 Frame::WorkerEvent {
                     session_id,
                     worker_epoch,
                     runtime_seq,
+                    event,
                     ..
                 },
-        } = machine_wire::decode_from(FromPeer::Machine, &raw).map_err(|_| Error::Invalid)?
+        }) = machine_wire::decode_from(FromPeer::Machine, &raw)
         else {
             return Err(Error::Invalid);
         };
+        let opaque = matches!(event, RuntimeEvent::Unknown { .. });
         if session_id != self.session || worker_epoch != self.epoch {
             return Err(Error::Foreign);
         }
@@ -117,6 +137,7 @@ impl<'a> Stream<'a> {
         Ok(Event {
             sequence: runtime_seq,
             number: None,
+            opaque,
             raw,
         })
     }
@@ -131,13 +152,7 @@ impl<'a> Stream<'a> {
                 observed: row.get(2)?,
             }),
         ).optional()?.unwrap_or_default();
-        if pos.through > pos.received
-            || pos.received > pos.observed
-            || pos.received - pos.through > MAX_PENDING
-        {
-            return Err(Error::Damaged);
-        }
-        Ok(pos)
+        pos.checked()
     }
 
     /// Remember a snapshot or replay request even if no frame came with it.
@@ -151,6 +166,14 @@ impl<'a> Stream<'a> {
              ON CONFLICT(session,epoch) DO UPDATE SET observed=excluded.observed
              WHERE observed<excluded.observed",
             params![self.session, self.epoch, sequence],
+        )?;
+        self.register(tx)
+    }
+
+    fn register(self, tx: &Transaction<'_>) -> Result<()> {
+        tx.execute(
+            "INSERT OR IGNORE INTO transcript_streams(session,epoch) VALUES(?,?)",
+            [self.session, self.epoch],
         )?;
         Ok(())
     }
@@ -221,18 +244,34 @@ impl<'a> Stream<'a> {
         {
             return Err(Error::Limit);
         }
+        self.register(tx)?;
         tx.execute(
             "INSERT INTO transcript_events(session,epoch,seq,frame) VALUES(?,?,?,?)",
             params![self.session, self.epoch, seq, event.raw],
         )?;
+        if event.opaque {
+            tx.execute(
+                "INSERT INTO transcript_opaque(session,epoch,seq) VALUES(?,?,?)",
+                params![self.session, self.epoch, seq],
+            )?;
+        }
         Ok(pos)
     }
 
-    fn checked(self, sequence: u64, raw: String) -> Result<Event> {
-        let event = self.decode(raw).map_err(|_| Error::Damaged)?;
+    fn was_opaque(self, tx: &Transaction<'_>, sequence: u64) -> Result<bool> {
+        Ok(tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM transcript_opaque WHERE session=? AND epoch=? AND seq=?)",
+            params![self.session, self.epoch, sequence],
+            |r| r.get::<_, bool>(0),
+        )?)
+    }
+
+    fn checked(self, was_opaque: bool, sequence: u64, raw: String) -> Result<Event> {
+        let mut event = self.decode(raw).map_err(|_| Error::Damaged)?;
         if event.sequence != sequence {
             return Err(Error::Damaged);
         }
+        event.opaque |= was_opaque;
         Ok(event)
     }
 
@@ -244,7 +283,7 @@ impl<'a> Stream<'a> {
         }
         let seq = pos.through + 1;
         let raw = self.stored(tx, seq)?.ok_or(Error::Damaged)?;
-        self.checked(seq, raw).map(Some)
+        self.checked(self.was_opaque(tx, seq)?, seq, raw).map(Some)
     }
 
     /// Read with next() in one snapshot. The candidate is provisional
@@ -264,6 +303,9 @@ impl<'a> Stream<'a> {
     /// Accept exactly the event and number evaluated by the session.
     /// Return every error to the ledger so that the whole turn rolls back.
     pub fn advance_accepted(self, tx: &Transaction<'_>, event: &Event, number: u64) -> Result<()> {
+        if event.opaque || self.was_opaque(tx, event.sequence)? {
+            return Err(Error::Invalid);
+        }
         if self.candidate(tx)? != number {
             return Err(Error::OutOfOrder);
         }
@@ -305,7 +347,8 @@ impl<'a> Stream<'a> {
             return Err(Error::Invalid);
         }
         let mut stmt = tx.prepare(
-            "SELECT seq,frame,number FROM transcript_events
+            "SELECT seq,frame,number,o.seq IS NOT NULL FROM transcript_events
+             LEFT JOIN transcript_opaque o USING(session,epoch,seq)
              LEFT JOIN transcript_numbers USING(session,epoch,seq)
              WHERE session=? AND epoch=? AND seq>? AND seq<=?
              ORDER BY seq LIMIT ?",
@@ -329,10 +372,78 @@ impl<'a> Stream<'a> {
                 break;
             }
             bytes += raw.len();
-            let mut event = self.checked(sequence, raw.to_owned())?;
+            let mut event = self.checked(row.get(3)?, sequence, raw.to_owned())?;
             event.number = row.get(2)?;
             events.push(event);
         }
         Ok(Page { events, position })
     }
+}
+
+pub enum Streams<'a> {
+    All,
+    Pending,
+    Session(&'a str),
+}
+
+#[derive(Debug)]
+pub struct StreamEntry {
+    pub ordinal: u64,
+    pub session: String,
+    pub epoch: String,
+    pub position: Position,
+}
+
+impl StreamEntry {
+    pub fn stream(&self) -> Result<Stream<'_>> {
+        Stream::new(&self.session, &self.epoch)
+    }
+
+    pub fn has_pending(&self) -> bool {
+        self.position.through < self.position.received
+    }
+}
+
+/// Start at zero, then pass the last ordinal returned. Pending selects
+/// only contiguous work. Restart each new recovery pass at zero.
+pub fn streams(
+    tx: &Transaction<'_>,
+    scope: Streams<'_>,
+    after: u64,
+    limit: u16,
+) -> Result<Vec<StreamEntry>> {
+    if !(1..=128).contains(&limit) || i64::try_from(after).is_err() {
+        return Err(Error::Invalid);
+    }
+    let (filter, session) = match scope {
+        Streams::All => ("", None),
+        Streams::Pending => ("AND applied < received", None),
+        Streams::Session(id) => ("AND session=?3", Some(id)),
+    };
+    let mut stmt = tx.prepare(&format!(
+        "SELECT ordinal,session,epoch,applied,received,observed
+         FROM transcript_streams JOIN transcript_heads USING(session,epoch)
+         WHERE ordinal>?1 {filter} ORDER BY ordinal LIMIT ?2"
+    ))?;
+    stmt.raw_bind_parameter(1, after)?;
+    stmt.raw_bind_parameter(2, limit)?;
+    if let Some(id) = session {
+        stmt.raw_bind_parameter(3, id)?;
+    }
+    let mut rows = stmt.raw_query();
+    let mut entries = Vec::new();
+    while let Some(row) = rows.next()? {
+        entries.push(StreamEntry {
+            ordinal: row.get(0)?,
+            session: row.get(1)?,
+            epoch: row.get(2)?,
+            position: Position {
+                through: row.get(3)?,
+                received: row.get(4)?,
+                observed: row.get(5)?,
+            }
+            .checked()?,
+        });
+    }
+    Ok(entries)
 }

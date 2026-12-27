@@ -6,10 +6,12 @@ mod codec;
 mod connection;
 mod plugin;
 mod runtime;
+mod usage;
 pub use codec::*;
 pub use connection::*;
 pub use plugin::*;
 pub use runtime::*;
+pub use usage::ProviderUsageEvent;
 
 pub const MACHINE_PROTOCOL_VERSION: u16 = 81;
 pub const RUNTIME_PROTOCOL_VERSION: u16 = 13;
@@ -70,6 +72,19 @@ pub enum MachineCommand {
         request_id: String,
         query: Box<InstallTargetQuery>,
     },
+    BeginNativeLogin {
+        request_id: String,
+        provider: String,
+        account_id: ProviderAccountId,
+        spec: NativeLoginSpec,
+    },
+    QueryNativeProfile {
+        request_id: String,
+        provider: String,
+        account_id: ProviderAccountId,
+        generation: u64,
+        login_request_id: String,
+    },
     BeginLogin {
         request_id: String,
         provider: String,
@@ -104,6 +119,31 @@ pub enum MachineCommand {
 #[serde(tag = "event", rename_all = "snake_case", deny_unknown_fields)]
 #[allow(clippy::large_enum_variant)]
 pub enum MachineEvent {
+    NativeProfileCompleted {
+        profile: NativeProfileReceipt,
+    },
+    NativeProfileObserved {
+        request_id: String,
+        profile: Option<Box<NativeProfileReceipt>>,
+    },
+    Inventory {
+        components: Vec<ComponentInventory>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workspaces: Option<Vec<MachineWorkspace>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workspace_identities: Option<Vec<WorkspaceRootIdentity>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workspace_revision: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workspace_owner: Option<Owner>,
+        observed_at_ms: i64,
+    },
+    ProviderUsageBatch {
+        producer_id: String,
+        first_sequence: u64,
+        last_sequence: u64,
+        events: Vec<ProviderUsageEvent>,
+    },
     HostResources {
         resources: HostResources,
         observed_at_ms: i64,
@@ -198,6 +238,17 @@ pub enum MachineEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<String>,
     },
+    /// An unused event with its exact enclosing text for private retention.
+    #[serde(skip)]
+    Unknown {
+        kind: String,
+        raw: String,
+    },
+    // Only a tag that serde does not recognize reaches the second pass.
+    // Invalid fields on a recognized tag must still fail.
+    #[doc(hidden)]
+    #[serde(other, skip_serializing)]
+    Unrecognized,
 }
 
 // A frame can contain a login code, credential bundle, or private text.

@@ -594,6 +594,56 @@ pub type Effects = Vec<Effect>;
 
 pub type Events = Vec<WorkerEvent>;
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Held {
+    pub tag: HeldTag,
+    pub reason: Reason,
+}
+impl<'de> serde::Deserialize<'de> for Held {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            tag: HeldTag,
+            reason: Reason,
+        }
+        let wire: Wire = object(d)?;
+
+        if wire.reason.chars().count() > 512 {
+            return Err(serde::de::Error::custom(format!(
+                "Held.reason: expected length <= 512, got {:?}",
+                wire.reason.chars().count()
+            )));
+        }
+        if wire.reason.trim().is_empty() {
+            return Err(serde::de::Error::custom(format!(
+                "Held.reason: expected nonblank text, got {:?}",
+                wire.reason.chars().count()
+            )));
+        }
+        Ok(Self {
+            tag: wire.tag,
+            reason: wire.reason,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub enum HeldTag {
+    #[serde(rename = "held")]
+    Held,
+}
+impl TryFrom<String> for HeldTag {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, String> {
+        match value.as_str() {
+            "held" => Ok(Self::Held),
+            _ => Err(format!("expected HeldTag, got {:?}", value)),
+        }
+    }
+}
+
 pub type Id = String;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -994,6 +1044,40 @@ impl<'de> serde::Deserialize<'de> for Page {
 
 pub type Payload = String;
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub enum PlainPromptState {
+    #[serde(rename = "waiting")]
+    Waiting,
+    #[serde(rename = "being_sent")]
+    BeingSent,
+    #[serde(rename = "running")]
+    Running,
+    #[serde(rename = "answered")]
+    Answered,
+    #[serde(rename = "ended_without_reply")]
+    EndedWithoutReply,
+    #[serde(rename = "not_sent")]
+    NotSent,
+    #[serde(rename = "unknown")]
+    Unknown,
+}
+impl TryFrom<String> for PlainPromptState {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, String> {
+        match value.as_str() {
+            "waiting" => Ok(Self::Waiting),
+            "being_sent" => Ok(Self::BeingSent),
+            "running" => Ok(Self::Running),
+            "answered" => Ok(Self::Answered),
+            "ended_without_reply" => Ok(Self::EndedWithoutReply),
+            "not_sent" => Ok(Self::NotSent),
+            "unknown" => Ok(Self::Unknown),
+            _ => Err(format!("expected PlainPromptState, got {:?}", value)),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct PromptRef {
     pub prompt: Id,
@@ -1042,37 +1126,10 @@ impl<'de> serde::Deserialize<'de> for PromptRef {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(try_from = "String")]
+#[serde(untagged)]
 pub enum PromptState {
-    #[serde(rename = "waiting")]
-    Waiting,
-    #[serde(rename = "being_sent")]
-    BeingSent,
-    #[serde(rename = "running")]
-    Running,
-    #[serde(rename = "answered")]
-    Answered,
-    #[serde(rename = "ended_without_reply")]
-    EndedWithoutReply,
-    #[serde(rename = "not_sent")]
-    NotSent,
-    #[serde(rename = "unknown")]
-    Unknown,
-}
-impl TryFrom<String> for PromptState {
-    type Error = String;
-    fn try_from(value: String) -> Result<Self, String> {
-        match value.as_str() {
-            "waiting" => Ok(Self::Waiting),
-            "being_sent" => Ok(Self::BeingSent),
-            "running" => Ok(Self::Running),
-            "answered" => Ok(Self::Answered),
-            "ended_without_reply" => Ok(Self::EndedWithoutReply),
-            "not_sent" => Ok(Self::NotSent),
-            "unknown" => Ok(Self::Unknown),
-            _ => Err(format!("expected PromptState, got {:?}", value)),
-        }
-    }
+    PlainPromptState(PlainPromptState),
+    Held(Held),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]

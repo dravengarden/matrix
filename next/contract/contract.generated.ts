@@ -1,7 +1,31 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part1.generated.ts";
-import { Refusal, record, refusal, type T_Id, decodeId, type T_Number, decodeNumber, type T_Proposal, decodeProposal } from "./contract.part1.generated.ts";
+import { Refusal, record, refusal, type T_ResumeTag, decodeResumeTag, type T_Id, decodeId, type T_Number, decodeNumber, type T_Proposal, decodeProposal } from "./contract.part1.generated.ts";
 
+
+export type T_Resume = { readonly tag: T_ResumeTag; readonly operation: T_Id; readonly session: T_Id };
+
+export function decodeResume(raw: unknown): T_Resume | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["tag", "operation", "session"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
+  const v_tag = decodeResumeTag(raw["tag"]);
+  if (v_tag instanceof Refusal) return v_tag.at("tag");
+  if (!Object.hasOwn(raw, "operation")) return new Refusal("operation", "required");
+  const v_operation = decodeId(raw["operation"]);
+  if (v_operation instanceof Refusal) return v_operation.at("operation");
+  if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
+  const v_session = decodeId(raw["session"]);
+  if (v_session instanceof Refusal) return v_session.at("session");
+  return { tag: v_tag, operation: v_operation, session: v_session };
+}
+
+export type T_StartState = "held" | "waiting" | "starting" | "ready" | "refused" | "unknown";
+
+export function decodeStartState(raw: unknown): T_StartState | Refusal {
+  return raw === "held" || raw === "waiting" || raw === "starting" || raw === "ready" || raw === "refused" || raw === "unknown" ? raw : new Refusal("", "held | waiting | starting | ready | refused | unknown", raw);
+}
 
 export type T_Turn = { readonly actor: T_Id; readonly input_id: T_Id; readonly source_pos: T_Number; readonly expected_rev: T_Number; readonly proposal: T_Proposal };
 
