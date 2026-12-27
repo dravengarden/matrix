@@ -14,12 +14,29 @@ fn target(tx: &Transaction<'_>, scope: &str, session: &str, id: &str) -> Result<
          WHERE e.session=? AND e.attempt=? AND e.worker=? AND NOT EXISTS
          (SELECT 1 FROM service_begin b WHERE b.session=e.session AND b.worker=e.worker AND b.position>e.position))",
         (session,id,&v.binding.worker),|row|row.get::<_,bool>(0))?;
+    let stopping = v.turn.as_deref() == Some(id)
+        && tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM attempts JOIN link_targets ON id=attempt_id
+         WHERE destination=? AND epoch=? AND worker=? AND turn=? AND action=?
+         AND reviewed=0 AND (outcome IS NULL OR outcome=?))",
+            (
+                session,
+                v.binding.epoch,
+                &v.binding.worker,
+                id,
+                serde_json::to_vec(&Action::Cancel)?,
+                serde_json::to_vec(&a::Outcome::Unknown(a::Unknown {
+                    tag: a::UnknownTag::Unknown,
+                }))?,
+            ),
+            |row| row.get::<_, bool>(0),
+        )?;
     ensure!(
         v.binding.account == scope
             && v.binding.epoch == r.request.attempt.epoch
             && r.request.attempt.session == session
             && !r.reviewed
-            && (dismissed || matches!(r.outcome, a::Outcome::Unknown(_)))
+            && (dismissed || stopping || matches!(r.outcome, a::Outcome::Unknown(_)))
             && (r.request.action == Action::Start
                 || (matches!(r.request.action, Action::Prompt(_)) && r.worker == v.binding.worker)),
         "no matching worker"
@@ -130,22 +147,19 @@ impl Joined {
                     )?,
                     "operation conflict"
                 );
-                ensure!(
-                    !tx.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM service_ends WHERE session=? AND epoch=?)",
-                        (s, v.binding.epoch),
-                        |r| r.get::<_, bool>(0)
-                    )?,
-                    "worker not resolved"
-                );
                 tx.execute(
                     "INSERT INTO service_reviews VALUES(?,?,?,?)",
                     (s, &q.operation, &q.attempt_id, principal),
                 )?;
-                tx.execute(
-                    "INSERT INTO service_ends(session,epoch,worker,target,effect) VALUES(?,?,?,?,?)",
-                    (s, v.binding.epoch, worker, &q.attempt_id, &id),
-                )?;
+                // Repoint only after the prior control has a durable attempt.
+                // Its receipt remains available under the original operation.
+                ensure!(tx.execute(
+                    "INSERT INTO service_ends(session,epoch,worker,target,effect) VALUES(?,?,?,?,?)
+                     ON CONFLICT(session,epoch) DO UPDATE SET effect=excluded.effect
+                     WHERE worker=excluded.worker AND target=excluded.target AND NOT ?
+                     AND EXISTS(SELECT 1 FROM attempts WHERE attempt_id=service_ends.effect)",
+                    (s, v.binding.epoch, worker, &q.attempt_id, &id, v.exited),
+                )?==1, "worker not resolved");
                 exited(tx, &v)
             },
         )?;
