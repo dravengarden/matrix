@@ -33,14 +33,23 @@ impl Joined {
 
     pub(super) fn issue(&self, session: &str, reg: &Registration) -> Result<Option<InputIssue>> {
         if let Some(v) = self.db.read_with(|tx| machine::view(tx, session))? {
-            if v.crashed && !v.exited {
+            if v.crashed && !v.exited && !v.unreachable {
+                if let Some(n) = v.uncertain_sequence {
+                    return Ok(Some(InputIssue {
+                        input_id: format!("worker:{}", v.binding.epoch),
+                        state: IssueState::Held,
+                        reason: format!(
+                            "Worker crashed, still running. Action {n} has an uncertain outcome. Only a person can acknowledge it by choosing End."
+                        ),
+                    }));
+                }
                 return Ok(Some(InputIssue {
                     input_id: format!("worker:{}", v.binding.epoch),
                     state: IssueState::Held,
                     reason: "Worker crashed, still running. End the worker before resuming.".into(),
                 }));
             }
-            if v.uncertain_effect && !v.exited {
+            if v.uncertain_effect && !v.exited && !v.unreachable {
                 return Ok(Some(InputIssue {
                     input_id: format!("uncertain:{}",v.binding.epoch),
                     state: IssueState::Held,

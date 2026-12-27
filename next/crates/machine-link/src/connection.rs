@@ -647,6 +647,31 @@ impl<L: Ledger> Inner<L> {
                     return self.control_reply(&session_id, &command_id, false, text);
                 }
                 self.ledger.keep(text)?;
+                if reason.as_deref() == Some("no live worker attached for session")
+                    && let Some(old) = self.ledger.view(&session_id)?
+                    && !old.exited
+                    && old.crashed
+                    && self.ledger.receipt(&command_id)?.is_some_and(|r| {
+                        r.request.action == crate::Action::Hibernate
+                            && !r.reviewed
+                            && matches!(r.outcome, actor_contract::Outcome::Unknown(_))
+                            && r.request.attempt.session == session_id
+                            && r.request.attempt.epoch == old.binding.epoch
+                            && r.worker == old.binding.worker
+                    })
+                {
+                    self.workers.remove(&session_id);
+                    self.invalidate(&session_id);
+                    if !old.unreachable {
+                        let mut missing = old.clone();
+                        missing.unreachable = true;
+                        self.ledger.bind(&missing, Some(&old), None)?;
+                    }
+                    self.control_reply(&session_id, &command_id, true, text)?;
+                    self.evidence
+                        .detached(&session_id, &command_id, self.connection);
+                    return Ok(());
+                }
                 if reason.as_deref() == Some("session has no live worker") {
                     return self.control_reply(&session_id, &command_id, true, text);
                 }

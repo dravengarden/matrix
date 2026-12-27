@@ -77,6 +77,11 @@ pub struct View {
     pub end_refusal: Option<String>,
     #[serde(default)]
     pub uncertain_effect: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uncertain_sequence: Option<u64>,
+    /// The exact End action and effect sequence authorized by the person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drain_ack: Option<(String, u64)>,
     pub position: u64,
     pub turn: Option<String>,
     pub permissions: BTreeSet<String>,
@@ -122,6 +127,8 @@ impl View {
             permissions: BTreeSet::new(),
             crashed: false,
             uncertain_effect: false,
+            uncertain_sequence: None,
+            drain_ack: None,
             exited: false,
             held: false,
             ready: None,
@@ -151,7 +158,11 @@ impl View {
     }
 
     pub(crate) fn observe_controls(&mut self, s: &WorkerSnapshot) {
-        self.crashed |= s.state == machine_wire::WorkerState::Crashed;
+        self.crashed = s.state == machine_wire::WorkerState::Crashed;
+        self.uncertain_sequence = s.uncertain_effect.as_ref().map(|x| x.sequence.max(1));
+        if !self.crashed || self.drain_ack.as_ref().map(|(_, n)| *n) != self.uncertain_sequence {
+            self.drain_ack = None;
+        }
         self.uncertain_effect = s.uncertain_effect.is_some();
         let pins = if s.reports_worker_pins {
             s.worker_pinned_background_tasks

@@ -369,3 +369,152 @@ async fn end_anyway_renews_for_an_unknown_start_without_an_epoch() -> Result<()>
     assert_eq!(s.reserve(SESSION)?.unwrap().request().attempt.epoch, 2);
     Ok(())
 }
+
+pub(super) async fn detached(idle: bool, queued: bool) -> Result<()> {
+    let (mut lab, link, peer, c, target) = prompt().await?;
+    peer.deliver(&link, c, &started(1, &target), 5).unwrap();
+    if idle {
+        peer.deliver(&link, c, &ended(2, &target), 6).unwrap();
+    }
+    lab.service.recover(7).await?;
+    drop(link);
+    let digest = lab.cat.pin("fixture")?.digest().to_owned();
+    lab.service = lab
+        .service
+        .with_provider_kinds([(digest, ProviderKind::Antigravity)]);
+    let s = &lab.service;
+    let time = Arc::new(AtomicU64::new(0));
+    let t = time.clone();
+    let base = Instant::now();
+    let link = Link::with_clock(
+        "node".into(),
+        account::adapter(lab.db.clone(), s.clone(), lab.store.clone()),
+        lab.store.clone(),
+        move || base + Duration::from_millis(t.load(Ordering::SeqCst)),
+    );
+    let n = if idle { 3 } else { 2 };
+    let c = open(&link, &peer, "online", vec![worker(n - 1)]);
+    let end = json!({"tag":"end_worker","session":SESSION,"operation":"end","attempt_id":target});
+    if queued {
+        call(s, end.clone()).await?;
+    }
+    peer.deliver(&link, c, &snap("w", n, "crashed"), 8).unwrap();
+    if !queued {
+        call(s, end).await?;
+    }
+    let control = s.reserve(SESSION)?.unwrap();
+    let id = control.request().attempt.attempt_id.clone();
+    unknown(control.send(&link).await?);
+    assert_eq!(
+        peer.commands().last().unwrap()["command"],
+        "drain_crashed_worker"
+    );
+    peer.deliver(
+        &link,
+        c,
+        &ack(&id, false).replace(
+            "provider package missing",
+            "no live worker attached for session",
+        ),
+        9,
+    )
+    .unwrap();
+    s.recover(10).await?;
+    assert!(s.reserve(SESSION)?.is_none(), "drain must not run twice");
+    assert!(
+        history(s).await?["summary"]["issue"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("End anyway")
+    );
+    for tick in [20_000, 40_000] {
+        time.store(tick, Ordering::SeqCst);
+        peer.deliver(&link, c, &frame(json!({"type":"heartbeat"})), tick as i64)
+            .unwrap();
+    }
+    time.store(59_999, Ordering::SeqCst);
+    refused(s, person(), confirm(&id)).await?;
+    time.store(60_000, Ordering::SeqCst);
+    call(s, confirm(&id)).await?;
+    s.recover(12).await?;
+    call(
+        s,
+        json!({"tag":"resume","session":SESSION,"operation":"fresh"}),
+    )
+    .await?;
+    assert_eq!(peer.commands().len(), 3);
+    Ok(())
+}
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn cf_queued_cancel() -> Result<()> {
+    detached(false, true).await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn cf_healthy_again() -> Result<()> {
+    let (lab, link, peer, c, id) = prompt().await?;
+    peer.deliver(&link, c, &started(1, &id), 5).unwrap();
+    peer.deliver(&link, c, &ended(2, &id), 6).unwrap();
+    lab.service.recover(7).await?;
+    peer.deliver(&link, c, &snap("w", 3, "crashed"), 8).unwrap();
+    peer.deliver(&link, c, &snap("w", 3, "running"), 9).unwrap();
+    assert!(history(&lab.service).await?["summary"]["issue"].is_null());
+    call(
+        &lab.service,
+        json!({"tag":"prompt","operation":"two","session":SESSION,"text":"next"}),
+    )
+    .await?;
+    unknown(lab.service.reserve(SESSION)?.unwrap().send(&link).await?);
+    assert_eq!(peer.commands().len(), 3);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn cf_uncertain_drain() -> Result<()> {
+    let (lab, link, peer, c, id) = prompt().await?;
+    peer.deliver(&link, c, &started(1, &id), 5).unwrap();
+    peer.deliver(&link, c, &ended(2, &id), 6).unwrap();
+    lab.service.recover(7).await?;
+    let mut w: Value = serde_json::from_str(&snap("w", 3, "crashed"))?;
+    w["frame"]["worker"]["uncertain_effect"] = json!({"method":"process/start","sequence":7});
+    peer.deliver(&link, c, &w.to_string(), 8).unwrap();
+    drop(link);
+    let adapter = account::adapter(lab.db.clone(), lab.service.clone(), lab.store.clone());
+    let authority = adapter.authority();
+    let link = Link::new("node".into(), adapter, lab.store.clone());
+    open(&link, &peer, "again", vec![w["frame"]["worker"].clone()]);
+    authority
+        .signal(
+            "fixture",
+            account_authority::Signal {
+                name: "suspended".into(),
+                group: None,
+                login: None,
+                for_ms: None,
+            },
+        )
+        .unwrap();
+    lab.service.recover(9).await?;
+    assert!(lab.service.reserve(SESSION)?.is_none());
+    assert!(
+        history(&lab.service).await?["summary"]["issue"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("Only a person")
+    );
+    assert_eq!(peer.commands().len(), 2);
+    call(
+        &lab.service,
+        json!({"tag":"end_worker","session":SESSION,"operation":"end","attempt_id":id}),
+    )
+    .await?;
+    unknown(lab.service.reserve(SESSION)?.unwrap().send(&link).await?);
+    assert_eq!(
+        peer.commands().last().unwrap()["acknowledged_uncertain_sequence"],
+        7
+    );
+    Ok(())
+}
