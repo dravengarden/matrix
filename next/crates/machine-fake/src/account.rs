@@ -1,5 +1,5 @@
 //! In-memory account storage and a deterministic clock for the real authority.
-use account_authority::{Authority, Carried, Clock, Login, Now, Place, Policy, State, Step, Store};
+use account_authority::{Authority, Carried, Clock, Login, Now, Place, Policy, Step, Store, Taken};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicU64, Ordering},
@@ -11,23 +11,36 @@ pub const WRITE_MS: u64 = 40;
 #[derive(Default)]
 pub struct Disk {
     text: Mutex<Option<Vec<u8>>>,
+    owner: Mutex<u64>,
     pub fail: std::sync::atomic::AtomicBool,
 }
 impl Store for ArcDisk {
-    fn load(&self, _: &str) -> Result<Option<Vec<u8>>, String> {
-        Ok(self.0.text.lock().unwrap().clone())
+    fn take(&self, account: &str) -> Result<Taken, String> {
+        assert_eq!(account, ACCOUNT);
+        let mut owner = self.0.owner.lock().unwrap();
+        *owner += 1;
+        Ok(Taken {
+            owner: *owner,
+            state: self.0.text.lock().unwrap().clone(),
+        })
     }
-    fn save(&self, _: &str, was: u64, data: &[u8]) -> Result<(), String> {
-        let mut text = self.0.text.lock().unwrap();
-        if self.0.fail.swap(false, Ordering::SeqCst)
-            || text
-                .as_ref()
-                .is_some_and(|bytes| State::read(bytes).unwrap().rev != was)
-        {
+    fn save(&self, account: &str, owner: u64, data: &[u8]) -> Result<(), String> {
+        assert_eq!(account, ACCOUNT);
+        let current = self.0.owner.lock().unwrap();
+        if *current != owner || self.0.fail.swap(false, Ordering::SeqCst) {
             return Err("not stored".into());
         }
-        *text = Some(data.into());
+        *self.0.text.lock().unwrap() = Some(data.into());
         Ok(())
+    }
+    fn while_owned(&self, account: &str, owner: u64, write: &mut dyn FnMut()) -> bool {
+        assert_eq!(account, ACCOUNT);
+        let current = self.0.owner.lock().unwrap();
+        if *current != owner {
+            return false;
+        }
+        write();
+        true
     }
 }
 #[derive(Default, Clone)]
@@ -95,7 +108,7 @@ pub fn open(disk: ArcDisk) -> Authority<ArcDisk, Time> {
         write_ms: WRITE_MS,
         cut_ms: 5,
     };
-    authority.open(ACCOUNT, policy, &[], false).unwrap();
+    authority.open(ACCOUNT, policy, &[], None).unwrap();
     let carried = Carried {
         holds: Some(vec![]),
         usage_limits: Some(vec![]),
@@ -123,7 +136,7 @@ pub fn open(disk: ArcDisk) -> Authority<ArcDisk, Time> {
         Step::Recorded { carried },
         Step::Enabled,
     ] {
-        authority.handover(ACCOUNT, step).unwrap();
+        authority.handover(ACCOUNT, 1, step).unwrap();
     }
     authority
 }
