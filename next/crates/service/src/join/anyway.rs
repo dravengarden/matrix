@@ -103,6 +103,11 @@ impl Joined {
                 let id=latest(tx,s,&v)?.unwrap_or_else(|| format!("worker:{}",v.binding.epoch));
                 return Ok(held(id,"Worker is not reachable. Choose End to ask the Machine to hibernate the worker."));
             }
+            if let Some(v)=machine::view(tx,s)?.filter(|v|!v.exited)
+              && let Some(id)=tx.query_row("SELECT target FROM service_ends WHERE session=? AND epoch=? AND worker=?",
+              (s,v.binding.epoch,&v.binding.worker), |r|r.get::<_,String>(0)).optional()? {
+                return Ok(held(id,"Worker has not ended. Check the running turn, questions and background work before asking to end it again."));
+            }
             let late=tx.query_row(
                 "SELECT id FROM service_late_events WHERE session=? ORDER BY id DESC LIMIT 1",
                 [s], |r|r.get::<_,u64>(0),

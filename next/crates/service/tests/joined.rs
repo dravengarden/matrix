@@ -143,7 +143,7 @@ fn hello(id: &str) -> Value {
 fn worker(seq: u64) -> Value {
     json!({"session_id":"n-a","worker_epoch":"w","generation":"build","launch":session("n-a",None).launch,"state":"running","last_runtime_seq":seq+1,
         "delivery_controls":{"version":1,"next_checkpoint":false},"pending_permissions":[],
-        "pending_prompt_count":0,"supports_current_turn":true,"drain_requested":false})
+        "agent_session_id":"native","background_tasks":0,"pending_prompt_count":0,"supports_current_turn":true,"drain_requested":false})
 }
 fn frame(inner: Value) -> String {
     json!({"type":"runtime","frame":inner}).to_string()
@@ -203,7 +203,7 @@ async fn story() -> Result<()> {
     assert_eq!(peer.commands().len(), 1);
     link.bind(session("n-a", Some("w"))).unwrap();
     feed(frame(json!({"type":"snapshot","worker":worker(0)})));
-    feed(event(0, json!({"event":"ready"})));
+    feed(event(0, json!({"event":"status","state":"running"})));
     let state = account::state(&db)?;
     let entry = state.sessions["n-a"].start.as_ref().unwrap();
     assert_eq!(entry.attempt.id, start.attempt_id);

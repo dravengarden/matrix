@@ -25,7 +25,7 @@ async fn ready(ws: &mut Socket, start: &Value, epoch: &str) -> Result<Value> {
     w["worker_epoch"] = json!(epoch);
     w["generation"] = start["session"]["generation"].clone();
     send(ws, json!({"type":"snapshot","worker":w})).await?;
-    send(ws,json!({"type":"worker_event","session_id":start["session"]["session_id"],"worker_epoch":epoch,"runtime_seq":1,"event":{"event":"ready"}})).await?;
+    send(ws,json!({"type":"worker_event","session_id":start["session"]["session_id"],"worker_epoch":epoch,"runtime_seq":1,"event":{"event":"status","state":"running"}})).await?;
     next(ws, "prompt").await
 }
 
@@ -149,7 +149,7 @@ async fn h5_untrusted_snapshot_is_local() -> Result<()> {
             bad["launch"]["cwd"] = json!("/other");
         }
         send(&mut ws, json!({"type":"snapshot","worker":bad})).await?;
-        event(&mut ws, 1, json!({"event":"ready"})).await?;
+        event(&mut ws, 1, json!({"event":"status","state":"running"})).await?;
         let other = create(&host, &mut ws, "n-b").await?;
         assert_eq!(other["session"]["session_id"], "n-b");
         let page = api(&host, &json!({"tag":"history","session":"n-a"})).await?;

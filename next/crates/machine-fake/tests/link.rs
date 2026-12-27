@@ -61,8 +61,13 @@ fn setup(worker: Option<&str>) -> (Store, Link<Store>) {
             3,
         )
         .unwrap();
-        peer.deliver(&link, c, &event(0, json!({"event":"ready"})), 4)
-            .unwrap();
+        peer.deliver(
+            &link,
+            c,
+            &event(0, json!({"event":"status","state":"running"})),
+            4,
+        )
+        .unwrap();
         link.disconnect(c).unwrap();
     }
     (store, link)
@@ -87,7 +92,7 @@ fn hello(id: &str) -> Value {
 fn worker(seq: u64) -> Value {
     json!({"session_id":"n-a","worker_epoch":"w","generation":"build","launch":session("n-a",None).launch,"state":"running","last_runtime_seq":seq+1,
         "delivery_controls":{"version":1,"next_checkpoint":false},"pending_permissions":[],
-        "pending_prompt_count":0,"supports_current_turn":true,"drain_requested":false})
+        "agent_session_id":"native","background_tasks":0,"pending_prompt_count":0,"supports_current_turn":true,"drain_requested":false})
 }
 fn frame(inner: Value) -> String {
     json!({"type":"runtime","frame":inner}).to_string()
@@ -291,7 +296,7 @@ fn gap_replays_from_committed_cursor_and_ack_follows_commit() {
     let c = open(&link, &peer, "a", vec![worker(0)]).unwrap();
     let a = commit(&store, "a", Action::Prompt("hello".into()));
     unknown(run(link.write(&a, "hello")));
-    let first = event(1, json!({"event":"ready"}));
+    let first = event(1, json!({"event":"status","state":"running"}));
     let second = started(2, "a");
     peer.play(&link, c, &[&first, &second], &[1, 0], 3).unwrap();
     let sent = peer.sent();
@@ -651,7 +656,7 @@ fn replay_ignores_layout_but_never_overwrites_a_committed_event() {
     let (store, link) = setup(Some("w"));
     let peer = Machine::new(&store, None);
     let c = open(&link, &peer, "c", vec![worker(0)]).unwrap();
-    let text = event(1, json!({"event":"ready"}));
+    let text = event(1, json!({"event":"status","state":"running"}));
     peer.deliver(&link, c, &text, 3).unwrap();
     peer.deliver(&link, c, &format!("  {text}\n"), 4).unwrap();
     let other = event(1, json!({"event":"error","message":"other"}));
@@ -668,8 +673,13 @@ fn snapshot_behind_committed_events_cannot_authorize_another_prompt() {
     let (store, link) = setup(Some("w"));
     let peer = Machine::new(&store, None);
     let c = open(&link, &peer, "c", vec![worker(0)]).unwrap();
-    peer.deliver(&link, c, &event(1, json!({"event":"ready"})), 3)
-        .unwrap();
+    peer.deliver(
+        &link,
+        c,
+        &event(1, json!({"event":"status","state":"running"})),
+        3,
+    )
+    .unwrap();
     link.disconnect(c).unwrap();
     open(&link, &peer, "d", vec![worker(0)]).unwrap();
     let a = commit(&store, "a", Action::Prompt("hi".into()));
@@ -1022,12 +1032,12 @@ fn early_and_unplaced_events_wait_for_binding_without_ack() {
     let c = link.connect(peer.clone(), challenge("early"), 0).unwrap();
     peer.deliver(&link, c, &hello("early").to_string(), 1)
         .unwrap();
-    let early = event(0, json!({"event":"ready"})).replace("n-a", "leftover");
+    let early = event(0, json!({"event":"status","state":"running"})).replace("n-a", "leftover");
     let before = peer.sent().len();
     peer.deliver(&link, c, &early, 2).unwrap();
     assert_eq!(peer.sent().len(), before);
     peer.deliver(&link, c, &inventory(vec![]), 3).unwrap();
-    let ready = event(0, json!({"event":"ready"}));
+    let ready = event(0, json!({"event":"status","state":"running"}));
     let other = ready.replace("n-a", "leftover");
     let sent = peer.sent().len();
     peer.deliver(&link, c, &ready, 4).unwrap();
@@ -1208,6 +1218,7 @@ fn worker_exit_allows_another_epoch() {
     link.bind(next).unwrap();
     let mut snapshot = worker(0);
     snapshot["worker_epoch"] = json!("later");
+    snapshot["launch"] = peer.commands()[0]["session"].clone();
     peer.deliver(
         &link,
         c,
@@ -1218,7 +1229,7 @@ fn worker_exit_allows_another_epoch() {
     peer.deliver(
         &link,
         c,
-        &event(0, json!({"event":"ready"})).replace("\"w\"", "\"later\""),
+        &event(0, json!({"event":"status","state":"running"})).replace("\"w\"", "\"later\""),
         5,
     )
     .unwrap();
@@ -1271,7 +1282,7 @@ fn b_streams_and_stops_behind_a_pending_write() {
     link.bind(session("n-b", Some("w"))).unwrap();
     let send = |s: String| peer.deliver(&link, c, &s.replace("n-a", "n-b"), 3).unwrap();
     send(frame(json!({"type":"snapshot","worker":worker(0)})));
-    send(event(0, json!({"event":"ready"})));
+    send(event(0, json!({"event":"status","state":"running"})));
     unknown(run(
         link.write(&for_b(&store, "b", Action::Prompt("b".into())), "b")
     ));
