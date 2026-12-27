@@ -347,6 +347,23 @@ fn stop_at_each_boundary() {
             let db = Journal::open(&path, &witness(&path)).unwrap();
             assert!(!db.needs_review(), "{op} {point}");
             let applied = matches!(point, "after" | "committed");
+            if matches!(op, "recover" | "settle") {
+                let results = db
+                    .items("a", 0, 20)
+                    .unwrap()
+                    .into_iter()
+                    .filter_map(|e| match e.item.input {
+                        Input::EffectResult(r) => Some(r.outcome),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                let expected = if op == "settle" && applied {
+                    vec![unknown(), written()]
+                } else {
+                    vec![unknown()]
+                };
+                assert_eq!(results, expected, "{op} {point}");
+            }
             match op {
                 "accept" => assert_eq!(db.item("a", "i").unwrap().is_some(), applied),
                 "commit" => {
@@ -406,7 +423,10 @@ fn changed_witness_cannot_be_overwritten() {
 #[test]
 fn earlier_item_has_one_attempt_even_across_turns() {
     let (_dir, _, mut db) = fixture();
-    prepared(&mut db);
+    db.accept("a", "i", &input()).unwrap();
+    let mut first = turn();
+    first.proposal.effects.clear();
+    db.commit(first).unwrap();
     let mut next = turn();
     next.input_id = "t".into();
     next.expected_rev = 1;
@@ -415,12 +435,27 @@ fn earlier_item_has_one_attempt_even_across_turns() {
     next.proposal.messages.clear();
     next.proposal.effects[0].effect_id = "f".into();
     assert_eq!(
-        db.commit_for(next, &[("f", "i")], |_| Ok(())).unwrap(),
+        db.commit_for(next.clone(), &[("f", "i")], |_| Ok(()))
+            .unwrap(),
         Commit::Committed
     );
-    db.claim("s", "a", Some("i"), &reference("f")).unwrap();
-    assert!(db.claim("s", "a", Some("i"), &reference("e")).is_err());
-    assert!(db.next("a", 12).unwrap().is_none());
+    assert!(db.commit(next.clone()).is_err());
+    next.input_id = "later".into();
+    next.expected_rev = 2;
+    next.source_pos = 3;
+    next.proposal.effects[0].effect_id = "another".into();
+    db.accept("a", "later", &input()).unwrap();
+    assert!(
+        db.commit_for(next, &[("another", "i")], |_| Ok(()))
+            .is_err()
+    );
+    assert!(db.claim("s", "a", Some("t"), &reference("f")).is_err());
+    let a = db.claim("s", "a", None, &reference("f")).unwrap().0;
+    assert_eq!(
+        db.item("a", "i").unwrap().unwrap().status,
+        Status::Possible(a)
+    );
+    assert_eq!(db.next("a", 12).unwrap().unwrap().0, "later");
 }
 
 #[test]

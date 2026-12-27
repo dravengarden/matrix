@@ -156,7 +156,9 @@ fn held_input_keeps_evidence_and_does_not_starve_others() {
 #[test]
 fn consumed_input_and_refusal_are_visible() {
     let (_dir, _, mut db) = fixture();
-    assert!(db.commit(turn()).is_err());
+    let mut missing = turn();
+    missing.proposal.effects.clear();
+    assert!(db.commit(missing).is_err());
     db.accept("a", "i", &input()).unwrap();
     let mut refused = turn();
     refused.proposal.messages.clear();

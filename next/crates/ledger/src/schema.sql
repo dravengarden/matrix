@@ -25,7 +25,7 @@ CREATE TABLE deliveries (
 CREATE INDEX deliveries_recipient ON deliveries(recipient,due_at_ms,id) WHERE consumed IS NULL;
 CREATE TABLE effects (
  effect_id TEXT PRIMARY KEY, receipt INTEGER NOT NULL REFERENCES log,
- payload BLOB NOT NULL, item INTEGER NOT NULL REFERENCES deliveries, held INTEGER NOT NULL DEFAULT 0
+ payload BLOB NOT NULL, item INTEGER UNIQUE NOT NULL REFERENCES deliveries, held INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 CREATE INDEX by_receipt ON effects(receipt);
 
