@@ -161,34 +161,46 @@ impl Joined {
     // Use the same single-use control as a manual end. A launch without
     // a worker identity waits for its snapshot. Never retarget an old end.
     pub(super) fn end_account_workers(&self) -> Result<()> {
-        let views = self.db.read_with(|tx| {
+        let workers = self.db.read_with(|tx| {
             let mut query = tx.prepare(
-                "SELECT body FROM link_views JOIN service_runs r USING(session)
+                "SELECT r.session, r.epoch, body FROM link_views JOIN service_runs r USING(session)
                 WHERE r.exited=0 AND NOT EXISTS (SELECT 1 FROM service_ends e
                 WHERE e.session=r.session AND e.epoch=r.epoch)",
             )?;
-            let mut rows = query.query([])?;
-            let mut views = Vec::new();
-            while let Some(row) = rows.next()? {
-                let v: View = serde_json::from_slice(&row.get::<_, Vec<u8>>(0)?)?;
-                if v.binding.account == self.scope && !v.exited && v.binding.worker.is_some() {
-                    views.push(v);
-                }
-            }
-            Ok(views)
+            Ok(query
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, u64>(1)?,
+                        row.get::<_, Vec<u8>>(2)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?)
         })?;
-        for v in views {
-            let b = &v.binding;
-            let s = &b.launch.session_id;
-            let input = json!({"session":s,"epoch":b.epoch,"worker":b.worker,"reason":"account suspension"});
-            self.enqueue_end(s, format!("account:{}", b.epoch), input.to_string(), |tx| {
-                let current = machine::view(tx, s)?.context("missing worker")?;
-                ensure!(current.binding == *b && !current.exited, "worker changed");
-                let target = suspension_target(tx, b)?;
-                Ok((current, target))
-            })?;
+        for (session, epoch, body) in workers {
+            // Retry a failed worker on the next sweep. Its siblings can stop now.
+            if self.end_suspended_worker(&session, epoch, &body).is_err() {
+                eprintln!("Suspended worker end pending for {session}");
+            }
         }
         Ok(())
+    }
+
+    fn end_suspended_worker(&self, s: &str, epoch: u64, body: &[u8]) -> Result<()> {
+        let v: View = serde_json::from_slice(body)?;
+        let b = &v.binding;
+        ensure!(b.launch.session_id == s && b.epoch == epoch, "wrong worker");
+        if b.account != self.scope || v.exited || b.worker.is_none() {
+            return Ok(());
+        }
+        let input =
+            json!({"session":s,"epoch":b.epoch,"worker":b.worker,"reason":"account suspension"});
+        self.enqueue_end(s, format!("account:{}", b.epoch), input.to_string(), |tx| {
+            let current = machine::view(tx, s)?.context("missing worker")?;
+            ensure!(current.binding == *b && !current.exited, "worker changed");
+            let target = suspension_target(tx, b)?;
+            Ok((current, target))
+        })
     }
 
     fn enqueue_end(

@@ -7,10 +7,7 @@ use ledger::Journal;
 use machine_link::{Action, Admission, Error, Gate, Ledger, Request, Session};
 use machine_wire::{StartSession, WorkerSnapshot};
 use std::{
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::Arc,
     time::{Duration, Instant},
 };
 use tokio::sync::watch;
@@ -129,12 +126,10 @@ impl Clock for Time {
 #[derive(Clone)]
 pub(super) struct Guard {
     stop: watch::Receiver<bool>,
-    paused: Arc<AtomicBool>,
-    ending: bool,
 }
 impl Gate for Guard {
     fn valid(&self) -> bool {
-        !*self.stop.borrow() && (self.ending || !self.paused.load(Ordering::Acquire))
+        !*self.stop.borrow()
     }
 }
 type Authority = ac::Authority<Journal, Time>;
@@ -194,17 +189,28 @@ impl MachineRoute for Route {
     }
     fn guard(&self, r: &Request) -> Result<Guard, Error> {
         let a = self.account.as_ref().ok_or(Error::Account)?;
-        let guard = Guard {
-            ending: r.action == Action::StopSession,
-            ..self.guard.clone()
-        };
-        if !guard.valid()
-            || (!a.admitted && !guard.ending && r.action != Action::Cancel)
+        if !self.guard.valid()
             || self.service.provider_id(&r.attempt.session).as_ref().ok() != Some(&a.provider)
         {
             return Err(Error::Busy);
         }
-        Ok(guard)
+        // The link serializes controls with signal handling. Starts and prompts
+        // also pass the authority's last check at the writer.
+        if !matches!(
+            r.action,
+            Action::Cancel | Action::StopSession | Action::Hibernate
+        ) && (!a.admitted
+            || !self
+                .authority
+                .state(&self.scope)
+                .map_err(|_| Error::Account)?
+                .holds
+                .is_empty())
+            && !self.service.is_denial(r).unwrap_or(false)
+        {
+            return Err(Error::Busy);
+        }
+        Ok(self.guard.clone())
     }
     fn admission(&self, r: &Request) -> Result<Admission, Error> {
         let a = self.account.as_ref().ok_or(Error::Account)?;
@@ -230,7 +236,7 @@ impl MachineRoute for Route {
             return;
         }
         // This runs under the link lock. The dispatcher owns the actual writes.
-        self.guard.paused.store(true, Ordering::Release);
+        // The authority stores the hold. A second latch would survive its release.
         self.wake();
     }
 }
@@ -244,7 +250,7 @@ pub(super) fn connect(
     let time = Time::new();
     let authority = Arc::new(Authority::new(db.clone(), time.clone()));
     let scope = cfg.scope.clone();
-    let mut paused = false;
+
     let mut account = cfg.account.clone().filter(|_| !db.needs_review());
     if let Some(a) = &mut account {
         let provider = catalog.pin(&a.provider)?;
@@ -257,22 +263,12 @@ pub(super) fn connect(
         authority
             .open(&scope, a.policy.clone(), &[], db.older(&scope)?)
             .map_err(|_| anyhow::anyhow!("account unavailable"))?;
-        paused = authority
-            .state(&scope)
-            .map_err(|_| anyhow::anyhow!("account unavailable"))?
-            .holds
-            .iter()
-            .any(|h| h.reason == END_WORKERS);
         authority
             .admission(&scope, Some(a.admitted))
             .map_err(|_| anyhow::anyhow!("admission unavailable"))?;
     }
     let account = account.map(Arc::new);
-    let guard = Guard {
-        stop: stop.clone(),
-        paused: Arc::new(AtomicBool::new(paused)),
-        ending: false,
-    };
+    let guard = Guard { stop: stop.clone() };
     let gate = guard.clone();
     let auth = authority.clone();
     let key = scope.clone();
@@ -318,7 +314,7 @@ pub(super) fn connect(
         tokio::spawn(async move {
             let link = peers.link(&a.place.machine);
             let bind = |request: &Request| {
-                if (!guard.valid() && request.action != Action::StopSession)
+                if !guard.valid()
                     || joined.provider_id(&request.attempt.session).as_ref().ok()
                         != Some(&a.provider)
                 {
@@ -329,7 +325,9 @@ pub(super) fn connect(
             let mut stop = stop;
             while joined
                 .dispatch_bound(link, stop.clone(), bind, || {
-                    guard.paused.load(Ordering::Acquire)
+                    authority
+                        .state(&scope)
+                        .is_ok_and(|state| state.holds.iter().any(|h| h.reason == END_WORKERS))
                 })
                 .await
                 .is_err()
@@ -343,4 +341,95 @@ pub(super) fn connect(
         });
     }
     Ok((service, machines))
+}
+
+#[cfg(test)]
+#[path = "../../tests/join/policy.rs"]
+mod settings;
+
+#[test]
+fn person_release_reopens_the_same_route_without_sending() -> Result<()> {
+    use serde_json::json;
+    let root = tempfile::tempdir()?;
+    let db = Journal::create(&root.path().join("ledger"), &root.path().join("witness"))?;
+    Joined::install_events(&db)?;
+    let scope = "scope";
+    let session = "n-a";
+    db.write_with(|tx|{
+        let registration=json!({"owner":{"Agent":"creator"},"provider":"fixture","digest":"digest","creation":"setup"});
+        tx.execute("INSERT INTO service_sessions VALUES(?,?)",(session,serde_json::to_vec(&registration)?))?;
+        Ok(())
+    })?;
+    let account: Account = serde_json::from_value(
+        json!({"policy":settings::policy(),"place":settings::place(),
+        "plugin":{},"login":1,"admitted":true,"provider":"fixture","provider_account_id":"default",
+        "provider_version":"1","provider_generation_digest":"digest","generation":"build","cwd":"/"}),
+    )?;
+    let time = Time::new();
+    let authority = Arc::new(Authority::new(db.clone(), time.clone()));
+    authority
+        .open(scope, account.effective()?, &[], None)
+        .unwrap();
+    let (_tx, stop) = watch::channel(false);
+    let mut route = Route {
+        machine: "node".into(),
+        scope: scope.into(),
+        service: Joined::new(db.clone(), Arc::default(), scope.into()),
+        guard: Guard { stop },
+        time,
+        account: Some(Arc::new(account)),
+        authority,
+    };
+    let allowed = |route: &Route, action: Action| {
+        route
+            .guard(&Request {
+                attempt: actor_contract::Attempt {
+                    session: session.into(),
+                    epoch: 1,
+                    attempt_id: "op".into(),
+                    number: 1,
+                },
+                action,
+            })
+            .is_ok()
+    };
+    assert!(allowed(&route, Action::Start));
+    route.stop_workers(scope);
+    route
+        .authority
+        .signal(
+            scope,
+            ac::Signal {
+                name: "suspended".into(),
+                group: None,
+                login: None,
+                for_ms: None,
+            },
+        )
+        .unwrap();
+    assert!(!allowed(&route, Action::Start));
+    assert!(!allowed(&route, Action::Prompt("text".into())));
+    assert!(allowed(&route, Action::Cancel));
+    assert!(allowed(&route, Action::StopSession));
+    let holds = route.authority.state(scope).unwrap().holds;
+    assert!(holds.iter().any(|h| h.reason == END_WORKERS));
+    for hold in holds {
+        assert!(
+            route
+                .authority
+                .release(scope, hold.id, ac::By::Program)
+                .is_err()
+        );
+        route
+            .authority
+            .release(scope, hold.id, ac::By::Person)
+            .unwrap();
+    }
+    assert!(allowed(&route, Action::Start));
+    assert!(db.unclaimed(0, 1)?.is_empty());
+    Arc::make_mut(route.account.as_mut().unwrap()).admitted = false;
+    assert!(!allowed(&route, Action::Start));
+    assert!(allowed(&route, Action::Cancel));
+    assert!(allowed(&route, Action::StopSession));
+    Ok(())
 }

@@ -326,6 +326,17 @@ async fn suspension_ends_each_worker_once() -> Result<()> {
     assert_eq!(ended, ["n-a", "n-b"]);
     host.child.kill().await?;
     drop(ws);
+    // A damaged older session must not prevent dispatch for n-c on restart.
+    let db = Journal::open(&root.path().join("ledger"), &root.path().join("witness"))?;
+    db.write_with(|tx| {
+        tx.execute(
+            "INSERT INTO service_runs(session, revision, epoch) VALUES('n-0',1,1)",
+            [],
+        )?;
+        tx.execute("INSERT INTO link_views VALUES('n-0',x'00')", [])?;
+        Ok(())
+    })?;
+    drop(db);
     let host = Process::start(&cfg).await?;
     let mut ws = online(&host, &key, &encryption).await?;
     workers[0]["last_runtime_seq"] = json!(3);
@@ -403,4 +414,98 @@ async fn person_ends_then_resumes_over_http() -> Result<()> {
         .is_err()
     );
     host.stop().await
+}
+
+// Two live turns. The refusal is in the first, the control is for the second.
+#[tokio::test]
+#[ignore = "requires the staged session Pack"]
+async fn h1_controls_during_suspension() -> Result<()> {
+    for control in ["stop", "reject", "allow"] {
+        let root = tempfile::tempdir()?;
+        let cfg = prepare_for(root.path(), "codex")?;
+        let host = Process::start(&cfg).await?;
+        let (key, encryption) = enroll(&host, root.path()).await?;
+        let mut ws = online(&host, &key, &encryption).await?;
+        let store = Store::default();
+        let mut fake = Machine::new(&store, None);
+        let mut turns = Vec::new();
+        for session in ["n-a", "n-b"] {
+            api(&host,&json!({"tag":"create","session":session,"operation":"first","provider":"codex","first":"text"})).await?;
+            let start = command(&mut ws, &store, &mut fake, "ensure_session").await?;
+            send(
+                &mut ws,
+                json!({"type":"snapshot","worker":snapshot(&start)}),
+            )
+            .await?;
+            send(&mut ws,json!({"type":"worker_event","session_id":session,"worker_epoch":"w","runtime_seq":1,"event":{"event":"ready"}})).await?;
+            let prompt = command(&mut ws, &store, &mut fake, "prompt").await?;
+            let id = &prompt["command_id"];
+            send(&mut ws,json!({"type":"worker_event","session_id":session,"worker_epoch":"w","runtime_seq":2,
+                "event":{"event":"turn_started","turn_id":id,"command_id":id}})).await?;
+            turns.push(id.clone());
+        }
+        let history = json!({"tag":"history","session":"n-b"});
+        timeout(Duration::from_secs(4), async {
+            while api(&host, &history).await?["items"][0]["state"]["tag"] != "running" {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .await??;
+        event(&mut ws,3,json!({"event":"turn_ended","turn_id":turns[0],"stop_reason":r#"error: Internal error: {"codexErrorInfo":"misalignmentPolicyViolation"}"#})).await?;
+        let mut ended = Vec::new();
+        for _ in 0..2 {
+            ended.push(
+                command(&mut ws, &store, &mut fake, "stop_session").await?["session_id"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned(),
+            );
+        }
+        ended.sort();
+        assert_eq!(ended, ["n-a", "n-b"]);
+        if control == "stop" {
+            api(
+                &host,
+                &json!({"tag":"stop","session":"n-b","operation":"halt","prompt":"first"}),
+            )
+            .await?;
+            assert_eq!(
+                command(&mut ws, &store, &mut fake, "cancel_turn").await?["session_id"],
+                "n-b"
+            );
+        } else {
+            // Option IDs are opaque. The recorded kind decides.
+            send(&mut ws,json!({"type":"worker_event","session_id":"n-b","worker_epoch":"w","runtime_seq":3,
+                "event":{"event":"permission_request","request_id":"ask","tool_call":{"title":"Continue?"},
+                "options":[{"option_id":"deny","kind":"allow_once"},{"option_id":"other","kind":"reject_once"}]}})).await?;
+            timeout(Duration::from_secs(4), async {
+                while api(&host, &history).await?["items"][0]["state"]["approval"]["request"]
+                    != "ask"
+                {
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+                Ok::<_, anyhow::Error>(())
+            })
+            .await??;
+            let option = if control == "reject" { "other" } else { "deny" };
+            api(&host,&json!({"tag":"approve","session":"n-b","operation":"choice","request":"ask","epoch":1,"sequence":1,"option":option})).await?;
+            if control == "reject" {
+                assert_eq!(
+                    command(&mut ws, &store, &mut fake, "permission").await?["option_id"],
+                    "other"
+                );
+            }
+        }
+        assert!(
+            timeout(
+                Duration::from_millis(1100),
+                command(&mut ws, &store, &mut fake, "permission")
+            )
+            .await
+            .is_err()
+        );
+        host.stop().await?;
+    }
+    Ok(())
 }
