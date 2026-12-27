@@ -1,6 +1,7 @@
 //! Scope provider errors before account admission. See README for pinned sources.
 //! The caller authenticates the worker, provider and account. Never use display
 //! text as a signal name. No input strings escape the classifier.
+pub mod claude;
 use machine_wire::RuntimeEvent;
 use serde_json::Value;
 
@@ -8,6 +9,8 @@ use serde_json::Value;
 #[must_use]
 pub enum Decision {
     Conversation,
+    /// A classifier refused this answer. Pause this session before dispatch.
+    HoldSession,
     Account {
         name: &'static str,
         stop_workers: bool,
@@ -103,6 +106,9 @@ const ANTIGRAVITY: &[Rule] = &[
 
 /// For an already authenticated, structured error code, never prose.
 pub fn classify(provider: &str, name: &str) -> Decision {
+    if claude::matches(provider) {
+        return claude::code(name);
+    }
     known(provider, name).unwrap_or(UNKNOWN)
 }
 
@@ -119,9 +125,13 @@ fn known(provider: &str, name: &str) -> Option<Decision> {
 }
 
 /// Protocol 81. The join must select one report per failure. A bare Error
-/// can be a session diagnostic. Only complete known account signals count.
+/// can be a session diagnostic for Codex or Antigravity. Claude requires
+/// review even for an unknown bare error.
 /// An unrecognized error ending, in contrast, must reach a person.
 pub fn event(provider: &str, event: &RuntimeEvent) -> Option<Decision> {
+    if claude::matches(provider) {
+        return claude::event(event);
+    }
     let (raw, ending) = match event {
         RuntimeEvent::Error { message } => (message.as_str(), false),
         RuntimeEvent::TurnEnded { stop_reason, .. } => (stop_reason.strip_prefix("error: ")?, true),

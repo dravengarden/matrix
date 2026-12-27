@@ -59,3 +59,23 @@ Wire examples come from `src/acp_session_conformance_tests.rs` and
 `components/store/src/account_controls_tests.rs`. Antigravity local step
 errors require matching status and code, a clean backend and no violation
 or uncertain effect. New step codes take the account path pending review.
+
+## Claude (classification only, admission stays closed)
+
+The bare-error exception above is for Codex and Antigravity. For Claude
+a bare error, an error ending, a crash or a refused start defaults to
+`unknown_refusal` for a person. No duration, retry or stop is proposed.
+Only the fixed ACP authentication prefix and terminal
+`errorKind: oauth_org_not_allowed` mean `login_rejected`. The authority
+needs the original Machine and sign-in generation to allow a newer
+sign-in to lift this hold. Missing evidence requires a person.
+
+The terminal codes `verification_required`, `account_on_hold`,
+`authentication_failed`, `invalid_request` and `rate_limit` all require
+a person. See components/store/src/account_controls/claude_hold.rs
+and claude_refusal.rs at 68e580ad7a for the positive and negative samples.
+The last three are deliberately stricter here. A turn ending in
+`Refusal` or `refusal` returns `HoldSession` (docs/claude-refusals.md).
+The exact recycled crash marker `model refusal` has the same scope.
+The session owner must persist that pause before dispatching further work.
+Text in updates cannot establish a refusal.
