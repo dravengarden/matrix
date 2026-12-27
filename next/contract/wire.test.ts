@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { expect, test } from "bun:test";
-import { decodeActorInput, decodeCommit, decodeManifest, decodeProposal, decodeTurn, Refusal } from "./contract.generated.ts";
+import { decodeAttempt, decodeActorInput, decodeCommit, decodeManifest, decodeProposal, decodeTurn, Refusal } from "./contract.generated.ts";
 import { strictJson } from "./strict-json.ts";
 import cases from "./tests/cases.json";
 
 test("shared cases", () => {
   for (const [name, ok, value] of cases) {
-    const decoder = name === "ActorInput" ? decodeActorInput : name === "Turn" ? decodeTurn :
+    const decoder = name === "Attempt" ? decodeAttempt : name === "ActorInput" ? decodeActorInput : name === "Turn" ? decodeTurn :
       name === "Manifest" ? decodeManifest : name === "Commit" ? decodeCommit : undefined;
     if (decoder === undefined) throw new Error("unknown fixture");
     const parsed = decoder(value);

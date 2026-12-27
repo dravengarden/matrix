@@ -58,6 +58,30 @@ export function decodeActors(raw: unknown): T_Actors | Refusal {
   return values;
 }
 
+export type T_AnswerIntent = { readonly tag: T_AnswerPermissionTag; readonly attempt: T_AttemptRef; readonly answer_id: T_Id; readonly request_id: T_Id; readonly option_id: T_Id };
+
+export function decodeAnswerIntent(raw: unknown): T_AnswerIntent | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["tag", "attempt", "answer_id", "request_id", "option_id"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
+  const v_tag = decodeAnswerPermissionTag(raw["tag"]);
+  if (v_tag instanceof Refusal) return v_tag.at("tag");
+  if (!Object.hasOwn(raw, "attempt")) return new Refusal("attempt", "required");
+  const v_attempt = decodeAttemptRef(raw["attempt"]);
+  if (v_attempt instanceof Refusal) return v_attempt.at("attempt");
+  if (!Object.hasOwn(raw, "answer_id")) return new Refusal("answer_id", "required");
+  const v_answer_id = decodeId(raw["answer_id"]);
+  if (v_answer_id instanceof Refusal) return v_answer_id.at("answer_id");
+  if (!Object.hasOwn(raw, "request_id")) return new Refusal("request_id", "required");
+  const v_request_id = decodeId(raw["request_id"]);
+  if (v_request_id instanceof Refusal) return v_request_id.at("request_id");
+  if (!Object.hasOwn(raw, "option_id")) return new Refusal("option_id", "required");
+  const v_option_id = decodeId(raw["option_id"]);
+  if (v_option_id instanceof Refusal) return v_option_id.at("option_id");
+  return { tag: v_tag, attempt: v_attempt, answer_id: v_answer_id, request_id: v_request_id, option_id: v_option_id };
+}
+
 export type T_AnswerPermission = { readonly tag: T_AnswerPermissionTag; readonly attempt: T_Attempt; readonly answer_id: T_Id; readonly request_id: T_Id; readonly option_id: T_Id };
 
 export function decodeAnswerPermission(raw: unknown): T_AnswerPermission | Refusal {
@@ -88,9 +112,43 @@ export function decodeAnswerPermissionTag(raw: unknown): T_AnswerPermissionTag |
   return raw === "answer_permission" ? raw : refusal;
 }
 
-export type T_Attempt = { readonly attempt_id: T_Id; readonly session: T_Id; readonly epoch: T_Number };
+export type T_Attempt = { readonly attempt_id: T_Id; readonly session: T_Id; readonly epoch: T_Number; readonly number: T_AttemptNumber };
 
 export function decodeAttempt(raw: unknown): T_Attempt | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["attempt_id", "session", "epoch", "number"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "attempt_id")) return new Refusal("attempt_id", "required");
+  const v_attempt_id = decodeId(raw["attempt_id"]);
+  if (v_attempt_id instanceof Refusal) return v_attempt_id.at("attempt_id");
+  if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
+  const v_session = decodeId(raw["session"]);
+  if (v_session instanceof Refusal) return v_session.at("session");
+  if (!Object.hasOwn(raw, "epoch")) return new Refusal("epoch", "required");
+  const v_epoch = decodeNumber(raw["epoch"]);
+  if (v_epoch instanceof Refusal) return v_epoch.at("epoch");
+  if (!Object.hasOwn(raw, "number")) return new Refusal("number", "required");
+  const v_number = decodeAttemptNumber(raw["number"]);
+  if (v_number instanceof Refusal) return v_number.at("number");
+  return { attempt_id: v_attempt_id, session: v_session, epoch: v_epoch, number: v_number };
+}
+
+export type T_AttemptNumber = number & { readonly [brand]: "Actor.AttemptNumber" };
+
+export function isAttemptNumber(raw: unknown): raw is T_AttemptNumber {
+  return typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 1 && raw <= 9007199254740991;
+}
+export function makeAttemptNumber(raw: unknown): T_AttemptNumber | Refusal {
+  return isAttemptNumber(raw) ? raw : new Refusal("", "AttemptNumber", raw);
+}
+
+export function decodeAttemptNumber(raw: unknown): T_AttemptNumber | Refusal {
+  return makeAttemptNumber(raw);
+}
+
+export type T_AttemptRef = { readonly attempt_id: T_Id; readonly session: T_Id; readonly epoch: T_Number };
+
+export function decodeAttemptRef(raw: unknown): T_AttemptRef | Refusal {
   if (!record(raw)) return refusal;
   const keys: readonly string[] = ["attempt_id", "session", "epoch"];
   for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);

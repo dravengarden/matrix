@@ -1,5 +1,5 @@
 import {
-  decodeAnswerPermission,
+  decodeAnswerIntent,
   Refusal as Invalid,
   type T_EffectClass,
 } from "../../contract/contract.generated.ts";
@@ -206,7 +206,7 @@ function answer(s: S.T_State, c: S.T_Approve): Result {
     c.sequence,
     c.request,
   );
-  const payload = decodeAnswerPermission({
+  const payload = decodeAnswerIntent({
     tag: "answer_permission",
     attempt: {
       session: s.session,

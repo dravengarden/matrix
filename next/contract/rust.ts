@@ -35,8 +35,8 @@ function validate(d: Descriptor, type: string, field: string, value: string): st
     case "const":
     case "enum":
     case "union":
-      return "";
     case "bool":
+      return "";
     case "int64":
     case "finite":
     case "ref":
@@ -92,6 +92,7 @@ function declaration(d: Descriptor, name: string, shape: Shape): string {
     case "object":
       return model(d, name, shape);
     case "bool":
+      return "pub type " + name + " = bool;";
     case "finite":
     case "int64":
     case "map":

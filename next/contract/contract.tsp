@@ -27,8 +27,13 @@ model NotWritten { tag: NotWrittenTag; proof: Id; }
 model Unknown { tag: UnknownTag; }
 union Outcome { Written, NotWritten, Unknown }
 
-model Attempt { attempt_id: Id; session: Id; epoch: Number; }
+// Only native storage assigns an account-wide number when committing an attempt.
+// A Pack references an existing attempt without assigning a number.
+alias AttemptNumber = Int<1, 9007199254740991>;
+model Attempt { attempt_id: Id; session: Id; epoch: Number; number: AttemptNumber; }
+model AttemptRef { attempt_id: Id; session: Id; epoch: Number; }
 alias AnswerPermissionTag = "answer_permission";
+model AnswerIntent { tag: AnswerPermissionTag; attempt: AttemptRef; answer_id: Id; request_id: Id; option_id: Id; }
 model AnswerPermission { tag: AnswerPermissionTag; attempt: Attempt; answer_id: Id; request_id: Id; option_id: Id; }
 
 enum EffectClass { repeatable, lookup, never_repeat }

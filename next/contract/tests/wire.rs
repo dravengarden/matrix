@@ -12,6 +12,7 @@ fn shared_cases() {
         serde_json::from_str(include_str!("cases.json")).unwrap();
     for (name, ok, value) in cases {
         let result = match name.as_str() {
+            "Attempt" => roundtrip::<actor_contract::Attempt>(&value),
             "ActorInput" => roundtrip::<ActorInput>(&value),
             "Commit" => roundtrip::<Commit>(&value),
             "Manifest" => roundtrip::<Manifest>(&value),

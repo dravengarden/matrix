@@ -76,6 +76,76 @@ impl<'de> serde::Deserialize<'de> for ActorInput {
 pub type Actors = Vec<Id>;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct AnswerIntent {
+    pub tag: AnswerPermissionTag,
+    pub attempt: AttemptRef,
+    pub answer_id: Id,
+    pub request_id: Id,
+    pub option_id: Id,
+}
+impl<'de> serde::Deserialize<'de> for AnswerIntent {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            tag: AnswerPermissionTag,
+            attempt: AttemptRef,
+            answer_id: Id,
+            request_id: Id,
+            option_id: Id,
+        }
+        let wire: Wire = object(d)?;
+
+        if wire.answer_id.len() > 256
+            || !wire.answer_id.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.answer_id.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:/-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "AnswerIntent.answer_id: expected Id token up to 256, got {:?}",
+                wire.answer_id
+            )));
+        }
+        if wire.request_id.len() > 256
+            || !wire.request_id.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.request_id.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:/-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "AnswerIntent.request_id: expected Id token up to 256, got {:?}",
+                wire.request_id
+            )));
+        }
+        if wire.option_id.len() > 256
+            || !wire.option_id.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.option_id.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:/-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "AnswerIntent.option_id: expected Id token up to 256, got {:?}",
+                wire.option_id
+            )));
+        }
+        Ok(Self {
+            tag: wire.tag,
+            attempt: wire.attempt,
+            answer_id: wire.answer_id,
+            request_id: wire.request_id,
+            option_id: wire.option_id,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct AnswerPermission {
     pub tag: AnswerPermissionTag,
     pub attempt: Attempt,
@@ -166,6 +236,7 @@ pub struct Attempt {
     pub attempt_id: Id,
     pub session: Id,
     pub epoch: Number,
+    pub number: AttemptNumber,
 }
 impl<'de> serde::Deserialize<'de> for Attempt {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -175,6 +246,7 @@ impl<'de> serde::Deserialize<'de> for Attempt {
             attempt_id: Id,
             session: Id,
             epoch: Number,
+            number: AttemptNumber,
         }
         let wire: Wire = object(d)?;
         if wire.attempt_id.len() > 256
@@ -206,6 +278,71 @@ impl<'de> serde::Deserialize<'de> for Attempt {
         if !(0..=9007199254740991).contains(&wire.epoch) {
             return Err(serde::de::Error::custom(format!(
                 "Attempt.epoch: expected 0..=9007199254740991, got {:?}",
+                wire.epoch
+            )));
+        }
+        if !(1..=9007199254740991).contains(&wire.number) {
+            return Err(serde::de::Error::custom(format!(
+                "Attempt.number: expected 1..=9007199254740991, got {:?}",
+                wire.number
+            )));
+        }
+        Ok(Self {
+            attempt_id: wire.attempt_id,
+            session: wire.session,
+            epoch: wire.epoch,
+            number: wire.number,
+        })
+    }
+}
+
+pub type AttemptNumber = u64;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct AttemptRef {
+    pub attempt_id: Id,
+    pub session: Id,
+    pub epoch: Number,
+}
+impl<'de> serde::Deserialize<'de> for AttemptRef {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            attempt_id: Id,
+            session: Id,
+            epoch: Number,
+        }
+        let wire: Wire = object(d)?;
+        if wire.attempt_id.len() > 256
+            || !wire.attempt_id.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.attempt_id.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:/-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "AttemptRef.attempt_id: expected Id token up to 256, got {:?}",
+                wire.attempt_id
+            )));
+        }
+        if wire.session.len() > 256
+            || !wire.session.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.session.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:/-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "AttemptRef.session: expected Id token up to 256, got {:?}",
+                wire.session
+            )));
+        }
+        if !(0..=9007199254740991).contains(&wire.epoch) {
+            return Err(serde::de::Error::custom(format!(
+                "AttemptRef.epoch: expected 0..=9007199254740991, got {:?}",
                 wire.epoch
             )));
         }

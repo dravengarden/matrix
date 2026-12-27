@@ -29,15 +29,12 @@ fn session(id: &str, worker: Option<&str>) -> Session {
 }
 fn commit(store: &Store, id: &str, action: Action) -> Attempt {
     let attempt = Attempt {
+        number: 0,
         attempt_id: id.into(),
         session: "n-a".into(),
         epoch: 2,
     };
-    store.approve(Request {
-        attempt: attempt.clone(),
-        action,
-    });
-    attempt
+    store.approve(Request { attempt, action })
 }
 fn enrollment() -> MachineEnrollRequest {
     MachineEnrollRequest {
@@ -535,13 +532,14 @@ fn recorded_turn_matches_the_command_and_survives_duplicate_delivery() {
         }
         if frame["command"]["command"] == "prompt" {
             let a = Attempt {
+                number: 0,
                 attempt_id: "a".into(),
                 session: "n-1".into(),
                 epoch: 1,
             };
             let text = frame["command"]["content"][0]["text"].as_str().unwrap();
-            store.approve(Request {
-                attempt: a.clone(),
+            let a = store.approve(Request {
+                attempt: a,
                 action: Action::Prompt(text.into()),
             });
             unknown(run(link.write(&a, text)));

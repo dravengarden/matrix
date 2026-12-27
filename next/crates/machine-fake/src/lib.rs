@@ -22,8 +22,12 @@ pub struct Store(Arc<Mutex<Durable>>);
 
 impl Store {
     /// The caller role in tests. The link cannot mint a committed attempt.
-    pub fn approve(&self, request: Request) {
-        self.0.lock().unwrap().committed.push(request);
+    pub fn approve(&self, mut request: Request) -> actor_contract::Attempt {
+        let mut stored = self.0.lock().unwrap();
+        request.attempt.number = stored.committed.len() as u64 + 1;
+        let attempt = request.attempt.clone();
+        stored.committed.push(request);
+        attempt
     }
     pub fn fail_commit(&self, edge: Edge) {
         self.0.lock().unwrap().fail = Some(edge);
