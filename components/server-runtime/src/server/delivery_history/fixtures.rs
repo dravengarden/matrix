@@ -69,7 +69,11 @@ pub fn snapshot() -> Snapshot {
                 id: receipt.owner.clone(),
                 can_copy: true,
             },
-            generation: 2,
+            generation: Generation {
+                authority: 2,
+                main_restore: 0,
+                home_restore: 0,
+            },
             revision: Revision { main: 7, home: 3 },
             session: None,
             notices_only: false,
@@ -114,6 +118,8 @@ pub struct Fake {
     pub current: Option<Attempt>,
     pub known: Known,
     pub reports: Vec<Report>,
+    pub revision: u64,
+    pub charged: u32,
     pub parked: Option<Park>,
     pub stopped: Option<ExactStop>,
 }
@@ -130,6 +136,8 @@ impl Default for Fake {
                 used: false,
             },
             reports: vec![],
+            revision: 0,
+            charged: 0,
             parked: None,
             stopped: None,
         }
@@ -164,6 +172,7 @@ impl OwnerTransaction for Fake {
             }
             return Ok(Acceptance::Repeated(old.replay(&receipt.input)?.clone()));
         }
+        self.revision = receipt.accepted_revision;
         self.receipt = Some(receipt.clone());
         Ok(Acceptance::New(receipt))
     }
@@ -172,10 +181,11 @@ impl OwnerTransaction for Fake {
         if self.current.is_some()
             || self.parked.is_some()
             || self.receipt.as_ref().is_none_or(|r| r.item != attempt.item)
-            || attempt.owner_generation != self.scope.generation
+            || attempt.owner_generation != self.scope.generation.authority
         {
             return Err(Denial::InexactTarget);
         }
+        self.revision += 1;
         self.current = Some(attempt);
         Ok(())
     }
@@ -186,6 +196,8 @@ impl OwnerTransaction for Fake {
         if proof == Proof::Elsewhere {
             return Err(Denial::InexactTarget);
         }
+        self.revision += 1;
+        self.charged += u32::from(proof.costs_a_try());
         self.known.settled |= proof.permits_another();
         self.known.used |= matches!(
             report.observation,
@@ -203,6 +215,11 @@ impl OwnerTransaction for Fake {
         {
             return Err(Denial::StaleRevision);
         }
+        if disposition.expected_revision != self.revision || disposition.charged < self.charged {
+            return Err(Denial::StaleRevision);
+        }
+        self.revision += 1;
+        self.charged = disposition.charged;
         self.parked = Some(disposition);
         Ok(())
     }
@@ -211,11 +228,19 @@ impl OwnerTransaction for Fake {
         if self.current.as_ref().is_none_or(|a| !target.matches(a)) {
             return Err(Denial::InexactTarget);
         }
+        self.revision += 1;
         self.stopped = Some(target.clone());
         Ok(())
     }
 
-    fn retire_body(&mut self, _: &Item, _: Retirement) -> Result<(), Denial> {
+    fn retire_body(&mut self, item: &Item, _: Retirement) -> Result<(), Denial> {
+        if self.receipt.as_ref().is_none_or(|r| &r.item != item) {
+            return Err(Denial::StaleRevision);
+        }
+        if !self.known.settled {
+            return Err(Denial::Held);
+        }
+        // This fake has no authority to verify removal or release pins.
         Err(Denial::Closed)
     }
 }

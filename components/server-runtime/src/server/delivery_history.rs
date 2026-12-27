@@ -10,7 +10,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 
 use crate::matrix_session_rules::proof::Proof;
-pub use history::{Reader, Revision, Scope};
+pub use history::{Generation, Reader, Revision, Scope};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Key {
@@ -88,7 +88,8 @@ pub trait OwnerTransaction {
 
     /// Return the original receipt on an identical repeat.
     /// # Errors
-    /// Refuse changed input under the same operation.
+    /// Refuse changed caller input under the same operation. Compare before
+    /// resolving the current worker, target or attachment pins.
     fn record_acceptance(&mut self, receipt: Receipt) -> Result<Acceptance, Denial>;
 
     /// Record possible delivery before any handoff.
@@ -97,11 +98,14 @@ pub trait OwnerTransaction {
     fn record_attempt(&mut self, attempt: Attempt) -> Result<(), Denial>;
 
     /// # Errors
-    /// Refuse evidence that cannot be attributed to this attempt.
+    /// Refuse evidence that cannot be attributed to this attempt. An ACK
+    /// for the same command bars retry even from another worker.
     fn record_evidence(&mut self, report: Report) -> Result<Proof, Denial>;
 
     /// # Errors
-    /// Refuse an unknown item or a different version.
+    /// Compare item, version and expected revision before parking. Refuse
+    /// any decrease in the absolute charged count and advance the revision
+    /// atomically with a successful park.
     fn park(&mut self, disposition: Park) -> Result<(), Denial>;
 
     /// # Errors
@@ -109,7 +113,8 @@ pub trait OwnerTransaction {
     fn stop(&mut self, target: &ExactStop) -> Result<(), Denial>;
 
     /// # Errors
-    /// Refuse an unverified removal or a copy missing any block or pin.
+    /// Refuse every removal while the outcome is open, including a person's
+    /// session purge. Once closed require verified removal or a complete copy.
     fn retire_body(&mut self, item: &Item, proof: Retirement) -> Result<(), Denial>;
 }
 

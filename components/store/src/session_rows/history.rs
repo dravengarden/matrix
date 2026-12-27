@@ -21,14 +21,22 @@ pub struct Revision {
     pub home: u64,
 }
 
+/// The scope changes on transfer, rights changes or either file's restore.
+/// Restore identities come from the host's durable restore marks, independent
+/// of the database positions that can rewind and later repeat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Generation {
+    pub authority: u64,
+    pub main_restore: u64,
+    pub home_restore: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Scope {
     pub owner: String,
     pub reader: Reader,
-    /// Epoch of the selected sessions' ownership and this reader's rights
-    /// across both stores. Change it on transfer or rights changes, never
-    /// for ordinary data changes, new admissions or a newly created session.
-    pub generation: u64,
+    /// Stable across ordinary data changes and new admissions.
+    pub generation: Generation,
     pub revision: Revision,
     pub session: Option<(String, String)>,
     pub notices_only: bool,
@@ -148,7 +156,11 @@ mod tests {
     fn scope() -> Scope {
         Scope {
             owner: "o1".into(),
-            generation: 2,
+            generation: Generation {
+                authority: 2,
+                main_restore: 0,
+                home_restore: 0,
+            },
             reader: Reader::Person {
                 id: "o1".into(),
                 can_copy: true,
@@ -172,7 +184,10 @@ mod tests {
                 ..scope()
             },
             Scope {
-                generation: 3,
+                generation: Generation {
+                    authority: 3,
+                    ..scope().generation
+                },
                 ..scope()
             },
             Scope {
@@ -190,6 +205,26 @@ mod tests {
         ] {
             assert_eq!(
                 history_page(&Rows(vec![2]), &changed, Some(&cursor), 1),
+                Err(ReadError::StaleCursor)
+            );
+        }
+    }
+
+    #[test]
+    fn history_page_rejects_a_restored_cutoff_even_after_positions_catch_up() {
+        let cursor = Cursor {
+            scope: scope(),
+            after: 1,
+        };
+        for main in [true, false] {
+            let mut restored = scope();
+            if main {
+                restored.generation.main_restore += 1;
+            } else {
+                restored.generation.home_restore += 1;
+            }
+            assert_eq!(
+                history_page(&Rows(vec![2]), &restored, Some(&cursor), 1),
                 Err(ReadError::StaleCursor)
             );
         }

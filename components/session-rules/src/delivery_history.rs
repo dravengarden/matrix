@@ -81,7 +81,10 @@ pub struct Target {
     pub turn: Option<String>,
 }
 
-/// Compare the entire input when looking up an operation.
+/// Only values supplied by the caller, before resolution. Compare every field
+/// on replay, including any explicit target and pins. Never fill absent values
+/// from current bindings or storage. Keep the resolved worker on Attempt and
+/// server-assigned pins on the retained body, outside this comparison.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Input {
     pub producer: Producer,
@@ -133,9 +136,12 @@ pub enum Acceptance {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Park {
+    /// Compare against the current item revision in the owner's transaction.
+    pub expected_revision: u64,
     pub item: Item,
     pub reason: String,
     pub due_ms: Option<i64>,
+    /// Absolute count. A lower value must be refused.
     pub charged: u32,
 }
 
@@ -190,6 +196,8 @@ pub enum Speaker {
 pub enum Observation {
     ReportedUnused,
     Refused,
+    /// An acknowledgement of this command from any worker bars another send.
+    /// It cannot establish a full echo or authorize retirement.
     Acknowledged,
     WorkerSettled,
     FullEcho,

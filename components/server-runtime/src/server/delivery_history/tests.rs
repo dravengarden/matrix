@@ -243,6 +243,7 @@ fn park_preserves_budget_and_stop_is_exact() {
     fake.stop(&stop).unwrap();
     assert_eq!(fake.stopped, Some(stop));
     let park = Park {
+        expected_revision: fake.revision,
         item: example::receipt().item,
         reason: "Waiting for review".into(),
         due_ms: Some(82),
@@ -256,17 +257,36 @@ fn park_preserves_budget_and_stop_is_exact() {
 fn parking_preserves_charged_count() {
     let receipt = example::receipt();
     let park = Park {
+        expected_revision: receipt.accepted_revision,
         item: receipt.item.clone(),
         reason: "Waiting for review".into(),
         due_ms: None,
         charged: 4,
     };
     let mut fake = fixtures::Fake {
+        revision: receipt.accepted_revision,
         receipt: Some(receipt),
         ..Default::default()
     };
-    fake.park(park).unwrap();
-    assert_eq!(fake.parked.unwrap().charged, 4);
+    fake.park(park.clone()).unwrap();
+    assert_eq!(fake.parked.as_ref().unwrap().charged, 4);
+    let revision = park.expected_revision + 1;
+    let mut late = park.clone();
+    late.reason = "Previous version".into();
+    late.charged += 1;
+    assert_eq!(fake.park(late), Err(Denial::StaleRevision));
+    let mut lower = park.clone();
+    lower.expected_revision = revision;
+    lower.charged -= 1;
+    assert_eq!(fake.park(lower), Err(Denial::StaleRevision));
+    assert_eq!(fake.revision, revision);
+    assert_eq!(fake.charged, 4);
+    assert_eq!(fake.parked, Some(park.clone()));
+    fake.park(Park {
+        expected_revision: revision,
+        ..park
+    })
+    .unwrap();
 }
 
 #[test]
@@ -282,4 +302,73 @@ fn shared_example_round_trips_through_fake() {
             .per_machine_revocation_live
     );
     assert!(fake.reports.is_empty());
+}
+
+#[test]
+fn caller_input_replays_after_worker_change() {
+    let mut fake = admitted();
+    let original = example::receipt();
+    let mut repeat = original.clone();
+    let mut replacement = fixtures::attempt().target;
+    replacement.worker = "w2".into();
+    replacement.epoch += 1;
+    fake.scope.generation.authority += 1;
+    fake.current.as_mut().unwrap().target = replacement.clone();
+    repeat.accepted_revision = fake.revision + 1;
+    assert_eq!(
+        fake.record_acceptance(repeat.clone()),
+        Ok(Acceptance::Repeated(original.clone()))
+    );
+    let mut changed = repeat.clone();
+    changed.input.target = Some(replacement);
+    assert_eq!(fake.record_acceptance(changed), Err(Denial::ChangedInput));
+    repeat.input.body.pins.clear();
+    assert_eq!(fake.record_acceptance(repeat), Err(Denial::ChangedInput));
+    assert_eq!(fake.receipt, Some(original));
+}
+
+#[test]
+fn another_workers_ack_for_the_same_command_bars_retry() {
+    let mut fake = admitted();
+    fake.known.written = true;
+    let mut report = Report {
+        command_id: "command1".into(),
+        speaker: Speaker::Worker {
+            machine: "m1".into(),
+            worker: "w2".into(),
+            epoch: 5,
+        },
+        observation: Observation::Acknowledged,
+    };
+    assert_eq!(fake.record_evidence(report.clone()), Ok(Proof::Nothing));
+    assert!(fake.known.used);
+    assert!(!fake.known.settled);
+    report.speaker = Speaker::Worker {
+        machine: "m1".into(),
+        worker: "w1".into(),
+        epoch: 4,
+    };
+    report.observation = Observation::ReportedUnused;
+    assert_eq!(fake.record_evidence(report), Ok(Proof::Nothing));
+    assert_eq!(fake.charged, 0);
+}
+
+#[test]
+fn open_outcome_blocks_even_personal_session_purge() {
+    let mut fake = admitted();
+    let original = example::receipt();
+    for proof in [
+        Retirement::PersonDeletedItem {
+            operation: "delete".into(),
+        },
+        Retirement::PersonPurgedSession {
+            operation: "purge".into(),
+        },
+        Retirement::VerifiedReadableCopy {
+            reference: "copy".into(),
+        },
+    ] {
+        assert_eq!(fake.retire_body(&original.item, proof), Err(Denial::Held));
+    }
+    assert_eq!(fake.receipt, Some(original));
 }
