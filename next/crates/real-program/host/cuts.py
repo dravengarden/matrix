@@ -1,4 +1,5 @@
 """One fresh Machine state per kill. The actual ACP peer records every call."""
+import json
 import os
 from pathlib import Path
 import signal
@@ -20,6 +21,43 @@ def compare(actual, order):
 
 def exercise(installed, base, source, suite):
     class Sweep(installed):
+        reanswered = False
+
+        def send(self, raw):
+            cmd = json.loads(raw).get("frame", {}).get("command", {})
+            if self.cut == "approve" and cmd.get("command") == "permission":
+                identity = (self.snapshot["worker_epoch"], cmd["request_id"], cmd["option_id"])
+                if self.reanswered:
+                    assert self.first_choice == identity
+                    assert cmd["command_id"] != self.writes[2].split()[1]
+                else:
+                    self.first_choice = identity
+            super().send(raw)
+
+        def approve(self):
+            super().approve()
+            if not (self.restarted and self.cut == "approve"):
+                return
+            # Replaying the original HTTP operation must never send it again.
+            self.pump(1)
+            assert len(self.writes) == 3
+            if "approve" in calls(self.root):
+                return
+            self.until(lambda: self.state["items"][0]["state"].get("approval"))
+            q = self.state["items"][0]["state"]["approval"]
+            assert "may not have arrived" in q["question"], q
+            for field in ("request", "epoch", "sequence"):
+                assert q[field] == self.approval[field]
+            assert self.snapshot["worker_epoch"] == self.first_choice[0]
+            assert self.first_choice[1] in self.snapshot["pending_permissions"]
+            compare(calls(self.root), ["start", "first"])
+            assert len(self.writes) == 3
+            self.order.insert(3, "approve")
+            self.reanswered = True
+            print("person answers reopened question", q, self.writes, file=sys.stderr)
+            self.call("approve", "second-choice", request=q["request"],
+                      epoch=q["epoch"], sequence=q["sequence"], option="yes")
+
         def story(self):
             # A cut after the socket write can leave the worker with no
             # second prompt. Only accept that exact, visible uncertainty.
@@ -61,7 +99,14 @@ def exercise(installed, base, source, suite):
             if self.restarted and self.cut == "second" and "second" not in actual:
                 self.unknown_second()
                 return
-            compare(actual, [w.split()[0] for w in self.writes])
+            names = [w.split()[0] for w in self.writes]
+            if self.reanswered:
+                assert names[2:4] == ["approve", "approve"]
+                assert actual.count("approve") == 1, actual
+                # Both host attempts stay in check_history. The ACP peer
+                # must see only the explicit replacement for the lost one.
+                del names[2]
+            compare(actual, names)
 
     # Deliberate duplicate in a copy of the actual provider call list.
     def control(trial):
