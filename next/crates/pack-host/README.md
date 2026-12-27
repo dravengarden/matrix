@@ -86,9 +86,11 @@ so the caller must keep them visible independently of the callback.
 
 - Call `Runtime::pinned().await?` in the trusted Nix shell. Its PATH supplies
   workerd 2026-12-17, util-linux `setpriv` and Bash. The Linux launcher
-  arms a parent-death signal and verifies the parent PID before executing
-  workerd with an empty environment. The isolate listens on an inherited private Unix socket with
-  outbound access disabled.
+  uses one dedicated thread per host to launch all its workers. Linux
+  ties the parent-death signal to that thread, so retiring a Tokio thread
+  leaves workers running. The launcher checks the parent PID after arming
+  the signal and executes workerd with an empty environment. Each isolate
+  listens on an inherited private Unix socket with outbound access disabled.
 - `Runtime::with_rights` takes a map from effect kind to its allowed
   `EffectClass`. An empty map grants nothing. A Pack cannot change these
   grants, even on replacement. `Runtime::with_targets` takes a set of
