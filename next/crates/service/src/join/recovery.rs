@@ -32,6 +32,13 @@ impl Joined {
     }
 
     pub(super) fn issue(&self, session: &str) -> Result<Option<InputIssue>> {
+        if let Some(input_id) = self.db.read_with(|tx| machine::unbound(tx, session))? {
+            return Ok(Some(InputIssue {
+                input_id,
+                state: IssueState::Held,
+                reason: "Worker reported an unrecognized command. Review this session.".into(),
+            }));
+        }
         Ok(self.failure(session)?.map(|row| InputIssue {
             input_id: row.input_id,
             state: if matches!(row.item.status, Status::Held(_)) {
@@ -64,6 +71,13 @@ impl Joined {
         Ok(self.failure(session)?.is_some_and(|r| r.blocks))
     }
     pub(super) fn blocked(&self, session: &str) -> Result<bool> {
+        if self
+            .db
+            .read_with(|tx| machine::unbound(tx, session))?
+            .is_some()
+        {
+            return Ok(true);
+        }
         // During a person's re-evaluation, resume has reopened the same row.
         // No later command or reservation may pass it before its commit.
         Ok(self.failure(session)?.is_some_and(|r| {

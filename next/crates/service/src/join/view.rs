@@ -121,7 +121,12 @@ impl Joined {
             }
             Status::Recorded(_, Outcome::NotWritten(n)) => Visible::Kept(Kept {
                 tag: KeptTag::Kept,
-                reason: n.proof,
+                reason: if n.proof == machine::UNDELIVERED {
+                    "The worker did not send this prompt. You can decide whether to send it again."
+                        .into()
+                } else {
+                    n.proof
+                },
             }),
             Status::Recorded(attempt, Outcome::Written(_)) => {
                 let id = attempt.attempt_id;
