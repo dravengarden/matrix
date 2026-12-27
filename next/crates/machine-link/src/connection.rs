@@ -678,6 +678,9 @@ impl<L: Ledger> Inner<L> {
             start.saw_worker = true;
         }
         let Some(worker) = self.workers.get_mut(&session_id) else {
+            if let Some(event) = event {
+                self.execution_event(&session_id, agent_no, &worker_epoch, event)?;
+            }
             return self.ledger.keep(text);
         };
         if worker.worker_epoch != worker_epoch || worker.agent_no != agent_no {

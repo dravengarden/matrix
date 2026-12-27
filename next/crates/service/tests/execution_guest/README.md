@@ -1,6 +1,6 @@
 # Split execution guest
 
-Use a disposable copy of the real-program harness at `acf4efd4f5`. Keep
+Use a disposable copy of the real-program harness at `a6c2fce6bd`. Keep
 the harness's `host/build.sh`, signed package, synthetic login receipt,
 session Pack, Machine copy, release ACP worker and offline network settings.
 Build the service test binaries from the revision under test. Mark the
@@ -23,3 +23,9 @@ the account placement, and `code` names the other enrolled Machine.
 workspace ID, canonical source and accepted SHA-256 digest. This placement
 applies to the whole joined scope. Sessions cannot change it. An interrupted
 route requires review. The service never moves execution back to the worker.
+
+The guest bridge also delays the first snapshot and sends synthetic
+`Describe` requests with the real session binding. Before a worker event
+the reply must be retryable. A synthetic event from that worker must
+enable its epoch alone, before readiness. The bridge consumes the probe
+replies and releases the snapshot for normal transcript replay.

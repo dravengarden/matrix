@@ -51,6 +51,8 @@ pub enum Reason {
 
 const LIMIT: usize = 24;
 const DEADLINE: Duration = Duration::from_secs(60);
+// Workspace adapter budget plus 30 seconds for the response.
+const PREPARE_DEADLINE: Duration = Duration::from_secs(360);
 
 struct Pending {
     since: Instant,
@@ -241,12 +243,26 @@ impl Relay {
         if !current(lines, from) {
             return Ok(());
         }
-        if reply.session_id != self.session
-            || self.binding.as_ref() != Some(&binding)
-            || !self
-                .worker
-                .as_ref()
-                .is_some_and(|(l, e)| l == from && *e == reply.worker_epoch)
+        if reply.session_id != self.session || self.binding.as_ref() != Some(&binding) {
+            answer(lines, from, reply);
+            return Ok(());
+        }
+        // Describe can precede the first worker observation. Only the
+        // authenticated start path may establish its epoch.
+        if self.state == State::Prepared
+            && from.machine == self.intent.runtime.machine_id
+            && self.worker.as_ref().is_none_or(|(line, _)| line == from)
+        {
+            reply.response = Response::Refused {
+                reason: Refusal::Unavailable,
+            };
+            answer(lines, from, reply);
+            return Ok(());
+        }
+        if !self
+            .worker
+            .as_ref()
+            .is_some_and(|(l, e)| l == from && *e == reply.worker_epoch)
         {
             answer(lines, from, reply);
             return Ok(());
@@ -358,11 +374,14 @@ impl Relay {
         {
             return self.hold(lines, Reason::WorkerOffline);
         }
-        if self
-            .pending
-            .values()
-            .any(|p| now.saturating_duration_since(p.since) >= DEADLINE)
-        {
+        if self.pending.values().any(|p| {
+            let limit = if matches!(p.kind, Kind::Prepare) {
+                PREPARE_DEADLINE
+            } else {
+                DEADLINE
+            };
+            now.saturating_duration_since(p.since) >= limit
+        }) {
             self.hold(
                 lines,
                 match self.state {

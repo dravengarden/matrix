@@ -80,6 +80,59 @@ impl<L: Ledger> Inner<L> {
         }
         result
     }
+    // A worker event can beat the launch snapshot. Bind only the relay,
+    // leaving transcript replay, readiness and account evidence to the normal
+    // snapshot path. Require the start written on this authenticated line.
+    pub(super) fn execution_event(
+        &self,
+        id: &str,
+        agent: Option<u32>,
+        epoch: &str,
+        event: &machine_wire::RuntimeEvent,
+    ) -> Result<(), Error> {
+        let Some(router) = self.ledger.execution() else {
+            return Ok(());
+        };
+        let Some(sent) = self.starts.get(id) else {
+            return Ok(());
+        };
+        let Some(mut view) = self.ledger.view(id)? else {
+            return Ok(());
+        };
+        if view.binding.worker.is_some()
+            || view.binding.launch.execution_binding.is_none()
+            || view.binding.launch.agent_no != agent
+            || view.exited
+            || view.unreachable
+            || view.held
+            || view.worker_fault
+            || view.previous_worker.as_deref() == Some(epoch)
+            || epoch.is_empty()
+            || epoch.len() > 256
+            || epoch == format!("broker-{id}")
+            || matches!(
+                event,
+                machine_wire::RuntimeEvent::Unknown { .. }
+                    | machine_wire::RuntimeEvent::Status {
+                        state: machine_wire::WorkerState::Exited
+                            | machine_wire::WorkerState::Crashed
+                            | machine_wire::WorkerState::Draining,
+                        ..
+                    }
+            )
+        {
+            return Ok(());
+        }
+        if self.ledger.start_for(&view.binding)?.is_some_and(|r| {
+            r.request.attempt.attempt_id == sent.attempt
+                && !r.reviewed
+                && !matches!(r.outcome, Outcome::NotWritten(_))
+        }) {
+            view.binding.worker = Some(epoch.into());
+            router.worker(&self.line(), &view)?;
+        }
+        Ok(())
+    }
     pub(super) fn execution_frame(&mut self, text: &str) -> Result<(), Error> {
         let packet = match Packet::decode(machine_wire::FromPeer::Machine, text) {
             Ok(frame) => frame,
@@ -103,12 +156,20 @@ impl<L: Ledger> Inner<L> {
                     && !v.unreachable
                     && !v.worker_fault
                     && !v.held
-                    && v.binding.worker.as_ref() == Some(&request.worker_epoch)
+                    && v.previous_worker.as_ref() != Some(&request.worker_epoch)
                     && v.binding.launch.execution_binding.as_deref() == Some(&request.binding)
-                    && self
-                        .workers
-                        .get(session)
-                        .is_some_and(|w| wire::live(w) && v.accepts(w))
+                    && match &v.binding.worker {
+                        // The relay knows whether an authenticated event already
+                        // established an epoch. A request alone cannot do so.
+                        None => true,
+                        Some(epoch) => {
+                            epoch == &request.worker_epoch
+                                && self
+                                    .workers
+                                    .get(session)
+                                    .is_some_and(|w| wire::live(w) && v.accepts(w))
+                        }
+                    }
             });
             if !valid || router.is_none() {
                 let reply = RuntimeReply {

@@ -31,3 +31,6 @@ edit("acp.py", "        record(name)", """        record(name)
             import runpy
             runpy.run_path("/etc/tool.py")
             (root/"roundtrip").touch()""")
+edit("guest.py", "                            if self.machine_only(packet):",
+     """                            self.before_snapshot(host, packet)
+                            if self.machine_only(packet):""")

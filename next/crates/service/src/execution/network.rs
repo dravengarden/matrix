@@ -385,6 +385,11 @@ impl Execution for Network {
         if r.worker.as_ref().map(|p| &p.0) != Some(line) || !current(lines, line) {
             return Err(Error::Stale);
         }
+        if r.state == State::Running
+            && r.worker.as_ref().map(|(_, epoch)| epoch) != view.binding.worker.as_ref()
+        {
+            return Err(Error::Stale);
+        }
         if view.exited {
             if r.state == State::Running {
                 // Event polls and Describe have no side effects. The worker is

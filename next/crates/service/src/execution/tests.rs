@@ -586,3 +586,83 @@ fn offline_route_cannot_fall_back_after_restart() {
     );
     assert!(drain(&next, "worker").is_empty());
 }
+
+#[test]
+fn describe_before_activation_is_retryable() {
+    for pinned in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut pair = Pair::new();
+        let mut r = prepare(database(&dir), &mut pair, ProviderKind::Codex).unwrap();
+        if pinned {
+            r.worker = Some((line("worker"), String::new()));
+        }
+        pair.complete(
+            &mut r,
+            Response::Prepared {
+                binding: Box::new(binding()),
+            },
+        );
+        let describe = RuntimeRequest {
+            command: Command::Describe,
+            ..request()
+        };
+        r.request(&mut pair, &line("worker"), describe.clone())
+            .unwrap();
+        assert!(matches!(
+            pair.replies[0].response,
+            Response::Refused {
+                reason: Refusal::Unavailable
+            }
+        ));
+        assert_eq!(r.state(), State::Prepared);
+        let mut foreign = describe.clone();
+        foreign.session_id = "n-elsewhere".into();
+        r.request(&mut pair, &line("worker"), foreign).unwrap();
+        r.request(&mut pair, &line("other"), describe.clone())
+            .unwrap();
+        assert!(pair.replies[1..].iter().all(|r| matches!(
+            r.response,
+            Response::Refused {
+                reason: Refusal::IdentityMismatch
+            }
+        )));
+        assert_eq!(pair.sent.len(), 1);
+        r.activate(&pair, line("worker"), "current".into()).unwrap();
+        r.request(&mut pair, &line("worker"), describe).unwrap();
+        assert!(matches!(
+            pair.sent[1].1,
+            Action::Call {
+                command: Command::Describe,
+                ..
+            }
+        ));
+    }
+}
+
+#[test]
+fn checkout_has_six_minutes_but_calls_have_one() {
+    for seconds in [359, 360] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut pair = Pair::new();
+        let mut r = prepare(database(&dir), &mut pair, ProviderKind::Codex).unwrap();
+        let since = r.pending.values().next().unwrap().since;
+        r.tick(&mut pair, since + Duration::from_secs(seconds))
+            .unwrap();
+        if seconds == 360 {
+            assert_eq!(r.state(), State::Held(Reason::Interrupted));
+        } else {
+            assert_eq!(r.state(), State::Preparing);
+            pair.complete(
+                &mut r,
+                Response::Prepared {
+                    binding: Box::new(binding()),
+                },
+            );
+            r.activate(&pair, line("worker"), "current".into()).unwrap();
+            r.request(&mut pair, &line("worker"), request()).unwrap();
+            let start = r.pending.values().next().unwrap().since;
+            r.tick(&mut pair, start + Duration::from_secs(60)).unwrap();
+            assert_eq!(r.state(), State::Held(Reason::UnknownCall));
+        }
+    }
+}

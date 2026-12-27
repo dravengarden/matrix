@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import threading
 
 sys.path.insert(0, "/etc")
 from guest import BASE, NAME, guest_only
@@ -18,6 +19,8 @@ SOURCE = BASE / "source"
 
 class Split(Installed):
     code_peer = False
+    probed = False
+    reply = None
 
     def setup(self):
         super().setup()
@@ -49,6 +52,41 @@ class Split(Installed):
         self.stack.callback(child.kill)
         self.wait_for(lambda: self.request("/healthz")["machine_away_since_ms"]["code"] is None)
 
+    def before_snapshot(self, host, packet):
+        # Hold the first real snapshot at the guest bridge. These synthetic
+        # probes exercise the startup ordering without changing the worker.
+        frame = packet.get("frame", {})
+        if self.code_peer or self.probed or frame.get("type") != "snapshot":
+            return
+        worker = frame["worker"]
+        epoch = worker["worker_epoch"]
+        if epoch.startswith("broker-"):
+            return
+        self.probed = True
+        identity = dict(session_id=worker["session_id"], worker_epoch=epoch)
+        self.arrived = threading.Event()
+
+        def describe(label, claimed_epoch):
+            self.arrived.clear()
+            request = dict(identity, request_id=label, binding=self.binding,
+                           command=dict(kind="describe"))
+            request["worker_epoch"] = claimed_epoch
+            host.send(json.dumps(dict(type="runtime", frame=dict(
+                type="execution_request", request=request))))
+            assert self.arrived.wait(10), label
+            assert self.reply["request_id"] == label
+            return self.reply["response"]
+
+        assert describe("probe_early", epoch) == dict(kind="refused", reason="unavailable")
+        host.send(json.dumps(dict(type="runtime", frame=dict(
+            identity, type="worker_event", runtime_seq=1, agent_no=worker.get("agent_no"),
+            event=dict(event="update", update={"sessionUpdate": "fixture"})))))
+        assert describe("probe_old", "other") == dict(kind="refused", reason="identity_mismatch")
+        result = describe("probe_current", epoch)
+        assert result["kind"] == "call" and result["response"]["kind"] == "ready", result["kind"]
+        print("PASS early Describe unavailable, event activates only its epoch before snapshot",
+              file=sys.stderr, flush=True)
+
     def machine_only(self, packet):
         if self.code_peer:
             print("code frame", packet.get("type"), packet.get("frame", {}).get("type"), packet.get("event", {}).get("event"), flush=True, file=sys.stderr)
@@ -59,6 +97,11 @@ class Split(Installed):
 
     def send(self, body):
         packet = json.loads(body)
+        reply = packet.get("frame", {}).get("reply", {})
+        if reply.get("request_id", "").startswith("probe_"):
+            self.reply = reply
+            self.arrived.set()
+            return
         action = packet.get("command", {}).get("request", {}).get("action")
         if action:
             assert self.code_peer == (action["kind"] != "prepare_runtime")
@@ -84,6 +127,7 @@ class Split(Installed):
             raise
         workspace = Path(self.binding["workspace"]["cwd"])
         runtime = Path(self.binding["runtime"]["cwd"])
+        assert self.probed
         assert workspace.is_relative_to(self.peer.root)
         assert runtime.is_relative_to(self.root)
         assert (workspace/"proof").read_text() == "once"
