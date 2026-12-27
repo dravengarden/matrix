@@ -1,0 +1,264 @@
+//! Worker config and inherited listener adapted from bluegreen_pool/live.rs
+//! at 68e580ad7ad79c634f211474a3e522253b27a265. Only the host writes config.
+use crate::{Limits, Pack, Sample, check_input, contract, wire};
+use actor_contract::{EffectClass, Proposal};
+use anyhow::{Context, Result, ensure};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::{
+    fs,
+    os::{
+        fd::OwnedFd,
+        unix::{fs::PermissionsExt, net::UnixListener},
+    },
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
+use tempfile::TempDir;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::UnixStream,
+    process::{Child, Command},
+    time::timeout,
+};
+
+const MAX_BUNDLE: usize = 16 << 20;
+const MAX_REPLAY: usize = 32;
+const PREPARE: Duration = Duration::from_secs(15);
+
+pub struct Runtime {
+    workerd: PathBuf,
+    esbuild: PathBuf,
+    rights: BTreeMap<String, EffectClass>,
+}
+
+fn tool(name: &str) -> Result<PathBuf> {
+    let paths = std::env::var_os("PATH").context("PATH missing")?;
+    let path = std::env::split_paths(&paths)
+        .map(|dir| dir.join(name))
+        .find(|p| p.is_file())
+        .with_context(|| format!("missing {name}"))?;
+    Ok(path.canonicalize()?)
+}
+
+fn command(path: &Path) -> Command {
+    let mut cmd = Command::new(path);
+    cmd.env_clear()
+        .kill_on_drop(true)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    cmd
+}
+
+impl Runtime {
+    /// Use only the repository shell's tools. Check both versions before use.
+    pub async fn pinned() -> Result<Self> {
+        let workerd = tool("workerd")?;
+        let esbuild = tool("esbuild")?;
+        for (path, version) in [(&workerd, "workerd 2026-12-17"), (&esbuild, "0.27.2")] {
+            let result = timeout(
+                Duration::from_secs(3),
+                command(path)
+                    .arg("--version")
+                    .stdout(Stdio::piped())
+                    .output(),
+            )
+            .await??;
+            ensure!(
+                result.status.success()
+                    && std::str::from_utf8(&result.stdout)?.lines().next() == Some(version),
+                "expected {version}"
+            );
+        }
+        Ok(Self {
+            workerd,
+            esbuild,
+            rights: BTreeMap::new(),
+        })
+    }
+
+    /// Native grants apply unchanged to every candidate and rollback.
+    #[must_use]
+    pub fn with_rights(mut self, rights: BTreeMap<String, EffectClass>) -> Self {
+        self.rights = rights;
+        self
+    }
+
+    fn decode(&self, bytes: &[u8]) -> Result<Proposal> {
+        let answer = contract::proposal(bytes)?;
+        for (i, effect) in answer.effects.iter().enumerate() {
+            ensure!(
+                self.rights.get(&effect.kind) == Some(&effect.class),
+                "Proposal.effects[{i}].kind: no grant for {} with class {:?}",
+                effect.kind,
+                effect.class
+            );
+        }
+        Ok(answer)
+    }
+
+    pub(crate) fn answer(&self, bytes: Vec<u8>) -> Result<Proposal> {
+        self.decode(&bytes).map_err(|reason| {
+            crate::Rejected {
+                answer: bytes,
+                reason,
+            }
+            .into()
+        })
+    }
+
+    pub(crate) async fn prepare(
+        &self,
+        pack: &Pack,
+        samples: &[Sample],
+        limits: Limits,
+    ) -> Result<Worker> {
+        ensure!(
+            (1..=MAX_REPLAY).contains(&samples.len()),
+            "expected 1..={MAX_REPLAY} replay cases"
+        );
+        timeout(PREPARE, async {
+            let mut worker = self.spawn(pack, limits.memory_mb).await?;
+            let health = timeout(limits.deadline, worker.exchange("/healthz", b"", 2))
+                .await
+                .context("health timeout")??;
+            ensure!(health == b"ok", "unhealthy Pack");
+            for sample in samples {
+                check_input(&sample.input, limits)?;
+                ensure!(
+                    sample.answer.len() <= limits.bytes,
+                    "oversized recorded answer"
+                );
+                self.decode(&sample.answer)?;
+                let actual = timeout(
+                    limits.deadline,
+                    worker.exchange("/transition", &sample.input, limits.bytes),
+                )
+                .await
+                .context("replay timeout")??;
+                let matches = actual == sample.answer;
+                self.answer(actual)?;
+                ensure!(matches, "replay mismatch");
+            }
+            Ok(worker)
+        })
+        .await
+        .context("Pack preparation timeout")?
+    }
+
+    async fn spawn(&self, pack: &Pack, memory: u32) -> Result<Worker> {
+        let dir = tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir()?;
+        let path = dir.path();
+        let (entry, config) = files(pack, path, memory)?;
+        fs::write(path.join("main.js"), entry)?;
+        fs::write(path.join("worker.capnp"), config)?;
+        // Transform stdin only. No bundling, filesystem import resolution or plugins.
+        let mut build = command(&self.esbuild)
+            .current_dir(path)
+            .args(["--loader=ts", "--format=esm", "--log-level=error"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let mut input = build.stdin.take().context("esbuild stdin")?;
+        let mut output = build
+            .stdout
+            .take()
+            .context("esbuild stdout")?
+            .take(MAX_BUNDLE as u64 + 1);
+        let mut js = Vec::new();
+        tokio::try_join!(
+            async move { input.write_all(pack.source.as_bytes()).await },
+            output.read_to_end(&mut js)
+        )?;
+        ensure!(js.len() <= MAX_BUNDLE, "oversized compiled Pack");
+        ensure!(build.wait().await?.success(), "TypeScript transform failed");
+        fs::write(path.join("pack.js"), js)?;
+        let listener = UnixListener::bind(path.join("worker.sock"))?;
+        let child = command(&self.workerd)
+            .current_dir(path)
+            .args(["serve", "--socket-fd=http=0", "worker.capnp"])
+            .stdin(Stdio::from(OwnedFd::from(listener)))
+            .spawn()?;
+        Ok(Worker { child, dir })
+    }
+}
+
+fn files(pack: &Pack, path: &Path, memory: u32) -> Result<(String, String)> {
+    ensure!(pack.modules.len() <= 32, "too many modules");
+    let mut remaining = MAX_BUNDLE
+        .checked_sub(pack.source.len())
+        .context("oversized source")?;
+    let mut modules = String::new();
+    let mut imports = String::new();
+    let mut entries = String::new();
+    for (i, (digest, bytes)) in pack.modules.iter().enumerate() {
+        remaining = remaining
+            .checked_sub(bytes.len())
+            .context("oversized bundle")?;
+        ensure!(
+            *digest == format!("{:x}", Sha256::digest(bytes)),
+            "Wasm digest mismatch"
+        );
+        let name = format!("{digest}.wasm");
+        fs::write(path.join(&name), bytes)?;
+        modules.push_str(&format!(r#", (name = "{name}", wasm = embed "{name}")"#));
+        imports.push_str(&format!("import m{i} from './{name}';\n"));
+        entries.push_str(&format!("['{digest}',m{i}],"));
+    }
+    let entry = format!(
+        r#"{imports}
+import * as pack from './pack.js';
+export default {{
+  async fetch(request) {{
+    if (new URL(request.url).pathname === '/healthz') {{
+      const ok = typeof pack.turn === 'function' &&
+        (pack.health === undefined || pack.health() === true);
+      return new Response(ok ? 'ok' : 'no');
+    }}
+    const answer = pack.turn(await request.json(), new Map([{entries}]));
+    return new Response(JSON.stringify(answer));
+  }}
+}};"#
+    );
+    let config = format!(
+        r#"using Workerd = import "/workerd/workerd.capnp";
+const config :Workerd.Config = (
+  services = [
+    (name = "pack", worker = (
+      modules = [(name = "main.js", esModule = embed "main.js"),
+                 (name = "pack.js", esModule = embed "pack.js"){modules}],
+      compatibilityDate = "2026-10-01",
+      limits = (memoryMb = {memory}),
+      globalOutbound = "none",
+    )),
+    (name = "none", network = (allow = [])),
+  ],
+  sockets = [(name = "http", http = (), service = "pack")],
+);"#
+    );
+    Ok((entry, config))
+}
+
+pub(crate) struct Worker {
+    child: Child,
+    dir: TempDir,
+}
+
+impl Worker {
+    pub async fn exchange(&mut self, path: &str, body: &[u8], limit: usize) -> Result<Vec<u8>> {
+        ensure!(self.child.try_wait()?.is_none(), "Pack exited");
+        let mut stream = UnixStream::connect(self.dir.path().join("worker.sock")).await?;
+        let verb = if body.is_empty() { "GET" } else { "POST" };
+        let header = format!(
+            "{verb} {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        stream.write_all(header.as_bytes()).await?;
+        stream.write_all(body).await?;
+        wire::response(stream, limit).await
+    }
+}
