@@ -270,7 +270,7 @@ pub enum CoreCommand {
     },
 }
 
-#[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RuntimeEvent {
     TurnStarted {
@@ -280,6 +280,21 @@ pub enum RuntimeEvent {
     Update {
         update: serde_json::Value,
         cmid: Option<String>,
+    },
+    ConfigOptions {
+        options: serde_json::Value,
+    },
+    ContextUsage {
+        used: u64,
+        size: u64,
+        #[serde(default)]
+        raw: serde_json::Value,
+        #[serde(default)]
+        observed_at_ms: i64,
+    },
+    ScheduleWakeup {
+        delay_seconds: i64,
+        prompt: String,
     },
     PermissionRequest {
         request_id: String,
@@ -321,6 +336,17 @@ pub enum RuntimeEvent {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         materialized: bool,
     },
+    /// An unused event with its exact enclosing text for private retention.
+    #[serde(skip)]
+    Unknown {
+        kind: String,
+        raw: String,
+    },
+    // Only a tag that serde does not recognize reaches the second pass.
+    // Invalid fields on a recognized tag must still fail.
+    #[doc(hidden)]
+    #[serde(other, skip_serializing)]
+    Unrecognized,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
@@ -395,4 +421,10 @@ pub enum Frame {
 #[serde(rename_all = "snake_case")]
 pub enum PeerRole {
     Core,
+}
+
+impl std::fmt::Debug for RuntimeEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RuntimeEvent(..)")
+    }
 }

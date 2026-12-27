@@ -1,7 +1,7 @@
 //! Text frames only. Never log a rejected frame or a serde error containing its data.
 use crate::{
     Frame, MACHINE_PROTOCOL_VERSION, MAX_FRAME_BYTES, MachineEnrollRequest, MachineEnrollResponse,
-    MachineFrame, RUNTIME_PROTOCOL_VERSION,
+    MachineEvent, MachineFrame, RUNTIME_PROTOCOL_VERSION, RuntimeEvent,
 };
 use serde::de::{self, DeserializeOwned, DeserializeSeed, Visitor};
 use std::{collections::HashSet, fmt};
@@ -40,9 +40,49 @@ pub enum FromPeer {
 }
 
 pub fn decode(text: &str) -> Result<MachineFrame, Rejected<'_>> {
-    let frame = parse(text)?;
-    validate(&frame).map_err(|rule| Rejected { rule, raw: text })?;
+    let mut frame = parse(text)?;
+    validate(&frame)
+        .and_then(|()| retain_unknown(&mut frame, text))
+        .map_err(|rule| Rejected { rule, raw: text })?;
     Ok(frame)
+}
+
+// Recover the tag on the second pass. The first pass has checked the
+// complete envelope, including worker identity and sequence, and JSON limits.
+fn retain_unknown(frame: &mut MachineFrame, text: &str) -> Result<(), Rule> {
+    fn kind(text: &str, path: &str) -> Result<String, Rule> {
+        let value: serde_json::Value = serde_json::from_str(text).map_err(|_| Rule::Shape)?;
+        value
+            .pointer(path)
+            .and_then(serde_json::Value::as_str)
+            .filter(|tag| !tag.trim().is_empty())
+            .map(str::to_owned)
+            .ok_or(Rule::Shape)
+    }
+    match frame {
+        MachineFrame::Event {
+            event: event @ MachineEvent::Unrecognized,
+        } => {
+            *event = MachineEvent::Unknown {
+                kind: kind(text, "/event/event")?,
+                raw: text.into(),
+            };
+        }
+        MachineFrame::Runtime {
+            frame:
+                Frame::WorkerEvent {
+                    event: event @ RuntimeEvent::Unrecognized,
+                    ..
+                },
+        } => {
+            *event = RuntimeEvent::Unknown {
+                kind: kind(text, "/frame/event/event")?,
+                raw: text.into(),
+            };
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 pub fn decode_from(peer: FromPeer, text: &str) -> Result<MachineFrame, Rejected<'_>> {
@@ -79,6 +119,25 @@ pub fn decode_from(peer: FromPeer, text: &str) -> Result<MachineFrame, Rejected<
 
 pub fn encode(frame: &MachineFrame) -> Result<String, Rule> {
     validate(frame)?;
+    // An opaque observation can only be returned verbatim. Never let a
+    // caller attach a new identity, sequence or kind to retained bytes.
+    if let MachineFrame::Event {
+        event: MachineEvent::Unknown { raw, .. },
+    }
+    | MachineFrame::Runtime {
+        frame:
+            Frame::WorkerEvent {
+                event: RuntimeEvent::Unknown { raw, .. },
+                ..
+            },
+    } = frame
+    {
+        return if decode(raw).as_ref().ok() == Some(frame) {
+            Ok(raw.clone())
+        } else {
+            Err(Rule::Shape)
+        };
+    }
     let text = serde_json::to_string(frame).map_err(|_| Rule::Shape)?;
     check_json(&text)?;
     Ok(text)
@@ -145,6 +204,13 @@ fn validate(frame: &MachineFrame) -> Result<(), Rule> {
                 return Err(Rule::Protocol);
             }
             Frame::Welcome { protocol, .. } if *protocol != RUNTIME => return Err(Rule::Protocol),
+            Frame::WorkerEvent {
+                session_id,
+                worker_epoch,
+                ..
+            } if session_id.trim().is_empty() || worker_epoch.trim().is_empty() => {
+                return Err(Rule::Shape);
+            }
             Frame::WorkerEvent { runtime_seq: 0, .. } => return Err(Rule::InvalidSequence),
             Frame::WorkerEvent { diagnostics, .. } if diagnostics.len() > 4 => {
                 return Err(Rule::Size);

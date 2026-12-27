@@ -88,7 +88,7 @@ fn unknown_shapes_stay_intact_and_private() {
         r#"{"type":"heartbeat"}"#,
         r#"{"type":"heartbeat","sent_at_ms":0} {}"#,
         r#"{"type":"runtime","frame":{"type":"worker_event","session_id":"s","worker_epoch":"e","runtime_seq":1,"event":{"event":"error","message":"private","extra":0}}}"#,
-        r#"{"type":"runtime","frame":{"type":"worker_event","session_id":"s","worker_epoch":"e","runtime_seq":1,"event":{"event":"future","message":"private"}}}"#,
+        r#"{"type":"runtime","frame":{"type":"worker_event","session_id":"s","worker_epoch":"e","runtime_seq":1,"event":{"event":" ","message":"private"}}}"#,
     ] {
         reject(text, Rule::Shape);
     }
@@ -164,4 +164,20 @@ fn bounded_text_and_tree() {
         &format!("{{\"data\":{}0{}}}", "[".repeat(65), "]".repeat(65)),
         Rule::Size,
     );
+}
+
+#[test]
+fn resident_reports_unavailable_background_commands_after_welcome() {
+    let text = r#"{"type":"event","event":{"event":"background_command_capability","capability":{"ready":false,"max_concurrent":0},"observed_at_ms":1}}"#;
+    let frame = decode_from(FromPeer::Machine, text).unwrap();
+    assert_eq!(value(text), value(&encode(&frame).unwrap()));
+    reject(&text.replace("max_concurrent", "extra"), Rule::Shape);
+}
+
+#[test]
+fn resident_reports_resources_with_heartbeat() {
+    let text = r#"{"type":"event","event":{"event":"host_resources","observed_at_ms":1,"resources":{"memory_total_bytes":1,"memory_available_bytes":0,"swap_total_bytes":0,"swap_free_bytes":0,"load_1m_milli":0,"cpu_count":1,"disk_total_bytes":1,"disk_available_bytes":0,"uptime_seconds":3}}}"#;
+    let frame = decode_from(FromPeer::Machine, text).unwrap();
+    assert_eq!(value(text), value(&encode(&frame).unwrap()));
+    reject(&text.replace("cpu_count", "extra"), Rule::Shape);
 }

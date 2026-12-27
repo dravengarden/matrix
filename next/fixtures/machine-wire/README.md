@@ -24,5 +24,10 @@ Protocol 81 and inner runtime 13 are the selected versions. A Hello may
 advertise older minimums. Welcome cannot request a component update.
 The codec caps input at 32 MiB, 64 JSON levels and 262,144 values and
 rejects duplicate fields even within opaque content. The last two limits
-are local resource bounds. Unsupported extensions require an explicit
-decoder change.
+are local resource bounds. Unknown frame types are rejected.
+
+The two event inventories freeze the MachineEvent and RuntimeEvent tags
+from 68e580ad7ad79c634f211474a3e522253b27a265. For an unknown event,
+`decode_from` keeps the entire original frame, including any private data.
+Use `encode` to return it unchanged. A worker's runtime sequence stays
+attached for replay. It is independent of transcript numbering.
