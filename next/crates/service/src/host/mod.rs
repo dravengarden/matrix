@@ -63,7 +63,8 @@ pub async fn application(
     let peers = machine::Machines::new(cfg, db.clone(), stop, |id| {
         storage::Receive::new(id, db.clone())
     })?;
-    let service = Joined::new(db.clone(), catalog, cfg.scope.clone());
+    let service = Joined::new(db.clone(), catalog, cfg.scope.clone())
+        .with_admission(|_| crate::join::StartGate::Held);
     let sign_in = Arc::new(sign_in);
     let commands =
         http::router(service).layer(middleware::from_fn(move |req: Request, next: Next| {
@@ -127,9 +128,35 @@ pub async fn serve(cfg: Config, sign_in: impl SignIn) -> Result<()> {
     ensure!(cfg.witness.is_file(), "missing witness");
     let db = Journal::open(&cfg.ledger, &cfg.witness)?;
     let (shutdown, stop) = watch::channel(false);
-    let app = application(&cfg, db, sign_in, stop).await?;
+    let app = application(&cfg, db.clone(), sign_in, stop.clone()).await?;
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let listener = tokio::net::TcpListener::bind(cfg.listen).await?;
+    let mut request =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::user_defined1())?;
+    let mut stopping = stop;
+    tokio::spawn(async move {
+        let Some(directory) = cfg.backup else { return };
+        let mut hourly = tokio::time::interval(std::time::Duration::from_secs(3600));
+        hourly.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                biased;
+                _ = stopping.changed() => return,
+                _ = request.recv() => {},
+                _ = hourly.tick() => {},
+            }
+            if !db.needs_review() {
+                let journal = db.clone();
+                let path = directory.clone();
+                if !matches!(
+                    tokio::task::spawn_blocking(move || journal.backup(&path)).await,
+                    Ok(Ok(_))
+                ) {
+                    eprintln!("local ledger backup failed");
+                }
+            }
+        }
+    });
     println!("{}", listener.local_addr()?);
     let drain = shutdown.clone();
     axum::serve(listener, app)

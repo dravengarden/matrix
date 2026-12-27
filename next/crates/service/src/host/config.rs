@@ -14,6 +14,7 @@ use std::{
 pub struct Config {
     pub listen: SocketAddr,
     pub ledger: PathBuf,
+    pub backup: Option<PathBuf>,
     pub witness: PathBuf,
     pub public_name: String,
     pub page: PathBuf,
@@ -60,6 +61,28 @@ impl Config {
             !cfg.plugins.is_empty() && !cfg.machines.is_empty(),
             "missing plugins or Machines"
         );
+        if let Some(dir) = &cfg.backup {
+            ensure!(
+                dir.is_absolute() && dir.is_dir(),
+                "invalid backup directory"
+            );
+            let path = dir.canonicalize()?;
+            ensure!(
+                !path.starts_with(cfg.page.canonicalize()?)
+                    && !path.starts_with(
+                        cfg.ledger
+                            .canonicalize()
+                            .unwrap_or_else(|_| cfg.ledger.clone())
+                    )
+                    && cfg
+                        .witness
+                        .parent()
+                        .context("invalid witness")?
+                        .canonicalize()?
+                        != path,
+                "backup requires a separate directory"
+            );
+        }
         let mut used = BTreeSet::new();
         for (id, token) in &cfg.machines {
             ensure!(

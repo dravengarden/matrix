@@ -19,6 +19,11 @@ FILE is a private JSON object with these required fields.
 | machines | Object mapping Machine IDs to distinct lowercase SHA-256 hex digests of random single-use tokens |
 | plugins | Array of approved directories, including the session actor and a Machine program manifest |
 
+The optional `backup` field names an existing, separate, private absolute
+directory. The service requests a local ledger copy at startup, hourly
+and on SIGUSR1. It skips blocked ledgers and finishes an active copy
+before shutdown. Health reports local completion only.
+
 Each plugin entry requires `directory` (absolute) and `digest` (approved
 Pack directory digest). For actors supply `replay`, the absolute path
 to alternating compact input and answer JSON lines. Stage the session

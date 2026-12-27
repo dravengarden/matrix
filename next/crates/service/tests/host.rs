@@ -406,3 +406,48 @@ async fn missing_registry_never_reopens_enrolment() -> Result<()> {
     assert!(Process::start(&cfg).await.is_err());
     Ok(())
 }
+
+#[tokio::test]
+async fn local_backup_on_start_and_request() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let cfg = setup(temp.path())?;
+    let outbox = tempfile::tempdir()?;
+    let copies = outbox.path().join("copies");
+    fs::create_dir(&copies)?;
+    let mut data: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
+    data["backup"] = json!(copies);
+    fs::write(&cfg, data.to_string())?;
+    ensure!(
+        Command::new(BIN)
+            .arg("--init")
+            .arg(&cfg)
+            .status()?
+            .success()
+    );
+    let host = Process::start(&cfg).await?;
+    async fn next(host: &Process, previous: u64) -> Result<u64> {
+        timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(ms) = host.health().await?["last_backup_ms"]
+                    .as_u64()
+                    .filter(|v| *v > previous)
+                {
+                    return Ok(ms);
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await?
+    }
+    let first = next(&host, 0).await?;
+    ensure!(
+        Command::new("kill")
+            .arg("-USR1")
+            .arg(host.child.id().unwrap().to_string())
+            .status()?
+            .success()
+    );
+    next(&host, first).await?;
+    assert!(fs::read_dir(copies)?.count() >= 2);
+    host.stop().await
+}
