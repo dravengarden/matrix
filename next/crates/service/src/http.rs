@@ -5,15 +5,36 @@ use crate::{
     problem,
 };
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::{DefaultBodyLimit, State, rejection::JsonRejection},
     http::StatusCode,
     routing::post,
 };
 use std::sync::Arc;
 
+/// Installed per request by trusted sign-in middleware only. No wire decoder.
+/// An agent remains a program even when acting on behalf of a person.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Caller {
+    Person { subject: String },
+    AgentSession { session: String },
+}
+
+impl Caller {
+    fn valid(&self) -> bool {
+        match self {
+            Self::Person { subject } => !subject.trim().is_empty() && subject.len() <= 512,
+            Self::AgentSession { session } => crate::id("session", session).is_ok(),
+        }
+    }
+}
+
 pub trait Backend: Send + Sync + 'static {
-    fn execute(&self, request: Request) -> impl Future<Output = Result<Response, Problem>> + Send;
+    fn execute(
+        &self,
+        caller: Caller,
+        request: Request,
+    ) -> impl Future<Output = Result<Response, Problem>> + Send;
 }
 
 pub fn router<B: Backend>(backend: B) -> Router {
@@ -25,8 +46,19 @@ pub fn router<B: Backend>(backend: B) -> Router {
 
 async fn command<B: Backend>(
     State(backend): State<Arc<B>>,
+    identity: Option<Extension<Caller>>,
     body: Result<Json<Request>, JsonRejection>,
 ) -> (StatusCode, Json<Response>) {
+    let Some(Extension(caller)) = identity.filter(|c| c.valid()) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(Response::Problem(problem(
+                "caller",
+                "sign-in required",
+                "unverified",
+            ))),
+        );
+    };
     let request = match body {
         Ok(Json(request)) => request,
         Err(err) => {
@@ -46,7 +78,7 @@ async fn command<B: Backend>(
             Json(Response::Problem(error)),
         );
     }
-    match backend.execute(request.clone()).await {
+    match backend.execute(caller, request.clone()).await {
         Ok(response)
             if response.matches_request(&request) && !matches!(response, Response::Problem(_)) =>
         {

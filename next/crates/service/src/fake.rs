@@ -2,7 +2,11 @@
 //! come from accepted text and native attempts even if the Pack is unavailable.
 mod attempts;
 
-use crate::{generated::*, http::Backend, problem};
+use crate::{
+    generated::*,
+    http::{Backend, Caller},
+    problem,
+};
 use attempts::{Attempts, Outcome};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -50,7 +54,7 @@ struct Memory {
     sessions: BTreeMap<Id, Session>,
     attempts: Attempts,
     // At most one create and two accepted operations per prompt per session.
-    receipts: BTreeMap<Id, Request>,
+    receipts: BTreeMap<Id, (Caller, Request)>,
     plugins: BTreeMap<Id, Plugin>,
 }
 
@@ -61,6 +65,7 @@ struct Plugin {
 }
 
 struct Session {
+    owner: Caller,
     id: Id,
     provider: Id,
     start_id: Id,
@@ -125,14 +130,14 @@ impl Fake {
 }
 
 impl Backend for Fake {
-    async fn execute(&self, request: Request) -> Result<Response, Problem> {
+    async fn execute(&self, caller: Caller, request: Request) -> Result<Response, Problem> {
         request.validate()?;
         let mut memory = self
             .state
             .lock()
             .map_err(|_| problem("state", "unavailable", "unknown"))?;
         let Some((operation, session)) = request.key() else {
-            return memory.read(&request);
+            return memory.read(&caller, &request);
         };
         let creating = matches!(request, Request::Create(_));
         let mut receipt = Accepted {
@@ -141,8 +146,8 @@ impl Backend for Fake {
             operation: operation.into(),
             session: session.into(),
         };
-        if let Some(existing) = memory.receipts.get(operation) {
-            if existing != &request {
+        if let Some((by, existing)) = memory.receipts.get(operation) {
+            if existing != &request || by != &caller {
                 return Err(problem(
                     "operation",
                     "already used for different input",
@@ -152,13 +157,7 @@ impl Backend for Fake {
         } else {
             let provider = match &request {
                 Request::Create(x) => &x.provider,
-                _ => {
-                    &memory
-                        .sessions
-                        .get(session)
-                        .ok_or_else(|| missing(session))?
-                        .provider
-                }
+                _ => &memory.owned(&caller, session)?.provider,
             };
             let plugin = memory.plugins.get(provider).ok_or_else(|| {
                 problem(
@@ -175,9 +174,11 @@ impl Backend for Fake {
             if let Some(reason) = plugin.unavailable(pinned) {
                 return Err(problem("operation", reason, operation));
             }
-            memory.apply(&request, pinned.unwrap_or(current))?;
+            memory.apply(&caller, &request, pinned.unwrap_or(current))?;
             memory.advance(session, current);
-            memory.receipts.insert(receipt.operation.clone(), request);
+            memory
+                .receipts
+                .insert(receipt.operation.clone(), (caller, request));
         }
         if creating {
             receipt.start = Some(memory.sessions[&receipt.session].start(&memory.attempts));
@@ -322,7 +323,15 @@ impl Memory {
         }
     }
 
-    fn read(&mut self, request: &Request) -> Result<Response, Problem> {
+    // The fake has no sharing grants. Caller identity is independent of target ID.
+    fn owned(&self, caller: &Caller, id: &str) -> Result<&Session, Problem> {
+        self.sessions
+            .get(id)
+            .filter(|s| &s.owner == caller)
+            .ok_or_else(|| missing(id))
+    }
+
+    fn read(&mut self, caller: &Caller, request: &Request) -> Result<Response, Problem> {
         let session = match request {
             Request::ListSessions(_) => {
                 return Ok(Response::Listing(Listing {
@@ -330,15 +339,13 @@ impl Memory {
                     sessions: self
                         .sessions
                         .values()
+                        .filter(|s| &s.owner == caller)
                         .map(|s| s.summary(&self.attempts))
                         .collect(),
                 }));
             }
             Request::Lookup(x) => {
-                let session = self
-                    .sessions
-                    .get(&x.session)
-                    .ok_or_else(|| missing(&x.session))?;
+                let session = self.owned(caller, &x.session)?;
                 let owns_attempt = session.start_id == x.operation
                     || session
                         .items
@@ -370,13 +377,13 @@ impl Memory {
             Request::Reasons(x) => &x.session,
             _ => unreachable!("mutation"),
         };
-        let session = self.sessions.get(session).ok_or_else(|| missing(session))?;
+        let session = self.owned(caller, session)?;
         Ok(Response::RecordPage(
             session.page(self, matches!(request, Request::Reasons(_))),
         ))
     }
 
-    fn create(&mut self, x: &Create, fixture: Fixture) -> Result<(), Problem> {
+    fn create(&mut self, caller: &Caller, x: &Create, fixture: Fixture) -> Result<(), Problem> {
         if self.sessions.contains_key(&x.session) || self.sessions.len() >= 64 {
             return Err(problem(
                 "session",
@@ -397,6 +404,7 @@ impl Memory {
         self.sessions.insert(
             x.session.clone(),
             Session {
+                owner: caller.clone(),
                 id: x.session.clone(),
                 provider: x.provider.clone(),
                 start_id: x.operation.clone(),
@@ -408,9 +416,14 @@ impl Memory {
         Ok(())
     }
 
-    fn apply(&mut self, request: &Request, fixture: Fixture) -> Result<(), Problem> {
+    fn apply(
+        &mut self,
+        caller: &Caller,
+        request: &Request,
+        fixture: Fixture,
+    ) -> Result<(), Problem> {
         if let Request::Create(x) = request {
-            return self.create(x, fixture);
+            return self.create(caller, x, fixture);
         }
         let (_, session) = request.key().expect("mutation");
         let s = self

@@ -57,10 +57,28 @@ outcome stays unknown. Other pending work shows the availability reason.
 
 The fixture stores at most 64 sessions and 32 prompts per session. It refuses
 new work at capacity and keeps existing records available. It forgets all
-data on exit. Use synthetic data only. There is no authentication or real
-execution. Integration replaces `fake::Fake` behind `http::Backend`. The
-service must then bind callers and rights, resolve provider configuration,
+data on exit. Use synthetic data only. The fixture simulates sign-in and performs no real execution. Integration replaces `fake::Fake` behind `http::Backend`. The
+service must then verify sign-in and rights, resolve provider configuration,
 and project committed attempts independently of plugin availability.
+
+## Caller identity
+
+Trusted sign-in middleware must install a request-local `http::Caller` after
+verifying the signed-in person or the exact calling agent session. Without
+a valid identity the router returns HTTP 401. The backend receives that
+identity separately from the command. The target session, prompt text and
+caller headers cannot supply it. The CLI has no identity switch.
+
+The fixture binary assigns one synthetic agent identity to its loopback
+listener. Anyone reaching that listener shares it. Only use synthetic data.
+Tests simulate distinct verified callers. The fake has no sharing grants,
+so only the creator can see or change a session. Receipts also bind the
+caller to the exact operation and request.
+
+At integration, map a verified person acting directly to `By::Person` and
+an agent to `By::Program`. Keep the agent session with the accepted operation
+for authorization and attribution. A replay must never acquire a different
+caller's authority. Real sign-in and account checks remain outside the fake.
 
 ## Plugin boundary
 
